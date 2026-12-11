@@ -555,6 +555,7 @@ impl ModuleHost {
         let mut graph_waits = false;
         let mut module_waits = false;
         let mut module_waits_missed = false;
+        let mut needs_met = false;
         if let Some(service) = settings.as_deref_mut() {
             let ranks = service.take_changed_sets();
             if !ranks.is_empty() {
@@ -564,6 +565,9 @@ impl ModuleHost {
             }
             (generation_moved, facts_moved) =
                 self.reads.moved(service.registry().facts_generation());
+            if generation_moved && self.any_needs {
+                needs_met = self.ask_needs_met(service.registry().facts());
+            }
             // The values that wait for a new graph of steps (`graph_reload`), with those of the
             // lots that came without the host.
             let waits_missed = take_flag(&self.board.counts.graph_waits_missed);
@@ -594,7 +598,7 @@ impl ModuleHost {
         if look_due {
             self.wait_due = None;
         }
-        let had_work = had_work || look_due || graph_waits;
+        let had_work = had_work || look_due || graph_waits || needs_met;
         // The core is told the facts moved, before the modules and whether a module reads one.
         if generation_moved
             && let (Some(sink), Some(service)) = (&mut self.sink, settings.as_deref())
@@ -685,6 +689,32 @@ impl ModuleHost {
         }
         self.renew_nearest_due();
         report
+    }
+
+    /// Asks again the preparation of each module asked on that waits blocked for a fact it
+    /// needs, once `facts` gives every fact it needs: its flag of service raised, as a thread of
+    /// its own asks it. Whether one was. At a change of the facts only, when a module present
+    /// needs one: a walk of the modules present.
+    fn ask_needs_met(&self, facts: &FactSet) -> bool {
+        let mut asked = false;
+        for (place, module) in self.modules.iter().enumerate() {
+            if !module.blocked_on_need
+                || !matches!(module.phase, Phase::Blocked(_))
+                || !self.rules.asked(place)
+                || !module
+                    .present
+                    .needs
+                    .iter()
+                    .all(|fact| facts.get(fact).is_present())
+            {
+                continue;
+            }
+            if let Some(entry) = self.board.entries.get(place) {
+                entry.raise_service();
+                asked = true;
+            }
+        }
+        asked
     }
 
     /// Each module running whose due passed at `now` has its due cleared, then its flag of
@@ -1579,6 +1609,7 @@ impl ModuleHost {
             Err(_) if let Some(blocked) = blocked => {
                 drop_caught(&self.board.counts, name, offered);
                 // Its life stays: its handles, its outbox and its threads live on.
+                module.blocked_on_need = module.present.needs.contains(&blocked.capability);
                 module.phase = Phase::Blocked(blocked.keep);
                 module.was_blocked = true;
                 // What it misses is written before its state says blocked; the reason is kept

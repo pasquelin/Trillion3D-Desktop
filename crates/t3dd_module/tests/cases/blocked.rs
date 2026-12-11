@@ -6,20 +6,23 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::common::{
-    Heard, Inert, Log, Outcome, TRACK, Witness, ask, closed, commands, head_of, install_launch,
-    open_thread, place, prepared_host, present, result, said_host, scheduler, serve, serve_until,
-    until, witness, world,
+    Heard, Inert, Log, Outcome, Step, TRACK, Witness, ask, call, closed, commands, head_of,
+    install_launch, open_thread, place, prepared_host, present, put_facts, result, said_host,
+    scheduler, serve, serve_until, serve_with, settings_service, until, witness, world,
 };
 use t3dd_base::EngineError;
-use t3dd_command::EVENT_PAYLOAD_WORDS;
-use t3dd_module::commands::{HostStatus, ModuleList};
+use t3dd_command::{CallRequest, EVENT_PAYLOAD_WORDS, Registry};
+use t3dd_module::commands::{HostStatus, ModuleList, SwitchOutcomeEntry};
 use t3dd_module::{
-    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, ServiceContext,
+    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext,
+    PreparedModule, PresentModule, ServiceContext, codes,
 };
+use t3dd_settings::commands::SettingsService;
+use t3dd_settings::{FactSet, FactValue};
+use t3dd_tasks::Scheduler;
 
 /// What the capability the tests miss is named.
 const CARD: &str = "test_card";
@@ -360,6 +363,147 @@ fn unblocked_is_not_said_for_a_life_never_blocked() -> Outcome {
         assert!(serve_until(&mut host, &mut ctx, "once_blocked", state));
     }
     assert!(heard.said(&commands).is_empty());
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static NEEDY_LOG: Log = Log::new();
+static NEEDY: Witness = witness("needy", &NEEDY_LOG);
+/// A module that needs the fact `os`, which the settings of the tests do not give at first.
+static P_NEEDY: PresentModule = PresentModule {
+    needs: &[NEEDED_FACT],
+    ..present("needy", &[], &NEEDY)
+};
+/// The same, for the test where the fact comes: a log of its own.
+static WOKEN_LOG: Log = Log::new();
+static WOKEN: Witness = witness("needy", &WOKEN_LOG);
+static P_WOKEN: PresentModule = PresentModule {
+    needs: &[NEEDED_FACT],
+    ..present("needy", &[], &WOKEN)
+};
+
+/// The fact the needy module needs: one the engine knows.
+const NEEDED_FACT: &str = "os";
+
+/// The invocation that asks the needy module on.
+const NEEDY_INVOCATION: u64 = 331;
+
+/// What `needy_blocked` gives: the host, its registry, its settings service.
+type NeedyParts = (ModuleHost, Arc<Registry>, SettingsService);
+
+/// Asks the needy module `needy` on, its fact absent, and serves until it waits blocked.
+fn needy_blocked(
+    needy: &'static PresentModule,
+    scheduler: &Scheduler,
+    ctx: &mut ServiceContext<'_>,
+) -> Outcome<NeedyParts> {
+    let (mut host, commands) = said_host(&[needy], false, scheduler)?;
+    let mut service = settings_service(&[], &[], FactSet::new(), &[])?;
+    ask(&host, "needy", true, NEEDY_INVOCATION)?;
+    assert!(until(|| {
+        serve_with(&mut host, ctx, &mut service);
+        host.board().state_of("needy")
+            == Some(ModuleState::Blocked {
+                capability: NEEDED_FACT,
+            })
+    }));
+    Ok((host, commands, service))
+}
+
+/// A module whose needed fact is absent waits blocked, its code not run: `module.list` and
+/// `module.status` say it blocked with the fact it misses, its switch-on waits on it, and a second
+/// switch-on is refused `module.blocked`, dry run included.
+#[test]
+fn blocked_module_says_why() -> Outcome {
+    let scheduler = scheduler()?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    let (mut host, commands, mut service) = needy_blocked(&P_NEEDY, &scheduler, &mut ctx)?;
+    assert!(NEEDY_LOG.of(Step::Prepare).is_empty(), "its code ran");
+    let list: ModuleList = result(&commands, "module.list", "{}")?;
+    let entry = list
+        .modules
+        .iter()
+        .find(|entry| entry.name == "needy")
+        .ok_or("needy in the list")?;
+    assert_eq!(
+        (entry.state.as_str(), entry.capability.as_str()),
+        ("blocked", NEEDED_FACT)
+    );
+    // Its switch-on waits on it: it starts by itself once the fact comes.
+    let outcome: SwitchOutcomeEntry = result(
+        &commands,
+        "module.get_switch_outcome",
+        &format!(r#"{{"invocation":"{NEEDY_INVOCATION}"}}"#),
+    )?;
+    assert_eq!(
+        (outcome.status.as_str(), outcome.module.as_str()),
+        ("waiting", "needy")
+    );
+    let status: HostStatus = result(&commands, "module.status", "{}")?;
+    let blocked = status.blocked.first().ok_or("a module blocked")?;
+    assert_eq!(
+        (blocked.module.as_str(), blocked.capability.as_str()),
+        ("needy", NEEDED_FACT)
+    );
+    // A second switch-on is refused with the fact it misses and why, at the next pass.
+    let second = call(
+        &commands,
+        CallRequest::json("module.enable", r#"{"name":"needy"}"#),
+    )?;
+    serve_with(&mut host, &mut ctx, &mut service);
+    let refused: SwitchOutcomeEntry = result(
+        &commands,
+        "module.get_switch_outcome",
+        &format!(r#"{{"invocation":"{}"}}"#, second.invocation.number()),
+    )?;
+    assert_eq!(
+        (refused.status.as_str(), refused.code.as_str()),
+        ("failed", codes::BLOCKED.as_str())
+    );
+    assert_eq!(refused.capability, NEEDED_FACT);
+    assert!(refused.reason.contains(NEEDED_FACT), "{refused:?}");
+    let again = call(
+        &commands,
+        CallRequest::json("module.enable", r#"{"name":"needy"}"#).dry_run(),
+    )?;
+    assert_eq!(again.error_code(), Some(codes::BLOCKED), "{again:?}");
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// A module blocked for a fact it needs starts by itself once the fact comes, while it is asked
+/// on: prepared again, then installed.
+#[test]
+fn a_blocked_module_wakes_when_its_fact_comes() -> Outcome {
+    let scheduler = scheduler()?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    let (mut host, commands, mut service) = needy_blocked(&P_WOKEN, &scheduler, &mut ctx)?;
+    put_facts(
+        &mut service,
+        &commands,
+        FactSet::new().with(NEEDED_FACT, FactValue::Text(Box::from("test"))),
+    );
+    assert!(until(|| {
+        serve_with(&mut host, &mut ctx, &mut service);
+        host.board().state_of("needy") == Some(ModuleState::On)
+    }));
+    assert_eq!(WOKEN_LOG.of(Step::Install), ["needy"]);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     drop(commands);

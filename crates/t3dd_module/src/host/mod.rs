@@ -156,6 +156,9 @@ struct Hosted {
     offered: Vec<Option<Arc<OfferPlace>>>,
     /// Whether its living life was blocked: its next success is said unblocked.
     was_blocked: bool,
+    /// Whether it waits blocked for a fact it needs (`PresentModule::needs`): a change of the
+    /// facts that gives them all asks its preparation again.
+    blocked_on_need: bool,
     /// The module that makes each offer it takes, and the rank of that offer among those it
     /// declares, in the order of `ModuleDeclarations::taken`, resolved at the declaration:
     /// node S3 reads them without a search. `usize::MAX` for none, which the check of the
@@ -277,6 +280,9 @@ pub struct ModuleHost {
     /// a stop of the host —: the next pass that has it switches every module not running off
     /// there.
     settings_owed: bool,
+    /// Whether a module present needs a fact to run: only then does a change of the facts look
+    /// at the modules blocked.
+    any_needs: bool,
     /// The nearest of the dues of the modules running (`Hosted::due`), made again once per pass
     /// of node S3 that changed one, at its end, and at the end of the stop of the host.
     nearest_due: Option<Nanos>,
@@ -376,6 +382,7 @@ impl ModuleHost {
                 instance: 0,
                 offered,
                 was_blocked: false,
+                blocked_on_need: false,
                 suppliers: Vec::new(),
                 offer_list: None,
                 due: None,
@@ -547,6 +554,7 @@ impl ModuleHost {
             trim_cursor: 0,
             lent_once: false,
             settings_owed: false,
+            any_needs: present.iter().any(|module| !module.needs.is_empty()),
             nearest_due: None,
             dues_changed: false,
             wait_due: None,

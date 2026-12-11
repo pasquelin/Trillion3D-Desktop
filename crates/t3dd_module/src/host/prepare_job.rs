@@ -228,9 +228,21 @@ impl SteppedJob for PrepareJob {
             share,
         );
         let module = self.present.module;
-        // What the panic left half built is dropped with the unwinding; nothing of it is read.
-        let prepared = catch_unwind(AssertUnwindSafe(|| module.prepare(&mut context)))
-            .unwrap_or_else(|_| {
+        // A fact it needs missing from the copy it reads, the module waits blocked, its code not
+        // run: what it kept stays kept for the preparation the fact brings.
+        let missing = self
+            .present
+            .needs
+            .iter()
+            .copied()
+            .find(|fact| !self.inputs.facts().get(fact).is_present());
+        let prepared = if let Some(fact) = missing {
+            let kept = context.take_kept();
+            Err(context.blocked(fact, fact_missing(self.present.name, fact), kept))
+        } else {
+            // What the panic left half built is dropped with the unwinding; nothing of it is
+            // read.
+            catch_unwind(AssertUnwindSafe(|| module.prepare(&mut context))).unwrap_or_else(|_| {
                 t3dd_journal::journal!(
                     error,
                     "module",
@@ -238,7 +250,8 @@ impl SteppedJob for PrepareJob {
                     self.present.name.0
                 );
                 Err(interrupted(self.present.name))
-            });
+            })
+        };
         let took = self.clock.now().saturating_since(started);
         // What a preparation that failed offered falls here, with its context.
         let offered = if prepared.is_ok() {
@@ -298,6 +311,17 @@ impl Drop for PrepareJob {
             },
         );
     }
+}
+
+/// Why `module` waits blocked: the fact `fact`, which it needs to run, is absent on this
+/// machine.
+fn fact_missing(module: ModuleName, fact: &'static str) -> t3dd_base::ErrorMessage {
+    t3dd_base::message!(
+        "the module {module} needs the fact {fact}, which this machine does not give",
+        module = module.0,
+        fact = fact;
+        hint = "it starts by itself once the fact comes, while it is asked on"
+    )
 }
 
 /// The outcome of a preparation of `module` that ended without its own: it panicked, was
