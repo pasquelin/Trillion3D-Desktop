@@ -53,6 +53,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use t3dd_settings::test_support::name_key;
 
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, NanoDuration, Nanos, TrackId};
 use t3dd_command::test_support::HeldJobs;
@@ -79,7 +80,7 @@ use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFau
 use crate::commands::{commands_on, test_settings_service};
 use crate::l2_common::facts::{registry_of, session_write, test_rules};
 use crate::l2_common::journal::journal_lines_after;
-use crate::l2_common::settings::{TrialTrack, key};
+use crate::l2_common::settings::{TrialTrack, world_value};
 use crate::l2_common::{
     INNER_LIMIT, Rig, config, locked, wait_for, wakes, within, within_alone, world_of,
 };
@@ -472,7 +473,7 @@ impl Bench {
         let mut service = Box::new(test_settings_service(registry_of(&SETS)));
         let copies = service
             .registry_mut()
-            .track_born(main, Some(key("main")), None);
+            .track_born(main, Some(name_key("main")), None);
         install_copies(&mut rig, main, copies);
         prepare(&mut service);
         rig.conductor

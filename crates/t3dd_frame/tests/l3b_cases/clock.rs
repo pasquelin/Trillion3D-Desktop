@@ -11,6 +11,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use t3dd_settings::test_support::name_key;
 
 use t3dd_base::{HasErrorCode, NameKey, NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::change::{VersionRange, WorldVersion};
@@ -42,7 +43,7 @@ use super::trial::{
 };
 use crate::l2_common::facts::session_write;
 use crate::l2_common::journal::journal_lines_after;
-use crate::l2_common::settings::{TrialTrack, key};
+use crate::l2_common::settings::TrialTrack;
 use crate::l2_common::{
     ImageProbe, ImageSeen, Lift, Rig, STEP_120, TestStage, cycle_with, first_step_time,
     image_graph, locked, lot, service_lots, settle_but_held, wait_for, within, within_alone,
@@ -318,7 +319,7 @@ fn a_track_keeps_its_own_substeps_when_a_stage_is_added() {
         let now = rig.conductor.time();
         rig.sim_mut(other).clock.set_mode(ClockMode::Lockstep, now);
         let graph = image_graph(&rig.scheduler, &images);
-        rig.add_stage(key("side"), TestStage::new(graph, 30, start));
+        rig.add_stage(name_key("side"), TestStage::new(graph, 30, start));
         assert_eq!(substeps_of(&rig, other), Some(3));
     });
 }
@@ -346,7 +347,7 @@ fn in_lockstep_at_60(rig: &mut Rig, track: TrackId, images: &Arc<ImageProbe>) {
     rig.sim_mut(track)
         .clock
         .set_mode(ClockMode::Lockstep, start);
-    image_stage(rig, key("first"), 60, images);
+    image_stage(rig, name_key("first"), 60, images);
     assert_eq!(substeps_of(rig, track), Some(2));
 }
 
@@ -587,7 +588,7 @@ fn reloads_after_tracks_added_while_the_main_lot_is_out_allocate_nothing() {
         for (&track, name) in tracks[2..].iter().zip(&names) {
             let copies = super::home_settings::home_settings(&mut rig)
                 .registry_mut()
-                .track_born(track, Some(key(name)), None);
+                .track_born(track, Some(name_key(name)), None);
             install_copies(&mut rig, track, copies);
         }
         reloads_allocate_nothing(&mut rig, main, &tracks, start, 2);
@@ -793,7 +794,7 @@ fn stage_added_while_a_ring_reload_waits() {
         1,
         "the reload waits"
     );
-    image_stage(&mut rig, key("side"), 30, &images);
+    image_stage(&mut rig, name_key("side"), 30, &images);
     open.store(false, Ordering::Release);
     rig.ask_service(track);
     rig.settle(at);
@@ -833,7 +834,7 @@ fn stage_added_while_a_ring_reload_is_out() {
                 service_lots(&rig, track) > served_before && rig.conductor.in_flight_of(track)
             },
         );
-        image_stage(&mut rig, key("side"), 30, &second);
+        image_stage(&mut rig, name_key("side"), 30, &second);
     }
     // Paused, its slots come home through the images: the ring takes its place then.
     pause(&mut rig, track);

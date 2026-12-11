@@ -19,6 +19,7 @@ mod rest;
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
+use t3dd_settings::test_support::name_key;
 
 use t3dd_base::{NameKey, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::conductor::{
@@ -29,7 +30,6 @@ use t3dd_settings::PublishedCopies;
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, Scheduler};
 
 use asleep::put_to_sleep;
-use l2_common::settings::key;
 use l2_common::{
     INNER_LIMIT, Probe, Rig, STEP_120, TestStage, graph_of, hold_while, idle_service, image,
     locked, within, within_alone,
@@ -137,7 +137,7 @@ fn on_demand_of(rig: &mut Rig, name: &str, graph: BoundGraph) -> (OutputId, Arc<
         pending: false,
         calls: Arc::clone(&calls),
     };
-    let (output, _) = rig.add_output(key(name), Box::new(stage), graph);
+    let (output, _) = rig.add_output(name_key(name), Box::new(stage), graph);
     (output, calls)
 }
 
@@ -600,7 +600,7 @@ fn a_request_raised_before_the_rest_keeps_the_conductor_from_sleeping() {
         );
         if let Err(error) = rig.conductor.add_output_stage(
             &rig.scheduler,
-            key("relay"),
+            name_key("relay"),
             Box::new(relay),
             drawing_graph(&rig.scheduler, &unused),
         ) {

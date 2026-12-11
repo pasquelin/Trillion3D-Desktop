@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 use std::time::Instant;
+use t3dd_settings::test_support::name_key;
 
 use t3dd_base::{NanoDuration, PlayerId, Rate, TrackId};
 use t3dd_command::{PlayerTable, Registry};
@@ -32,7 +33,7 @@ use super::trial::{
     main_settings, ran, service_graph,
 };
 use crate::l2_common::facts::{registry_of, session_write, test_rules};
-use crate::l2_common::settings::key;
+use crate::l2_common::settings::world_value;
 use crate::l2_common::{
     INNER_LIMIT, Lift, Rig, STEP_120, cycle_with, service_lots, spec, wait_for, within,
     within_alone,
@@ -123,7 +124,7 @@ fn main_rig() -> (Rig, Facade, Arc<Registry>) {
     );
     let copies = settings
         .registry_mut()
-        .track_born(main, Some(key("main")), None);
+        .track_born(main, Some(name_key("main")), None);
     install_copies(&mut rig, main, copies);
     rig.conductor
         .set_settings_service(main_settings(&registry, settings));
@@ -169,7 +170,7 @@ fn birth(rig: &Rig, registry: &Arc<Registry>, compiled_for: Option<WorldId>) -> 
     let graphs = track_graphs(rig, step, None);
     let spec = spec("l3b.born", Rate::whole(120), StepMode::Fixed, false);
     let mut birth = TrackBirth::new(reserved, types, rules, spec, graphs);
-    birth.name = Some(key("born"));
+    birth.name = Some(name_key("born"));
     birth
 }
 
@@ -234,13 +235,14 @@ fn born_track_settings_inserted_before_step_0() {
         let (mut rig, _, track) = born();
         let lot = rig.home_lot(track);
         // The value every track reads, in the copies of the world born, before any step.
-        let mut read = None;
-        let _ = lot
-            .world
-            .with_settings(TallyPlaySettings::DECL, &mut |copy, _| {
-                read = Some(copy.read(TallyPlaySettings::MAX_PER_TICK.field));
-            });
-        assert_eq!(read, Some(SettingValue::Unsigned(9)));
+        assert_eq!(
+            world_value(
+                &lot.world,
+                TallyPlaySettings::DECL,
+                TallyPlaySettings::MAX_PER_TICK.field
+            ),
+            SettingValue::Unsigned(9)
+        );
         // The bounds the boundary read come from those copies.
         assert_eq!(
             lot.boundary.play_limits().map(|limits| limits.max_per_tick),

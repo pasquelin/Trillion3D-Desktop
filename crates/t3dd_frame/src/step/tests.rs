@@ -32,6 +32,18 @@ use t3dd_topology::CpuTopology;
 #[path = "../../tests/l2_common/facts.rs"]
 pub(crate) mod facts;
 
+/// The settings of the tests and their registry, shared with the tests of integration: how the
+/// commands of the boundary of the tests read a setting of a world, and the registry the tests
+/// of the publication make versions with.
+#[expect(
+    dead_code,
+    reason = "the settings of the tests of the conductor, shared whole: the tests of the crate read a setting of a world and use the registry only"
+)]
+#[path = "../../tests/l2_common/settings.rs"]
+pub(crate) mod settings;
+
+use settings::world_value;
+
 /// What the tests of the trim share with the tests of integration: entities of one store,
 /// chunks emptied, the account of the lanes of the slots.
 #[path = "../../tests/l2_common/trim.rs"]

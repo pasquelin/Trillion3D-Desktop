@@ -4,6 +4,7 @@
 
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
+use t3dd_settings::test_support::name_key;
 
 use t3dd_base::{NanoDuration, TickIndex, TrackId};
 use t3dd_frame::conductor::{FrameSettings, SettingsMailbox};
@@ -21,7 +22,7 @@ use super::trial::{
     service_graph,
 };
 use crate::l2_common::facts::{registry_of, session_write};
-use crate::l2_common::settings::{TrialOutput, TrialTrack, key, world_value};
+use crate::l2_common::settings::{TrialOutput, TrialTrack, world_value};
 use crate::l2_common::{
     Lift, Rig, STEP_120, graph_of, idle_service, locked, lot, wait_for, within,
 };
@@ -78,7 +79,11 @@ fn held(rig: &mut Rig, track: TrackId) -> Vec<u64> {
 
 /// The value of the set of the tests in the world of `track`, at home.
 fn weight(rig: &mut Rig, track: TrackId) -> SettingValue {
-    world_value(&rig.home_lot(track).world, TrialTrack::DECL)
+    world_value(
+        &rig.home_lot(track).world,
+        TrialTrack::DECL,
+        TrialTrack::WEIGHT.field,
+    )
 }
 
 /// A rig with a main track and a second track, both born in a settings service that the
@@ -110,7 +115,7 @@ fn two_tracks_of(
     for (track, name) in [(main, "main"), (other, "other")] {
         let copies = settings
             .registry_mut()
-            .track_born(track, Some(key(name)), None);
+            .track_born(track, Some(name_key(name)), None);
         install_copies(&mut rig, track, copies);
     }
     for entry in entries {
@@ -344,15 +349,14 @@ fn global_version_dated_for_each_track() {
         assert_eq!(in_main.len(), 1);
         assert_eq!(in_main.first().map(|(_, at)| *at), main_next);
         assert_ne!(main_next, Some(TickIndex(1)));
-        let lot = rig.home_lot(other);
-        let mut pause = SettingValue::Empty;
-        let read = lot
-            .world
-            .with_settings(FrameReloadSettings::DECL, &mut |copy, _| {
-                pause = copy.read(FrameReloadSettings::MAX_PAUSE_STEPS.field);
-            });
-        assert!(matches!(read, Ok(true)));
-        assert_eq!(pause, SettingValue::Unsigned(5));
+        assert_eq!(
+            world_value(
+                &rig.home_lot(other).world,
+                FrameReloadSettings::DECL,
+                FrameReloadSettings::MAX_PAUSE_STEPS.field
+            ),
+            SettingValue::Unsigned(5)
+        );
     });
 }
 

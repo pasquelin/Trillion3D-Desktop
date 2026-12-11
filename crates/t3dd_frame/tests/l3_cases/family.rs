@@ -6,6 +6,7 @@
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
+use t3dd_settings::test_support::name_key;
 
 use t3dd_base::{PERMILLE, TrackId};
 use t3dd_ecs::{
@@ -19,12 +20,12 @@ use t3dd_frame::family::{
 use t3dd_frame::settings::FrameFamilySettings;
 use t3dd_frame::step::{StepSystem, StepTemplate};
 use t3dd_frame::test_support::declare_test_family;
-use t3dd_settings::{FieldIndex, SettingSetValue, SettingValue};
+use t3dd_settings::{SettingSetValue, SettingValue};
 
 use super::trial::{
     Mark, TestSettings, add_track_in, core, play, trial_world, trial_world_with_l1d,
 };
-use crate::l2_common::settings::{TrialTrack, key};
+use crate::l2_common::settings::TrialTrack;
 use crate::l2_common::{Rig, STEP_120, locked, within};
 
 /// What the systems of the families saw: their name, the step, the pass, their share.
@@ -106,7 +107,7 @@ fn family(text: &str, cadence: FamilyCadence, passes: Option<FamilyPasses>) -> F
     if let Err(error) = declare_test_family(
         &mut families,
         t3dd_base::ModuleName("trial"),
-        key(text),
+        name_key(text),
         cadence,
         passes,
     ) {
@@ -220,7 +221,7 @@ fn family_substeps_run_n_times() {
 
 /// The passes of the family `trial_setting`: the value of the set of the tests.
 fn passes_of(copy: &dyn SettingSetValue) -> Option<u32> {
-    match copy.read(FieldIndex(0)) {
+    match copy.read(TrialTrack::WEIGHT.field) {
         SettingValue::Unsigned(passes) => u32::try_from(passes).ok(),
         _ => None,
     }
@@ -345,7 +346,7 @@ fn family_duplicate_refused() {
     let again = declare_test_family(
         &mut declared,
         t3dd_base::ModuleName("trial"),
-        key("trial_once"),
+        name_key("trial_once"),
         FamilyCadence::OneIn(count(2)),
         None,
     );
@@ -374,7 +375,7 @@ fn family_duplicate_refused() {
         ),
     ] {
         let declared_now = declared.declare(SystemFamily {
-            name: key(name),
+            name: name_key(name),
             cadence: FamilyCadence::EveryStep,
             default_budget: t3dd_settings::KeyDefault {
                 value: t3dd_settings::SettingType::to_value(&budget),

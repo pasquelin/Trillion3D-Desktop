@@ -176,7 +176,7 @@ fn paused_run_never_opens_step() {
         assert!(lot.mailbox.is_empty());
         assert_eq!(lot.returns.len(), 1);
         assert_eq!(
-            world_value(&lot.world, TrialTrack::DECL),
+            world_value(&lot.world, TrialTrack::DECL, TrialTrack::WEIGHT.field),
             SettingValue::Unsigned(9)
         );
         assert!(matches!(
@@ -395,7 +395,11 @@ fn lot_without_step_feeds_no_action() {
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         assert_eq!(
-            world_value(&rig.home_lot(track).world, TrialTrack::DECL),
+            world_value(
+                &rig.home_lot(track).world,
+                TrialTrack::DECL,
+                TrialTrack::WEIGHT.field
+            ),
             SettingValue::Unsigned(7),
             "a lot of no step ran"
         );

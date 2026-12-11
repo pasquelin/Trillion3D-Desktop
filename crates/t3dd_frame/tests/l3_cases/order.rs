@@ -5,6 +5,7 @@
 //! phase unknown is said before any constraint; a family of several passes holds in one phase.
 
 use core::num::NonZeroU32;
+use t3dd_settings::test_support::name_key;
 
 use t3dd_ecs::{EcsError, Query, system};
 use t3dd_frame::family::{Families, FamilyCadence, StepQuota, codes as family_codes};
@@ -14,7 +15,6 @@ use t3dd_frame::track::FrameError;
 use t3dd_tasks::OrderConstraint;
 
 use super::trial::{Mark, STRAY, core, trial_world};
-use crate::l2_common::settings::key;
 use crate::l2_common::within;
 
 #[system(module = "trial", family = "trial_order")]
@@ -74,7 +74,7 @@ fn families() -> Families {
         let declared = declare_test_family(
             &mut families,
             t3dd_base::ModuleName("trial"),
-            key(name),
+            name_key(name),
             FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(1)),
             None,
         );

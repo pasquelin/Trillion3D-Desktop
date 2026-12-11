@@ -6,6 +6,7 @@ use core::num::NonZeroU32;
 use core::ops::RangeInclusive;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
+use t3dd_settings::test_support::name_key;
 
 use t3dd_base::{FrameIndex, HostKind, HostProfile, ModuleName, NanoDuration, Rate};
 use t3dd_frame::clock::SimSpeed;
@@ -471,7 +472,7 @@ fn phase_master_refuses_a_text_that_is_no_key() {
 #[test]
 fn phase_master_chooses_the_master_stage() {
     within(|| {
-        let side = crate::l2_common::settings::key("side");
+        let side = name_key("side");
         for (named, side_leads) in [(MAIN_OUTPUT, false), (side, true)] {
             let sets = FrameConductorSettings {
                 output: FrameOutputSettings {

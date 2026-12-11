@@ -35,6 +35,7 @@ mod l4_common;
 mod trial;
 
 use std::sync::{Arc, Mutex};
+use t3dd_settings::test_support::name_key;
 
 use t3dd_alloc::FrameBuffer;
 use t3dd_base::{NanoDuration, Rate, RateAnchor, TickIndex};
@@ -55,13 +56,13 @@ use t3dd_frame::settings::{
 use t3dd_frame::step::{STEP_RESOURCES, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_settings::{
-    CpuLevel, DefaultRule, FactSet, FactValue, FactView, FieldIndex, PublishTarget, SettingSetDecl,
+    CpuLevel, DefaultRule, FactSet, FactValue, FactView, PublishTarget, SettingSetDecl,
     SettingValue,
 };
 use t3dd_tasks::ExclusiveOutcome;
 
 use drift::{DRIFT, DRIFT_TYPES, Drift};
-use l2_common::settings::{TrialOutput, TrialSettings, TrialTrack, key};
+use l2_common::settings::{TrialOutput, TrialSettings, TrialTrack};
 use l2_common::{MS, Rig, TestStage, graph_of, locked, within};
 use l4_common::{TRACK, account};
 
@@ -156,7 +157,7 @@ fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
 fn weight(settings: &SlotSettings, rank: usize) -> Option<SettingValue> {
     settings
         .advanced(rank)
-        .map(|(_, copy)| copy.read(FieldIndex(0)))
+        .map(|(_, copy)| copy.read(TrialTrack::WEIGHT.field))
 }
 
 #[test]
@@ -486,7 +487,7 @@ fn seen_by(views: usize) -> Vec<Vec<StepSeen>> {
         let mut stage = TestStage::new(graph, 120, start);
         stage.every_step = true;
         stage.catch_up = true;
-        let _ = rig.add_stage(key(&format!("view_{view}")), stage);
+        let _ = rig.add_stage(name_key(&format!("view_{view}")), stage);
     }
     for ms in 0..VIEW_MS {
         rig.settle(start.saturating_add(NanoDuration(ms * MS)));

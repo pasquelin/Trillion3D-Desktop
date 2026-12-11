@@ -29,6 +29,7 @@ mod trial;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use t3dd_settings::test_support::name_key;
 
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::CallRequest;
@@ -51,7 +52,7 @@ use t3dd_settings::SettingSetDecl;
 use t3dd_settings::SettingValue;
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, GraphSlot};
 
-use l2_common::settings::{TrialSettings, TrialTrack, key};
+use l2_common::settings::{TrialSettings, TrialTrack};
 use l2_common::{
     ImageProbe, Lift, MS, Rig, STEP_120, TestStage, graph_of, idle_service, locked, within,
 };
@@ -255,7 +256,7 @@ fn add_view_drawn(
     stage.every_step = every_step;
     stage.rule = rule;
     let stalled = Arc::clone(&stage.stalled);
-    let output = rig.add_stage(key(name), stage);
+    let output = rig.add_stage(name_key(name), stage);
     // The graph went to the conductor, in a slot it holds.
     let Some(graph) = rig.conductor.output_graph(output) else {
         panic!("the view holds its graph");

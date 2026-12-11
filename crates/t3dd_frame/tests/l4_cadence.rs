@@ -19,6 +19,7 @@ mod l2_common;
 mod l4_common;
 
 use core::num::NonZeroU32;
+use t3dd_settings::test_support::name_key;
 
 use t3dd_alloc::FrameBuffer;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex};
@@ -38,7 +39,7 @@ use t3dd_settings::{
 };
 
 use l2_common::facts::session_write;
-use l2_common::settings::{TrialSettings, key};
+use l2_common::settings::TrialSettings;
 use l4_common::{TRACK, account, close_step, member_record};
 
 /// The period of a display at `hz` images per second, in nanoseconds, rounded.
@@ -672,7 +673,7 @@ fn cadence_allocates_nothing_once_warm() {
 /// it, if any, is applied: whether it held one.
 fn image_start(copies: &mut PublishedCopies, version: &mut SettingsVersion, name: &str) -> bool {
     copies.clear_changed();
-    let Some(mut delta) = version.take_delta(PublishTarget::Output(key(name))) else {
+    let Some(mut delta) = version.take_delta(PublishTarget::Output(name_key(name))) else {
         return false;
     };
     copies.apply_delta(&mut delta);

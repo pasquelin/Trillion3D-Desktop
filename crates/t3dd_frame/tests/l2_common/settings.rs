@@ -3,9 +3,10 @@
 //! by the module `trial`, under the domains `trial.track` and `trial.output`: the directory of
 //! the modules of the tests is empty, so the registry takes any domain from its module.
 
-use t3dd_base::{NameKey, TrackId};
+use t3dd_base::TrackId;
 use t3dd_ecs::World;
 use t3dd_reflect::Reflect;
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{
     FieldIndex, PublishedCopies, SettingSetDecl, SettingValue, Settings, SettingsBatch,
     SettingsEntry, SettingsRegistry, SettingsVersion, VersionOut,
@@ -33,11 +34,6 @@ pub struct TrialOutput {
     #[setting(default = 0, machine = none, origin = "reasoning: a value of the tests",
               scope = output, sources = "project, session", writer = author)]
     rate: u32,
-}
-
-/// A key of a name, known to be valid.
-pub fn key(text: &str) -> NameKey {
-    NameKey::new(text).unwrap_or_else(|error| panic!("{text}: {error:?}"))
 }
 
 /// The registry of the tests, and what it needs to make versions.
@@ -73,19 +69,30 @@ impl TrialSettings {
         self.invocation += 1;
         let entry = make(self.registry.decl_index(), self.invocation);
         self.batch.push(self.invocation, entry);
+        self.apply_pending()
+    }
+
+    /// Applies what waits, without a new entry (a value imposed on a world): the version it
+    /// makes, or what the registry answered.
+    pub fn apply_pending(&mut self) -> Result<SettingsVersion, String> {
         self.registry
             .apply_batch(&mut self.batch, &mut self.out)
             .ok_or_else(|| format!("{:?}", self.out.replies))
     }
 
+    /// The registry itself, for what the envelope does not say (a value imposed on a world).
+    pub fn registry_mut(&mut self) -> &mut SettingsRegistry {
+        &mut self.registry
+    }
+
     /// The world of `track` is born, named `name`.
     pub fn track_born(&mut self, track: TrackId, name: &str) -> PublishedCopies {
-        self.registry.track_born(track, Some(key(name)), None)
+        self.registry.track_born(track, Some(name_key(name)), None)
     }
 
     /// The output stage `name` is born: its copies.
     pub fn output_born(&mut self, name: &str) -> PublishedCopies {
-        self.registry.output_born(key(name))
+        self.registry.output_born(name_key(name))
     }
 
     /// Writes `value` to the setting `name` (with its address), in the session: the version.
@@ -105,21 +112,22 @@ impl TrialSettings {
     }
 }
 
-/// The value a set of the tests holds in `copies`.
-pub fn value_of(copies: &PublishedCopies, set: &'static SettingSetDecl) -> SettingValue {
+/// The value of the field `field` of `set` in `copies`; empty when they do not hold the set.
+pub fn value_of(
+    copies: &PublishedCopies,
+    set: &'static SettingSetDecl,
+    field: FieldIndex,
+) -> SettingValue {
     copies
         .get(set)
-        .map_or(SettingValue::Empty, |set| set.read(FieldIndex(0)))
+        .map_or(SettingValue::Empty, |set| set.read(field))
 }
 
-/// The value of the first field of `set` in the copies `world` holds, which must hold the set.
-pub fn world_value(world: &World, set: &'static SettingSetDecl) -> SettingValue {
+/// The value of the field `field` of `set` in the copies `world` holds; empty when it holds no
+/// copy of the set (or lends none), as `value_of` is for copies: a test that awaits a value
+/// fails on the empty one.
+pub fn world_value(world: &World, set: &'static SettingSetDecl, field: FieldIndex) -> SettingValue {
     let mut value = SettingValue::Empty;
-    let read = world.with_settings(set, &mut |copy, _| value = copy.read(FieldIndex(0)));
-    assert!(
-        matches!(read, Ok(true)),
-        "the world holds the set {}: {read:?}",
-        set.type_name
-    );
+    let _ = world.with_settings(set, &mut |copy, _| value = copy.read(field));
     value
 }

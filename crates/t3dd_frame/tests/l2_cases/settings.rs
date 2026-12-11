@@ -5,6 +5,7 @@
 use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::Arc;
+use t3dd_settings::test_support::name_key;
 
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::{ClockMode, StepMode};
@@ -12,7 +13,6 @@ use t3dd_frame::conductor::{FrameSettings, LockstepPhase, MAIN_OUTPUT};
 use t3dd_frame::settings::FrameMailboxSettings;
 use t3dd_frame::track::TrackState;
 
-use crate::l2_common::settings::key;
 use crate::l2_common::{
     ImageProbe, Lift, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service,
     image_graph, locked, main_service, service_lots, spec, wait_for, within,
@@ -729,7 +729,7 @@ fn a_main_track_held_for_its_service_never_holds_the_image_back() {
         recording.every_step = true;
         recording.stalled.store(true, Ordering::Release);
         let stalled = Arc::clone(&recording.stalled);
-        rig.add_stage(key("recording"), recording);
+        rig.add_stage(name_key("recording"), recording);
         // The turns go on until every slot waits for the recording.
         let mut now = start.0;
         while rig
@@ -812,7 +812,7 @@ fn a_lot_of_settings_alone_takes_no_slot() {
         let graph = image_graph(&rig.scheduler, &wall_images);
         let wall = TestStage::new(graph, 120, start);
         wall.stalled.store(true, Ordering::Release);
-        let wall = rig.add_stage(key("wall"), wall);
+        let wall = rig.add_stage(name_key("wall"), wall);
         let ring = |rig: &Rig| {
             rig.conductor.ring(track).map(|ring| {
                 (
