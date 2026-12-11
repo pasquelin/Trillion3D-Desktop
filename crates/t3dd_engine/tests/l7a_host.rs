@@ -497,22 +497,32 @@ fn build_settings_read_and_refused_on_write() {
     );
 }
 
+/// A host without frames whose project writes `idle` for its workers of service: under the
+/// systems of Apple, the floor of the class (`task.service_class_floor`, `ordonnanceur.md`
+/// amendment 64), which holds for every kind of host there, lifts them to `economy`; elsewhere
+/// the class written is the class asked. Fault seen failing: the floor read from whether the
+/// host plays images — a host of the kind tool kept `idle`.
 #[test]
-fn a_host_without_frames_puts_no_worker_of_service_at_the_lowest_class() {
+fn a_host_without_frames_lifts_a_written_idle_to_the_floor() {
     let _alone = alone();
-    let project = Project::new(None);
+    let project = Project::new(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_class\" = \"idle\"\n",
+    ));
     let mut host = project.launch(&[], &[]);
-    let (class, _) = get(&mut host, "task.service_class");
-    assert_ne!(class, "\"idle\"", "the rule of a host of the kind tool");
     let listed = call(&mut host, "task.thread.list", "{}");
     let listed = json(&host, &listed);
-    let service = service_classes_requested(&listed);
+    let service = service_classes_requested(&listed).unwrap_or_else(|said| panic!("{said}"));
     assert!(
         !service.is_empty(),
         "the host has workers of service: {listed}"
     );
+    let lifted = if cfg!(target_vendor = "apple") {
+        "economy"
+    } else {
+        "idle"
+    };
     assert!(
-        service.iter().all(|requested| requested != "idle"),
+        service.iter().all(|requested| requested == lifted),
         "{service:?}"
     );
 }
