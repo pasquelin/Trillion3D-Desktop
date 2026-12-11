@@ -819,9 +819,9 @@ fn a_call_to_a_track_being_removed_is_answered() {
 /// wait behind it.
 static SERVICE_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// A track born just after a removal never has its table of commands closed by the leavings of
-/// the track removed, let go late: the place of the track removed stays reserved until they are
-/// let go, so no birth takes it before (`frame.md` amendment 46).
+/// A track born at the place of a track just removed never has its table of commands closed by
+/// the leavings of the track removed, let go late: they close the table only in its own
+/// generation, and the track born opened another (`frame.md` amendment 46).
 #[test]
 fn a_track_born_after_a_removal_is_never_closed_by_it() {
     within_alone(|| {
@@ -881,9 +881,10 @@ fn a_track_born_after_a_removal_is_never_closed_by_it() {
             &mut super::global::calls_source(),
             t3dd_command::CallRequest::json("tally.digit.add", r#"{"digit": 1}"#).on(born),
         );
+        assert_eq!(born, track, "born at the place of the track removed");
         assert!(
             matches!(ticket, t3dd_command::CallTicket::Queued(_)),
-            "the table of the track born {born} is open (the track removed was {track})"
+            "the table of the track born {born} is open"
         );
     });
 }

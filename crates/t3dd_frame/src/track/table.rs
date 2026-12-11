@@ -136,7 +136,9 @@ impl SimTrack {
 /// steady state, counted (`growths`). `frame.tracks.limit` guards against a loop that would
 /// create worlds without end; it changes while the table runs, within the identifiers a
 /// track may have (`u16::MAX` tracks). A track's identifier is its place in the table; the
-/// place of a removed track is given to the next one added.
+/// place of a removed track is free at once, given to the next one added: what the removed track
+/// leaves acts later only in the generation of its own table of commands, never on the track born
+/// at its place (`docs/design/frame.md` amendment 46).
 #[derive(Debug)]
 pub struct TrackTable {
     tracks: Vec<Option<SimTrack>>,
@@ -158,8 +160,7 @@ impl TrackTable {
         );
         Self {
             tracks: Vec::with_capacity(initial),
-            // A place reserved per place of the table at most: never grown but with the table.
-            reserved: Vec::with_capacity(initial),
+            reserved: Vec::new(),
             live: 0,
             limit,
             groups: Vec::new(),
@@ -239,36 +240,11 @@ impl TrackTable {
         }
     }
 
-    /// Gives the list of the places reserved the room of every place of the table, so that
-    /// keeping a place (`vacate`) allocates nothing: called off the steady state, as the table
-    /// grows.
-    pub(crate) fn reserve_place_room(&mut self) {
-        let room = self.tracks.capacity().saturating_sub(self.reserved.len());
-        self.reserved.reserve_exact(room);
-    }
-
-    /// Removes the track `id` and keeps its place reserved, still counted against the limit:
-    /// given to no other track until it is released (`release`), once what the track leaves is
-    /// let go (`docs/design/frame.md` amendment 46). Its group, if any, is dissolved. Nothing
-    /// allocated: the reserved places have the room of the table.
-    pub fn vacate(&mut self, id: TrackId) -> Option<SimTrack> {
-        let track = self.take_out(id)?;
-        self.reserved.push(id);
-        Some(track)
-    }
-
     /// Removes the track `id`; its group, if any, is dissolved, and the other tracks of
     /// the group are alone again.
     pub fn remove(&mut self, id: TrackId) -> Option<SimTrack> {
-        let track = self.take_out(id)?;
-        self.live -= 1;
-        Some(track)
-    }
-
-    /// Takes the track `id` out of its place, its group, if any, dissolved: what `remove` and
-    /// `vacate` share, each then saying what becomes of the place.
-    fn take_out(&mut self, id: TrackId) -> Option<SimTrack> {
         let mut track = self.tracks.get_mut(usize::from(id.to_raw()))?.take()?;
+        self.live -= 1;
         if let Some(group) = track.group.take() {
             self.dissolve_group(group);
         }

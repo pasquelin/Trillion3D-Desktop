@@ -193,9 +193,10 @@ pub trait ServiceSource {
         let _ = track;
     }
 
-    /// The track `track` was removed (`frame.md` amendment 46): its world is let go on a worker of
-    /// the background, its place is free. Once per track removed, at the cycle that removes it;
-    /// nothing by default.
+    /// The track `track` was removed (`frame.md` amendment 46): its place is free at once, for a
+    /// track born after; its world is let go, and the calls it held answered, on a worker of the
+    /// background, in the generation of its table only. Once per track removed, at the cycle that
+    /// removes it; nothing by default.
     fn track_removed(&mut self, track: TrackId) {
         let _ = track;
     }

@@ -103,53 +103,17 @@ enum Blocked {
 
 /// What a track removed leaves, let go where it is dropped — on a worker of the background, or
 /// on the conductor when the background refuses it (`frame.md` amendment 46): the calls its
-/// table of commands holds and the reads of its world are answered first (`close_for_good`),
-/// then its graphs bound to its world are dropped (its graph of steps, of service, the one kept
-/// for a mode, and the others, rare, in a list made only when there are some), then its entry,
-/// its world and its rings.
+/// table of commands holds and the reads of its world are answered first (`close_for_good`, in
+/// the generation of that table only: a track born at its place since keeps its own), then its
+/// graphs bound to its world are dropped (its graph of steps, of service, the one kept for a
+/// mode, and the others, rare, in the list made when the track was added), then its entry, its
+/// world and its rings.
 struct Departed {
     step: Option<BoundGraph>,
     service: Option<BoundGraph>,
     kept: Option<BoundGraph>,
     more: Vec<BoundGraph>,
     entry: TrackEntry,
-    /// Last: dropped once everything above is let go, it gives the place of the track back.
-    _left: DepartureLeft,
-}
-
-/// The places of the tracks removed whose leavings are let go (`Departed`), which the conductor
-/// gives back to its table at its next cycle (`frame.md` amendment 46): until then a place stays
-/// reserved, and no track born takes it, so that a late closing of the table of the commands of
-/// the track before never closes the table of a track born at its place. One bit per number of
-/// a track and one flag, made once with the conductor: no allocation, no lock.
-pub(crate) struct Departures {
-    left: t3dd_collections::AtomicBitSet,
-    any: AtomicBool,
-}
-
-impl Departures {
-    fn new() -> Self {
-        Self {
-            left: t3dd_collections::AtomicBitSet::with_capacity(TrackId::NUMBERS),
-            any: AtomicBool::new(false),
-        }
-    }
-}
-
-/// Says, as it drops, that the leavings of the track `place` are let go.
-struct DepartureLeft {
-    place: TrackId,
-    departures: Arc<Departures>,
-}
-
-impl Drop for DepartureLeft {
-    fn drop(&mut self) {
-        let _ = self
-            .departures
-            .left
-            .raise(usize::from(self.place.to_raw()), Ordering::Release);
-        self.departures.any.store(true, Ordering::Release);
-    }
 }
 
 impl Drop for Departed {
@@ -1002,8 +966,6 @@ pub struct FrameConductor {
     /// The tracks whose removal was accepted and that are not removed yet: one comparison per
     /// cycle while none is (`frame.md` amendment 46).
     removing: u32,
-    /// The places of the tracks removed whose leavings are let go, to give back to the table.
-    departures: Arc<Departures>,
     /// The tracks removed whose values node S2 of the next lot of the main track takes out of the
     /// registry of the settings: its room reserved when a removal is accepted.
     removed: Vec<TrackId>,
@@ -1382,7 +1344,6 @@ impl FrameConductor {
             resting: 0,
             rest: Rest::new(wake),
             removing: 0,
-            departures: Arc::new(Departures::new()),
             removed: Vec::with_capacity(settings.tracks_initial),
         };
         // The hook of end of the lots of steps: a step a failed run leaves is closed
@@ -2354,8 +2315,6 @@ impl FrameConductor {
         reserve_total(&mut self.reloaded, reloads_for(tracks));
         // The tracks removed whose values node S2 takes out: never more than the table holds.
         reserve_total(&mut self.removed, tracks);
-        // The places a track removed keeps reserved: never more than the table holds.
-        self.tracks.reserve_place_room();
         self.slots_target = self.image_slots();
         if let Some(load) = self.main_load.as_deref_mut() {
             load.reserve_for(self.owners_target, tracks);
@@ -3614,11 +3573,6 @@ impl FrameConductor {
             // home. One comparison per cycle while none is.
             self.finish_removals(scheduler, services);
         }
-        if self.departures.any.load(Ordering::Acquire) {
-            // The leavings of tracks removed let go: their places free again. One atomic read
-            // per cycle while none is.
-            self.free_departed_places();
-        }
         // A track added, born from a lot just taken back, or the table lent since the last
         // cycle: the tracks awake counted again, so that the images of this cycle read the
         // count, whoever drives the conductor. No track is added later in the cycle.
@@ -3990,7 +3944,7 @@ impl FrameConductor {
         // scheduler says a slot busy an instant (a worker that ended its last run may still hold
         // it): that slot is given back at a later cycle (`graphs_to_release`). The graph of steps
         // and of service, and the one kept for a mode, in places of their own; the other graphs,
-        // rare, in a list made only when there are some.
+        // rare, in the list made when the track was added (`TrackEntry::leaving`).
         let mut graphs = [None, None];
         // The room of its other graphs, made when it was added: nothing allocated here.
         let mut more = core::mem::take(&mut entry.leaving);
@@ -4011,8 +3965,9 @@ impl FrameConductor {
         let [step, service] = graphs;
         let kept = entry.step_kept.take();
         // Its group, if any, is dissolved; the tracks awake are counted again this cycle. Its
-        // place stays reserved until what it leaves is let go (`Departures`).
-        let _gone = self.tracks.vacate(track);
+        // place is free at once: what it leaves acts later only in its own generation of the
+        // table of commands (`TrackCommands`), never on a track born at its place.
+        let _gone = self.tracks.remove(track);
         self.removed.push(track);
         self.touched.track(track);
         self.lockstep_recount = true;
@@ -4024,10 +3979,6 @@ impl FrameConductor {
             kept,
             more,
             entry,
-            _left: DepartureLeft {
-                place: track,
-                departures: Arc::clone(&self.departures),
-            },
         };
         if let Err(refused) = scheduler.spawn_boxed(
             Band::Service,
@@ -4044,29 +3995,6 @@ impl FrameConductor {
             );
         }
         services.track_removed(track);
-    }
-
-    /// Gives back to the table the place of each track removed whose leavings are let go: a
-    /// walk of the words of the places of the table only, when one was let go.
-    fn free_departed_places(&mut self) {
-        self.departures.any.store(false, Ordering::Release);
-        let words = self.departures.left.words();
-        let walked = &words[..self
-            .tracks
-            .capacity()
-            .div_ceil(t3dd_collections::WORD_BITS)
-            .min(words.len())];
-        for (at, word) in walked.iter().enumerate() {
-            if word.load(Ordering::Relaxed) == 0 {
-                continue;
-            }
-            let bits = word.take(Ordering::Acquire);
-            for number in t3dd_collections::WordOnes::new(bits, at * t3dd_collections::WORD_BITS) {
-                if let Ok(raw) = u16::try_from(number) {
-                    self.tracks.release(TrackId::from_raw(raw));
-                }
-            }
-        }
     }
 
     /// Whether `track` is at home: no lot in flight, its input here.
