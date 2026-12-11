@@ -2094,7 +2094,7 @@ impl Registry {
                 }
                 // Against the end of the boundary, which reads the queue then looks at this
                 // list, and against the closing for good, which writes the word `state` of the
-                // track then empties this list (`close_state`): one of the two sees the other. Room
+                // track (`close_state`) then empties this list (`wake_every_end_waiting_room`): one of the two sees the other. Room
                 // made already, or the track closed, the job takes itself up again — closed, its
                 // end finds no track and ends that no track is open.
                 fence(Ordering::SeqCst);

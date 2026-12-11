@@ -299,8 +299,8 @@ impl TrackBoundary {
 
     /// Closes the table of the commands of the track for good, its track removed
     /// (`docs/design/frame.md` amendment 46): every call it holds, every call still in its
-    /// inbound queue and every read of `world` still pending answers that no track is open, the
-    /// reads finished go out (`Registry::close_track_for_good`). Nothing for a track whose graph
+    /// inbound queue and every read of `world` still pending answers that its track closed
+    /// (`command.unavailable`), the reads finished go out (`Registry::close_track_for_good`). Nothing for a track whose graph
     /// of steps plays no command. Off the frame and off the thread of the conductor: it
     /// allocates a message per call answered.
     pub(crate) fn close_for_good(&mut self, world: &World) {
