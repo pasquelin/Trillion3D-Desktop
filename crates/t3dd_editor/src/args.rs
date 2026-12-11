@@ -126,6 +126,10 @@ Options:
                      entity by the list and by the view, check every image, then close (exit
                      code 0 if every check passed); the mouse and keys of a person are ignored
                      meanwhile
+  --host-restart-factor <n>
+                     how many times the stop of the host of the engine the editor waits for it to
+                     end before it starts another on another project (the setting
+                     editor.engine_host.restart_wait_factor, default 4)
   --host-stop-margin <ms>
                      what the editor waits at its close for the stop of the host of the engine,
                      besides its budget for the files of the person (the setting
@@ -321,27 +325,41 @@ impl Options {
         self.project != self.launch_project()
     }
 
-    /// The margin of the stop of the host of the engine, in milliseconds: as the command line gives
-    /// `editor.engine_host.stop_margin_ms`, the last one given, else its declared default.
-    pub(crate) fn host_stop_margin_ms(&self) -> u32 {
+    /// The number the command line gives the setting `name` of the host of the editor
+    /// (`editor.engine_host.*`, read before the host answers), the last one given as the host reads
+    /// its command line, else `default`, its declared default.
+    fn given_number(&self, name: &str, default: u32) -> u32 {
         self.given
             .iter()
-            .rfind(|(name, _)| *name == "editor.engine_host.stop_margin_ms")
+            .rfind(|(given, _)| *given == name)
             .and_then(|(_, words)| words.parse().ok())
-            .unwrap_or(crate::settings::EngineHostSettings::STOP_MARGIN_MS_DEFAULT)
+            .unwrap_or(default)
     }
 
-    /// How long the editor waits for the host of the engine: as the command line gives
-    /// `editor.engine_host.start_wait_ms`, else its declared default; read before the host answers.
+    /// The margin of the stop of the host of the engine, in milliseconds
+    /// (`editor.engine_host.stop_margin_ms`).
+    pub(crate) fn host_stop_margin_ms(&self) -> u32 {
+        self.given_number(
+            "editor.engine_host.stop_margin_ms",
+            crate::settings::EngineHostSettings::STOP_MARGIN_MS_DEFAULT,
+        )
+    }
+
+    /// How many times its budget of stop the editor waits for the host it stops to start another
+    /// (`editor.engine_host.restart_wait_factor`).
+    pub(crate) fn host_restart_factor(&self) -> u32 {
+        self.given_number(
+            "editor.engine_host.restart_wait_factor",
+            crate::settings::EngineHostSettings::RESTART_WAIT_FACTOR_DEFAULT,
+        )
+    }
+
+    /// How long the editor waits for the host of the engine (`editor.engine_host.start_wait_ms`).
     pub(crate) fn host_wait(&self) -> std::time::Duration {
-        // The last one given, as the host reads its command line.
-        let ms = self
-            .given
-            .iter()
-            .rfind(|(name, _)| *name == "editor.engine_host.start_wait_ms")
-            .and_then(|(_, words)| words.parse().ok())
-            .unwrap_or(crate::settings::EngineHostSettings::START_WAIT_MS_DEFAULT);
-        std::time::Duration::from_millis(u64::from(ms))
+        std::time::Duration::from_millis(u64::from(self.given_number(
+            "editor.engine_host.start_wait_ms",
+            crate::settings::EngineHostSettings::START_WAIT_MS_DEFAULT,
+        )))
     }
 
     /// The font the command line gives, as it gave it: what the fonts are read with while the host
@@ -553,6 +571,11 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                     .next()
                     .ok_or_else(|| format!("{name} needs a path"))?;
                 return Ok(Parsed::Bundle(PathBuf::from(path)));
+            }
+            "--host-restart-factor" => {
+                let range = crate::settings::EngineHostSettings::RESTART_WAIT_FACTOR_RANGE;
+                let factor = within(&name, arguments.next(), &range)?;
+                options.give("editor.engine_host.restart_wait_factor", factor);
             }
             "--host-stop-margin" => {
                 let range = crate::settings::EngineHostSettings::STOP_MARGIN_MS_RANGE;

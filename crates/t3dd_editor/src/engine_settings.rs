@@ -521,14 +521,13 @@ impl EngineSettings {
     }
 
     /// The budget of the stop of the host for the files of the person
-    /// (`engine.stop.user_files_budget_ms`), and the margin of the editor for the rest of its stop
-    /// (`editor.engine_host.stop_margin_ms`), each once the host gave it.
+    /// (`engine.stop.user_files_budget_ms`), once the window read it; the margin of the editor for
+    /// the rest of its stop is read on its command line (`Options::host_stop_margin_ms`).
     pub(crate) fn stop_budget_ms(&self) -> Option<u32> {
-        let read = |name: &str| match self.value(self.key(name)?)? {
+        match self.value(self.key(STOP_BUDGET)?)? {
             SettingValue::Unsigned(value) => u32::try_from(*value).ok(),
             _ => None,
-        };
-        read(STOP_BUDGET)
+        }
     }
 
     /// Whether a host serves the editor and its schema has not come yet: the lines of the engine
@@ -865,7 +864,8 @@ impl EngineSettings {
         let changed = link.changed_topic();
         while let Some(read) = link.read_events() {
             lost |= !read.gaps.is_empty();
-            if read.events.is_empty() {
+            // Read until a page holds neither an event nor a loss.
+            if read.events.is_empty() && read.gaps.is_empty() {
                 break;
             }
             for record in &read.events {
@@ -1747,8 +1747,6 @@ mod tests {
     /// key, none today; the first module that declares one gives it its line.
     const KEYS_OF_NONE: [&str; 1] = ["frame.family.*.budget_permille"];
 
-    /// What another caller writes while the window is open shows in it, by `setting.changed`.
-    /// Fault caught: a window that does not follow the other writers.
     /// A burst of writes of another caller that overflows the events the window follows: the
     /// window reads them all, or reads the values again, and its line ends on the last value.
     /// Fault caught: a reading of the events that stops on a short page while events still wait
@@ -1793,6 +1791,8 @@ mod tests {
     /// Fixed (structure): long past the interval the host sorts its events at.
     const SORTED_MS: u64 = 200;
 
+    /// What another caller writes while the window is open shows in it, by `setting.changed`.
+    /// Fault caught: a window that does not follow the other writers.
     #[test]
     fn an_agent_write_shows_in_the_open_window() {
         let mut turn = host_turn();

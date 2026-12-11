@@ -263,8 +263,7 @@ pub(crate) struct HostEnd {
     thread: Option<std::thread::JoinHandle<()>>,
     /// Disconnected when the body of the thread ends: what its end waits on, woken at once.
     done: Receiver<()>,
-    /// None: waited for until it ends.
-    bound: Option<Duration>,
+    bound: Duration,
 }
 
 impl HostEnd {
@@ -272,12 +271,45 @@ impl HostEnd {
     fn tell(&mut self) {
         self.stop = None;
     }
+
+    /// Its end waited for within `bound` from now on.
+    pub(crate) fn bounded(mut self, bound: Duration) -> Self {
+        self.bound = bound;
+        self
+    }
+
+    /// Stops the host and waits for its thread within its bound; whether it ended (joined). Past
+    /// the bound, the thread is left to the end of the program, and said.
+    pub(crate) fn finish(mut self) -> bool {
+        self.end()
+    }
+
+    /// What [`Self::finish`] does, once.
+    fn end(&mut self) -> bool {
+        self.tell();
+        let Some(thread) = self.thread.take() else {
+            return true;
+        };
+        if matches!(
+            self.done.recv_timeout(self.bound),
+            Err(RecvTimeoutError::Disconnected)
+        ) {
+            let _ = thread.join();
+            true
+        } else {
+            eprintln!(
+                "t3dd-editor: the host of the engine did not end within {} ms: left to the end of the program",
+                self.bound.as_millis()
+            );
+            false
+        }
+    }
 }
 
-/// The longest the end of a host that serves is waited for: its budget for the files of the person
-/// (`engine.stop.user_files_budget_ms`, as the host holds it, else its declared default), and
-/// `editor.engine_host.stop_margin_ms` for the rest of its stop, each its declared default until
-/// the host gave it. A write of the file of the player is never cut.
+/// The longest the end of a host is waited for: its budget for the files of the person
+/// (`engine.stop.user_files_budget_ms`, as the window read it, else its declared default), and
+/// `editor.engine_host.stop_margin_ms` for the rest of its stop (as the command line gives it,
+/// else its declared default). A write of the file of the player is never cut.
 pub(crate) fn stop_bound((budget_ms, margin_ms): (Option<u32>, Option<u32>)) -> Duration {
     let budget =
         budget_ms.unwrap_or(t3dd_engine::settings::foundation::DEFAULT_STOP_USER_FILES_BUDGET_MS);
@@ -287,26 +319,7 @@ pub(crate) fn stop_bound((budget_ms, margin_ms): (Option<u32>, Option<u32>)) -> 
 
 impl Drop for HostEnd {
     fn drop(&mut self) {
-        self.tell();
-        let Some(thread) = self.thread.take() else {
-            return;
-        };
-        let ended = match self.bound {
-            Some(bound) => matches!(
-                self.done.recv_timeout(bound),
-                Err(RecvTimeoutError::Disconnected)
-            ),
-            // Until its body ends: nothing is ever sent on this channel.
-            None => self.done.recv().is_err(),
-        };
-        if ended {
-            let _ = thread.join();
-        } else {
-            eprintln!(
-                "t3dd-editor: the host of the engine did not end within {} ms: left to the end of the program",
-                self.bound.unwrap_or_default().as_millis()
-            );
-        }
+        let _ended = self.end();
     }
 }
 
@@ -402,7 +415,7 @@ impl HostStart {
                 stop: Some(stop),
                 thread,
                 done,
-                bound: Some(bound + stop_bound((None, None))),
+                bound: bound + stop_bound((None, None)),
             }),
             wake,
         }
@@ -427,7 +440,7 @@ impl HostStart {
                 let mut end = self.end.take();
                 if let Some(end) = end.as_mut() {
                     end.tell();
-                    end.bound = Some(stop_bound((None, None)));
+                    end.bound = stop_bound((None, None));
                 }
                 return Err(Absent {
                     why: format!(
@@ -443,7 +456,7 @@ impl HostStart {
             Arc::clone(&self.wake),
             self.end.take().map(|mut end| {
                 // Serving: its stop alone is waited for.
-                end.bound = Some(stop_bound((None, None)));
+                end.bound = stop_bound((None, None));
                 end
             }),
         )
@@ -705,24 +718,15 @@ impl EngineHostLink {
             .ok()
     }
 
-    /// [`Self::stop`], the end of the host this link owns waited for within `bounds`: the budget of
-    /// its stop for the files of the person and the margin of the editor, as the host holds them
-    /// ([`stop_bound`]).
-    pub(crate) fn stop_within(mut self, bounds: (Option<u32>, Option<u32>)) {
-        if let Some(end) = self.ending.as_mut() {
-            end.bound = Some(stop_bound(bounds));
-        }
+    /// [`Self::stop`], the end of the host this link owns waited for within `bound` (a multiple of
+    /// [`stop_bound`]); whether it ended.
+    pub(crate) fn stop_within(mut self, bound: Duration) -> bool {
+        let ended = self
+            .ending
+            .take()
+            .is_none_or(|end| end.bounded(bound).finish());
         self.stop();
-    }
-
-    /// [`Self::stop`], the end of the host this link owns waited for until it really ends: the
-    /// host bounds its own writes by `engine.stop.user_files_budget_ms`, so the next host never
-    /// starts while this one writes (a host started again on another project).
-    pub(crate) fn stop_until_ended(mut self) {
-        if let Some(end) = self.ending.as_mut() {
-            end.bound = None;
-        }
-        self.stop();
+        ended
     }
 
     /// Ends the source; and the host when this link owns it, in its order: what the files of the

@@ -2875,6 +2875,15 @@ impl Config {
         None
     }
 
+    /// The page of the line named `name`, if one has it.
+    #[cfg(test)]
+    pub(crate) fn page_of(&self, name: &str) -> Option<PageId> {
+        self.rows
+            .iter()
+            .find(|row| row.name == name)
+            .map(|row| row.page)
+    }
+
     /// Whether a text is being typed in a line: the window is not made again under it.
     pub(crate) fn typing(&self) -> bool {
         self.typing.is_some()
@@ -4176,24 +4185,29 @@ mod tests {
     #[test]
     fn a_line_named_before_the_schema_is_pressed_once_it_came() {
         let mut turn = crate::test_kit::host_turn();
-        let mut link = turn.link();
-        let settings = crate::engine_settings::EngineSettings::of_host(turn.follows());
-        let (_host, mut session) = crate::test_kit::opened_on(settings, 0);
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let name = "editor.tooltip.host";
-        let mut config = window(&session, (&text, &look), PageId::General);
+        // The page `--settings` names for the line, as a person would give it.
+        let page = {
+            let (settings, _link) = turn.settings();
+            let (_host, session) = crate::test_kit::opened_on(settings, 0);
+            let config = window(&session, (&text, &look), PageId::General);
+            config.rows[row_named(&config, name)].page
+        };
+        let mut link = turn.link();
+        let settings = crate::engine_settings::EngineSettings::of_host(turn.follows());
+        let (_host, mut session) = crate::test_kit::opened_on(settings, 0);
+        let mut config = window(&session, (&text, &look), page);
         let kept = config.press_when_ready(name.to_owned(), (&text, &look), &session);
         assert_eq!(kept.as_deref(), Some(name), "kept until the schema comes");
         session.settings.read_schema_now(&mut link);
         let bounds = Rect::new(0, 0, 3000, 2000);
         let mut config = config.in_language(&session, (Language::French, &look, &text), bounds);
-        let page = config.rows[row_named(&config, name)].page;
-        config.show_page(page, (&text, &look));
         let Some(name) = kept else {
             panic!("kept");
         };
-        // Pressed: its line shown whole, nothing kept any more.
+        // Pressed on the page it opened on: its line shown whole, nothing kept any more.
         assert_eq!(
             config.press_when_ready(name, (&text, &look), &session),
             None

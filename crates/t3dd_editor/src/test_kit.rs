@@ -173,6 +173,8 @@ pub(crate) struct TestFolder {
     root: std::path::PathBuf,
     /// The lock of the folder, held while it lives.
     held: Option<std::fs::File>,
+    /// Where the lock lies, beside the folder.
+    lock: std::path::PathBuf,
 }
 
 impl TestFolder {
@@ -184,26 +186,29 @@ impl TestFolder {
             std::process::id(),
             FOLDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
-        // Made under a name no other program removes, held, then given its name at once: a folder
-        // of the tests is never seen without its lock.
-        let making = std::env::temp_dir().join(format!("{MAKING_PREFIX}{name}"));
+        // Its lock first, beside it, out of the folder: no rename of a folder holding an open file
+        // (Windows refuses it), and no moment where the folder is seen without its lock held, so
+        // no race with the cleaning of another program.
+        let lock = lock_of(&name);
+        let held = std::fs::File::create(&lock).and_then(|held| {
+            held.try_lock().map_err(std::io::Error::other)?;
+            Ok(held)
+        });
+        let held = match held {
+            Ok(held) => held,
+            Err(error) => panic!("the folder of a test is held: {error}"),
+        };
         let root = std::env::temp_dir().join(format!("{FOLDER_PREFIX}{name}"));
-        for made in [making.join("project").join("settings"), making.join("user")] {
+        // A folder of an earlier program under the same number of process, left: its lock is ours.
+        let _stale = std::fs::remove_dir_all(&root);
+        for made in [root.join("project").join("settings"), root.join("user")] {
             if let Err(error) = std::fs::create_dir_all(&made) {
                 panic!("the folder of a test is made: {error}");
             }
         }
-        // Held for the life of the folder: no other program of tests removes it meanwhile.
-        let held = std::fs::File::create(making.join(LOCK_FILE)).and_then(|held| {
-            held.try_lock().map_err(std::io::Error::other)?;
-            Ok(held)
-        });
-        let held = match held.and_then(|held| std::fs::rename(&making, &root).map(|()| held)) {
-            Ok(held) => held,
-            Err(error) => panic!("the folder of a test is held: {error}"),
-        };
         let folder = Self {
             root,
+            lock,
             held: Some(held),
         };
         if let Some(text) = project_toml
@@ -260,43 +265,67 @@ impl TestFolder {
 /// Removes the folders of the tests of earlier programs left in the folder of the temporary files:
 /// the host of a program of tests lives until the process ends, and its folder with it.
 fn remove_leftovers() {
-    let own = format!("{FOLDER_PREFIX}{}-", std::process::id());
+    let own = std::process::id().to_string();
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
         return;
     };
     for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if !name.starts_with(FOLDER_PREFIX) || name.starts_with(&own) {
+        let file = entry.file_name();
+        let file = file.to_string_lossy();
+        // A folder of a test, by its name; a folder of the former form, made then renamed, which
+        // held its lock inside.
+        let (name, lock) = if let Some(name) = file.strip_prefix(FOLDER_PREFIX) {
+            (name, lock_of(name))
+        } else if let Some(name) = file.strip_prefix(FORMER_MAKING_PREFIX) {
+            (name, entry.path().join(FORMER_LOCK_FILE))
+        } else if let Some(name) = file.strip_prefix(LOCK_PREFIX) {
+            // A lock whose folder went: removed once free.
+            (name, entry.path())
+        } else {
+            continue;
+        };
+        if name.split('-').next() == Some(own.as_str()) {
             continue;
         }
         // A program of tests still alive holds the lock of each of its folders: never removed. A
-        // folder without its lock is no live program's (a folder is held before it takes its
-        // name). The lock taken is let go before the folder goes (Windows removes no open file).
-        let free = match std::fs::File::open(entry.path().join(LOCK_FILE)) {
-            Ok(lock) => lock.try_lock().is_ok(),
+        // folder without its lock is no live program's (the lock is held before the folder is
+        // made). The lock taken is let go before anything goes (Windows removes no open file).
+        let free = match std::fs::File::open(&lock) {
+            Ok(held) => held.try_lock().is_ok(),
             Err(_) => true,
         };
         if free {
-            let _removed = std::fs::remove_dir_all(entry.path());
+            if entry.path() != lock {
+                let _removed = std::fs::remove_dir_all(entry.path());
+            }
+            let _unlocked = std::fs::remove_file(&lock);
         }
     }
 }
 
-/// The file of a folder of a test its program holds locked while it lives.
-const LOCK_FILE: &str = "held";
+/// The lock of the folder of a test named `name`, beside it in the folder of the temporary files.
+fn lock_of(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("{LOCK_PREFIX}{name}"))
+}
 
-/// The start of the name of a folder of a test while it is made, before it is held.
-const MAKING_PREFIX: &str = "t3dd-editor-making-";
+/// The start of the name of the lock of a folder of a test, held while its program lives.
+const LOCK_PREFIX: &str = "t3dd-editor-held-";
+
+/// The file a folder of the former form held locked inside it.
+const FORMER_LOCK_FILE: &str = "held";
+
+/// The start of the name of a folder of the former form while it was made: cleaned once free.
+const FORMER_MAKING_PREFIX: &str = "t3dd-editor-making-";
 
 /// The start of the name of a folder of a test of the host.
 const FOLDER_PREFIX: &str = "t3dd-editor-tests-";
 
 impl Drop for TestFolder {
     fn drop(&mut self) {
-        // The lock let go first: Windows removes no open file.
-        drop(self.held.take());
         let _removed = std::fs::remove_dir_all(&self.root);
+        // The lock let go once the folder is gone, then removed (Windows removes no open file).
+        drop(self.held.take());
+        let _unlocked = std::fs::remove_file(&self.lock);
     }
 }
 

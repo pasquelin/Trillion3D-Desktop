@@ -341,8 +341,20 @@ pub(crate) struct EngineHostSettings {
     #[reflect(range(0..=60_000), unit = "ms", editor(title = "Margin of the stop of the host", category = "general"))]
     #[setting(default = 2_000, machine = none,
               origin = "to_measure: ten times what a stop of the tests of the facade takes on a loaded machine",
-              scope = global, sources = "session", writer = author)]
+              scope = global, sources = "session", writer = author,
+              takes_effect = reload(host, reason = "read once, from the command line"))]
     pub(crate) stop_margin_ms: u32,
+
+    /// How many times its budget of stop (budget and margin) the editor waits for the host it
+    /// stops to start another on another project: past it, the editor does not start the new
+    /// host, and says the one before does not stop. Read from the command line alone
+    /// (`--host-restart-factor`).
+    #[reflect(range(1..=100), unit = "ratio", editor(title = "Wait for a host started again", category = "general"))]
+    #[setting(default = 4, machine = none,
+              origin = "reasoning: the decision of the conductor (review of L1, round 4): four times the stop a close waits for",
+              scope = global, sources = "session", writer = author,
+              takes_effect = reload(host, reason = "read once, from the command line"))]
+    pub(crate) restart_wait_factor: u32,
 }
 
 /// The font of the text (`editor.font.*`).
