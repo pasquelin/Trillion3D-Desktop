@@ -1377,9 +1377,9 @@ mod declared {
         some_topic(args)?;
         // Bound to its connection, which gives it back at its end.
         let source = ctx.site.source.as_deref_mut().ok_or_else(no_source)?;
-        // The bound of a connection, kept below `event.max_subscriptions` by the author, leaves
-        // the other connections places; checked before the topics are resolved, so a refusal
-        // costs one atomic read.
+        // The bound of a connection: at most `event.max_subscriptions`, checked by `event.*`; at
+        // equality, one connection alone may take every place of a topic. Checked before the
+        // topics are resolved, so a refusal costs one atomic read.
         let most = LiveSettings::get(&registry.live.event_max_source_subscriptions);
         let held = u64::try_from(source.subscriptions.len()).unwrap_or(u64::MAX);
         if held >= u64::from(most) {
@@ -1412,7 +1412,9 @@ mod declared {
         out.subscription = subscription.0;
         Ok(Applied::Done)
     }
-    /// What `event.subscribe` would change.
+    /// What `event.subscribe` would change. A dry run lends no connection to its plan: the
+    /// bounds (`event.max_source_subscriptions`, `event.max_subscriptions`) are not read here,
+    /// only the call checks them; the plan refuses a subscription of no topic, as the call does.
     #[plan]
     fn event_subscribe_plan(args: &EventArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         some_topic(args)?;

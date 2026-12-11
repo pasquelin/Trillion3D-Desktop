@@ -889,7 +889,15 @@ fn parity_mcp_schemas() -> Outcome {
                 // observation is never destructive (amendments 62 and 69 (b)).
                 if hints["readOnlyHint"] == true {
                     assert_eq!(effect, "observe", "{name}");
+                    assert_eq!(hints["idempotentHint"], true, "{name}");
                 }
+                // An observation that is not read only keeps a state of its connection, and the
+                // catalogue says so, without a list of names.
+                assert_eq!(
+                    effect == "observe" && hints["readOnlyHint"] == false,
+                    command["connection_state"] == true,
+                    "{name}"
+                );
                 if effect == "observe" {
                     assert_eq!(hints["destructiveHint"], false, "{name}");
                 }

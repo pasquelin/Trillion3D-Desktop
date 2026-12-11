@@ -23,7 +23,9 @@ use t3dd_command::{CallRequest, Envelope, Status};
 use t3dd_engine::settings::boundary::BOUNDARY_READER;
 use t3dd_engine::settings::build::BUILD_SETS;
 use t3dd_engine::settings::command::COMMAND_SETS;
-use t3dd_engine::settings::command::{CommandPlaySettings, CommandSettings, JobSettings};
+use t3dd_engine::settings::command::{
+    CommandPlaySettings, CommandSettings, EventSettings, JobSettings,
+};
 use t3dd_engine::settings::foundation::FOUNDATION_SETS;
 use t3dd_engine::settings::foundation::{JournalSettings, LOT_BUDGET_US_UNTIL_RATE};
 use t3dd_engine::settings::memory::{MEMORY_SETS, MemoryPressureSettings};
@@ -1891,5 +1893,49 @@ fn journal_ring_rule_reads_its_declared_settings() {
     assert_eq!(
         defaults.rings_derived_cap_bytes,
         t3dd_journal::rules::DEFAULT_RINGS_DERIVED_CAP_BYTES
+    );
+}
+
+/// The set `event.*` the registry resolves with `values` in the file of the project.
+fn events_with(values: &str) -> EventSettings {
+    let project = Project::new(Some(&format!(
+        "format = \"t3dd.settings.v1\"\n[values]\n{values}\n"
+    )));
+    let host = project.launch(&[], &[]);
+    current::<EventSettings>(&host, EventSettings::DECL)
+}
+
+/// `event.max_source_subscriptions` derives from `event.max_subscriptions`, a quarter, at least
+/// one: a project that lowers the places of a topic alone is admitted, its bound per connection
+/// following; a bound per connection written above the places of a topic is refused, the set
+/// left at values that hold the rule (docs/design/commandes.md, amendment 79 point 7). Fault
+/// posed: a fixed default of 16 → `event.max_subscriptions = 8` alone refused, back to 64.
+#[test]
+fn the_bound_of_a_connection_follows_the_places_of_a_topic() {
+    let _alone = alone();
+    let defaults = events_with("");
+    assert_eq!(
+        (
+            defaults.max_subscriptions,
+            defaults.max_source_subscriptions
+        ),
+        (64, 16)
+    );
+    let lowered = events_with("\"event.max_subscriptions\" = 8");
+    assert_eq!(
+        (lowered.max_subscriptions, lowered.max_source_subscriptions),
+        (8, 2)
+    );
+    let one = events_with("\"event.max_subscriptions\" = 1");
+    assert_eq!(
+        (one.max_subscriptions, one.max_source_subscriptions),
+        (1, 1)
+    );
+    let above =
+        events_with("\"event.max_subscriptions\" = 8\n\"event.max_source_subscriptions\" = 9");
+    assert_ne!(above.max_source_subscriptions, 9, "{above:?}");
+    assert!(
+        above.max_source_subscriptions <= above.max_subscriptions,
+        "{above:?}"
     );
 }

@@ -11,7 +11,7 @@ use t3dd_command::settings::bounds as b;
 use t3dd_command::settings::defaults as d;
 use t3dd_command::settings::{
     PATH_SETTING_MAX_BYTES, PersistSync, SearchSettings, Stemming, field_weights_refusal,
-    history_total_bytes_rule,
+    history_total_bytes_rule, source_subscriptions_rule,
 };
 use t3dd_command::{
     CommandSettingsValues, FIELDS, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST, SHIPPED_SYNONYMS,
@@ -135,6 +135,12 @@ fn history_total_bytes(view: &FactView<'_>) -> SettingValue {
 fn max_running(view: &FactView<'_>) -> SettingValue {
     let capacity = whole(view, "command.inbound_capacity").unwrap_or(u64::from(d::JOB_MAX_RUNNING));
     SettingValue::Unsigned(capacity)
+}
+
+/// `event.max_source_subscriptions`: a quarter of `event.max_subscriptions`, at least one.
+fn max_source_subscriptions(view: &FactView<'_>) -> SettingValue {
+    let topic = whole_32(view, "event.max_subscriptions", d::EVENT_MAX_SUBSCRIPTIONS);
+    SettingValue::Unsigned(u64::from(source_subscriptions_rule(topic)))
 }
 
 /// The words of the search shipped with the engine.
@@ -502,8 +508,8 @@ pub struct EventSettings {
     /// The subscriptions one connection holds at once; one more is refused.
     #[reflect(range(b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST..=b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_MOST),
               unit = "count(subscriptions)")]
-    #[setting(default = d::EVENT_MAX_SOURCE_SUBSCRIPTIONS, machine = none,
-              origin = "reasoning: a reader follows a few topics; a quarter of event.max_subscriptions by default, so that the other connections keep places while the author keeps it below that setting (at most it, checked)",
+    #[setting(default = derived(max_source_subscriptions, reads = ["event.max_subscriptions"]),
+              origin = "reasoning: a reader follows a few topics; a quarter of event.max_subscriptions, at least one, so that the other connections keep places; at most event.max_subscriptions, checked by event.*; at equality, one connection alone may take every place of a topic",
               sources = "project", writer = author)]
     pub max_source_subscriptions: u32,
 
@@ -529,7 +535,11 @@ pub struct EventSettings {
     pub read_wait_max_ms: u32,
 }
 
-/// The events of a read are at most its greatest read.
+/// The two rules of the set `event.*`: the events of a read are at most its greatest read
+/// (`event.read_limit` ≤ `event.read_limit_max`), and the subscriptions of a connection are at
+/// most those of a topic (`event.max_source_subscriptions` ≤ `event.max_subscriptions`; at
+/// equality, one connection alone may take every place of a topic). A default derived from
+/// `event.max_subscriptions` always holds the second: only a value written above it is refused.
 fn event_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     CombinationError::unless_at_most(
         set,
@@ -835,6 +845,7 @@ mod tests {
         // The rules on a machine that tells nothing, as the registry resolves them.
         sets.history.max_total_bytes = defaults.history_max_total_bytes;
         sets.job.max_running = defaults.job_max_running;
+        sets.event.max_source_subscriptions = defaults.event_max_source_subscriptions;
         assert_eq!(sets.values(), defaults);
     }
 

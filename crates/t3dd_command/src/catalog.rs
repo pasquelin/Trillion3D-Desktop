@@ -237,6 +237,10 @@ pub(crate) fn describe(entry: &CatalogEntry<'_>, texts: bool) -> Value {
     );
     map.insert(UNDO_KEY.to_owned(), Value::from(decl.undo.as_str()));
     map.insert("idempotent".to_owned(), Value::from(decl.idempotent));
+    map.insert(
+        "connection_state".to_owned(),
+        Value::from(decl.connection_state),
+    );
     map.insert(ADMIN_KEY.to_owned(), Value::from(decl.admin));
     map.insert("alloc_free".to_owned(), Value::from(decl.alloc_free));
     map.insert(

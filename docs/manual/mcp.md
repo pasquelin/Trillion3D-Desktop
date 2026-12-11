@@ -124,10 +124,12 @@ subscription that ended, or of another connection, answers `command.not_found`.
 A subscription names one topic at least (`topics: []` is refused `command.invalid_arguments`); a
 topic named twice counts once. Each subscription takes a place of `event.max_subscriptions` in
 each of its topics, and one connection holds `event.max_source_subscriptions` subscriptions at
-most (16 by default): one more is refused `command.limit_exceeded`, which says how many the
-connection holds and the most allowed. That bound leaves places to the other connections only
-while it stays below `event.max_subscriptions`; a value above it is refused. Call
-`event.unsubscribe` when you are done.
+most: by default a quarter of `event.max_subscriptions`, at least one (16 at the default of
+64), so a project that lowers `event.max_subscriptions` alone lowers it too. One more is refused
+`command.limit_exceeded`, which says how many the connection holds and the most allowed. It is at
+most `event.max_subscriptions`, checked by `event.*`: a value written above is refused; at
+equality, one connection alone may take every place of a topic. Call `event.unsubscribe` when
+you are done.
 
 ## How the server watches
 

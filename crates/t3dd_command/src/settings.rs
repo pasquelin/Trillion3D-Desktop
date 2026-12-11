@@ -98,10 +98,16 @@ pub mod defaults {
     pub const EVENT_RING_CAPACITY: u32 = 1024;
     /// Setting default (event.max_subscriptions): a few subscriptions per client.
     pub const EVENT_MAX_SUBSCRIPTIONS: u32 = 64;
-    /// Setting default (event.max_source_subscriptions): a reader follows a few topics; a
-    /// quarter of `event.max_subscriptions`, so that the other connections keep places while the
-    /// author keeps it below that setting (the check of `event.*` refuses it above).
-    pub const EVENT_MAX_SOURCE_SUBSCRIPTIONS: u32 = EVENT_MAX_SUBSCRIPTIONS / 4;
+    /// Setting default (event.max_source_subscriptions): the share of the places of a topic
+    /// one connection takes by default, a quarter: a reader follows a few topics, and the other
+    /// connections keep places. The divisor of its derived default
+    /// (`super::source_subscriptions_rule`).
+    pub const EVENT_MAX_SOURCE_SUBSCRIPTIONS_SHARE: u32 = 4;
+    /// Setting default (event.max_source_subscriptions): the rule at the default of
+    /// `event.max_subscriptions`. At most `event.max_subscriptions`, checked by `event.*`; at
+    /// equality, one connection alone may take every place of a topic.
+    pub const EVENT_MAX_SOURCE_SUBSCRIPTIONS: u32 =
+        super::source_subscriptions_rule(EVENT_MAX_SUBSCRIPTIONS);
     /// Setting default (event.read_limit): a few seconds of a frequent topic per read.
     pub const EVENT_READ_LIMIT: u32 = 256;
     /// Setting default (event.read_limit_max): a default ring in four reads.
@@ -845,6 +851,18 @@ pub(crate) fn out_of_range_text(
     most: impl core::fmt::Display,
 ) -> String {
     format!("`{key}` is {value}, out of its range: {least} to {most}")
+}
+
+/// The derived default of `event.max_source_subscriptions`: a quarter of
+/// `event.max_subscriptions` (`defaults::EVENT_MAX_SOURCE_SUBSCRIPTIONS_SHARE`), at least one,
+/// so that a project that lowers the places of a topic alone keeps a bound at most them.
+pub const fn source_subscriptions_rule(max_subscriptions: u32) -> u32 {
+    let share = max_subscriptions / defaults::EVENT_MAX_SOURCE_SUBSCRIPTIONS_SHARE;
+    if share < bounds::EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST {
+        bounds::EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST
+    } else {
+        share
+    }
 }
 
 /// The rule of `history.max_total_bytes`: the share `total_memory_permille`
