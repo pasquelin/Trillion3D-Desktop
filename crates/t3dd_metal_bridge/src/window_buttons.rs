@@ -23,9 +23,10 @@
 
 use objc2::MainThreadMarker;
 use raw_window_handle::{RawWindowHandle, WindowHandle};
-#[cfg(target_os = "macos")]
 use t3dd_math::Rect;
-use t3dd_math::{PAIR_PARTS, RectPt};
+use t3dd_window_buttons_plan::{
+    BUTTONS, PlaceKept, TitleBarDecision, TitleBarPlan, TitleBarReading, TitleBarWriting,
+};
 
 use crate::BridgeError;
 
@@ -41,21 +42,6 @@ use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize};
 #[cfg(target_os = "macos")]
 use crate::surface::{appkit_view, view_of};
 
-/// Fixed (structure): the standard buttons of a window, in this order: close, minimize, zoom.
-pub(crate) const BUTTONS: usize = 3;
-
-/// Fixed (structure): the rank of close among the three buttons.
-#[cfg(target_os = "macos")]
-pub(crate) const CLOSE: usize = 0;
-
-/// Fixed (structure): the rank of minimize among the three buttons.
-#[cfg(target_os = "macos")]
-pub(crate) const MINIMIZE: usize = 1;
-
-/// Fixed (structure): the rank of zoom (the green button) among the three buttons.
-#[cfg(target_os = "macos")]
-pub(crate) const ZOOM: usize = 2;
-
 /// Fixed (structure): the kinds of the three buttons, in their ranks.
 #[cfg(target_os = "macos")]
 const KINDS: [NSWindowButton; BUTTONS] = [
@@ -63,76 +49,6 @@ const KINDS: [NSWindowButton; BUTTONS] = [
     NSWindowButton::MiniaturizeButton,
     NSWindowButton::ZoomButton,
 ];
-
-/// What the bridge read of a title bar; nothing in it is decided.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TitleBarRead {
-    /// The width and the height of the window.
-    pub window_pt: [f64; PAIR_PARTS],
-    /// The frame of the container of the title bar, brought to the window.
-    pub container_pt: RectPt,
-    /// The frame of the container as it is in its parent (the frame of the window).
-    pub container_in_frame_pt: RectPt,
-    /// The frames of close, minimize and zoom, brought to the window.
-    pub buttons_pt: [RectPt; BUTTONS],
-}
-
-/// What the plan gives to write: the frame of the container, then the origin (left, top) of each
-/// button; the size of a button is never written.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TitleBarWrite {
-    /// The frame of the container.
-    pub container_pt: RectPt,
-    /// The origin of close, minimize and zoom: left, top.
-    pub origins_pt: [[f64; PAIR_PARTS]; BUTTONS],
-}
-
-/// The numbers of a place, as the plan gives them with a write: kept by [`TitleBarPlace`] with its
-/// container, never read by the bridge, and handed back to the plan by
-/// [`restore_system_buttons`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PlaceNumbers {
-    /// The height of the container.
-    pub height_pt: f64,
-    /// The buttons start from the right edge.
-    pub from_right: bool,
-    /// Each button's offsets: down from the container's top, across from its starting side.
-    pub offsets_pt: [[f64; PAIR_PARTS]; BUTTONS],
-}
-
-/// What the plan decides on the first reading of a call.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum TitleBarStep {
-    /// Refused (`gpu.surface.button_row_invalid`), nothing written.
-    Refused,
-    /// A bar of another form: [`ButtonsPlacement::Unplaced`], nothing written.
-    OtherForm,
-    /// Nothing to write: [`ButtonsPlacement::Placed`], `moved: false`.
-    Keep,
-    /// Write `write`, and keep `before` with the container if the write holds.
-    Write {
-        /// What to write.
-        write: TitleBarWrite,
-        /// The numbers of the place read, kept by the [`TitleBarPlace`] given back.
-        before: PlaceNumbers,
-    },
-}
-
-/// The plan of the caller, driven by the bridge during one call, on the main thread: the bridge
-/// passes what it read, and writes only what a step gives back. It is expected pure and total;
-/// whatever it gives or does, the bridge never leaves the buttons half placed.
-pub trait TitleBarPlan {
-    /// Before anything is read: whether the row and the tolerance hold, judged alone.
-    fn judge_alone(&mut self) -> bool;
-    /// The first reading; `kept`: the place given back, for a putting back only.
-    fn first(&mut self, read: &TitleBarRead, kept: Option<&PlaceNumbers>) -> TitleBarStep;
-    /// Whether the write, read back, holds.
-    fn holds(&mut self, back: &TitleBarRead) -> bool;
-    /// Rule R: the place read before, into the container as it is `now`.
-    fn put_back(&mut self, now: &TitleBarRead) -> TitleBarWrite;
-    /// Whether the putting back, read back, leaves the buttons as they were before the call.
-    fn as_before(&mut self, back: &TitleBarRead) -> bool;
-}
 
 /// The place of the buttons as the system had it, read before a call wrote: the container of the
 /// title bar (by a weak reference, never by its address), and the numbers of the place the plan
@@ -147,7 +63,7 @@ pub struct TitleBarPlace {
     bar: Weak<NSView>,
     /// The numbers of the place, handed back to the plan by a putting back.
     #[cfg(target_os = "macos")]
-    numbers: PlaceNumbers,
+    numbers: PlaceKept,
     /// No place exists where no buttons are ever placed.
     #[cfg(not(target_os = "macos"))]
     never: core::convert::Infallible,
@@ -191,7 +107,7 @@ pub enum ButtonsPlacement {
     /// place read at the start of the call, given only when it wrote.
     Placed {
         /// The frames of the three buttons, read.
-        buttons_pt: [RectPt; BUTTONS],
+        buttons_pt: [Rect; BUTTONS],
         /// Whether the call wrote anything.
         moved: bool,
         /// The place read at the start of the call, given only by a call that wrote.
@@ -348,14 +264,14 @@ pub(crate) fn still_gives<T: Message>(weak: &Weak<T>, object: &Retained<T>) -> b
 #[cfg(target_os = "macos")]
 struct Held<B> {
     bar: B,
-    numbers: PlaceNumbers,
+    numbers: PlaceKept,
 }
 
 /// What the core did; [`ButtonsPlacement`] once the container is AppKit's.
 #[cfg(target_os = "macos")]
 enum Answer<B> {
     Placed {
-        buttons: [RectPt; BUTTONS],
+        buttons: [Rect; BUTTONS],
         moved: bool,
         before: Option<Held<B>>,
     },
@@ -394,10 +310,10 @@ trait BarFrames {
     type Parent;
     /// The reading of the call, before any write: the size of the window and the frame of the
     /// container as the search of the title bar read them, and each button read by itself.
-    fn read(&self) -> TitleBarRead;
+    fn read(&self) -> TitleBarReading;
     /// The container and the buttons read again, after a write: the size of the window is the one
     /// read first, and the frame of the container in its parent is the one in the window.
-    fn read_back(&self) -> TitleBarRead;
+    fn read_back(&self) -> TitleBarReading;
     /// The parent of the three buttons, taken and checked only just before the first write (a
     /// call that only reads never needs it): `None` for a bar of another form, where nothing is
     /// written.
@@ -425,7 +341,7 @@ enum Found<F> {
 #[cfg(target_os = "macos")]
 fn drive<F: BarFrames>(
     plan: &mut dyn TitleBarPlan,
-    place: Option<(&F::Bar, &PlaceNumbers)>,
+    place: Option<(&F::Bar, &PlaceKept)>,
     find: impl FnOnce() -> Result<Found<F>, BridgeError>,
 ) -> Result<Answer<F::Bar>, BridgeError> {
     judged(plan)?;
@@ -445,9 +361,10 @@ fn drive<F: BarFrames>(
 
 /// Whether every value of a write is finite: the guard of a call to the system, before any write.
 #[cfg(target_os = "macos")]
-fn finite(write: &TitleBarWrite) -> bool {
+fn finite(write: &TitleBarWriting) -> bool {
     write
         .container_pt
+        .parts()
         .iter()
         .chain(write.origins_pt.iter().flatten())
         .all(|value| value.is_finite())
@@ -456,16 +373,15 @@ fn finite(write: &TitleBarWrite) -> bool {
 /// Whether the frames read back are those read first, to the bit: the container in its parent
 /// (where it is written, and where a read back reads it) and the three buttons.
 #[cfg(target_os = "macos")]
-fn same_bits(back: &TitleBarRead, first: &TitleBarRead) -> bool {
-    back.container_in_frame_pt
-        .iter()
-        .chain(back.buttons_pt.iter().flatten())
-        .zip(
-            first
-                .container_in_frame_pt
-                .iter()
-                .chain(first.buttons_pt.iter().flatten()),
-        )
+fn same_bits(back: &TitleBarReading, first: &TitleBarReading) -> bool {
+    let parts = |read: &TitleBarReading| {
+        [read.container_in_frame_pt]
+            .into_iter()
+            .chain(read.buttons_pt)
+            .flat_map(|frame| frame.parts())
+    };
+    parts(back)
+        .zip(parts(first))
         .all(|(back, first)| back.to_bits() == first.to_bits())
 }
 
@@ -475,10 +391,10 @@ fn same_bits(back: &TitleBarRead, first: &TitleBarRead) -> bool {
 fn write_frames<F: BarFrames>(
     frames: &mut F,
     parent: &F::Parent,
-    sizes: &TitleBarRead,
-    write: &TitleBarWrite,
+    sizes: &TitleBarReading,
+    write: &TitleBarWriting,
 ) {
-    frames.set_bar(Rect::of(write.container_pt));
+    frames.set_bar(write.container_pt);
     for (index, (button, [left, top])) in sizes.buttons_pt.iter().zip(write.origins_pt).enumerate()
     {
         frames.set_button_origin(
@@ -487,7 +403,7 @@ fn write_frames<F: BarFrames>(
             Rect {
                 left,
                 top,
-                ..Rect::of(*button)
+                ..*button
             },
         );
     }
@@ -499,13 +415,13 @@ fn write_frames<F: BarFrames>(
 struct Undo<'a, F: BarFrames> {
     frames: &'a mut F,
     parent: F::Parent,
-    read: TitleBarRead,
+    read: TitleBarReading,
     armed: bool,
 }
 
 #[cfg(target_os = "macos")]
 impl<F: BarFrames> Undo<'_, F> {
-    fn write(&mut self, sizes: &TitleBarRead, write: &TitleBarWrite) {
+    fn write(&mut self, sizes: &TitleBarReading, write: &TitleBarWriting) {
         write_frames(self.frames, &self.parent, sizes, write);
     }
 
@@ -513,9 +429,9 @@ impl<F: BarFrames> Undo<'_, F> {
     /// and the origins of the buttons as read before the first write: a copy, no computing.
     fn write_back(&mut self) {
         let read = self.read;
-        let write = TitleBarWrite {
+        let write = TitleBarWriting {
             container_pt: read.container_in_frame_pt,
-            origins_pt: read.buttons_pt.map(|[left, top, _, _]| [left, top]),
+            origins_pt: read.buttons_pt.map(|button| [button.left, button.top]),
         };
         self.write(&read, &write);
     }
@@ -539,22 +455,22 @@ impl<F: BarFrames> Drop for Undo<'_, F> {
 fn move_by<F: BarFrames>(
     frames: &mut F,
     plan: &mut dyn TitleBarPlan,
-    kept: Option<&PlaceNumbers>,
+    kept: Option<&PlaceKept>,
 ) -> Result<Answer<F::Bar>, BridgeError> {
     let read = frames.read();
     let (write, before) = match plan.first(&read, kept) {
-        TitleBarStep::Refused => return Err(BridgeError::ButtonRowInvalid),
-        TitleBarStep::OtherForm => {
+        TitleBarDecision::Refused => return Err(BridgeError::ButtonRowInvalid),
+        TitleBarDecision::OtherForm => {
             return Ok(Answer::Said(ButtonsPlacement::Unplaced { as_before: true }));
         }
-        TitleBarStep::Keep => {
+        TitleBarDecision::Keep => {
             return Ok(Answer::Placed {
                 buttons: read.buttons_pt,
                 moved: false,
                 before: None,
             });
         }
-        TitleBarStep::Write { write, before } => (write, before),
+        TitleBarDecision::Write { write, before } => (write, before),
     };
     if !finite(&write) {
         return Err(BridgeError::ButtonRowInvalid);
@@ -656,12 +572,12 @@ impl TitleBar {
     }
 
     /// A rectangle of the window's coordinates (origin at the bottom), from its top-left corner.
-    fn top_left(&self, rect: NSRect) -> RectPt {
-        top_left_of(self.window_size.height, rect).parts()
+    fn top_left(&self, rect: NSRect) -> Rect {
+        top_left_of(self.window_size.height, rect)
     }
 
     /// The frames of close, minimize and zoom, each read by the button itself.
-    fn buttons_read(&self) -> [RectPt; BUTTONS] {
+    fn buttons_read(&self) -> [Rect; BUTTONS] {
         self.buttons
             .each_ref()
             .map(|button| self.top_left(button.convertRect_toView(button.bounds(), None)))
@@ -673,8 +589,8 @@ impl BarFrames for TitleBar {
     type Bar = Weak<NSView>;
     type Parent = Retained<NSView>;
 
-    fn read(&self) -> TitleBarRead {
-        TitleBarRead {
+    fn read(&self) -> TitleBarReading {
+        TitleBarReading {
             window_pt: [self.window_size.width, self.window_size.height],
             container_pt: self.top_left(self.container_in_window),
             container_in_frame_pt: self.top_left(self.container_found),
@@ -682,9 +598,9 @@ impl BarFrames for TitleBar {
         }
     }
 
-    fn read_back(&self) -> TitleBarRead {
+    fn read_back(&self) -> TitleBarReading {
         let container = self.top_left(self.container.frame());
-        TitleBarRead {
+        TitleBarReading {
             window_pt: [self.window_size.width, self.window_size.height],
             container_pt: container,
             container_in_frame_pt: container,
@@ -748,6 +664,8 @@ mod tests {
     /// The bridge of F35 driving a plan of the test, against a double of the title bar.
     #[cfg(target_os = "macos")]
     mod on_a_double {
+        use t3dd_math::PAIR_PARTS;
+
         use super::super::*;
 
         /// The container of the title bar as the system lays it out: across a window of 800 by
@@ -787,13 +705,13 @@ mod tests {
 
         /// A place written by the plans of the tests: the container grown to 46 points, the
         /// buttons 12 points lower and 1 point to the left.
-        const WRITE: TitleBarWrite = TitleBarWrite {
-            container_pt: [0.0, 0.0, 800.0, 46.0],
+        const WRITE: TitleBarWriting = TitleBarWriting {
+            container_pt: Rect::of([0.0, 0.0, 800.0, 46.0]),
             origins_pt: [[6.0, 18.0], [26.0, 18.0], [46.0, 18.0]],
         };
 
         /// The numbers of the place the plans of the tests give with their write.
-        const NUMBERS: PlaceNumbers = PlaceNumbers {
+        const NUMBERS: PlaceKept = PlaceKept {
             height_pt: 28.0,
             from_right: false,
             offsets_pt: [[6.0, 7.0], [6.0, 27.0], [6.0, 47.0]],
@@ -842,16 +760,16 @@ mod tests {
             type Bar = u32;
             type Parent = ();
 
-            fn read(&self) -> TitleBarRead {
+            fn read(&self) -> TitleBarReading {
                 self.read_back()
             }
 
-            fn read_back(&self) -> TitleBarRead {
-                TitleBarRead {
+            fn read_back(&self) -> TitleBarReading {
+                TitleBarReading {
                     window_pt: WINDOW,
-                    container_pt: self.bar.parts(),
-                    container_in_frame_pt: self.bar.parts(),
-                    buttons_pt: self.buttons.map(|button| button.parts()),
+                    container_pt: self.bar,
+                    container_in_frame_pt: self.bar,
+                    buttons_pt: self.buttons,
                 }
             }
 
@@ -887,14 +805,14 @@ mod tests {
         /// may panic.
         struct TestPlan {
             alone: bool,
-            first: TitleBarStep,
+            first: TitleBarDecision,
             holds: bool,
-            put_back: TitleBarWrite,
+            put_back: TitleBarWriting,
             as_before: bool,
             panics_at: Option<&'static str>,
             steps: Vec<&'static str>,
-            kept: Option<PlaceNumbers>,
-            put_back_read: Option<TitleBarRead>,
+            kept: Option<PlaceKept>,
+            put_back_read: Option<TitleBarReading>,
         }
 
         impl TestPlan {
@@ -902,7 +820,7 @@ mod tests {
             fn writing() -> Self {
                 TestPlan {
                     alone: true,
-                    first: TitleBarStep::Write {
+                    first: TitleBarDecision::Write {
                         write: WRITE,
                         before: NUMBERS,
                     },
@@ -931,24 +849,28 @@ mod tests {
                 self.alone
             }
 
-            fn first(&mut self, _read: &TitleBarRead, kept: Option<&PlaceNumbers>) -> TitleBarStep {
+            fn first(
+                &mut self,
+                _read: &TitleBarReading,
+                kept: Option<&PlaceKept>,
+            ) -> TitleBarDecision {
                 self.step("first");
                 self.kept = kept.copied();
                 self.first
             }
 
-            fn holds(&mut self, _back: &TitleBarRead) -> bool {
+            fn holds(&mut self, _back: &TitleBarReading) -> bool {
                 self.step("holds");
                 self.holds
             }
 
-            fn put_back(&mut self, now: &TitleBarRead) -> TitleBarWrite {
+            fn put_back(&mut self, now: &TitleBarReading) -> TitleBarWriting {
                 self.step("put_back");
                 self.put_back_read = Some(*now);
                 self.put_back
             }
 
-            fn as_before(&mut self, _back: &TitleBarRead) -> bool {
+            fn as_before(&mut self, _back: &TitleBarReading) -> bool {
                 self.step("as_before");
                 self.as_before
             }
@@ -963,7 +885,7 @@ mod tests {
         fn restore(
             double: &mut Double,
             bar: u32,
-            kept: &PlaceNumbers,
+            kept: &PlaceKept,
             plan: &mut TestPlan,
         ) -> Result<Answer<u32>, BridgeError> {
             drive(plan, Some((&bar, kept)), || Ok(Found::Bar(double)))
@@ -997,14 +919,14 @@ mod tests {
             else {
                 panic!("a placement that holds did not answer Placed with a place");
             };
-            assert_eq!(buttons, double.buttons.map(|button| button.parts()));
+            assert_eq!(buttons, double.buttons);
             assert_eq!((held.bar, held.numbers), (double.bar_id, NUMBERS));
-            assert_eq!(double.bar, Rect::of(WRITE.container_pt));
+            assert_eq!(double.bar, WRITE.container_pt);
             assert_eq!(double.parents_taken.get(), 1, "the call that wrote");
             double.writes.clear();
             double.parents_taken.set(0);
             let mut keep = TestPlan {
-                first: TitleBarStep::Keep,
+                first: TitleBarDecision::Keep,
                 ..TestPlan::writing()
             };
             let answer = place(&mut double, &mut keep);
@@ -1034,7 +956,7 @@ mod tests {
             assert!(double.writes.is_empty(), "a placement wrote on it");
             assert_eq!(double.frames(), before);
             let mut keep = TestPlan {
-                first: TitleBarStep::Keep,
+                first: TitleBarDecision::Keep,
                 ..TestPlan::writing()
             };
             assert!(matches!(
@@ -1066,7 +988,7 @@ mod tests {
             );
 
             let mut refused = TestPlan {
-                first: TitleBarStep::Refused,
+                first: TitleBarDecision::Refused,
                 ..TestPlan::writing()
             };
             assert!(matches!(
@@ -1074,7 +996,7 @@ mod tests {
                 Err(BridgeError::ButtonRowInvalid)
             ));
             let mut other = TestPlan {
-                first: TitleBarStep::OtherForm,
+                first: TitleBarDecision::OtherForm,
                 ..TestPlan::writing()
             };
             assert!(unplaced(place(&mut double, &mut other)));
@@ -1082,7 +1004,7 @@ mod tests {
             let mut not_finite = WRITE;
             not_finite.origins_pt[2][1] = f64::NAN;
             let mut nan = TestPlan {
-                first: TitleBarStep::Write {
+                first: TitleBarDecision::Write {
                     write: not_finite,
                     before: NUMBERS,
                 },
@@ -1108,8 +1030,8 @@ mod tests {
                 double.buttons_stay = true;
                 let mut plan = TestPlan {
                     holds: false,
-                    put_back: TitleBarWrite {
-                        container_pt: SYSTEM_BAR.parts(),
+                    put_back: TitleBarWriting {
+                        container_pt: SYSTEM_BAR,
                         origins_pt: SYSTEM_BUTTONS.map(|button| [button.left, button.top]),
                     },
                     as_before,
@@ -1164,7 +1086,7 @@ mod tests {
             let mut double = Double::new();
             let before = double.frames();
             let mut not_finite = WRITE;
-            not_finite.container_pt[3] = f64::INFINITY;
+            not_finite.container_pt.height = f64::INFINITY;
             let mut plan = TestPlan {
                 holds: false,
                 put_back: not_finite,
@@ -1183,8 +1105,8 @@ mod tests {
                 let mut plan = TestPlan {
                     holds,
                     panics_at: Some(stops),
-                    put_back: TitleBarWrite {
-                        container_pt: [0.0, 0.0, 800.0, 30.0],
+                    put_back: TitleBarWriting {
+                        container_pt: Rect::of([0.0, 0.0, 800.0, 30.0]),
                         ..WRITE
                     },
                     ..TestPlan::writing()

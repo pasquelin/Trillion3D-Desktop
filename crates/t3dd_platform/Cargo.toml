@@ -21,7 +21,7 @@ kind = "module"
 # `window.*`. t3dd_collections through the interned names of the windows and the displays.
 # t3dd_input through the ring of the window a pump writes. Its commands, their results and the
 # state they read stay inside the crate.
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_tasks", "t3dd_module", "t3dd_settings", "t3dd_reflect", "t3dd_input", "raw-window-handle"]
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_tasks", "t3dd_module", "t3dd_settings", "t3dd_reflect", "t3dd_input", "raw-window-handle", "t3dd_math", "t3dd_window_buttons_plan"]
 
 # The module "window" (docs/design/presentation.md §3.3). It owns the domain `window`. It lives
 # in the game and the editor, never on a dedicated server nor in a tool. It requires `input`: its
@@ -56,6 +56,10 @@ t3dd_ecs = { path = "../t3dd_ecs" }
 t3dd_input = { path = "../t3dd_input" }
 t3dd_journal = { path = "../t3dd_journal" }
 t3dd_math = { path = "../t3dd_math" }
+# The readings, writings and plans of the buttons of a window the machines of `button_plan` and
+# `full_screen_exit` decide on, shared with the boundary that reads and writes them (docs/design/gpu.md
+# amendment 53).
+t3dd_window_buttons_plan = { path = "../t3dd_window_buttons_plan" }
 t3dd_module = { path = "../t3dd_module" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }

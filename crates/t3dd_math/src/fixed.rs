@@ -41,7 +41,7 @@ pub const SPHERE_TERMS: usize = AXES + 1;
 /// one.
 pub const FRUSTUM_PLANES: usize = 6;
 
-/// Fixed (format): the four parts of a rectangle of the plane ([`crate::RectPt`]): left, top,
+/// Fixed (format): the four parts of a rectangle of the plane ([`crate::Rect::parts`]): left, top,
 /// width, height.
 pub const RECT_PARTS: usize = 4;
 

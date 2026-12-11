@@ -47,12 +47,6 @@ mod main_thread_runner;
 #[cfg(target_os = "macos")]
 mod fault_delay;
 
-/// The copies between the bridge's readings and the plans of `t3dd_platform`, written once in the
-/// editor, which hands the bridge the same real plans (`docs/design/gpu.md` amendment 53).
-#[cfg(target_os = "macos")]
-#[path = "../../t3dd_editor/src/plan_copy.rs"]
-mod plan_copy;
-
 #[cfg(target_os = "macos")]
 mod apple {
     use core::ffi::c_void;
@@ -68,16 +62,19 @@ mod apple {
         NSMenu, NSScreen, NSView, NSWindow, NSWindowButton, NSWindowStyleMask,
     };
     use objc2_foundation::{NSPoint, NSProcessInfo, NSRect, NSSize};
+    use t3dd_math::Rect;
     use t3dd_metal_bridge::{
-        BarState, BridgeError, ButtonsPlacement, FullScreenHead, GiveBackOrder, GiveBackPlan,
-        GiveBackRead, HeadAnswer, HeadBack, HeadGivenBack, HeadPlan, HeadRead, HeadStep,
-        MainThreadMarker, PlaceNumbers, TitleBarPlace, TitleBarPlan, TitleBarRead, TitleBarStep,
-        TitleBarWrite, UnheldWhy, hold_full_screen_head, leave_full_screen, place_system_buttons,
-        read_menu_band, release_full_screen_head, restore_system_buttons, show_full_screen_signs,
+        BarState, BridgeError, ButtonsPlacement, FullScreenHead, HeadAnswer, HeadGivenBack,
+        MainThreadMarker, TitleBarPlace, UnheldWhy, hold_full_screen_head, leave_full_screen,
+        place_system_buttons, read_menu_band, release_full_screen_head, restore_system_buttons,
+        show_full_screen_signs,
     };
     use t3dd_platform::{
-        ButtonsOnRow, HeadOnRow, PlaceBack, PlaceKept, SystemButtonsRow, bar_window_to_put_away,
-        button_group,
+        ButtonsOnRow, GiveBackOnExit, HeadOnRow, PlaceBack, SystemButtonsRow, button_group,
+    };
+    use t3dd_window_buttons_plan::{
+        GiveBackOrder, GiveBackPlan, GiveBackReading, HeadDecision, HeadPlan, HeadReadBack,
+        HeadReading, PlaceKept, TitleBarDecision, TitleBarPlan, TitleBarReading, TitleBarWriting,
     };
     use winit::application::ApplicationHandler;
     use winit::dpi::LogicalSize;
@@ -92,11 +89,6 @@ mod apple {
 
     use super::fault_delay::FAULT_DELAY;
     use super::main_thread_runner::{self, Outcome, Ran, Test, check};
-    use super::plan_copy::{
-        give_back_reading, head_read_back, head_reading, head_step, title_bar_reading,
-        title_bar_step, title_bar_write,
-    };
-    use t3dd_math::Rect;
 
     /// The row of the header of the editor, comfortable density: 40 points under a gutter of 6,
     /// the first button 6 points from the side ((48 - 36) / 2), the reading of the web editor; a
@@ -387,120 +379,30 @@ mod apple {
         },
     ];
 
-    /// The plan the tests drive the bridge with: the real one, of `t3dd_platform`, its fields
-    /// copied from one type to the other and back, nothing computed (presentation.md 16.16 (c)).
-    enum RealPlan {
-        /// A placement in a row.
-        Row(ButtonsOnRow),
-        /// A putting back of a place kept.
-        Back(PlaceBack),
-    }
-
-    impl RealPlan {
-        /// The placement in `row`, at the tolerance of the tests.
-        fn on(row: &SystemButtonsRow) -> Self {
-            RealPlan::Row(ButtonsOnRow::new(*row, TOLERANCE))
-        }
-    }
-
-    impl TitleBarPlan for RealPlan {
-        fn judge_alone(&mut self) -> bool {
-            match self {
-                RealPlan::Row(plan) => plan.judge_alone(),
-                RealPlan::Back(plan) => plan.judge_alone(),
-            }
-        }
-
-        fn first(&mut self, read: &TitleBarRead, kept: Option<&PlaceNumbers>) -> TitleBarStep {
-            let read = title_bar_reading(read);
-            let kept = kept.map(|kept| PlaceKept {
-                height_pt: kept.height_pt,
-                from_right: kept.from_right,
-                offsets_pt: kept.offsets_pt,
-            });
-            title_bar_step(match self {
-                RealPlan::Row(plan) => plan.first(&read),
-                RealPlan::Back(plan) => plan.first(&read, kept.as_ref()),
-            })
-        }
-
-        fn holds(&mut self, back: &TitleBarRead) -> bool {
-            match self {
-                RealPlan::Row(plan) => plan.holds(&title_bar_reading(back)),
-                RealPlan::Back(plan) => plan.holds(&title_bar_reading(back)),
-            }
-        }
-
-        fn put_back(&mut self, now: &TitleBarRead) -> TitleBarWrite {
-            title_bar_write(match self {
-                RealPlan::Row(plan) => plan.put_back(&title_bar_reading(now)),
-                RealPlan::Back(plan) => plan.put_back(&title_bar_reading(now)),
-            })
-        }
-
-        fn as_before(&mut self, back: &TitleBarRead) -> bool {
-            match self {
-                RealPlan::Row(plan) => plan.as_before(&title_bar_reading(back)),
-                RealPlan::Back(plan) => plan.as_before(&title_bar_reading(back)),
-            }
-        }
-    }
-
-    /// The plan of the head the tests drive the bridge with: the real one, of `t3dd_platform`, its
-    /// fields copied from one type to the other and back, nothing computed (presentation.md
-    /// 16.16 (c)).
-    struct RealHead(HeadOnRow);
-
-    impl RealHead {
-        /// The head held in the row of the tests, at their tolerance.
-        fn on_row() -> Self {
-            RealHead(HeadOnRow::new(ROW, TOLERANCE))
-        }
-    }
-
-    impl HeadPlan for RealHead {
-        fn judge_alone(&mut self) -> bool {
-            self.0.judge_alone()
-        }
-
-        fn first(&mut self, read: &HeadRead) -> HeadStep {
-            head_step(self.0.first(&head_reading(read)))
-        }
-
-        fn holds(&mut self, back: &HeadBack) -> bool {
-            self.0.holds(&head_read_back(back))
-        }
-    }
-
-    /// The plan of the giving back the tests drive the bridge with: the real one, of `t3dd_platform`,
-    /// its fields copied from one type to the other, nothing computed (presentation.md 16.17 (d));
-    /// it keeps what the bridge read, for a test that judges the read itself.
+    /// The plan of the giving back the tests drive the bridge with: the real one, of
+    /// `t3dd_platform` (presentation.md 16.17 (d)); it keeps what the bridge read, for a test that
+    /// judges the read itself.
     struct RealGiveBack {
-        /// Whether the caller takes the exit from the full screen as finished.
-        exit_finished: bool,
+        /// The plan of `t3dd_platform`.
+        plan: GiveBackOnExit,
         /// What the bridge read, once asked.
-        read: Option<GiveBackRead>,
+        read: Option<GiveBackReading>,
     }
 
     impl RealGiveBack {
         /// The plan for an exit said finished or not, nothing read yet.
         fn new(exit_finished: bool) -> Self {
             RealGiveBack {
-                exit_finished,
+                plan: GiveBackOnExit { exit_finished },
                 read: None,
             }
         }
     }
 
     impl GiveBackPlan for RealGiveBack {
-        fn order(&mut self, read: &GiveBackRead) -> GiveBackOrder {
+        fn order(&mut self, read: &GiveBackReading) -> GiveBackOrder {
             self.read = Some(*read);
-            GiveBackOrder {
-                put_away_bar_window: bar_window_to_put_away(
-                    &give_back_reading(read),
-                    self.exit_finished,
-                ),
-            }
+            self.plan.order(read)
         }
     }
 
@@ -783,8 +685,12 @@ mod apple {
 
         /// The placement of `row` on the window, by the function, with the real plan.
         fn place(&self, made: &Made, row: &SystemButtonsRow) -> Result<ButtonsPlacement, String> {
-            place_system_buttons(&handle_of(&made.window)?, self.main, &mut RealPlan::on(row))
-                .map_err(|error| format!("place_system_buttons refused: {error}"))
+            place_system_buttons(
+                &handle_of(&made.window)?,
+                self.main,
+                &mut ButtonsOnRow::new(*row, TOLERANCE),
+            )
+            .map_err(|error| format!("place_system_buttons refused: {error}"))
         }
 
         /// The putting back of `place` on the window, by the function, with the real plan.
@@ -793,7 +699,7 @@ mod apple {
                 &handle_of(&made.window)?,
                 self.main,
                 place,
-                &mut RealPlan::Back(PlaceBack::new(TOLERANCE)),
+                &mut PlaceBack::new(TOLERANCE),
             )
             .map_err(|error| format!("restore_system_buttons refused: {error}"))
         }
@@ -807,7 +713,7 @@ mod apple {
             hold_full_screen_head(
                 &handle_of(&made.window)?,
                 self.main,
-                &mut RealHead::on_row(),
+                &mut HeadOnRow::new(ROW, TOLERANCE),
                 head,
             )
             .map_err(|error| format!("hold_full_screen_head refused: {error}"))
@@ -1377,20 +1283,18 @@ mod apple {
         window.styleMask().contains(NSWindowStyleMask::FullScreen)
     }
 
-    /// Whether each pair of numbers of two rectangles is the same within [`TOLERANCE`].
-    fn all_near(pairs: [(f64, f64); 4]) -> bool {
-        pairs.iter().all(|(a, b)| (a - b).abs() <= TOLERANCE)
-    }
-
     /// Whether two frames of a window, in the coordinates of the screens, are the same within
     /// [`TOLERANCE`].
     fn same_frame(one: NSRect, other: NSRect) -> bool {
-        all_near([
-            (one.origin.x, other.origin.x),
-            (one.origin.y, other.origin.y),
-            (one.size.width, other.size.width),
-            (one.size.height, other.size.height),
-        ])
+        let parts = |rect: NSRect| {
+            Rect::of([
+                rect.origin.x,
+                rect.origin.y,
+                rect.size.width,
+                rect.size.height,
+            ])
+        };
+        parts(one).near(&parts(other), TOLERANCE)
     }
 
     /// The attributes of a window of the editor's options (a transparent title bar, the title
@@ -1436,12 +1340,7 @@ mod apple {
 
     /// Whether two rectangles are at the same place, to the tolerance of the tests.
     fn near(mine: &Rect, theirs: &Rect) -> bool {
-        all_near([
-            (mine.left, theirs.left),
-            (mine.top, theirs.top),
-            (mine.width, theirs.width),
-            (mine.height, theirs.height),
-        ])
+        mine.near(theirs, TOLERANCE)
     }
 
     /// The frames the test reads itself: the container of the title bar (when found as the child,
@@ -1516,7 +1415,7 @@ mod apple {
 
         /// The rectangle that holds the three buttons (the plan's `button_group`).
         fn group(&self) -> Rect {
-            Rect::of(button_group(&self.buttons.map(|frame| frame.parts())))
+            button_group(&self.buttons)
         }
     }
 
@@ -1565,7 +1464,9 @@ mod apple {
     }
 
     /// A rectangle in the coordinates of a window `window_height` high (origin at the bottom), from
-    /// its top-left corner.
+    /// its top-left corner. Written apart from the bridge's own change of corner on purpose: the
+    /// test reads the frames itself, so that a fault of the bridge's conversion cannot hide in the
+    /// check of it.
     fn from_top_left(window_height: f64, rect: NSRect) -> Rect {
         Rect {
             left: rect.origin.x,
@@ -1678,7 +1579,7 @@ mod apple {
 
     /// The parts of a placement: the group of the frames answered (the rectangle of the plan),
     /// whether it wrote, the place before; or the failure.
-    fn placed(answer: ButtonsPlacement) -> Result<([f64; 4], bool, Option<TitleBarPlace>), String> {
+    fn placed(answer: ButtonsPlacement) -> Result<(Rect, bool, Option<TitleBarPlace>), String> {
         match answer {
             ButtonsPlacement::Placed {
                 buttons_pt,
@@ -1705,19 +1606,14 @@ mod apple {
     fn placed_window(session: &mut Session) -> Result<PlacedWindow, String> {
         let made = session.editor_window(SIZE)?;
         let system = seen(&made.appkit)?;
-        let ([left, top, width, height], moved, before) = placed(session.place(&made, &ROW)?)?;
+        let (group, moved, before) = placed(session.place(&made, &ROW)?)?;
         check(moved, || "the first placement wrote nothing".to_owned())?;
         let before = before.ok_or("a placement that wrote gave no place")?;
         at_row(&seen(&made.appkit)?, &system)?;
         Ok(PlacedWindow {
             made,
             system,
-            group: Rect {
-                left,
-                top,
-                width,
-                height,
-            },
+            group,
             before,
         })
     }
@@ -1793,7 +1689,7 @@ mod apple {
         ];
         let handle = handle_of(&made.window)?;
         for (row, tolerance) in rows {
-            let mut plan = RealPlan::Row(ButtonsOnRow::new(row, tolerance));
+            let mut plan = ButtonsOnRow::new(row, tolerance);
             let answer = place_system_buttons(&handle, session.main, &mut plan);
             check(matches!(answer, Err(BridgeError::ButtonRowInvalid)), || {
                 format!("{row:?} at {tolerance} answered {answer:?}")
@@ -1858,7 +1754,7 @@ mod apple {
             let answer = place_system_buttons(
                 &handle_of(&made.window)?,
                 session.main,
-                &mut RealPlan::on(&low),
+                &mut ButtonsOnRow::new(low, TOLERANCE),
             );
             let due = match how {
                 Otherwise::MinimizeInTheContent => {
@@ -2267,28 +2163,28 @@ mod apple {
 
     /// The real plan of a placement, read back off the target, whose putting back is not finite:
     /// the guard of the bridge writes back the frames it read.
-    struct PutBackNotFinite(RealPlan);
+    struct PutBackNotFinite(ButtonsOnRow);
 
     impl TitleBarPlan for PutBackNotFinite {
         fn judge_alone(&mut self) -> bool {
             self.0.judge_alone()
         }
 
-        fn first(&mut self, read: &TitleBarRead, kept: Option<&PlaceNumbers>) -> TitleBarStep {
+        fn first(&mut self, read: &TitleBarReading, kept: Option<&PlaceKept>) -> TitleBarDecision {
             self.0.first(read, kept)
         }
 
-        fn holds(&mut self, _back: &TitleBarRead) -> bool {
+        fn holds(&mut self, _back: &TitleBarReading) -> bool {
             false
         }
 
-        fn put_back(&mut self, now: &TitleBarRead) -> TitleBarWrite {
+        fn put_back(&mut self, now: &TitleBarReading) -> TitleBarWriting {
             let mut put = self.0.put_back(now);
-            put.container_pt[3] = f64::NAN;
+            put.container_pt.height = f64::NAN;
             put
         }
 
-        fn as_before(&mut self, _back: &TitleBarRead) -> bool {
+        fn as_before(&mut self, _back: &TitleBarReading) -> bool {
             false
         }
     }
@@ -2305,7 +2201,7 @@ mod apple {
         let answer = place_system_buttons(
             &handle_of(&made.window)?,
             session.main,
-            &mut PutBackNotFinite(RealPlan::on(&ROW)),
+            &mut PutBackNotFinite(ButtonsOnRow::new(ROW, TOLERANCE)),
         );
         check(
             matches!(answer, Ok(ButtonsPlacement::Unplaced { as_before: true })),
@@ -2318,7 +2214,7 @@ mod apple {
     }
 
     /// The parts of a head held: the group, the bar, whether the call wrote; or the failure.
-    fn held(answer: HeadAnswer) -> Result<([f64; 4], BarState, bool), String> {
+    fn held(answer: HeadAnswer) -> Result<(Rect, BarState, bool), String> {
         match answer {
             HeadAnswer::Held {
                 buttons_pt,
@@ -2626,9 +2522,9 @@ mod apple {
     /// It keeps what the real plan gave to put above, and the read back it was given: what proves
     /// the buttons were put above before being put back.
     struct NeverHolds {
-        plan: RealHead,
+        plan: HeadOnRow,
         raise: Option<[bool; 3]>,
-        back: Option<HeadBack>,
+        back: Option<HeadReadBack>,
     }
 
     impl HeadPlan for NeverHolds {
@@ -2636,15 +2532,15 @@ mod apple {
             self.plan.judge_alone()
         }
 
-        fn first(&mut self, read: &HeadRead) -> HeadStep {
+        fn first(&mut self, read: &HeadReading) -> HeadDecision {
             let step = self.plan.first(read);
-            if let HeadStep::Write(write) = step {
+            if let HeadDecision::Write(write) = step {
                 self.raise = Some(write.raise);
             }
             step
         }
 
-        fn holds(&mut self, back: &HeadBack) -> bool {
+        fn holds(&mut self, back: &HeadReadBack) -> bool {
             self.back = Some(*back);
             false
         }
@@ -2677,7 +2573,7 @@ mod apple {
             content.addSubview(&cover);
             let before = children_of(&made.appkit)?;
             let mut plan = NeverHolds {
-                plan: RealHead::on_row(),
+                plan: HeadOnRow::new(ROW, TOLERANCE),
                 raise: None,
                 back: None,
             };
@@ -2725,7 +2621,7 @@ mod apple {
         session.with_head(&made, |_, head, answer| {
             let _ = held(answer)?;
             let mut read = None;
-            let mut plan = RealHead::on_row();
+            let mut plan = HeadOnRow::new(ROW, TOLERANCE);
             let counted = allocation_counter::measure(|| {
                 let band = read_menu_band(&handle, main);
                 read = Some((band, hold_full_screen_head(&handle, main, &mut plan, head)));

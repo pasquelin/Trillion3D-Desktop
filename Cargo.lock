@@ -3440,6 +3440,7 @@ dependencies = [
  "t3dd_collections",
  "t3dd_math",
  "t3dd_platform",
+ "t3dd_window_buttons_plan",
  "winit",
 ]
 
@@ -3491,6 +3492,7 @@ dependencies = [
  "t3dd_settings",
  "t3dd_tasks",
  "t3dd_topology",
+ "t3dd_window_buttons_plan",
  "winit",
 ]
 
@@ -3733,6 +3735,13 @@ version = "0.0.0"
 [[package]]
 name = "t3dd_wasm_host"
 version = "0.0.0"
+
+[[package]]
+name = "t3dd_window_buttons_plan"
+version = "0.0.0"
+dependencies = [
+ "t3dd_math",
+]
 
 [[package]]
 name = "t3dd_world"

@@ -1,51 +1,12 @@
 //! Whether the giving back of a head held in the full screen of the system takes the window of
 //! the system's bar off the screen (`docs/design/presentation.md` 16.17 (d)).
 //!
-//! The boundary only reads and carries out: what it read at the giving back is copied by the
-//! caller into a [`GiveBackReading`], and the one choice, [`bar_window_to_put_away`], is made
-//! here. It reads nothing, writes nothing, allocates nothing and cannot fail; it is the same on
-//! every target, so its test runs everywhere.
+//! The boundary only reads and carries out: it hands what it read at the giving back, a
+//! [`GiveBackReading`], to the plan [`GiveBackOnExit`], and the one choice,
+//! [`bar_window_to_put_away`], is made here. It reads nothing, writes nothing, allocates nothing
+//! and cannot fail; it is the same on every target, so its test runs everywhere.
 
-/// The window of the bar the head holds, as read at the giving back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BarWindowReading {
-    /// The window still exists (the head's weak reference still gives it).
-    pub exists: bool,
-    /// It is our window.
-    pub ours: bool,
-    /// It is on the screen.
-    pub on_screen: bool,
-}
-
-/// Where the content view of the bar the head holds is now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ContentPlace {
-    /// In no window, or freed.
-    Gone,
-    /// In our window.
-    OurWindow,
-    /// In the window of the bar.
-    BarWindow,
-    /// In another window, on the screen or not.
-    Another {
-        /// That window is on the screen.
-        on_screen: bool,
-    },
-}
-
-/// What the boundary read at the giving back, copied by the caller; nothing in it is decided.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GiveBackReading {
-    /// Our window still exists.
-    pub our_window: bool,
-    /// Our window carries the style of the full screen.
-    pub full_screen: bool,
-    /// The window of the bar the head holds.
-    pub bar_window: BarWindowReading,
-    /// Where the content view of that bar is now (told back by the boundary for the counts; it
-    /// does not change the choice).
-    pub content_in: ContentPlace,
-}
+use t3dd_window_buttons_plan::{GiveBackOrder, GiveBackPlan, GiveBackReading};
 
 /// Whether the window of the bar is taken off the screen before the bar is given its values:
 /// only once the exit from the full screen is finished (`exit_finished`, said by the caller), our
@@ -62,10 +23,28 @@ pub fn bar_window_to_put_away(read: &GiveBackReading, exit_finished: bool) -> bo
         && bar.on_screen
 }
 
+/// The plan of the giving back of a head, handed to the boundary: the order of
+/// [`bar_window_to_put_away`], the exit from the full screen finished or not (`exit_finished`,
+/// said by the caller).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GiveBackOnExit {
+    /// Whether the exit from the full screen is finished.
+    pub exit_finished: bool,
+}
+
+impl GiveBackPlan for GiveBackOnExit {
+    fn order(&mut self, read: &GiveBackReading) -> GiveBackOrder {
+        GiveBackOrder {
+            put_away_bar_window: bar_window_to_put_away(read, self.exit_finished),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use t3dd_window_buttons_plan::{BarWindowReading, ContentPlace};
 
+    use super::*;
     /// The reading of a finished exit that leaves the window of the bar on the screen.
     const LEFT_ON_SCREEN: GiveBackReading = GiveBackReading {
         our_window: true,

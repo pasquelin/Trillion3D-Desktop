@@ -4,9 +4,6 @@
 
 use crate::fixed::{HALF_WIDE, PAIR_PARTS, RECT_PARTS};
 
-/// A rectangle as its parts, in this order: left, top, width, height.
-pub type RectPt = [f64; RECT_PARTS];
-
 /// A rectangle from a top-left corner, `top` going down.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -23,7 +20,7 @@ pub struct Rect {
 impl Rect {
     /// The rectangle of its parts: left, top, width, height.
     #[inline]
-    pub const fn of([left, top, width, height]: RectPt) -> Self {
+    pub const fn of([left, top, width, height]: [f64; RECT_PARTS]) -> Self {
         Rect {
             left,
             top,
@@ -34,7 +31,7 @@ impl Rect {
 
     /// Its parts: left, top, width, height.
     #[inline]
-    pub const fn parts(&self) -> RectPt {
+    pub const fn parts(&self) -> [f64; RECT_PARTS] {
         [self.left, self.top, self.width, self.height]
     }
 
@@ -48,6 +45,16 @@ impl Rect {
     #[inline]
     pub const fn bottom(&self) -> f64 {
         self.top + self.height
+    }
+
+    /// Whether it and `other` are the same within `tolerance`, part by part: each of left, top,
+    /// width and height off by at most `tolerance` (a part not a number is never near).
+    #[inline]
+    pub const fn near(&self, other: &Rect, tolerance: f64) -> bool {
+        (self.left - other.left).abs() <= tolerance
+            && (self.top - other.top).abs() <= tolerance
+            && (self.width - other.width).abs() <= tolerance
+            && (self.height - other.height).abs() <= tolerance
     }
 
     /// The centre: left, top.
@@ -72,5 +79,21 @@ mod tests {
         assert_eq!(rect.right(), 40.0);
         assert_eq!(rect.bottom(), 60.0);
         assert_eq!(rect.centre(), [25.0, 40.0]);
+    }
+
+    /// Red if a part is left out of the comparison, or if the bound is not inclusive.
+    #[test]
+    fn rectangles_near_part_by_part() {
+        let rect = Rect::of([10.0, 20.0, 30.0, 40.0]);
+        assert!(rect.near(&rect, 0.0));
+        for rank in 0..RECT_PARTS {
+            let mut parts = rect.parts();
+            parts[rank] += 0.5;
+            assert!(rect.near(&Rect::of(parts), 0.5), "{rank}");
+            parts[rank] += 0.25;
+            assert!(!rect.near(&Rect::of(parts), 0.5), "{rank}");
+            parts[rank] = f64::NAN;
+            assert!(!rect.near(&Rect::of(parts), 0.5), "{rank}");
+        }
     }
 }

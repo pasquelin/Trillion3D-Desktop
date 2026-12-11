@@ -29,7 +29,7 @@
 //!
 //! [`Rect`] is the one rectangle in `f64` of the engine, from a top-left corner, `top` going
 //! down: the frames of a window the boundary with the system reads and writes, and the plans
-//! that place them, in points. Its parts, as an array, are a [`RectPt`].
+//! that place them, in points. Its parts, as an array, are `[f64; RECT_PARTS]`.
 //!
 //! # Positions of the world
 //!
@@ -88,7 +88,7 @@ pub use fixed::{
     PAIR_PARTS, PLANE_TERMS, QUAT_PARTS, RECT_PARTS, SPHERE_TERMS, VEC4_AXES,
 };
 pub use lanes::SeriesLengthError;
-pub use rect::{Rect, RectPt};
+pub use rect::Rect;
 pub use stored::{Mat3, Mat4, Quat, ScaleRotation, Vec3, Vec4};
 pub use volume::{Aabb, Frustum, Plane, Ray, Sphere};
 pub use world::{WorldAffine, WorldPosition, camera_relative};
