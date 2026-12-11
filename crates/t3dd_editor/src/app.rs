@@ -248,7 +248,7 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
         tap.row_given(&event.id.0);
         let _ = menu_proxy.send_event(Wake::Menu(event));
     }));
-    let mut app = App::new(options, (host, person), proxy, events);
+    let mut app = App::new(options, host, person, proxy, events);
     if let Err(error) = event_loop.run_app(&mut app) {
         eprintln!("t3dd-editor: the loop of events: {error}");
         return ExitCode::FAILURE;
@@ -274,14 +274,9 @@ impl SelfTestFolders {
 
     /// The facts the host is given: the folders of the person, under this one.
     fn facts(&self) -> Vec<String> {
-        [
-            "os.user_config_dir",
-            "os.user_data_dir",
-            "os.user_cache_dir",
-        ]
-        .iter()
-        .map(|fact| format!("--fact={fact}={}", self.root.join(fact).display()))
-        .collect()
+        crate::engine_host::person_facts(
+            crate::engine_host::PERSON_FOLDER_FACTS.map(|fact| self.root.join(fact)),
+        )
     }
 }
 
@@ -300,11 +295,7 @@ pub(crate) fn begin_host(
     more: &[String],
     wake: std::sync::Arc<crate::engine_host::HostWake>,
 ) -> crate::engine_host::HostStart {
-    let given: Vec<(&str, String)> = options
-        .given
-        .iter()
-        .map(|(name, words)| (*name, crate::engine_settings::host_words(name, words)))
-        .collect();
+    let given = crate::engine_settings::host_words(&options.given);
     crate::engine_host::HostStart::begin(
         crate::engine_host::arguments(project, &given, more),
         options.host_wait(),
@@ -4913,7 +4904,14 @@ impl Running {
                 let why = match refusal {
                     crate::engine_settings::Refusal::Unknown
                     | crate::engine_settings::Refusal::Shown(_) => Label::RefusedSettingUnknown,
-                    crate::engine_settings::Refusal::Fixed => Label::SetFixedByProject,
+                    // The files of the project, or the build: as the greyed line says it.
+                    crate::engine_settings::Refusal::Fixed => {
+                        let settings = &self.session.settings;
+                        settings
+                            .key(&name)
+                            .and_then(|key| settings.greyed(key))
+                            .unwrap_or(Label::SetFixedByProject)
+                    }
                     crate::engine_settings::Refusal::Unfit => Label::RefusedSetting,
                     crate::engine_settings::Refusal::NoHost => Label::EngineHostAbsent,
                 };
@@ -6881,7 +6879,8 @@ struct App {
 impl App {
     fn new(
         options: Options,
-        (host, person): (crate::engine_host::HostStart, Option<SelfTestFolders>),
+        host: crate::engine_host::HostStart,
+        person: Option<SelfTestFolders>,
         proxy: EventLoopProxy<Wake>,
         events: EventsLog,
     ) -> Self {

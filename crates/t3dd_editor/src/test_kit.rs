@@ -209,14 +209,11 @@ impl TestFolder {
     /// The arguments of a launch of the host on this folder: its project, the folders of the person
     /// as facts.
     pub(crate) fn facts(&self) -> Vec<String> {
-        [
-            ("os.user_config_dir", self.user()),
-            ("os.user_data_dir", self.root.join("data")),
-            ("os.user_cache_dir", self.root.join("cache")),
-        ]
-        .iter()
-        .map(|(fact, folder)| format!("--fact={fact}={}", folder.display()))
-        .collect()
+        crate::engine_host::person_facts([
+            self.user(),
+            self.root.join("data"),
+            self.root.join("cache"),
+        ])
     }
 
     /// A host started on this folder with the values `given`, its link and its follow box once it

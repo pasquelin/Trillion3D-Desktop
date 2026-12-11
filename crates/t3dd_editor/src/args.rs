@@ -297,27 +297,23 @@ impl Options {
             .unwrap_or_else(|| PathBuf::from(SAMPLE_PROJECT))
     }
 
-    /// How long the editor waits for the host of the engine, in milliseconds: as the command line
-    /// gives `editor.engine_host.start_wait_ms`, else its declared default; read before the host
-    /// answers.
-    pub(crate) fn host_wait_ms(&self) -> u32 {
-        // The last one given, as the host reads its command line.
-        self.given
-            .iter()
-            .rfind(|(name, _)| *name == "editor.engine_host.start_wait_ms")
-            .and_then(|(_, words)| words.parse().ok())
-            .unwrap_or(crate::settings::EngineHostSettings::START_WAIT_MS_DEFAULT)
-    }
-
     /// Whether the project of the editor is not the one its host was started on: the host is then
     /// started again on it, one project for both (amendment 1 point 6).
     pub(crate) fn host_project_differs(&self) -> bool {
         self.project != self.launch_project()
     }
 
-    /// How long the editor waits for the host of the engine ([`Self::host_wait_ms`]).
+    /// How long the editor waits for the host of the engine: as the command line gives
+    /// `editor.engine_host.start_wait_ms`, else its declared default; read before the host answers.
     pub(crate) fn host_wait(&self) -> std::time::Duration {
-        std::time::Duration::from_millis(u64::from(self.host_wait_ms()))
+        // The last one given, as the host reads its command line.
+        let ms = self
+            .given
+            .iter()
+            .rfind(|(name, _)| *name == "editor.engine_host.start_wait_ms")
+            .and_then(|(_, words)| words.parse().ok())
+            .unwrap_or(crate::settings::EngineHostSettings::START_WAIT_MS_DEFAULT);
+        std::time::Duration::from_millis(u64::from(ms))
     }
 
     /// The font the command line gives, as it gave it: what the fonts are read with while the host

@@ -466,9 +466,13 @@ impl EngineSettings {
     /// Takes the schema the thread of the host read, once it came: the lines made, the values
     /// asked.
     fn take_schema(&mut self, link: &mut EngineHostLink) {
-        let Some(read) = link.take_schema() else {
-            return;
-        };
+        if let Some(read) = link.take_schema() {
+            self.took_schema(read);
+        }
+    }
+
+    /// The lines of the schema read installed, or why they could not be made.
+    fn took_schema(&mut self, read: Result<Schema, String>) {
         match read {
             Ok(schema) => self.install(schema),
             Err(why) => {
@@ -489,16 +493,8 @@ impl EngineSettings {
     /// Reads the schema now, on the calling thread: what a test does, on the host of its program.
     #[cfg(test)]
     pub(crate) fn read_schema_now(&mut self, link: &mut EngineHostLink) {
-        let envelope = link.call(SCHEMA_CALL.0, SCHEMA_CALL.1).ready();
-        let read = envelope
-            .as_ref()
-            .and_then(|envelope| envelope.result_as::<SchemaResult>())
-            .ok_or_else(|| String::from("no schema"))
-            .and_then(|schema| schema_of(&schema.schema));
-        match read {
-            Ok(schema) => self.install(schema),
-            Err(why) => self.unreadable = Some(why),
-        }
+        let read = link.read_schema_now();
+        self.took_schema(read);
         self.flush(link);
     }
 
@@ -804,13 +800,13 @@ impl EngineSettings {
     /// counted, fewer events than the limit does not say none wait.
     fn read_events(&mut self, link: &EngineHostLink) {
         let mut lost = false;
+        // Only `setting.changed` carries a value: the other topics' words read as none.
+        let changed = link.changed_topic();
         while let Some(read) = link.read_events() {
             lost |= !read.gaps.is_empty();
             if read.events.is_empty() {
                 break;
             }
-            // Only `setting.changed` carries a value: the other topics' words read as none.
-            let changed = link.changed_topic();
             for record in &read.events {
                 if Some(t3dd_command::TopicId(record.topic)) == changed
                     && let Some(event) = SettingChangedEvent::from_words(&record.payload)
@@ -1241,19 +1237,29 @@ fn given_value(
     })
 }
 
-/// The words of `words` given to the setting `name` as the host reads them on its command line: a
-/// text of a set the editor follows is written in JSON (`"2024"`, a path with quotes), never read
-/// as a number or a switch; every other value as given.
-pub(crate) fn host_words(name: &str, words: &str) -> String {
-    let followed = FollowedSets::default();
-    let text = followed_field(name).is_some_and(|(rank, field, _)| {
-        matches!(followed.read(rank, field), Some(SettingValue::Text(_)))
-    });
-    if text {
-        serde_json::to_string(words).unwrap_or_else(|_| words.to_owned())
-    } else {
-        words.to_owned()
-    }
+/// The words of `given` (a setting, its words) as the host reads them on its command line: a text
+/// of a set the editor follows is written in JSON (`"2024"`, a path with quotes), never read as a
+/// number or a switch; every other value as given. The sets at their defaults made once for all.
+pub(crate) fn host_words(given: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
+    let mut defaults = FollowedSets::default();
+    given
+        .iter()
+        .map(|(name, words)| {
+            let text = followed_field(name).is_some_and(|(rank, field, _)| {
+                defaults
+                    .every()
+                    .into_iter()
+                    .nth(rank)
+                    .is_some_and(|set| matches!(set.read(field), SettingValue::Text(_)))
+            });
+            let words = if text {
+                serde_json::to_string(words).unwrap_or_else(|_| words.clone())
+            } else {
+                words.clone()
+            };
+            (*name, words)
+        })
+        .collect()
 }
 
 /// Every set the editor follows: the editor's own (`editor.*`) and the controls'
@@ -1326,54 +1332,17 @@ impl FollowedSets {
         ]
     }
 
-    /// What the field `field` of the set of rank `rank` holds now.
-    fn read(&self, rank: usize, field: t3dd_settings::FieldIndex) -> Option<SettingValue> {
-        let read: [&dyn Follow; FOLLOWED_SETS] = [
-            &self.editor,
-            &self.history,
-            &self.readout,
-            &self.tooltip,
-            &self.click,
-            &self.wheel,
-            &self.window,
-            &self.window_size,
-            &self.project,
-            &self.font,
-            &self.present,
-            &self.view,
-            &self.measure,
-            &self.navigation,
-            &self.camera,
-            &self.full_screen,
-            &self.system_buttons,
-            &self.chart,
-            &self.chart_light,
-            &self.chart_compact,
-            &self.appearance,
-            &self.look,
-            &self.light,
-            &self.compact,
-            &self.text,
-        ];
-        read.get(rank).map(|followed| followed.read(field))
-    }
-
     /// Writes the words `words` the command line gives the setting `name` in its set, when it is one
     /// the editor follows: what an editor without a host runs on (D11). Whether it was written.
     fn give(&mut self, name: &str, words: &str) -> bool {
         let Some((rank, field, variants)) = followed_field(name) else {
             return false;
         };
-        let Some(now) = self.read(rank, field) else {
+        let Some(followed) = self.every().into_iter().nth(rank) else {
             return false;
         };
-        let Some(value) = given_value(&now, words, variants) else {
-            return false;
-        };
-        self.every()
-            .into_iter()
-            .nth(rank)
-            .is_some_and(|followed| followed.write(field, &value))
+        given_value(&followed.read(field), words, variants)
+            .is_some_and(|value| followed.write(field, &value))
     }
 
     /// How many times the look of the controls moved: its values, its variants, the appearance

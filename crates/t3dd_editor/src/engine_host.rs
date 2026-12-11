@@ -261,6 +261,8 @@ pub(crate) struct Absent {
 pub(crate) struct HostEnd {
     stop: Option<Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// Disconnected when the body of the thread ends: what its end waits on, woken at once.
+    done: Receiver<()>,
     bound: Duration,
 }
 
@@ -277,11 +279,7 @@ impl Drop for HostEnd {
         let Some(thread) = self.thread.take() else {
             return;
         };
-        let started = std::time::Instant::now();
-        while !thread.is_finished() && started.elapsed() < self.bound {
-            std::thread::sleep(END_LOOK);
-        }
-        if thread.is_finished() {
+        if let Err(RecvTimeoutError::Disconnected) = self.done.recv_timeout(self.bound) {
             let _ = thread.join();
         } else {
             eprintln!(
@@ -292,9 +290,23 @@ impl Drop for HostEnd {
     }
 }
 
-/// Fixed (time): how often the end of the thread of a host is looked at while the editor waits for
-/// it, so that no core turns while it waits.
-const END_LOOK: Duration = Duration::from_millis(1);
+/// Fixed (structure): the facts that name the folders of the person (configuration, data, cache):
+/// what the self-test and the tests give their host, so that it never reads nor writes the person's.
+pub(crate) const PERSON_FOLDER_FACTS: [&str; 3] = [
+    "os.user_config_dir",
+    "os.user_data_dir",
+    "os.user_cache_dir",
+];
+
+/// The facts of the launch that give the folders of the person as `folders` (in the order of
+/// [`PERSON_FOLDER_FACTS`]).
+pub(crate) fn person_facts(folders: [std::path::PathBuf; 3]) -> Vec<String> {
+    PERSON_FOLDER_FACTS
+        .iter()
+        .zip(folders)
+        .map(|(fact, folder)| format!("--fact={fact}={}", folder.display()))
+        .collect()
+}
 
 /// The arguments of the launch of the host on `project`, with the values the command line of the
 /// editor gives (`given`, each `--set name=value`) and the facade's own (`more`: facts given, for
@@ -325,11 +337,14 @@ impl HostStart {
     ) -> Self {
         let (ready_given, ready) = channel();
         let (stop, stopped) = channel::<()>();
+        let (ending, done) = channel::<()>();
         let woken = Arc::clone(&wake);
         let refused = ready_given.clone();
         let thread = std::thread::Builder::new()
             .name(HOST_THREAD.to_owned())
             .spawn(move || {
+                // Dropped as the body ends, whatever way: the end of the host wakes at once.
+                let _ending = ending;
                 let launch = HostLaunch {
                     kind: HostKind::Editor,
                     profile: HostProfile::Development,
@@ -363,6 +378,7 @@ impl HostStart {
             end: Some(HostEnd {
                 stop: Some(stop),
                 thread,
+                done,
                 bound,
             }),
             wake,
@@ -460,24 +476,28 @@ fn serve_the_editor(
     }));
     // The schema (some hundreds of kilobytes) read and its lines made here, after the editor was
     // told the host serves: never on the way to its first image.
-    let read = commands
-        .take_source_number()
-        .ok_or_else(|| String::from("the host gives no number of a source of calls"))
-        .and_then(|number| {
-            let mut source = CallSource::new(
-                number,
-                CallOrigin::Local,
-                Grants::NONE,
-                (AuthorKind::Person, 0),
-                false,
-            );
-            let read = crate::engine_settings::read_schema(&commands, &mut source);
-            commands.end_source(&mut source);
-            read
-        });
+    let read = local_source(&commands, Grants::NONE).and_then(|mut source| {
+        let read = crate::engine_settings::read_schema(&commands, &mut source);
+        commands.end_source(&mut source);
+        read
+    });
     if schema_given.send(read).is_ok() {
         wake.wake();
     }
+}
+
+/// A local source of calls of the person on `commands`, with `grants`.
+fn local_source(commands: &Registry, grants: Grants) -> Result<CallSource, String> {
+    let number = commands
+        .take_source_number()
+        .ok_or("the host gives no number of a source of calls")?;
+    Ok(CallSource::new(
+        number,
+        CallOrigin::Local,
+        grants,
+        (AuthorKind::Person, 0),
+        false,
+    ))
 }
 
 /// Forgets the answers kept for the windows of a host of the tests that stopped.
@@ -556,16 +576,7 @@ impl EngineHostLink {
         wake: Arc<HostWake>,
         ending: Option<HostEnd>,
     ) -> Result<Self, String> {
-        let number = commands
-            .take_source_number()
-            .ok_or("the host gives no number of a source of calls")?;
-        let source = CallSource::new(
-            number,
-            CallOrigin::Local,
-            Grants::NONE.grant_all(),
-            (AuthorKind::Person, 0),
-            false,
-        );
+        let source = local_source(&commands, Grants::NONE.grant_all())?;
         let topics: Vec<TopicId> = FOLLOWED_TOPICS
             .iter()
             .filter_map(|name| commands.topic(name))
@@ -634,6 +645,13 @@ impl EngineHostLink {
         let read = self.schema.as_ref()?.try_recv().ok()?;
         self.schema = None;
         Some(read)
+    }
+
+    /// Reads the schema now, on the calling thread, by the reading of the thread of the host: what
+    /// a test does, on the host of its program.
+    #[cfg(test)]
+    pub(crate) fn read_schema_now(&mut self) -> Result<crate::engine_settings::Schema, String> {
+        crate::engine_settings::read_schema(&self.commands, &mut self.source)
     }
 
     /// The topic `setting.changed`, by its number: an event of another topic carries no value.
@@ -857,10 +875,8 @@ mod tests {
         let mut turn = host_turn();
         let folder = turn.alone();
         for font in ["2024", "a \"quoted\" font", "true"] {
-            let given = [(
-                "editor.font.path",
-                crate::engine_settings::host_words("editor.font.path", font),
-            )];
+            let given =
+                crate::engine_settings::host_words(&[("editor.font.path", font.to_owned())]);
             let (link, served) = match folder.start(&given) {
                 Ok(joined) => joined,
                 Err(why) => panic!("{font}: the host starts: {why}"),
