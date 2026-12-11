@@ -63,8 +63,17 @@ presents only where the module `window` runs and the host has a conductor; other
   was made; when they changed, the surface is configured again in the first format of the
   standard range it still carries, the output made again in it, its mode set again, and
   `present.hdr_changed` is said. A surface that carries no such format fails
-  (`present.format_not_carried`) and starts again as any failed output. `present.status` counts
-  the reads and the changes (`capability_reads`, `capability_changes`). Under Metal the layer's
+  (`present.format_not_carried`) and starts again as any failed output.
+- **The display of a window changes** (its brightness, its range, or the window moved to another
+  display): the thread of presentation sees the version of the list of the displays move, or the
+  window given another display, at its next turn, before its next image; it reads the range of its
+  own display and compares it, by its bits, with the one it holds. The same (another display
+  changed): nothing more is read. Only the range differs: it is taken and `present.hdr_changed`
+  is said, the surface kept as it is, no image lost. The formats or the modes changed too: the
+  surface is configured again as above. A read the system refuses for a moment is made again at a
+  later turn, never a failure of the output; only `present.output.reread` fails on it.
+  `present.status` counts the reads and the changes (`capability_reads`, `capability_changes`),
+  both causes together. Under Metal the layer's
   formats and modes are fixed by the system, so a read finds them unchanged; the high dynamic range
   of the display is read there too.
 - **The mode of presentation** (`present.mode`): `auto` takes, in order, the synchronisation paced

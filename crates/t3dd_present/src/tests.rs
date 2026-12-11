@@ -1020,11 +1020,52 @@ fn a_thread_at_rest_sleeps() {
     let _ = presenting.stopped();
 }
 
+/// The display of the tests with the headroom `headroom` now.
+fn lit(headroom: f32) -> DisplayInfo {
+    DisplayInfo {
+        hdr: t3dd_platform::HdrCaps {
+            current_headroom: Some(headroom),
+            ..one_display().hdr
+        },
+        ..one_display()
+    }
+}
+
+/// A second display of the tests, beside the first on the desktop, of the range `hdr`.
+fn beside(hdr: t3dd_platform::HdrCaps) -> DisplayInfo {
+    let first = one_display();
+    DisplayInfo {
+        key: t3dd_platform::DisplayKey(first.key.0 + 1),
+        position_px: [
+            i32::try_from(first.size_px[0]).unwrap_or(i32::MAX),
+            first.position_px[1],
+        ],
+        hdr,
+        ..first
+    }
+}
+
+impl Rig {
+    /// Gives the displays `displays` as the system does, notified: read in the same passage.
+    fn give_displays(&self, displays: Vec<DisplayInfo>) {
+        self.events
+            .send(OwnedEvent::Displays(displays))
+            .unwrap_or_else(|error| panic!("the displays: {error}"));
+        self.client.wake_loop();
+    }
+
+    /// Waits until the thread of `shared` turned `turns` times more.
+    fn turned(&self, shared: &OutputShared, turns: u64) -> bool {
+        let from = shared.turns.load(Ordering::Relaxed);
+        self.until(|| shared.turns.load(Ordering::Relaxed) >= from + turns)
+    }
+}
+
 /// The headroom of the high range of the display, alone changed (the brightness), is followed by
-/// the output that presents on it: the thread sees the version of the list of the displays move
-/// and reads the range of its display again, the change counted; nothing is read while the list
-/// stays the same. Fault seen failing: the thread that reads the range only when a command asks
-/// it (the headroom changed and never read).
+/// the output that presents on it at its next turn, without a wake from anyone: the thread sees
+/// the version of the list of the displays move and reads the range of its display again, once,
+/// the change counted; nothing is read while the list stays the same. Fault seen failing: the
+/// thread that reads the range only when a command asks it (the headroom changed and never read).
 #[test]
 fn the_output_follows_a_change_of_the_headroom_alone() {
     let rig = Rig::new();
@@ -1038,29 +1079,136 @@ fn the_output_follows_a_change_of_the_headroom_alone() {
         reads_before,
         "nothing read at rest"
     );
-    let brighter = DisplayInfo {
-        hdr: t3dd_platform::HdrCaps {
-            current_headroom: Some(2.0),
-            ..one_display().hdr
-        },
-        ..one_display()
-    };
-    rig.events
-        .send(OwnedEvent::Displays(vec![brighter]))
-        .unwrap_or_else(|error| panic!("the displays: {error}"));
-    rig.client
-        .request_display_reread()
-        .unwrap_or_else(|error| panic!("a read of the displays: {error}"));
+    rig.give_displays(vec![lit(2.0)]);
     assert!(
-        rig.until(|| {
-            shared.wake();
-            shared.capabilities().2 > changes_before
-        }),
+        rig.until(|| shared.capabilities().2 > changes_before),
         "the headroom followed: {:?}",
         shared.capabilities()
     );
     assert_eq!(shared.capabilities().1, reads_before + 1, "read once");
     let _ = presenting.stopped();
+}
+
+/// Another display that changes reads nothing of the surface: the thread reads the range of its
+/// own display, the same, and stops there. Fault seen failing: the capabilities read again at
+/// every move of the version of the list.
+#[test]
+fn another_display_that_changes_reads_nothing() {
+    let rig = Rig::new();
+    let (_, _entry, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    let (_, reads_before, _) = shared.capabilities();
+    rig.give_displays(vec![one_display(), beside(one_display().hdr)]);
+    assert!(rig.turned(shared, 2), "the thread turned");
+    rig.give_displays(vec![
+        one_display(),
+        beside(t3dd_platform::HdrCaps {
+            current_headroom: Some(3.0),
+            ..one_display().hdr
+        }),
+    ]);
+    assert!(rig.turned(shared, 2), "the thread turned again");
+    assert_eq!(shared.capabilities().1, reads_before, "nothing read");
+    let _ = presenting.stopped();
+}
+
+/// A change of its display seen while its window is written by the loop (`window.busy`) is not
+/// taken as seen: the range is read once the window reads again. Fault seen failing: the version
+/// taken as seen whatever the read gave (the headroom never followed).
+#[test]
+fn a_change_seen_while_the_window_is_busy_is_read_later() {
+    let rig = Rig::new();
+    let (window, _entry, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    let (_, reads_before, changes_before) = shared.capabilities();
+    rig.client.hold_window_write_for_tests(window);
+    rig.give_displays(vec![lit(2.0)]);
+    assert!(rig.turned(shared, 2), "the thread turned");
+    let read_while_busy = shared.capabilities().1;
+    rig.client.hold_window_write_for_tests(window);
+    assert_eq!(read_while_busy, reads_before, "nothing read while busy");
+    assert!(
+        rig.until(|| shared.capabilities().2 > changes_before),
+        "the headroom followed once the window reads: {:?}",
+        shared.capabilities()
+    );
+    let _ = presenting.stopped();
+}
+
+/// A window moved by the system onto another display reads the profile of that display, the list
+/// of the displays the same: the output of a window passed from a display of high range to one of
+/// the standard range follows. Fault seen failing: only the version of the list followed (the
+/// window moved, nothing read).
+#[test]
+fn a_window_moved_to_another_display_follows_its_range() {
+    let rig = Rig::new();
+    let high = t3dd_platform::HdrCaps {
+        current_headroom: Some(2.0),
+        potential_headroom: Some(4.0),
+        peak_nits: Some(1_000.0),
+    };
+    let first = DisplayInfo {
+        hdr: high,
+        ..one_display()
+    };
+    let second = beside(t3dd_platform::HdrCaps::default());
+    rig.give_displays(vec![first, second]);
+    assert!(
+        rig.until(|| {
+            let mut displays = Vec::new();
+            rig.client.displays().read(&mut displays);
+            displays.len() == 2
+        }),
+        "two displays"
+    );
+    let (_, _entry, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    let (_, _, changes_before) = shared.capabilities();
+    rig.events
+        .send(OwnedEvent::Moved {
+            window: last_native(&rig.log),
+            position_px: second.position_px,
+        })
+        .unwrap_or_else(|error| panic!("the move: {error}"));
+    rig.client.wake_loop();
+    assert!(
+        rig.until(|| shared.capabilities().2 > changes_before),
+        "the range of the other display followed: {:?}",
+        shared.capabilities()
+    );
+    let _ = presenting.stopped();
+}
+
+/// A read caused by the displays alone that the card refuses for a moment is made again later,
+/// never a failure of the output; the same refusal of a read the command asks fails it. Fault
+/// seen failing: every refused read a failure (the output failed at a change of brightness).
+#[test]
+fn a_refused_read_caused_by_the_displays_is_made_again_later() {
+    let rig = Rig::new();
+    let (_, _entry, presenting) = rig.presenting();
+    let shared = &presenting.shared;
+    let (_, _, changes_before) = shared.capabilities();
+    shared.refuse_reads.store(true, Ordering::Relaxed);
+    rig.give_displays(vec![lit(2.0)]);
+    assert!(rig.turned(shared, 2), "the thread turned");
+    assert_eq!(shared.state(), OutputState::Running, "not failed");
+    shared.refuse_reads.store(false, Ordering::Relaxed);
+    assert!(
+        rig.until(|| shared.capabilities().2 > changes_before),
+        "read again later: {:?}",
+        shared.capabilities()
+    );
+    // The command keeps its failure.
+    shared.refuse_reads.store(true, Ordering::Relaxed);
+    shared.ask_reread();
+    assert!(
+        rig.until(|| presenting.handle.is_finished()),
+        "the read the command asked ends the thread"
+    );
+    match presenting.stopped() {
+        ThreadEnd::Failed(_) => {}
+        ThreadEnd::Asked => panic!("the read the command asked fails the output"),
+    }
 }
 
 /// A read of the capabilities asked while the device is not reachable is asked again without a

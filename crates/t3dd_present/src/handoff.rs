@@ -873,13 +873,17 @@ impl SurfaceLine for PresentLine {
         }
     }
 
-    /// The displays changed (a cadence, a headroom, a display plugged in or out): the module is
-    /// served, where it reads the list of the displays for the cadence of its outputs
-    /// (`presentation.md` amendment 29). The thread of presentation follows the version of the
-    /// list itself, one load a turn, and reads the high range of its display again (`hdr_of`)
-    /// when it changed.
+    /// The displays changed past the brightness (a cadence, a range, a display plugged in or
+    /// out): the module is served, where it reads the list of the displays for the cadence of its
+    /// outputs (`presentation.md` amendment 29), and each thread of presentation is woken, which
+    /// reads the high range of its display again (`hdr_of`) when the version of the list moved. A
+    /// change of the brightness alone tells no line: each thread sees the version move at its
+    /// next turn, before the next image it presents.
     fn displays_changed(&mut self, _windows: &mut dyn LineWindows) {
         self.handoff.ask_service();
+        for entry in self.handoff.locked().iter() {
+            entry.wake_presenter();
+        }
     }
 
     fn release(

@@ -347,8 +347,16 @@ pub enum OwnedEvent {
     Suspended,
     /// The system gives the surfaces back.
     Resumed,
-    /// The displays the system gives from now on, read at the next read of the loop.
+    /// The displays the system gives from now on, notified as the system notifies them: read again
+    /// in the same passage.
     Displays(Vec<DisplayInfo>),
+    /// The system moved a window, as its event says it: the display it gives the window follows.
+    Moved {
+        /// The window.
+        window: NativeWindowId,
+        /// Its position on the desktop, in pixels.
+        position_px: [i32; PAIR],
+    },
 }
 
 /// The reference realisation of the loop: on the thread that made it.
@@ -415,7 +423,23 @@ impl ReferenceBackend {
                 ),
                 OwnedEvent::Suspended => host.on_event(&PlatformEvent::Suspended, now),
                 OwnedEvent::Resumed => host.on_event(&PlatformEvent::Resumed, now),
-                OwnedEvent::Displays(displays) => self.natives.set_displays(displays),
+                OwnedEvent::Displays(displays) => {
+                    self.natives.set_displays(displays);
+                    host.displays_notified();
+                }
+                OwnedEvent::Moved {
+                    window,
+                    position_px,
+                } => {
+                    self.natives.moved(window, position_px);
+                    host.on_event(
+                        &PlatformEvent::Moved {
+                            window,
+                            position_px,
+                        },
+                        now,
+                    );
+                }
             }
         }
         // The order of a passage: the requests, then the turn read again.
@@ -1499,11 +1523,12 @@ mod tests {
     }
 
     /// The headroom of the high range now, alone changed (the brightness set by the person or the
-    /// system), raises the version and tells the lines, as every change of a display: the profile
-    /// is read again at each change of display or of headroom. A headroom the system gives as not
-    /// a number, read again the same, changes nothing. Faults seen failing: a change of the
-    /// headroom alone left out (no version, no line told); the values compared as numbers (a
-    /// headroom not a number a change at each read).
+    /// system), raises the version, which the threads that present follow (the profile read again
+    /// at each change of display or of headroom), and tells no line: the module is served only
+    /// for a change past the brightness. A headroom the system gives as not a number, read again
+    /// the same, changes nothing. Faults seen failing: a change of the headroom alone left out (no
+    /// version); a line told for the brightness alone; the values compared as numbers (a headroom
+    /// not a number a change at each read).
     #[test]
     fn the_headroom_now_alone_raises_the_version_and_one_not_a_number_does_not() {
         let mut driven = Driven::new(1);
@@ -1528,7 +1553,11 @@ mod tests {
         driven.turn();
         let after = driven.client.displays().version();
         assert_ne!(after, before, "the version raised");
-        assert_eq!(told.load(Ordering::Relaxed), 1, "the line told");
+        assert_eq!(
+            told.load(Ordering::Relaxed),
+            0,
+            "no line told for the brightness"
+        );
         let mut displays = Vec::new();
         driven.client.displays().read(&mut displays);
         assert_eq!(displays[0].hdr.current_headroom, Some(2.0), "written");
@@ -1552,7 +1581,23 @@ mod tests {
             unknown_at,
             "the same value"
         );
-        assert_eq!(told.load(Ordering::Relaxed), 2);
+        assert_eq!(told.load(Ordering::Relaxed), 0);
+        // The peak read: a change past the brightness, told.
+        let peaked = DisplayInfo {
+            hdr: crate::display::HdrCaps {
+                peak_nits: Some(1_000.0),
+                ..unknown.hdr
+            },
+            ..unknown
+        };
+        driven.natives.set_displays(vec![peaked]);
+        assert!(driven.client.request_display_reread().is_ok());
+        driven.turn();
+        assert_eq!(
+            told.load(Ordering::Relaxed),
+            1,
+            "the line told for the peak"
+        );
     }
 
     #[test]

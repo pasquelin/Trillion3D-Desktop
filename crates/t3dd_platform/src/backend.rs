@@ -204,6 +204,10 @@ pub trait PumpHost {
     /// and lets the lines registered ask their next turn.
     fn take_requests(&mut self, out: &mut dyn NativeWindows);
 
+    /// The system notified a change of the displays (§3.8 point 1: a display plugged or
+    /// unplugged, a mode, a cadence, a range): they are read again at the next `take_requests`.
+    fn displays_notified(&mut self);
+
     /// The nearest time a turn of the loop is asked at, on the clock of the engine: `None` when no
     /// turn is asked, the loop then waits for the next event. One read of a field.
     fn next_turn_due(&self) -> Option<Nanos>;

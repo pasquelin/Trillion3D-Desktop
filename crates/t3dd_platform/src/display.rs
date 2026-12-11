@@ -39,6 +39,15 @@ impl HdrCaps {
             .is_some_and(|headroom| headroom > 1.0)
             || self.current_headroom.is_some_and(|headroom| headroom > 1.0)
     }
+
+    /// Whether `other` says the same range, each value compared by its bits as the board writes
+    /// it (`bits_of`): a value the system gives as not a number is the same value from one read to
+    /// the next, never a change at each read.
+    pub fn same_as(&self, other: &Self) -> bool {
+        let bits =
+            |hdr: &Self| [hdr.current_headroom, hdr.potential_headroom, hdr.peak_nits].map(bits_of);
+        bits(self) == bits(other)
+    }
 }
 
 /// What is read of one display.
@@ -169,6 +178,11 @@ pub(crate) struct DisplayChanges {
     pub(crate) added: u32,
     pub(crate) removed: u32,
     pub(crate) changed: u32,
+    /// Whether a display was added or removed, or one changed past the headroom of its high range
+    /// now: what tells the lines. The version of the list moves at every change, the headroom now
+    /// alone comprised, and the threads that present follow it; the lines (the module served)
+    /// are told only when something else than the brightness changed.
+    pub(crate) tells_lines: bool,
 }
 
 impl DisplayChanges {
@@ -183,8 +197,14 @@ pub(crate) fn changes(before: &[DisplayInfo], after: &[DisplayInfo]) -> DisplayC
     let mut out = DisplayChanges::default();
     for display in after {
         match before.iter().find(|kept| kept.key == display.key) {
-            None => out.added += 1,
-            Some(kept) if !same_display(kept, display) => out.changed += 1,
+            None => {
+                out.added += 1;
+                out.tells_lines = true;
+            }
+            Some(kept) if !same_display(kept, display) => {
+                out.changed += 1;
+                out.tells_lines = out.tells_lines || !same_past_headroom(kept, display);
+            }
             Some(_) => {}
         }
     }
@@ -195,23 +215,29 @@ pub(crate) fn changes(before: &[DisplayInfo], after: &[DisplayInfo]) -> DisplayC
             .count(),
     )
     .unwrap_or(u32::MAX);
+    out.tells_lines = out.tells_lines || out.removed > 0;
     out
 }
 
+/// Whether `kept` and `read` say the same of one display but for the headroom of its high range
+/// now.
+fn same_past_headroom(kept: &DisplayInfo, read: &DisplayInfo) -> bool {
+    let mut with_read_headroom = *kept;
+    with_read_headroom.hdr.current_headroom = read.hdr.current_headroom;
+    same_display(&with_read_headroom, read)
+}
+
 /// Whether `kept` and `read` say the same of one display, the values of the high range compared
-/// by their bits as the board writes them (`bits_of`): a value the system gives as not a number
-/// is the same value from one read to the next, never a change at each read.
+/// by their bits (`HdrCaps::same_as`).
 fn same_display(kept: &DisplayInfo, read: &DisplayInfo) -> bool {
     if kept == read {
         return true;
     }
-    let bits =
-        |hdr: HdrCaps| [hdr.current_headroom, hdr.potential_headroom, hdr.peak_nits].map(bits_of);
     let without_range = |display: &DisplayInfo| DisplayInfo {
         hdr: HdrCaps::default(),
         ..*display
     };
-    bits(kept.hdr) == bits(read.hdr) && without_range(kept) == without_range(read)
+    kept.hdr.same_as(&read.hdr) && without_range(kept) == without_range(read)
 }
 
 /// One display in a copy of the board: each field an atomic word, written by the main thread
@@ -480,7 +506,8 @@ impl DisplayListView<'_> {
 
     /// The version of the list: raised each time the loop writes a list that changed (a display
     /// added or removed, or one whose place, size, scale, cadence, range or high range changed),
-    /// the headroom of the high range now alone comprised; never when a read finds the same. One
+    /// the headroom of the high range now alone comprised, which the threads that present follow
+    /// (§3.13); never when a read finds the same. One
     /// load, no lock: a reader keeps the version it last read the list at, and reads the list
     /// again only when this one differs. Read before the list, so that a change written between
     /// the two is seen at the next look.

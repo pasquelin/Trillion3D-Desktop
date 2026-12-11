@@ -1550,6 +1550,67 @@ fn a_read_again_configures_the_surface_in_a_format_it_carries() {
     );
 }
 
+/// A change of the brightness of the display alone (its headroom now) is said for the window by
+/// `present.hdr_changed`, counted, and configures nothing: the surface kept as it is, its mode
+/// not set again, no image lost, the output presenting on. Fault seen failing: the surface
+/// configured again for a range that changed alone.
+#[test]
+fn a_change_of_the_brightness_alone_is_said_and_configures_nothing() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    let lost = |shared: &OutputShared| -> u64 {
+        crate::counters::LostReason::ALL
+            .iter()
+            .map(|reason| shared.counters.lost(*reason))
+            .sum()
+    };
+    let lost_before = lost(&shared);
+    let mut listener = bench.listen(&["present.hdr_changed"]);
+    let mut displays = Vec::new();
+    bench.client.displays().read(&mut displays);
+    let brighter: Vec<_> = displays
+        .iter()
+        .map(|display| t3dd_platform::DisplayInfo {
+            hdr: t3dd_platform::HdrCaps {
+                current_headroom: Some(2.0),
+                ..display.hdr
+            },
+            ..*display
+        })
+        .collect();
+    bench
+        .events
+        .send(OwnedEvent::Displays(brighter))
+        .unwrap_or_else(|error| panic!("the displays: {error}"));
+    let raw = window.raw();
+    let mut heard = Vec::new();
+    let said = bench.until(|bench| {
+        heard.extend(bench.heard(&mut listener));
+        heard.iter().any(|(_, words)| {
+            words[0] == u64::from(raw.index()) && words[1] == u64::from(raw.generation().get())
+        })
+    });
+    assert!(said, "the change said for its window: {}", bench.status());
+    assert!(shared.capabilities().2 >= 1, "the change counted");
+    assert_eq!(
+        shared
+            .configures
+            .load(core::sync::atomic::Ordering::Relaxed),
+        0,
+        "nothing configured"
+    );
+    let presented = OutputCounters::read(&shared.counters.presented);
+    assert!(
+        bench.presented(window, presented + IMAGES),
+        "presents on: {}",
+        bench.status()
+    );
+    assert_eq!(lost(&shared), lost_before, "no image lost");
+    assert_eq!(shared.state(), OutputState::Running);
+}
+
 /// On a surface whose chain carries no 8-bit BGRA, the output is made in 8-bit RGBA, and the image
 /// a producer gives in the format the output says (`OutputShared::output_format`) is copied and
 /// presented: the card refuses no copy, no list of tapes is lost, no image aborted, none given in

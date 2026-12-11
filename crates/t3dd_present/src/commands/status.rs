@@ -140,9 +140,11 @@ pub(crate) struct OutputStatus {
     pub formats: u32,
     /// The modes of presentation its surface announced then.
     pub present_modes: u32,
-    /// The reads of its capabilities `present.output.reread` asked and its thread made.
+    /// The reads of the capabilities of its surface its thread made: each one `present.output.reread`
+    /// asked, and each one a change of the range of the display of its window caused (its
+    /// brightness, another display); a change of another display reads nothing.
     pub capability_reads: u64,
-    /// Those of them that found the capabilities changed since its surface was made.
+    /// Those of them that found the capabilities or the range changed since the last.
     pub capability_changes: u64,
     /// `present.mode` as applied.
     #[reflect(trusted)]

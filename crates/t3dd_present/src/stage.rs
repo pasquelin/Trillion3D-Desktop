@@ -179,6 +179,12 @@ pub struct OutputShared {
     /// The turns of the thread of presentation, for the tests.
     #[cfg(test)]
     pub(crate) turns: AtomicU64,
+    /// The configurations of its surface a read of the capabilities made, for the tests.
+    #[cfg(test)]
+    pub(crate) configures: AtomicU64,
+    /// Whether the card refuses each read of the capabilities, for the tests.
+    #[cfg(test)]
+    pub(crate) refuse_reads: AtomicBool,
     /// The images out of the outputs it shares with others, for the tests.
     #[cfg(test)]
     pub(crate) watch: OnceLock<Arc<ImagesOut>>,
@@ -256,6 +262,10 @@ impl OutputShared {
             panic_next: AtomicBool::new(false),
             #[cfg(test)]
             turns: AtomicU64::new(0),
+            #[cfg(test)]
+            configures: AtomicU64::new(0),
+            #[cfg(test)]
+            refuse_reads: AtomicBool::new(false),
             #[cfg(test)]
             watch: OnceLock::new(),
             #[cfg(test)]
@@ -569,8 +579,8 @@ impl OutputShared {
             .store(pack([formats, modes]), Ordering::Release);
     }
 
-    /// Counts a read of the capabilities, asked by `present.output.reread` or by a change of the
-    /// list of the displays, and whether it found a change.
+    /// Counts a read of the capabilities, asked by `present.output.reread` or caused by a change
+    /// of the range of the display of the window, and whether it found a change.
     pub fn count_reread(&self, changed: bool) {
         self.rereads.fetch_add(1, Ordering::Relaxed);
         if changed {
