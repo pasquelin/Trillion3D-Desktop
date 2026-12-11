@@ -28,9 +28,9 @@ mod apple {
     use t3dd_gpu::conformance::{LentWindow, open_auto_device};
     use t3dd_gpu::{
         AccessMask, BackgroundSubmit, BufferTexels, DeviceOptions, FinalPath, FinalStep, GpuDevice,
-        GpuSurface, Layout, MemoryKind, OutputLastWrite, PassHeader, QueueRole, StageMask,
-        SurfaceColorSpace, SurfaceDesc, SurfaceTarget, TextureCopy, TextureDesc, TextureFormat,
-        TextureId, TextureRegion, TextureUsage,
+        GpuError, GpuSurface, Layout, MemoryKind, OutputLastWrite, PassHeader, QueueRole,
+        StageMask, SurfaceColorSpace, SurfaceDesc, SurfaceTarget, TextureCopy, TextureDesc,
+        TextureFormat, TextureId, TextureRegion, TextureUsage,
     };
     use t3dd_platform::test_support::{
         WindowTest, WindowTestOutcome, WindowTestResult, run_window_test,
@@ -287,7 +287,7 @@ mod apple {
             let size = window.inner_size();
             let surface = device
                 .create_surface(
-                    SurfaceTarget::Window(Box::new(LentWindow(Arc::clone(&window)))),
+                    SurfaceTarget::Window(Box::new(LentWindow(Arc::<Window>::clone(&window)))),
                     &SurfaceDesc {
                         name: t3dd_collections::intern("present.test")
                             .map_err(|error| format!("{error:?}"))?,

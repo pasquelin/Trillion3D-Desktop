@@ -126,7 +126,7 @@ mod apple {
         let before = [size.width, size.height];
         let mut surface = device
             .create_surface(
-                SurfaceTarget::Window(Box::new(LentWindow(Arc::clone(&window)))),
+                SurfaceTarget::Window(Box::new(LentWindow(Arc::<Window>::clone(&window)))),
                 &SurfaceDesc {
                     name: t3dd_collections::intern("present.test")
                         .map_err(|error| format!("{error:?}"))?,
