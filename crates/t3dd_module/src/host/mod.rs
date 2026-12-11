@@ -700,6 +700,16 @@ impl ModuleHost {
             }
             // One starting or blocked already, at a launch: the gate says it so.
             entry.tell_gate(&commands, entry.byte());
+            // What it gives once on, as it declares it: a command of it allowed while it is not
+            // on is never refused for it.
+            let gives = module
+                .declarations
+                .capabilities()
+                .iter()
+                .fold(Capabilities::NONE, |set, name| {
+                    set.union(capability_named(name))
+                });
+            commands.set_module_capabilities(name, gives);
         }
         self.commands = Some(commands);
     }
@@ -774,8 +784,9 @@ impl ModuleHost {
     }
 
     /// Writes into `into` the capabilities the modules installed give: those each declares,
-    /// less those its installation withheld for this life. What the facade adds to the
-    /// capabilities of the kind of host, at an installation or a stop only.
+    /// less those its installation withheld for this life — what `publish_capabilities` adds to
+    /// those of the kind of host in the registry of the commands, at each installation and stop.
+    /// A reading for a host or a test, at any time.
     pub fn capabilities(&self, into: &mut Vec<&'static str>) {
         into.extend(self.given_capabilities());
     }
