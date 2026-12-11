@@ -59,12 +59,8 @@ fn the_controls_pressed_or_dragged_show_the_one_hand_or_not_allowed() {
     let look = crate::widgets::test_kit::look(1.0);
     let swatch = (Rect::new(0, 0, 220, look.control), (2.0, 2.0));
     for disabled in [false, true] {
-        (
-            slider.disabled,
-            toggle.state.disabled,
-            select.disabled,
-            color.disabled,
-        ) = (disabled, disabled, disabled, disabled);
+        (slider.disabled, select.disabled, color.disabled) = (disabled, disabled, disabled);
+        toggle.set_disabled(disabled);
         let wanted = Cursor::hand(disabled);
         assert_eq!(
             [
@@ -1778,7 +1774,7 @@ fn sheet(
         Rect::new(left + at(36.0), ticks_y, look.toggle.0, look.toggle.1),
         false,
     );
-    toggle.state.disabled = true;
+    toggle.set_disabled(true);
     toggle.draw(
         canvas,
         look,

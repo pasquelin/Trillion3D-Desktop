@@ -39,7 +39,7 @@ pub enum ToolHost {
 }
 
 /// Fixed (standard): the keys that press a button when the caller gives it the keys.
-const PRESSING_KEYS: &[Key] = &[Key::Enter, Key::Space];
+pub(super) const PRESSING_KEYS: &[Key] = &[Key::Enter, Key::Space];
 
 /// The state of a control that is pressed, kept by the caller: a button, and the state a switch
 /// ([`super::Toggle`]) and a box to check ([`super::Checkbox`]) hold.
@@ -77,11 +77,14 @@ impl ButtonState {
     }
 
     /// Takes `event` for the control at `rect`: whether it is played, by a click on it (the
-    /// main button down on it, then up on it) or by one of `keys`, and can be played. The
-    /// pointer is followed even when it cannot be played: its tooltip still says why.
+    /// main button down on it, then up on it) or by one of `keys`, and can be played. A control
+    /// that cannot be played takes no press (it never shows pressed, and a release on it plays
+    /// nothing once it can be played again); the pointer over it is followed all the same: its
+    /// tooltip still says why.
     pub(super) fn played(&mut self, event: Event<'_>, rect: Rect, keys: &[Key]) -> bool {
         let played = match event {
             Event::Key(key, _) => keys.contains(&key),
+            Event::Down(..) if self.disabled => false,
             _ => self.pointer.click(event, rect),
         };
         played && !self.disabled

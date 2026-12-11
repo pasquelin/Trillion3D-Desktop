@@ -12,9 +12,9 @@
 //! the host gives its words, a line that asks the box of files of the system: the search never
 //! hides it.
 
+use super::button::PRESSING_KEYS;
 use super::found::{Finds, Found};
 use super::menu::{Entries, Lines, Menu, MenuEntry, MenuItem};
-use super::pointer::Pointer;
 use super::surface::Surface;
 use super::{
     ButtonState, ChooserColumns, Event, FieldKind, Intent, Key, Look, Rect, Select, TextField,
@@ -116,8 +116,9 @@ impl Lines for Footed<'_> {
 /// The state of the field of a file, kept by the caller.
 #[derive(Clone, Debug)]
 pub struct AssetField {
-    /// The pointer over the field.
-    pointer: Pointer,
+    /// The field itself, as a control that is pressed: a click on it, or Enter or Space, opens
+    /// its list. Never greyed: the field greyed as a whole takes no event.
+    opener: ButtonState,
     /// The three buttons: take, show, open.
     buttons: [ButtonState; ASSET_TOOLS],
     /// The list, when open.
@@ -163,7 +164,7 @@ impl AssetField {
     /// A field. Off the images: it allocates the storage of its search.
     pub fn new() -> Self {
         Self {
-            pointer: Pointer::AT_REST,
+            opener: ButtonState::AT_REST,
             buttons: [ButtonState::default(); ASSET_TOOLS],
             list: Menu::default(),
             search: TextField::new(FieldKind::Search, "", SEARCH_BYTES),
@@ -492,9 +493,7 @@ impl AssetField {
                 }
             }
         }
-        if self.pointer.click(event, field)
-            || matches!(event, Event::Key(Key::Enter | Key::Space, _))
-        {
+        if self.opener.played(event, field, PRESSING_KEYS) {
             self.tools_open = false;
             self.search.replace("");
             self.search.start(search, look, text, search.x as f32);

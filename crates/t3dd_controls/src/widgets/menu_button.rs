@@ -2,6 +2,7 @@
 //! glyph and a small chevron; the menu is the one floating list, its lines ticked for the choices
 //! that turn on and off.
 
+use super::button::PRESSING_KEYS;
 use super::menu::{Level, Lines, Menu};
 use super::surface::Surface;
 use super::{
@@ -109,7 +110,7 @@ fn bridge(anchor: Rect, frame: Rect) -> Rect {
 pub(super) fn opens_at(event: Event<'_>, rect: Rect) -> bool {
     match event {
         Event::Down(point, _) => rect.contains(point),
-        Event::Key(Key::Enter | Key::Space, _) => true,
+        Event::Key(key, _) => PRESSING_KEYS.contains(&key),
         _ => false,
     }
 }

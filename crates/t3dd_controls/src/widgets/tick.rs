@@ -13,44 +13,68 @@ use crate::text::Text;
 /// keys.
 const TURNING_KEYS: &[Key] = &[Key::Space];
 
-/// Takes `event` for a control that turns at `rect`, on if `on`, its state `state`: gives
-/// [`Intent::Toggled`] with its new state when it turns (a click on it, or Space when the caller
-/// gives it the key), never when it cannot be played.
-fn turned(state: &mut ButtonState, event: Event<'_>, rect: Rect, on: bool) -> Intent {
-    if state.played(event, rect, TURNING_KEYS) {
-        Intent::Toggled(!on)
-    } else {
-        Intent::None
-    }
+/// A control that turns, kept by the caller with whether it is on: its state, and what every
+/// such control does the same way (made, played, its pointer, greyed). Written once for the
+/// switch and the box to check, which differ only by their place and their drawing.
+macro_rules! turning_control {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        pub struct $name {
+            /// The state of a control that is pressed: the pointer over it, and whether it
+            /// cannot be played.
+            state: ButtonState,
+        }
+
+        impl $name {
+            /// One that can be played, at rest.
+            pub const fn new() -> Self {
+                Self {
+                    state: ButtonState::AT_REST,
+                }
+            }
+
+            /// Takes `event` for it at `rect`, on if `on`; gives [`Intent::Toggled`] with its new
+            /// state when it turns (a click on it, or Space when the caller gives it the key),
+            /// never when it cannot be played.
+            pub fn event(&mut self, event: Event<'_>, rect: Rect, on: bool) -> Intent {
+                if self.state.played(event, rect, TURNING_KEYS) {
+                    Intent::Toggled(!on)
+                } else {
+                    Intent::None
+                }
+            }
+
+            /// What the pointer looks like over it: the hand, not allowed when it cannot be
+            /// played.
+            pub fn cursor(&self) -> Cursor {
+                self.state.cursor()
+            }
+
+            /// Whether it cannot be played.
+            pub fn disabled(&self) -> bool {
+                self.state.disabled
+            }
+
+            /// Makes it playable or not.
+            pub fn set_disabled(&mut self, disabled: bool) {
+                self.state.disabled = disabled;
+            }
+        }
+    };
 }
 
-/// The state of a switch, kept by the caller with whether it is on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Toggle {
-    /// The state of a control that is pressed: the pointer over it, and whether it cannot be
-    /// played.
-    pub state: ButtonState,
+turning_control! {
+    /// The state of a switch, kept by the caller with whether it is on.
+    Toggle
+}
+
+turning_control! {
+    /// The state of a box to check, kept by the caller with whether it is ticked.
+    Checkbox
 }
 
 impl Toggle {
-    /// A switch that can be played, at rest.
-    pub const fn new() -> Self {
-        Self {
-            state: ButtonState::AT_REST,
-        }
-    }
-
-    /// Takes `event` for the switch at `rect`, on if `on`; gives [`Intent::Toggled`] with its new
-    /// state when it turns.
-    pub fn event(&mut self, event: Event<'_>, rect: Rect, on: bool) -> Intent {
-        turned(&mut self.state, event, rect, on)
-    }
-
-    /// What the pointer looks like over it.
-    pub fn cursor(&self) -> Cursor {
-        self.state.cursor()
-    }
-
     /// The rectangle of a switch set at the end of `row`, centered across it.
     pub fn at_end(look: &Look, row: Rect, padding: i64) -> Rect {
         let (width, height) = look.toggle;
@@ -87,33 +111,7 @@ impl Toggle {
     }
 }
 
-/// The state of a box to check, kept by the caller with whether it is ticked.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Checkbox {
-    /// The state of a control that is pressed: the pointer over it, and whether it cannot be
-    /// played.
-    pub state: ButtonState,
-}
-
 impl Checkbox {
-    /// A box that can be played, at rest.
-    pub const fn new() -> Self {
-        Self {
-            state: ButtonState::AT_REST,
-        }
-    }
-
-    /// Takes `event` for the box at `rect`, ticked if `on`; gives [`Intent::Toggled`] with its new
-    /// state when it turns.
-    pub fn event(&mut self, event: Event<'_>, rect: Rect, on: bool) -> Intent {
-        turned(&mut self.state, event, rect, on)
-    }
-
-    /// What the pointer looks like over it: the hand, not allowed when it cannot be played.
-    pub fn cursor(&self) -> Cursor {
-        self.state.cursor()
-    }
-
     /// The box at the start of `row`, centred across it: the side of a box to check.
     pub fn at_start(look: &Look, row: Rect) -> Rect {
         let side = look.tick;
@@ -169,7 +167,7 @@ mod tests {
             box_.event(Event::Up((90.0, 90.0), NONE), rect, false),
             Intent::None
         );
-        box_.state.disabled = true;
+        box_.set_disabled(true);
         box_.event(down, rect, false);
         assert_eq!(box_.event(up, rect, false), Intent::None);
         assert_eq!(box_.cursor(), Cursor::NotAllowed);
@@ -183,7 +181,7 @@ mod tests {
         let drawn = |on: bool, disabled: bool| {
             let mut canvas = test_kit::canvas(80, look.control as u32);
             let mut box_ = Checkbox::new();
-            box_.state.disabled = disabled;
+            box_.set_disabled(disabled);
             box_.draw(&mut canvas, (&text, &look), rect, on);
             canvas
         };
