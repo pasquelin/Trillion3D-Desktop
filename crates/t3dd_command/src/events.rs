@@ -32,6 +32,57 @@ const EVENT_HEADER_WORDS: usize = 4;
 /// job: its ratio and its stage, or its state.
 const JOB_EVENT_WORDS: usize = 2;
 
+/// Numbers `record` (`next` advanced) into `ring`, the ring of the topic of `state`, made of
+/// `places` at its first record. Full, the oldest record goes; its number is kept for the
+/// readers that ask from before it.
+fn number_into(
+    state: &TopicState,
+    ring: &mut Option<SequencedRing<EventRecord>>,
+    places: NonZeroUsize,
+    mut record: EventRecord,
+    next: &mut u64,
+) {
+    let ring = ring.get_or_insert_with(|| {
+        let ring = SequencedRing::new(places);
+        // Set once: the ring of a topic is made at its first record.
+        let _made = state.reader.set(ring.reader()).is_ok();
+        ring
+    });
+    let size = u64::try_from(ring.capacity()).unwrap_or(u64::MAX);
+    if ring.newest() >= size
+        && let Some(reader) = state.reader.get()
+        && let t3dd_collections::RingRead::Record(old) = reader.get(ring.newest() + 1 - size)
+    {
+        state.dropped.store(old.seq, Ordering::Release);
+    }
+    *next += 1;
+    record.seq = *next;
+    ring.push(record);
+}
+
+/// Fixed (structure): the number of no thread, `EventHub::sorting_thread` before the first pass
+/// that sorts.
+const UNKNOWN_THREAD: u64 = 0;
+
+/// Numbers the threads that emit or sort, from 1, each at its first ask.
+static NEXT_THREAD: AtomicU64 = AtomicU64::new(UNKNOWN_THREAD + 1);
+
+thread_local! {
+    /// The number of this thread, `UNKNOWN_THREAD` until its first ask.
+    static THIS_THREAD: core::cell::Cell<u64> = const { core::cell::Cell::new(UNKNOWN_THREAD) };
+}
+
+/// The number of this thread: given once, at its first ask, kept in a constant thread-local
+/// (no allocation, no handle of the thread made).
+fn thread_number() -> u64 {
+    THIS_THREAD.with(|number| {
+        if number.get() == UNKNOWN_THREAD {
+            number.set(NEXT_THREAD.fetch_add(1, Ordering::Relaxed));
+        }
+        number.get()
+    })
+}
+
 /// The rank of a topic in the registry.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct TopicId(pub u16);
@@ -136,7 +187,7 @@ pub(crate) struct EventHub {
     /// that a pass with nothing to sort reads `pending` alone: an emitter on another thread that
     /// raises `pending` wakes the service, which sorts at its next lot; one on that thread (an
     /// emitter of the lot itself) does not, the pass of the lot coming after it.
-    sorting_thread: OnceLock<std::thread::ThreadId>,
+    sorting_thread: AtomicU64,
     /// The subscriptions: their source, their topics, where each read last. Touched by the
     /// immediate commands `event.*` and the end of a source, never by a frame.
     subscriptions: Mutex<Vec<Subscription>>,
@@ -297,7 +348,7 @@ impl EventHub {
             next_subscription: AtomicU64::new(1),
             sorter_taken: AtomicBool::new(false),
             pending: AtomicBool::new(false),
-            sorting_thread: OnceLock::new(),
+            sorting_thread: AtomicU64::new(UNKNOWN_THREAD),
             subscriptions: Mutex::new(Vec::new()),
             level: AtomicU64::new(0),
             waited: (0..topics_len).map(|_| AtomicU32::new(0)).collect(),
@@ -614,7 +665,10 @@ impl Registry {
     }
 
     /// Emits an event: one atomic read and nothing else when nobody listens; otherwise a
-    /// fixed record into a lock-free queue. Never allocates.
+    /// fixed record into a lock-free queue, and a read of the mark « something waits ». The
+    /// first event since the last pass of the sorter, emitted from another thread than the
+    /// sorter's, wakes the service (an `unpark` of its thread, `raise_pending`). Never
+    /// allocates, never waits.
     pub fn emit(
         &self,
         topic: TopicId,
@@ -707,15 +761,17 @@ impl Registry {
 
     /// Raises the mark « something waits for the sorter », read before it is written: one read
     /// when it is raised already; a write, and a wake of the service from a thread other than
-    /// the sorter's, only when this emitter raises it. The service then runs the lot that sorts.
+    /// the sorter's, only when this emitter raises it: the service then sorts (a pass alone, in a
+    /// host without a track). The sorter's thread not known yet, it wakes all the same; known,
+    /// it is compared to the number this thread keeps once (`thread_number`).
     fn raise_pending(&self) {
         let pending = &self.events.pending;
         if pending.load(Ordering::SeqCst) || pending.swap(true, Ordering::SeqCst) {
             return;
         }
-        let here = std::thread::current().id();
-        if self.events.sorting_thread.get() != Some(&here) {
-            self.wake_service_now();
+        let sorting = self.events.sorting_thread.load(Ordering::Relaxed);
+        if sorting == UNKNOWN_THREAD || sorting != thread_number() {
+            self.wake_service_for_events();
         }
     }
 
@@ -979,41 +1035,27 @@ impl Registry {
         if !pending.load(Ordering::SeqCst) || !pending.swap(false, Ordering::SeqCst) {
             return 0;
         }
-        let _known = self
-            .events
-            .sorting_thread
-            .get_or_init(|| std::thread::current().id());
+        let _known = self.events.sorting_thread.compare_exchange(
+            UNKNOWN_THREAD,
+            thread_number(),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
         let mut sorted = 0;
         let mut any_numbered = false;
         for (rank, state) in self.events.topics.iter().enumerate() {
             let Some((queue, places)) = state.queue.get() else {
                 continue;
             };
-            let ring = &mut sorter.rings[rank];
-            let mut push = |mut record: EventRecord, next: &mut u64| {
-                let ring = ring.get_or_insert_with(|| {
-                    let ring = SequencedRing::new(*places);
-                    // Set once: the ring of a topic is made at its first record.
-                    let _made = state.reader.set(ring.reader()).is_ok();
-                    ring
-                });
-                // Full: the oldest record goes; its number is kept for the readers that
-                // ask from before it.
-                let size = u64::try_from(ring.capacity()).unwrap_or(u64::MAX);
-                if ring.newest() >= size
-                    && let Some(reader) = state.reader.get()
-                    && let t3dd_collections::RingRead::Record(old) =
-                        reader.get(ring.newest() + 1 - size)
-                {
-                    state.dropped.store(old.seq, Ordering::Release);
-                }
-                *next += 1;
-                record.seq = *next;
-                ring.push(record);
-            };
             let mut numbered = false;
             while let Some(record) = queue.pop() {
-                push(record, &mut sorter.next);
+                number_into(
+                    state,
+                    &mut sorter.rings[rank],
+                    *places,
+                    record,
+                    &mut sorter.next,
+                );
                 sorted += 1;
                 numbered = true;
             }
@@ -1026,7 +1068,10 @@ impl Registry {
                 let newly = lost - *told;
                 *told = lost;
                 let mark = state.marks.fetch_add(1, Ordering::AcqRel) + 1;
-                push(
+                number_into(
+                    state,
+                    &mut sorter.rings[rank],
+                    *places,
                     EventRecord {
                         seq: 0,
                         topic: u16::try_from(rank).unwrap_or(u16::MAX),
@@ -1038,13 +1083,7 @@ impl Registry {
                     &mut sorter.next,
                 );
                 numbered = true;
-                self.emit_core(
-                    CoreTopic::Gap,
-                    crate::gate::MAIN_TRACK,
-                    TickIndex(0),
-                    InvocationId::NONE,
-                    [u64::try_from(rank).unwrap_or(u64::MAX), newly, 0],
-                );
+                self.gap_numbered_now(sorter, rank, newly);
             }
             // Marked only when numbered: the end of the pass clears every mark it reads.
             if numbered && let Some(seen) = sorter.numbered.get_mut(rank) {
@@ -1090,6 +1129,44 @@ impl Registry {
         }
         let read = self.read_events(topics, seen, 1);
         (read.events.is_empty() && read.gaps.is_empty()).then_some(read.level)
+    }
+
+    /// `event.gap {topic, lost}` of the losses of the topic of rank `rank`, written by the pass
+    /// that tells them straight into the ring of `event.gap`, numbered there: never through a
+    /// queue, so that it raises no mark of « something waits » and costs no second pass, at the
+    /// stop too. Nothing when no one reads `event.gap`, as `emit` does.
+    fn gap_numbered_now(&self, sorter: &mut EventSorter, rank: usize, lost: u64) {
+        let Some(gap) = self.events.core.by_rank[CoreTopic::Gap as usize] else {
+            return;
+        };
+        let at = usize::from(gap.0);
+        if self.subscribers(gap) == 0 {
+            return;
+        }
+        let Some(state) = self.events.topics.get(at) else {
+            return;
+        };
+        let Some((_, places)) = state.queue.get() else {
+            return;
+        };
+        let invocation = InvocationId::NONE;
+        number_into(
+            state,
+            &mut sorter.rings[at],
+            *places,
+            EventRecord {
+                seq: 0,
+                topic: gap.0,
+                track: crate::gate::MAIN_TRACK.to_raw(),
+                tick: 0,
+                invocation: (invocation.source.to_word(), invocation.seq),
+                payload: [u64::try_from(rank).unwrap_or(u64::MAX), lost, 0, 0, 0, 0],
+            },
+            &mut sorter.next,
+        );
+        if let Some(seen) = sorter.numbered.get_mut(at) {
+            *seen = true;
+        }
     }
 
     /// The number the sorter has numbered up to: nothing after it can be read yet.
@@ -1272,6 +1349,41 @@ mod tests {
         assert!(emit());
         assert_eq!(registry.sort_events(&mut sorter), 2);
         assert!(!registry.events_pending(), "the pass lowered the mark");
+        Ok(())
+    }
+
+    /// The `event.gap` of a loss is numbered by the pass that tells the loss, in the ring of its
+    /// topic, and leaves the mark « something waits » lowered: no second pass for it
+    /// (docs/design/core.md, amendment 65 point 9). Fault posed: `event.gap` emitted through its
+    /// queue → the mark raised again, the gap numbered by the next pass only.
+    #[test]
+    fn a_gap_is_numbered_by_the_pass_that_tells_the_loss() -> Result<(), String> {
+        let mut values = crate::tests::settings();
+        values.event_ring_capacity = crate::settings::bounds::EVENT_RING_CAPACITY_LEAST;
+        let registry = crate::tests::registry_with(&values, crate::tests::host(true), |_| Ok(()))
+            .map_err(|error| error.to_string())?;
+        let finished = registry.topic("job.finished").ok_or("a topic")?;
+        let gap = registry.topic("event.gap").ok_or("event.gap")?;
+        registry
+            .subscribe(SourceId::live(1), &[finished, gap])
+            .ok_or("subscribed")?;
+        let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+        // One more than the queue holds: one lost.
+        let places = u64::from(values.event_ring_capacity);
+        for word in 0..=places {
+            let _kept = registry.emit(
+                finished,
+                crate::gate::MAIN_TRACK,
+                TickIndex(word),
+                InvocationId::NONE,
+                [word; 6],
+            );
+        }
+        registry.sort_events(&mut sorter);
+        assert!(!registry.events_pending(), "the gap raised the mark again");
+        let told = registry.read_events(&[gap], 0, 2);
+        assert_eq!(told.events.len(), 1, "the gap is numbered by the pass");
+        assert_eq!(told.events[0].payload[1], 1, "one event lost");
         Ok(())
     }
 

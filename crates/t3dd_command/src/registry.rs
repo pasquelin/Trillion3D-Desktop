@@ -492,6 +492,14 @@ pub trait OutboundWaker: Send + Sync {
 pub trait ServiceWaker: Send + Sync {
     /// Wakes the service.
     fn wake(&self);
+
+    /// Wakes the service for events to sort only (`Registry::events_pending`), raised from
+    /// another thread than the sorter's: a service that can sort without serving the rest of a
+    /// lot does so, then sleeps again (docs/design/core.md, amendment 65). By default, `wake`.
+    /// The same contract: lock-free, allocates nothing, never waits, never lost.
+    fn wake_for_events(&self) {
+        self.wake();
+    }
 }
 
 /// What the boundary of a track leaves when it ends (`Registry::boundary_ended`).
@@ -2027,11 +2035,19 @@ impl Registry {
     }
 
     /// Wakes the service as it is, when the host set a waker: for what no mark of a track
-    /// gathers (a track never opened), and for the first event emitted out of the sorter's
-    /// thread since its last pass (`raise_pending`, whose mark gathers the others).
-    pub(crate) fn wake_service_now(&self) {
+    /// gathers (a track never opened).
+    fn wake_service_now(&self) {
         if let Some(waker) = self.service_waker.get() {
             waker.wake();
+        }
+    }
+
+    /// Wakes the service for events to sort, when the host set a waker: the first event emitted
+    /// out of the sorter's thread since its last pass (`raise_pending`, whose mark gathers the
+    /// others).
+    pub(crate) fn wake_service_for_events(&self) {
+        if let Some(waker) = self.service_waker.get() {
+            waker.wake_for_events();
         }
     }
 
