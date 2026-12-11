@@ -47,6 +47,12 @@ pub fn test_client(
     }
 }
 
+/// Makes every read of the displays of `client` cross a write of the main thread (`held`), or ends
+/// it: a reader is given the previous list, or none, and told the read is stale.
+pub fn hold_display_writes(client: &WindowClient, held: bool) {
+    client.shared.displays.hold_writes_for_tests(held);
+}
+
 /// Asks the loop of `client` to leave, as the facade does once the engine stopped.
 pub fn ask_leave(client: &WindowClient) {
     client.shared.link.ask_leave();

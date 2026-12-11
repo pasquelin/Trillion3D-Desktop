@@ -22,6 +22,7 @@ use t3dd_gpu::{
 };
 use t3dd_module::{ServiceRequester, TopicEmitter};
 use t3dd_platform::{DisplayInfo, HdrCaps, WindowClient, WindowNotice};
+use t3dd_tasks::DedicatedClass;
 
 use crate::counters::{LostReason, OutputCounters};
 use crate::handoff::{CaseTake, DisplayCard, Handoff, SurfaceThread, WindowEntry};
@@ -118,8 +119,6 @@ pub struct PresentThreadParts {
     pub handoff: Arc<Handoff>,
     /// What wakes the loop of the windows after a loan.
     pub client: WindowClient,
-    /// The period of the display, which bounds its acquisitions.
-    pub period: NanoDuration,
     /// The account of the memory of its output.
     pub account: MemoryAccount,
     /// The name of its output.
@@ -136,10 +135,11 @@ pub struct PresentThreadParts {
 
 impl PresentThreadParts {
     /// The bound of one acquisition: `present.acquire_timeout_periods` periods of the display, at
-    /// least one, read at each use.
+    /// least one, both read at each use.
     pub(crate) fn acquire_bound(&self) -> NanoDuration {
         NanoDuration(
-            self.period
+            self.shared
+                .period()
                 .0
                 .saturating_mul(u64::from(self.shared.acquire_periods())),
         )
@@ -194,8 +194,13 @@ impl Drop for SurfaceGuard {
 }
 
 /// Runs the thread of presentation until it is asked to stop (`stop`), its window closes, or an
-/// error ends it.
-pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
+/// error ends it; `pose_class` poses a class of `present.thread_class` on this thread, at a turn
+/// without an image waiting, when the one asked is not the one it holds (amendment 28).
+pub fn run(
+    parts: &PresentThreadParts,
+    stop: &dyn Fn() -> bool,
+    pose_class: &dyn Fn(DedicatedClass),
+) -> ThreadEnd {
     let shared = &parts.shared;
     shared.set_thread(thread::current());
     parts.entry.presented_by(thread::current());
@@ -393,6 +398,7 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
         if remake_due(parts, &mut guard, &mut size, &mut remade) {
             continue;
         }
+        class_due(parts, pose_class);
         thread::park_timeout(parts.rest_bound());
     };
     ending.end = end;
@@ -424,6 +430,23 @@ fn remake_due(
         return true;
     }
     false
+}
+
+/// Poses on this thread, by `pose_class`, the class of `present.thread_class` the module asks
+/// (`Handoff::thread_class`) when it is not the one the thread holds, at a point without an image
+/// waiting, the safe point: the thread goes on, its surface, its output and its stage kept, no
+/// image lost (amendment 28). Then writes the class it holds, and asks the service of the module
+/// when a value waits for the threads. One load and a comparison otherwise.
+fn class_due(parts: &PresentThreadParts, pose_class: &dyn Fn(DedicatedClass)) {
+    let asked = parts.handoff.thread_class_rank();
+    if asked == parts.shared.class_posed_rank() || parts.shared.in_flight.waiting() != 0 {
+        return;
+    }
+    pose_class(crate::settings::class_of_rank(asked));
+    parts.shared.set_class_posed(asked);
+    parts
+        .handoff
+        .class_posed_with(asked, parts.service.as_ref());
 }
 
 /// Whether a thread that presents asks the displays read again now: every `poll_ms` (0, never),
@@ -579,6 +602,9 @@ fn make_here(
         .handoff
         .make_window_surface(&device, view.size_px, || Some(hold.clone()));
     drop(hold);
+    // The surface holds the window now, the hold taken let go: the holders the line wrote while
+    // it was made are written again at its next batch.
+    parts.entry.holders_changed();
     let Some((surface, images)) = made else {
         loan.end_home(None);
         return Err(crate::codes::SURFACE_REFUSED);

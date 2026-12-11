@@ -46,8 +46,8 @@ use crate::commands::PresentState;
 use crate::counters::{LostReason, OutputCounters};
 use crate::stage::{OutputShared, OutputState};
 use crate::tests::{
-    HZ, LOOK, PATIENCE, SIZE, period, presented_and_lost, reference_loop, test_texture_desc_in,
-    window_spec,
+    HZ, LOOK, PATIENCE, SIZE, period, period_at, presented_and_lost, reference_loop,
+    test_texture_desc_in, window_spec,
 };
 
 /// The module `gpu` on the reference backend alone.
@@ -127,8 +127,18 @@ const IMAGES: u64 = 4;
 const HELD_CYCLES: u32 = 32;
 /// Fixed (test): the cycles in a row without a new image that say the bound reached.
 const STILL_CYCLES: u32 = 8;
+/// Fixed (test): the lots played while an image is held waiting, the value of a setting still
+/// waiting after them.
+const HELD_LOTS: u32 = 8;
 /// Fixed (test): the resizes timed, the card free then held: the quickest of each compared.
 const RESIZES: u32 = 4;
+/// Fixed (test): the first resizes timed with an image in flight the card never reaches, one per
+/// image held: the quickest compared, as the quickest of the others. The least of repeated times
+/// is the one a loaded machine does not lengthen (the note of `timeit` in the library of Python;
+/// Chen and Revels, « Robust benchmarking in noisy environments », 2016): a single time, lengthened
+/// by the other work of the machine, failed the test once in a few hundred runs at a load of a
+/// hundred, the code right. Even, so that the window ends at its first size.
+const FIRST_RESIZES: u32 = 4;
 /// Fixed (test): the size a window is resized to.
 const RESIZED: [u32; crate::PAIR] = [96, 72];
 /// Fixed (test): the size a window is resized to while the card is held.
@@ -1020,13 +1030,7 @@ fn an_unwatched_device_stops_the_outputs_without_a_loop() {
     device.withhold_watch_for_tests(true);
     drop(device);
     let window = bench.window();
-    let shared = Arc::clone(
-        &bench
-            .world
-            .resource::<PresentState>()
-            .unwrap_or_else(|error| panic!("{error}"))
-            .shared,
-    );
+    let shared = bench.present_shared();
     assert!(
         bench.until(|bench| bench
             .world
@@ -1159,21 +1163,11 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
     }
     bench.hold_the_card(false);
     let mut held_other = None;
-    let ran = until_within(PATIENCE, LOOK, &mut || {
-        at += 1;
-        bench.settings_lot(at, None);
+    let ran = bench.lots_until_running(&mut at, NAME, &three, &mut |bench, runs| {
         let made = bench.made_images(window);
-        if bench.running(NAME).as_ref() == Some(&three) {
-            if made != 3 {
-                held_other = Some(made);
-            }
-            return true;
+        if runs && made != 3 {
+            held_other = Some(made);
         }
-        bench.show_everywhere();
-        bench.ask_images();
-        bench.cycle();
-        bench.client.wake_loop();
-        false
     });
     assert!(
         ran,
@@ -1189,6 +1183,472 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
     assert!(
         bench.presented(window, presented + 1),
         "the output presents on its new surface"
+    );
+}
+
+impl Bench {
+    /// Plays lots of service after the lot `at`, each with a cycle of the conductor and an image
+    /// asked, until the setting `name` runs at `value`, at most `PATIENCE`; at each lot, `check`
+    /// reads the bench while the value waits (`false`) and once it runs (`true`).
+    fn lots_until_running(
+        &mut self,
+        at: &mut u64,
+        name: &str,
+        value: &SettingValue,
+        check: &mut dyn FnMut(&Self, bool),
+    ) -> bool {
+        until_within(PATIENCE, LOOK, &mut || {
+            *at += 1;
+            self.settings_lot(*at, None);
+            let runs = self.running(name).as_ref() == Some(value);
+            check(self, runs);
+            if runs {
+                return true;
+            }
+            self.show_everywhere();
+            self.ask_images();
+            self.cycle();
+            self.client.wake_loop();
+            false
+        })
+    }
+
+    /// The class the list of the threads says asked for the thread of presentation of the
+    /// output of rank 0.
+    fn present_thread_class(&self) -> Option<t3dd_topology::ThreadClass> {
+        self.scheduler
+            .thread_list()
+            .into_iter()
+            .find(|record| record.name == first_present_thread())
+            .map(|record| record.requested)
+    }
+
+    /// The shared state of the module `present` installed in the world.
+    fn present_shared(&self) -> Arc<crate::module::PresentShared> {
+        crate::module::present_outputs(&self.world).unwrap_or_else(|| panic!("present installed"))
+    }
+}
+
+/// The name of the first thread of presentation in the list of the threads: its name, then its
+/// index.
+fn first_present_thread() -> String {
+    format!("{}-0", crate::module::THREAD_NAME)
+}
+
+/// Fixed (test): the cadence of the faster display of the tests of the period.
+const FASTER_HZ: u32 = 120;
+
+/// The handoff outlives a life of the module: a second life poses its own class of the threads
+/// there as it is prepared, never the one a life before left, and its threads hold it. Fault
+/// seen failing: the class posed only at a change of the setting (the second life's thread poses
+/// on itself the class the life before left).
+#[test]
+fn a_second_life_holds_its_own_class_not_the_one_left() {
+    let declared = crate::settings::PresentBaseSettings::default().thread_class;
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let handoff = Arc::clone(&bench.present_shared().handoff);
+    // What a life before, at another class, leaves in the handoff.
+    handoff.set_thread_class(crate::settings::class_rank(
+        t3dd_tasks::DedicatedClass::Idle,
+    ));
+    bench.switch_present(SwitchSense::Off { cascade: false }, ModuleState::Off);
+    bench.switch_present(SwitchSense::On, ModuleState::On);
+    assert_eq!(
+        handoff.thread_class_rank(),
+        crate::settings::class_rank(declared),
+        "the class of the second life"
+    );
+    assert!(bench.presented(window, 2), "the second life presents");
+    // The thread of the life before out of the list, so that the line read is the new thread's.
+    assert!(
+        bench.until(|bench| bench
+            .scheduler
+            .thread_list()
+            .iter()
+            .filter(|record| record.name == first_present_thread())
+            .count()
+            == 1),
+        "the thread of the first life gone from the list"
+    );
+    assert_eq!(
+        bench.present_thread_class(),
+        Some(declared.class()),
+        "its thread holds its class"
+    );
+}
+
+/// The handoff outlives a life of the module: a second life poses there, as it is prepared,
+/// whether a value of `present.layer_images` waits for the surfaces, never the wait a life
+/// before left, so that its threads do not ask its service at each surface made for a value
+/// nobody waits for. Fault seen failing: the wait posed only at a change of the setting (left
+/// true by the life before).
+#[test]
+fn a_second_life_clears_the_wait_of_the_surfaces_left() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let handoff = Arc::clone(&bench.present_shared().handoff);
+    // What a life before, a value of the layer waiting, leaves in the handoff.
+    handoff.set_layer_awaited(true);
+    bench.switch_present(SwitchSense::Off { cascade: false }, ModuleState::Off);
+    bench.switch_present(SwitchSense::On, ModuleState::On);
+    assert!(
+        !handoff.layer_awaited(),
+        "no value waits in the second life"
+    );
+}
+
+/// A list of the displays read while the main thread writes it poses no period (amendment 28
+/// point 4 (b)): the reader is given the list before, or none, and an empty list would give the
+/// window the cadence of fallback; every period stays as it was and the module asks its service
+/// again, the next point of service reading the list whole. The list is read only when it changed
+/// (amendment 29): the displays change (a scale) while the writes are held. Fault seen failing:
+/// the periods posed from the list the stale read gave (none here: the window of a display at
+/// 120 Hz at the 60 Hz of fallback, and the module not served again).
+#[test]
+fn a_stale_list_of_the_displays_poses_no_period() {
+    let mut bench = Bench::of(&Setup {
+        cadence: Some(Rate::whole(FASTER_HZ)),
+        ..Setup::new(true)
+    });
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    assert_eq!(
+        shared.period(),
+        period_at(FASTER_HZ),
+        "at its display's cadence"
+    );
+    let module = bench.present_shared();
+    // The modules served at rest, `present` not asking: the least of a few points of service.
+    let at_rest = (0..HELD_LOTS)
+        .map(|_| bench.serve().served)
+        .min()
+        .unwrap_or_default();
+    // The displays read whole before the writes are held.
+    let mut displays = Vec::new();
+    assert!(!bench.client.displays().read(&mut displays), "read whole");
+    t3dd_platform::conformance::hold_display_writes(&bench.client, true);
+    let scaled: Vec<_> = displays
+        .iter()
+        .map(|display| t3dd_platform::DisplayInfo {
+            scale: display.scale * 2.0,
+            ..*display
+        })
+        .collect();
+    let version = bench.client.displays().version();
+    bench
+        .events
+        .send(OwnedEvent::Displays(scaled))
+        .unwrap_or_else(|error| panic!("the displays said: {error}"));
+    bench.client.wake_loop();
+    assert!(
+        until_within(PATIENCE, LOOK, &mut || bench.client.displays().version()
+            != version),
+        "the displays written"
+    );
+    module.ask_service_for_tests();
+    let _ = bench.serve();
+    assert_eq!(shared.period(), period_at(FASTER_HZ), "no period posed");
+    assert_eq!(
+        bench.serve().served,
+        at_rest + 1,
+        "the module asked its service again itself"
+    );
+    t3dd_platform::conformance::hold_display_writes(&bench.client, false);
+    let _ = bench.serve();
+    assert_eq!(shared.period(), period_at(FASTER_HZ), "read whole again");
+}
+
+/// The period of an output follows the cadence of the display of its window (amendment 28 point
+/// 4 (d), amendment 29): the person changes the cadence of the display, the window staying on
+/// it; the loop reads the displays on the notice of the system, tells the line of `present`
+/// (`SurfaceLine::displays_changed`), which asks the service of the module, whose point of
+/// service sees the version of the list move and poses the period of the new cadence, the same
+/// stage presenting on, no image lost. The test asks no service itself. Faults seen failing: the
+/// version left out of what the period is posed with (the period of the cadence before, for
+/// ever); the line that asks no service at the notice.
+#[test]
+fn the_period_follows_the_cadence_of_the_display() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    // Its stage, once the board answered and the module published it.
+    assert!(
+        bench.until(|bench| bench
+            .output_of(window)
+            .is_some_and(|(stage, _)| stage.is_some())),
+        "the stage of the output added"
+    );
+    let stage = bench.output_of(window).map(|(stage, _)| stage);
+    assert_eq!(shared.period(), period(), "at the cadence of its display");
+    let faster = t3dd_platform::DisplayInfo {
+        nominal: Some(Rate::whole(FASTER_HZ)),
+        ..one_display()
+    };
+    bench
+        .events
+        .send(OwnedEvent::Displays(vec![faster]))
+        .unwrap_or_else(|error| panic!("the displays said: {error}"));
+    assert!(
+        bench.until(|_| shared.period() == period_at(FASTER_HZ)),
+        "the period of the new cadence: {:?}",
+        shared.period()
+    );
+    assert_eq!(
+        bench.output_of(window).map(|(stage, _)| stage),
+        stage,
+        "the same stage: never added again"
+    );
+    let presented = OutputCounters::read(&shared.counters.presented);
+    assert!(
+        bench.presented(window, presented + 1),
+        "the output presents on"
+    );
+    assert_eq!(
+        crate::tests::presented_and_lost(&shared.counters).1,
+        0,
+        "no image lost"
+    );
+}
+
+/// A point of service while the displays do not change reads no list of the displays: one load of
+/// its version (amendment 29). Fault seen failing: the list read at each point of service.
+#[test]
+fn a_service_without_a_change_of_the_displays_reads_no_list() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let module = bench.present_shared();
+    let reads = module
+        .display_reads
+        .load(core::sync::atomic::Ordering::Relaxed);
+    for _ in 0..HELD_LOTS {
+        module.ask_service_for_tests();
+        let _ = bench.serve();
+    }
+    assert_eq!(
+        module
+            .display_reads
+            .load(core::sync::atomic::Ordering::Relaxed),
+        reads,
+        "no list read"
+    );
+}
+
+/// A window the system gives another display takes its cadence (amendment 28 point 4 (d)): the
+/// notice of the display changed asks the service of the module, whose point of service poses
+/// the period of the new display; the test asks no service itself. Fault seen failing: the line
+/// that asks no service at the notice (the cadence before, until another cause serves the
+/// module).
+#[test]
+fn a_window_on_another_display_takes_its_cadence() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    assert_eq!(shared.period(), period(), "at the cadence of its display");
+    let first = t3dd_platform::DisplayInfo {
+        nominal: Some(Rate::whole(HZ)),
+        ..one_display()
+    };
+    let width = i32::try_from(first.size_px[0]).unwrap_or(i32::MAX);
+    let second = t3dd_platform::DisplayInfo {
+        key: t3dd_base::DisplayKey(first.key.0 + 1),
+        position_px: [width, 0],
+        nominal: Some(Rate::whole(FASTER_HZ)),
+        ..first
+    };
+    bench
+        .events
+        .send(OwnedEvent::Displays(vec![first, second]))
+        .unwrap_or_else(|error| panic!("the displays said: {error}"));
+    bench
+        .client
+        .request_changes(
+            window,
+            &[t3dd_platform::WindowChange::Position([
+                width.saturating_add(10),
+                10,
+            ])],
+        )
+        .unwrap_or_else(|error| panic!("the window moved: {error}"));
+    assert!(
+        bench.until(|bench| {
+            // The displays read again, as a system that says a window moved does: the display
+            // of the window noted, and the notice given to the line.
+            let _ = bench.client.request_display_reread();
+            shared.period() == period_at(FASTER_HZ)
+        }),
+        "the period of the display the window is on now: {:?}",
+        shared.period()
+    );
+}
+
+/// A new value of `present.thread_class` waits for the threads of presentation (amendment 28):
+/// each poses the class on itself at a turn without an image waiting, its surface, its output and
+/// its stage kept, and only once every thread holds it does the module say the threads reloaded,
+/// the value running from the next lot. An image held waiting, the thread poses nothing: lots
+/// after, the value still waits and the list of the threads says the class before; the image let
+/// go, the thread poses the class, and at the lot the value runs the list says it; the same
+/// output presents on, no surface made again, no image lost. Faults seen failing: the module that
+/// never says the threads reloaded (the value waits for ever, the code before); the module that
+/// says them reloaded without looking at the threads (the value runs while the image waits, three
+/// times out of three).
+#[test]
+fn a_new_thread_class_is_said_in_force_once_the_threads_pose_it() {
+    const NAME: &str = "present.thread_class";
+    let economy = t3dd_tasks::DedicatedClass::Economy;
+    let value = SettingValue::Choice(crate::settings::class_rank(economy));
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    let made = bench.made_images(window);
+    let surfaces = bench.status_now(window).surfaces_made;
+    assert_eq!(
+        bench.present_thread_class(),
+        Some(
+            crate::settings::PresentBaseSettings::default()
+                .thread_class
+                .class()
+        ),
+        "opened at the declared class"
+    );
+    // An image waiting, which the thread never sees: no turn of it is a safe point.
+    shared.in_flight.notice_pushed();
+    let report = bench.settings_lot(1, Some((NAME, value.clone())));
+    assert_eq!(report.waits_told, 1, "{report:?}");
+    let mut at = 1;
+    for _ in 0..HELD_LOTS {
+        at += 1;
+        bench.settings_lot(at, None);
+        bench.cycle();
+        bench.client.wake_loop();
+        thread::sleep(LOOK);
+    }
+    assert_ne!(
+        bench.running(NAME).as_ref(),
+        Some(&value),
+        "the value waits while an image waits"
+    );
+    assert_ne!(
+        bench.present_thread_class(),
+        Some(economy.class()),
+        "no class posed while an image waits"
+    );
+    // The image let go: the next turn of the thread is a safe point.
+    shared.in_flight.notice_handled(None);
+    shared.wake();
+    let mut ran_unposed = None;
+    let ran = bench.lots_until_running(&mut at, NAME, &value, &mut |bench, runs| {
+        if runs && bench.present_thread_class() != Some(economy.class()) {
+            ran_unposed = bench.present_thread_class();
+        }
+    });
+    assert!(
+        ran,
+        "the value runs once the threads hold it: {}",
+        bench.status()
+    );
+    assert_eq!(
+        ran_unposed, None,
+        "the value ran before the thread posed it"
+    );
+    assert!(
+        Arc::ptr_eq(&shared, &bench.shared_of(window)),
+        "the same output: its thread never started again"
+    );
+    assert_eq!(bench.made_images(window), made);
+    assert_eq!(
+        bench.status_now(window).surfaces_made,
+        surfaces,
+        "no surface made again"
+    );
+    let presented = OutputCounters::read(&shared.counters.presented);
+    assert!(
+        bench.presented(window, presented + 1),
+        "the output presents on"
+    );
+    assert_eq!(
+        crate::tests::presented_and_lost(&shared.counters).1,
+        0,
+        "no image lost"
+    );
+}
+
+/// A new value of `present.fallback_refresh_hz` waits for the periods of the outputs (amendment
+/// 28): at the next point of service the module poses the period of each output whose display
+/// says no cadence anew, read by its stage at its next refresh and by its thread at its next
+/// acquisition, and says the module reloaded; the value runs from the next lot, the period of the
+/// output already at the new cadence; the same stage presents on, no image lost. Faults seen
+/// failing: the module that never says itself reloaded (the value waits for ever, the code
+/// before); the module said reloaded with the period of the stage left as it was added.
+#[test]
+fn a_new_fallback_refresh_hz_is_said_in_force_once_the_periods_are_posed() {
+    const NAME: &str = "present.fallback_refresh_hz";
+    const SLOWER_HZ: u32 = 30;
+    let value = SettingValue::Unsigned(u64::from(SLOWER_HZ));
+    let mut bench = Bench::of(&Setup {
+        cadence: None,
+        ..Setup::new(true)
+    });
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    // Its stage, once the board answered and the module published it.
+    assert!(
+        bench.until(|bench| bench
+            .output_of(window)
+            .is_some_and(|(stage, _)| stage.is_some())),
+        "the stage of the output added"
+    );
+    let stage = bench.output_of(window).map(|(stage, _)| stage);
+    assert_eq!(
+        shared.period(),
+        period_at(crate::settings::PresentBaseSettings::default().fallback_refresh_hz),
+        "at the declared fallback"
+    );
+    let report = bench.settings_lot(1, Some((NAME, value.clone())));
+    assert_eq!(report.waits_told, 1, "{report:?}");
+    assert_ne!(
+        bench.running(NAME).as_ref(),
+        Some(&value),
+        "the value waits"
+    );
+    let mut ran_at = None;
+    let ran = bench.lots_until_running(&mut 1, NAME, &value, &mut |_, runs| {
+        if runs {
+            ran_at = Some(shared.period());
+        }
+    });
+    assert!(
+        ran,
+        "the value runs once the periods are posed: {}",
+        bench.status()
+    );
+    assert_eq!(
+        ran_at,
+        Some(period_at(SLOWER_HZ)),
+        "the period posed before it ran"
+    );
+    assert_eq!(
+        bench.output_of(window).map(|(stage, _)| stage),
+        stage,
+        "the same stage: never added again"
+    );
+    let presented = OutputCounters::read(&shared.counters.presented);
+    assert!(
+        bench.presented(window, presented + 1),
+        "the output presents on"
+    );
+    assert_eq!(
+        crate::tests::presented_and_lost(&shared.counters).1,
+        0,
+        "no image lost"
     );
 }
 
@@ -1333,24 +1793,34 @@ fn resize_never_waits_for_gpu_idle() {
     let free = bench.resizes(window, &shared, RESIZED);
     let quickest_free = free.iter().min().copied().unwrap_or_default();
     let slowest_free = free.iter().max().copied().unwrap_or_default();
-    bench.hold_the_card(true);
-    // One image presented that the card never reaches: in flight when the window is resized.
-    let before = OutputCounters::read(&shared.counters.presented);
-    assert!(
-        bench.presented(window, before + 1),
-        "an image in flight on the card held"
-    );
     let device = bench.device();
+    let mut firsts = Vec::new();
+    for round in 0..FIRST_RESIZES {
+        bench.hold_the_card(true);
+        // One image presented that the card never reaches: in flight when the window is resized.
+        let before = OutputCounters::read(&shared.counters.presented);
+        assert!(
+            bench.presented(window, before + 1),
+            "an image in flight on the card held"
+        );
+        let to = if round % 2 == 0 { RESIZED_HELD } else { SIZE };
+        firsts.push(bench.timed_resize(window, &shared, to));
+        // The card held through the last round and the resizes after it.
+        if round + 1 < FIRST_RESIZES {
+            bench.hold_the_card(false);
+        }
+    }
+    // The card held since the last image in flight: what it reached then.
     let completed = device
         .upgrade()
         .map(|device| device.completed(QueueRole::Main));
-    // The first resize, the image in flight never reached: bounded on its own, never hidden
-    // among quicker ones.
+    // The first resize after an image in flight never reached, the least of `FIRST_RESIZES`:
+    // bounded on its own, apart from the resizes after it.
     let period = bench.period_time();
-    let first = bench.timed_resize(window, &shared, RESIZED_HELD);
+    let first = firsts.iter().min().copied().unwrap_or_default();
     assert!(
         first < slowest_free + period,
-        "the first resize took {first:?} the card held, {slowest_free:?} at most the card free"
+        "the first resize took {first:?} at least the card held, {slowest_free:?} at most the card free"
     );
     let held = bench
         .resizes(window, &shared, RESIZED)
@@ -1790,14 +2260,7 @@ fn failed_output_restarts_through_its_command() {
 
     let mut bench = Bench::new(true);
     let mut listener = bench.listen(&["present.output_failed", "present.output_restarted"]);
-    let handoff = Arc::clone(
-        &bench
-            .world
-            .resource::<PresentState>()
-            .unwrap_or_else(|error| panic!("{error}"))
-            .shared
-            .handoff,
-    );
+    let handoff = Arc::clone(&bench.present_shared().handoff);
     handoff
         .refuse_surfaces
         .store(true, core::sync::atomic::Ordering::Release);

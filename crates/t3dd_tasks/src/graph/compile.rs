@@ -264,6 +264,11 @@ pub(crate) fn compile(spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
         if node.gpu_variant.is_some() && node.determinism == Determinism::Required {
             return Err(GraphError::GpuVariantOnDeterministicNode { node: node.name });
         }
+        // A milestone ends by its signal: one whose module is absent would end on the spot and
+        // release its successors without it (amendment 60 point 7).
+        if node.presence.is_some() && matches!(node.kind, NodeKind::Milestone) {
+            return Err(GraphError::MilestoneWithPresence { node: node.name });
+        }
     }
     let edges = edges_of(&nodes)?;
     // The order of the ranks: each node after those it follows, its ties broken by the order
