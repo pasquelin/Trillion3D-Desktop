@@ -288,16 +288,9 @@ impl WorldBirths {
                 }
                 // Neither made nor refused: it goes with the next lot, as in `back`.
                 (None, None) => self.again.push((birth, carried)),
-                (refused, _) => opened(
-                    commands,
-                    carried.ticket,
-                    NO_TRACK,
-                    Some(
-                        refused
-                            .as_ref()
-                            .map_or(t3dd_module::codes::WORLD_NOT_HELD, |refused| refused.code),
-                    ),
-                ),
+                (Some(refused), _) => {
+                    opened(commands, carried.ticket, NO_TRACK, Some(refused.code));
+                }
             }
         }
         self.removals_refused(commands, bundle);

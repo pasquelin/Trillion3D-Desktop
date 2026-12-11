@@ -101,31 +101,28 @@ enum Blocked {
     Slot,
 }
 
-/// Fixed (structure): the graphs of a track removed kept in places of their own — its graph of
-/// steps, its graph of service, and the graph of steps kept for a mode, last.
-const DEPARTED_GRAPHS: usize = 3;
-
 /// What a track removed leaves, let go where it is dropped — on a worker of the background, or
 /// on the conductor when the background refuses it (`frame.md` amendment 45): the calls its
 /// table of commands holds and the reads of its world are answered first (`close_for_good`),
-/// then its graphs bound to its world are dropped, then its entry, its world and its rings.
+/// then its graphs bound to its world are dropped (its graph of steps, of service, the one kept
+/// for a mode, and the others, rare, in a list made only when there are some), then its entry,
+/// its world and its rings.
 struct Departed {
-    graphs: [Option<BoundGraph>; DEPARTED_GRAPHS],
+    step: Option<BoundGraph>,
+    service: Option<BoundGraph>,
+    kept: Option<BoundGraph>,
     more: Vec<BoundGraph>,
-    entry: Option<TrackEntry>,
+    entry: TrackEntry,
 }
 
 impl Drop for Departed {
     fn drop(&mut self) {
-        let Some(mut entry) = self.entry.take() else {
-            return;
-        };
-        if let Some(lot) = track_lot(&mut entry.carrier) {
+        if let Some(lot) = track_lot(&mut self.entry.carrier) {
             lot.boundary.close_for_good(&lot.world);
         }
-        self.graphs = Default::default();
+        // Its graphs bound to its world before the world, which drops with its entry after.
+        drop((self.step.take(), self.service.take(), self.kept.take()));
         self.more.clear();
-        drop(entry);
     }
 }
 
@@ -3942,17 +3939,14 @@ impl FrameConductor {
         // it): that slot is given back at a later cycle (`graphs_to_release`). The graph of steps
         // and of service, and the one kept for a mode, in places of their own; the other graphs,
         // rare, in a list made only when there are some.
-        let mut departed = Departed {
-            graphs: Default::default(),
-            more: Vec::new(),
-            entry: None,
-        };
+        let mut graphs = [None, None];
+        let mut more = Vec::new();
         for (rank, slot) in entry.slots.all().enumerate() {
             match scheduler.clear_graph(slot) {
                 Ok(graph) => {
-                    match departed.graphs.get_mut(rank) {
+                    match graphs.get_mut(rank) {
                         Some(place) => *place = graph,
-                        None => departed.more.extend(graph),
+                        None => more.extend(graph),
                     }
                     if scheduler.release_graph_slot(slot).is_err() {
                         self.graphs_to_release.push(slot);
@@ -3961,9 +3955,8 @@ impl FrameConductor {
                 Err(_) => self.graphs_to_release.push(slot),
             }
         }
-        if let Some(place) = departed.graphs.last_mut() {
-            *place = entry.step_kept.take();
-        }
+        let [step, service] = graphs;
+        let kept = entry.step_kept.take();
         // Its group, if any, is dissolved; the tracks awake are counted again this cycle.
         let _gone = self.tracks.remove(track);
         self.removed.push(track);
@@ -3971,7 +3964,13 @@ impl FrameConductor {
         self.lockstep_recount = true;
         self.period_stale = true;
         self.rest.recount();
-        departed.entry = Some(entry);
+        let departed = Departed {
+            step,
+            service,
+            kept,
+            more,
+            entry,
+        };
         if let Err(refused) = scheduler.spawn_boxed(
             Band::Service,
             TaskTraits::default(),
@@ -5343,10 +5342,7 @@ impl FrameConductor {
         // `at_home` found its entry and its input above; were either gone, what the facade lent
         // goes back to it, and the main state to the conductor: never dropped.
         let Some(entry) = entry_in(&mut self.entries, track) else {
-            if let Some(load) = main {
-                self.main_load = Some(load);
-            }
-            services.give_back(bundle);
+            self.hand_back_lent(services, Some(bundle), main);
             return;
         };
         // The measure in force, costs or none, not taken yet by the world.
@@ -5365,10 +5361,7 @@ impl FrameConductor {
         }
         let slot = entry.slots.service;
         let Some(mut carrier) = entry.carrier.take() else {
-            if let Some(load) = main {
-                self.main_load = Some(load);
-            }
-            services.give_back(bundle);
+            self.hand_back_lent(services, Some(bundle), main);
             return;
         };
         let mut plan = None;
@@ -5442,34 +5435,46 @@ impl FrameConductor {
                 entry.refused[LotKind::Service.rank()] += 1;
                 self.status.run_refused[LotKind::Service.rank()] += 1;
                 let mut input = refused.input;
+                let mut lent = (None, None);
                 if let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>() {
                     // Retried at the next cycle: the lot still waits.
                     lot.wants_service = true;
                     entry.end_trim(lot);
-                    if let Some(mut bundle) = lot.service.bundle.take() {
-                        // The places reserved for its births are free again.
-                        for birth in &mut bundle.births {
-                            if let Some(place) = birth.place.take() {
-                                self.tracks.release(place);
-                            }
-                        }
-                        services.give_back(bundle);
-                    }
-                    if let Some(mut load) = lot.service.main.take() {
-                        // What was said reloaded goes back to the conductor, which leaves it
-                        // with the next launch, first: the two lists take back their places.
-                        core::mem::swap(&mut self.reloaded, &mut load.reloaded);
-                        home_main_load(
-                            &mut self.main_load,
-                            &mut self.kept_service_hook,
-                            &mut self.kept_settings,
-                            load,
-                        );
-                    }
+                    lent = (lot.service.bundle.take(), lot.service.main.take());
                 }
                 entry.carrier = Some(input);
                 entry.retry_at = Some(retry_at(now, step, period));
+                self.hand_back_lent(services, lent.0, lent.1);
             }
+        }
+    }
+
+    /// A lot of service that does not leave gives back what it was lent: the places reserved
+    /// for its births are free again, the facade takes back its bundle, and the main state
+    /// `main` comes home — what was said reloaded goes back to the conductor, which leaves it
+    /// with the next launch, first: the two lists take back their places.
+    fn hand_back_lent(
+        &mut self,
+        services: &mut dyn ServiceSource,
+        bundle: Option<ServiceBundle>,
+        main: Option<Box<MainServiceLoad>>,
+    ) {
+        if let Some(mut bundle) = bundle {
+            for birth in &mut bundle.births {
+                if let Some(place) = birth.place.take() {
+                    self.tracks.release(place);
+                }
+            }
+            services.give_back(bundle);
+        }
+        if let Some(mut load) = main {
+            core::mem::swap(&mut self.reloaded, &mut load.reloaded);
+            home_main_load(
+                &mut self.main_load,
+                &mut self.kept_service_hook,
+                &mut self.kept_settings,
+                load,
+            );
         }
     }
 

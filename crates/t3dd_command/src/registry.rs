@@ -1789,7 +1789,7 @@ impl Registry {
     pub(crate) fn track(&self, track: TrackId) -> Option<&TrackInbound> {
         self.tracks
             .get(usize::from(track.to_raw()))
-            .filter(|inbound| inbound.open.load(Ordering::SeqCst))
+            .filter(|inbound| inbound.open.load(Ordering::Acquire))
     }
 
     /// Opens the inbound side of a track, when it is born: its queue made of `places` at the
@@ -1837,7 +1837,7 @@ impl Registry {
         // owes.
         inbound.wake_asked.store(false, Ordering::Relaxed);
         self.forget_room(inbound);
-        inbound.open.store(true, Ordering::SeqCst);
+        inbound.open.store(true, Ordering::Release);
         Some(inbound)
     }
 

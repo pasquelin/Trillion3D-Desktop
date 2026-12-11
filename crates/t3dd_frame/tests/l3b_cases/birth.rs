@@ -801,10 +801,8 @@ fn a_call_to_a_track_being_removed_is_answered() {
         // Answered with its world, by a worker of the background, off the cycle of the conductor.
         let mut answer = None;
         wait_for("the answer of the call", || {
-            answer = answer.take().or_else(|| {
-                core::iter::from_fn(|| registry.take_outbound())
-                    .find(|answer| answer.invocation == invocation)
-            });
+            answer = core::iter::from_fn(|| registry.take_outbound())
+                .find(|answer| answer.invocation == invocation);
             answer.is_some()
         });
         assert!(

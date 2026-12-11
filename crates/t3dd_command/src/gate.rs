@@ -1438,11 +1438,7 @@ impl Registry {
     /// sequentially consistent with the closing (`close_track`): either the closing empties the
     /// queue after the call came, or this read sees it closed; each call is taken by one atomic
     /// pop, so answered once. One atomic read while the track is open.
-    pub(crate) fn answered_if_closed(
-        &self,
-        inbound: &crate::registry::TrackInbound,
-        track: TrackId,
-    ) {
+    pub(crate) fn answered_if_closed(&self, inbound: &TrackInbound, track: TrackId) {
         if !inbound.open.load(Ordering::SeqCst) {
             self.answer_left(inbound, &unknown_track(track));
         }
