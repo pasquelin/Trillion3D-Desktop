@@ -88,10 +88,18 @@ pub(crate) fn carried_sets() -> Result<Vec<&'static SettingSetDecl>, String> {
 
 /// Fixed (structure): the modules whose settings the host of the editor puts in force: the registry's own, the
 /// scheduler's, the engine's (its foundation, its memory, its commands), the editor's and the
-/// controls'. The settings of every other module are carried for their declarations alone (the
+/// controls', and the editor's full screen (`system_ui.full_screen.*`, a set the editor passes and
+/// follows, which the host files under the first word of its domain). The settings of every other module are carried for their declarations alone (the
 /// world, the conductor, the scene, the modules declared and never run): a value written changes
 /// nothing yet, and their lines say so (the decision of the conductor of 2026-12-06, lot E2).
-const APPLIED_MODULES: [&str; 5] = ["setting", "task", "engine", "editor", "controls"];
+const APPLIED_MODULES: &[&str] = &[
+    "setting",
+    "task",
+    "engine",
+    "editor",
+    "controls",
+    "system_ui",
+];
 
 /// The source of a value at its default, as the host writes it in a list or a state.
 const DEFAULT_SOURCE: &str = "default";
@@ -172,8 +180,8 @@ enum Asked {
     Page,
     /// A write or a return of the line.
     Write(SettingKey),
-    /// `setting.get` of the line, after an event that carried no value.
-    Read(SettingKey),
+    /// `setting.get` of the lines named, after events that carried no value.
+    Read,
     /// A reading a test waits on, its answer dropped ([`EngineSettings::fence`]).
     #[cfg(test)]
     Fence,
@@ -188,7 +196,7 @@ pub(crate) struct FollowBox {
 }
 
 impl FollowBox {
-    /// A box for every set of `FOLLOWED`, with the resolved values given.
+    /// A box for every set of `FOLLOWED`, empty: the followers post the resolved values.
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             slots: FOLLOWED.iter().map(|_| ArcSwapOption::empty()).collect(),
@@ -301,6 +309,9 @@ pub(crate) struct EngineSettings {
     absent: Option<String>,
     /// How many times a value of a line moved: what reads the lines reads them again only then.
     version: u64,
+    /// The lines whose events carried no value, read again by one `setting.get` once the events
+    /// are read: one call for a burst, each line once.
+    reread: Vec<SettingKey>,
 }
 
 impl std::fmt::Debug for EngineSettings {
@@ -326,6 +337,7 @@ impl EngineSettings {
             asked: Vec::new(),
             absent: Some(absent),
             version: 0,
+            reread: Vec::new(),
         }
     }
 
@@ -599,7 +611,7 @@ impl EngineSettings {
     /// the rank of a line is the key of its setting there. At the opening: it allocates.
     fn read_schema(&mut self, link: &mut EngineHostLink) -> Result<(), String> {
         let envelope = link
-            .call("setting.get_schema", "{}")
+            .call("setting.get_schema", r#"{"format":"full"}"#)
             .ready()
             .ok_or("the schema of the settings did not come at once")?;
         let schema = envelope
@@ -664,13 +676,17 @@ impl EngineSettings {
     }
 
     /// Reads the events of the topics the window follows: a value moved by another writer updates
-    /// its line, from the value the event carries, else by `setting.get`.
+    /// its line, from the value the event carries, else by one `setting.get` for every such line;
+    /// events lost before they were read ask every value again (`setting.list`), never a line left
+    /// stale. Reads until a read comes back empty: a read stops at its limit with marks of losses
+    /// counted, fewer events than the limit does not say none wait.
     fn read_events(&mut self, link: &EngineHostLink) {
-        loop {
-            let Some(read) = link.read_events() else {
-                return;
-            };
-            let more = read.events.len() == crate::engine_host::EVENTS_PER_READ;
+        let mut lost = false;
+        while let Some(read) = link.read_events() {
+            lost |= !read.gaps.is_empty();
+            if read.events.is_empty() {
+                break;
+            }
             for record in &read.events {
                 if let Some(event) = SettingChangedEvent::from_words(&record.payload)
                     && event.target.is_none()
@@ -678,34 +694,47 @@ impl EngineSettings {
                     self.changed_by(&event);
                 }
             }
-            if !more {
-                return;
-            }
+        }
+        if lost {
+            self.ask_page(None);
+        }
+        if !self.reread.is_empty() {
+            let names: Vec<&str> = self
+                .reread
+                .iter()
+                .map(|key| self.line_name(key.0))
+                .collect();
+            let args = serde_json::json!({ "names": names }).to_string();
+            self.reread.clear();
+            self.call("setting.get", args, Asked::Read);
         }
     }
 
-    /// The line of `event` changed: its value when the event carries one, else read again.
+    /// The line of `event` changed: its value when the event carries one of its kind, else read
+    /// again ([`Self::read_events`]).
     fn changed_by(&mut self, event: &SettingChangedEvent) {
         let key = event.key;
         let Some(line) = self.lines.get_mut(key.index()) else {
             return;
         };
         let changed = event.source != t3dd_settings::Source::Declared;
-        match (&event.new, line.kind) {
-            (
-                Some(value),
-                LineKind::Bool | LineKind::Choice | LineKind::Whole { .. } | LineKind::Decimal,
-            ) => {
+        match event
+            .new
+            .as_ref()
+            .and_then(|value| fitted(line.kind, value))
+        {
+            Some(value) => {
                 // The window's own write comes back as an event too: no new reading for it.
-                if line.value.as_ref() != Some(value) || line.changed != changed {
-                    line.value = Some(value.clone());
+                if line.value.as_ref() != Some(&value) || line.changed != changed {
+                    line.value = Some(value);
                     line.changed = changed;
                     self.version += 1;
                 }
             }
-            _ => {
-                let args = serde_json::json!({"names": [&*line.name]}).to_string();
-                self.call("setting.get", args, Asked::Read(key));
+            None => {
+                if !self.reread.contains(&key) {
+                    self.reread.push(key);
+                }
             }
         }
     }
@@ -737,7 +766,11 @@ impl EngineSettings {
                 if let Some(written) = envelope.result_as::<Written>() {
                     self.take_state(key, &written.state);
                 } else if let Some(cleared) = envelope.result_as::<Cleared>() {
-                    for state in &cleared.states {
+                    for state in cleared
+                        .states
+                        .iter()
+                        .filter(|state| state.target.is_empty())
+                    {
                         self.take_state(key, state);
                     }
                 }
@@ -751,10 +784,12 @@ impl EngineSettings {
             }
             #[cfg(test)]
             Asked::Fence => {}
-            Asked::Read(key) => {
+            Asked::Read => {
                 if let Some(read) = envelope.result_as::<GetResult>() {
                     for state in read.states.iter().filter(|state| state.target.is_empty()) {
-                        self.take_state(key, state);
+                        if let Some(key) = self.key(&state.name) {
+                            self.take_state(key, state);
+                        }
                     }
                 }
             }
@@ -831,10 +866,10 @@ fn line_of(name: &str, entry: &serde_json::Value) -> Line {
     let kind = if !choices.is_empty() {
         LineKind::Choice
     } else {
-        match (
-            text("type"),
-            shape.get("x-t3dd-kind").and_then(Value::as_str),
-        ) {
+        // A rate (`x-t3dd-kind: rate`, a whole number or a fraction) is read, not set: its first
+        // form is not its value.
+        match (text("type"), text("x-t3dd-kind")) {
+            (_, Some("rate")) => LineKind::Other,
             (Some("boolean"), _) => LineKind::Bool,
             (Some("integer"), _) => LineKind::Whole {
                 signed: number("minimum").is_none_or(|least| least < 0.0),
@@ -916,6 +951,24 @@ fn own_category(name: &str) -> Option<&'static str> {
             let field = desc.fields.get(*setting.path.first()? as usize)?;
             field.texts.category()
         })
+}
+
+/// `value`, as an event carries it, in the form a line of `kind` holds: a whole number the
+/// schema bounds at zero or above is held unsigned whatever its type, so a signed one is turned
+/// over; none for a kind the window reads by `setting.get` (a text, what it only reads).
+fn fitted(kind: LineKind, value: &SettingValue) -> Option<SettingValue> {
+    match (kind, value) {
+        (LineKind::Whole { signed: false }, SettingValue::Signed(number)) => {
+            u64::try_from(*number).ok().map(SettingValue::Unsigned)
+        }
+        (LineKind::Whole { signed: true }, SettingValue::Unsigned(number)) => {
+            i64::try_from(*number).ok().map(SettingValue::Signed)
+        }
+        (LineKind::Bool | LineKind::Choice | LineKind::Whole { .. } | LineKind::Decimal, _) => {
+            Some(value.clone())
+        }
+        (LineKind::Text | LineKind::Other, _) => None,
+    }
 }
 
 /// `line` shows the value the JSON `text` gives it, from the source `source`: whether it moved.
@@ -1305,6 +1358,17 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "settings with no line: {missing:?}");
+        // A setting with keys left out here is one no key has yet: the first key ends the excuse.
+        for name in KEYS_OF_NONE {
+            if let Some((head, tail)) = name.split_once(".*") {
+                assert!(
+                    !settings
+                        .names()
+                        .any(|line| line.starts_with(head) && line.ends_with(tail)),
+                    "{name} has a line now: take it out of KEYS_OF_NONE"
+                );
+            }
+        }
         for module in ["gpu.", "input.", "window.", "link.", "present.", "module."] {
             assert!(
                 settings.names().any(|name| name.starts_with(module)),
