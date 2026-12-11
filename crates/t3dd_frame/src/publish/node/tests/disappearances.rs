@@ -1,8 +1,8 @@
 //! What is gone is said (`docs/design/frame.md` amendment 21 points 2, 13, 14 and 23): the
-//! disappearances and the exits by removal read in the removals of the structure log, in a
-//! front lane node 10 hands over before every part; a gap of the log that makes the
-//! publication complete; a refused borrow of the log, a fault; the consumer that forgets an
-//! entity gone.
+//! disappearances and the exits by removal read in the removals of the structure log, at the
+//! head of the first case, which node 10 hands over before every other; a gap of the log that
+//! makes the publication complete; a refused borrow of the log, a fault; the consumer that
+//! forgets an entity gone.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::collections::BTreeMap;
@@ -18,6 +18,12 @@ const NOTICES: u32 = flags::VANISHED | flags::LATE_OUT | flags::CPU_OUT;
 
 /// The fewest steps the structure log may keep (`ecs.log.retained_ticks`).
 const LEAST_WINDOW: u32 = 2;
+
+/// The rows of the display sets born at one lot and destroyed at the next.
+const CHURN: usize = 16;
+
+/// The lots of the scene of the churn: births and destructions come and go several times.
+const CHURN_ROUNDS: u32 = 12;
 
 /// The entities born then destroyed in the scene of a mass birth.
 const BIRTHS: u32 = 4_096;
@@ -101,7 +107,7 @@ fn publish_says_destroyed_rows_once() -> Outcome {
         Ok(())
     })?;
     assert!(!seen.complete);
-    // Each disappearance once in each family, in the front lane, before every record of a row.
+    // Each disappearance once in each family, at the head, before every record of a row.
     assert_eq!(told(&seen.transforms, flags::VANISHED), once(&gone));
     assert_eq!(told(&seen.sets, flags::VANISHED), once(&gone));
     let (front, walked) = seen.transforms.split_at(gone.len());
@@ -254,18 +260,19 @@ fn a_publication_without_removal_writes_no_front_record() -> Outcome {
     assert_eq!(seen.transforms.len(), moved.len());
     assert!(says_no_loss(&seen));
     let parts = seen.lanes;
-    // The same tenth moves, and one row is destroyed: one lane more, the front one, first.
+    // The same tenth moves, and one row is destroyed: no lane more, the disappearance at the
+    // head of the first.
     let gone = rows.get(1).copied().ok_or("a row")?;
     let seen = bench.step(|world| {
         world.destroy_now(gone)?;
         shift(world, &moved, 0.5)
     })?;
-    assert_eq!(seen.lanes, parts + 1);
+    assert_eq!(seen.lanes, parts);
     assert_eq!(
         seen.transforms.first().map(|record| record.flags),
         Some(flags::VANISHED)
     );
-    // Moved again without a removal: no front lane any more.
+    // Moved again without a removal: no notice any more.
     let seen = bench.step(|world| shift(world, &moved, 0.5))?;
     assert_eq!(seen.lanes, parts);
     assert!(says_no_loss(&seen));
@@ -409,7 +416,7 @@ fn a_world_emptied_of_placed_rows_says_every_disappearance() -> Outcome {
     let _ = bench.step(|_| Ok(()))?;
     assert_eq!(shown_after(&mut bench, &mut consumer, &mut out)?.len(), 4);
     // A level unloaded: every placed row destroyed. No row to walk, yet every disappearance is
-    // handed over, in the front lane alone.
+    // handed over, in the first case alone.
     let seen = bench.step(|world| {
         for entity in &rows {
             world.destroy_now(*entity)?;
@@ -430,7 +437,7 @@ fn a_world_emptied_of_placed_rows_says_every_disappearance() -> Outcome {
 #[test]
 fn disappearances_allocate_nothing_once_warm() -> Outcome {
     let mut world = world(SMALL_L1D)?;
-    let _ = row_of(&mut world, ENTITIES)?;
+    let rows = row_of(&mut world, ENTITIES)?;
     let copies = born_with_threads(3)?;
     world.install_settings(copies)?;
     let mut test = scheduler()?;
@@ -440,22 +447,29 @@ fn disappearances_allocate_nothing_once_warm() -> Outcome {
         .bind(&mut world)
         .map_err(|refused| refused.error.to_string())?;
     let ticks = 4;
-    // At each lot, a few rows of the display sets born and as many destroyed, between two
-    // lots: their disappearances read, said in the front lane and handed over.
-    let mut churn: Vec<EntityHandle> = Vec::with_capacity(16);
+    // At each lot, rows of every part move; one lot in two, a few rows of the display sets
+    // born, and at the next lot destroyed: destructions that come and go, their disappearances
+    // read, said at the head of the first case and handed over.
+    let moved: BTreeSet<EntityHandle> = rows.iter().copied().step_by(10).collect();
+    let mut churn: Vec<EntityHandle> = Vec::with_capacity(CHURN);
     let mut before = |lot: &mut TrackLot, round: u32| -> Outcome {
-        for entity in churn.drain(..) {
-            lot.world.destroy_now(entity)?;
+        if churn.is_empty() {
+            for at in 0..CHURN {
+                let x = f64::from(u32::try_from(at)?);
+                churn.push(spawn(
+                    &mut lot.world,
+                    placed(x, [1.0; 3], 0.0),
+                    None,
+                    true,
+                    true,
+                )?);
+            }
+        } else {
+            for entity in churn.drain(..) {
+                lot.world.destroy_now(entity)?;
+            }
         }
-        for at in 0..16_u32 {
-            churn.push(spawn(
-                &mut lot.world,
-                placed(f64::from(at), [1.0; 3], 0.0),
-                None,
-                true,
-                true,
-            )?);
-        }
+        shift(&mut lot.world, &moved, 0.5)?;
         arm(lot, TickIndex(u64::from(round) * u64::from(ticks)), ticks);
         Ok(())
     };
@@ -465,14 +479,18 @@ fn disappearances_allocate_nothing_once_warm() -> Outcome {
             .iter()
             .filter(|record| record.has(flags::VANISHED))
             .count();
-        assert_eq!(said, if round == 0 { 0 } else { 16 }, "round {round}");
+        assert_eq!(
+            said,
+            if round % 2 == 1 { CHURN } else { 0 },
+            "round {round}"
+        );
         Ok(())
     };
     let _ = counted_rounds(
         &mut test,
         bound,
         Box::new(step_lot(world)),
-        6,
+        CHURN_ROUNDS,
         &mut before,
         &mut after,
     )?;

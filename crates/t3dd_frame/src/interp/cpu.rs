@@ -97,6 +97,9 @@ pub struct CpuInterpolation {
     free: Vec<u32>,
     queued: VecDeque<Queued>,
     records: VecDeque<TransformRecord>,
+    /// The records queued that keep their entity in the set, by instance: an entity queued to
+    /// enter is not held yet, and the record that makes it leave is kept for it.
+    pending: FastMap<u32, u32>,
     /// The account of its memory, and the bytes of the table, the free places and the queue
     /// counted under it: the columns count their own.
     account: MemoryAccount,
@@ -135,6 +138,7 @@ impl CpuInterpolation {
             free: Vec::with_capacity(members),
             queued: VecDeque::with_capacity(steps),
             records: VecDeque::with_capacity(members.saturating_mul(steps)),
+            pending: FastMap::with_capacity_and_hasher(members, FastHash::default()),
             account,
             counted: 0,
             last_queued: None,
@@ -155,7 +159,8 @@ impl CpuInterpolation {
         let free = self.free.capacity() * size_of::<u32>();
         let steps = self.queued.capacity() * size_of::<Queued>();
         let records = self.records.capacity() * size_of::<TransformRecord>();
-        table + free + steps + records
+        let pending = self.pending.capacity() * size_of::<(u32, u32)>();
+        table + free + steps + records + pending
     }
 
     /// Counts again what `held` gives, when it grew: a few capacities read, the block of the
@@ -222,7 +227,9 @@ impl CpuInterpolation {
     /// display sets that concern the set it follows: a slot of another track is not read. The
     /// steps are applied when the instant shown reaches them; a complete step replaces the
     /// whole state when it applies. The records kept are copied, the slot goes back to its
-    /// ring; those of the set presented late alone are never copied.
+    /// ring; those of the set presented late alone are never copied, nor those that make leave
+    /// an entity neither held nor queued to enter (the disappearances of a world unloaded): one
+    /// search each, so that the cost follows the set, never the world.
     pub fn apply(&mut self, slot: &FrameSlot) {
         if slot.track() != self.track {
             return;
@@ -232,9 +239,19 @@ impl CpuInterpolation {
                 continue;
             }
             let before = self.records.len();
-            for lane in step.sets {
-                self.records
-                    .extend(lane.iter().filter(|record| concerns_cpu(record)).copied());
+            for record in step.sets.iter().flat_map(|lane| lane.iter()) {
+                if !concerns_cpu(record) {
+                    continue;
+                }
+                let instance = record.instance;
+                if !leaves(record) {
+                    *self.pending.entry(instance).or_default() += 1;
+                } else if !self.ranks.contains_key(&instance)
+                    && !self.pending.contains_key(&instance)
+                {
+                    continue;
+                }
+                self.records.push_back(*record);
             }
             self.queued.push_back(Queued {
                 clock: step.clock,
@@ -363,6 +380,9 @@ impl CpuInterpolation {
             }
             for _ in 0..step.records {
                 if let Some(record) = self.records.pop_front() {
+                    if !leaves(&record) {
+                        self.unqueue(record.instance);
+                    }
                     self.take(&record, step.clock.tick);
                 }
             }
@@ -389,11 +409,20 @@ impl CpuInterpolation {
         self.free.clear();
     }
 
+    /// A record that keeps `instance` in the set is no longer queued.
+    #[inline]
+    fn unqueue(&mut self, instance: u32) {
+        if let Some(count) = self.pending.get_mut(&instance) {
+            *count -= 1;
+            if *count == 0 {
+                self.pending.remove(&instance);
+            }
+        }
+    }
+
     /// One record of the step `tick`: the entity enters, moves, jumps or leaves.
     fn take(&mut self, record: &TransformRecord, tick: TickIndex) {
-        // Out of the set after the step (`CPU_OUT` with it), or gone.
-        let leaves = record.has(flags::VANISHED) || !record.has(flags::CPU_MEMBER);
-        if leaves {
+        if leaves(record) {
             if let Some(rank) = self.ranks.remove(&record.instance) {
                 let at = rank as usize;
                 if let Some(alive) = self.alive.get_mut(at) {
@@ -517,6 +546,13 @@ fn fraction_of(step: SimClock, tau: SimInstant, ahead: u32) -> Option<f64> {
 /// member, one that left it, or one gone.
 const CPU_FLAGS: u32 = flags::CPU_MEMBER | flags::CPU_OUT | flags::VANISHED;
 
+/// Whether `record` makes its entity leave the set the processor interpolates: out of the set
+/// after its step (`CPU_OUT` with it), or gone.
+#[inline]
+fn leaves(record: &TransformRecord) -> bool {
+    record.has(flags::VANISHED) || !record.has(flags::CPU_MEMBER)
+}
+
 /// Whether `record` concerns the set the processor interpolates: a record of the set presented
 /// late alone does not.
 #[inline]
@@ -527,5 +563,102 @@ fn concerns_cpu(record: &TransformRecord) -> bool {
 impl Drop for CpuInterpolation {
     fn drop(&mut self) {
         self.account.block_given_back(self.counted);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The track of the tests.
+    const TRACK: TrackId = TrackId::from_raw(0);
+
+    /// The length of a step of the tests, in nanoseconds.
+    const STEP_NS: u64 = 1_000;
+
+    /// The entities a world unloads in the test of the disappearances.
+    const UNLOADED: u32 = 100_000;
+
+    /// The entities the consumer follows among them.
+    const FOLLOWED: u32 = 4;
+
+    /// The instant of the first step, shown at its last state.
+    const LATEST: DisplayInstant = DisplayInstant {
+        tau: SimInstant(0),
+        fraction: 0.0,
+    };
+
+    /// A slot of one step `tick` whose lane of the sets holds `records`.
+    fn slot_of(tick: u64, records: impl Iterator<Item = TransformRecord>) -> FrameSlot {
+        let account = t3dd_alloc::declare_account("test.frame.interp.slot")
+            .unwrap_or_else(|_| panic!("an account"));
+        let mut lane = FrameBuffer::new(account, 0);
+        for record in records {
+            lane.push(record);
+        }
+        let mut slot = FrameSlot::new(TRACK, 4);
+        slot.restart(TickIndex(tick));
+        slot.publication_mut().sets_mut().exchange(&mut lane);
+        let clock = SimClock {
+            tick: TickIndex(tick),
+            start: SimInstant(tick * STEP_NS),
+            end: SimInstant((tick + 1) * STEP_NS),
+        };
+        assert!(slot.close_tick(clock).is_ok());
+        slot
+    }
+
+    /// A record of `instance` in the set, entering it or not by `flags`.
+    fn member(instance: u32, flags: u32) -> TransformRecord {
+        TransformRecord::new(
+            instance,
+            flags::CPU_MEMBER | flags,
+            WorldPosition::ORIGIN,
+            Quat::IDENTITY,
+            Vec3::ONE,
+        )
+    }
+
+    /// A consumer of the track of the tests, and the buffer it writes.
+    fn consumer(name: &'static str) -> (CpuInterpolation, FrameBuffer<InterpolatedTransform>) {
+        let account = t3dd_alloc::declare_account(name).unwrap_or_else(|_| panic!("an account"));
+        (
+            CpuInterpolation::new(TRACK, account, 8, 4),
+            FrameBuffer::new(account, 8),
+        )
+    }
+
+    #[test]
+    fn a_world_unloaded_copies_only_the_disappearances_of_the_followed() {
+        let (mut consumer, mut out) = consumer("test.frame.interp.unloaded");
+        consumer.apply(&slot_of(0, (0..FOLLOWED).map(|at| member(at, 0))));
+        consumer.sample(LATEST, InterpolationMode::Latest, &mut out);
+        assert_eq!(consumer.members(), FOLLOWED as usize);
+        // A world unloaded: every entity said gone, four of them followed.
+        let gone = (0..UNLOADED).map(|instance| TransformRecord::notice(instance, flags::VANISHED));
+        let unloaded = slot_of(1, gone);
+        let alloc = allocation_counter::measure(|| consumer.apply(&unloaded));
+        assert_eq!(alloc.count_total, 0);
+        assert_eq!(
+            consumer.records.len(),
+            FOLLOWED as usize,
+            "one search each, no copy"
+        );
+        consumer.sample(LATEST, InterpolationMode::Latest, &mut out);
+        assert_eq!(consumer.members(), 0);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn a_disappearance_of_an_entity_queued_to_enter_is_kept() {
+        let (mut consumer, mut out) = consumer("test.frame.interp.queued");
+        // It enters at a step not yet shown, and goes at the next: both queued, never held.
+        consumer.apply(&slot_of(0, core::iter::once(member(7, flags::CPU_IN))));
+        let gone = TransformRecord::notice(7, flags::VANISHED);
+        consumer.apply(&slot_of(1, core::iter::once(gone)));
+        assert_eq!(consumer.records.len(), 2);
+        consumer.sample(LATEST, InterpolationMode::Latest, &mut out);
+        assert_eq!(consumer.members(), 0);
+        assert!(consumer.pending.is_empty());
     }
 }

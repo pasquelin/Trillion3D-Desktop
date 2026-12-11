@@ -22,8 +22,9 @@
 //!   after a cursor reads the removals after it (`StorageShare::removals_since`: one word
 //!   without a removal, never the births): the disappearance of each entity destroyed or whose
 //!   global placement was removed, in both families, and the exit of each display set removed,
-//!   in that of the sets, written in a front lane node 10 hands over before every part, so that
-//!   in a step the disappearance of an index always comes before the record of its new owner.
+//!   in that of the sets, written by the plan at the head of the first case, which node 10
+//!   hands over first: in a step the disappearance of an index always comes before the record
+//!   of its new owner, and the lanes of a slot keep their place from one lot to the next.
 //!   A gap of the log makes the publication complete: nothing is lost, nothing guessed.
 //! - **Its settings handed by node 1.** After the version due at the step is applied, node 1
 //!   reads the tolerance of the shear and the threads in the copies of the world when they
@@ -175,11 +176,14 @@ impl PublishCursor {
 }
 
 /// The case of one part: the records of its blocks, those of the display sets apart, and the
-/// rows it published sheared.
+/// rows it published sheared. The first case holds, at its head, the disappearances and the
+/// exits by removal the plan read (`notices` of its transforms, `set_notices` of its sets).
 pub(crate) struct PartCase {
     transforms: FrameBuffer<TransformRecord>,
     sets: FrameBuffer<TransformRecord>,
     sheared: u64,
+    notices: usize,
+    set_notices: usize,
 }
 
 impl PartCase {
@@ -189,6 +193,8 @@ impl PartCase {
             transforms: FrameBuffer::new(account, 0),
             sets: FrameBuffer::new(account, 0),
             sheared: 0,
+            notices: 0,
+            set_notices: 0,
         }
     }
 
@@ -198,6 +204,8 @@ impl PartCase {
         self.transforms.recycle();
         self.sets.recycle();
         self.sheared = 0;
+        self.notices = 0;
+        self.set_notices = 0;
     }
 
     /// Hands the case over to `publication`: each family that holds a record exchanged against
@@ -216,7 +224,8 @@ impl PartCase {
 }
 
 /// What nodes 1, 9 and 10 of the graph of a step share: the settings node 1 hands node 9, under
-/// a generation; the cases node 9 writes by part, which node 10 exchanges; the version node 9
+/// a generation; the cases node 9 writes by part, which node 10 exchanges, the first headed by
+/// the disappearances and the exits by removal its plan read; the version node 9
 /// planned to publish, which node 10 makes the version published once the records are in the
 /// slot. Made by the template, one per graph: not a datum of the game.
 pub(crate) struct PublishFeed {
@@ -232,12 +241,9 @@ pub(crate) struct PublishFeed {
     /// One past the highest version of the copies of the world node 1 read at; 0 while it never
     /// read them, so that the version 0 is never taken for « read ».
     read_through: AtomicU64,
-    /// The records of the step, by part.
+    /// The records of the step, by part; the first case headed by the disappearances and the
+    /// exits by removal the plan read in the structure log.
     output: BlockOutput<PartCase>,
-    /// The front lane of the round: the disappearances and the exits by removal the plan read
-    /// in the structure log, handed over by node 10 before every part. Its count of sheared
-    /// rows stays at zero.
-    front: AtomicRefCell<PartCase>,
     /// The version node 9 planned to publish at.
     planned: AtomicU64,
     /// What the round planned is (`ROUND_COMPLETE`, `ROUND_CARRIES`): one word node 10 reads
@@ -286,7 +292,6 @@ impl PublishFeed {
             last_of_lot: AtomicBool::new(false),
             read_through: AtomicU64::new(0),
             output,
-            front: AtomicRefCell::new(PartCase::new(account)),
             planned: AtomicU64::new(0),
             round: AtomicU32::new(0),
             carried: AtomicRefCell::new(FrameBuffer::new(account, 0)),
@@ -326,15 +331,12 @@ impl PublishFeed {
     }
 
     /// Opens a round of `parts` parts, one case at least: a plan that has work without a part
-    /// (a complete publication of a world without a placed row) still hands its step over. The
-    /// case no part writes is emptied here: it never gives the records of a round before.
+    /// (a complete publication of a world without a placed row, disappearances alone) still
+    /// hands its step over. The first case was emptied by the plan before its notices, so that
+    /// it never gives the records of a round before.
     #[inline]
     fn open_round(&self, parts: u32) -> Result<(), OutputError> {
-        self.output.begin(parts.max(1))?;
-        if parts == 0 {
-            self.output.write(0, PartCase::restart)?;
-        }
-        Ok(())
+        self.output.begin(parts.max(1))
     }
 
     /// Node 1, after the version due at the step is applied: notes whether the step is the last
@@ -382,13 +384,13 @@ impl PublishFeed {
         Ok(())
     }
 
-    /// Node 10 of the step whose versions are `step`: exchanges the front lane node 9 wrote at
-    /// this step, then its cases, against the lanes of `slot`, in the order of the parts, each
-    /// case that holds a record one lane of its family, counts the rows published sheared,
-    /// marks the step « complete » when the round is a complete publication, even without a
-    /// record, and moves the cursor to the version planned. A step where node 9 planned nothing costs one atomic
-    /// read. Without a slot, the records are thrown and the version published stays: the next
-    /// publication gives them again. So are the records of a step that failed after its node 9
+    /// Node 10 of the step whose versions are `step`: exchanges the cases node 9 wrote at this
+    /// step against the lanes of `slot`, in the order of the parts, the first headed by its
+    /// notices, each case that holds a record one lane of its family, counts the rows published
+    /// sheared, marks the step « complete » when the round is a complete publication, even
+    /// without a record, and moves the cursor to the version planned. A step where node 9
+    /// planned nothing costs one atomic read. Without a slot, the records are thrown and the
+    /// version published stays: the next publication gives them again. So are the records of a step that failed after its node 9
     /// and never reached its node 10: planned out of `step`, they are never handed over. The
     /// jumps a thrown round published are carried to the round handed over next, whose walk
     /// finds their bit cleared. Returns the rows of the round handed over published sheared:
@@ -396,8 +398,8 @@ impl PublishFeed {
     ///
     /// # Errors
     ///
-    /// `task.output_busy`: a case, the front lane or the jumps carried, still borrowed, a fault
-    /// of construction.
+    /// `task.output_busy`: a case, or the jumps carried, still borrowed, a fault of
+    /// construction.
     #[inline]
     pub(crate) fn hand_over(
         &self,
@@ -420,14 +422,9 @@ impl PublishFeed {
         } else {
             Some(self.sorted_carried()?)
         };
-        let mut front = self.front_mut()?;
         if let Some(carried) = carried.as_deref() {
-            self.give_carried_jumps(carried, &mut front, parts)?;
+            self.give_carried_jumps(carried, parts)?;
         }
-        // The front lane first: in a step, the disappearance of an index comes before the
-        // record of its new owner.
-        front.hand_to(slot.publication_mut());
-        drop(front);
         let mut sheared = 0_u64;
         for part in 0..parts {
             self.output.write(part, |case| {
@@ -453,7 +450,7 @@ impl PublishFeed {
         Ok(sheared)
     }
 
-    /// Throws the front lane and the first `parts` cases of a round never handed over: their
+    /// Throws the first `parts` cases of a round never handed over, notices included: their
     /// records dropped, their capacity kept, the jumps they published carried, since the walk
     /// cleared their bit, and the round closed, so that node 10 walks no empty case after it.
     /// The cursor stays: the next publication reads the removals again from it. Whether a jump
@@ -461,12 +458,11 @@ impl PublishFeed {
     ///
     /// # Errors
     ///
-    /// `task.output_busy`: a case, the front lane or the jumps carried, still borrowed: a fault
-    /// of construction.
+    /// `task.output_busy`: a case, or the jumps carried, still borrowed: a fault of
+    /// construction.
     #[cold]
     #[inline(never)]
     fn throw_round(&self, parts: u32) -> Result<bool, OutputError> {
-        self.front_mut()?.restart();
         let mut carried = self.carried_mut()?;
         for part in 0..parts {
             self.output.write(part, |case| {
@@ -508,17 +504,10 @@ impl PublishFeed {
         self.carried.try_borrow_mut().map_err(|_| OutputError::Busy)
     }
 
-    /// The front lane, borrowed alone: `task.output_busy` when it still is, a fault of
-    /// construction, never a wait.
-    #[inline]
-    fn front_mut(&self) -> Result<AtomicRefMut<'_, PartCase>, OutputError> {
-        self.front.try_borrow_mut().map_err(|_| OutputError::Busy)
-    }
-
-    /// Gives the jumps `carried` (sorted indices) to the records of the first `parts` cases of
-    /// the round, but to an index `front` says vanished: the record after its disappearance
-    /// is an entry, which never slides, and the jump carried was that of the entity gone. The
-    /// order of the disappearances in the front lane says nothing: they are sorted to be
+    /// Gives the jumps `carried` (sorted indices) to the records the walk wrote in the first
+    /// `parts` cases of the round, but to an index the first case says vanished: the record
+    /// after its disappearance is an entry, which never slides, and the jump carried was that of
+    /// the entity gone. The order of the disappearances says nothing: they are sorted to be
     /// searched. For a round that carries jumps, after a fault only.
     ///
     /// # Errors
@@ -526,21 +515,23 @@ impl PublishFeed {
     /// `task.output_busy`: a case still borrowed, a fault of construction.
     #[cold]
     #[inline(never)]
-    fn give_carried_jumps(
-        &self,
-        carried: &[u32],
-        front: &mut PartCase,
-        parts: u32,
-    ) -> Result<(), OutputError> {
-        front
-            .transforms
-            .sort_unstable_by_key(|record| record.instance);
-        let vanished: &[TransformRecord] = &front.transforms;
-        for part in 0..parts {
-            self.output
-                .write(part, |case| give_jumps(carried, vanished, case))?;
-        }
-        Ok(())
+    fn give_carried_jumps(&self, carried: &[u32], parts: u32) -> Result<(), OutputError> {
+        self.output.write(0, |first| {
+            let (vanished, walked) = first.transforms.split_at_mut(first.notices);
+            vanished.sort_unstable_by_key(|record| record.instance);
+            give_jumps(carried, vanished, walked);
+            let vanished: &[TransformRecord] = vanished;
+            if let Some(walked) = first.sets.get_mut(first.set_notices..) {
+                give_jumps(carried, vanished, walked);
+            }
+            for part in 1..parts {
+                self.output.write(part, |case| {
+                    give_jumps(carried, vanished, &mut case.transforms);
+                    give_jumps(carried, vanished, &mut case.sets);
+                })?;
+            }
+            Ok(())
+        })?
     }
 
     /// The generation of the settings node 1 posted: what the tests count the reads by.
@@ -575,13 +566,13 @@ pub(crate) fn say_cases_short(cases: NonZeroU32, places: u32) -> bool {
     short
 }
 
-/// Gives the jumps `carried` (sorted indices) to the records of `case`, in both families: rows
-/// the walk published again after a round never handed over, their bit already cleared; never
-/// to an index of `vanished` (sorted by instance), whose record is an entry.
+/// Gives the jumps `carried` (sorted indices) to `records`, walked rows of one family: rows the
+/// walk published again after a round never handed over, their bit already cleared; never to an
+/// index of `vanished` (sorted by instance), whose record is an entry.
 #[cold]
 #[inline(never)]
-fn give_jumps(carried: &[u32], vanished: &[TransformRecord], case: &mut PartCase) {
-    for record in case.transforms.iter_mut().chain(case.sets.iter_mut()) {
+fn give_jumps(carried: &[u32], vanished: &[TransformRecord], records: &mut [TransformRecord]) {
+    for record in records {
         let instance = record.instance;
         if carried.binary_search(&instance).is_ok()
             && vanished
@@ -711,14 +702,16 @@ impl PublishNode {
             state.tolerance = f64::from_bits(feed.tolerance.load(Ordering::Relaxed));
             state.threads = feed.threads.load(Ordering::Relaxed);
         }
-        // What is gone since the cursor, in the front lane; a gap of the log makes the
-        // publication complete.
-        let (since, told) = match self.tell_removals(share, since) {
+        // What is gone since the cursor, at the head of the first case, emptied first; a gap of
+        // the log makes the publication complete.
+        let told = feed
+            .output
+            .begin(1)
+            .map_err(|error| error.code())
+            .and_then(|()| self.tell_removals(share, since));
+        let (since, told) = match told {
             Ok(told) => told,
-            Err(code) => {
-                state.failure = Some(TaskFault { code });
-                return ONE_BLOCK;
-            }
+            Err(code) => return self.fail(&mut state, code),
         };
         let planned = match since {
             Some(_) => state.query.plan(share),
@@ -726,26 +719,29 @@ impl PublishNode {
         };
         let blocks = match planned {
             Ok(plan) => plan.blocks,
-            Err(error) => {
-                state.failure = Some(TaskFault { code: error.code() });
-                return ONE_BLOCK;
-            }
+            Err(error) => return self.fail(&mut state, error.code()),
         };
         let parts = state.threads.min(feed.output.capacity()).min(blocks);
+        // No row walked: no record for a jump carried to go to, whatever is told.
+        if parts == 0
+            && carries
+            && let Err(error) = feed.forget_carried()
+        {
+            return self.fail(&mut state, error.code());
+        }
+        let carries = carries && parts > 0;
         if parts == 0 && since.is_some() && !told {
-            // No row to publish at all, nothing gone: nothing to hand over, no jump to carry,
+            // No row to publish at all, nothing gone: nothing to hand over, the round closed,
             // the cursor moves here.
-            if carries && let Err(error) = feed.forget_carried() {
-                state.failure = Some(TaskFault { code: error.code() });
-                return ONE_BLOCK;
+            if let Err(error) = feed.output.begin(0) {
+                return self.fail(&mut state, error.code());
             }
             state.opened = None;
             feed.move_cursor(PublishCursor::at(version));
             return WorkPlan::default();
         }
         if let Err(error) = feed.open_round(parts) {
-            state.failure = Some(TaskFault { code: error.code() });
-            return ONE_BLOCK;
+            return self.fail(&mut state, error.code());
         }
         feed.planned.store(version.0, Ordering::Relaxed);
         let complete = if since.is_none() { ROUND_COMPLETE } else { 0 };
@@ -762,31 +758,43 @@ impl PublishNode {
         }
     }
 
-    /// Writes in the front lane, emptied first, what is gone after `since`, read in the
+    /// Writes at the head of the first case, emptied first, what is gone after `since`, read in the
     /// removals of the structure log in series on the thread of the plan: the disappearance
     /// (`VANISHED`) of each entity destroyed, placed or not — the log does not say —, or whose
     /// global placement was removed, in both families; the exit (`LATE_OUT`, `CPU_OUT`) of each
     /// display set removed, in that of the sets. Without a removal after `since`, one word read,
     /// the log not borrowed. Returns the version after which the walk keeps the rows changed —
     /// none, a complete publication, for a cursor « never », where the log is not read, or for
-    /// a gap of the log, whose records are dropped — and whether the front lane holds a record.
+    /// a gap of the log, whose records are dropped — and whether the first case holds a notice.
+    /// The round of one case is open.
     ///
     /// # Errors
     ///
     /// `ecs.busy`: the log refused its borrow, a fault of construction: never a log skipped,
-    /// never a wait. `task.output_busy`: the front lane still borrowed, a fault of construction.
+    /// never a wait. `task.output_busy`: the first case still borrowed, a fault of construction.
     fn tell_removals(
         &self,
         share: &StorageShare,
         since: Option<WorldVersion>,
     ) -> Result<(Option<WorldVersion>, bool), ErrorCode> {
-        let mut front = self.feed.front_mut().map_err(|error| error.code())?;
-        front.restart();
+        self.feed
+            .output
+            .write(0, |first| self.tell_into(share, since, first))
+            .map_err(|error| error.code())?
+    }
+
+    /// `tell_removals` into `first`, the first case of the round.
+    fn tell_into(
+        &self,
+        share: &StorageShare,
+        since: Option<WorldVersion>,
+        first: &mut PartCase,
+    ) -> Result<(Option<WorldVersion>, bool), ErrorCode> {
+        first.restart();
         let Some(after) = since else {
             return Ok((None, false));
         };
         let [global, late, cpu] = self.watched;
-        let lane = &mut *front;
         let read = (self.removals)(share, after, &mut |_, record| {
             let said = match record.kind() {
                 StructureKind::Destroy => flags::VANISHED,
@@ -800,17 +808,30 @@ impl PublishNode {
             };
             let notice = TransformRecord::notice(record.entity().raw().index(), said);
             if said == flags::VANISHED {
-                lane.transforms.push(notice);
+                first.transforms.push(notice);
             }
-            lane.sets.push(notice);
+            first.sets.push(notice);
         })
         .map_err(|error| error.code())?;
         if read.gap.is_some() {
-            front.restart();
+            first.restart();
             return Ok((None, false));
         }
+        first.notices = first.transforms.len();
+        first.set_notices = first.sets.len();
         // Every notice is in the family of the sets.
-        Ok((Some(after), !front.sets.is_empty()))
+        Ok((Some(after), first.set_notices > 0))
+    }
+
+    /// Notes `code`, what the plan failed with, which the one task of the run gives, and
+    /// closes the round it began: no node 10 hands it over.
+    #[cold]
+    #[inline(never)]
+    fn fail(&self, state: &mut PlanState, code: ErrorCode) -> WorkPlan {
+        let closed = self.feed.output.begin(0);
+        let code = closed.err().map_or(code, |error| error.code());
+        state.failure = Some(TaskFault { code });
+        ONE_BLOCK
     }
 
     /// Writes the cases of the parts `parts`, each by one walk of its blocks.
@@ -856,7 +877,10 @@ impl PublishNode {
             .query(query, run)
             .map_err(|error| TaskFault { code: error.code() })?;
         let walked = self.feed.output.write(part, |case| {
-            case.restart();
+            // The first case holds the notices of the plan, which emptied it.
+            if part > 0 {
+                case.restart();
+            }
             walk(&mut query, case, state.tolerance, state.since)
         });
         walked

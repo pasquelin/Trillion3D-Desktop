@@ -871,8 +871,8 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
     slot.close_tick(crate::clock::SimClock::default())
         .map_err(|_| "the index of the slot")?;
     assert!(slot.steps().all(|step| step.complete));
-    // A row destroyed and one born, whose step fails after node 9: its front lane is thrown
-    // with the cases, the cursor stays, and the next publication says the disappearance again,
+    // A row destroyed and one born, whose step fails after node 9: its notices are thrown with
+    // the cases, the cursor stays, and the next publication says the disappearance again,
     // once.
     let gone = row_of(&mut world, 1)?;
     let _ = publish(&mut world, &mut slot, 3, 0)?;
@@ -884,9 +884,6 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
     assert_eq!(fresh.publication().transforms().used(), 0, "nothing given");
     assert_eq!(fresh.publication().sets().used(), 0, "nothing given");
     assert_eq!(feed.cursor(), cursor, "the cursor stays");
-    let front = feed.front_mut()?;
-    assert!(front.transforms.is_empty() && front.sets.is_empty());
-    drop(front);
     let _ = row_of(&mut world, 1)?;
     let _ = publish(&mut world, &mut fresh, 5, 0)?;
     fresh
@@ -992,6 +989,12 @@ fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
         "a round of the disappearances alone"
     );
     assert_eq!(feed.cursor(), cursor, "a failed step moves no cursor");
+    // Without a row walked, the plan forgot the jump carried: no record of its round could
+    // take it (amendment 21 point 33).
+    assert!(
+        feed.carried_mut()?.is_empty(),
+        "the jump carried is forgotten"
+    );
     // The jump of the row gone is forgotten with it: another entity, born at its index, whose
     // step fails without a jump, is published after its disappearance without one.
     let other = spawn(&mut world, placed(400.0, [1.0; 3], 0.0), None, false, false)?;
