@@ -415,6 +415,21 @@ pub fn machine_value(
     Ok(value)
 }
 
+/// The settings `settings` of the machine side as their variables would hold them, by the
+/// variable of each, from the settings resolved in `resolved` ([`machine_value`]).
+pub fn machine_values<'s>(
+    resolved: &Resolved,
+    settings: impl IntoIterator<Item = &'s bench_runner::SettingName>,
+) -> crate::error::Result<Vec<(&'static str, String)>> {
+    let bench: BenchSettings = resolved.set();
+    settings
+        .into_iter()
+        .map(|setting| {
+            machine_value(resolved, &bench, setting).map(|value| (setting.variable, value))
+        })
+        .collect()
+}
+
 /// The names the machine side of the benches writes as the default of `setting`.
 fn machine_names(setting: &bench_runner::SettingName) -> SettingList<String> {
     SettingList::of(&listed_names(machine_text(setting)))
@@ -460,14 +475,13 @@ pub struct BenchSettings {
     pub poll_seconds: u32,
 
     /// The pause for the chip to cool after the builds of a bench, before the wait. A bench
-    /// run by hand reads only its variable of the machine side, `T3DD_BENCH_COOLDOWN_SECONDS`:
-    /// no command of the tool runs a bench with the settings resolved yet, so the value the
-    /// project file gives here does not reach it. Never read by a series, which builds nothing
-    /// before its wait.
+    /// run by `dev.bench.run` is given it by its variable of the machine side,
+    /// `T3DD_BENCH_COOLDOWN_SECONDS`; a bench run by hand reads only that variable. Never read
+    /// by a series, which builds nothing before its wait.
     #[reflect(range(0..=u32::MAX), unit = "s")]
     #[setting(default = COOLDOWN_DEFAULT, machine = none,
               origin = "reasoning: the pause of the benches of bench-runner (bench/shared/README.md, « Réglages »)",
-              sources = "project", writer = author)]
+              sources = "project, session", writer = author)]
     pub cooldown_seconds: u32,
 
     /// Whether a compiler running is allowed beside a measure; the result says so (DEC-103).
@@ -526,26 +540,25 @@ pub struct BenchSettings {
     /// run: read by `prep-ecs`, by the measured programs of `prep-memoire`, `prep-pistes` and
     /// `prep-temps-rationnel`, by the probe of the benches of the commands, and as the default of
     /// their own count by `prep-frame-attente` and `prep-reglages-lecture`; the probe of
-    /// `prep-ordonnanceur` keeps its own count. A bench run by hand reads only its variable of the
-    /// machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`: no command of the tool runs a bench with the
-    /// settings resolved yet, so the value the project file gives here does not reach it. Never
-    /// read by a series, which reads no step.
+    /// `prep-ordonnanceur` keeps its own count. A bench run by `dev.bench.run` is given it by its
+    /// variable of the machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`; a bench run by hand reads
+    /// only that variable. Never read by a series, which reads no step.
     #[reflect(range(CLOCK_STEP_CHANGES_LEAST..=CLOCK_STEP_CHANGES_MOST), unit = "count(changes)")]
     #[setting(default = CLOCK_STEP_CHANGES_DEFAULT, machine = none,
               origin = "reasoning: enough changes to see both readings of a step that is not a whole number of nanoseconds many times over, read once, out of what is measured (bench/shared/src/clock.rs)",
-              sources = "project", writer = author)]
+              sources = "project, session", writer = author)]
     pub clock_step_changes: u32,
 
     /// The factor of the noise rule of every verdict a bench gives, in thousandths of the
     /// larger interquartile range of the two values: a gap is read only past it. Read once by
-    /// each process of a bench, and written in the rule of each result. A bench run by hand
-    /// reads only its variable of the machine side, `T3DD_BENCH_NOISE_IQR_PERMILLE`: no command
-    /// of the tool runs a bench with the settings resolved yet, so the value the project file
-    /// gives here does not reach it. Never read by a series, which gives no verdict of the rule.
+    /// each process of a bench, and written in the rule of each result. A bench run by
+    /// `dev.bench.run` is given it by its variable of the machine side,
+    /// `T3DD_BENCH_NOISE_IQR_PERMILLE`; a bench run by hand reads only that variable. Never read
+    /// by a series, which gives no verdict of the rule.
     #[reflect(range(NOISE_IQR_LEAST..=NOISE_IQR_MOST), unit = "count(thousandths)")]
     #[setting(default = NOISE_IQR_DEFAULT, machine = none,
               origin = "reasoning: the common rule of the reports, two interquartile ranges, so that every report reads verdicts of one rule (DEC-103)",
-              sources = "project", writer = author)]
+              sources = "project, session", writer = author)]
     pub noise_iqr_permille: u32,
 }
 
@@ -662,6 +675,80 @@ impl Session {
                 argument: crate::commands::saturated(self.values.len()),
             });
         }
+    }
+}
+
+/// The values a call gives the settings of the machine side, `dev.bench.*`, each argument
+/// named by the key of its setting (`bench_runner::SETTINGS`); `None` where the call gives none.
+/// The one reading of these arguments, for a series and for a bench run alike.
+#[derive(Debug, Default)]
+pub struct MachineGiven<'a> {
+    /// `dev.bench.load_limit_percent`, as a text: a whole number, or `auto` for its rule.
+    pub load_limit_percent: Option<&'a str>,
+    /// `dev.bench.wait_limit_seconds`.
+    pub wait_limit_seconds: Option<u32>,
+    /// `dev.bench.poll_seconds`.
+    pub poll_seconds: Option<u32>,
+    /// `dev.bench.cooldown_seconds`.
+    pub cooldown_seconds: Option<u32>,
+    /// `dev.bench.allow_compilers`.
+    pub allow_compilers: Option<bool>,
+    /// `dev.bench.compilers`.
+    pub compilers: Option<&'a [String]>,
+    /// `dev.bench.tools`.
+    pub tools: Option<&'a [String]>,
+    /// `dev.bench.listed_processes`.
+    pub listed_processes: Option<u32>,
+    /// `dev.bench.thermal_pressure_limit`.
+    pub thermal_pressure_limit: Option<u32>,
+    /// `dev.bench.same_level_percent`.
+    pub same_level_percent: Option<u32>,
+    /// `dev.bench.clock_step_changes`.
+    pub clock_step_changes: Option<u32>,
+    /// `dev.bench.noise_iqr_permille`.
+    pub noise_iqr_permille: Option<u32>,
+}
+
+impl MachineGiven<'_> {
+    /// Gives `session` the values of these arguments; refused (2) a load limit that is neither
+    /// `auto` nor a whole number.
+    pub fn give(&self, session: &mut Session) -> crate::error::Result<()> {
+        match self.load_limit_percent {
+            None => {}
+            Some(bench_runner::DERIVED) => session.rule(BenchSettings::LOAD_LIMIT_PERCENT),
+            Some(text) => session.give(
+                BenchSettings::LOAD_LIMIT_PERCENT,
+                Some(text.parse::<u32>().map_err(|_| {
+                    crate::error::Error::Usage(format!(
+                        "`{}` is `{}` or a whole number of percent that holds in 32 bits: `{text}` \
+                         is not (the setting {} then holds a number to its bounds)",
+                        bench_runner::LOAD_LIMIT.key,
+                        bench_runner::DERIVED,
+                        BenchSettings::LOAD_LIMIT_PERCENT
+                            .decl()
+                            .map_or(bench_runner::LOAD_LIMIT.key, |decl| decl.name)
+                    ))
+                })?),
+            ),
+        }
+        session.give(BenchSettings::WAIT_LIMIT_SECONDS, self.wait_limit_seconds);
+        session.give(BenchSettings::POLL_SECONDS, self.poll_seconds);
+        session.give(BenchSettings::COOLDOWN_SECONDS, self.cooldown_seconds);
+        session.give(BenchSettings::ALLOW_COMPILERS, self.allow_compilers);
+        session.give(
+            BenchSettings::COMPILERS,
+            self.compilers.map(SettingList::of),
+        );
+        session.give(BenchSettings::TOOLS, self.tools.map(SettingList::of));
+        session.give(BenchSettings::LISTED_PROCESSES, self.listed_processes);
+        session.give(
+            BenchSettings::THERMAL_PRESSURE_LIMIT,
+            self.thermal_pressure_limit,
+        );
+        session.give(BenchSettings::SAME_LEVEL_PERCENT, self.same_level_percent);
+        session.give(BenchSettings::CLOCK_STEP_CHANGES, self.clock_step_changes);
+        session.give(BenchSettings::NOISE_IQR_PERMILLE, self.noise_iqr_permille);
+        Ok(())
     }
 }
 

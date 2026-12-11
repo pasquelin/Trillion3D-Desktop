@@ -14,8 +14,7 @@ use crate::build_time::{
 use crate::commands::events::{self, topics};
 use crate::error::{Error, Result};
 use crate::provenance::HOME_LABEL;
-use crate::settings::{BenchSettings, BuildTimeSettings, Resolved, Session};
-use t3dd_settings::SettingList;
+use crate::settings::{BuildTimeSettings, MachineGiven, Resolved, Session};
 
 /// The measures, as the argument `mode` names them.
 #[command_args]
@@ -143,7 +142,7 @@ fn refuse_home_label(argument: &str, value: &str) -> Result<()> {
 
 /// Refuses an empty value of `argument`, and one that holds the home label
 /// ([`refuse_home_label`]).
-fn refuse_empty_or_home(argument: &str, value: &str) -> Result<()> {
+pub(crate) fn refuse_empty_or_home(argument: &str, value: &str) -> Result<()> {
     if value.is_empty() {
         return Err(Error::Usage(format!(
             "`{argument}` needs a value that is not empty"
@@ -402,41 +401,19 @@ impl SeriesArgs {
         let mut session = Session::new();
         self.measure().give(&mut session);
         session.give(BuildTimeSettings::RESULTS_DIR, self.results_dir.clone());
-        match self.load_limit_percent.as_deref() {
-            None => {}
-            Some(bench_runner::DERIVED) => session.rule(BenchSettings::LOAD_LIMIT_PERCENT),
-            Some(text) => session.give(
-                BenchSettings::LOAD_LIMIT_PERCENT,
-                Some(text.parse::<u32>().map_err(|_| {
-                    Error::Usage(format!(
-                        "`{}` is `{}` or a whole number of percent that holds in 32 bits: `{text}` \
-                         is not (the setting {} then holds a number to its bounds)",
-                        bench_runner::LOAD_LIMIT.key,
-                        bench_runner::DERIVED,
-                        BenchSettings::LOAD_LIMIT_PERCENT
-                            .decl()
-                            .map_or(bench_runner::LOAD_LIMIT.key, |decl| decl.name)
-                    ))
-                })?),
-            ),
+        MachineGiven {
+            load_limit_percent: self.load_limit_percent.as_deref(),
+            wait_limit_seconds: self.wait_limit_seconds,
+            poll_seconds: self.poll_seconds,
+            allow_compilers: self.allow_compilers,
+            compilers: self.compilers.as_deref(),
+            tools: self.tools.as_deref(),
+            listed_processes: self.listed_processes,
+            thermal_pressure_limit: self.thermal_pressure_limit,
+            same_level_percent: self.same_level_percent,
+            ..MachineGiven::default()
         }
-        session.give(BenchSettings::WAIT_LIMIT_SECONDS, self.wait_limit_seconds);
-        session.give(BenchSettings::POLL_SECONDS, self.poll_seconds);
-        session.give(BenchSettings::ALLOW_COMPILERS, self.allow_compilers);
-        session.give(
-            BenchSettings::COMPILERS,
-            self.compilers.as_deref().map(SettingList::of),
-        );
-        session.give(
-            BenchSettings::TOOLS,
-            self.tools.as_deref().map(SettingList::of),
-        );
-        session.give(BenchSettings::LISTED_PROCESSES, self.listed_processes);
-        session.give(
-            BenchSettings::THERMAL_PRESSURE_LIMIT,
-            self.thermal_pressure_limit,
-        );
-        session.give(BenchSettings::SAME_LEVEL_PERCENT, self.same_level_percent);
+        .give(&mut session)?;
         Ok(session)
     }
 
@@ -475,13 +452,7 @@ impl SeriesArgs {
 /// it; the load limit as the rule `auto` when the rule gives it, so that the machine side
 /// derives it on the machine that runs the series and writes how it read the levels.
 pub fn machine(resolved: &Resolved) -> Result<Vec<(&'static str, String)>> {
-    let bench: BenchSettings = resolved.set();
-    series_machine_settings()
-        .map(|setting| {
-            crate::settings::machine_value(resolved, &bench, setting)
-                .map(|value| (setting.variable, value))
-        })
-        .collect()
+    crate::settings::machine_values(resolved, series_machine_settings())
 }
 
 /// The result of `dev.build_time.measure`.

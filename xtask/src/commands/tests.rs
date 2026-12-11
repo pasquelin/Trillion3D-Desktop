@@ -268,6 +268,7 @@ fn the_catalogue_holds_every_command_of_the_domain_dev() -> Result<()> {
     for name in [
         "dev.bare_graph.check",
         "dev.bench.check",
+        "dev.bench.run",
         "dev.build_time.measure",
         "dev.build_time.run_series",
         "dev.check.run",
@@ -669,6 +670,13 @@ fn every_dry_run_refuses_what_its_call_refuses() -> Result<()> {
         ("dev.conformity.check", r#"{"sections": ["licences"]}"#),
         // A project is named from the folder the tool runs in: `xtask/` for the tests.
         ("dev.bench.check", r#"{"projects": ["../bench/nope"]}"#),
+        // A library the benches share, a folder of no bench, a load limit that is no number.
+        ("dev.bench.run", r#"{"bench": "shared"}"#),
+        ("dev.bench.run", r#"{"bench": "temps-de-build"}"#),
+        (
+            "dev.bench.run",
+            r#"{"bench": "prep-pistes", "load_limit_percent": "lots"}"#,
+        ),
     ] {
         let planned = dry_run(&tool, name, args)?;
         assert_eq!(exit_status(&planned), EXIT_USAGE, "{name} {args}");
@@ -689,6 +697,10 @@ fn every_dry_run_refuses_what_its_call_refuses() -> Result<()> {
         (
             "dev.bench.check",
             r#"{"projects": ["../bench/prep-maths"]}"#,
+        ),
+        (
+            "dev.bench.run",
+            r#"{"bench": "prep-pistes", "trial": true}"#,
         ),
     ] {
         let planned = dry_run(&tool, name, args)?;
@@ -1083,6 +1095,37 @@ fn the_arguments_of_a_series_are_the_settings_of_the_machine_side() -> Result<()
         assert!(fields.contains(&setting.key), "{}", setting.key);
     }
     assert!(!fields.contains(&bench_runner::COOLDOWN.key));
+    Ok(())
+}
+
+/// The arguments of a bench run are every setting of the machine side, by its key, each of them
+/// a value of the session: the call goes over the project file.
+#[test]
+fn the_arguments_of_a_bench_run_are_every_setting_of_the_machine_side() -> Result<()> {
+    let tool = tool()?;
+    let decl = tool
+        .registry
+        .find("dev.bench.run")
+        .and_then(|id| tool.registry.decl(id))
+        .ok_or_else(|| Error::Failed {
+            message: "dev.bench.run is declared".to_owned(),
+        })?;
+    let fields: Vec<&str> = decl.args.fields.iter().map(|field| field.name).collect();
+    for setting in bench_runner::SETTINGS {
+        assert!(fields.contains(&setting.key), "{}", setting.key);
+    }
+    let planned = dry_run(
+        &tool,
+        "dev.bench.run",
+        r#"{"bench": "prep-pistes", "cooldown_seconds": 7, "clock_step_changes": 1234}"#,
+    )?;
+    let summary = planned_summary(&tool, &planned)?;
+    for given in [
+        "T3DD_BENCH_COOLDOWN_SECONDS=7 ",
+        "T3DD_BENCH_CLOCK_STEP_CHANGES=1234 ",
+    ] {
+        assert!(summary.contains(given), "{given}: {summary}");
+    }
     Ok(())
 }
 

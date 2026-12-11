@@ -11,6 +11,7 @@ of the workspace in one go.
 | `dev.build_time.measure` | time a build of the workspace, four ways, and answer a JSON result |
 | `dev.build_time.run_series` | run one measure alone on a quiet machine, and write it with the conditions it ran in |
 | `dev.bench.check` | check the projects of `bench/`, outside the workspace |
+| `dev.bench.run` | run one bench of `bench/` with the settings of its machine side resolved from the project file and the call |
 | `dev.crate_graph.check` | check the rules the crates keep between them: layers and cycles, modules and domains, features tied to a platform, refused dependencies, the graph of each game, one stable compiler |
 | `dev.features.list` | give the features a system may turn on, for the steps that build with every feature |
 | `dev.target.check` | compile crates for the phone and web targets |
@@ -124,10 +125,10 @@ format = "t3dd.settings.v1"
 | `dev.build_time.trials` | the timed builds of a measure | `5` | `1` to `4294967295` | project, session |
 | `dev.build_time.failed_log_lines` | the lines of its log the error of a failed build shows | `20` | `0` to `4294967295` | project |
 | `dev.build_time.log_read_chunk_bytes` | the pieces in which the end of a log is read: a cost, never a result | `8192` | `1` to `4294967295` | project |
-| `dev.bench.cooldown_seconds` | the pause for the chip to cool after the builds of a bench, before its wait. A bench run by hand reads only its variable of the machine side, `T3DD_BENCH_COOLDOWN_SECONDS`: no command of the tool runs a bench with the settings resolved yet, so a value given here does not reach it. Not read by a series | `60` | `0` to `4294967295` | project |
-| `dev.bench.clock_step_changes` | the changes of the clock a bench reads for its step, in every process of a run: read by `prep-ecs`, by the measured programs of `prep-memoire`, `prep-pistes` and `prep-temps-rationnel`, by the probe of the benches of the commands, and as the default of their own count by `prep-frame-attente` and `prep-reglages-lecture`; the probe of `prep-ordonnanceur` keeps its own count. A bench run by hand reads only its variable of the machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`: no command of the tool runs a bench with the settings resolved yet, so a value given here does not reach it. Never read by a series | `1000` | `1` to `1000000` | project |
-| `dev.bench.noise_iqr_permille` | the factor of the noise rule of every verdict a bench gives, in thousandths of the larger interquartile range of the two values: a gap is read only past it; read once by each process of a bench, and written in the rule of each result. A bench run by hand reads only its variable of the machine side, `T3DD_BENCH_NOISE_IQR_PERMILLE`: no command of the tool runs a bench with the settings resolved yet, so a value given here does not reach it. Never read by a series | `2000` | `1` to `100000` | project |
-| `dev.bench.*` | the other settings of the machine side of a series and of the benches (see [Run a series](#run-a-series-devbuild_timerun_series)) | those of the benches | those of the benches | project, session |
+| `dev.bench.cooldown_seconds` | the pause for the chip to cool after the builds of a bench, before its wait. A bench run by [`dev.bench.run`](#run-a-bench-devbenchrun) is given it by its variable of the machine side, `T3DD_BENCH_COOLDOWN_SECONDS`; a bench run by hand reads only that variable. Not read by a series | `60` | `0` to `4294967295` | project, session |
+| `dev.bench.clock_step_changes` | the changes of the clock a bench reads for its step, in every process of a run: read by `prep-ecs`, by the measured programs of `prep-memoire`, `prep-pistes` and `prep-temps-rationnel`, by the probe of the benches of the commands, and as the default of their own count by `prep-frame-attente` and `prep-reglages-lecture`; the probe of `prep-ordonnanceur` keeps its own count. A bench run by [`dev.bench.run`](#run-a-bench-devbenchrun) is given it by its variable of the machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`; a bench run by hand reads only that variable. Never read by a series | `1000` | `1` to `1000000` | project, session |
+| `dev.bench.noise_iqr_permille` | the factor of the noise rule of every verdict a bench gives, in thousandths of the larger interquartile range of the two values: a gap is read only past it; read once by each process of a bench, and written in the rule of each result. A bench run by [`dev.bench.run`](#run-a-bench-devbenchrun) is given it by its variable of the machine side, `T3DD_BENCH_NOISE_IQR_PERMILLE`; a bench run by hand reads only that variable. Never read by a series | `2000` | `1` to `100000` | project, session |
+| `dev.bench.*` | the other settings of the machine side of a series and of the benches (see [Run a series](#run-a-series-devbuild_timerun_series) and [Run a bench](#run-a-bench-devbenchrun)) | those of the benches | those of the benches | project, session |
 | `dev.conformity.threads` | the threads of `dev.conformity.check`, `0` for one per core, never more than the cores | `0` | `0` to `4294967295` | project, session |
 | `dev.conformity.files_per_batch` | the files a thread of `dev.conformity.check` takes at a time: how the work is shared, never what the check finds | `8` | `1` to `4294967295` | project, session |
 | `dev.conformity.header_stem_chars` | the letters, digits or `_` a name needs before `.h` for the documentation section to read it as the name of a C header | `3` | `0` to `4294967295` | session |
@@ -535,7 +536,7 @@ required. The arguments are those of the measure, plus these:
 
 These settings of the machine are the same as those of the benches (`dev.bench.<name>`),
 with the same defaults; a bench outside the workspace reads them from its `T3DD_BENCH_*`
-variables. A series refuses those variables: give the arguments, or the values of the project
+variables, which [`dev.bench.run`](#run-a-bench-devbenchrun) gives it. A series refuses those variables: give the arguments, or the values of the project
 file (see [The settings of the tooling](#the-settings-of-the-tooling)). An argument left out
 takes the value of the project, or the default.
 
@@ -660,6 +661,62 @@ The result: `verified` (the projects), `unverified` and `failed` (each a `projec
 needs `cargo-deny`; `tools/check.sh --cargo-deny-install` prints the command that installs
 it. `bench/shared`, the machine side of the benches, is a member of the workspace: the
 steps of the workspace check it.
+
+## Run a bench: `dev.bench.run`
+
+```
+cargo xtask call dev.bench.run --args '{"bench": "prep-pistes"}'
+cargo xtask call dev.bench.run --args '{"bench": "prep-pistes", "trial": true}'
+cargo xtask call dev.bench.run --args '{"bench": "prep-ecs", "cooldown_seconds": 120, "clock_step_changes": 4000}'
+```
+
+A bench of `bench/` reads the settings of its machine side from its `T3DD_BENCH_*` variables.
+Run by hand, it reads only them: a value of the project file does not reach it.
+`dev.bench.run` gives it every one of them, each as the settings `dev.bench.*` resolve it for
+the call: the default, then the project file, then the argument of the call named by the key
+of the setting. The arguments:
+
+| Argument | Meaning | Default |
+|----------|---------|---------|
+| `bench` | the bench: the name of its folder under `bench/`, whose program (`src/main.rs`) runs through the machine side of the benches (`bench-runner`); required. A library the benches share is refused, and so is the build-time bench, which runs by [`dev.build_time.run_series`](#run-a-series-devbuild_timerun_series) | — |
+| `trial` | a trial: it proves the bench runs and is not a measure. No pause nor wait; a tree with changes and a compiler running are accepted, and listed; the result goes under `bench/resultats/brut/` | `false` |
+| `output` | the file of the result, relative to the folder of the call | the bench's own |
+| `load_limit_percent`, `wait_limit_seconds`, `poll_seconds`, `allow_compilers`, `compilers`, `tools`, `listed_processes`, `thermal_pressure_limit`, `same_level_percent` | the settings of the machine side a series takes too, with the same meaning (see [Run a series](#run-a-series-devbuild_timerun_series)) | that of the setting `dev.bench.<name>` |
+| `cooldown_seconds` | the pause for the chip to cool after the builds of the bench, before its wait | that of the setting `dev.bench.cooldown_seconds` |
+| `clock_step_changes` | the changes of the clock the bench reads for its step | that of the setting `dev.bench.clock_step_changes` |
+| `noise_iqr_permille` | the factor of the noise rule, in thousandths of the larger interquartile range | that of the setting `dev.bench.noise_iqr_permille` |
+
+What a run does, in order:
+
+1. It reads its arguments and settings. It stops with status `2`, before anything is built:
+   - on an argument or a setting it does not understand, or out of its bounds;
+   - on a `bench` that is not a bench of `bench/`;
+   - on a `T3DD_BENCH_*` variable set in the environment: the tool gives each of them, and the
+     one set would have no effect. The message names the argument that replaces each one;
+     unset the variable.
+2. It refuses (status `3`, `machine_locked`) when another bench holds the lock of the machine:
+   nothing is built beside a measure. It only looks at the lock: the bench takes it itself
+   when it starts, and refuses then if another bench took it meanwhile. One bench at a time
+   runs on the machine.
+3. It builds and runs the bench from the root of the repository, as the bench writes its own
+   command: `cargo run --locked --manifest-path bench/<name>/Cargo.toml --target-dir
+   target/bench/<name> --`, then `--trial` and `--output <file>` when asked, with every
+   `T3DD_BENCH_*` variable in front. The bench takes the machine, pauses, waits for a quiet
+   machine, measures and writes its result, as [the machine side of the benches](#run-a-series-devbuild_timerun_series)
+   does for a series; its result records the settings in force. What the bench says goes to
+   standard error, the line it was run with first.
+4. It answers with the line it ran, in `result.command` of its envelope, or with the status of
+   the bench.
+
+| Exit status | Meaning |
+|-------------|---------|
+| `0` | measured: the bench said where it wrote its result |
+| `1` | the bench failed, or set its result aside (`dev.bench.run_failed`) |
+| `2` | arguments or a setting not understood, a name that is not a bench, a `T3DD_BENCH_*` variable set, or a command line or a setting the bench itself did not understand |
+| `3` | refused; the reason is in `details.reason`: `machine_locked` before the build, or the reason the bench gave (`machine_locked`, `compiler_running`, `tree_changed`, `result_exists`, `trial_in_results`, `load_unreadable`) |
+
+A bench that reads more variables of its own (the part of `ordonnanceur`, the revision of
+`gpu-plan`) takes them from the environment of the call, as its fiche says.
 
 ## Check the crate graph: `dev.crate_graph.check`
 
