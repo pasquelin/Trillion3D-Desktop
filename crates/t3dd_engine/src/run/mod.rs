@@ -32,7 +32,9 @@ use t3dd_module::{BuildMark, ChangeCause, PresentModule, ServiceContext};
 use t3dd_tasks::{Scheduler, codes as scheduler_codes};
 
 pub(crate) use main_thread::{MainThreadWait, takes_the_main_thread};
-pub(crate) use modules::{DeclaredModules, born_before_freeze, born_on_resolved, inscribe_modules};
+pub(crate) use modules::{
+    DeclaredModules, born_before_freeze, born_on_resolved, check_stop_waits, inscribe_modules,
+};
 pub(crate) use world::{main_rate, step_period};
 
 use self::source::FacadeServices;
@@ -191,7 +193,7 @@ impl EngineBuilder {
     /// A refusal of the common start (its code, its message and its hint), a module whose
     /// declaration or preparation failed, the conductor or its main track refused.
     pub fn start(self) -> Result<Engine, EngineError> {
-        let mut parts = start_parts(&self.launch, Some(&self.conductor), host_storage)?;
+        let mut parts = start_parts(&self.launch, &self.conductor, host_storage)?;
         let side = match parts.main_thread.take() {
             None => EngineSide::Here(Box::new(start::with_conductor(parts)?)),
             Some(wait) => EngineSide::Away(Box::new(main_thread::start_away(parts, wait)?)),
@@ -597,7 +599,7 @@ mod tests {
             mark: NO_MARK,
             seed: None,
         };
-        let parts = start_parts(launch, Some(&conductor), host_storage)
+        let parts = start_parts(launch, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         super::start::with_conductor(parts)
             .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)))
@@ -634,7 +636,7 @@ mod tests {
             &folder.join("refused"),
             Some("format = \"t3dd.settings.v1\"\n[values]\n\"session.calls_capacity\" = 0\n"),
         );
-        let parts = start_parts(&refused, Some(&conductor), host_storage)
+        let parts = start_parts(&refused, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let scheduler = std::sync::Arc::downgrade(&parts.scheduler);
         let commands = std::sync::Arc::downgrade(&parts.commands);
@@ -656,7 +658,7 @@ mod tests {
             "the registry of the refused start is let go"
         );
         let second = launch_in(&folder.join("second"), None);
-        let parts = start_parts(&second, Some(&conductor), host_storage)
+        let parts = start_parts(&second, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let engine = super::start::with_conductor(parts)
             .unwrap_or_else(|error| panic!("the second start: {}", crate::error_text(&error)));
@@ -1090,7 +1092,7 @@ mod tests {
             mark: NO_MARK,
             seed: None,
         };
-        let parts = start_parts(&launch_in(&folder, None), Some(&conductor), host_storage)
+        let parts = start_parts(&launch_in(&folder, None), &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let Some(host) = parts.modules.as_ref() else {
             panic!("the host of the modules is born");
@@ -1366,7 +1368,7 @@ mod tests {
             mark: NO_MARK,
             seed: None,
         };
-        let parts = start_parts(&launch, Some(&conductor), host_storage)
+        let parts = start_parts(&launch, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let steps = parts.steps.clone();
         assert!(parts.modules.is_some(), "the host of the modules is born");
