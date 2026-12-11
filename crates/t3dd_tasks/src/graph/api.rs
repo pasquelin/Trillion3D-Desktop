@@ -1,6 +1,7 @@
 //! What the scheduler offers for the graphs (§4): reserve a slot, compile, install, register
 //! a port, signal a milestone, read the nodes of a graph, list and resume the systems
-//! suspended after a panic; and the child of a node, counted in it.
+//! suspended after a panic, switch a system off and on; and the child of a node, counted in
+//! it.
 
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -8,7 +9,10 @@ use std::sync::Arc;
 use t3dd_base::{ModuleName, MonotonicClock};
 
 use super::GraphWork;
-use super::body::{NodeTask, accept_signal, mark_as_range, withdraw_signal};
+use super::body::{
+    HELD_SUSPENDED, HELD_SWITCHED_OFF, NOT_TIMED, NodeState, NodeTask, accept_signal,
+    mark_as_range, withdraw_signal,
+};
 use super::compile::{BoundGraph, CompiledGraph, compile};
 use super::error::GraphError;
 use super::run::{CompletionPort, MilestoneRef, NodeId, SuspendedSystem};
@@ -61,8 +65,8 @@ pub struct NodeReading {
     /// The batches it ran in the last run ended.
     pub last_batches: u32,
     /// Its time in the last run ended, in nanoseconds: its batches, or its exclusive run,
-    /// summed; 0 when it did not run in it (suspended, absent, its plan empty); `None` when
-    /// `task.node_timing` was off at the start of that run.
+    /// summed; 0 when it did not run in it (suspended, switched off, absent, its plan
+    /// empty); `None` when `task.node_timing` was off at the start of that run.
     pub last_run_ns: Option<u64>,
     /// The cost learnt per row, in nanoseconds; 0: not learnt.
     pub cost_per_row_ns: f64,
@@ -72,6 +76,18 @@ pub struct NodeReading {
     pub longest_ns: u64,
     /// Whether it is suspended after a panic.
     pub suspended: bool,
+    /// Whether it is switched off (`Scheduler::switch_system`).
+    pub switched_off: bool,
+    /// The steps it planned something in, over the runs of the graph ended since it was
+    /// compiled.
+    pub runs: u64,
+    /// The steps of those runs it planned nothing in: held, its module absent, its plan
+    /// nothing, its run failed or ended before it. `runs + skips` is the steps of the graph,
+    /// but in a reading made while a run ends, whose steps may be counted before its runs.
+    pub skips: u64,
+    /// Its time summed over the runs ended it ran in timed (`task.node_timing` on at their
+    /// start), in nanoseconds; `None` until the first of them.
+    pub total_ns: Option<u64>,
 }
 
 /// What compiles a graph without the scheduler in hand (`Scheduler::graph_compiler`), for a
@@ -295,6 +311,8 @@ impl Scheduler {
                 } else {
                     (0, None, 0)
                 };
+                let held = state.held.load(Ordering::Acquire);
+                let (runs, skips) = runs_and_skips(state, &body.steps_total);
                 NodeReading {
                     rank: NodeRank(rank),
                     name: node.name,
@@ -323,7 +341,12 @@ impl Scheduler {
                     cost_per_row_ns: f64::from_bits(state.cost_per_row.load(Ordering::Relaxed)),
                     overruns: state.overruns.load(Ordering::Relaxed),
                     longest_ns: state.longest_ns.load(Ordering::Relaxed),
-                    suspended: state.suspended.load(Ordering::Acquire),
+                    suspended: held & HELD_SUSPENDED != 0,
+                    switched_off: held & HELD_SWITCHED_OFF != 0,
+                    runs,
+                    skips,
+                    total_ns: Some(state.total_ns.load(Ordering::Relaxed))
+                        .filter(|total| *total != NOT_TIMED),
                 }
             })
             .collect())
@@ -335,7 +358,7 @@ impl Scheduler {
         let mut found = Vec::new();
         self.shared.graphs.each_body(|slot, _, body| {
             for (rank, (node, node_state)) in body.nodes.iter().zip(body.state.iter()).enumerate() {
-                if node_state.suspended.load(Ordering::Acquire) {
+                if node_state.held.load(Ordering::Acquire) & HELD_SUSPENDED != 0 {
                     found.push(SuspendedSystem {
                         slot,
                         node: NodeRank(t3dd_base::noise::saturated_u32(rank)),
@@ -349,7 +372,8 @@ impl Scheduler {
         found
     }
 
-    /// Resumes a system suspended after a panic: it runs again from the next step.
+    /// Resumes a system suspended after a panic: it runs again from the next step, unless it
+    /// is switched off, which a resume never undoes.
     ///
     /// # Errors
     ///
@@ -362,12 +386,57 @@ impl Scheduler {
             .state
             .get(node.0 as usize)
             .ok_or(GraphError::UnknownGraph)?;
-        if node_state.suspended.swap(false, Ordering::AcqRel) {
+        if node_state.held.fetch_and(!HELD_SUSPENDED, Ordering::AcqRel) & HELD_SUSPENDED != 0 {
             Ok(())
         } else {
             Err(GraphError::SystemNotSuspended)
         }
     }
+
+    /// Switches system `node` of the graph installed in `slot` off (`on` false) or on again
+    /// (amendment 50 point 2): a switched-off system plans nothing from its next plan, as a
+    /// suspended one, until it is switched on; switching on never resumes a system suspended
+    /// after a panic. Whether its state changed. No lock, no allocation: one exchange on the
+    /// word that holds the node. Called outside a step of that graph, or at its first node.
+    ///
+    /// # Errors
+    ///
+    /// `task.unknown_graph`; `task.node_not_a_system` for a node the engine poses (of the
+    /// template of the step or of the service); `task.graph_busy` while an installation holds
+    /// the body.
+    pub fn switch_system(
+        &self,
+        slot: GraphSlot,
+        node: NodeId,
+        on: bool,
+    ) -> Result<bool, GraphError> {
+        let state = self.shared.graphs.reserved(slot)?;
+        let body = state.body.try_borrow().map_err(|_| GraphError::Busy)?;
+        let body = body.as_ref().ok_or(GraphError::UnknownGraph)?;
+        let at = node.0 as usize;
+        let (Some(spec), Some(node_state)) = (body.nodes.get(at), body.state.get(at)) else {
+            return Err(GraphError::UnknownGraph);
+        };
+        if spec.origin != NodeOrigin::System {
+            return Err(GraphError::NodeNotASystem);
+        }
+        let held = &node_state.held;
+        let before = if on {
+            held.fetch_and(!HELD_SWITCHED_OFF, Ordering::AcqRel)
+        } else {
+            held.fetch_or(HELD_SWITCHED_OFF, Ordering::AcqRel)
+        };
+        Ok((before & HELD_SWITCHED_OFF == 0) != on)
+    }
+}
+
+/// The runs and the skips of a node: its `runs` taken first, acquiring the fence the end of a
+/// run puts after its steps, then the steps of its body — never fewer than the runs it read
+/// (amendment 50 point 3); the difference bounded at zero all the same.
+fn runs_and_skips(state: &NodeState, steps_total: &core::sync::atomic::AtomicU64) -> (u64, u64) {
+    let runs = state.runs.load(Ordering::Acquire);
+    let steps = steps_total.load(Ordering::Relaxed);
+    (runs, steps.saturating_sub(runs))
 }
 
 /// The node a task of a graph runs for, as its context carries it: the slot, the node, and its

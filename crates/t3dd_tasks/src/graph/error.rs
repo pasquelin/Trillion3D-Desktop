@@ -54,6 +54,9 @@ pub mod codes {
         pub NODE_PANICKED = "task.node_panicked";
         /// The system named is not suspended.
         pub SYSTEM_NOT_SUSPENDED = "task.system_not_suspended";
+        /// The node named is not a system a module declares: a node the engine poses (of the
+        /// template of the step, or of the service) is never switched off.
+        pub NODE_NOT_A_SYSTEM = "task.node_not_a_system";
         /// The attached thread a node is bound to left while the node waited in its inbox.
         pub BOUND_THREAD_GONE = "task.bound_thread_gone";
         /// The list of the bodies replaced and not freed yet is full (`task.graphs.limit`):
@@ -111,6 +114,8 @@ pub enum GraphError {
     },
     /// `task.system_not_suspended`.
     SystemNotSuspended,
+    /// `task.node_not_a_system`.
+    NodeNotASystem,
     /// `task.milestone_refused`: no run in flight, or a signal already in this step.
     MilestoneRefused,
     /// `task.graph_retired_full`.
@@ -134,6 +139,7 @@ impl HasErrorCode for GraphError {
             Self::PortTableFull => codes::PORT_TABLE_FULL,
             Self::GpuVariantOnDeterministicNode { .. } => codes::GPU_VARIANT_ON_DETERMINISTIC_NODE,
             Self::SystemNotSuspended => codes::SYSTEM_NOT_SUSPENDED,
+            Self::NodeNotASystem => codes::NODE_NOT_A_SYSTEM,
             Self::MilestoneRefused => codes::MILESTONE_REFUSED,
             Self::RetiredFull => codes::GRAPH_RETIRED_FULL,
             Self::Task(error) => error.code(),
@@ -211,6 +217,9 @@ impl fmt::Display for GraphError {
                 "`{node}` declares a GPU version and requires determinism: a simulation identical from one machine to another stays on the processor"
             ),
             Self::SystemNotSuspended => f.write_str("this system is not suspended"),
+            Self::NodeNotASystem => f.write_str(
+                "this node is posed by the engine, not a system a module declares: it is never switched off",
+            ),
             Self::MilestoneRefused => f.write_str(
                 "this milestone is signalled with no run of its graph in flight, or a second time in this step",
             ),

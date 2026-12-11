@@ -345,7 +345,11 @@ mod set {
 
     /// Nodes of one graph: band, accesses, successors, last plan and time, cost, overruns.
     ///
-    /// Each node also says whether it is suspended. The batches it ran are those of the last
+    /// Each node also says whether it is suspended, whether it is switched off, and since its
+    /// graph was compiled, over the runs ended, the steps it ran (`runs`), those it skipped
+    /// (`skips`: held, its module absent, its plan nothing) and its time summed over the runs
+    /// it ran timed (`total_ns`, absent until one). A reading made while a run ends may count
+    /// its steps as skips until its runs are counted. The batches it ran are those of the last
     /// run ended. Each parallel node gives the work plan it last kept (blocks, rows, blocks per
     /// batch), or none. A plan is cleared when its step planned nothing and, at the end of a
     /// run, when the node ran no batch in it. Read while a run is under way, the plan may come

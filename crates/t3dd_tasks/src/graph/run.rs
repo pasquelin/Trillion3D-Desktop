@@ -1,12 +1,13 @@
 //! A run of a graph (§3.7, §3.8, §3.20, §3.24): one task of start posted; the worker that ends
 //! a node makes its successors ready, in the order of their ranks, and plans them itself — a
-//! node of an absent module or a suspended system ends on the spot, without plan, task nor
-//! borrow, as does a plan of nothing; the first node ready with work goes to its own slot of
-//! continuation, the others to its queue, waking a sleeper only when their learnt cost is
-//! worth a wake; a parallel node is one range of blocks, cut in two on demand; an exclusive
-//! node borrows the input in `&mut`; the final node arms the next step on the same worker; the
-//! last node that ends gives the input and the report to the port of end. A node counts itself
-//! out of the run before it releases its successors. Nothing here allocates.
+//! node of an absent module or a held system (suspended, switched off) ends on the spot,
+//! without plan, task nor borrow, as does a plan of nothing; the first node ready with work
+//! goes to its own slot of continuation, the others to its queue, waking a sleeper only when
+//! their learnt cost is worth a wake; a parallel node is one range of blocks, cut in two on
+//! demand; an exclusive node borrows the input in `&mut`; the final node arms the next step on
+//! the same worker; the last node that ends gives the input and the report to the port of end.
+//! A node counts itself out of the run before it releases its successors. Nothing here
+//! allocates.
 
 use core::any::Any;
 use core::panic::AssertUnwindSafe;
@@ -19,9 +20,9 @@ use t3dd_base::{ErrorCode, HasErrorCode, ModuleName, NanoDuration};
 
 use super::GraphWork;
 use super::body::{
-    GraphBody, NO_PLAN, NOT_TIMED, NodeTask, OUTCOME_CONTINUE, OUTCOME_END, OUTCOME_FINISH,
-    OUTCOME_REPEAT, arm_past, end_then_release, mark_of_range, open_step, play_signal, rearm_count,
-    release_one,
+    GraphBody, HELD_SUSPENDED, NO_PLAN, NOT_TIMED, NodeTask, OUTCOME_CONTINUE, OUTCOME_END,
+    OUTCOME_FINISH, OUTCOME_REPEAT, arm_past, end_then_release, mark_of_range, open_step,
+    play_signal, rearm_count, release_one,
 };
 use super::config::GraphTunables;
 use super::error::{GraphError, codes};
@@ -75,7 +76,7 @@ pub struct RunReport {
     /// The steps played again by `RepeatStep`.
     pub steps: u32,
     /// The nodes that ran, and those ended on the spot (plan of nothing, absent module,
-    /// suspended system, run failed).
+    /// system suspended or switched off, run failed).
     pub nodes_run: u32,
     /// See `nodes_run`.
     pub nodes_skipped: u32,
@@ -966,7 +967,7 @@ impl<'a> Exec<'a> {
         let mut pushed = false;
         let last = end_then_release::<Hardware>(&run.remaining, || {
             if let Some(state) = body.state.get(node as usize) {
-                state.below.store(below, Ordering::Relaxed);
+                state.set_below(below);
                 pushed = true;
             }
         });
@@ -983,7 +984,7 @@ impl<'a> Exec<'a> {
     fn pop_ended(&mut self) -> Option<u32> {
         let node = self.top;
         let state = self.body.state.get(node as usize)?;
-        self.top = state.below.load(Ordering::Relaxed);
+        self.top = state.below();
         Some(node)
     }
 
@@ -1110,7 +1111,9 @@ impl<'a> Exec<'a> {
     }
 
     /// Node `node` is ready (§3.7, point 2): ended on the spot when its run failed, its module
-    /// is absent or it is suspended — no plan, no task, no borrow; planned otherwise.
+    /// is absent or it is held (suspended, switched off) — no plan, no task, no borrow, and
+    /// nothing counted: a skip is read off the steps (amendment 50 point 3); planned otherwise,
+    /// and a plan that is not nothing counts the step as one it ran.
     fn ready(&mut self, node: u32, cont: &mut Option<GraphWork>, gather: &mut Gather) {
         let body = self.body;
         let (Some(spec), Some(state)) =
@@ -1122,7 +1125,7 @@ impl<'a> Exec<'a> {
             .presence
             .as_ref()
             .is_some_and(|presence| !presence.is_present());
-        if self.failed() || absent || state.suspended.load(Ordering::Relaxed) {
+        if self.failed() || absent || state.is_held() {
             // No plan in this run (the rule: `NO_PLAN`).
             state.set_plan(NO_PLAN, 0);
             self.end_node(node, false);
@@ -1130,21 +1133,25 @@ impl<'a> Exec<'a> {
         }
         let (task, posed) = match &spec.task {
             NodeTask::Milestone => {
+                state.count_planned();
                 let mark = self.state.run.step_mark.load(Ordering::Acquire);
                 if state.milestone.take_unit(mark) {
                     self.end_node(node, true);
                 }
                 return;
             }
-            NodeTask::Exclusive(_) => (
-                GraphWork::Node {
-                    slot: self.index,
-                    node,
-                    start: 0,
-                    end: 0,
-                },
-                NO_PLAN,
-            ),
+            NodeTask::Exclusive(_) => {
+                state.count_planned();
+                (
+                    GraphWork::Node {
+                        slot: self.index,
+                        node,
+                        start: 0,
+                        end: 0,
+                    },
+                    NO_PLAN,
+                )
+            }
             NodeTask::Parallel(task) => {
                 let participants = self.participants();
                 let input = PlanInput {
@@ -1178,7 +1185,8 @@ impl<'a> Exec<'a> {
                 // The plan and its batch in one word, written once: a reading never mixes a
                 // plan with another, nor with the batch of another.
                 state.set_plan(plan, self.batch_size(node, plan, participants));
-                state.unclaimed.store(plan.blocks, Ordering::Relaxed);
+                state.count_planned();
+                state.set_unclaimed(plan.blocks);
                 state.units_left.store(plan.blocks, Ordering::Release);
                 (
                     GraphWork::Node {
@@ -1308,7 +1316,7 @@ impl<'a> Exec<'a> {
         if spec.band.is_frame()
             && spec.affinity.is_none()
             && self.occupant == Some(Occupant::ServiceWorker)
-            && state.unclaimed.load(Ordering::Relaxed) <= blocks
+            && state.unclaimed() <= blocks
             // Given back once in this step: whoever takes it again runs it (amendment 18
             // point 5).
             && !state.handed_back.swap(false, Ordering::AcqRel)
@@ -1341,7 +1349,7 @@ impl<'a> Exec<'a> {
         if state.handed_back.load(Ordering::Relaxed) {
             state.handed_back.store(false, Ordering::Relaxed);
         }
-        state.unclaimed.fetch_sub(blocks, Ordering::Relaxed);
+        state.claim(blocks);
         if !state.panicked.load(Ordering::Relaxed) {
             self.run_batch(node, task.as_ref(), start, end);
         }
@@ -1501,7 +1509,7 @@ impl<'a> Exec<'a> {
                 step
             });
             state.suspended_step.store(step, Ordering::Relaxed);
-            state.suspended.store(true, Ordering::Release);
+            state.held.fetch_or(HELD_SUSPENDED, Ordering::Release);
             self.shared.signals.raise(
                 crate::diagnostics::Signal::SystemSuspended,
                 self.node_word(node),
@@ -1685,6 +1693,13 @@ impl<'a> Exec<'a> {
         // here, once per node and per run, read off the frame.
         // Timed or not as the run read `task.node_timing` at its start, for all of it.
         let timed = run.timed.load(Ordering::Relaxed);
+        // The steps this run played — its first, and those `RepeatStep` played again — counted
+        // before the runs of its nodes, behind a fence that a reading of a `runs` acquires: a
+        // reading that takes `runs`, then `steps_total`, never finds more runs than steps
+        // (amendment 50 point 3). One writer: the end of the one run of the body in flight.
+        body.steps_total
+            .fetch_add(u64::from(steps) + 1, Ordering::Relaxed);
+        core::sync::atomic::fence(Ordering::Release);
         for state in body.state.iter() {
             let ran = state.batches.swap(0, Ordering::Relaxed);
             batches = batches.saturating_add(ran);
@@ -1696,14 +1711,31 @@ impl<'a> Exec<'a> {
             }
             // Only a timed run adds to the sum, and its end takes it back to zero: a run not
             // timed finds it at zero and leaves it there.
-            state.last_ns.store(
-                if timed {
-                    state.run_ns.swap(0, Ordering::Relaxed).min(NOT_TIMED - 1)
-                } else {
-                    NOT_TIMED
-                },
-                Ordering::Relaxed,
-            );
+            let took = timed.then(|| state.run_ns.swap(0, Ordering::Relaxed).min(NOT_TIMED - 1));
+            state
+                .last_ns
+                .store(took.unwrap_or(NOT_TIMED), Ordering::Relaxed);
+            // A node that planned nothing in the whole run writes nothing more: its skips are
+            // read off the steps. One writer of each, this end: a read and a write.
+            let planned = state.run_planned.load(Ordering::Relaxed);
+            if planned != 0 {
+                state.run_planned.store(0, Ordering::Relaxed);
+                let runs = state.runs.load(Ordering::Relaxed);
+                state
+                    .runs
+                    .store(runs.saturating_add(u64::from(planned)), Ordering::Relaxed);
+                if let Some(took) = took {
+                    let total = state.total_ns.load(Ordering::Relaxed);
+                    state.total_ns.store(
+                        if total == NOT_TIMED {
+                            took
+                        } else {
+                            total.saturating_add(took).min(NOT_TIMED - 1)
+                        },
+                        Ordering::Relaxed,
+                    );
+                }
+            }
         }
         let report = RunReport {
             steps,

@@ -35,7 +35,7 @@ thread, and never slow a frame down.
 | `task.worker.list` | one line per worker or attached thread: its role (`frame`, `service`, `waited`, `attached`, `main`), its state (`running`, `asleep`, `searching` for a worker awake without a task, `idle` for an attached thread awake without one, `leaving`), its class asked and read back, where it is placed, the memory of its queues, its own counters, whether a worker prepared its memory (`provisioned`); `family` keeps one family (the waited workers are of the service family); `waited_workers` counts the waited workers, `waited_entered` those that came into their turns since the start, `waited_absent` says why none runs, and `waited_growth_waits` says that fewer run than asked until the next change of `task.*` (see below) |
 | `task.thread.list` | every thread the scheduler made or attached, by its place in the list, with its class; a class the system refused shows as `refused`, with why and the class it took; the waited workers show as `worker:waited` |
 | `task.graph.list` | the graphs installed, by slot, and whether a run is in flight |
-| `task.graph.get` | the nodes of one graph: band, what they read and write, successors, the batches run in the last run ended, the time of each node in the last run when that run was timed (`last_run_timed` says so: `task.node_timing` as the run read it at its start, while `node_timing` gives the setting now; a run that was not timed gives no time, even if the setting was turned on since; a node that did not run in a timed run has a time of 0), the cost learnt per row, the batches that overran their budget, whether the node is suspended. Each parallel node gives the work plan it last kept (blocks, rows, blocks per batch), or none. A plan is cleared when its step planned nothing and, at the end of a run, when the node ran no batch in it. Read while a run is under way, the plan may come from that run and the batches from the run before. |
+| `task.graph.get` | the nodes of one graph: band, what they read and write, successors, the batches run in the last run ended, the time of each node in the last run when that run was timed (`last_run_timed` says so: `task.node_timing` as the run read it at its start, while `node_timing` gives the setting now; a run that was not timed gives no time, even if the setting was turned on since; a node that did not run in a timed run has a time of 0), the cost learnt per row, the batches that overran their budget, whether the node is suspended, whether it is switched off, and its counts since its graph was compiled: `runs` (the steps it planned work in), `skips` (the steps it did not: switched off, suspended, its module off, nothing to do, or the run failed or ended before it) and `total_ns` (its time summed over the timed runs it ran in, absent until one). `runs` and `skips` together are the steps the graph played; a reading made at the very moment a run ends may count that run's steps as skips for an instant. Each parallel node gives the work plan it last kept (blocks, rows, blocks per batch), or none. A plan is cleared when its step planned nothing and, at the end of a run, when the node ran no batch in it. Read while a run is under way, the plan may come from that run and the batches from the run before. |
 | `task.lane.list`, `task.timer.list` | the ordered lanes and the timers armed |
 | `task.priming.list` | the priming tasks enlisted (see below) |
 | `task.probe.status` | whether the probe of allocations per task is built into this program (option `allocation-probe` of the scheduler, for a program of diagnosis), whether it counts, and the tasks it saw allocate — a task run inside another counts for itself, not for the other; it reads the count of the whole process, so play the probed graph on one participant. The option alone counts nothing: the program must also install the counting allocator of `t3dd_alloc` (`t3dd_alloc::install_counting_allocator!`) and give it to the scheduler with `t3dd_tasks::install_allocation_probe`; until then `counting` is `false` and no task is listed |
@@ -169,6 +169,18 @@ ratio of the levels measured later, after it, at the first rest of a worker of f
 (`task.topology.get` shows the measure pending until then). The host
 stops its scheduler from its own thread (`Scheduler::stop_here`), and that stop waits as
 always for the tasks under way and the workers of frame, whatever other handles still live.
+
+## Switching a system off
+
+A system can be switched off and on again while the engine runs, without recompiling
+anything: switched off, it plans nothing from its next step, exactly as a suspended one, and
+the other systems run as usual. Switching it on never resumes a system suspended after a
+panic, and `task.system.resume` never switches on a system that was switched off: each has
+its own reason, and the system runs again only when neither holds it. A node the engine itself
+poses (not one of your systems) cannot be switched off: the request is refused with
+`task.node_not_a_system`. A skipped step costs the system nothing: its counts are read off the
+steps of the graph, so `task.graph.get` shows how many steps it ran and skipped, and how much
+time it took.
 
 ## When a system panics
 
