@@ -73,7 +73,7 @@ pub fn chunk_layout(rule: ChunkRule, shape: Shape, with_mass: bool) -> Result<Ch
 }
 
 /// The empty world of T1, `Position` and `Health` tracked by row, `Velocity` read only.
-fn t1_world(rule: ChunkRule) -> t1::World {
+pub(crate) fn t1_world(rule: ChunkRule) -> t1::World {
     let mut w = t1::World::new(rule);
     w.register::<Position>(true);
     w.register::<Velocity>(false);
