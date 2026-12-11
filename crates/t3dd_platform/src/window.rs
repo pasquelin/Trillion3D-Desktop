@@ -491,7 +491,7 @@ impl WindowBoard {
         }
         // Every read crossed a write: busy only for a window that is still one, its state read
         // last; the write of a window that goes (closing, then its slot emptied) is no window.
-        if SlotState::of(cell.state.load(Ordering::Acquire)).holds_window() {
+        if self.holds_window(slot) {
             BoardRead::Busy
         } else {
             BoardRead::Stale

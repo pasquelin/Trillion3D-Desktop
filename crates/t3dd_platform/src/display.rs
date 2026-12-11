@@ -194,7 +194,7 @@ pub(crate) fn changes(before: &[DisplayInfo], after: &[DisplayInfo]) -> DisplayC
             }
             Some(kept) if kept != display => {
                 out.changed += 1;
-                out.past_headroom |= !same_past_headroom(kept, display);
+                out.past_headroom = out.past_headroom || differs_past_headroom(kept, display);
             }
             Some(_) => {}
         }
@@ -210,16 +210,11 @@ pub(crate) fn changes(before: &[DisplayInfo], after: &[DisplayInfo]) -> DisplayC
     out
 }
 
-/// Whether `one` and `other` are the same display but for the headroom of their high range now.
-fn same_past_headroom(one: &DisplayInfo, other: &DisplayInfo) -> bool {
-    let without = |display: &DisplayInfo| DisplayInfo {
-        hdr: HdrCaps {
-            current_headroom: None,
-            ..display.hdr
-        },
-        ..*display
-    };
-    without(one) == without(other)
+/// Whether `kept` and `read` differ in more than the headroom of their high range now.
+fn differs_past_headroom(kept: &DisplayInfo, read: &DisplayInfo) -> bool {
+    let mut with_read_headroom = *kept;
+    with_read_headroom.hdr.current_headroom = read.hdr.current_headroom;
+    with_read_headroom != *read
 }
 
 /// One display in a copy of the board: each field an atomic word, written by the main thread
@@ -492,9 +487,10 @@ impl DisplayListView<'_> {
     /// The version of the list: raised each time the loop writes a list that changed (a display
     /// added or removed, or one whose place, size, scale, cadence, range or high range changed),
     /// never when a read finds the same, nor when only the headroom of the high range now changed
-    /// (the thread that presents reads it at its own reads of the high range). One load, no lock: a reader keeps the version it last
-    /// read the list at, and reads the list again only when this one differs. Read before the
-    /// list, so that a change written between the two is seen at the next look.
+    /// (the thread that presents reads it at its own reads of the high range). One load, no
+    /// lock: a reader keeps the version it last read the list at, and reads the list again only
+    /// when this one differs. Read before the list, so that a change written between the two is
+    /// seen at the next look.
     pub fn version(&self) -> u64 {
         self.board.version.load(Ordering::Acquire)
     }

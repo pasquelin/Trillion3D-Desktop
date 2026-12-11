@@ -721,8 +721,8 @@ impl Life {
     fn follow_outputs(&mut self, client: &WindowClient) {
         let now = self.clock.now();
         let mut views = Vec::new();
-        let skipped = client.windows(&mut views);
-        if skipped > 0 {
+        let partial = client.windows(&mut views) > 0;
+        if partial {
             self.opener.request_service();
         }
         views.retain(|view| view.created);
@@ -805,14 +805,14 @@ impl Life {
                     EndFollow::Nothing => {}
                 }
             }
-            if skipped > 0 || open.contains(&output.window) {
+            if partial || open.contains(&output.window) {
                 return true;
             }
             // The window went: its output with it.
             output.end();
             false
         });
-        if skipped == 0 {
+        if !partial {
             self.shared.handoff.forget_closed(&open);
         }
         for view in &views {
