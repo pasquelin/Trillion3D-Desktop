@@ -32,8 +32,8 @@ pub trait WindowTest: ApplicationHandler {
     fn ran(&mut self) -> Option<WindowTestResult>;
 }
 
-/// The options of the standard harness that take a value, as the next argument or after `=`:
-/// taken and let be. Any other option is let be alone.
+/// The options of the standard harness whose value is the next argument: that value is passed
+/// over. Any other option, and any `option=value`, is let be.
 const WITH_A_VALUE: [&str; 6] = [
     "--test-threads",
     "--color",
@@ -46,8 +46,8 @@ const WITH_A_VALUE: [&str; 6] = [
 /// Whether the arguments of the process choose the test `name`, and whether they ask its listing,
 /// as the standard harness reads them: the filters of names, the test chosen when one of them
 /// names it (or when none is given), those `--skip` leaves out (`--exact` taken), and the test is
-/// not ignored, so none under `--ignored` alone. An option the harness does not read here is let
-/// be, the value of one that takes a value with it.
+/// not ignored, so none under `--ignored` alone. The options not read here are let be, with the
+/// value of those of [`WITH_A_VALUE`].
 fn chosen(name: &str) -> (bool, bool) {
     let (mut ignored, mut include, mut exact, mut list) = (false, false, false, false);
     let mut filters = Vec::new();
@@ -68,22 +68,23 @@ fn chosen(name: &str) -> (bool, bool) {
                 arguments.next();
             }
             other if other.starts_with('-') => {}
-            other => filters.push(other.to_owned()),
+            _ => filters.push(argument),
         }
     }
-    let matches = |filter: &String| {
+    let matches = |filter: &str| {
         if exact {
             name == filter
         } else {
-            name.contains(filter.as_str())
+            name.contains(filter)
         }
     };
-    let named = (filters.is_empty() || filters.iter().any(matches)) && !skips.iter().any(matches);
+    let named = (filters.is_empty() || filters.iter().map(String::as_str).any(matches))
+        && !skips.iter().map(String::as_str).any(matches);
     (named && (include || !ignored), list)
 }
 
 /// What a test of a window says on a machine where no loop of windows can be made.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum WithoutLoop {
     /// It is skipped, and passes.
     Skips,
@@ -116,18 +117,17 @@ pub fn run_window_test(
     if let Some(asked_by) = asked_by
         && std::env::var(asked_by).as_deref() != Ok("1")
     {
-        println!("test {name} ... skipped: it opens a window; {asked_by}=1 asks it");
-        println!("test result: ok. 0 passed; 1 skipped");
-        return 0;
+        return skipped(
+            name,
+            &format_args!("it opens a window; {asked_by}=1 asks it"),
+        );
     }
     let event_loop = match EventLoop::new() {
         Ok(event_loop) => event_loop,
         Err(error) => {
             return match without_loop {
                 WithoutLoop::Skips => {
-                    println!("test {name} ... skipped: no loop of windows here ({error})");
-                    println!("test result: ok. 0 passed; 1 skipped");
-                    0
+                    skipped(name, &format_args!("no loop of windows here ({error})"))
                 }
                 WithoutLoop::Fails => {
                     eprintln!("test {name} ... FAILED: an event loop: {error}");
@@ -149,11 +149,7 @@ pub fn run_window_test(
             println!("test result: ok. 1 passed; 0 skipped");
             0
         }
-        Some(Ok(WindowTestOutcome::Skipped(reason))) => {
-            println!("test {name} ... skipped: {reason}");
-            println!("test result: ok. 0 passed; 1 skipped");
-            0
-        }
+        Some(Ok(WindowTestOutcome::Skipped(reason))) => skipped(name, &reason),
         Some(Err(error)) => {
             eprintln!("test {name} ... FAILED: {error}");
             1
@@ -163,6 +159,13 @@ pub fn run_window_test(
             1
         }
     }
+}
+
+/// Says the test `name` skipped for `reason`, then the counts; the code of the process.
+fn skipped(name: &str, reason: &dyn core::fmt::Display) -> i32 {
+    println!("test {name} ... skipped: {reason}");
+    println!("test result: ok. 0 passed; 1 skipped");
+    0
 }
 
 /// `Ok` when `holds`, else the failure `what`.
