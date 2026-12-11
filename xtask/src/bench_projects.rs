@@ -319,6 +319,12 @@ fn launch_refusal(project: &Path, folder: &Path) -> Option<String> {
     let name = project.file_name()?.to_string_lossy();
     let expected = crate::bench_run::launch_text(&name);
     let quoted = format!("\"{expected}\"");
+    let unreadable = |path: &Path, error: io::Error| {
+        Some(format!(
+            "sources: {} does not read: {error}",
+            path.display()
+        ))
+    };
     let mut pending = vec![folder.join(SOURCES)];
     while let Some(place) = pending.pop() {
         let Ok(entries) = fs::read_dir(&place) else {
@@ -327,12 +333,7 @@ fn launch_refusal(project: &Path, folder: &Path) -> Option<String> {
         for entry in entries {
             let entry = match entry {
                 Ok(entry) => entry,
-                Err(error) => {
-                    return Some(format!(
-                        "sources: {} does not read: {error}",
-                        place.display()
-                    ));
-                }
+                Err(error) => return unreadable(&place, error),
             };
             let path = entry.path();
             match entry.file_type() {
@@ -346,21 +347,11 @@ fn launch_refusal(project: &Path, folder: &Path) -> Option<String> {
                     match fs::read_to_string(&path) {
                         Ok(text) if writes_in_code(&text, &quoted) => return None,
                         Ok(_) => {}
-                        Err(error) => {
-                            return Some(format!(
-                                "sources: {} does not read: {error}",
-                                path.display()
-                            ));
-                        }
+                        Err(error) => return unreadable(&path, error),
                     }
                 }
                 Ok(_) => {}
-                Err(error) => {
-                    return Some(format!(
-                        "sources: {} does not read: {error}",
-                        path.display()
-                    ));
-                }
+                Err(error) => return unreadable(&path, error),
             }
         }
     }
@@ -372,12 +363,13 @@ fn launch_refusal(project: &Path, folder: &Path) -> Option<String> {
 
 /// Whether `text` writes `quoted` on a line that is not a comment (`//`, `///`, `//!`).
 fn writes_in_code(text: &str, quoted: &str) -> bool {
-    text.lines()
-        .any(|line| !line.trim_start().starts_with(COMMENT) && line.contains(quoted))
+    text.lines().any(|line| {
+        !line
+            .trim_start()
+            .starts_with(crate::rust_text::LINE_COMMENT)
+            && line.contains(quoted)
+    })
 }
-
-/// What starts a line of Rust that is a comment.
-const COMMENT: &str = "//";
 
 /// The folder of the sources of a project, under its folder.
 const SOURCES: &str = "src";

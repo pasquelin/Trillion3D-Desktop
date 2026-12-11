@@ -59,11 +59,6 @@ const NAME_AND_VALUE: char = '=';
 /// each is a setting with its argument, never a variable the call gives.
 const MACHINE_VARIABLE_PREFIX: &str = "T3DD_BENCH_";
 
-/// The prefix of every variable of the engine and its benches: the only names the call gives a
-/// bench, so that none changes how the bench is built or found (`RUSTFLAGS`, `PATH`, `CARGO_*`,
-/// `DYLD_*`…), nor writes a word a shell would read otherwise in the line of the run.
-const VARIABLE_PREFIX: &str = "T3DD_";
-
 /// The characters a value a bench reads from its variables refuses (its quoting of a command,
 /// `bench_runner::quote`, takes none of them): refused by the tool before anything is built.
 const REFUSED_IN_A_VALUE: &[char] = &['\n', '\r', '\'', '\\'];
@@ -167,14 +162,19 @@ pub fn given_variables(words: &[String]) -> Result<Vec<(String, String)>> {
                      tool: {argument}"
                 ));
             }
-            let plain = name.strip_prefix(VARIABLE_PREFIX).is_some_and(|rest| {
-                rest.chars()
-                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-            });
+            // The prefix of the variables of the engine, those a result records: the only names
+            // the call gives a bench, so that none changes how the bench is built or found
+            // (`RUSTFLAGS`, `PATH`, `CARGO_*`, `DYLD_*`…).
+            let plain = name
+                .strip_prefix(bench_runner::OWN_VARIABLE_PREFIX)
+                .is_some_and(|rest| {
+                    rest.chars()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                });
             if !plain {
                 return refused(format!(
-                    "the name of a variable of a bench is {VARIABLE_PREFIX} then capitals, digits \
-                     and _"
+                    "the name of a variable of a bench is {} then capitals, digits and _",
+                    bench_runner::OWN_VARIABLE_PREFIX
                 ));
             }
             if value.contains(REFUSED_IN_A_VALUE) {
@@ -439,11 +439,11 @@ pub enum Ending {
 }
 
 /// The status the event of the end of a run gives a bench stopped by a signal, which has none.
-pub const STOPPED_BY_A_SIGNAL: u64 = u64::MAX;
+const STOPPED_BY_A_SIGNAL: u64 = u64::MAX;
 
 /// The status the event of the end of a run gives a run whose end is not known
 /// ([`Ending::Unknown`]).
-pub const END_UNKNOWN: u64 = u64::MAX - 1;
+const END_UNKNOWN: u64 = u64::MAX - 1;
 
 impl Ending {
     /// The ending of a run that ended with `status`.
@@ -604,14 +604,13 @@ fn pass_on(
         if text.is_empty() {
             continue;
         }
-        let of_the_bench = text.strip_prefix(head);
+        let of_the_bench = text.starts_with(head);
         if let Some(file) = ended
             .strip_prefix(head)
             .and_then(|said| said.strip_prefix(bench_runner::RESULT_HEAD))
         {
             said.result = Some(file.to_owned());
         }
-        let of_the_bench = of_the_bench.is_some();
         if of_the_bench {
             said.of_the_bench.get_or_insert_default().restart(text);
         } else if let Some(kept) = &mut said.of_the_bench {
@@ -706,7 +705,7 @@ mod tests {
     }
 
     /// How long the runs of the tests still read once the bench ended.
-    pub(super) const AFTER_END: Duration = Duration::from_millis(300);
+    const AFTER_END: Duration = Duration::from_millis(300);
 
     /// What `pass_on` keeps of `text`, at most `most` lines of each part.
     fn kept(text: &str, most: usize) -> Result<Said> {

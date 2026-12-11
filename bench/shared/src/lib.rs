@@ -1689,7 +1689,7 @@ const TEMP_IN_A_SHELL: &str = "${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR)}";
 const TEMP_IN_A_SHELL: &str = "${TMPDIR:-/tmp}";
 
 /// The prefix of the variables of the engine and its tools, which a result records.
-const OWN_VARIABLE_PREFIX: &str = "T3DD_";
+pub const OWN_VARIABLE_PREFIX: &str = "T3DD_";
 
 /// The variables of `variables` whose name starts with `prefix`, sorted by name: a result
 /// writes them in one order, whatever the order the shell gave them in.
@@ -4200,19 +4200,15 @@ mod tests {
         let head = format!("prep-ecs{AFTER_THE_NAME}{RESULT_HEAD}");
         let line = |written: &Path| result_line("prep-ecs", written, root, Some(home));
         // Under the root: from it.
-        let inside = root
-            .join("bench")
+        let relative = Path::new("bench")
             .join("resultats")
             .join("P1")
             .join("prep-ecs.json");
         assert_eq!(
-            line(&inside).strip_prefix(&head).map(PathBuf::from),
-            Some(
-                Path::new("bench")
-                    .join("resultats")
-                    .join("P1")
-                    .join("prep-ecs.json")
-            )
+            line(&root.join(&relative))
+                .strip_prefix(&head)
+                .map(PathBuf::from),
+            Some(relative)
         );
         // Under the home directory: from `"$HOME"`, never the home itself.
         let mine = line(&home.join("results").join("x.json"));
