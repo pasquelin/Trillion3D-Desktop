@@ -257,7 +257,7 @@ impl OutputShared {
             class_posed: AtomicU16::new(crate::settings::class_rank(defaults.thread_class)),
             // No display read yet: the declared cadence of fallback, until the module poses it.
             period_ns: AtomicU64::new(
-                crate::module::period_of(
+                crate::source::period_of(
                     &[],
                     None,
                     Rate::whole(defaults.fallback_refresh_hz.max(1)),
@@ -342,7 +342,7 @@ impl OutputShared {
 
     /// The period of the display of its window: the cadence of its timer, the bound of its
     /// acquisitions with `present.acquire_timeout_periods`.
-    pub fn period(&self) -> NanoDuration {
+    pub(crate) fn period(&self) -> NanoDuration {
         NanoDuration(self.period_ns.load(Ordering::Relaxed))
     }
 

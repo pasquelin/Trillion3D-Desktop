@@ -292,6 +292,18 @@ impl DisplayBoard {
         self.read_retries.store(retries.max(1), Ordering::Relaxed);
     }
 
+    /// Makes every read cross a write of the main thread (`held`), both copies said written,
+    /// or ends it: a read gives then the previous list, or none. For the tests of a reader.
+    #[cfg(any(test, feature = "conformance"))]
+    pub(crate) fn hold_writes_for_tests(&self, held: bool) {
+        for copy in &self.copies {
+            let odd = copy.seq.load(Ordering::Acquire) & 1 == 1;
+            if odd != held {
+                copy.seq.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+    }
+
     /// `window.display.read_retries`.
     pub(crate) fn read_retries(&self) -> u32 {
         self.read_retries.load(Ordering::Relaxed)

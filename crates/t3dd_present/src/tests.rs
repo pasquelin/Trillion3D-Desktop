@@ -72,7 +72,7 @@ pub(crate) fn period() -> NanoDuration {
 
 /// The period of a cadence of `hz` on no display: of `hz` itself.
 pub(crate) fn period_at(hz: u32) -> NanoDuration {
-    crate::module::period_of(&[], None, Rate::whole(hz))
+    crate::source::period_of(&[], None, Rate::whole(hz))
 }
 
 /// The account the tests make their memory under.

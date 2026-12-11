@@ -711,7 +711,7 @@ impl DedicatedContext {
     /// thread is always the context's own: the context never leaves its body, and is neither
     /// `Clone` nor `Sync`, so no other thread holds it while the body runs. What a setting of the
     /// class of a thread changed while it runs asks, at a point of the body where no work waits
-    /// (amendment 60). A call to the system and the lock of the list: never on a frame.
+    /// (amendment 61). A call to the system and the lock of the list: never on a frame.
     pub fn pose_class(&self, class: ThreadClass) {
         crate::participant::take_class(&self.shared, self.place.at, class);
     }
@@ -1034,7 +1034,7 @@ mod stop_tests {
     use crate::{Scheduler, SchedulerConfig, TaskError};
     use t3dd_topology::{CpuTopology, ThreadClass};
 
-    /// A dedicated thread poses another class on itself in its body (amendment 60): its line of
+    /// A dedicated thread poses another class on itself in its body (amendment 61): its line of
     /// `task.thread.list` says the class asked then, never the class of its opening. Fault seen
     /// failing: a body that cannot pose its class (the list saying `standard` still).
     #[test]

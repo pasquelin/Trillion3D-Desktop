@@ -4,7 +4,34 @@
 //! after the next. Read by the stage of the output on the thread of the conductor, which sleeps
 //! until the next refresh (`OutputStage::next_due`): no thread of its own, no wake at rest.
 
-use t3dd_base::{NanoDuration, Nanos};
+use t3dd_base::{NanoDuration, Nanos, Rate};
+use t3dd_platform::{DisplayInfo, DisplayKey};
+
+/// The period of the display `on`, or of the fastest display read when the window says none, or
+/// of `fallback` (`present.fallback_refresh_hz`) when no display says its cadence: an output is
+/// never left without a timer.
+pub(crate) fn period_of(
+    displays: &[DisplayInfo],
+    on: Option<DisplayKey>,
+    fallback: Rate,
+) -> NanoDuration {
+    let rate = on
+        .and_then(|key| displays.iter().find(|display| display.key == key))
+        .and_then(|display| display.nominal)
+        .or_else(|| {
+            displays
+                .iter()
+                .filter_map(|display| display.nominal)
+                .min_by_key(|rate| rate.instant_ns(1))
+        })
+        .unwrap_or(fallback);
+    let period_of = |rate: Rate| u64::try_from(rate.instant_ns(1)).ok().filter(|ns| *ns > 0);
+    NanoDuration(
+        period_of(rate)
+            .or_else(|| period_of(fallback))
+            .unwrap_or(u64::MAX),
+    )
+}
 
 /// The timer of one output; made by `default`, its first refresh at the first look.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

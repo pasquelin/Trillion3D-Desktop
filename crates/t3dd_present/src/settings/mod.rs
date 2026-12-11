@@ -17,8 +17,11 @@ use t3dd_tasks::DedicatedClass;
 pub(crate) fn class_rank(class: DedicatedClass) -> u16 {
     match class.to_value() {
         SettingValue::Choice(rank) => rank,
-        // Never: a closed choice writes its rank.
-        _ => 0,
+        // Never: a closed choice writes its rank. The rank of the declared default.
+        _ => match PresentBaseSettings::default().thread_class.to_value() {
+            SettingValue::Choice(rank) => rank,
+            _ => u16::MIN,
+        },
     }
 }
 

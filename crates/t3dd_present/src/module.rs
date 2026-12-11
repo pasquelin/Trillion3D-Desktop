@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use t3dd_alloc::{MemoryAccount, TrimReport, TrimScope};
-use t3dd_base::{EngineError, HasErrorCode, MonotonicClock, NanoDuration, Rate};
+use t3dd_base::{EngineError, HasErrorCode, MonotonicClock, Rate};
 use t3dd_collections::NameId;
 use t3dd_ecs::World;
 use t3dd_frame::conductor::{OutputBoard, StageLease, StageRequest, StageState};
@@ -49,7 +49,7 @@ use crate::thread::{PresentThreadParts, ThreadEnd, run};
 pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_base::ModuleName("present");
 
 /// Fixed (format): the name of the threads of presentation, `t3dd-present-<n>` in the list.
-const THREAD_NAME: &str = "t3dd-present";
+pub(crate) const THREAD_NAME: &str = "t3dd-present";
 
 /// Fixed (format): the start of the name of the stage of a window, its slot after it.
 const STAGE_PREFIX: &str = "present_window_";
@@ -730,24 +730,27 @@ impl Life {
     /// read at each point of service, so that the period follows the display of the window and
     /// its cadence; a period is written only when it changes, and the list is kept from one
     /// service to the next (no allocation once as long as the displays). A list read while the
-    /// main thread writes it gives the list before, which the periods are posed from, as the
-    /// capabilities of a surface are read (`hdr_of`): the next point of service reads the new
-    /// one. The display of each
+    /// main thread writes it (the list before given, or none when that one cannot be read
+    /// either) poses nothing: every period and what it was posed with stay as they were, and the
+    /// service is asked again, so that an empty list never gives a window the cadence of
+    /// fallback. The display of each
     /// window read from the list `follow_outputs` read; a window the list skipped (busy for a
     /// moment) keeps the period it had, and `follow_outputs` asked the service again.
     fn pose_periods(&mut self, client: &WindowClient) {
         if self.outputs.is_empty() {
             return;
         }
-        // `true`: the list before, kept beside the one written; the periods posed from it.
-        let _stale = client.displays().read(&mut self.displays);
+        if client.displays().read(&mut self.displays) {
+            self.opener.request_service();
+            return;
+        }
         let fallback_hz = self.fallback_hz();
         let fallback = Rate::whole(fallback_hz);
         for output in &mut self.outputs {
             let Some(view) = self.views.iter().find(|view| view.id == output.window) else {
                 continue;
             };
-            let period = period_of(&self.displays, view.on_display, fallback);
+            let period = crate::source::period_of(&self.displays, view.on_display, fallback);
             if output.shared.period() != period {
                 output.shared.set_period(period);
             }
@@ -1483,32 +1486,6 @@ fn fresh_shared(
     let shared = OutputShared::new(window).with_service(opener.service_requester());
     shared.apply(base);
     Arc::new(shared)
-}
-
-/// The period of the display `on`, or of the fastest display read when the window says none, or
-/// of `fallback` (`present.fallback_refresh_hz`) when no display says its cadence: an output is
-/// never left without a timer.
-pub(crate) fn period_of(
-    displays: &[t3dd_platform::DisplayInfo],
-    on: Option<t3dd_platform::DisplayKey>,
-    fallback: Rate,
-) -> NanoDuration {
-    let rate = on
-        .and_then(|key| displays.iter().find(|display| display.key == key))
-        .and_then(|display| display.nominal)
-        .or_else(|| {
-            displays
-                .iter()
-                .filter_map(|display| display.nominal)
-                .min_by_key(|rate| rate.instant_ns(1))
-        })
-        .unwrap_or(fallback);
-    let period_of = |rate: Rate| u64::try_from(rate.instant_ns(1)).ok().filter(|ns| *ns > 0);
-    NanoDuration(
-        period_of(rate)
-            .or_else(|| period_of(fallback))
-            .unwrap_or(u64::MAX),
-    )
 }
 
 /// Fixed (format): the words of an event of an output after its window.

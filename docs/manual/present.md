@@ -141,8 +141,8 @@ images, and the value runs once every running thread holds it; `task.thread.list
 of each thread. A thread started meanwhile starts at the new class.
 
 A new `present.fallback_refresh_hz` waits for the module: at its next point of service it sets
-the period of every output again (the display's own cadence when it says one, else the new
-fallback), taken at the next refresh of the output and its next acquisition, and the value runs
+the period of every output again (the cadence of the window's display when it says one, else
+of the fastest display read, else the new fallback), taken at the next refresh of the output and its next acquisition, and the value runs
 once every output that presents has it. No output is rebuilt and no image is lost.
 
 The references of every command and setting are generated from the registries.
