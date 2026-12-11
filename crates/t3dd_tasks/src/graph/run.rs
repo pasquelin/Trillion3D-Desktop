@@ -1618,8 +1618,11 @@ impl<'a> Exec<'a> {
             })))
         };
         // The time, then the window and the zone, cover the task alone, not what its outcome
-        // asks: the time counts neither the zone nor the window.
-        if let (Some(began), Some(state)) = (began, body.state.get(node as usize)) {
+        // asks: the time counts neither the zone nor the window. A node that found its input
+        // taken never ran: it keeps no time.
+        if result.is_some()
+            && let (Some(began), Some(state)) = (began, body.state.get(node as usize))
+        {
             let took = self.shared.clock.now().saturating_since(began);
             state.run_ns.fetch_add(took.0, Ordering::Relaxed);
         }
@@ -2688,16 +2691,22 @@ mod tests {
     /// `task.input_busy`, and the node counts a skip, not a run (amendment 60 point 6).
     #[test]
     fn an_exclusive_node_without_its_input_is_not_counted_as_run() {
-        let (scheduler, mut me, slot) = with_graph(vec![
-            NodeSpec::new(
-                "takes",
-                t3dd_base::ModuleName("test"),
-                NodeKind::Parallel(Box::new(TakesTheInput)),
-            ),
-            crate::test_support::exclusive_node("whole", t3dd_base::ModuleName("test"), |_, _| {
-                Ok(crate::graph::ExclusiveOutcome::Continue)
-            }),
-        ]);
+        // Timed: a node that never ran keeps no time.
+        let (scheduler, mut me, slot) = with_config(
+            |config| config.graph.node_timing = true,
+            vec![
+                NodeSpec::new(
+                    "takes",
+                    t3dd_base::ModuleName("test"),
+                    NodeKind::Parallel(Box::new(TakesTheInput)),
+                ),
+                crate::test_support::exclusive_node(
+                    "whole",
+                    t3dd_base::ModuleName("test"),
+                    |_, _| Ok(crate::graph::ExclusiveOutcome::Continue),
+                ),
+            ],
+        );
         let back = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
         let Ok(port) =
             scheduler.register_port(std::sync::Arc::new(Counts(std::sync::Arc::clone(&back))))
@@ -2723,6 +2732,17 @@ mod tests {
         );
         assert_eq!(counts(&scheduler, slot, "takes"), (1, 0));
         assert_eq!(counts(&scheduler, slot, "whole"), (0, 1));
+        let Ok(nodes) = scheduler.graph_nodes(slot) else {
+            panic!("the graph is read");
+        };
+        let Some(whole) = nodes.into_iter().find(|node| node.name == "whole") else {
+            panic!("no node `whole`");
+        };
+        assert_eq!(
+            (whole.last_run_ns, whole.total_ns),
+            (Some(0), None),
+            "a node that found its input taken keeps no time"
+        );
     }
 
     /// A node whose whole task no queue took never ran: the run fails with `task.queue_full`,

@@ -2328,10 +2328,10 @@ fn in_journal(text: &str) -> bool {
 /// A code of fault of the game's own, outside every list of the engine.
 const OWN_FAULT: t3dd_base::ErrorCode = t3dd_base::ErrorCode::declare("game.l3_own_fault");
 
-/// A parallel node that fails with a code of its own.
-struct FailsWithItsOwnCode;
+/// A parallel node of one block that fails with a code of its own while its flag is set.
+struct FailsWhile(Arc<AtomicBool>);
 
-impl FrameTask for FailsWithItsOwnCode {
+impl FrameTask for FailsWhile {
     fn plan(&self, _: &PlanInput) -> WorkPlan {
         WorkPlan {
             blocks: 1,
@@ -2340,7 +2340,10 @@ impl FrameTask for FailsWithItsOwnCode {
     }
 
     fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
-        Err(TaskFault { code: OWN_FAULT })
+        if self.0.load(Ordering::Acquire) {
+            return Err(TaskFault { code: OWN_FAULT });
+        }
+        Ok(())
     }
 }
 
@@ -2353,7 +2356,7 @@ fn a_code_of_its_own_is_found_in_the_outcome() {
             vec![NodeSpec::new(
                 "own",
                 MODULE,
-                NodeKind::Parallel(Box::new(FailsWithItsOwnCode)),
+                NodeKind::Parallel(Box::new(FailsWhile(Arc::new(AtomicBool::new(true))))),
             )],
         ));
         // Numbered on the path of the run that fails (amendment 18 point 8), and found again by
@@ -2839,25 +2842,6 @@ fn a_signal_refused_by_full_queues_does_not_count() {
 fn still_waits(harness: &Harness, ticket: t3dd_tasks::RunTicket) -> bool {
     std::thread::sleep(Duration::from_millis(50));
     harness.me.is_done(ticket).is_none()
-}
-
-/// A parallel node of one block that fails with a code of its own while its flag is set.
-struct FailsWhile(Arc<AtomicBool>);
-
-impl FrameTask for FailsWhile {
-    fn plan(&self, _: &PlanInput) -> WorkPlan {
-        WorkPlan {
-            blocks: 1,
-            rows: None,
-        }
-    }
-
-    fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
-        if self.0.load(Ordering::Acquire) {
-            return Err(TaskFault { code: OWN_FAULT });
-        }
-        Ok(())
-    }
 }
 
 /// A milestone ended on the spot — its run failed before it, a node still in flight beside it
