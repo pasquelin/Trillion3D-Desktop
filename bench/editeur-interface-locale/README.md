@@ -16,8 +16,8 @@ tapé. Le banc relève deux choses :
 - les octets envoyés à la carte, qui doivent suivre les rectangles changés et jamais l'image entière.
 
 Il mesure aussi la cadence des images que l'écran montre pendant que la caméra tourne (C-6), avec
-quatre images en vol puis avec deux (T-LAT-2). Deux images en vol ne sont prises que si elles font
-sauter une part plus petite des images, au-delà du bruit.
+quatre images en vol puis avec deux (T-LAT-2). Deux images en vol sont prises quand elles ne font
+pas sauter une plus grande part des images que quatre : dans le bruit, ou moins.
 
 Enfin, il regarde si l'écran tient sa cadence entre deux images demandées : la part des écarts qui
 tombent sur un multiple entier de la période de l'écran.
@@ -52,8 +52,11 @@ Les deux nombres d'images en vol alternent, et l'ordre de chaque paire est retou
   chiffres des images, et les heures montrées par l'écran avant la première image remise après elles.
 - **Répétitions** : chaque lancement `spin-*` est répété `spin_runs` fois (5 par défaut). La part des
   images sautées et l'écart-type de la cadence sont publiés en médiane et en écart interquartile.
-- **Décision de T-LAT-2** : la règle commune du bruit (`bench/shared/src/noise.rs`, DEC-103). Si
-  l'écart est dans le bruit, le nombre d'images en vol en place (`in_flight_many`) reste.
+- **Décision de T-LAT-2** : la règle commune du bruit (`bench/shared/src/noise.rs`, DEC-103), comme le
+  design la lit (§8, amendement 11 point 8) : dans le bruit ou plus petite, la part des moins nombreuses
+  (`in_flight_few`) les fait prendre ; seul un écart au-delà du bruit en faveur des plus nombreuses
+  (`in_flight_many`) les garde. Un lancement `spin` dont l'éditeur ne dit pas ses images présentées et
+  remplacées fait échouer le banc : aucune valeur « pas un nombre » n'est écrite.
 - **Affichage** : plein écran du système, la cadence de l'écran lue par l'éditeur
   (`screen_period_ms`).
 - **Échec** : le banc échoue dans trois cas, et l'état de sortie de l'éditeur est lu d'abord :
@@ -70,7 +73,7 @@ Les deux nombres d'images en vol alternent, et l'ordre de chaque paire est retou
 | `bench.editeur_interface_locale.work_most_us` | `T3DD_EDITEUR_INTERFACE_LOCALE_WORK_MOST_US` | 2 000 | seuil du travail d'une image d'interface seule (proposé par le design, à confirmer) |
 | `bench.editeur_interface_locale.spin_milliradians` | `T3DD_EDITEUR_INTERFACE_LOCALE_SPIN_MILLIRADIANS` | 10 | tour de la caméra à chaque image de `--spin` |
 | `bench.editeur_interface_locale.in_flight_many` | `T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_MANY` | 4 | images en vol de l'option en place (1 à 4) |
-| `bench.editeur_interface_locale.in_flight_few` | `T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_FEW` | 2 | images en vol comparées, moins nombreuses (1 à 4) |
+| `bench.editeur_interface_locale.in_flight_few` | `T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_FEW` | 2 | images en vol comparées, moins nombreuses (1 à 4) ; refusé s'il n'est pas plus petit que `in_flight_many` |
 | `bench.editeur_interface_locale.spin_runs` | `T3DD_EDITEUR_INTERFACE_LOCALE_SPIN_RUNS` | 5 | lancements de chaque nombre d'images en vol (2 au moins) |
 
 Le facteur de la règle du bruit se règle par `T3DD_BENCH_NOISE_IQR_PERMILLE` (`bench/shared`).
@@ -88,7 +91,8 @@ Le facteur de la règle du bruit se règle par `T3DD_BENCH_NOISE_IQR_PERMILLE` (
 | `cadence.gaps_on_the_period_of_the_screen` | nombre | écarts à moins d'un quart de période d'un multiple entier de la période : l'écran a tenu sa cadence |
 | `share_skipped` | part | images remplacées ÷ (présentées + remplacées), pour un lancement |
 | `t_lat_2.share_skipped` | part | médiane, écart interquartile et valeurs, pour chaque nombre d'images en vol |
-| `t_lat_2.verdict` | texte | verdict de la règle du bruit |
+| `t_lat_2.take_the_few` | booléen | vrai quand les moins nombreuses sont prises ; absent quand l'écart n'est pas mesuré |
+| `t_lat_2.verdict` | texte | verdict de la règle du bruit, en mots |
 
 ## Format du résultat
 
@@ -96,7 +100,8 @@ L'enveloppe de `bench/shared` (machine, système, commit, commande, date, régla
 - `build` ;
 - `launches` : un objet par lancement, avec `launch`, `command`, `screen_period_ms`, `images`,
   `cadence`, `presented_and_replaced`, `share_skipped`, `end_lines` et `machine_not_at_rest` ;
-- `t_lat_2` : `in_flight`, `share_skipped`, `standard_deviation_ms`, `noise_rule` et `verdict`.
+- `t_lat_2` : `in_flight`, `share_skipped`, `standard_deviation_ms`, `noise_rule`, `take_the_few` et
+  `verdict`.
 
 ## Seuils
 
@@ -106,8 +111,9 @@ L'enveloppe de `bench/shared` (machine, système, commit, commande, date, régla
   - un écart-type du temps entre deux images montrées sous 0,5 ms ;
   - la moyenne du 1 % le plus lent au plus la moyenne ÷ 0,9 ;
   - aucun écart au-delà de 1,5 période.
-- **T-LAT-2** : deux images en vol ne sont prises que si elles sautent une part plus petite des
-  images, au-delà du bruit.
+- **T-LAT-2** : deux images en vol sont prises si elles ne sautent pas une plus grande part des images
+  que quatre (dans le bruit, ou moins) ; quatre restent seulement quand elles en sautent moins,
+  au-delà du bruit.
 
 ## Pièges connus
 

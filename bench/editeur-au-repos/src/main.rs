@@ -49,6 +49,13 @@ pub const CPU_MOST_MS_DEFAULT: u64 = 50;
 /// `T3DD_EDITEUR_AU_REPOS_REST_RUNS`.
 pub const REST_RUNS_DEFAULT: u64 = 3;
 
+/// Setting bound (bench.editeur_au_repos.rest_runs): one rest at least.
+pub const REST_RUNS_LEAST: u64 = 1;
+
+/// Setting bound (bench.editeur_au_repos.settle_s): one second of opening at least, the first image
+/// shown before the rest.
+pub const SETTLE_S_LEAST: u64 = 1;
+
 /// Fixed (math): the median of a series.
 const MEDIAN: f64 = 0.5;
 
@@ -245,14 +252,22 @@ impl Bench for AtRest {
     }
 
     fn settings(&mut self, _root: &Path, _trial: bool) -> Result<Value, Stop> {
-        let settle_s = whole_setting("T3DD_EDITEUR_AU_REPOS_SETTLE_S", SETTLE_S_DEFAULT, 1)?;
+        let settle_s = whole_setting(
+            "T3DD_EDITEUR_AU_REPOS_SETTLE_S",
+            SETTLE_S_DEFAULT,
+            SETTLE_S_LEAST,
+        )?;
         let rest_s = whole_setting("T3DD_EDITEUR_AU_REPOS_REST_S", REST_S_DEFAULT, REST_S_LEAST)?;
         let cpu_most_ms =
             whole_setting("T3DD_EDITEUR_AU_REPOS_CPU_MOST_MS", CPU_MOST_MS_DEFAULT, 0)?;
         // The step the processor time is read to, checked before anything is launched.
         let cpu_step_ms = cpu_step_ms()?;
         fine_enough(cpu_step_ms, cpu_most_ms)?;
-        let rest_runs = whole_setting("T3DD_EDITEUR_AU_REPOS_REST_RUNS", REST_RUNS_DEFAULT, 1)?;
+        let rest_runs = whole_setting(
+            "T3DD_EDITEUR_AU_REPOS_REST_RUNS",
+            REST_RUNS_DEFAULT,
+            REST_RUNS_LEAST,
+        )?;
         let settings = Settings {
             settle_s,
             rest_s,
@@ -287,6 +302,8 @@ impl Bench for AtRest {
         let count = usize::try_from(settings.rest_runs).unwrap_or(0);
         let (mut runs, mut cpu_rests) = (Vec::with_capacity(count), Vec::with_capacity(count));
         let (mut images_most, mut wakes_most, mut step_most) = (0, 0, 0.0_f64);
+        // C-5 is held by each rest, never by their median alone: one over the bound fails.
+        let mut every_rest_holds = true;
         let from_ms = settle.as_secs_f64() * MILLI;
         let to_ms = (seconds - READ_BEFORE_END).as_secs_f64() * MILLI;
         let unread = CpuTime {
@@ -322,6 +339,7 @@ impl Bench for AtRest {
             wakes_most = wakes_most.max(wakes);
             step_most = step_most.max(cpu_step);
             cpu_rests.push(cpu_rest_ms);
+            every_rest_holds &= rest_in_the_noise(cpu_rest_ms, cpu_step, settings.cpu_most_ms);
             runs.push(json!({
                 "rest_ms": to_ms - from_ms,
                 "images_in_the_rest": images,
@@ -341,12 +359,16 @@ impl Bench for AtRest {
             "runs": runs,
             "images_in_the_rest_most": images_most,
             "wakes_by_time_in_the_rest_most": wakes_most,
-            "cpu_in_the_rest_ms": { "median": cpu_median, "values": cpu_rests },
+            "cpu_in_the_rest_ms": {
+                "median": cpu_median,
+                "worst": cpu_rests.last(),
+                "values": cpu_rests,
+            },
             "cpu_step_ms": step_most,
             "c5": {
                 "no_image": images_most == 0,
                 "at_most_one_wake_after_the_last_image": wakes_most <= 1,
-                "processor_in_the_noise": rest_in_the_noise(cpu_median, step_most, settings.cpu_most_ms),
+                "processor_in_the_noise_at_every_rest": every_rest_holds,
             },
         }))
     }
@@ -387,6 +409,17 @@ mod tests {
 
     /// The fault: a time of the rest read under the bound by less than its step was said to hold
     /// it, though the reading could hide a step more. It holds only with its step added.
+    /// C-5 is held by each rest: rests under the bound at the median, one of them over it, fail.
+    #[test]
+    fn one_rest_over_the_bound_fails_whatever_the_median() {
+        let rests = [(10.0, 10.0), (12.0, 10.0), (45.0, 10.0)];
+        let every = rests
+            .iter()
+            .all(|(rest, step)| rest_in_the_noise(*rest, *step, 50));
+        assert!(!every, "the third rest is over the bound with its step");
+        assert!(rest_in_the_noise(12.0, 10.0, 50), "the median holds");
+    }
+
     #[test]
     fn the_rest_holds_c5_only_with_the_step_of_its_reading() {
         assert!(rest_in_the_noise(30.0, 10.0, 50));

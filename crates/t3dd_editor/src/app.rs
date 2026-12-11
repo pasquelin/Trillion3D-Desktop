@@ -459,11 +459,14 @@ struct PanelsShown {
     moving: bool,
     tree: usize,
     files: (Option<u32>, bool),
-    /// The length of the words of each search, by its place.
-    filters: [usize; crate::session::SEARCH_COUNT],
+    /// The words of each search set so far, by its place (`Editor::filters_set`).
+    filters: [u64; crate::session::SEARCH_COUNT],
     /// The levels and the subjects the log keeps.
     log_filter: (u32, u32),
     world: (u64, bool),
+    /// The edits of the world and its renames so far (`Swarm::changes`, `Swarm::renames`): what
+    /// the tree and the properties show of every entity, chosen or not.
+    edits: (u64, u64),
     /// Whether a world is being made: a task the status bar shows.
     making: bool,
     /// The steps to undo and to redo, and whether an older one was forgotten (the first row of
@@ -502,6 +505,7 @@ impl ShownChange {
             filters,
             log_filter,
             world,
+            edits,
             making,
             history,
             fullscreen,
@@ -542,9 +546,16 @@ impl ShownChange {
             change.frame.mark(Part::Header);
         }
         if before.world != *world {
+            // The properties show the counts of the world while nothing is chosen.
             mark(PanelId::SceneTree);
+            mark(PanelId::Properties);
             change.frame.mark(Part::Status);
             change.overlays = true;
+        }
+        if before.edits != *edits {
+            // A name, an eye, a colour of any entity: the rows of the tree and the properties.
+            mark(PanelId::SceneTree);
+            mark(PanelId::Properties);
         }
         if before.making != *making {
             for panel in [
@@ -562,6 +573,38 @@ impl ShownChange {
             change.overlays = true;
         }
         change
+    }
+}
+
+/// What the panels of `session` show, compared before and after a boundary.
+///
+/// Cost: one read of the entity chosen and a few copies. No allocation.
+fn shown_of(session: &mut Session) -> PanelsShown {
+    let editor = &session.editor;
+    let chosen = editor
+        .chosen
+        .and_then(|entity| session.swarm.read(entity))
+        .map(|values| {
+            (
+                values.position.at.to_array(),
+                values.tint,
+                values.visibility.shown,
+            )
+        });
+    PanelsShown {
+        chosen: (editor.chosen, chosen),
+        panels: editor.panels,
+        moving: editor.moving,
+        tree: editor.tree_first,
+        files: (editor.folder, editor.descending),
+        filters: editor.filters_set,
+        log_filter: (editor.log_levels, editor.log_topics),
+        world: (session.swarm.entities(), session.swarm.paused()),
+        edits: (session.swarm.changes(), session.swarm.renames()),
+        making: editor.making.is_some(),
+        history: (editor.history.depths(), editor.history.trimmed()),
+        fullscreen: editor.fullscreen,
+        parts: editor.parts,
     }
 }
 
@@ -4771,31 +4814,7 @@ impl Running {
     /// the choice, the panels, the tool, the tree, the files, the searches, the world, the
     /// history, the pause, the full screen.
     fn shown_by_panels(&mut self) -> PanelsShown {
-        let editor = &self.session.editor;
-        let chosen = editor
-            .chosen
-            .and_then(|entity| self.session.swarm.read(entity))
-            .map(|values| {
-                (
-                    values.position.at.to_array(),
-                    values.tint,
-                    values.visibility.shown,
-                )
-            });
-        PanelsShown {
-            chosen: (editor.chosen, chosen),
-            panels: editor.panels,
-            moving: editor.moving,
-            tree: editor.tree_first,
-            files: (editor.folder, editor.descending),
-            filters: editor.filters.each_ref().map(String::len),
-            log_filter: (editor.log_levels, editor.log_topics),
-            world: (self.session.swarm.entities(), self.session.swarm.paused()),
-            making: self.session.editor.making.is_some(),
-            history: (editor.history.depths(), editor.history.trimmed()),
-            fullscreen: editor.fullscreen,
-            parts: editor.parts,
-        }
+        shown_of(&mut self.session)
     }
 
     /// Starts making a world of the entities that do not move and `boxes` boxes in its swarm, on
@@ -6335,16 +6354,16 @@ impl Running {
         if self.mark_apart() {
             return;
         }
-        self.woken = true;
         let editor = &self.session.editor;
         let zone = editor.layout.zone(panel);
         if editor.open_in(zone) == Some(panel) && self.zones.of(zone).is_some() {
             self.stale_parts.mark(Part::Zone(zone));
+            self.woken = true;
         } else if let Some(detached) = self.detached.iter_mut().find(|one| one.panel == panel) {
             detached.pane.stale = true;
-        } else {
-            self.layer_stale = true;
+            self.woken = true;
         }
+        // Open but shown nowhere (its zone without room): nothing of it is seen, nothing painted.
     }
 
     /// The log, shown in the main window or in its own, painted again when a line was written in it
@@ -13005,9 +13024,10 @@ mod tests {
     /// What a hover over a panel costs, once warmed: the piece lit, the part found and marked, the
     /// zone of the panel painted again alone (its pieces noted again and cut to it), taken into the
     /// image, the change added, and what the bars over the view show read; no allocation. The
-    /// window and its loop are not made in a test: the steps are those of `hover`,
-    /// `paint_layer`, `take_layer`, `stale_hit` and `BarsLit::of`, on their own pieces.
-    #[cfg(debug_assertions)]
+    /// window is not made in a test, and `hover`, `paint_layer`, `take_layer`, `stale_hit` and
+    /// `BarsLit::of` are methods of `Running`, which holds it (its window, its surface, its
+    /// presenter on the device): the test plays their steps on the same pieces, the ones they call,
+    /// and holds them to it in a debug build as in a release one.
     #[test]
     fn a_hover_painted_again_by_parts_allocates_nothing() {
         let scale = 2.0;
@@ -13018,8 +13038,12 @@ mod tests {
             panic!("the palette has its zone at the opening");
         };
         let text = crate::test_kit::text(scale);
-        let mut layer = test_canvas(size.0, size.1);
-        let mut frame = test_canvas(size.0, size.1);
+        let canvas = || {
+            let mut canvas = Canvas::with_capacity(pixel_count(size.0, size.1));
+            canvas.resize(size.0, size.1);
+            canvas
+        };
+        let (mut layer, mut frame) = (canvas(), canvas());
         let mut ui = Ui::new();
         let mut inputs = Inputs::new();
         inputs.look = crate::test_kit::look(scale);
@@ -13113,6 +13137,7 @@ mod tests {
             filters: [0; crate::session::SEARCH_COUNT],
             log_filter: (0, 0),
             world: (5, false),
+            edits: (0, 0),
             making: false,
             history: ((0, 0), false),
             fullscreen: false,
@@ -13156,11 +13181,82 @@ mod tests {
             change.frame.parts().collect::<Vec<_>>(),
             [Part::Header, Part::Document]
         );
+        // A world of another count: the tree, the properties (its counts while nothing is
+        // chosen), the status bar.
+        let grown = PanelsShown {
+            world: (6, false),
+            ..before
+        };
+        let change = ShownChange::of(&before, &grown);
+        assert_eq!(
+            change.panels,
+            marked(&[PanelId::Properties, PanelId::SceneTree])
+        );
         // A panel opened: the whole layer.
         let mut opened = before;
         opened.panels[0] = false;
         assert!(ShownChange::of(&before, &opened).whole);
         assert_eq!(ShownChange::of(&before, &before), ShownChange::default());
+    }
+
+    /// The fault: a rename of the entity chosen, an eye changed on another, and a search of the
+    /// same length typed again changed none of what the panels were compared by, and the tree
+    /// and the properties stayed as they were. Played by their commands on a session, each marks
+    /// what shows it.
+    #[test]
+    fn a_rename_an_eye_and_a_search_of_the_same_length_mark_their_panels() {
+        let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
+        let mut play = |session: &mut Session, name: &str, args: Box<dyn t3dd_reflect::Reflect>| {
+            assert!(host.call(name, args).is_none(), "{name} taken");
+            host.boundary(session);
+            while host.answer().is_some() {}
+        };
+        let mut entities = Vec::new();
+        let walked = session.swarm.visit(|entity, _| entities.push(entity));
+        let (Ok(()), &[chosen, other, ..]) = (walked, &entities[..]) else {
+            panic!("two entities in the world");
+        };
+        let (name, args) = Action::Choose(chosen).request(false);
+        play(&mut session, name, args);
+        let tree_and_properties = |before: &PanelsShown, after: &PanelsShown| {
+            let change = ShownChange::of(before, after);
+            !change.whole
+                && change.panels[PanelId::SceneTree.index()]
+                && change.panels[PanelId::Properties.index()]
+        };
+        // The entity chosen renamed.
+        let before = shown_of(&mut session);
+        let named = command::NameArgs {
+            entity: command::entity_args(chosen),
+            name: "Lamp".to_owned(),
+        };
+        play(&mut session, "preview.entity_name.set", Box::new(named));
+        assert!(
+            tree_and_properties(&before, &shown_of(&mut session)),
+            "a rename"
+        );
+        // An eye changed on an entity not chosen.
+        let before = shown_of(&mut session);
+        let (name, args) = Action::Show(other, false).request(false);
+        play(&mut session, name, args);
+        assert!(
+            tree_and_properties(&before, &shown_of(&mut session)),
+            "an eye"
+        );
+        // A search typed, then other words of the same length.
+        let Some(place) = crate::ui::search_of(PanelId::SceneTree) else {
+            panic!("the tree has its search");
+        };
+        for words in ["light", "shade"] {
+            let before = shown_of(&mut session);
+            let args = command::FilterArgs {
+                panel: u32::from(place),
+                words: words.to_owned(),
+            };
+            play(&mut session, "preview.filter.set", Box::new(args));
+            let change = ShownChange::of(&before, &shown_of(&mut session));
+            assert!(change.panels[PanelId::SceneTree.index()], "{words}");
+        }
     }
 
     /// Each part of the layer is marked alone, and found by its rank; the parts marked come in

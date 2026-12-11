@@ -19,7 +19,7 @@
 mod editor_run;
 mod journal;
 
-use bench_runner::{Bench, Context, Stop, bounded_whole_setting, whole_setting};
+use bench_runner::{Bench, Context, Gap, Stop, bounded_whole_setting, whole_setting};
 use editor_run::{BuiltEditor, EDITOR, MILLI, build_editor, launch, losses};
 use journal::{
     Image, MEDIAN, cadence, images, presented_and_replaced, screen_period_ms, shown_ms,
@@ -344,12 +344,20 @@ impl Bench for LocalChange {
                 } else {
                     &mut spun.0
                 };
-                side.0.push(share.unwrap_or(f64::NAN));
-                side.1.push(
-                    cadence["standard_deviation_ms"]
-                        .as_f64()
-                        .unwrap_or(f64::NAN),
-                );
+                // A launch that says neither its images skipped nor its cadence measured nothing:
+                // it fails, as one with no image does; no figure is written as not a number.
+                let share = share.ok_or_else(|| {
+                    Stop::Failed(format!(
+                        "{name}: the editor said no images presented and replaced: {}",
+                        run.stdout
+                    ))
+                })?;
+                let deviation = cadence["standard_deviation_ms"]
+                    .as_f64()
+                    .filter(|deviation| deviation.is_finite())
+                    .ok_or_else(|| Stop::Failed(format!("{name}: no cadence read")))?;
+                side.0.push(share);
+                side.1.push(deviation);
             }
             launches.push(json!({
                 "launch": name,
@@ -364,7 +372,8 @@ impl Bench for LocalChange {
             }));
         }
         let ((many_skipped, many_deviation), (few_skipped, few_deviation)) = &spun;
-        let (many_share, few_share) = (spread(many_skipped), spread(few_skipped));
+        let (many_share, few_share) = (spread(many_skipped)?, spread(few_skipped)?);
+        let (take_the_few, verdict) = t_lat_2(many_share.0, few_share.0);
         Ok(json!({
             "build": { "replay": editor.replay, "cpu_level": editor.cpu.level },
             "launches": launches,
@@ -372,11 +381,12 @@ impl Bench for LocalChange {
                 "in_flight": { "many": many, "few": few },
                 "share_skipped": { "many": many_share.1, "few": few_share.1 },
                 "standard_deviation_ms": {
-                    "many": spread(many_deviation).1,
-                    "few": spread(few_deviation).1,
+                    "many": spread(many_deviation)?.1,
+                    "few": spread(few_deviation)?.1,
                 },
                 "noise_rule": bench_runner::noise_rule_text(),
-                "verdict": t_lat_2(many_share.0, few_share.0),
+                "take_the_few": take_the_few,
+                "verdict": verdict,
             },
         }))
     }
@@ -384,12 +394,16 @@ impl Bench for LocalChange {
 
 /// The median and the interquartile range of `values`, and what a result writes of them: their
 /// spread ([`bench_runner::spread`]) and the values in their order.
-fn spread(values: &[f64]) -> ((f64, f64), Value) {
+fn spread(values: &[f64]) -> Result<((f64, f64), Value), Stop> {
     let mut written = bench_runner::spread(values);
-    let figure = |name: &str| written[name].as_f64().unwrap_or(f64::NAN);
-    let pair = (figure("median"), figure("iqr"));
+    let figure = |name: &str| {
+        written[name]
+            .as_f64()
+            .ok_or_else(|| Stop::Failed(format!("no {name} of {values:?}")))
+    };
+    let pair = (figure("median")?, figure("iqr")?);
     written["values"] = json!(values);
-    (pair, written)
+    Ok((pair, written))
 }
 
 /// What the launches of one count of images in flight gave: the share of the images skipped, and
@@ -397,14 +411,23 @@ fn spread(values: &[f64]) -> ((f64, f64), Value) {
 type Spun = (Vec<f64>, Vec<f64>);
 
 /// The verdict of T-LAT-2 between the share of the images skipped with many images in flight and
-/// with few, each its median and its interquartile range, by the noise rule of DEC-103: the fewer
-/// are taken only when they skip a smaller share beyond the noise; in the noise, the count in
-/// place (the many) stays.
-fn t_lat_2(many: (f64, f64), few: (f64, f64)) -> &'static str {
-    bench_runner::noise_gap(many, few, None).words(
-        "the many skip fewer: the count in place stays",
-        "the few skip fewer: take the few",
-    )
+/// with few, each its median and its interquartile range, by the noise rule of DEC-103, as the
+/// design says it (§8, amendment 11 point 8): the few are taken when they skip **no more** than
+/// the many, in the noise or fewer; only a gap beyond the noise in favour of the many keeps them.
+/// Whether the few are taken, none when the gap is not measured, and its words.
+fn t_lat_2(many: (f64, f64), few: (f64, f64)) -> (Option<bool>, &'static str) {
+    match bench_runner::noise_gap(many, few, None) {
+        Gap::FirstLower => (
+            Some(false),
+            "the many skip fewer, beyond the noise: the many stay",
+        ),
+        Gap::SecondLower => (Some(true), "the few skip fewer: take the few"),
+        Gap::InTheNoise | Gap::BelowTheClock => (
+            Some(true),
+            "the few skip no more than the many: take the few",
+        ),
+        Gap::NotMeasured => (None, bench_runner::GAP_NOT_MEASURED),
+    }
 }
 
 #[cfg(test)]
@@ -424,16 +447,26 @@ mod tests {
     /// T-LAT-2 is read by the noise rule: a gap inside the noise keeps the count in place; the
     /// few are taken only when they skip a smaller share beyond it.
     #[test]
-    fn two_in_flight_are_taken_only_beyond_the_noise() {
+    fn the_few_in_flight_are_taken_unless_the_many_skip_fewer_beyond_the_noise() {
         assert_eq!(
-            t_lat_2((0.02, 0.01), (0.019, 0.01)),
-            bench_runner::IN_THE_NOISE
+            t_lat_2((0.02, 0.01), (0.019, 0.01)).0,
+            Some(true),
+            "in the noise"
         );
         assert_eq!(
-            t_lat_2((0.10, 0.001), (0.01, 0.001)),
-            "the few skip fewer: take the few"
+            t_lat_2((0.10, 0.001), (0.01, 0.001)).0,
+            Some(true),
+            "the few fewer"
         );
-        let ((median, range), _) = spread(&[1.0, 2.0, 3.0, 4.0, 5.0]);
+        assert_eq!(
+            t_lat_2((0.01, 0.001), (0.10, 0.001)).0,
+            Some(false),
+            "the many fewer, beyond the noise"
+        );
+        assert_eq!(t_lat_2((f64::NAN, 0.0), (0.1, 0.0)).0, None, "not measured");
+        let Ok(((median, range), _)) = spread(&[1.0, 2.0, 3.0, 4.0, 5.0]) else {
+            panic!("a spread of five values");
+        };
         assert_eq!((median, range), (3.0, 2.0));
     }
 

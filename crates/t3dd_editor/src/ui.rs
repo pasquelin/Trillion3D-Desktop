@@ -35,14 +35,14 @@ impl Rect {
         }
     }
 
-    /// Its right edge, outside it.
+    /// Its right edge, outside it, saturated at the end of the numbers.
     pub(crate) fn right(&self) -> i64 {
-        self.x + self.width
+        self.x.saturating_add(self.width)
     }
 
-    /// Its bottom edge, outside it.
+    /// Its bottom edge, outside it, saturated at the end of the numbers.
     pub(crate) fn bottom(&self) -> i64 {
-        self.y + self.height
+        self.y.saturating_add(self.height)
     }
 
     /// Whether the point `x`, `y` of the image, in pixels, is in it.

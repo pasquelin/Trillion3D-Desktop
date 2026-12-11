@@ -41,8 +41,8 @@ moment). Aucune entrée.
 - **Un lancement** : `t3dd-editor --full-screen --seconds <ouverture + repos> --events-log <brut>/journal-<n>.txt`.
   Le temps de processeur est lu au début du repos et une seconde avant sa fin.
 - **Échauffement** : l'ouverture (`settle_s`) est laissée hors du repos.
-- **Répétitions** : `rest_runs` lancements, 3 par défaut. Les images et les réveils sont tenus au pire
-  des lancements, le temps de processeur à la médiane.
+- **Répétitions** : `rest_runs` lancements, 3 par défaut. **Chaque repos doit tenir C-5** : un seul
+  dépassement fait échouer. La médiane et le pire du temps de processeur sont publiés.
 
 ## Réglages
 
@@ -50,10 +50,10 @@ Les réglages du banc sont des variables d'environnement, chacune avec son défa
 
 | Réglage | Variable | Défaut | Rôle |
 |---------|----------|--------|------|
-| `bench.editeur_au_repos.settle_s` | `T3DD_EDITEUR_AU_REPOS_SETTLE_S` | 10 | secondes d'ouverture laissées hors du repos |
-| `bench.editeur_au_repos.rest_s` | `T3DD_EDITEUR_AU_REPOS_REST_S` | 60 | secondes de repos mesurées (2 au moins) |
+| `bench.editeur_au_repos.settle_s` | `T3DD_EDITEUR_AU_REPOS_SETTLE_S` | 10 | secondes d'ouverture laissées hors du repos (1 au moins, `SETTLE_S_LEAST`) |
+| `bench.editeur_au_repos.rest_s` | `T3DD_EDITEUR_AU_REPOS_REST_S` | 60 | secondes de repos mesurées (2 au moins, `REST_S_LEAST`) |
 | `bench.editeur_au_repos.cpu_most_ms` | `T3DD_EDITEUR_AU_REPOS_CPU_MOST_MS` | 50 | temps de processeur admis pendant le repos (par raisonnement, à fixer par la première mesure) |
-| `bench.editeur_au_repos.rest_runs` | `T3DD_EDITEUR_AU_REPOS_REST_RUNS` | 3 | repos mesurés |
+| `bench.editeur_au_repos.rest_runs` | `T3DD_EDITEUR_AU_REPOS_REST_RUNS` | 3 | repos mesurés (1 au moins, `REST_RUNS_LEAST`) |
 
 L'éditeur tourne avec ses réglages par défaut.
 
@@ -63,7 +63,7 @@ L'éditeur tourne avec ses réglages par défaut.
 |----------|-------|-------------------|
 | `images_in_the_rest_most` | nombre | lignes « main: image by … » du journal pendant le repos, au pire des lancements |
 | `wakes_by_time_in_the_rest_most` | nombre | lignes « loop woken by its time » pendant le repos, au pire des lancements |
-| `cpu_in_the_rest_ms.median` | ms | temps de processeur du processus pendant le repos, médiane des lancements |
+| `cpu_in_the_rest_ms.median`, `.worst` | ms | temps de processeur du processus pendant le repos, médiane et pire des lancements |
 | `cpu_step_ms` | ms | le plus grossier des pas de lecture de tous les lancements |
 
 ## Format du résultat
@@ -75,16 +75,16 @@ L'enveloppe de `bench/shared` (machine, système, commit, commande, date, régla
   son temps de processeur, son pas, ses lignes de fin et `machine_not_at_rest` ;
 - les métriques ci-dessus ;
 - `c5` : trois booléens, `no_image`, `at_most_one_wake_after_the_last_image` et
-  `processor_in_the_noise`.
+  `processor_in_the_noise_at_every_rest`.
 
 ## Seuils
 
 C-5 (`docs/design/editeur.md` §12) :
 - **0 image** ;
 - **au plus un réveil** par période du compteur après la dernière image, puis aucun ;
-- un temps de processeur **dans le bruit d'un programme endormi** : la médiane plus le pas de
-  lecture ne dépasse pas `cpu_most_ms`. Ce qui n'est tenu qu'à l'erreur de lecture près n'est pas
-  tenu.
+- un temps de processeur **dans le bruit d'un programme endormi** : pour **chaque** repos, son temps
+  plus le pas de lecture ne dépasse pas `cpu_most_ms`. Ce qui n'est tenu qu'à l'erreur de lecture
+  près n'est pas tenu, et un seul repos au-delà fait échouer, quelle que soit la médiane.
 
 ## Pièges connus
 
