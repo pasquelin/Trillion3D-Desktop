@@ -72,7 +72,8 @@ raw-window-handle = { workspace = true }
 # winit, under the condition of the target. Not under tvOS nor visionOS, where winit 0.30.13 has
 # no path (W8, amendment 2): there the module `window` is blocked by its name
 # (`window.system`), until a stable winit carries them (DEC-255). No Cargo feature is tied to a
-# platform (DEC-117): the target alone chooses.
+# platform (DEC-117): the target alone chooses. Not in `public-deps`: no public signature the crate
+# ships names winit, only the harness of the tests (`test_support`, under the two barriers).
 [target.'cfg(not(any(target_os = "tvos", target_os = "visionos")))'.dependencies]
 winit = { workspace = true }
 
