@@ -308,10 +308,10 @@ fn no_template_for_a_command_is_refused() -> Outcome {
             None,
         ),
         (
-            UtcpEndpoints::new(TemplateSet::EMPTY).with_http(http()?),
+            UtcpEndpoints::new(TemplateSet::NONE).with_http(http()?),
             None,
         ),
-        (UtcpEndpoints::new(TemplateSet::EMPTY), None),
+        (UtcpEndpoints::new(TemplateSet::NONE), None),
     ] {
         let error = utcp_manual(&two_commands(), &endpoints).err();
         assert_eq!(
@@ -335,10 +335,10 @@ fn no_template_for_a_command_is_refused() -> Outcome {
         }
     }
     // An empty catalogue needs no template.
-    let empty = utcp_manual(&catalog(&[]), &UtcpEndpoints::new(TemplateSet::EMPTY))?;
+    let empty = utcp_manual(&catalog(&[]), &UtcpEndpoints::new(TemplateSet::NONE))?;
     assert_eq!(
         (empty.tool_count(), empty.protocols()),
-        (0, TemplateSet::EMPTY)
+        (0, TemplateSet::NONE)
     );
     Ok(())
 }

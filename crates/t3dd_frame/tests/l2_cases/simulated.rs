@@ -278,11 +278,11 @@ fn wakes_in_simulated_time(tracks: u16) -> Waits {
         let steps_out = rig.conductor.in_flight() as u64 > held;
         let (kinds, until) = rig.conductor.wakes_awaited(report.deadline);
         waits.waits += 1;
-        let next = if steps_out && kinds.has(LotKind::Step) {
+        let next = if steps_out && kinds.contains(LotKind::Step) {
             waits.by_steps += 1;
             now.saturating_add(NanoDuration(1))
         } else {
-            let by_image = image_back.filter(|_| kinds.has(LotKind::Image));
+            let by_image = image_back.filter(|_| kinds.contains(LotKind::Image));
             match (until, by_image) {
                 (Some(until), Some(back)) => until.min(back),
                 (Some(at), None) | (None, Some(at)) => at,
@@ -338,7 +338,7 @@ fn steps_awaited_with_a_lot_held(waiting: bool) -> bool {
     assert!(rig.conductor.in_flight_of(b), "B's lot out");
     assert_eq!(rig.conductor.in_flight(), 1, "B's lot alone");
     let (kinds, _) = rig.conductor.wakes_awaited(report.deadline);
-    kinds.has(LotKind::Step)
+    kinds.contains(LotKind::Step)
 }
 
 /// A lot another track waits on wakes the loop by its return, even when its own next step is
@@ -368,7 +368,7 @@ fn image_awaited_with_a_stage_at(hz: u32) -> bool {
     assert_eq!(images_made(&rig, output), 1, "the image out");
     let report = rig.cycle(start);
     let (kinds, _) = rig.conductor.wakes_awaited(report.deadline);
-    kinds.has(LotKind::Image)
+    kinds.contains(LotKind::Image)
 }
 
 /// An image in flight whose stage is due again before the deadline wakes the loop by its

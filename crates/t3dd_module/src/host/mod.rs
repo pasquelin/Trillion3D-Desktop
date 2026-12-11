@@ -1043,9 +1043,12 @@ fn offer_lists_of(modules: &[Hosted]) -> Vec<Option<OfferList>> {
 }
 
 /// Refuses a capability `module` declares it gives that is none of the capabilities of a host
-/// (`Capabilities::NAMES`): a name mistyped is refused at the launch, never left unannounced.
+/// (`Capabilities::WORDS`): a name mistyped is refused at the launch, never left unannounced.
 fn check_capability(capability: &str, module: ModuleName) -> Result<(), EngineError> {
-    if Capabilities::NAMES.contains(&capability) {
+    if Capabilities::WORDS
+        .iter()
+        .any(|&(_, word)| word == capability)
+    {
         return Ok(());
     }
     Err(EngineError::new(
@@ -1054,7 +1057,7 @@ fn check_capability(capability: &str, module: ModuleName) -> Result<(), EngineEr
             "the module {module} declares it gives the capability {capability}, which no host has; a host has: {names}",
             module = module.0,
             capability = capability,
-            names = Capabilities::NAMES.join(", ");
+            names = Capabilities::ALL.words().collect::<Vec<_>>().join(", ");
             hint = "name one of the capabilities a host has"
         ),
     ))

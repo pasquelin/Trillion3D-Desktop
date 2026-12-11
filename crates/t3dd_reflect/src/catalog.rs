@@ -444,7 +444,7 @@ mod tests {
             };
             assert!(text.contains(&expected), "{text}");
         }
-        let text = words(FieldFlags::UNTRUSTED.union(FieldFlags::PATH))?;
+        let text = words(FieldFlags::UNTRUSTED.with(FieldFlags::PATH))?;
         assert!(
             text.contains("\"flags\":[\"saved\",\"untrusted\",\"path\"]"),
             "{text}"

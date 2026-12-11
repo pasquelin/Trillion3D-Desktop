@@ -194,7 +194,7 @@ impl ModuleDeclarations {
         self.codes.extend_from_slice(codes);
     }
 
-    /// A capability of the host the module gives once installed, one of `Capabilities::NAMES`
+    /// A capability of the host the module gives once installed, one of `Capabilities::WORDS`
     /// (`gpu`): the host announces it while the module runs, unless its installation withholds
     /// it for that life (`StartOutput::withhold_capability`). A name that is none of them is
     /// refused at the launch (`module.capability_unknown`).

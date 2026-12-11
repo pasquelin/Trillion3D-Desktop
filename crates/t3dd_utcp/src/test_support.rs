@@ -8,5 +8,5 @@ use crate::{Template, TemplateSet};
 pub fn asked(templates: &[Template]) -> TemplateSet {
     templates
         .iter()
-        .fold(TemplateSet::EMPTY, |set, template| set.with(*template))
+        .fold(TemplateSet::NONE, |set, template| set.with(*template))
 }

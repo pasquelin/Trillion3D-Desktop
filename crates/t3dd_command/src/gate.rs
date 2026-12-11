@@ -883,10 +883,10 @@ impl Registry {
         let missing = if decl.requires.is_empty() {
             decl.requires
         } else {
-            decl.requires.missing_from(self.capabilities())
+            decl.requires.without(self.capabilities())
         };
         if !missing.is_empty() {
-            let names: Vec<&str> = missing.names().collect();
+            let names: Vec<&str> = missing.words().collect();
             return Err(built(
                 codes::UNSUPPORTED_IN_MODE,
                 format!(

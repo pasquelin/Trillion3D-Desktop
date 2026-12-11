@@ -62,10 +62,6 @@ impl Source {
             Self::Session => "session",
         }
     }
-
-    const fn bit(self) -> u8 {
-        1 << self as u8
-    }
 }
 
 impl fmt::Display for Source {
@@ -74,34 +70,17 @@ impl fmt::Display for Source {
     }
 }
 
-/// The sources where a setting admits a value, besides its default.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct SourceSet(u8);
+t3dd_base::define_flags! {
+    /// The sources where a setting admits a value, besides its default.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    pub struct SourceSet(u8) of Source;
+}
 
 impl SourceSet {
-    /// No source.
-    pub const NONE: Self = Self(0);
-
-    /// The set of `sources`.
-    pub const fn of(sources: &[Source]) -> Self {
-        let mut bits = 0;
-        let mut at = 0;
-        while at < sources.len() {
-            bits |= sources[at].bit();
-            at += 1;
-        }
-        Self(bits)
-    }
-
-    /// Whether `source` is in the set.
-    pub const fn contains(self, source: Source) -> bool {
-        self.0 & source.bit() != 0
-    }
-
     /// Whether the set holds a source other than the default: otherwise the setting is a
     /// constant, not a setting.
     pub const fn has_writable_source(self) -> bool {
-        self.0 & !Source::Declared.bit() != 0
+        !self.without(Source::Declared).is_empty()
     }
 }
 

@@ -221,7 +221,7 @@ pub fn utcp_manual(
         .ok_or_else(|| unreadable("it holds no list of commands".to_owned()))?;
     // The calls first, so that each template names the protocols of the whole manual.
     let mut calls = Vec::with_capacity(commands.len());
-    let mut used = TemplateSet::EMPTY;
+    let mut used = TemplateSet::NONE;
     let (mut not_asked, mut http_off) = (None, None);
     for command in &commands {
         let name = named(CatalogCommand::name_of(command))?;

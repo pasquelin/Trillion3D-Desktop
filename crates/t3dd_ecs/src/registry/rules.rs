@@ -539,11 +539,6 @@ impl RuleField {
         Self::Facts,
     ];
 
-    /// Its bit in a `RuleFields`.
-    const fn bit(self) -> u32 {
-        1 << self as u32
-    }
-
     /// When a new value of the field takes effect.
     const fn moment(self) -> Moment {
         match self {
@@ -610,32 +605,10 @@ impl RuleField {
     }
 }
 
-/// One bit per field of `EcsRules` (`RuleField`): the fields a change of the rules touched.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct RuleFields(u32);
-
-impl RuleFields {
-    /// These fields and `field`.
-    #[must_use]
-    pub const fn with(self, field: RuleField) -> Self {
-        Self(self.0 | field.bit())
-    }
-
-    /// These fields but `field`.
-    #[must_use]
-    pub const fn without(self, field: RuleField) -> Self {
-        Self(self.0 & !field.bit())
-    }
-
-    /// Whether `field` is among these.
-    pub const fn contains(self, field: RuleField) -> bool {
-        self.0 & field.bit() != 0
-    }
-
-    /// Whether no field is.
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
+t3dd_base::define_flags! {
+    /// One bit per field of `EcsRules` (`RuleField`): the fields a change of the rules touched.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct RuleFields(u32) of RuleField;
 }
 
 /// What a new version of the rules of a world changes, by the moment each change takes
@@ -1434,8 +1407,9 @@ mod tests {
         assert!(u32::try_from(RuleField::ALL.len()).is_ok_and(|count| count <= u32::BITS));
         let mut mask = 0_u32;
         for field in RuleField::ALL {
-            assert_eq!(mask & field.bit(), 0, "{field:?}");
-            mask |= field.bit();
+            let bit = RuleFields::NONE.with(*field).bits();
+            assert_eq!(mask & bit, 0, "{field:?}");
+            mask |= bit;
         }
         assert_eq!(mask.count_ones() as usize, RuleField::ALL.len());
     }
