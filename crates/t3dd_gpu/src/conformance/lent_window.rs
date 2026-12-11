@@ -8,7 +8,12 @@ use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
 };
 
-use crate::SurfaceWindow;
+use t3dd_collections::NameId;
+
+use crate::{
+    FinalPath, GpuDevice, GpuError, GpuSurface, SurfaceColorSpace, SurfaceDesc, SurfaceTarget,
+    SurfaceWindow, TextureFormat,
+};
 
 /// A window a test may lend to a surface: it gives the handles of a window and of its display,
 /// and is shared between threads.
@@ -32,3 +37,33 @@ impl HasDisplayHandle for LentWindow {
 }
 
 impl SurfaceWindow for LentWindow {}
+
+/// The surface `name` the tests of a window make on `window` with `device`: of `extent` and
+/// `format`, opaque, in sRGB of the standard range, on the path `copy`, its images and its mode of
+/// presentation those the realization chooses.
+///
+/// # Errors
+///
+/// The refusal of the surface.
+pub fn window_surface(
+    device: &GpuDevice,
+    window: Arc<dyn LendableWindow>,
+    name: NameId,
+    extent: [u32; 2],
+    format: TextureFormat,
+) -> Result<GpuSurface, GpuError> {
+    device.create_surface(
+        SurfaceTarget::Window(Box::new(LentWindow(window))),
+        &SurfaceDesc {
+            name,
+            extent,
+            format,
+            color_space: SurfaceColorSpace::Srgb,
+            extended_range: false,
+            opaque: true,
+            wants: FinalPath::Copy,
+            images: None,
+            present_mode: None,
+        },
+    )
+}
