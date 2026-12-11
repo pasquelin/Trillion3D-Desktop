@@ -23,6 +23,8 @@ use std::process::{Command, Stdio};
 
 use conformity_check::layout::BENCH_FOLDER;
 use conformity_check::toml_document::{Document, Value};
+use proc_macro2::{Delimiter, TokenTree};
+use syn::visit::{self, Visit};
 
 use crate::crate_graph::maintainer_rules::BENCH_LICENCE_EXCLUSIONS;
 use crate::error::{Error, Result};
@@ -310,30 +312,39 @@ fn bench_refusals(project: &Path, folder: &Path, manifest: &Document) -> Result<
 }
 
 /// The refusal of the bench in `project`, in `folder`, none of whose sources writes, as a whole
-/// text between quotes on a line that is not a comment, the line that launches it as
-/// `dev.bench.run` launches it (`crate::bench_run::launch_text`): the bench writes that line in
-/// its result, to be replayed, and a replay must build and run what the tool ran. A source that
-/// does not read is a refusal of the project, never a failure of the whole check; a link is not
-/// followed.
+/// string of its code, the line that launches it as `dev.bench.run` launches it
+/// (`crate::bench_run::launch_text`): the bench writes that line in its result, to be replayed,
+/// and a replay must build and run what the tool ran. The sources are read as Rust: a comment, of
+/// a line, of its end or a block, and a documentation never count; a string in the body of a
+/// macro does. Every source is read before the verdict, which never hangs on the order the
+/// system lists them in: one that does not read, a folder among them that does not list, or a
+/// source that does not read as Rust is a refusal of the project, never a failure of the whole
+/// check; a link is not followed.
 fn launch_refusal(project: &Path, folder: &Path) -> Option<String> {
     let name = project.file_name()?.to_string_lossy();
     let expected = crate::bench_run::launch_text(&name);
-    let quoted = format!("\"{expected}\"");
-    let unreadable = |path: &Path, error: io::Error| {
-        Some(format!(
-            "sources: {} does not read: {error}",
-            path.display()
-        ))
+    let mut unreadable: Option<String> = None;
+    let mut say_unreadable = |path: &Path, why: &dyn std::fmt::Display| {
+        unreadable
+            .get_or_insert_with(|| format!("sources: {} does not read: {why}", path.display()));
     };
+    let mut found = false;
     let mut pending = vec![folder.join(SOURCES)];
     while let Some(place) = pending.pop() {
-        let Ok(entries) = fs::read_dir(&place) else {
-            continue;
+        let entries = match fs::read_dir(&place) {
+            Ok(entries) => entries,
+            Err(error) => {
+                say_unreadable(&place, &error);
+                continue;
+            }
         };
         for entry in entries {
             let entry = match entry {
                 Ok(entry) => entry,
-                Err(error) => return unreadable(&place, error),
+                Err(error) => {
+                    say_unreadable(&place, &error);
+                    continue;
+                }
             };
             let path = entry.path();
             match entry.file_type() {
@@ -345,31 +356,99 @@ fn launch_refusal(project: &Path, folder: &Path) -> Option<String> {
                             .is_some_and(|extension| extension == RUST_EXTENSION) =>
                 {
                     match fs::read_to_string(&path) {
-                        Ok(text) if writes_in_code(&text, &quoted) => return None,
-                        Ok(_) => {}
-                        Err(error) => return unreadable(&path, error),
+                        Ok(text) => match writes_in_code(&text, &expected) {
+                            Ok(writes) => found |= writes,
+                            Err(error) => say_unreadable(&path, &error),
+                        },
+                        Err(error) => say_unreadable(&path, &error),
                     }
                 }
                 Ok(_) => {}
-                Err(error) => return unreadable(&path, error),
+                Err(error) => say_unreadable(&path, &error),
             }
         }
     }
-    Some(format!(
-        "{LAUNCH_DIFFERS}: none of the sources of the bench writes how the tool launches it, \
-         {quoted}"
-    ))
-}
-
-/// Whether `text` writes `quoted` on a line that is not a comment (`//`, `///`, `//!`).
-fn writes_in_code(text: &str, quoted: &str) -> bool {
-    text.lines().any(|line| {
-        !line
-            .trim_start()
-            .starts_with(crate::rust_text::LINE_COMMENT)
-            && line.contains(quoted)
+    if unreadable.is_some() {
+        return unreadable;
+    }
+    (!found).then(|| {
+        format!(
+            "{LAUNCH_DIFFERS}: none of the sources of the bench writes how the tool launches it, \
+             \"{expected}\""
+        )
     })
 }
+
+/// Whether the Rust source `text` writes `expected` as a whole string of its code, in the body of
+/// a macro too; a comment and a documentation never count. An error when it does not read as
+/// Rust.
+fn writes_in_code(text: &str, expected: &str) -> std::result::Result<bool, syn::Error> {
+    crate::math_api::with_rust_text(text, |file| {
+        let mut strings = Strings {
+            expected,
+            found: false,
+        };
+        strings.visit_file(file);
+        strings.found
+    })
+}
+
+/// The strings of the code of a source, as `syn` reads it, compared to `expected`.
+struct Strings<'e> {
+    expected: &'e str,
+    found: bool,
+}
+
+impl<'ast> Visit<'ast> for Strings<'_> {
+    /// An attribute is never read: a documentation, `///` or `//!`, is one.
+    fn visit_attribute(&mut self, _attribute: &'ast syn::Attribute) {}
+
+    fn visit_lit_str(&mut self, string: &'ast syn::LitStr) {
+        self.found |= string.value() == self.expected;
+    }
+
+    fn visit_macro(&mut self, called: &'ast syn::Macro) {
+        self.found |= tokens_write(called.tokens.clone(), self.expected);
+        visit::visit_macro(self, called);
+    }
+}
+
+/// Whether the tokens `tokens` of the body of a macro hold `expected` as a whole string, an
+/// attribute among them (a documentation) left out.
+fn tokens_write(tokens: proc_macro2::TokenStream, expected: &str) -> bool {
+    let mut trees = tokens.into_iter().peekable();
+    while let Some(tree) = trees.next() {
+        match tree {
+            TokenTree::Punct(mark) if mark.as_char() == ATTRIBUTE_MARK => {
+                if matches!(trees.peek(), Some(TokenTree::Punct(inner)) if inner.as_char() == INNER_MARK)
+                {
+                    trees.next();
+                }
+                if matches!(trees.peek(), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket)
+                {
+                    trees.next();
+                }
+            }
+            TokenTree::Group(group) => {
+                if tokens_write(group.stream(), expected) {
+                    return true;
+                }
+            }
+            TokenTree::Literal(literal) => {
+                if matches!(syn::Lit::new(literal), syn::Lit::Str(string) if string.value() == expected)
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// What opens an attribute in the tokens of a macro, and what makes it inner: `#[…]`, `#![…]`.
+const ATTRIBUTE_MARK: char = '#';
+const INNER_MARK: char = '!';
 
 /// The folder of the sources of a project, under its folder.
 const SOURCES: &str = "src";
@@ -766,14 +845,69 @@ mod tests {
             ),
         )?;
         assert!(launch_refusal(Path::new("bench/tiny"), &tiny).is_some());
-        // A source that does not read is a refusal of the project, not a failure of the check.
-        root.write("bench/tiny/src/broken.rs", "")?;
-        fs::write(tiny.join("src/broken.rs"), [0xff_u8, 0xfe])
-            .map_err(Error::io("write", tiny.join("src/broken.rs")))?;
+        let launch = crate::bench_run::launch_text("tiny");
+        let refused_with = |code: &str| -> Result<bool> {
+            root.write("bench/tiny/src/main.rs", code)?;
+            Ok(launch_refusal(Path::new("bench/tiny"), &tiny).is_some())
+        };
+        // Written in a block comment, of the outer or the inner kind, or at the end of a line of
+        // code, only: refused.
+        for comment in [
+            format!("/* \"{launch}\" */\nfn main() {{}}\n"),
+            format!("/*! \"{launch}\" */\nfn main() {{}}\n"),
+            format!("fn main() {{\n    let _ = 1; // \"{launch}\"\n}}\n"),
+        ] {
+            assert!(refused_with(&comment)?, "{comment}");
+        }
+        // Written in the body of a macro, as a bench that writes its commands from one does: taken;
+        // a documentation in that body is not.
+        assert!(!refused_with(&format!(
+            "macro_rules! launch {{\n    () => {{\n        concat!(\"\", \"{launch}\")\n    }};\n}}\nfn main() {{}}\n"
+        ))?);
+        assert!(refused_with(&format!(
+            "macro_rules! launch {{\n    () => {{\n        /// {launch}\n        fn f() {{}}\n    }};\n}}\nfn main() {{}}\n"
+        ))?);
+        // A source that does not read is a refusal of the project, not a failure of the check,
+        // even beside one that writes the launch: every source is read before the verdict.
+        root.write(
+            "bench/tiny/src/main.rs",
+            &format!("const LAUNCH: &str = \"{launch}\";\nfn main() {{}}\n"),
+        )?;
+        for broken in ["a_first.rs", "z_last.rs"] {
+            fs::write(tiny.join("src").join(broken), [0xff_u8, 0xfe])
+                .map_err(Error::io("write", tiny.join("src").join(broken)))?;
+            assert!(
+                launch_refusal(Path::new("bench/tiny"), &tiny)
+                    .is_some_and(|refusal| refusal.starts_with("sources:")),
+                "{broken}"
+            );
+            fs::remove_file(tiny.join("src").join(broken))
+                .map_err(Error::io("remove", tiny.join("src").join(broken)))?;
+        }
+        // Nor does a source that does not read as Rust.
+        root.write("bench/tiny/src/half.rs", "fn half( {")?;
         assert!(
             launch_refusal(Path::new("bench/tiny"), &tiny)
-                .is_some_and(|refusal| refusal.starts_with("sources:")),
+                .is_some_and(|refusal| refusal.starts_with("sources:"))
         );
+        // A folder of the sources that does not list: refused too.
+        let sealed = tiny.join("src").join("sealed");
+        fs::remove_file(tiny.join("src/half.rs"))
+            .map_err(Error::io("remove", tiny.join("src/half.rs")))?;
+        fs::create_dir(&sealed).map_err(Error::io("create directory", &sealed))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&sealed, fs::Permissions::from_mode(0o000))
+                .map_err(Error::io("seal", &sealed))?;
+            let refused = launch_refusal(Path::new("bench/tiny"), &tiny);
+            fs::set_permissions(&sealed, fs::Permissions::from_mode(0o755))
+                .map_err(Error::io("open", &sealed))?;
+            assert!(
+                refused.is_some_and(|refusal| refusal.starts_with("sources:")),
+                "a folder that does not list"
+            );
+        }
         // A library is not a bench: nothing asked of it.
         assert!(
             bench_refusals(

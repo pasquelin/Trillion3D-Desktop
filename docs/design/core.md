@@ -1474,7 +1474,7 @@ racine, avec les deux variables que le résultat relève (`environment`) :
 
 ```
 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
-  cargo run --locked --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --
+  cargo run --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --
 ```
 
 Versions résolues : glam 0.34.3, `wide` 1.7.1, `ultraviolet` 0.10.0 (qui tire `wide` 0.7.33),

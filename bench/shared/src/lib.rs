@@ -625,18 +625,20 @@ pub fn main(bench: &mut dyn Bench) -> ExitCode {
 }
 
 /// What follows the name of a bench ([`AFTER_THE_NAME`]) at the head of the last line [`main`]
-/// says of a run that ended well: `<name>: result <file>`, the file of its result written as a
-/// replayed command writes it ([`output_word`]): from the root of the repository when it lies
-/// under it, from `"$HOME"` under the home directory.
+/// says of a run that ended well: `<name>: result <file>`, the file of its result as a shell
+/// word, written as a replayed command writes it ([`output_word`]): from the root of the
+/// repository when it lies under it, from `"$HOME"` under the home directory, from the
+/// temporary folder through its variable; an absolute path out of them, with its personal paths
+/// hidden ([`hide_personal`]), then quoted.
 pub const RESULT_HEAD: &str = "result ";
 
 /// The last line of a run of the bench `name` that wrote `written`, in the repository whose root
 /// is `root`, the home directory being `home` ([`RESULT_HEAD`]).
 fn result_line(name: &str, written: &Path, root: &Path, home: Option<&Path>) -> String {
-    format!(
-        "{name}{AFTER_THE_NAME}{RESULT_HEAD}{}",
-        output_word(written, root, home)
-    )
+    let word = place_word(written, root, home, |absolute| {
+        quote(&hide_personal(absolute))
+    });
+    format!("{name}{AFTER_THE_NAME}{RESULT_HEAD}{word}")
 }
 
 /// Refuses (2) a bench whose name `name` is not that of its program `program` (its file name,
@@ -1655,11 +1657,23 @@ fn replay_command(
 }
 
 /// The file of a result `path` as a replayed command writes it, a shell word that runs where it
-/// is replayed with no personal path in it: relative to the root `root` when it is under it,
-/// from `"$HOME"` when it is under the home directory `home`, from `"${TMPDIR:-…}"`
-/// ([`TEMP_IN_A_SHELL`]) when it is under the system's temporary folder, absolute otherwise. The
-/// one writing of it, for a bench and for a tool that runs one.
+/// is replayed: relative to the root `root` when it is under it, from `"$HOME"` when it is under
+/// the home directory `home`, from `"${TMPDIR:-…}"` ([`TEMP_IN_A_SHELL`]) when it is under the
+/// system's temporary folder, absolute otherwise, quoted whole when it holds the home directory
+/// or the user's name, so that a result that hides them later never makes a redirection of it.
+/// The one writing of it, for a bench and for a tool that runs one.
 pub fn output_word(path: &Path, root: &Path, home: Option<&Path>) -> String {
+    place_word(path, root, home, quote_personal)
+}
+
+/// The word of the file `path`, as [`output_word`] writes it, an absolute path out of the home
+/// directory and of the temporary folder given to `absolute`.
+fn place_word(
+    path: &Path,
+    root: &Path,
+    home: Option<&Path>,
+    absolute: impl FnOnce(&str) -> String,
+) -> String {
     if let Ok(inside) = path.strip_prefix(root) {
         quote(&inside.to_string_lossy())
     } else if let Some(home) = home.filter(|h| h.parent().is_some())
@@ -1674,7 +1688,7 @@ pub fn output_word(path: &Path, root: &Path, home: Option<&Path>) -> String {
         // where `hide_personal` would write `<temp>`, which a shell reads as a redirection.
         format!("\"{TEMP_IN_A_SHELL}\"/{}", quote(&inside.to_string_lossy()))
     } else {
-        quote(&path.to_string_lossy())
+        absolute(&path.to_string_lossy())
     }
 }
 
@@ -4214,6 +4228,17 @@ mod tests {
         let mine = line(&home.join("results").join("x.json"));
         assert!(mine.starts_with(&format!("{head}\"$HOME\"/")), "{mine}");
         assert!(!mine.contains("/somewhere/ann"), "{mine}");
+        // Absolute, out of them: its personal paths hidden, quoted as one word.
+        if let Ok(real) = env::var("HOME")
+            && Path::new(&real).parent().is_some()
+        {
+            let elsewhere = line(&Path::new(&real).join("elsewhere.json"));
+            assert!(!elsewhere.contains(&real), "{elsewhere}");
+            assert!(
+                elsewhere.ends_with("'<home>/elsewhere.json'"),
+                "{elsewhere}"
+            );
+        }
     }
 
     /// A bench named as its program runs; one named otherwise is refused (2), by both names.

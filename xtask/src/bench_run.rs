@@ -31,13 +31,12 @@ use std::io::{self, BufRead, Write};
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::time::Duration;
 
 use conformity_check::layout::BENCH_FOLDER;
 use conformity_check::toml_document::Document;
 
 use crate::error::{EXIT_FAILURE, EXIT_REFUSED, EXIT_USAGE, Error, Result};
-use crate::process::{self, Surroundings};
+use crate::process::{self, EndOfReading, Surroundings};
 use crate::workspace::MANIFEST;
 
 /// The command a bench run is: it starts each line of its progress, and names it in a refusal.
@@ -59,9 +58,11 @@ const NAME_AND_VALUE: char = '=';
 /// each is a setting with its argument, never a variable the call gives.
 const MACHINE_VARIABLE_PREFIX: &str = "T3DD_BENCH_";
 
-/// The characters a value a bench reads from its variables refuses (its quoting of a command,
-/// `bench_runner::quote`, takes none of them): refused by the tool before anything is built.
-const REFUSED_IN_A_VALUE: &[char] = &['\n', '\r', '\'', '\\'];
+/// The quotes and the escape a value given to a bench may not hold, beside the characters of
+/// control (a line break among them): a result writes each of them escaped in its JSON, where a
+/// personal path in the value could no longer be hidden, and the line of the run would not read
+/// the value back as one word.
+const REFUSED_IN_A_VALUE: &[char] = &['\'', '"', '\\'];
 
 /// Where each bench builds, under the root of the repository: `target/bench/<name>`, the folder
 /// each bench writes in its own record of how it is launched.
@@ -119,18 +120,19 @@ pub struct Asked {
     /// (`dev.build_time.failed_log_lines`, at least one): the end of a long output, never all
     /// of it.
     pub kept_lines: NonZeroUsize,
-    /// How long the run still reads the error stream once the bench ended
-    /// (`dev.bench.read_after_end_ms`): a program the bench left running, which holds the
-    /// stream, never holds the run.
-    pub after_end: Duration,
+    /// How the run looks whether the bench ended, and how long it still reads its error stream
+    /// once it was seen ended (`dev.bench.end_look_ms`, `dev.bench.read_after_end_ms`): a
+    /// program the bench left running, which holds the stream, never holds the run.
+    pub end: EndOfReading,
 }
 
 /// The variables the call gives a bench, `NAME=value` each, as names and values; refused (2) a
 /// word with no `=`, an empty name, a name that is not `T3DD_` then capitals, digits and `_`, a
 /// variable of the machine side (its setting has its own argument, named; compared without
-/// minding the case, as Windows reads variables), and a value that holds a line break, a quote or
-/// a backslash (it would not read back as one value from the line of the run, and the bench
-/// refuses it).
+/// minding the case, as Windows reads variables), and a value that holds a quote (`'`, `"`), a
+/// backslash or a character of control, a line break among them ([`REFUSED_IN_A_VALUE`]: the
+/// result would write it escaped in its JSON, where its personal paths could no longer be
+/// hidden, and the line of the run would not read it back as one value).
 pub fn given_variables(words: &[String]) -> Result<Vec<(String, String)>> {
     words
         .iter()
@@ -177,9 +179,12 @@ pub fn given_variables(words: &[String]) -> Result<Vec<(String, String)>> {
                     bench_runner::OWN_VARIABLE_PREFIX
                 ));
             }
-            if value.contains(REFUSED_IN_A_VALUE) {
+            if value.contains(REFUSED_IN_A_VALUE) || value.contains(char::is_control) {
                 return refused(
-                    "its value holds a line break, a quote or a backslash, which the bench refuses"
+                    "its value holds a quote, a backslash or a character of control (a line \
+                     break among them): the result would write it escaped in its JSON, where its \
+                     personal paths could no longer be hidden, and the line of the run would not \
+                     read it back as one value"
                         .to_owned(),
                 );
             }
@@ -248,22 +253,25 @@ impl Launch<'_> {
     /// personal paths of the variables are hidden as a result hides them; the file of the result
     /// is written from `"$HOME"` or the temporary folder of the system, so that it replays.
     pub fn line(&self) -> String {
-        let mut variables = String::new();
+        let mut line = String::new();
         for (name, value) in self.all_variables() {
-            variables.push_str(name);
-            variables.push(NAME_AND_VALUE);
-            variables.push_str(&bench_runner::shell_word(value));
-            variables.push(' ');
+            // The value alone is hidden, once written as a shell word (quoted whole when it holds
+            // a personal path): never a name, and never a mask a shell would read.
+            line.push_str(name);
+            line.push(NAME_AND_VALUE);
+            line.push_str(&crate::provenance::hidden_personal(
+                &bench_runner::shell_word(value),
+            ));
+            line.push(' ');
         }
-        let mut line = crate::provenance::hidden_personal(&variables);
         line.push_str(&process::replay_line(&self.words));
         if let Some((_, word)) = &self.output {
+            // Written to replay (`bench_runner::output_word`), never hidden after: hiding a
+            // user's name inside it would change the file the line names.
             line.push(' ');
             line.push_str(bench_runner::OUTPUT_OPTION);
             line.push(' ');
-            // An absolute file out of the home directory and of the temporary folder is
-            // written as it is: hidden, as a result hides its personal paths.
-            line.push_str(&crate::provenance::hidden_personal(word));
+            line.push_str(word);
         }
         line
     }
@@ -499,7 +507,7 @@ pub fn run(
         .stdout(Stdio::from(io::stderr()));
     events(RunEvent::Started { trial: asked.trial });
     let head = format!("{}{}", asked.bench, bench_runner::AFTER_THE_NAME);
-    let read = process::run_reading_errors(&mut command, asked.after_end, |lines| {
+    let read = process::run_reading_errors(&mut command, asked.end, |lines| {
         pass_on(lines, &head, asked.kept_lines, progress)
     });
     // The end is said whatever happened since the start, the run that could not end well too.
@@ -661,6 +669,7 @@ fn outcome(bench: &str, status: ExitStatus, said: &Said) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
+    use std::time::Duration;
 
     use super::*;
     use crate::test_support::TemporaryDirectory;
@@ -700,12 +709,15 @@ mod tests {
             machine: Vec::new(),
             variables: Vec::new(),
             kept_lines: NonZeroUsize::MIN,
-            after_end: AFTER_END,
+            end: END,
         }
     }
 
-    /// How long the runs of the tests still read once the bench ended.
-    const AFTER_END: Duration = Duration::from_millis(300);
+    /// How the runs of the tests look at their bench, and read once it ended.
+    pub(super) const END: EndOfReading = EndOfReading {
+        look_every: Duration::from_millis(20),
+        after_end: Duration::from_millis(300),
+    };
 
     /// What `pass_on` keeps of `text`, at most `most` lines of each part.
     fn kept(text: &str, most: usize) -> Result<Said> {
@@ -747,16 +759,19 @@ mod tests {
                 .text(),
             "error: could not compile"
         );
-        // The file of the result as its line writes it, but the line break: a space at its end
-        // is its own.
+        // The file of the result as its line writes it, the shell word of the bench, but the
+        // line break: a space at the end of the name is its own.
+        let root = Path::new(BENCH_TARGET);
+        let word = bench_runner::output_word(&root.join("x .json "), root, None);
         let ended = kept(
             &format!(
-                "tiny: wrote x\ntiny: {}bench/x .json \r\n",
+                "tiny: wrote x\ntiny: {}{word}\r\n",
                 bench_runner::RESULT_HEAD
             ),
             10,
         )?;
-        assert_eq!(ended.result.as_deref(), Some("bench/x .json "));
+        assert_eq!(ended.result.as_deref(), Some(word.as_str()));
+        assert!(word.ends_with(" '"), "{word}");
         Ok(())
     }
 
@@ -764,7 +779,7 @@ mod tests {
     /// the three benches that need one read are; a variable of the machine side is refused with
     /// the argument of its setting, whatever its case; an empty name, no `=`, another name (one
     /// that changes a build or where programs are found, a name in small letters), and a value
-    /// with a line break, a quote or a backslash are refused too.
+    /// with a quote, a backslash or a character of control are refused too.
     #[test]
     fn the_variables_of_a_bench_are_its_own() -> Result<()> {
         let words =
@@ -792,9 +807,12 @@ mod tests {
             ("DYLD_INSERT_LIBRARIES=x", "capitals, digits and _"),
             ("T3DD_head=x", "capitals, digits and _"),
             ("T3DD_A B=x", "capitals, digits and _"),
-            ("T3DD_A=a\nb", "line break"),
-            ("T3DD_A=it's", "a quote"),
-            ("T3DD_A=a\\b", "a backslash"),
+            ("T3DD_A=a\nb", "line"),
+            ("T3DD_A=a\tb", "control"),
+            ("T3DD_A=a\u{7}b", "control"),
+            ("T3DD_A=it's", "escaped in its JSON"),
+            ("T3DD_A=say \"x\"", "escaped in its JSON"),
+            ("T3DD_A=a\\b", "escaped in its JSON"),
         ] {
             let refused = given_variables(&words(&[word]));
             assert!(
@@ -936,6 +954,7 @@ mod tests {
 #[cfg(all(test, unix))]
 mod shell_tests {
     use std::fs::File;
+    use std::time::Duration;
 
     use super::tests::{BENCH, base, repository};
     use super::*;
@@ -1120,8 +1139,24 @@ mod shell_tests {
     /// the end of the bench decides, and the run answers once it read for its delay after it.
     #[test]
     fn a_program_the_bench_leaves_running_does_not_hold_the_run() -> Result<()> {
+        /// Stops, when the test ends, however it ends, the program the bench left running, by
+        /// the number it wrote: nothing is left behind.
+        struct LeftRunning(PathBuf);
+        impl Drop for LeftRunning {
+            fn drop(&mut self) {
+                // A program already ended, or a number not written, is nothing to stop.
+                if let Ok(number) = fs::read_to_string(&self.0) {
+                    let _stopped = Command::new("kill")
+                        .arg(number.trim())
+                        .stderr(Stdio::null())
+                        .status();
+                }
+            }
+        }
         let root = repository()?;
         let tools = TemporaryDirectory::create("bench-run-tools")?;
+        let number = tools.path().join("left-running.pid");
+        let _left_running = LeftRunning(number.clone());
         // Far longer than the run takes: it would hold a run that waited for the end of its
         // stream.
         let left_running = 30;
@@ -1129,7 +1164,10 @@ mod shell_tests {
             &tools,
             "cargo",
             &["tiny: measured"],
-            &format!("sleep {left_running} &\nexit 0"),
+            &format!(
+                "sleep {left_running} &\necho $! > '{}'\nexit 0",
+                number.display()
+            ),
         )?;
         let asked = asked(&root, &MachineGiven::default(), true)?;
         let started = std::time::Instant::now();
@@ -1141,6 +1179,26 @@ mod shell_tests {
             started.elapsed()
         );
         assert_eq!(events.last(), Some(&RunEvent::Ended(Ending::Exited(0))));
+        Ok(())
+    }
+
+    /// With no grace after the end, what the bench wrote before it ended is still given: its
+    /// last line names the file of its result.
+    #[test]
+    fn nothing_read_before_the_end_is_lost() -> Result<()> {
+        let root = repository()?;
+        let tools = TemporaryDirectory::create("bench-run-tools")?;
+        let result = format!("tiny: {}bench/x.json", bench_runner::RESULT_HEAD);
+        let cargo = fake_cargo(&tools, "cargo", &["tiny: measured", &result], "exit 0")?;
+        let asked = Asked {
+            end: EndOfReading {
+                after_end: Duration::ZERO,
+                ..super::tests::END
+            },
+            ..asked(&root, &MachineGiven::default(), true)?
+        };
+        let (ran, _) = run_with(&asked, &root, &tools, &cargo);
+        assert_eq!(ran?.result.as_deref(), Some("bench/x.json"));
         Ok(())
     }
 

@@ -84,26 +84,46 @@ pub fn run_reading<T>(
     })
 }
 
+/// How the error stream of a command is read once the command may have ended
+/// ([`run_reading_errors`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndOfReading {
+    /// How often the command is looked at while its stream says nothing: a short step, never
+    /// nothing, which bounds how late its end is seen.
+    pub look_every: Duration,
+    /// How long the stream is still read once the command was seen ended; nothing: what the
+    /// thread passed on already is given, then the reading ends.
+    pub after_end: Duration,
+}
+
 /// Runs `command` to its end, its standard input closed and its error stream given to `read` as
 /// it comes: what `read` gave, and the status the command ended with ([`run_stream`]). The end of
-/// the command decides: a thread reads the pipe and, once the command ended, the stream is read
-/// for `after_end` at most, so that a program it left running, which holds the stream, never
-/// holds the caller; the thread still held by such a program is left to it.
+/// the command decides: a thread reads the pipe; the command is looked at every
+/// `end.look_every` while the stream says nothing; once it was seen ended, the stream is still
+/// read for `end.after_end`, then what the thread passed on already is given, and the reading
+/// ends. A program the command left running, which holds the stream, never holds the caller;
+/// the thread still held by such a program is left to it. A thread the system does not give
+/// fails the call.
 pub fn run_reading_errors<T>(
     command: &mut Command,
-    after_end: Duration,
+    end: EndOfReading,
     read: impl FnOnce(StreamReader<'_>) -> Result<T>,
 ) -> Result<(T, ExitStatus)> {
     run_stream(command, |stream: ChildStderr, child| {
         let (sender, pieces) = mpsc::channel();
-        std::thread::spawn(move || pass_pieces(stream, &sender));
+        std::thread::Builder::new()
+            .spawn(move || pass_pieces(stream, &sender))
+            .map_err(|error| Error::Failed {
+                message: format!("the system gives no thread to read the error stream: {error}"),
+            })?;
         read(StreamReader {
             pieces,
             piece: Vec::new(),
             given: 0,
             child,
-            after_end,
+            end,
             ended_at: None,
+            closed_at: None,
         })
     })
 }
@@ -112,39 +132,57 @@ pub fn run_reading_errors<T>(
 /// that the end of the child, not only the end of the stream, ends the reading
 /// ([`run_reading_errors`]).
 pub struct StreamReader<'c> {
-    /// What the thread read, piece by piece; disconnected at the end of the stream.
-    pieces: Receiver<Vec<u8>>,
+    /// What the thread read, piece by piece, each with the instant it was read; disconnected at
+    /// the end of the stream.
+    pieces: Receiver<(Instant, Vec<u8>)>,
     /// The piece being read, and how much of it was given already.
     piece: Vec<u8>,
     given: usize,
     /// The child: looked at, never waited for here.
     child: &'c mut Child,
-    /// How long the stream is still read once the child ended.
-    after_end: Duration,
+    /// How the child is looked at, and how long the stream is read once it ended.
+    end: EndOfReading,
     /// When the child was seen ended.
     ended_at: Option<Instant>,
+    /// When the reading closed, `after_end` after the end: what the thread read until then is
+    /// still given, nothing read after.
+    closed_at: Option<Instant>,
 }
 
 impl StreamReader<'_> {
-    /// The next piece, or `None` at the end of the stream, or once the child ended `after_end`
-    /// ago with nothing more to read.
+    /// The next piece, or `None` at the end of the stream, or once the child was seen ended
+    /// `after_end` ago and every piece the thread passed on was given.
     fn next_piece(&mut self) -> io::Result<Option<Vec<u8>>> {
+        if let Some(closed) = self.closed_at {
+            // What the thread read before the close, and nothing after: a program that still
+            // writes never holds the reading.
+            return Ok(self
+                .pieces
+                .try_recv()
+                .ok()
+                .filter(|(read_at, _)| *read_at <= closed)
+                .map(|(_, piece)| piece));
+        }
         loop {
             if self.ended_at.is_none() && self.child.try_wait()?.is_some() {
                 self.ended_at = Some(Instant::now());
             }
             let wait = match self.ended_at {
-                Some(at) => match self.after_end.checked_sub(at.elapsed()) {
-                    Some(left) => left,
-                    // Ended long enough: what still holds the stream is not the child.
-                    None => return Ok(None),
+                Some(at) => match self.end.after_end.checked_sub(at.elapsed()) {
+                    Some(left) if !left.is_zero() => left,
+                    // Ended long enough: what still holds the stream is not the child. What
+                    // the thread read already is given first, then the reading ends.
+                    _ => {
+                        self.closed_at = Some(Instant::now());
+                        return self.next_piece();
+                    }
                 },
-                // Not seen ended yet: looked at again after as long, while the stream says
+                // Not seen ended yet: looked at again after a short step, while the stream says
                 // nothing.
-                None => self.after_end,
+                None => self.end.look_every,
             };
             match self.pieces.recv_timeout(wait) {
-                Ok(piece) => return Ok(Some(piece)),
+                Ok((_, piece)) => return Ok(Some(piece)),
                 Err(RecvTimeoutError::Disconnected) => return Ok(None),
                 Err(RecvTimeoutError::Timeout) => {}
             }
@@ -219,16 +257,18 @@ fn run_stream<S: ChildStream, T>(
 }
 
 /// Reads `stream` to its end, each piece the system gives passed to `sender`; stops early when
-/// no one reads any more. An error of the stream ends it as its end would.
-fn pass_pieces(stream: impl Read, sender: &Sender<Vec<u8>>) {
+/// no one reads any more. A read the system interrupts is read again; any other error of the
+/// stream ends it as its end would.
+fn pass_pieces(stream: impl Read, sender: &Sender<(Instant, Vec<u8>)>) {
     let mut stream = BufReader::new(stream);
     loop {
         let piece = match stream.fill_buf() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Ok([]) | Err(_) => return,
             Ok(piece) => piece.to_vec(),
         };
         stream.consume(piece.len());
-        if sender.send(piece).is_err() {
+        if sender.send((Instant::now(), piece)).is_err() {
             return;
         }
     }

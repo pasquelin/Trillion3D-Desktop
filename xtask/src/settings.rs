@@ -592,14 +592,29 @@ pub struct BenchSettings {
     pub noise_iqr_permille: u32,
 
     /// How long `dev.bench.run` still reads what a bench writes on its error stream once the
-    /// bench ended: a program the bench left running, which holds the stream, never holds the
-    /// run. Read by the tool alone, never by a bench nor a series.
+    /// bench was seen ended, before it gives what was read and answers: a program the bench left
+    /// running, which holds the stream, never holds the run. 0: what was read already is given,
+    /// and the run answers at once. Read by the tool alone, never by a bench nor a series.
     #[reflect(range(0..=u32::MAX), unit = "ms")]
     #[setting(default = 1_000, machine = none,
               origin = "reasoning: the last lines a bench writes are in the pipe when it ends, and passed on in far less than a second even on a loaded machine; what comes later is a program it left running, which the run does not wait for",
               sources = "project", writer = author)]
     pub read_after_end_ms: u32,
+
+    /// How often `dev.bench.run` looks whether the bench ended while its error stream says
+    /// nothing: how late the end of a bench whose stream a program it left running still holds
+    /// is seen, before the grace of `dev.bench.read_after_end_ms`. Never 0, which would look
+    /// without a pause. Read by the tool alone, never by a bench nor a series.
+    #[reflect(range(END_LOOK_LEAST..=u32::MAX), unit = "ms")]
+    #[setting(default = 100, machine = none,
+              origin = "reasoning: a look is one call to the system, nothing beside a bench that runs for minutes, and a tenth of a second is soon enough for a person waiting for the answer",
+              sources = "project", writer = author)]
+    pub end_look_ms: u32,
 }
+
+/// Setting bound (dev.bench.end_look_ms): the least step between two looks at a bench, a
+/// millisecond: a step of nothing would look without a pause.
+pub const END_LOOK_LEAST: u32 = 1;
 
 /// The settings of `dev.conformity.check`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]

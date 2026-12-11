@@ -166,7 +166,10 @@ impl BenchRunArgs {
             variables: crate::bench_run::given_variables(&self.variables)?,
             kept_lines: NonZeroUsize::new(build_time.shown_log_lines())
                 .unwrap_or(NonZeroUsize::MIN),
-            after_end: Duration::from_millis(u64::from(bench.read_after_end_ms)),
+            end: crate::process::EndOfReading {
+                look_every: Duration::from_millis(u64::from(bench.end_look_ms)),
+                after_end: Duration::from_millis(u64::from(bench.read_after_end_ms)),
+            },
         })
     }
 }
@@ -197,9 +200,10 @@ pub struct BenchRunResult {
     /// of the result written from `"$HOME"` when it is under the home directory.
     #[reflect(untrusted)]
     pub command: String,
-    /// The file of the result the bench wrote, as its last line names it: from the root of the
-    /// repository when it lies under it, its personal paths hidden otherwise; empty when no line
-    /// names one.
+    /// The file of the result the bench wrote, as its last line names it: a shell word, written as
+    /// a replayed command writes it (from the root of the repository when it lies under it, from
+    /// `"$HOME"` under the home directory, through the variable of the temporary folder under it,
+    /// otherwise absolute, its personal paths hidden, quoted); empty when no line names one.
     #[reflect(untrusted)]
     pub result: String,
 }
