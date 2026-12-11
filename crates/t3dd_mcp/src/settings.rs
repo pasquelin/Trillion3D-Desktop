@@ -70,7 +70,10 @@ impl ConfirmedClass {
     /// The class of effect: the class of its rank, [`Effect::ALL`] being the one list of the
     /// classes (checked at compile time below).
     pub const fn effect(self) -> Effect {
-        Effect::ALL[self as usize]
+        let Some(effect) = Effect::of_rank(self as usize) else {
+            panic!("each confirmed class is a class of effect, checked below")
+        };
+        effect
     }
 }
 
