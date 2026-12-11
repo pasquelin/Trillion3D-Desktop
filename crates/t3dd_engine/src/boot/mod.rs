@@ -39,7 +39,7 @@ use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{
     FileSettings, SETTING_COMMANDS, SettingsCatalog, SettingsSearch, SettingsService,
 };
-use t3dd_settings::file::{FileLimits, UserFilePlace};
+use t3dd_settings::file::{FileLimits, SettingsFileError, UserFilePlace};
 use t3dd_settings::{
     DeclIndex, DefaultContext, FactSet, FactValue, ParsedSettingsFile, RegistrySettings,
     SettingSetDecl, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry,
@@ -747,7 +747,7 @@ fn freeze(
         };
         let text = reader
             .text(&path)?
-            .ok_or_else(|| error::fact(format!("{path}: no such file")))?;
+            .ok_or_else(|| error::fact(SettingsFileError::not_found(&path).to_string()))?;
         let given = facts_of_text(&text, &path, registry.decl_index())?;
         machine.take_given(&given)?;
         let mut pushed = given;

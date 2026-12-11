@@ -197,8 +197,9 @@ impl SettingsFileError {
 
     /// The error of the file `path`, which does not exist: a reference not found
     /// (`command.not_found`), as for any object a command names; `setting.file_invalid` is kept
-    /// for a text that is there.
-    pub(crate) fn not_found(path: &StoragePath) -> Self {
+    /// for a text that is there. Public: the one writing of its text, which the start of the
+    /// engine says too when a file it is given is not there.
+    pub fn not_found(path: &StoragePath) -> Self {
         Self::NotFound {
             path: path.to_text().into_boxed_str(),
         }
