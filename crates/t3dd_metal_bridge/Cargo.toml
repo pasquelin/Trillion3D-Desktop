@@ -8,9 +8,9 @@ publish.workspace = true
 # The test binaries are those `[[test]]` names. `tests/common.rs` is the helpers of a device the
 # tests share, included by `#[path]` by those of `src/` and as a module by the binary of the
 # surface; `tests/main_thread_runner.rs` is the runner of the two binaries without the harness,
-# included as a module by each; `tests/fault_delay.rs` is the bound of the waits of the tests,
-# included by `#[path]` by `tests/common.rs` and as a module by the binary of the buttons of a
-# window; none is a binary of its own.
+# on `libtest-mimic`, included as a module by each; `tests/fault_delay.rs` is the bound of the
+# waits of the tests, included by `#[path]` by `tests/common.rs` and as a module by the binary of
+# the buttons of a window; none is a binary of its own.
 autotests = false
 
 # Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
@@ -145,6 +145,10 @@ objc2-foundation = { workspace = true, features = ["NSDate"] }
 objc2-app-kit = { workspace = true, features = ["NSAlert", "block2", "NSEvent", "NSGraphicsContext"] }
 winit = { workspace = true }
 t3dd_platform = { path = "../t3dd_platform" }
+# The reading of the arguments of the two test binaries without the harness, the choice, the run on
+# the main thread and the report of their tests (`tests/main_thread_runner.rs`; docs/design/gpu.md
+# amendment 55).
+libtest-mimic = { workspace = true }
 
 # The tests of the surface, without the harness: the calls of the presentation layer need the
 # main thread, and the harness runs each test on a thread of its own (docs/design/gpu.md §12).

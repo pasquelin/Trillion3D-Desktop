@@ -13,17 +13,16 @@
 //! Fault seen failing: the arming of the service by the present taken off (`arm_service_at` not
 //! called): no service point comes, the reserve of a present never comes back.
 //!
-//! Without a screen or an adapter at the floor the test says « skipped » and passes. Off the
-//! systems of Apple, or without the debug assertions (the barrier of the aids of the tests of the
-//! host of the modules), the binary says the test skipped, and passes.
+//! Without a screen or an adapter at the floor the test is said ignored, with the reason, and
+//! passes. Off the systems of Apple, or without the debug assertions (the barrier of the aids of
+//! the tests of the host of the modules), the binary says the test ignored, and passes.
 
 /// The name of the one test of the binary.
 const NAME: &str = "presents_alone_give_their_reserves_back";
 
-/// The `main` of the program where its test cannot run.
-#[cfg(not(all(debug_assertions, target_os = "macos")))]
-#[path = "common/fallback.rs"]
-mod fallback;
+use std::process::ExitCode;
+
+use libtest_mimic::{Arguments, Completion, Failed, Trial};
 
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
@@ -47,7 +46,7 @@ mod apple {
         ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServiceContext,
     };
     use t3dd_platform::test_support::{
-        WindowTestOutcome, WindowTestResult, check, run_once_on_main,
+        WindowTestOutcome, WindowTestResult, WindowTestRun, check, run_once_on_main,
     };
     use t3dd_settings::{FactSet, SettingSetValue};
     use t3dd_tasks::Scheduler;
@@ -305,18 +304,33 @@ mod apple {
         Ok(WindowTestOutcome::Passed(None))
     }
 
-    /// Runs the test; the code of the process.
-    pub(crate) fn run() -> i32 {
-        run_once_on_main(NAME, None, run_on_main)
+    /// Runs the test.
+    pub(crate) fn run() -> WindowTestRun {
+        run_once_on_main(None, run_on_main)
     }
 }
 
-fn main() {
-    #[cfg(all(debug_assertions, target_os = "macos"))]
-    std::process::exit(apple::run());
-    #[cfg(not(all(debug_assertions, target_os = "macos")))]
-    fallback::say_skipped(
-        NAME,
+/// Reads the arguments with `libtest-mimic` and runs the one test of the binary on the main thread
+/// (one thread of tests, the one that calls, whatever `--test-threads` says); the code of the
+/// process.
+fn main() -> ExitCode {
+    let mut arguments = Arguments::from_args();
+    arguments.test_threads = Some(1);
+    libtest_mimic::run(&arguments, vec![Trial::ignorable_test(NAME, ran)]).exit_code()
+}
+
+/// How the test ran, through the harness of a test of a window.
+#[cfg(all(debug_assertions, target_os = "macos"))]
+fn ran() -> Result<Completion, Failed> {
+    apple::run()
+        .map(|skipped| skipped.map_or(Completion::Completed, Completion::ignored_with))
+        .map_err(Failed::from)
+}
+
+/// Where the test cannot run: said ignored, with the reason.
+#[cfg(not(all(debug_assertions, target_os = "macos")))]
+fn ran() -> Result<Completion, Failed> {
+    Ok(Completion::ignored_with(
         "it runs only on the systems of Apple, with the debug assertions",
-    );
+    ))
 }

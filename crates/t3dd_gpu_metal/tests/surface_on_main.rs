@@ -13,21 +13,20 @@
 //!
 //! Without a screen or an adapter at the floor, or without an update of the display link while the
 //! window is not known visible (hidden by a screen asleep or locked, or no occlusion received yet,
-//! as for a window made on a locked screen), the test says "skipped", with the reason, and passes;
+//! as for a window made on a locked screen), the test is said ignored, with the reason, and passes;
 //! a window said visible by its last occlusion whose link gives no update fails it.
 //! Unlike the three other tests of a window, a machine where no loop of windows can be made fails
 //! it: the systems of Apple always give one to the main thread, so its absence is a fault of the
 //! run, never a machine without a screen.
 //! Off the systems of Apple, or without the debug assertions (the barrier of the aids of the tests
-//! it checks its facts with), the binary says the test skipped, and passes.
+//! it checks its facts with), the binary says the test ignored, and passes.
 
 /// The name of the one test of the binary.
 const NAME: &str = "display_link_drawable_is_held_when_not_presented";
 
-/// The `main` of the program where its test cannot run.
-#[cfg(not(all(debug_assertions, target_os = "macos")))]
-#[path = "common/fallback.rs"]
-mod fallback;
+use std::process::ExitCode;
+
+use libtest_mimic::{Arguments, Completion, Failed, Trial};
 
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
@@ -45,7 +44,8 @@ mod apple {
         GpuDevice, GpuSurface, MainThreadToken, TextureFormat,
     };
     use t3dd_platform::test_support::{
-        WindowTest, WindowTestOutcome, WindowTestResult, WithoutLoop, check, run_window_test,
+        WindowTest, WindowTestOutcome, WindowTestResult, WindowTestRun, WithoutLoop, check,
+        run_window_test,
     };
     use winit::application::ApplicationHandler;
     use winit::dpi::PhysicalSize;
@@ -297,10 +297,9 @@ mod apple {
         }
     }
 
-    /// Runs the test the arguments choose; the code of the process.
-    pub(crate) fn run() -> i32 {
+    /// Runs the test.
+    pub(crate) fn run() -> WindowTestRun {
         run_window_test(
-            NAME,
             None,
             WithoutLoop::Fails,
             &mut OnMain {
@@ -317,12 +316,27 @@ mod apple {
     }
 }
 
-fn main() {
-    #[cfg(all(debug_assertions, target_os = "macos"))]
-    std::process::exit(apple::run());
-    #[cfg(not(all(debug_assertions, target_os = "macos")))]
-    fallback::say_skipped(
-        NAME,
+/// Reads the arguments with `libtest-mimic` and runs the one test of the binary on the main thread
+/// (one thread of tests, the one that calls, whatever `--test-threads` says); the code of the
+/// process.
+fn main() -> ExitCode {
+    let mut arguments = Arguments::from_args();
+    arguments.test_threads = Some(1);
+    libtest_mimic::run(&arguments, vec![Trial::ignorable_test(NAME, ran)]).exit_code()
+}
+
+/// How the test ran, through the harness of a test of a window.
+#[cfg(all(debug_assertions, target_os = "macos"))]
+fn ran() -> Result<Completion, Failed> {
+    apple::run()
+        .map(|skipped| skipped.map_or(Completion::Completed, Completion::ignored_with))
+        .map_err(Failed::from)
+}
+
+/// Where the test cannot run: said ignored, with the reason.
+#[cfg(not(all(debug_assertions, target_os = "macos")))]
+fn ran() -> Result<Completion, Failed> {
+    Ok(Completion::ignored_with(
         "it runs only on the systems of Apple, with the debug assertions",
-    );
+    ))
 }

@@ -2,9 +2,10 @@
 //!
 //! The calls of the presentation layer need the main thread, and the standard harness runs each
 //! test on a thread of its own: this binary's `main` runs on the main thread of the process, and
-//! the runner the binaries without the harness share (`tests/main_thread_runner.rs`) chooses, runs
-//! and reports the tests; the context of a test here is the marker of the main thread. Without an
-//! adapter at the floor, a test of a device says "skipped", with the reason, and passes.
+//! the runner the binaries without the harness share (`tests/main_thread_runner.rs`) has
+//! `libtest-mimic` choose, run and report the tests there; each test receives the marker of the
+//! main thread. Without an
+//! adapter at the floor, a test of a device is said ignored, with the reason, and passes.
 //!
 //! Nothing is left on the screen: the views are never in a window, so nothing is shown; every
 //! view and surface ends with its test; no process is started; every wait has its bound, and the
@@ -28,6 +29,7 @@ mod apple {
     use core::num::{NonZeroU32, NonZeroUsize};
     use core::ptr::NonNull;
     use core::sync::atomic::{AtomicBool, Ordering};
+    use std::process::ExitCode;
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -434,14 +436,12 @@ mod apple {
 
     /// Runs the tests the arguments choose, each with the marker of the main thread; the code of
     /// the process.
-    pub(crate) fn run() -> i32 {
-        main_thread_runner::run(
-            "the tests of the surface",
-            &TESTS,
-            [],
-            |main, []| Ok(main),
-            |main, body| body(*main),
-        )
+    pub(crate) fn run() -> ExitCode {
+        let (arguments, []) = main_thread_runner::arguments(std::env::args(), []);
+        main_thread_runner::run(&arguments, &TESTS, |body| match MainThreadMarker::new() {
+            Some(main) => body(main),
+            None => Err("the tests of the surface run on the main thread".to_owned()),
+        })
     }
 
     /// A failure of a test, with the fixed text `what`, unless `holds`.
@@ -3744,7 +3744,10 @@ mod apple {
     }
 }
 
-fn main() {
-    #[cfg(target_os = "macos")]
-    std::process::exit(apple::run());
+#[cfg(target_os = "macos")]
+fn main() -> std::process::ExitCode {
+    apple::run()
 }
+
+#[cfg(not(target_os = "macos"))]
+fn main() {}

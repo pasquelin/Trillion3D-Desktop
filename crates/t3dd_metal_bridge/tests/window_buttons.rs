@@ -10,17 +10,18 @@
 //! the handle, never reading the pointer: the binary holds no `unsafe` (15.6). The frames are read
 //! by the test itself, never from the answer of the function alone.
 //!
-//! The runner the binaries without the harness share (`tests/main_thread_runner.rs`) chooses, runs
-//! and reports the tests; each test prints its notes (what AppKit did). Its two tests of allocation
-//! (the head held in full screen: a second call, and its signs) run under `--ignored`, as the step
-//! `bridge-alloc` runs them, without debug assertions (under which `objc2` allocates to check each
-//! message); being in full screen, they need `--shown` too. Its own flags are `--shown`, and the two defaults
+//! The runner the binaries without the harness share (`tests/main_thread_runner.rs`) has
+//! `libtest-mimic` choose, run and report the tests, on the main thread; each test prints its
+//! notes (what AppKit did). Its two tests of allocation (the head held in full screen: a second
+//! call, and its signs) run under `--ignored`, as the step `bridge-alloc` runs them, without debug
+//! assertions (under which `objc2` allocates to check each message); being in full screen, they
+//! need `--shown` too. Its own flags are `--shown`, and the two defaults
 //! of the system that simulate a language written from right to left without changing the session
 //! (`-AppleTextDirection YES -NSForceRightToLeftWritingDirection YES`), which AppKit reads itself
 //! from the arguments of the process (`docs/design/presentation.md` 15.9): the tests then read the
 //! buttons from the side the system started them from, the right edge. The context of a test
 //! is the session (the loop of events of winit and the marker of the main thread); without a
-//! screen, there is none, and every test of a window says "skipped" (the test of the arguments,
+//! screen, there is none, and every test of a window is said ignored (the test of the arguments,
 //! which opens no window, runs all the same).
 //!
 //! **The windows are hidden by default**: never shown, made by an application of the background
@@ -28,8 +29,8 @@
 //! nothing on the screen of the person working on the machine. The place of the buttons, their
 //! frames, the hit test, a resizing, the answer of the head out of full screen and what the search
 //! of AppKit for a button by its kind gives are read on a hidden window. The tests that need a
-//! window on the screen (the focus, a sheet, full screen, so every test of the head held) say
-//! "skipped" then; `--shown` shows the windows and runs them, a pass to make when the person at the
+//! window on the screen (the focus, a sheet, full screen, so every test of the head held) are said
+//! ignored then; `--shown` shows the windows and runs them, a pass to make when the person at the
 //! machine expects it; such a run first prints its head (the commit, the files changed, the machine
 //! and the command). Each window lives only for its test; every wait has its bound, and the bound
 //! is a failure.
@@ -51,9 +52,12 @@ mod fault_delay;
 mod apple {
     use core::ffi::c_void;
     use core::time::Duration;
+    use std::cell::RefCell;
     use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitCode;
     use std::time::Instant;
 
+    use libtest_mimic::Arguments;
     use objc2::MainThreadOnly;
     use objc2::rc::{Retained, Weak, autoreleasepool};
     use objc2::runtime::{NSObjectProtocol, Sel};
@@ -170,6 +174,7 @@ mod apple {
 
     /// The body of a test of this binary: one that receives the session (its windows), or one that
     /// opens no window and runs without it, even where the system sees no screen.
+    #[derive(Clone, Copy)]
     enum Body {
         WithSession(fn(&mut Session) -> Ran),
         Alone(fn() -> Ran),
@@ -177,16 +182,11 @@ mod apple {
 
     /// Every test of the binary; the two tests of allocation are those of the head held in full
     /// screen (run under `--ignored`, by the step `bridge-alloc`, without debug assertions).
-    const TESTS: [Test<Body>; 40] = [
+    const TESTS: [Test<Body>; 39] = [
         Test {
             name: "own_flags_leave_the_defaults_of_the_system_to_appkit",
             allocation: false,
             body: Body::Alone(own_flags_leave_the_defaults_of_the_system_to_appkit),
-        },
-        Test {
-            name: "skip_leaves_out_the_names_it_filters",
-            allocation: false,
-            body: Body::Alone(skip_leaves_out_the_names_it_filters),
         },
         Test {
             name: "system_buttons_follow_the_row",
@@ -4127,76 +4127,45 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
-    /// The choice of the runner on `arguments`, with `own_flags`.
-    fn chosen<const N: usize>(
-        arguments: &[&str],
-        own_flags: [&str; N],
-    ) -> Result<main_thread_runner::Choice<N>, String> {
-        main_thread_runner::choice(
-            arguments.iter().map(|&argument| argument.to_owned()),
-            own_flags,
+    /// The arguments of the runner on `given`, after the name of the binary, with [`OWN_FLAGS`].
+    fn given(given: &[&str]) -> (Arguments, [bool; 3]) {
+        main_thread_runner::arguments(
+            ["window_buttons"]
+                .iter()
+                .chain(given)
+                .map(|&argument| argument.to_owned()),
+            OWN_FLAGS,
         )
     }
 
     /// The two defaults of the system that simulate a language written from right to left are taken
-    /// with their values and left to AppKit, the filter after them kept; every other argument
-    /// unknown stays refused, and a binary that does not declare them refuses them. Fails if the
-    /// value of a default is taken as the filter (the run would then refuse the second value), or
-    /// if an argument of one dash that the binary does not declare passes.
+    /// out with their values and left to AppKit, the filter after them kept; `--shown` is taken
+    /// out, and the arguments of the harness around it are left to `libtest-mimic`. Fails if the
+    /// value of a default is taken as the filter (`libtest-mimic` would then refuse the second
+    /// value and end the process), or if an own flag is not seen.
     fn own_flags_leave_the_defaults_of_the_system_to_appkit() -> Ran {
-        let right_to_left = [
+        let (arguments, own) = given(&[
             "-AppleTextDirection",
             "YES",
             "-NSForceRightToLeftWritingDirection",
             "YES",
             "system_buttons_follow",
-        ];
-        let choice = chosen(&right_to_left, OWN_FLAGS)
-            .map_err(|refused| format!("`{refused}` refused with the right-to-left defaults"))?;
+        ]);
         check(
-            choice.filter.as_deref() == Some("system_buttons_follow"),
-            || format!("the filter read is {:?}", choice.filter),
+            arguments.filter.as_deref() == Some("system_buttons_follow"),
+            || format!("the filter read is {:?}", arguments.filter),
         )?;
-        check(choice.own == [false, true, true], || {
-            format!("the own flags read are {:?}", choice.own)
+        check(own == [false, true, true], || {
+            format!("the own flags read are {own:?}")
+        })?;
+        let (arguments, own) = given(&["--ignored", "--shown", "--skip", "by_hand::"]);
+        check(own == [true, false, false], || {
+            format!("the own flags read are {own:?}")
         })?;
         check(
-            chosen(&["-AppleLanguages", "(he)"], OWN_FLAGS).is_err(),
-            || "a default of the system the binary does not declare passed".to_owned(),
+            arguments.ignored && arguments.skip == ["by_hand::"] && arguments.filter.is_none(),
+            || "the arguments of the harness around `--shown` are not read".to_owned(),
         )?;
-        check(chosen(&right_to_left, []).is_err(), || {
-            "a binary that declares no default of the system took one".to_owned()
-        })?;
-        Ok(Outcome::Passed)
-    }
-
-    /// `--skip` leaves out the tests whose name holds its filter, in its two forms and given more
-    /// than once, as the step `bridge-alloc` of `tools/check.sh` gives it, and keeps the others;
-    /// without its filter, it is refused. Fails if a test named by a `--skip` is taken, or one
-    /// named by none is left out.
-    fn skip_leaves_out_the_names_it_filters() -> Ran {
-        let test = |name: &'static str| main_thread_runner::Test {
-            name,
-            allocation: true,
-            body: (),
-        };
-        let choice = chosen(
-            &["--ignored", "--skip", "by_hand::", "--skip=slow_"],
-            OWN_FLAGS,
-        )
-        .map_err(|refused| format!("`{refused}` refused"))?;
-        check(!choice.takes(&test("table::by_hand::a_measure")), || {
-            "a test named by `--skip <filter>` taken".to_owned()
-        })?;
-        check(!choice.takes(&test("slow_wait")), || {
-            "a test named by `--skip=<filter>` taken".to_owned()
-        })?;
-        check(choice.takes(&test("table::kept")), || {
-            "a test named by no `--skip` left out".to_owned()
-        })?;
-        check(chosen(&["--skip"], OWN_FLAGS).is_err(), || {
-            "`--skip` without its filter taken".to_owned()
-        })?;
         Ok(Outcome::Passed)
     }
 
@@ -4313,7 +4282,7 @@ mod apple {
     /// a process starts: if one of [`TRACE_EXCEPTIONS`] is unset, the binary runs itself again,
     /// with the same arguments and those set (a value given by the person running it is kept),
     /// and takes the child's code; a child ended by a signal gives a failure, which it names.
-    pub(crate) fn traced() -> i32 {
+    pub(crate) fn traced() -> ExitCode {
         let unset = untraced();
         if unset.is_empty() {
             return run();
@@ -4322,7 +4291,7 @@ mod apple {
             Ok(binary) => binary,
             Err(error) => {
                 eprintln!("error: the binary is not found to run it traced: {error}");
-                return 1;
+                return ExitCode::FAILURE;
             }
         };
         match std::process::Command::new(binary)
@@ -4330,40 +4299,80 @@ mod apple {
             .envs(unset)
             .status()
         {
-            Ok(status) => status.code().unwrap_or_else(|| {
-                eprintln!(
-                    "error: the run traced ended by the signal {}",
-                    status
-                        .signal()
-                        .map_or_else(|| "unknown".to_owned(), |signal| signal.to_string())
-                );
-                1
-            }),
+            Ok(status) => match status.code() {
+                Some(code) => u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from),
+                None => {
+                    eprintln!(
+                        "error: the run traced ended by the signal {}",
+                        status
+                            .signal()
+                            .map_or_else(|| "unknown".to_owned(), |signal| signal.to_string())
+                    );
+                    ExitCode::FAILURE
+                }
+            },
             Err(error) => {
                 eprintln!("error: the binary is not run again traced: {error}");
-                1
+                ExitCode::FAILURE
             }
         }
     }
 
+    /// The session of the run: whether its windows are shown, and the session once made, by the
+    /// first test that needs one (none without a screen), or why it could not be made.
+    struct SessionSlot {
+        shown: bool,
+        made: Option<Result<Option<Session>, String>>,
+    }
+
+    thread_local! {
+        /// The session of the run, on the main thread: a test of `libtest-mimic` is a closure that
+        /// may go to another thread, so it cannot hold the session, which stays on this one.
+        static SESSION: RefCell<SessionSlot> = const {
+            RefCell::new(SessionSlot {
+                shown: false,
+                made: None,
+            })
+        };
+    }
+
+    /// Runs `test` with the session of the run, made if it is the first to need it; without a
+    /// screen, it is said ignored.
+    fn with_session(test: fn(&mut Session) -> Ran) -> Ran {
+        SESSION.with_borrow_mut(|slot| {
+            let shown = slot.shown;
+            let made = slot.made.get_or_insert_with(|| {
+                let main = MainThreadMarker::new()
+                    .ok_or("the tests of the buttons of a window run on the main thread")?;
+                session(main, shown)
+            });
+            match made {
+                Ok(Some(session)) => test(session),
+                Ok(None) => Ok(Outcome::Skipped(NO_SCREEN)),
+                Err(error) => Err(error.clone()),
+            }
+        })
+    }
+
     /// Runs the tests the arguments choose, each with the session if it needs one (without a
-    /// screen, those say "skipped"), in this process.
-    fn run() -> i32 {
-        main_thread_runner::run(
-            "the tests of the buttons of a window",
-            &TESTS,
-            OWN_FLAGS,
-            |main, [shown, _, _]| session(main, shown),
-            |session, body| match (body, session) {
-                (Body::Alone(test), _) => test(),
-                (Body::WithSession(test), Some(session)) => test(session),
-                (Body::WithSession(_), None) => Ok(Outcome::Skipped(NO_SCREEN)),
-            },
-        )
+    /// screen, those are said ignored), in this process; the code of the process. The session goes
+    /// before the process ends, on the main thread.
+    fn run() -> ExitCode {
+        let (arguments, [shown, _, _]) = main_thread_runner::arguments(std::env::args(), OWN_FLAGS);
+        SESSION.with_borrow_mut(|slot| slot.shown = shown);
+        let code = main_thread_runner::run(&arguments, &TESTS, |body| match body {
+            Body::Alone(test) => test(),
+            Body::WithSession(test) => with_session(test),
+        });
+        drop(SESSION.with_borrow_mut(|slot| slot.made.take()));
+        code
     }
 }
 
-fn main() {
-    #[cfg(target_os = "macos")]
-    std::process::exit(apple::traced());
+#[cfg(target_os = "macos")]
+fn main() -> std::process::ExitCode {
+    apple::traced()
 }
+
+#[cfg(not(target_os = "macos"))]
+fn main() {}
