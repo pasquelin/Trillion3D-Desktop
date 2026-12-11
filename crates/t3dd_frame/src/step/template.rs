@@ -1361,8 +1361,9 @@ mod tests {
     use t3dd_tasks::OrderConstraint;
 
     use super::{StepSystem, StepTarget, StepTemplate};
-    use crate::family::{Families, FamilyCadence, StepQuota, declare_test_family};
+    use crate::family::{Families, FamilyCadence, StepQuota};
     use crate::step::tests::{Outcome, scheduler, world};
+    use crate::test_support::declare_test_family;
 
     /// A member of the family of several passes of the test.
     #[system(module = "frame_test", family = "frame_test_passes")]

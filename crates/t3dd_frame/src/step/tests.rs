@@ -57,11 +57,10 @@ use super::{
 };
 use crate::clock::{RateAnchor, SimClock, SimStep};
 use crate::conductor::{LotKind, TrackLot};
-use crate::family::{
-    Families, FamilyCadence, FamilyPasses, FamilyReads, FamilySteps, StepQuota, declare_test_family,
-};
+use crate::family::{Families, FamilyCadence, FamilyPasses, FamilyReads, FamilySteps, StepQuota};
 use crate::ring::FrameSlot;
 use crate::settings::{FrameFamilyBudgets, FrameFamilySettings};
+use crate::test_support::declare_test_family;
 use crate::track::DatedQueue;
 
 /// A value the system of the test reads.

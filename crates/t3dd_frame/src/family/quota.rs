@@ -830,9 +830,10 @@ mod tests {
     };
 
     use crate::clock::{SimClock, SimInstant};
-    use crate::family::{Families, FamilyCadence, StepQuota, declare_test_family};
+    use crate::family::{Families, FamilyCadence, StepQuota};
     use crate::step::tests::world;
     use crate::step::{StepSystem, StepTarget, StepTemplate};
+    use crate::test_support::declare_test_family;
 
     /// The nominal step of the test, at 120 steps a second.
     const STEP_NS: u64 = 8_333_333;

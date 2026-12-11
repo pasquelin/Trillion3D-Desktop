@@ -14,10 +14,11 @@ use t3dd_ecs::{
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::family::{
     FAMILY_BUDGET_DEFAULT_PERMILLE, FAMILY_BUDGET_PERMILLE, Families, FamilyCadence, FamilyPasses,
-    FamilySteps, StepQuota, SystemFamily, codes, declare_test_family,
+    FamilySteps, StepQuota, SystemFamily, codes,
 };
 use t3dd_frame::settings::FrameFamilySettings;
 use t3dd_frame::step::{StepSystem, StepTemplate};
+use t3dd_frame::test_support::declare_test_family;
 use t3dd_settings::{FieldIndex, SettingSetValue, SettingValue};
 
 use super::trial::{
