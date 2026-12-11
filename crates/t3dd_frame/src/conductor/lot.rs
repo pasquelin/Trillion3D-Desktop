@@ -318,7 +318,7 @@ pub struct MainServiceLoad {
     pub(crate) clock_waits: Vec<(TrackId, ClockWaits)>,
     /// The tracks the conductor removed since the last lot of the main track, in exchange for its
     /// own list when the lot leaves: node S2 takes their values out of the registry of the
-    /// settings (`track_removed`) before any birth, and leaves it empty (`frame.md` amendment 45).
+    /// settings (`track_removed`) before any birth, and leaves it empty (`frame.md` amendment 46).
     pub(crate) removed: Vec<TrackId>,
 }
 

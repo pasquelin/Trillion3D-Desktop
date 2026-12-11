@@ -4,7 +4,7 @@
 //! before its step 0, at the place reserved when the lot left; a refusal given back with the
 //! bundle, its place free again; the graphs a facade compiled for a track that plays, bound by
 //! S6 and installed between two of its lots; a track removed while the conductor runs
-//! (`docs/design/frame.md` amendment 45), once its lot is home, its place free for a birth.
+//! (`docs/design/frame.md` amendment 46), once its lot is home, its place free for a birth.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -556,7 +556,7 @@ fn authority_switch_never_loses_the_track() {
     });
 }
 
-/// A track removed while the conductor runs (`frame.md` amendment 45): the removal is accepted
+/// A track removed while the conductor runs (`frame.md` amendment 46): the removal is accepted
 /// by the lot of service of the main track, the track leaves the table once home, its slots of
 /// graph go back to the scheduler, the facade is told once, and the board of the state sees it
 /// gone.
@@ -618,7 +618,7 @@ fn holds_values_of(rig: &mut Rig, track: TrackId) -> bool {
 }
 
 /// A track whose lot of steps is out when its removal is accepted plays no lot more, and is
-/// removed once that lot is home (`frame.md` amendment 45).
+/// removed once that lot is home (`frame.md` amendment 46).
 #[test]
 fn a_track_in_flight_is_removed_once_home() {
     within_alone(|| {
@@ -721,7 +721,7 @@ fn a_track_in_flight_is_removed_once_home() {
 }
 
 /// The main track is never removed, nor a track the table does not hold: both refused by their
-/// code, the table as it was (`frame.md` amendment 45).
+/// code, the table as it was (`frame.md` amendment 46).
 #[test]
 fn the_main_track_is_never_removed() {
     within(|| {
@@ -753,7 +753,7 @@ fn the_main_track_is_never_removed() {
 }
 
 /// The place of a track removed is free: a birth takes it again, with graphs and values of its
-/// own (`frame.md` amendment 45).
+/// own (`frame.md` amendment 46).
 #[test]
 fn a_place_removed_is_born_again() {
     within(|| {
@@ -781,7 +781,7 @@ fn a_place_removed_is_born_again() {
 }
 
 /// A call sent to a track whose removal is accepted, waiting in its queue when the track goes,
-/// is answered that no track is open (`frame.md` amendment 45): never left without an answer.
+/// is answered that no track is open (`frame.md` amendment 46): never left without an answer.
 #[test]
 fn a_call_to_a_track_being_removed_is_answered() {
     within(|| {
@@ -811,6 +811,79 @@ fn a_call_to_a_track_being_removed_is_answered() {
                 .as_ref()
                 .is_some_and(|error| error.code() == t3dd_command::codes::NOT_FOUND)),
             "{answer:?}"
+        );
+    });
+}
+
+/// While set, the one worker of service of the test is held: the leavings of a track removed
+/// wait behind it.
+static SERVICE_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A track born just after a removal never has its table of commands closed by the leavings of
+/// the track removed, let go late: the place of the track removed stays reserved until they are
+/// let go, so no birth takes it before (`frame.md` amendment 46).
+#[test]
+fn a_track_born_after_a_removal_is_never_closed_by_it() {
+    within_alone(|| {
+        let (mut rig, mut facade, track, registry) = born_of();
+        let start = rig.conductor.time();
+        // The one worker of service held: the leavings of the track removed wait.
+        let held = Lift::holding(&SERVICE_HELD);
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mark = Arc::clone(&entered);
+        let posted = rig.scheduler.spawn_boxed(
+            t3dd_tasks::Band::Service,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(move |_context| {
+                mark.store(true, std::sync::atomic::Ordering::Release);
+                crate::l2_common::hold_while(&SERVICE_HELD);
+            }),
+        );
+        assert!(posted.is_ok());
+        wait_for("the worker of service held", || {
+            entered.load(std::sync::atomic::Ordering::Acquire)
+        });
+        facade.removals.push(TrackRemoval::new(track));
+        rig.settle_with(&mut facade, start);
+        assert_eq!(facade.removed, vec![track]);
+        // A birth at the next lot of the main track.
+        facade.back.clear();
+        facade.births.push(birth(&rig, &registry, None));
+        rig.settle_with(&mut facade, start.saturating_add(NanoDuration(STEP_120)));
+        let born = facade
+            .back
+            .iter()
+            .flat_map(|bundle| &bundle.births)
+            .find_map(|birth| birth.place);
+        let Some(born) = born else {
+            panic!("the birth came back with its place");
+        };
+        // The leavings let go now, behind the hold; a probe posted after them says when.
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let probe = Arc::clone(&done);
+        assert!(
+            rig.scheduler
+                .spawn_boxed(
+                    t3dd_tasks::Band::Service,
+                    t3dd_tasks::TaskTraits::default(),
+                    Box::new(
+                        move |_context| probe.store(true, std::sync::atomic::Ordering::Release)
+                    ),
+                )
+                .is_ok()
+        );
+        drop(held);
+        wait_for("the leavings let go", || {
+            done.load(std::sync::atomic::Ordering::Acquire)
+        });
+        // The track born keeps its table: a call to it waits for its boundary.
+        let ticket = registry.call(
+            &mut super::global::calls_source(),
+            t3dd_command::CallRequest::json("tally.digit.add", r#"{"digit": 1}"#).on(born),
+        );
+        assert!(
+            matches!(ticket, t3dd_command::CallTicket::Queued(_)),
+            "the table of the track born {born} is open (the track removed was {track})"
         );
     });
 }

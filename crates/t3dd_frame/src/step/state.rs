@@ -219,16 +219,22 @@ impl TrackBoundary {
         drop(source);
         let compared_at = world.version();
         let (budget, play_limits) = (reader.read)(world, rate);
-        let commands = registry
-            .open_track(track, &play_limits)
-            .map_err(|error| error.0)?;
+        let commands = match registry.open_track(track, &play_limits) {
+            Ok(commands) => commands,
+            Err(error) => {
+                self.close_for_good(world);
+                return Err(error.0);
+            }
+        };
         if let Err(error) = world
             .insert_resource(BoundaryReads::new(&commands))
             .and_then(|()| world.insert_resource(BoundaryDeadline::default()))
         {
-            // The table opened at the registry closes with the refusal: no call waits for a
-            // boundary that will never read it.
+            // The table opened at the registry closes with the refusal, and so does the table
+            // opened before, a boundary opened again: no call waits for a boundary that will
+            // never read it.
             registry.close_track_for_good(commands, None);
+            self.close_for_good(world);
             return Err(errors::of_code(
                 error.code(),
                 "the table of the reads of the boundary",
@@ -290,7 +296,7 @@ impl TrackBoundary {
     }
 
     /// Closes the table of the commands of the track for good, its track removed
-    /// (`docs/design/frame.md` amendment 45): every call it holds, every call still in its
+    /// (`docs/design/frame.md` amendment 46): every call it holds, every call still in its
     /// inbound queue and every read of `world` still pending answers that no track is open, the
     /// reads finished go out (`Registry::close_track_for_good`). Nothing for a track whose graph
     /// of steps plays no command. Off the frame and off the thread of the conductor: it

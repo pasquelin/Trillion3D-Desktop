@@ -1101,7 +1101,7 @@ fn a_change_at_the_same_version_is_seen() -> Outcome {
 
 /// A boundary its world refuses to open — the deadline of its reads not declared — leaves no
 /// table open at the registry: a call to its track is refused at the gate, never left in a queue
-/// no boundary reads (`docs/design/frame.md` amendment 45).
+/// no boundary reads (`docs/design/frame.md` amendment 46).
 #[test]
 fn a_boundary_its_world_refuses_leaves_no_table_open() -> Outcome {
     static WITHOUT_DEADLINE: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {

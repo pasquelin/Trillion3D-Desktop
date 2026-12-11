@@ -158,7 +158,8 @@ impl TrackTable {
         );
         Self {
             tracks: Vec::with_capacity(initial),
-            reserved: Vec::new(),
+            // A place reserved per place of the table at most: never grown but with the table.
+            reserved: Vec::with_capacity(initial),
             live: 0,
             limit,
             groups: Vec::new(),
@@ -236,6 +237,27 @@ impl TrackTable {
             let _ = self.reserved.swap_remove(at);
             self.live -= 1;
         }
+    }
+
+    /// Gives the list of the places reserved the room of every place of the table, so that
+    /// keeping a place (`vacate`) allocates nothing: called off the steady state, as the table
+    /// grows.
+    pub(crate) fn reserve_place_room(&mut self) {
+        let room = self.tracks.capacity().saturating_sub(self.reserved.len());
+        self.reserved.reserve_exact(room);
+    }
+
+    /// Removes the track `id` and keeps its place reserved, still counted against the limit:
+    /// given to no other track until it is released (`release`), once what the track leaves is
+    /// let go (`docs/design/frame.md` amendment 46). Its group, if any, is dissolved. Nothing
+    /// allocated: the reserved places have the room of the table.
+    pub fn vacate(&mut self, id: TrackId) -> Option<SimTrack> {
+        let mut track = self.tracks.get_mut(usize::from(id.to_raw()))?.take()?;
+        self.reserved.push(id);
+        if let Some(group) = track.group.take() {
+            self.dissolve_group(group);
+        }
+        Some(track)
     }
 
     /// Removes the track `id`; its group, if any, is dissolved, and the other tracks of

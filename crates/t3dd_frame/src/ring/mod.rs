@@ -622,7 +622,7 @@ impl FrameRing {
     }
 
     /// Whether no slot of the ring is out in an image: with the lot of its track home, every slot
-    /// is in the ring, and the ring may go with its track (`frame.md` amendment 45).
+    /// is in the ring, and the ring may go with its track (`frame.md` amendment 46).
     pub(crate) fn nothing_out(&self) -> bool {
         self.out.is_empty()
     }

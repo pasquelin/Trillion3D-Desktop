@@ -94,7 +94,7 @@ pub struct ServiceBundle {
     /// The tracks to be born at node S2, in this order: only in the lot of the main track.
     pub births: Vec<TrackBirth>,
     /// The tracks asked to be removed: only in the lot of the main track, where the conductor
-    /// accepts or refuses each as the lot leaves (`frame.md` amendment 45).
+    /// accepts or refuses each as the lot leaves (`frame.md` amendment 46).
     pub removals: Vec<TrackRemoval>,
     /// The facade's load: its modules live in a crate above this one, so the lot carries
     /// them without naming their type.
@@ -136,7 +136,7 @@ impl core::fmt::Debug for ServiceBundle {
 }
 
 /// A track asked to be removed, as the facade hands it to the lot of service of the main track
-/// (`frame.md` amendment 45): the conductor accepts it as the lot leaves — no lot of the track
+/// (`frame.md` amendment 46): the conductor accepts it as the lot leaves — no lot of the track
 /// leaves any more, and the track is removed once its lot and its slots are home, which
 /// `ServiceSource::track_removed` says — or writes why it refused it. A removal handed to another
 /// lot is neither accepted nor refused: it goes back as it came.
@@ -193,7 +193,7 @@ pub trait ServiceSource {
         let _ = track;
     }
 
-    /// The track `track` was removed (`frame.md` amendment 45): its world is let go on a worker of
+    /// The track `track` was removed (`frame.md` amendment 46): its world is let go on a worker of
     /// the background, its place is free. Once per track removed, at the cycle that removes it;
     /// nothing by default.
     fn track_removed(&mut self, track: TrackId) {
