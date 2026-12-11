@@ -1128,7 +1128,7 @@ mod tests {
 
     use super::*;
     use crate::change::step::next_test_time;
-    use crate::change::{NodeSet, VersionRange, WorldVersion};
+    use crate::change::{NodeSet, WorldVersion};
     use crate::deferred::SystemId;
     use crate::registry::frozen::TypeRegistry;
     use crate::registry::rules::{EcsRules, small_test_facts};
@@ -1203,10 +1203,7 @@ mod tests {
     /// Plays one step of `world`, adding a `Tick` in it when `tick` says so.
     fn play_step(world: &mut World, tick: bool) -> Result<(), EcsError> {
         let start = world.version().0.saturating_add(1);
-        let step = VersionRange {
-            start: WorldVersion(start),
-            end: WorldVersion(start.saturating_add(2)),
-        };
+        let step = crate::test_support::step_versions(start, 2);
         world.open_step(step, next_test_time(world))?;
         world.enter_node(WorldVersion(start.saturating_add(1)))?;
         if tick {
