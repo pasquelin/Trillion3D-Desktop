@@ -105,8 +105,12 @@ t3dd call window.status
   its own size (`window.system_refused`): a window never says a mode it does not have.
 - `window.list` gives the windows from `cursor` (the slot its previous answer gives in
   `next_cursor`, absent when no slot further held a window; a window may go in between, and a
-  next page be empty), at most `limit` of them (1 to 256). Each window says the display its mode names
-  (`display`) and the display the system gives it (`on_display`). A window being destroyed is no
+  next page be empty), at most `limit` of them (1 to 256). A window the loop is writing as the
+  list reads it is never left out: the page ends before it and `next_cursor` is its slot. A
+  `next_cursor` equal to the `cursor` asked (an empty page) means "retry after the next turn of
+  the loop", never the end of the list; `window.status` counts such a window among the windows.
+  A window being destroyed as the list reads it is not counted. Each window
+  says the display its mode names (`display`) and the display the system gives it (`on_display`). A window being destroyed is no
   longer listed nor read.
 - `window.destroy` answers the window as it was, from which `window.create` makes one equal in
   what it takes: its title, size, mode and display, frame and input of text. Its position, whether
@@ -166,7 +170,16 @@ once per batch. An event of the input allocates nothing and takes no lock. The d
 again only when a window changes display (its centre against the list kept, no call to the
 system), when its scale changes, when it shows again after being hidden, on a notice of the system
 where there is one, and at `window.display.reread`; a move or a resize within one display, or out
-of every display, reads nothing. While a start waits for a display, or a module on finds none, the loop reads them at each of its
+of every display, reads nothing. A read that finds the same list writes nothing; one that finds
+a change (a display plugged in or out, a cadence, a scale, a place, a size, or the high range,
+the headroom now comprised, which follows the brightness) raises the version of the list, which a
+reader on another thread compares in one load to the one it kept, and tells each module that shows
+images, so that it reads the list again then, never at rest; a change of the headroom now alone
+raises the version without telling the modules. Each thread that presents compares
+the version at each of its turns and reads the high range of its display again when it moved. A
+value of the high range the system gives as not a number is the same value from one read to the
+next, never a change.
+While a start waits for a display, or a module on finds none, the loop reads them at each of its
 passages that the system gives, and never wakes itself for it. A display keeps its identity as long as the system gives it one
 (macOS, X11, Wayland): two displays of the same model stay two; elsewhere (Windows, Android,
 iOS) its name says it, by a hash that stays the same from one version of the engine to the

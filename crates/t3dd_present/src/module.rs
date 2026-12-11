@@ -28,7 +28,7 @@ use t3dd_module::{
     HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
     PreparedModule, RunningModule, ServiceContext, StartOutput, StopContext, TopicEmitter,
 };
-use t3dd_platform::{WindowClient, WindowId};
+use t3dd_platform::{WindowClient, WindowId, WindowView};
 use t3dd_reflect::value_as;
 use t3dd_settings::{
     FieldBits, FieldIndex, ReloadTarget, SettingRef, SettingSetDecl, SettingSetValue, SettingValue,
@@ -186,6 +186,9 @@ pub struct PresentShared {
     /// The producer of the images the outputs show, asked when an output is added, made anew or
     /// let go, and when one is published anew (amendment 25 line 1).
     producer: Arc<ProducerSlot>,
+    /// The reads of the list of the displays `Life::pose_periods` made, for the tests.
+    #[cfg(test)]
+    pub(crate) display_reads: AtomicU64,
 }
 
 impl PresentShared {
@@ -204,6 +207,8 @@ impl PresentShared {
             service,
             handoff,
             producer: Arc::new(ProducerSlot::new(None)),
+            #[cfg(test)]
+            display_reads: AtomicU64::new(0),
         }
     }
 
@@ -275,10 +280,20 @@ struct Output {
     /// A restart after its failure posed by `present.output.run` and not applied yet: never
     /// posed twice.
     restart_posed: bool,
-    /// The cadence of fallback (`present.fallback_refresh_hz`) its period was last posed with by
-    /// `Life::pose_periods`; `None` until then, or once its shared state is made anew: no stage
-    /// is posed for it before.
-    period_with: Option<u32>,
+    /// What its period was last posed with by `Life::pose_periods`; `None` until then, or once
+    /// its shared state is made anew: no stage is posed for it before.
+    period_with: Option<PeriodKey>,
+}
+
+/// What the period of an output is posed from: the cadence of fallback
+/// (`present.fallback_refresh_hz`), the display of its window, and the version of the list of
+/// the displays it was read at (`DisplayListView::version`, amendment 29). The same again, the
+/// list is not read.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct PeriodKey {
+    fallback_hz: u32,
+    display: Option<t3dd_platform::DisplayKey>,
+    version: u64,
 }
 
 /// What follows a thread of presentation seen ended.
@@ -712,7 +727,10 @@ impl Life {
             return;
         };
         let posed = self.outputs.iter().all(|output| {
-            output.period_with == Some(wanted) || (output.lease.is_none() && output.stage.is_none())
+            output
+                .period_with
+                .is_some_and(|key| key.fallback_hz == wanted)
+                || (output.lease.is_none() && output.stage.is_none())
         });
         if posed {
             say_reloaded(
@@ -726,25 +744,47 @@ impl Life {
     /// Poses the period of each output: of the display its window is on, else of the fastest
     /// display read, else of `present.fallback_refresh_hz` (`fallback_hz`). Written into its
     /// shared state, in force at the next refresh of its stage and the next acquisition of its
-    /// thread: a stage never added again for it, no image lost (amendment 28). The displays are
-    /// read at each point of service, so that the period follows the display of the window and
-    /// its cadence; a period is written only when it changes, and the list is kept from one
-    /// service to the next (no allocation once as long as the displays). A list read while the
-    /// main thread writes it (the list before given, or none when that one cannot be read
-    /// either) poses nothing: every period and what it was posed with stay as they were, and the
-    /// service is asked again, so that an empty list never gives a window the cadence of
-    /// fallback. The display of each
-    /// window read from the list `follow_outputs` read; a window the list skipped (busy for a
-    /// moment) keeps the period it had, and `follow_outputs` asked the service again.
+    /// thread: a stage never added again for it, no image lost (amendment 28). The list of the
+    /// displays is read only when an output asks it (amendment 29): an output new or made anew, a
+    /// window on another display, another cadence of fallback, or a list whose version moved
+    /// since its period was posed (a display changed, its cadence comprised, under a window that
+    /// stays on it; the notice `displays_changed` asks the service then). Nothing changed, nothing
+    /// is read: one load of the version. A period is written only when it changes, and the list
+    /// is kept from one service to the next (no allocation once as long as the displays). A list
+    /// read while the main thread writes it (the list before given, or none when that one cannot
+    /// be read either) poses nothing: every period and what it was posed with stay as they were,
+    /// and the service is asked again, so that an empty list never gives a window the cadence of
+    /// fallback. The display of each window read from the list `follow_outputs` read; a window
+    /// the list skipped (busy for a moment) keeps the period it had, and `follow_outputs` asked
+    /// the service again.
     fn pose_periods(&mut self, client: &WindowClient) {
         if self.outputs.is_empty() {
             return;
         }
+        let fallback_hz = self.fallback_hz();
+        // Read before the list: a change written between the two is seen at the next service.
+        let version = client.displays().version();
+        let key_of = |view: &WindowView| PeriodKey {
+            fallback_hz,
+            display: view.on_display,
+            version,
+        };
+        let views = &self.views;
+        let asked = self.outputs.iter().any(|output| {
+            views
+                .iter()
+                .find(|view| view.id == output.window)
+                .is_some_and(|view| output.period_with != Some(key_of(view)))
+        });
+        if !asked {
+            return;
+        }
+        #[cfg(test)]
+        self.shared.display_reads.fetch_add(1, Ordering::Relaxed);
         if client.displays().read(&mut self.displays) {
             self.opener.request_service();
             return;
         }
-        let fallback_hz = self.fallback_hz();
         let fallback = Rate::whole(fallback_hz);
         for output in &mut self.outputs {
             let Some(view) = self.views.iter().find(|view| view.id == output.window) else {
@@ -754,7 +794,7 @@ impl Life {
             if output.shared.period() != period {
                 output.shared.set_period(period);
             }
-            output.period_with = Some(fallback_hz);
+            output.period_with = Some(key_of(view));
         }
     }
 
@@ -903,27 +943,29 @@ impl Life {
     }
 
     /// Follows the outputs: the leases answered read, the threads ended handled, the outputs of
-    /// windows gone let go.
+    /// windows gone let go. When the list skipped a window the loop was writing, each output
+    /// absent from it reads its window alone: busy, it is open and keeps its output and its
+    /// entry; any other answer (`window.stale_handle`) says it went, its output ended even while
+    /// another window is skipped. The service is asked again: a new window skipped has its output
+    /// at the next point of service.
     fn follow_outputs(&mut self, client: &WindowClient) {
         let now = self.clock.now();
         let mut views = core::mem::take(&mut self.views);
-        client.windows(&mut views);
+        let partial = client.windows(&mut views) > 0;
         views.retain(|view| view.created);
         let mut open = core::mem::take(&mut self.open);
         open.clear();
         open.extend(views.iter().map(|view| view.id));
-        // The list skips a window the loop was writing as it was read: such a window is open,
-        // never gone. Its output and its entry are kept, and the module looks again at the next
-        // point of service.
-        let mut busy = false;
-        for output in &self.outputs {
-            if !open.contains(&output.window) && still_open(&client.window(output.window)) {
-                open.push(output.window);
-                busy = true;
-            }
-        }
-        if busy {
+        // The list skipped a window the loop was writing as it was read: each output absent from
+        // it reads its window alone, kept when busy (open, never gone), ended otherwise; the
+        // module looks again at the next point of service. A full list: an absent window went.
+        if partial {
             self.opener.request_service();
+            for output in &self.outputs {
+                if !open.contains(&output.window) && still_open(&client.window(output.window)) {
+                    open.push(output.window);
+                }
+            }
         }
         let settings = &self.output;
         let opener = &self.opener;
