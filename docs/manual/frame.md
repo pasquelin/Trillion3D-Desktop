@@ -455,14 +455,16 @@ A host that runs the frame loop numbers the events of its topics itself, as a ho
 track does (see `settings-host.md`, "Following what changes"): an event emitted in a lot of
 service of a track (`setting.changed` after a write, a track born) is readable when that lot comes
 back; an event emitted elsewhere — by a step, by the scheduler, by a job that tells its progress,
-by a request for a confirmation — wakes the loop at rest, which numbers it at the end of its next
-cycle and launches no lot for it. Two such numberings are at least
-`engine.service_only.event_sort_interval_us` apart (a millisecond by default), the same setting as
-in a host without a track: a read with `wait_ms` waiting for such an event is answered within that
-interval, and an emitter faster than that never keeps the loop awake. What the last cycle of a run
-emitted is numbered as the run ends, and what the stop reads at its last look
-(`engine.stopped_on_panic`) before the host lets its registry go. A cycle that emitted nothing pays
-one read for all of this.
+by a request for a confirmation — is numbered at the end of the next cycle of the loop, which
+launches no lot for it. The loop is woken for it only when it would otherwise sleep longer than
+`event.sort_interval_us` (a millisecond by default, the same setting in every host) and no lot
+out wakes it on its return: in play, an emitter costs no cycle the loop does not make anyway; at
+rest, a read with `wait_ms` waiting for such an event is answered within that interval, and an
+emitter faster than that never keeps the loop awake. What a task the loop plays itself emits (with
+`task.service_workers` at 0) is numbered before the loop sleeps again. What was emitted between two
+runs is numbered as a run starts, what the last cycle of a run emitted as the run ends, and what
+the stop reads at its last look (`engine.stopped_on_panic`) before the host lets its registry go.
+A cycle that emitted nothing pays a read or two for all of this.
 
 ## Looking at it
 

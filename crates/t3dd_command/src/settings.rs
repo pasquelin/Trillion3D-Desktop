@@ -104,6 +104,9 @@ pub mod defaults {
     pub const EVENT_READ_LIMIT_MAX: u32 = 4096;
     /// Setting default (event.read_wait_max_ms): as `job.wait_max_ms`.
     pub const EVENT_READ_WAIT_MAX_MS: u32 = 50_000;
+    /// Setting default (event.sort_interval_us): the millisecond granularity of the timers of
+    /// tokio (`tokio::time::sleep`).
+    pub const EVENT_SORT_INTERVAL_US: u32 = 1_000;
     /// Setting default (confirmation.ttl_ms): the time a person reads a plan and answers.
     pub const CONFIRMATION_TTL_MS: u32 = 300_000;
     /// Setting default (confirmation.max_pending): a person decides a few requests at a time.
@@ -290,6 +293,12 @@ pub mod bounds {
     pub const EVENT_READ_WAIT_MAX_MS_LEAST: u32 = 0;
     /// Setting bound (event.read_wait_max_ms): under an hour, as `job.wait_max_ms`.
     pub const EVENT_READ_WAIT_MAX_MS_MOST: u32 = 3_599_000;
+    /// Setting bound (event.sort_interval_us): a tenth of the default, so that the interval
+    /// never falls to nothing.
+    pub const EVENT_SORT_INTERVAL_US_LEAST: u32 = 100;
+    /// Setting bound (event.sort_interval_us): a tenth of a second, the delay a person starts
+    /// to notice.
+    pub const EVENT_SORT_INTERVAL_US_MOST: u32 = 100_000;
     /// Setting bound (job.finished_kept): no end kept.
     pub const JOB_FINISHED_KEPT_LEAST: u32 = 0;
     /// Setting bound (job.finished_kept): the most ends kept.
@@ -459,6 +468,9 @@ pub struct CommandSettingsValues {
     pub event_read_limit_max: u32,
     /// `event.read_wait_max_ms`.
     pub event_read_wait_max_ms: u32,
+    /// `event.sort_interval_us`: the shortest time between two passes at rest of the sorter of a
+    /// host, read by the host at each such pass.
+    pub event_sort_interval_us: u32,
     /// `confirmation.ttl_ms`.
     pub confirmation_ttl_ms: u32,
     /// `confirmation.max_pending`.
@@ -524,6 +536,7 @@ impl CommandSettingsValues {
             event_read_limit: defaults::EVENT_READ_LIMIT,
             event_read_limit_max: defaults::EVENT_READ_LIMIT_MAX,
             event_read_wait_max_ms: defaults::EVENT_READ_WAIT_MAX_MS,
+            event_sort_interval_us: defaults::EVENT_SORT_INTERVAL_US,
             confirmation_ttl_ms: defaults::CONFIRMATION_TTL_MS,
             confirmation_max_pending: defaults::CONFIRMATION_MAX_PENDING,
             gesture_max_duration_ms: defaults::GESTURE_MAX_DURATION_MS,
@@ -671,6 +684,12 @@ impl CommandSettingsValues {
                 wide(self.event_read_wait_max_ms),
                 wide(b::EVENT_READ_WAIT_MAX_MS_LEAST),
                 wide(b::EVENT_READ_WAIT_MAX_MS_MOST),
+            ),
+            (
+                "event.sort_interval_us",
+                wide(self.event_sort_interval_us),
+                wide(b::EVENT_SORT_INTERVAL_US_LEAST),
+                wide(b::EVENT_SORT_INTERVAL_US_MOST),
             ),
             (
                 "confirmation.ttl_ms",
@@ -873,6 +892,7 @@ impl CommandSettingsChanged {
             event_read_limit,
             event_read_limit_max,
             event_read_wait_max_ms,
+            event_sort_interval_us,
             confirmation_ttl_ms,
             confirmation_max_pending,
             gesture_max_duration_ms,
@@ -949,6 +969,10 @@ impl CommandSettingsChanged {
             (
                 *event_read_wait_max_ms != after.event_read_wait_max_ms,
                 F::EventReadWaitMaxMs,
+            ),
+            (
+                *event_sort_interval_us != after.event_sort_interval_us,
+                F::EventSortIntervalUs,
             ),
             (
                 *confirmation_ttl_ms != after.confirmation_ttl_ms,
@@ -1063,6 +1087,8 @@ pub enum SettingField {
     EventReadLimitMax,
     /// `event.read_wait_max_ms`.
     EventReadWaitMaxMs,
+    /// `event.sort_interval_us`.
+    EventSortIntervalUs,
     /// `confirmation.ttl_ms`.
     ConfirmationTtlMs,
     /// `confirmation.max_pending`.
@@ -1266,6 +1292,7 @@ pub(crate) struct LiveSettings {
     pub(crate) event_read_limit: AtomicU32,
     pub(crate) event_read_limit_max: AtomicU32,
     pub(crate) event_read_wait_max_ms: AtomicU32,
+    pub(crate) event_sort_interval_us: AtomicU32,
     pub(crate) confirmation_ttl_ms: AtomicU32,
     pub(crate) confirmation_max_pending: AtomicU32,
     pub(crate) gesture_max_duration_ms: AtomicU32,
@@ -1306,6 +1333,7 @@ impl LiveSettings {
             event_read_limit: AtomicU32::new(0),
             event_read_limit_max: AtomicU32::new(0),
             event_read_wait_max_ms: AtomicU32::new(0),
+            event_sort_interval_us: AtomicU32::new(0),
             confirmation_ttl_ms: AtomicU32::new(0),
             confirmation_max_pending: AtomicU32::new(0),
             gesture_max_duration_ms: AtomicU32::new(0),
@@ -1401,6 +1429,11 @@ impl LiveSettings {
                 F::EventReadWaitMaxMs,
                 &self.event_read_wait_max_ms,
                 values.event_read_wait_max_ms,
+            ),
+            (
+                F::EventSortIntervalUs,
+                &self.event_sort_interval_us,
+                values.event_sort_interval_us,
             ),
             (
                 F::ConfirmationTtlMs,
@@ -1620,6 +1653,9 @@ mod tests {
         }),
         (SettingField::EventReadWaitMaxMs, |v| {
             v.event_read_wait_max_ms += 1
+        }),
+        (SettingField::EventSortIntervalUs, |v| {
+            v.event_sort_interval_us += 1
         }),
         (SettingField::ConfirmationTtlMs, |v| {
             v.confirmation_ttl_ms += 1

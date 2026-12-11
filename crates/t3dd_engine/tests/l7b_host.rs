@@ -3963,6 +3963,55 @@ fn a_host_with_a_conductor_sees_setting_changed_through_event_read() {
 /// only a read never served waits it whole.
 const EVENT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// A read of `topic` that waits on `registry`, for the events numbered after the newest of the
+/// topic now: its source, and when it was asked.
+fn a_read_waits(
+    registry: &Registry,
+    topic: &str,
+) -> Result<(t3dd_command::CallSource, std::time::Instant), String> {
+    let id = registry
+        .topic(topic)
+        .ok_or_else(|| format!("{topic} is declared"))?;
+    let after = registry.read_newest(&[id], 1).last;
+    let mut reader = interface_person();
+    let read = format!(
+        r#"{{"topics":["{topic}"],"after":{after},"wait_ms":{}}}"#,
+        EVENT_WAIT.as_millis()
+    );
+    let waiting = registry
+        .call(&mut reader, CallRequest::json("event.read", &read))
+        .ready();
+    if !waiting.is_some_and(|envelope| envelope.status == t3dd_command::Status::Pending) {
+        return Err(String::from("the read does not wait"));
+    }
+    Ok((reader, std::time::Instant::now()))
+}
+
+/// The answer of the read `reader` waits for, taken as soon as it comes, its patience spent at
+/// most (`Patience`): how long after `asked` it came, done with one event, before its deadline.
+fn served_with_one_event(
+    registry: &Registry,
+    (reader, asked): (&mut t3dd_command::CallSource, std::time::Instant),
+) -> Result<std::time::Duration, String> {
+    let mut patience = Patience::new();
+    loop {
+        if let Some(envelope) = registry.service_waits(reader).first() {
+            let answer = envelope_json(registry, envelope);
+            let events = answer["result"]["events"].as_array().map(Vec::len);
+            let waited = asked.elapsed();
+            return if answer["status"] == "done" && events == Some(1) && waited < EVENT_WAIT {
+                Ok(waited)
+            } else {
+                Err(format!("the read answered after {waited:?}: {answer}"))
+            };
+        }
+        if patience.spent(registry) {
+            return Err(format!("the read: not answered within {}", patience.said()));
+        }
+        std::thread::sleep(DRIVER_LOOK);
+    }
+}
+
 /// A read of `setting.changed` that waits, then a `setting.set` made after it, in a host with a
 /// conductor: the lot of the write sorts its event at its return, which serves the read with
 /// that event, well before its deadline (`core.md` amendments 64 point 5 and 66). Fault posed:
@@ -3975,45 +4024,45 @@ fn a_waiting_event_read_is_served_before_its_deadline_with_a_conductor() {
     driven(engine, lent, |lent| {
         let _kept = Heard::sorted_by_the_host(lent, &["setting.changed"])?;
         wait_until(lent, "the main track falls asleep", main_track_asleep)?;
-        let mut reader = interface_person();
-        let read = format!(
-            r#"{{"topics":["setting.changed"],"after":0,"wait_ms":{}}}"#,
-            EVENT_WAIT.as_millis()
-        );
-        let waiting = lent
-            .call(&mut reader, CallRequest::json("event.read", &read))
-            .ready();
-        if !waiting.is_some_and(|envelope| envelope.status == t3dd_command::Status::Pending) {
-            return Err(String::from("the read does not wait"));
-        }
-        let asked_at = std::time::Instant::now();
+        let (mut reader, asked) = a_read_waits(lent, "setting.changed")?;
         written_asleep(
             lent,
             "setting.set",
             r#"{"name":"command.list_limit","value":"2"}"#,
         )?;
-        loop {
-            let answered = lent.service_waits(&mut reader);
-            if let Some(envelope) = answered.first() {
-                let answer = envelope_json(lent, envelope);
-                let events = answer["result"]["events"].as_array().map(Vec::len);
-                let waited = asked_at.elapsed();
-                return if answer["status"] == "done" && events == Some(1) && waited < EVENT_WAIT {
-                    Ok(())
-                } else {
-                    Err(format!("the read answered after {waited:?}: {answer}"))
-                };
-            }
-            std::thread::sleep(DRIVER_LOOK);
-        }
+        served_with_one_event(lent, (&mut reader, asked)).map(drop)
     })
     .unwrap_or_else(|said| panic!("{said}"));
 }
 
+/// The waits of the conductor of `registry` that a wake ended, as `frame.status` says them.
+fn wakes_woken(registry: &Registry) -> Result<u64, String> {
+    let status =
+        answer(registry, "frame.status", "{}").ok_or_else(|| String::from("frame.status waits"))?;
+    count_of(&status["result"]["conductor"]["wakes_woken"])
+        .ok_or_else(|| format!("frame.status says its wakes: {status}"))
+}
+
+/// Emits one event of `topic` on `registry`, from the calling thread, out of any lot.
+fn emitted_out_of_a_lot(registry: &Registry, topic: &str) -> Result<(), String> {
+    let id = registry
+        .topic(topic)
+        .ok_or_else(|| format!("{topic} is declared"))?;
+    let _emitted = registry.emit(
+        id,
+        t3dd_command::MAIN_TRACK,
+        t3dd_base::TickIndex(0),
+        t3dd_command::InvocationId::NONE,
+        [1; t3dd_command::EVENT_PAYLOAD_WORDS],
+    );
+    Ok(())
+}
+
 /// An event emitted on another thread than the conductor's, out of any lot, while the conductor
-/// rests, wakes it, whose cycle sorts it at its end and launches no lot for it
-/// (`core.md` amendments 65 point 12 and 66). Fault posed: the wake of an emitter of events that
-/// wakes nothing → the conductor asleep never sorts the event, and the driver's patience fails.
+/// rests, wakes it — a wake ends its wait —, whose cycle sorts it at its end and launches no lot
+/// for it (`core.md` amendments 65 point 12 and 66). Fault posed: the wake of an emitter of
+/// events that wakes nothing → the conductor asleep never sorts the event, and the driver's
+/// patience fails.
 #[test]
 fn an_event_emitted_out_of_a_lot_wakes_the_conductor_without_a_lot() {
     let _alone = alone();
@@ -4021,19 +4070,10 @@ fn an_event_emitted_out_of_a_lot_wakes_the_conductor_without_a_lot() {
     let (engine, lent, _) = watched(&project, &[]);
     driven(engine, lent, |lent| {
         let mut heard = Heard::sorted_by_the_host(lent, &["job.progress"])?;
-        let topic = lent
-            .topic("job.progress")
-            .ok_or_else(|| String::from("job.progress is declared"))?;
         // At rest: the main track asleep, the conductor waking no more.
         let _waits = at_rest(lent)?;
-        let lots = main_track_count(lent, "service_lots")?;
-        let _emitted = lent.emit(
-            topic,
-            t3dd_command::MAIN_TRACK,
-            t3dd_base::TickIndex(0),
-            t3dd_command::InvocationId::NONE,
-            [1; t3dd_command::EVENT_PAYLOAD_WORDS],
-        );
+        let (lots, woken) = (main_track_count(lent, "service_lots")?, wakes_woken(lent)?);
+        emitted_out_of_a_lot(lent, "job.progress")?;
         let mut told = 0;
         wait_until(lent, "the event emitted out of a lot is sorted", |lent| {
             told += heard.since(lent, 1).len();
@@ -4044,6 +4084,39 @@ fn an_event_emitted_out_of_a_lot_wakes_the_conductor_without_a_lot() {
             return Err(format!(
                 "the event ran {} lots of service",
                 after.saturating_sub(lots)
+            ));
+        }
+        if wakes_woken(lent)? <= woken {
+            return Err(String::from("no wake ended the wait of the conductor"));
+        }
+        Ok(())
+    })
+    .unwrap_or_else(|said| panic!("{said}"));
+}
+
+/// Fixed (test): the longest interval between two passes at rest (`event.sort_interval_us`, its
+/// highest bound), so that a read served past it is seen.
+const LONGEST_SORT_INTERVAL_US: u64 = 100_000;
+
+/// At rest, an event emitted on another thread serves a read of its topic that waits within the
+/// interval between two passes at rest (`core.md` amendments 65 point 13 and 66): the conductor,
+/// which waits for a wake alone, is woken by the emitter. Fault posed: an emitter that never
+/// wakes a conductor waiting for a wake alone → the read answered at its deadline.
+#[test]
+fn a_waiting_event_read_at_rest_is_served_within_the_interval() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let interval = format!("--set=event.sort_interval_us={LONGEST_SORT_INTERVAL_US}");
+    let (engine, lent, _) = watched(&project, &[&interval]);
+    driven(engine, lent, |lent| {
+        let _kept = Heard::sorted_by_the_host(lent, &["job.progress"])?;
+        let _waits = at_rest(lent)?;
+        let (mut reader, asked) = a_read_waits(lent, "job.progress")?;
+        emitted_out_of_a_lot(lent, "job.progress")?;
+        let waited = served_with_one_event(lent, (&mut reader, asked))?;
+        if waited.as_micros() >= u128::from(LONGEST_SORT_INTERVAL_US) {
+            return Err(format!(
+                "the read served after {waited:?}, past the interval"
             ));
         }
         Ok(())

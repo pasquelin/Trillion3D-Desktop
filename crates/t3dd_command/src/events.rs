@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::CacheAligned;
-use t3dd_base::{TickIndex, TrackId};
+use t3dd_base::{NanoDuration, TickIndex, TrackId};
 use t3dd_collections::{BoundedQueue, FixedRecord, RingReader, SequencedRing};
 
 use crate::codes;
@@ -807,6 +807,15 @@ impl Registry {
     /// to sort without a lot the events another thread emitted. One atomic read.
     pub fn events_pending(&self) -> bool {
         self.events.pending.0.load(Ordering::SeqCst)
+    }
+
+    /// The shortest time between two passes at rest of the sorter of the host
+    /// (`event.sort_interval_us`), as the registry keeps it up to date: one relaxed read, made by
+    /// a pass that runs.
+    pub fn event_sort_interval(&self) -> NanoDuration {
+        NanoDuration::from_micros(u64::from(LiveSettings::get(
+            &self.live.event_sort_interval_us,
+        )))
     }
 
     /// Subscribes `source` to `topics`: the queue of a topic is allocated at its first

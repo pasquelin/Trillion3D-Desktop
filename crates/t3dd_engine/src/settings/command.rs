@@ -519,6 +519,16 @@ pub struct EventSettings {
               origin = "trillion3d: trillion3d-actions-et-mcp.md §3.6, the reason of job.wait_max_ms",
               sources = "project, user, session", writer = author)]
     pub read_wait_max_ms: u32,
+
+    /// The shortest time between two passes of the sorter of events at rest, in every host,
+    /// when another thread emits (a job that tells its progress at each turn): the host waits
+    /// for it, asleep, so that an emitter faster than a pass never keeps a core at work. A read
+    /// of events that waits is answered at most this long after its event.
+    #[reflect(range(b::EVENT_SORT_INTERVAL_US_LEAST..=b::EVENT_SORT_INTERVAL_US_MOST), unit = "us")]
+    #[setting(default = d::EVENT_SORT_INTERVAL_US, machine = none,
+              origin = "reasoning: the millisecond granularity of the timers of tokio (tokio::time::sleep)",
+              sources = "project, session", writer = author)]
+    pub sort_interval_us: u32,
 }
 
 /// The events of a read are at most its greatest read.
@@ -774,6 +784,7 @@ impl CommandCoreSettings {
             event_read_limit: self.event.read_limit,
             event_read_limit_max: self.event.read_limit_max,
             event_read_wait_max_ms: self.event.read_wait_max_ms,
+            event_sort_interval_us: self.event.sort_interval_us,
             confirmation_ttl_ms: self.confirmation.ttl_ms,
             confirmation_max_pending: self.confirmation.max_pending,
             gesture_max_duration_ms: self.gesture.max_duration_ms,

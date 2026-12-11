@@ -554,14 +554,91 @@ impl Refusal {
     }
 }
 
-/// The one sorter of the events of the host the facade holds, and the interval between two of
-/// its passes at rest as node S3 follows it.
+/// Fixed (structure): the word of a conductor that does not wait: its end of cycle, or its look
+/// before its next wait, sorts what an emitter raised.
+const NOT_WAITING: u64 = 0;
+
+/// Fixed (structure): the word of a conductor that waits for a wake alone.
+const WAITS_FOR_A_WAKE: u64 = u64::MAX;
+
+/// What an emitter of events on another thread than the conductor's reads to decide whether it
+/// wakes it (`docs/design/core.md` amendment 66): the conductor is woken only when it waits past
+/// the instant the events would wait an interval, and no lot in flight wakes it at its return;
+/// never while it does not wait. An emitter costs no cycle the conductor makes anyway.
+///
+/// Why no event waits for good. The conductor writes its wait (`waits`), then reads the mark
+/// « something waits for the sorter » (`HostSorter::wanted_by`); an emitter raises the mark,
+/// then reads the wait (`wake_needed`): all four in the one order of `SeqCst`. Either the
+/// conductor reads the mark raised, and does not wait past the pass; or the emitter reads the
+/// wait written, and wakes the conductor unless it ends within an interval of now.
+pub(crate) struct ConductorRest {
+    /// `NOT_WAITING`, also while a lot in flight wakes the conductor at its return; the end of
+    /// the wait of the conductor less `event.sort_interval_us`, in nanoseconds of the clock of
+    /// the host, while it waits until an instant; or `WAITS_FOR_A_WAKE`.
+    wake_past: AtomicU64,
+    /// The clock of the host, which the conductor reads.
+    clock: t3dd_base::MonotonicClock,
+    /// The wakes given for events, for the tests.
+    #[cfg(test)]
+    wakes: AtomicU64,
+}
+
+impl ConductorRest {
+    /// The rest of a conductor that does not wait, on `clock`.
+    pub(crate) fn new(clock: t3dd_base::MonotonicClock) -> Self {
+        Self {
+            wake_past: AtomicU64::new(NOT_WAITING),
+            clock,
+            #[cfg(test)]
+            wakes: AtomicU64::new(0),
+        }
+    }
+
+    /// The conductor waits until `until`, a lot in flight waking it at its return when
+    /// `a_return_wakes`; `interval` the shortest time between two passes at rest.
+    fn waits(&self, until: Option<Nanos>, a_return_wakes: bool, interval: NanoDuration) {
+        let word = match until {
+            _ if a_return_wakes => NOT_WAITING,
+            None => WAITS_FOR_A_WAKE,
+            Some(until) => until.0.saturating_sub(interval.0),
+        };
+        self.wake_past.store(word, Ordering::SeqCst);
+    }
+
+    /// The conductor waits no more.
+    fn awake(&self) {
+        // Release: a stale wait read by an emitter gives at most a wake too many.
+        self.wake_past.store(NOT_WAITING, Ordering::Release);
+    }
+
+    /// Whether an emitter that raised the mark wakes the conductor: it waits for a wake alone,
+    /// or past an interval from now. One atomic read while it does not wait, the clock read only
+    /// while it waits until an instant. Allocates nothing.
+    pub(crate) fn wake_needed(&self) -> bool {
+        let wake_past = self.wake_past.load(Ordering::SeqCst);
+        let needed = wake_past != NOT_WAITING
+            && (wake_past == WAITS_FOR_A_WAKE || wake_past > self.clock.now().0);
+        #[cfg(test)]
+        if needed {
+            self.wakes.fetch_add(1, Ordering::Relaxed);
+        }
+        needed
+    }
+
+    /// The wakes given for events so far.
+    #[cfg(test)]
+    pub(crate) fn wakes(&self) -> u64 {
+        self.wakes.load(Ordering::Relaxed)
+    }
+}
+
+/// The one sorter of the events of the host the facade holds, and what decides whether an
+/// emitter wakes the conductor.
 pub(crate) struct FacadeSorter {
     /// The sorter, and when its next pass at rest may come.
     pub(crate) sorter: HostSorter,
-    /// `engine.service_only.event_sort_interval_us`, in nanoseconds, as the sink of the
-    /// foundation deposits it.
-    pub(crate) interval_ns: Arc<AtomicU64>,
+    /// The wait of the conductor, as the emitters read it.
+    pub(crate) rest: Arc<ConductorRest>,
 }
 
 /// The facade's service source.
@@ -1347,18 +1424,30 @@ impl ServiceSource for FacadeServices {
     fn at_cycle_end(&mut self, now: Nanos) -> Option<Nanos> {
         let events = self.events.as_mut()?;
         let commands = &self.recipes.commands;
-        let interval_ns = &events.interval_ns;
-        // One atomic read when no event waits: what a cycle that emitted nothing pays. Relaxed:
-        // a value node S3 writes; a pass that reads the former one is one interval off.
-        match events.sorter.sort_at_rest(
-            commands,
-            || now,
-            || NanoDuration(interval_ns.load(Ordering::Relaxed)),
-        ) {
+        // One atomic read when no event waits: what a cycle that emitted nothing pays.
+        match events.sorter.sort_at_rest(commands, || now) {
             RestPass::Idle => None,
             RestPass::Waiting(due) => Some(due),
             // What another thread emitted during the pass waits for the end of its interval.
             RestPass::Sorted => events.sorter.next_at_rest(commands),
+        }
+    }
+
+    fn before_wait(&mut self, until: Option<Nanos>, a_return_wakes: bool) -> Option<Nanos> {
+        let events = self.events.as_ref()?;
+        let commands = &self.recipes.commands;
+        // The wait said first, then the mark read: an emitter that raised it after this read
+        // reads the wait, and wakes the conductor if it must (`ConductorRest`). What a task the
+        // conductor played on its own thread emitted, which woke nobody, is seen here.
+        events
+            .rest
+            .waits(until, a_return_wakes, commands.event_sort_interval());
+        events.sorter.wanted_by(commands)
+    }
+
+    fn after_wait(&mut self) {
+        if let Some(events) = self.events.as_ref() {
+            events.rest.awake();
         }
     }
 
@@ -1434,9 +1523,7 @@ mod tests {
 
     use super::super::births::WorldBirths;
     use super::super::pressure::PressureTimer;
-    use super::super::sink::{
-        CoreSink, TaskValues, WaitFollow, WaitOut, event_sort_interval_ns, post_retry_ns,
-    };
+    use super::super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
     use super::super::start::pass_counts;
     use super::super::tests::{answer, commands_of, launch_in, run_a_little};
     use super::super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
@@ -1863,9 +1950,6 @@ mod tests {
             journal_file: Arc::new(AtomicBool::new(false)),
             pressure: Arc::clone(pressure.out()),
             post_retry: Arc::clone(&post_retry),
-            event_sort_interval: Arc::new(AtomicU64::new(event_sort_interval_ns(
-                service.registry(),
-            ))),
             energy,
             upkeep: Arc::clone(&upkeep),
             wait: WaitFollow::new(
@@ -2066,12 +2150,21 @@ mod tests {
     /// An engine without a module started on a folder of its own, its main track never at rest;
     /// the folder, to remove at the end. Taken with the lock of the tests.
     fn engine_alone(name: &str) -> (super::super::LocalEngine, std::path::PathBuf) {
+        engine_with(name, &[IN_PLAY])
+    }
+
+    /// Fixed (test): the argument that keeps the main track of an engine of a test in play.
+    const IN_PLAY: &str = "--set=frame.idle.sleep=false";
+
+    /// An engine without a module started on a folder of its own with the arguments `more`;
+    /// the folder, to remove at the end. Taken with the lock of the tests.
+    fn engine_with(name: &str, more: &[&str]) -> (super::super::LocalEngine, std::path::PathBuf) {
         let folder =
             std::env::temp_dir().join(format!("t3dd-facade-{name}-{}", std::process::id()));
         let mut launch = launch_in(&folder, None);
         launch
             .arguments
-            .push("--set=frame.idle.sleep=false".to_owned());
+            .extend(more.iter().map(|argument| (*argument).to_owned()));
         let conductor = ConductorLaunch {
             present: &[],
             directory: &[],
@@ -3413,11 +3506,10 @@ mod tests {
                 .unwrap_or_else(|said| panic!("{said}"));
         let sorter = HostSorter::taken(&commands)
             .unwrap_or_else(|error| panic!("the sorter: {}", crate::error_text(&error)));
-        let interval = Arc::clone(&harness.sink.event_sort_interval);
-        let step = NanoDuration(interval.load(Ordering::Relaxed));
+        let step = commands.event_sort_interval();
         harness.services.events = Some(FacadeSorter {
             sorter,
-            interval_ns: interval,
+            rest: Arc::new(super::ConductorRest::new(commands.clock())),
         });
         let emit = || {
             commands.emit(
@@ -3453,6 +3545,203 @@ mod tests {
             heard.all(&commands, sorted).len(),
             sorted,
             "each pass numbered its event"
+        );
+    }
+
+    /// Fixed (test): the longest interval between two passes at rest (`event.sort_interval_us`,
+    /// its highest bound): longer than the period of a step, so that a conductor in play always
+    /// waits less than an interval.
+    const LONGEST_SORT_INTERVAL: &str = "--set=event.sort_interval_us=100000";
+
+    /// Fixed (test): how long the emitter of a test in play emits.
+    const EMITTING: Duration = Duration::from_millis(200);
+
+    /// Fixed (test): how long the emitter of a test in play waits between two events.
+    const EMIT_EVERY: Duration = Duration::from_millis(1);
+
+    /// In play, an emitter of events on another thread costs the conductor no cycle: the
+    /// conductor waits less than an interval at each of its waits, and sorts at its end of
+    /// cycle, so that no emitter wakes it (`core.md` amendment 66); every event is sorted all the
+    /// same. Fault posed: the emitter that wakes the conductor whenever it waits → woken for
+    /// events, a cycle each.
+    #[test]
+    fn an_emitter_in_play_wakes_the_conductor_for_no_cycle() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut engine, folder) =
+            engine_with("emitter-in-play", &[IN_PLAY, LONGEST_SORT_INTERVAL]);
+        let commands = commands_of(&engine);
+        let Some(topic) = commands.topic("job.progress") else {
+            panic!("the topic is declared");
+        };
+        let mut heard =
+            t3dd_command::test_support::Heard::sorted_by_the_host(&commands, &["job.progress"])
+                .unwrap_or_else(|said| panic!("{said}"));
+        let Some(rest) = engine
+            .running
+            .as_ref()
+            .and_then(|running| running.services.events.as_ref())
+            .map(|events| Arc::clone(&events.rest))
+        else {
+            panic!("the facade holds the sorter");
+        };
+        let emitter = {
+            let commands = Arc::clone(&commands);
+            std::thread::spawn(move || {
+                let began = Instant::now();
+                let mut emitted = 0;
+                while began.elapsed() < EMITTING {
+                    if commands.emit(
+                        topic,
+                        t3dd_command::MAIN_TRACK,
+                        t3dd_base::TickIndex(0),
+                        t3dd_command::InvocationId::NONE,
+                        [1; t3dd_command::EVENT_PAYLOAD_WORDS],
+                    ) {
+                        emitted += 1;
+                    }
+                    std::thread::sleep(EMIT_EVERY);
+                }
+                if let Some(ask) =
+                    t3dd_command::published::<crate::engine_commands::StopAsk>(&commands)
+                {
+                    let _first = ask.ask(crate::ExitCause::Asked);
+                }
+                emitted
+            })
+        };
+        let _run = engine
+            .run()
+            .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
+        let emitted = emitter
+            .join()
+            .unwrap_or_else(|_| panic!("the emitter ends"));
+        let woken = rest.wakes();
+        let sorted = heard.all(&commands, emitted).len();
+        let _report = engine.stop();
+        let _removed = std::fs::remove_dir_all(&folder);
+        assert_eq!(woken, 0, "the emitter woke the conductor in play");
+        assert_eq!(sorted, emitted, "every event emitted is sorted");
+    }
+
+    /// Fixed (test): how long a read of events of a test waits: far past the pass that serves it,
+    /// so that only a read never served waits it whole.
+    const EVENT_WAIT_MS: u64 = 10_000;
+
+    /// Whether the main track of the engine of `commands` sleeps, as `frame.status` says it.
+    fn main_asleep(commands: &t3dd_command::Registry) -> bool {
+        answer(commands, "frame.status", "{}").is_some_and(|status| {
+            status["result"]["tracks"]
+                .as_array()
+                .and_then(|tracks| tracks.first())
+                .is_some_and(|main| main["state"] == "asleep")
+        })
+    }
+
+    /// Without a worker of service, the conductor plays the tasks of the service itself, between
+    /// its cycle and its wait; what one of them emits on its thread — `task.workers.changed`, as
+    /// the pump of the scheduler tells it — wakes nobody: the conductor looks at the events once
+    /// more before it waits, and does not wait past their pass (`core.md` amendment 66). A read
+    /// of the topic that waits, the conductor at rest, is served with the event before its
+    /// deadline. Fault posed: no look at the events before the wait → the conductor waits for a
+    /// wake alone, the read answered at its deadline without its event; seen with the whole
+    /// suite of the crate, while this test alone may have its post wake the conductor once more
+    /// after the play. The look itself is proven by `a_due_of_the_facade_before_the_wait_skips_it`
+    /// (`t3dd_frame`).
+    #[test]
+    fn an_event_a_task_played_by_the_conductor_emits_is_sorted_before_it_waits() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut engine, folder) = engine_with("played-emits", &["--set=task.service_workers=0"]);
+        let commands = commands_of(&engine);
+        let Some(topic) = commands.topic("task.workers.changed") else {
+            panic!("the topic is declared");
+        };
+        let _kept = t3dd_command::test_support::Heard::sorted_by_the_host(
+            &commands,
+            &["task.workers.changed"],
+        )
+        .unwrap_or_else(|said| panic!("{said}"));
+        let Some((scheduler, wake)) = engine.running.as_ref().map(|running| {
+            (
+                Arc::clone(&running.scheduler),
+                running.conductor.wake_handle(),
+            )
+        }) else {
+            panic!("the engine runs");
+        };
+        let driver = {
+            let commands = Arc::clone(&commands);
+            std::thread::spawn(move || {
+                let bound = Duration::from_millis(EVENT_WAIT_MS);
+                let began = Instant::now();
+                while !main_asleep(&commands) && began.elapsed() < bound {
+                    std::thread::sleep(LOOK);
+                }
+                let mut reader = t3dd_command::test_support::interface_person();
+                let read = format!(
+                    r#"{{"topics":["task.workers.changed"],"after":0,"wait_ms":{EVENT_WAIT_MS}}}"#
+                );
+                let _waits = commands.call(
+                    &mut reader,
+                    t3dd_command::CallRequest::json("event.read", &read),
+                );
+                let asked = Instant::now();
+                // A task of the service, which no worker plays: the conductor, woken by a wake that
+                // asks no lot, plays it on its thread before its next wait.
+                let emitter = Arc::clone(&commands);
+                let posted = scheduler.spawn_boxed(
+                    t3dd_tasks::Band::Service,
+                    t3dd_tasks::TaskTraits::default(),
+                    Box::new(move |_context| {
+                        let _emitted = emitter.emit(
+                            topic,
+                            t3dd_command::MAIN_TRACK,
+                            t3dd_base::TickIndex(0),
+                            t3dd_command::InvocationId::NONE,
+                            [1; t3dd_command::EVENT_PAYLOAD_WORDS],
+                        );
+                    }),
+                );
+                wake.wake();
+                let answer = posted.ok().and_then(|_task| {
+                    loop {
+                        if let Some(envelope) = commands.service_waits(&mut reader).first() {
+                            break Some(t3dd_command::test_support::envelope_json(
+                                &commands, envelope,
+                            ));
+                        }
+                        // Past its deadline the read is answered all the same: past twice, never.
+                        if asked.elapsed() > bound.saturating_mul(2) {
+                            break None;
+                        }
+                        std::thread::sleep(LOOK);
+                    }
+                });
+                let waited = asked.elapsed();
+                if let Some(ask) =
+                    t3dd_command::published::<crate::engine_commands::StopAsk>(&commands)
+                {
+                    let _first = ask.ask(crate::ExitCause::Asked);
+                }
+                (answer, waited)
+            })
+        };
+        let _run = engine
+            .run()
+            .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
+        let (answer, waited) = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
+        let _report = engine.stop();
+        let _removed = std::fs::remove_dir_all(&folder);
+        let Some(answer) = answer else {
+            panic!("the task was refused, or the read never answered");
+        };
+        assert_eq!(
+            answer["result"]["events"].as_array().map(Vec::len),
+            Some(1),
+            "the read answered after {waited:?}: {answer}"
+        );
+        assert!(
+            waited < Duration::from_millis(EVENT_WAIT_MS),
+            "the read answered at its deadline: {waited:?}"
         );
     }
 

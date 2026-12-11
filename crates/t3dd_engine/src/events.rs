@@ -5,7 +5,7 @@
 //! apart; the end of the stop sorts what its last look told. A host without a track counts its
 //! passes at rest in its state; a host with a conductor sorts at rest at the end of each cycle.
 
-use t3dd_base::{EngineError, NanoDuration, Nanos};
+use t3dd_base::{EngineError, Nanos};
 use t3dd_command::{EventSorter, Registry};
 
 use crate::boot::error;
@@ -64,15 +64,14 @@ impl HostSorter {
 
     /// The pass at rest, without a lot, when it is due (`due_at_rest`): the events another
     /// thread emitted since the last pass numbered, and the endpoint woken for their readers; the
-    /// next pass at rest no sooner than `interval` after its end, `now` read again, so that an
-    /// emitter faster than a pass never keeps a core at work. It never sleeps. One atomic read
-    /// when no event waits, and one more, with the clock, while their pass is not due; `interval`
-    /// read only by a pass.
+    /// next pass at rest no sooner than `event.sort_interval_us` after its end, `now` read again,
+    /// so that an emitter faster than a pass never keeps a core at work. It never sleeps. One
+    /// atomic read when no event waits, and one more, with the clock, while their pass is not
+    /// due; the interval read from `commands` only by a pass.
     pub(crate) fn sort_at_rest(
         &mut self,
         commands: &Registry,
         now: impl Fn() -> Nanos,
-        interval: impl FnOnce() -> NanoDuration,
     ) -> RestPass {
         if !commands.events_pending() {
             return RestPass::Idle;
@@ -83,7 +82,7 @@ impl HostSorter {
             return RestPass::Waiting(due);
         }
         self.sort(commands);
-        self.next_at_rest = Some(now().saturating_add(interval()));
+        self.next_at_rest = Some(now().saturating_add(commands.event_sort_interval()));
         RestPass::Sorted
     }
 
@@ -92,5 +91,14 @@ impl HostSorter {
     /// which is due at once.
     pub(crate) fn next_at_rest(&self, commands: &Registry) -> Option<Nanos> {
         self.next_at_rest.filter(|_| commands.events_pending())
+    }
+
+    /// When the loop wants its pass at rest, read where it is about to sleep: `None` when no
+    /// event waits; the end of the interval while it runs; the origin of the clock, an instant
+    /// always past, when the pass is due now. One atomic read when no event waits.
+    pub(crate) fn wanted_by(&self, commands: &Registry) -> Option<Nanos> {
+        commands
+            .events_pending()
+            .then(|| self.next_at_rest.unwrap_or_default())
     }
 }

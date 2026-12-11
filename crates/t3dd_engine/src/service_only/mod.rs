@@ -348,9 +348,6 @@ pub struct ServiceOnlyLoop {
     /// emitted, the loop at rest what another thread emitted, and the stop what its last look
     /// told.
     pub(crate) sorter: HostSorter,
-    /// The shortest time between two passes of the sorter at rest,
-    /// `engine.service_only.event_sort_interval_us`.
-    pub(crate) event_sort_interval: NanoDuration,
 }
 
 /// Fixed (structure): a lot that applied no call.
@@ -508,7 +505,6 @@ impl ServiceOnlyLoop {
         let registry = self.lent.service.registry();
         let own = resolved::<ServiceOnlySettings>(registry, ServiceOnlySettings::DECL);
         self.lot_budget = NanoDuration::from_micros(own.lot_budget_us);
-        self.event_sort_interval = NanoDuration::from_micros(own.event_sort_interval_us);
         self.drain_retry = NanoDuration::from_micros(
             resolved::<EngineSettings>(registry, EngineSettings::DECL).post_retry_us,
         );
@@ -773,18 +769,14 @@ impl ServiceOnlyLoop {
     /// tells its progress, the gate that asks a confirmation), when their pass may come: the pass
     /// numbers them and wakes the endpoint for their readers; nothing else of a lot runs, so that
     /// an emitter in a burst costs passes of the sorter, never lots. Two passes at rest are at
-    /// least `engine.service_only.event_sort_interval_us` apart: before the end of that
+    /// least `event.sort_interval_us` apart: before the end of that
     /// interval, nothing here; the loop goes on deciding to sleep as ever (the stop looked at,
     /// the journal armed and drained) and sleeps until that end (`sleep_due`), so that an emitter
     /// faster than a pass never keeps a core at work (`docs/design/core.md` amendment 65). It
     /// never sleeps itself.
     fn sort_at_rest(&mut self) {
-        let (clock, interval) = (&self.clock, self.event_sort_interval);
-        if self
-            .sorter
-            .sort_at_rest(&self.commands, || clock.now(), || interval)
-            == RestPass::Sorted
-        {
+        let clock = &self.clock;
+        if self.sorter.sort_at_rest(&self.commands, || clock.now()) == RestPass::Sorted {
             // Relaxed: a count read by `engine.host.status` and the tests, ordering nothing.
             self.state.event_sorts.fetch_add(1, Ordering::Relaxed);
         }

@@ -351,6 +351,9 @@ impl LocalEngine {
             // The sorter sorts on this thread from now on: an emitter of the cycles of the
             // conductor wakes nothing, one of another thread wakes the conductor.
             running.commands.sort_on_this_thread();
+            // What was emitted between two runs, or since the start, is numbered now: it never
+            // waits for a cycle that may not come.
+            running.services.sort_events();
             let ran = running
                 .conductor
                 .run(&running.scheduler, &mut running.services);

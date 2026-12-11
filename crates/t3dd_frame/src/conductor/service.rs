@@ -231,16 +231,34 @@ pub trait ServiceSource {
         None
     }
 
-    /// The end of each cycle, on the conductor's thread, where it decides to sleep, `now` the
-    /// instant the cycle read: the facade does there what asks no lot — the events another thread
-    /// emitted, sorted by the one sorter of the host at most once an interval
-    /// (`docs/design/core.md` amendment 66) — and gives the instant by which it wants the next
-    /// cycle, which the deadline of the cycle takes when it is nearer; `None` when it wants none.
-    /// Nothing by default: one call.
+    /// The end of each cycle, on the conductor's thread, `now` the instant the cycle read: the
+    /// facade does there what asks no lot — the events another thread emitted, sorted by the one
+    /// sorter of the host at most once an interval (`docs/design/core.md` amendment 66) — and
+    /// gives the instant by which it wants the next cycle, which the deadline of the cycle takes
+    /// when it is nearer; `None` when it wants none. Nothing by default: one call.
+    ///
+    /// A conductor a host drives (`run_one_image`) calls it too, `now` the host's time, whose
+    /// origin is the host's: the instant it gives is then neither on the facade's clock nor
+    /// returned, and the host's loop, which calls at its next image, is what brings the next
+    /// pass. A facade that sorts at rest serves a conductor that owns its loop.
     fn at_cycle_end(&mut self, now: Nanos) -> Option<Nanos> {
         let _ = now;
         None
     }
+
+    /// The conductor is about to wait, on its thread, until `until` (`None`: until a wake), every
+    /// other look made; `a_return_wakes`: a lot in flight wakes it at its return. The facade says
+    /// the wait to who may wake the conductor, then looks at its own work once more and gives the
+    /// instant by which it wants the next cycle — at or before now, the conductor does not wait
+    /// —; `None` when it wants none. Each call is followed by `after_wait`. Nothing by default:
+    /// one call.
+    fn before_wait(&mut self, until: Option<Nanos>, a_return_wakes: bool) -> Option<Nanos> {
+        let _ = (until, a_return_wakes);
+        None
+    }
+
+    /// The wait `before_wait` was told of ended, or was skipped. Nothing by default.
+    fn after_wait(&mut self) {}
 }
 
 /// A facade with nothing to serve: a host without modules, the tests.
