@@ -6,7 +6,6 @@
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
-use t3dd_settings::test_support::name_key;
 
 use t3dd_base::{PERMILLE, TrackId};
 use t3dd_ecs::{
@@ -20,12 +19,13 @@ use t3dd_frame::family::{
 use t3dd_frame::settings::FrameFamilySettings;
 use t3dd_frame::step::{StepSystem, StepTemplate};
 use t3dd_frame::test_support::declare_test_family;
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{SettingSetValue, SettingValue};
 
 use super::trial::{
     Mark, TestSettings, add_track_in, core, play, trial_world, trial_world_with_l1d,
 };
-use crate::l2_common::settings::TrialTrack;
+use crate::l2_common::settings::{TrialTrack, as_u32};
 use crate::l2_common::{Rig, STEP_120, locked, within};
 
 /// What the systems of the families saw: their name, the step, the pass, their share.
@@ -221,10 +221,7 @@ fn family_substeps_run_n_times() {
 
 /// The passes of the family `trial_setting`: the value of the set of the tests.
 fn passes_of(copy: &dyn SettingSetValue) -> Option<u32> {
-    match copy.read(TrialTrack::WEIGHT.field) {
-        SettingValue::Unsigned(passes) => u32::try_from(passes).ok(),
-        _ => None,
-    }
+    as_u32(&copy.read(TrialTrack::WEIGHT.field))
 }
 
 #[test]

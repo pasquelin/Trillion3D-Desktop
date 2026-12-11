@@ -11,7 +11,6 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use t3dd_settings::test_support::name_key;
 
 use t3dd_base::{HasErrorCode, NameKey, NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::change::{VersionRange, WorldVersion};
@@ -28,6 +27,7 @@ use t3dd_frame::settings::{
 };
 use t3dd_frame::track::TrackState;
 use t3dd_settings::commands::SettingsService;
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{Address, SettingSetDecl, SettingValue, SettingsEntry, TrackName};
 use t3dd_tasks::{ExclusiveOutcome, RunInput, TaskContext, TaskFault};
 
@@ -39,9 +39,10 @@ use super::service::{
     two_tracks_with,
 };
 use super::trial::{
-    HOLD, HOLDER, SECOND, TestSettings, add_served_track, core, install_copies, play, service_graph,
+    HOLD, HOLDER, SECOND, TestSettings, add_served_track, born_copies, core, install_copies, play,
+    service_graph,
 };
-use crate::l2_common::facts::session_write;
+use crate::l2_common::facts::named_session_write;
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::TrialTrack;
 use crate::l2_common::{
@@ -174,7 +175,7 @@ fn written(name: &str, value: SettingValue, project: bool) -> (Rig, TrackId, Tra
             let entry = if project {
                 project_write(service.registry().decl_index(), name, value, 1)
             } else {
-                session_write(name, value)
+                named_session_write(name, value)
             };
             assert!(service.push(entry).is_ok());
         },
@@ -586,9 +587,7 @@ fn reloads_after_tracks_added_while_the_main_lot_is_out_allocate_nothing() {
         rig.settle(at);
         assert!(!rig.conductor.in_flight_of(main));
         for (&track, name) in tracks[2..].iter().zip(&names) {
-            let copies = super::home_settings::home_settings(&mut rig)
-                .registry_mut()
-                .track_born(track, Some(name_key(name)), None);
+            let copies = born_copies(super::home_settings::home_settings(&mut rig), track, name);
             install_copies(&mut rig, track, copies);
         }
         reloads_allocate_nothing(&mut rig, main, &tracks, start, 2);
@@ -952,7 +951,7 @@ fn written_while_out(values: [u32; 2]) -> Written {
             rig.conductor.in_flight_of(other)
         });
         for value in values {
-            let write = session_write(LOTS, SettingValue::Unsigned(u64::from(value)));
+            let write = named_session_write(LOTS, SettingValue::Unsigned(u64::from(value)));
             assert!(
                 super::home_settings::home_settings(&mut rig)
                     .push(write)

@@ -15,7 +15,6 @@ mod l2_common;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use t3dd_settings::test_support::name_key;
 
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::test_support::{call_now, listen, local_person, result_of, test_registry};
@@ -30,6 +29,7 @@ use t3dd_frame::conductor::{
 use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_frame::track::FrameError;
 use t3dd_settings::PublishedCopies;
+use t3dd_settings::test_support::name_key;
 use t3dd_tasks::test_support::exclusive_node;
 use t3dd_tasks::{
     AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, GraphSpec, Scheduler,
@@ -1731,7 +1731,7 @@ fn a_stage_removed_gives_its_returns_to_the_service() {
             let _ = settings.track_born(track, "main");
             settings
                 .write("trial.track.weight@main", 7)
-                .unwrap_or_else(|| panic!("a version"))
+                .unwrap_or_else(|replies| panic!("a version: {replies}"))
         };
         let mut applied = 0;
         if let Some(input) = rig.conductor.image_input(output) {

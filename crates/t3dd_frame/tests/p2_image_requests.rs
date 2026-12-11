@@ -19,7 +19,6 @@ mod rest;
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
-use t3dd_settings::test_support::name_key;
 
 use t3dd_base::{NameKey, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::conductor::{
@@ -27,6 +26,7 @@ use t3dd_frame::conductor::{
 };
 use t3dd_frame::track::TrackState;
 use t3dd_settings::PublishedCopies;
+use t3dd_settings::test_support::name_key;
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, Scheduler};
 
 use asleep::put_to_sleep;

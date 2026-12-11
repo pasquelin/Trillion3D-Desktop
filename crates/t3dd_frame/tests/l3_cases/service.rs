@@ -4,7 +4,6 @@
 
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
-use t3dd_settings::test_support::name_key;
 
 use t3dd_base::{NanoDuration, TickIndex, TrackId};
 use t3dd_frame::conductor::{FrameSettings, SettingsMailbox};
@@ -18,10 +17,10 @@ use t3dd_tasks::ExclusiveOutcome;
 
 use super::commands::{test_commands, test_settings_service};
 use super::trial::{
-    ENTERED, HOLD, HOLDER, SECOND, add_served_track, core, install_copies, main_settings,
+    ENTERED, HOLD, HOLDER, SECOND, add_served_track, core, install_born, main_settings,
     service_graph,
 };
-use crate::l2_common::facts::{registry_of, session_write};
+use crate::l2_common::facts::{named_session_write, registry_of};
 use crate::l2_common::settings::{TrialOutput, TrialTrack, world_value};
 use crate::l2_common::{
     Lift, Rig, STEP_120, graph_of, idle_service, locked, lot, wait_for, within,
@@ -38,7 +37,7 @@ fn settings() -> SettingsService {
 
 /// The entry that writes `value` to `name`, in the session.
 fn write(name: &str, value: u64) -> SettingsEntry {
-    session_write(name, SettingValue::Unsigned(value))
+    named_session_write(name, SettingValue::Unsigned(value))
 }
 
 /// The versions and steps of the buffers in `mailbox`, put back in their order.
@@ -78,12 +77,8 @@ fn held(rig: &mut Rig, track: TrackId) -> Vec<u64> {
 }
 
 /// The value of the set of the tests in the world of `track`, at home.
-fn weight(rig: &mut Rig, track: TrackId) -> SettingValue {
-    world_value(
-        &rig.home_lot(track).world,
-        TrialTrack::DECL,
-        TrialTrack::WEIGHT.field,
-    )
+fn weight(rig: &mut Rig, track: TrackId) -> Option<SettingValue> {
+    world_value(&rig.home_lot(track).world, TrialTrack::WEIGHT)
 }
 
 /// A rig with a main track and a second track, both born in a settings service that the
@@ -113,10 +108,7 @@ fn two_tracks_of(
     let (other, _) = add_served_track(&mut rig, "l3.other", systems, false, service);
     let mut settings = Box::new(settings());
     for (track, name) in [(main, "main"), (other, "other")] {
-        let copies = settings
-            .registry_mut()
-            .track_born(track, Some(name_key(name)), None);
-        install_copies(&mut rig, track, copies);
+        install_born(&mut rig, &mut settings, track, name);
     }
     for entry in entries {
         if settings.push(entry).is_err() {
@@ -146,8 +138,8 @@ fn one_version_per_service_lot_published_after_s2() {
         assert_eq!(in_other.len(), 1);
         assert_eq!(in_main, in_other, "one version for the lot");
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
-        assert_eq!(weight(&mut rig, main), SettingValue::Unsigned(5));
-        assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(7));
+        assert_eq!(weight(&mut rig, main), Some(SettingValue::Unsigned(5)));
+        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(7)));
         assert!(
             rig.conductor
                 .main_service_load()
@@ -176,10 +168,10 @@ fn version_dated_at_first_unplanned_step() {
             dated.map(|seen| seen.iter().map(|(_, at)| *at).collect::<Vec<_>>()),
             Some(vec![TickIndex(3)])
         );
-        assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(0));
+        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(0)));
         // Step 3 applies it: node 1 of the track's next lot.
         rig.settle(start.saturating_add(NanoDuration(3 * STEP_120)));
-        assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(7));
+        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(7)));
     });
 }
 
@@ -192,7 +184,7 @@ fn applied_settings_go_back_to_the_service() {
         rig.settle(start);
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         // Applied: the buffer is in the track's list of returns, until the next lot of service.
-        assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(7));
+        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(7)));
         assert_eq!(
             rig.conductor.track_lot(other).map(|lot| lot.returns.len()),
             Some(1)
@@ -261,9 +253,9 @@ fn version_dated_at_first_unplanned_step_of_a_track_in_flight() {
             dated.map(|seen| seen.iter().map(|(_, at)| *at).collect::<Vec<_>>()),
             Some(vec![TickIndex(6)])
         );
-        assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(0));
+        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(0)));
         rig.settle(start.saturating_add(NanoDuration(6 * STEP_120)));
-        assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(7));
+        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(7)));
     });
 }
 
@@ -311,14 +303,14 @@ fn main_track_change_keeps_settings_served() {
         let start = rig.conductor.time();
         rig.settle(start);
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
-        assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(7));
+        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(7)));
     });
 }
 
 #[test]
 fn global_version_dated_for_each_track() {
     within(|| {
-        let (mut rig, main, other) = two_tracks(vec![session_write(
+        let (mut rig, main, other) = two_tracks(vec![named_session_write(
             "frame.reload.max_pause_steps",
             SettingValue::Unsigned(5),
         )]);
@@ -352,10 +344,9 @@ fn global_version_dated_for_each_track() {
         assert_eq!(
             world_value(
                 &rig.home_lot(other).world,
-                FrameReloadSettings::DECL,
-                FrameReloadSettings::MAX_PAUSE_STEPS.field
+                FrameReloadSettings::MAX_PAUSE_STEPS
             ),
-            SettingValue::Unsigned(5)
+            Some(SettingValue::Unsigned(5))
         );
     });
 }

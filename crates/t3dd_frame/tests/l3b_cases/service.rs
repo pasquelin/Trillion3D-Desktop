@@ -7,7 +7,6 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use t3dd_settings::test_support::name_key;
 
 use t3dd_base::{NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_command::Registry;
@@ -29,9 +28,9 @@ use t3dd_tasks::{ExclusiveOutcome, RunInput, TaskContext, TaskFault};
 use super::boundary::AWAKE;
 use super::commands::{project_write, test_commands, test_settings_service};
 use super::trial::{
-    SECOND, add_served_track, add_track, core, install_copies, main_settings, play, service_graph,
+    SECOND, add_served_track, add_track, core, install_born, main_settings, play, service_graph,
 };
-use crate::l2_common::facts::{registry_of, session_write};
+use crate::l2_common::facts::{named_session_write, registry_of};
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::TrialTrack;
 use crate::l2_common::{
@@ -121,10 +120,7 @@ pub(crate) fn serve_settings(
 ) {
     let mut settings = Box::new(test_settings_service(registry_of(sets)));
     for &(track, name) in tracks {
-        let copies = settings
-            .registry_mut()
-            .track_born(track, Some(name_key(name)), None);
-        install_copies(rig, track, copies);
+        install_born(rig, &mut settings, track, name);
     }
     prepare(&mut settings);
     let mut given = main_settings(registry, settings);
@@ -160,7 +156,8 @@ fn fanout_gets_the_dated_step() {
         locked(&TOLD).clear();
         let (mut rig, main, other) = two_tracks(
             |service| {
-                let entry = session_write("trial.track.weight@other", SettingValue::Unsigned(7));
+                let entry =
+                    named_session_write("trial.track.weight@other", SettingValue::Unsigned(7));
                 assert!(service.push(entry).is_ok());
             },
             Some(Box::new(Told)),
@@ -267,7 +264,7 @@ fn setting_due_opens_the_pass_on_time() {
             &sets,
             |service| {
                 for name in ["setting.fact_settle_ms", "setting.user_save_delay_ms"] {
-                    let entry = session_write(name, SettingValue::Unsigned(1));
+                    let entry = named_session_write(name, SettingValue::Unsigned(1));
                     assert!(service.push(entry).is_ok());
                 }
                 let cores = FactSet::new().with("cpu.available_total", FactValue::Unsigned(4));

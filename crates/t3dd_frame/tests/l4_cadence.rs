@@ -19,7 +19,6 @@ mod l2_common;
 mod l4_common;
 
 use core::num::NonZeroU32;
-use t3dd_settings::test_support::name_key;
 
 use t3dd_alloc::FrameBuffer;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex};
@@ -34,11 +33,12 @@ use t3dd_frame::publish::TransformRecord;
 use t3dd_frame::ring::FrameSlot;
 use t3dd_frame::settings::{FrameCadenceSettings, FrameInterpolationSettings};
 use t3dd_math::Quat;
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{
     PublishTarget, PublishedCopies, SettingValue, SettingsPublisher, SettingsVersion,
 };
 
-use l2_common::facts::session_write;
+use l2_common::facts::named_session_write;
 use l2_common::settings::TrialSettings;
 use l4_common::{TRACK, account, close_step, member_record};
 
@@ -789,8 +789,8 @@ fn stage_rules_read_their_output_copies() {
     }
     // A write to one stage, in the session: only its rules change.
     let latest = SettingValue::Choice(InterpolationMode::Latest as u16);
-    let written =
-        registry.apply_with(|_, _| session_write("frame.interpolation.mode@output:wall", latest));
+    let written = registry
+        .apply_with(|_, _| named_session_write("frame.interpolation.mode@output:wall", latest));
     let mut one = match written {
         Ok(version) => version,
         Err(replies) => panic!("a version for the wall: {replies}"),

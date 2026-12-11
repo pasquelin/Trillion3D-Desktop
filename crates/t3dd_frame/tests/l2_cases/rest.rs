@@ -10,7 +10,6 @@ mod asleep;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use t3dd_settings::test_support::name_key;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TickIndex, TrackId};
@@ -26,6 +25,7 @@ use t3dd_frame::conductor::{
 use t3dd_frame::publish::{ChannelDecls, PublishChannel};
 use t3dd_frame::service::ServiceContext;
 use t3dd_frame::settings::OutputBoardSettings;
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{PublishTarget, PublishedCopies};
 use t3dd_tasks::{AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, Scheduler};
 
@@ -839,8 +839,9 @@ fn resting_stage_told_once_and_woken_by_each_news() {
         play(&mut rig, start, 120, 21..40);
         assert_eq!(told.rests().last(), Some(&true));
         // An input for its image.
-        let Some(mut version) = settings.write("trial.output.rate", 120) else {
-            panic!("a version");
+        let mut version = match settings.write("trial.output.rate", 120) {
+            Ok(version) => version,
+            Err(replies) => panic!("a version: {replies}"),
         };
         let Some(delta) = version.take_delta(PublishTarget::Output(name_key("main"))) else {
             panic!("the buffer of the stage");

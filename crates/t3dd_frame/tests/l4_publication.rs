@@ -35,7 +35,6 @@ mod l4_common;
 mod trial;
 
 use std::sync::{Arc, Mutex};
-use t3dd_settings::test_support::name_key;
 
 use t3dd_alloc::FrameBuffer;
 use t3dd_base::{NanoDuration, Rate, RateAnchor, TickIndex};
@@ -55,6 +54,7 @@ use t3dd_frame::settings::{
 };
 use t3dd_frame::step::{STEP_RESOURCES, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{
     CpuLevel, DefaultRule, FactSet, FactValue, FactView, PublishTarget, SettingSetDecl,
     SettingValue,
@@ -197,8 +197,9 @@ fn render_settings_are_copied_only_when_their_version_advanced() {
         variable_step: false,
     };
     assert!(world.open_step(step, time).is_ok());
-    let Some(mut version) = registry.write("trial.track.weight@l4_world", 7) else {
-        panic!("a version");
+    let mut version = match registry.write("trial.track.weight@l4_world", 7) {
+        Ok(version) => version,
+        Err(replies) => panic!("a version: {replies}"),
     };
     let Some(mut delta) = version.take_delta(PublishTarget::Track(TRACK)) else {
         panic!("a buffer for the track");
@@ -369,7 +370,7 @@ fn copy_saturation_is_the_first_count_without_gain() {
 /// The levels of a machine whose fastest has `fast` units the process may use, of `most`.
 fn levels(fast: u32, most: u32) -> FactValue {
     let level = |name: &str, available, max| CpuLevel {
-        name: t3dd_base::NameKey::new(name).unwrap_or_else(|_| panic!("a level name")),
+        name: name_key(name),
         available,
         max,
         l1d_bytes: 65_536,

@@ -5,10 +5,11 @@ use core::num::NonZeroUsize;
 use std::sync::Arc;
 
 use t3dd_alloc::{FrameBuffer, TrimScope};
-use t3dd_base::{NameKey, NanoDuration, Nanos, Rate, TickIndex, TrackId};
+use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::CallSource;
 use t3dd_ecs::{TypeRegistry, World};
 use t3dd_settings::commands::{SETTING_MODULE, SettingsService, UserSettings};
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{Address, Lookup, SettingValue, SettingsPublisher, TrackDelta, UserProfileId};
 use t3dd_tasks::RunInput;
 
@@ -24,7 +25,8 @@ use crate::settings::{FramePipelineSettings, FrameReloadSettings};
 use crate::step::tests::commands::{
     SAVES_SOURCE, project_write, test_commands, test_settings_service,
 };
-use crate::step::tests::facts::{registry_of, session_write};
+use crate::step::tests::facts::{named_session_write, registry_of};
+use crate::step::tests::settings::world_value;
 use crate::step::tests::trim::{TRIM_TYPES, Weight, lanes_account, leave_room, still_given_back};
 use crate::step::tests::{AroundLot, Outcome, counted_rounds, lot_in, nothing, scheduler, world};
 use crate::step::{FRAME_MODULE, StepTarget};
@@ -155,7 +157,7 @@ fn applied_settings_go_back_without_allocation() -> Outcome {
     let mut registry = registry_of(&[(FRAME_MODULE.0, FrameReloadSettings::DECL)]);
     let track = TrackId::from_raw(0);
     let mut world = world(0)?;
-    world.install_settings(registry.track_born(track, Some(NameKey::new("main")?), None))?;
+    world.install_settings(registry.track_born(track, Some(name_key("main")), None))?;
     let service = test_settings_service(registry);
     // Before each lot: a write waits; the buffer of the version before, applied by a step,
     // waits in the list of returns.
@@ -167,7 +169,7 @@ fn applied_settings_go_back_without_allocation() -> Outcome {
             .as_deref_mut()
             .and_then(|load| load.settings.as_deref_mut())
             .ok_or("the settings service")?;
-        let entry = session_write(
+        let entry = named_session_write(
             "frame.reload.max_pause_steps",
             SettingValue::Unsigned(u64::from(round % 2 + 1)),
         );
@@ -198,18 +200,11 @@ fn applied_settings_go_back_without_allocation() -> Outcome {
     };
     let mut input = counted_service(VERSIONS, world, service, &mut before, &mut after)?;
     let lot = lot_in(&mut *input)?;
-    let mut pause = 0;
-    let _ = lot
-        .world
-        .with_settings(FrameReloadSettings::DECL, &mut |copy, _| {
-            if let SettingValue::Unsigned(steps) =
-                copy.read(FrameReloadSettings::MAX_PAUSE_STEPS.field)
-            {
-                pause = steps;
-            }
-        });
     // The last version applied: written at the last round, 999 % 2 + 1.
-    assert_eq!(pause, u64::from((VERSIONS - 1) % 2 + 1));
+    assert_eq!(
+        world_value(&lot.world, FrameReloadSettings::MAX_PAUSE_STEPS),
+        Some(SettingValue::Unsigned(u64::from((VERSIONS - 1) % 2 + 1)))
+    );
     Ok(())
 }
 
@@ -217,7 +212,7 @@ fn applied_settings_go_back_without_allocation() -> Outcome {
 fn user_settings_given_back_in_p1() -> Outcome {
     // A settings service of the settings of a user profile, a profile born in it.
     let mut registry = registry_of(&[(SETTING_MODULE.0, UserSettings::DECL)]);
-    let profile = UserProfileId(NameKey::new("player")?);
+    let profile = UserProfileId(name_key("player"));
     let _copies = registry.user_born(profile, None);
     let service = test_settings_service(registry);
     let setting = "setting.user.follow_platform";
@@ -230,7 +225,7 @@ fn user_settings_given_back_in_p1() -> Outcome {
             .as_deref_mut()
             .and_then(|load| load.settings.as_deref_mut())
             .ok_or("the settings service")?;
-        let entry = session_write(&address, SettingValue::Bool(round.is_multiple_of(2)));
+        let entry = named_session_write(&address, SettingValue::Bool(round.is_multiple_of(2)));
         if service.push(entry).is_err() {
             return Err("the service took the write".into());
         }
@@ -310,7 +305,7 @@ fn the_waits_of_a_ring_reload_take_the_room_reserved() -> Outcome {
     let mut registry = registry_of(&[(FRAME_MODULE.0, FramePipelineSettings::DECL)]);
     let track = TrackId::from_raw(0);
     let mut world = world(0)?;
-    world.install_settings(registry.track_born(track, Some(NameKey::new("main")?), None))?;
+    world.install_settings(registry.track_born(track, Some(name_key("main")), None))?;
     let service = test_settings_service(registry);
     // Before the lot: a value that waits for the reload of the ring of the track, and the room
     // the conductor reserved in the list node S2 tells the waits in.
@@ -435,7 +430,7 @@ fn a_trim_keeps_the_last_need() -> Outcome {
     let mut registry = registry_of(&[(FRAME_MODULE.0, FramePipelineSettings::DECL)]);
     let track = TrackId::from_raw(0);
     let mut world = world(0)?;
-    world.install_settings(registry.track_born(track, Some(NameKey::new("main")?), None))?;
+    world.install_settings(registry.track_born(track, Some(name_key("main")), None))?;
     let service = test_settings_service(registry);
     let cases = core::cell::RefCell::new(Vec::new());
     // Before each lot: the lot trims and carries a swollen free slot; at the first, the share

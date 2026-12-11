@@ -158,8 +158,9 @@ fn paused_run_never_opens_step() {
         let copies = settings.track_born(track, "paused");
         let lot = rig.home_lot(track);
         assert!(lot.world.install_settings(copies).is_ok());
-        let Some(mut version) = settings.write("trial.track.weight@paused", 9) else {
-            panic!("a version");
+        let mut version = match settings.write("trial.track.weight@paused", 9) {
+            Ok(version) => version,
+            Err(replies) => panic!("a version: {replies}"),
         };
         let Some(delta) = version.take_delta(PublishTarget::Track(track)) else {
             panic!("a buffer for the track");
@@ -176,8 +177,8 @@ fn paused_run_never_opens_step() {
         assert!(lot.mailbox.is_empty());
         assert_eq!(lot.returns.len(), 1);
         assert_eq!(
-            world_value(&lot.world, TrialTrack::DECL, TrialTrack::WEIGHT.field),
-            SettingValue::Unsigned(9)
+            world_value(&lot.world, TrialTrack::WEIGHT),
+            Some(SettingValue::Unsigned(9))
         );
         assert!(matches!(
             rig.conductor.tracks().get(track).map(|sim| sim.state),
@@ -395,12 +396,8 @@ fn lot_without_step_feeds_no_action() {
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         assert_eq!(
-            world_value(
-                &rig.home_lot(track).world,
-                TrialTrack::DECL,
-                TrialTrack::WEIGHT.field
-            ),
-            SettingValue::Unsigned(7),
+            world_value(&rig.home_lot(track).world, TrialTrack::WEIGHT),
+            Some(SettingValue::Unsigned(7)),
             "a lot of no step ran"
         );
         assert!(locked(&FED).is_empty());

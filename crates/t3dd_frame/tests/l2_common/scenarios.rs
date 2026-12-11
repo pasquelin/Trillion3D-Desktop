@@ -3,10 +3,10 @@
 //! once; each test gives the images their length.
 
 use std::sync::Arc;
-use t3dd_settings::test_support::name_key;
 
 use t3dd_base::{Nanos, Rate, TrackId};
 use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, OutputId};
+use t3dd_settings::test_support::name_key;
 
 use super::{ImageProbe, Probe, Rig, TestStage, idle_service, image_graph, locked};
 

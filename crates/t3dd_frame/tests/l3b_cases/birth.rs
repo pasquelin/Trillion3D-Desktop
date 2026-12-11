@@ -8,7 +8,6 @@
 
 use std::sync::Arc;
 use std::time::Instant;
-use t3dd_settings::test_support::name_key;
 
 use t3dd_base::{NanoDuration, PlayerId, Rate, TrackId};
 use t3dd_command::{PlayerTable, Registry};
@@ -21,6 +20,7 @@ use t3dd_frame::conductor::{
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate, TrackBirth, codes};
 use t3dd_frame::step::{StepGraph, StepTarget, StepTemplate};
 use t3dd_frame::track::FrameError;
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{SettingSetDecl, SettingValue};
 
 use super::boundary::AWAKE;
@@ -29,11 +29,11 @@ use super::tally::{
     TALLY_READER, TallyBoundarySettings, TallyPlaySettings, tally_commands_on, tally_registry,
 };
 use super::trial::{
-    ENTERED, HOLD, HOLDER, SECOND, add_served_track, add_track, core, install_copies,
-    main_settings, ran, service_graph,
+    ENTERED, HOLD, HOLDER, SECOND, add_served_track, add_track, core, install_born, main_settings,
+    ran, service_graph,
 };
-use crate::l2_common::facts::{registry_of, session_write, test_rules};
-use crate::l2_common::settings::world_value;
+use super::world_value;
+use crate::l2_common::facts::{named_session_write, registry_of, test_rules};
 use crate::l2_common::{
     INNER_LIMIT, Lift, Rig, STEP_120, cycle_with, service_lots, spec, wait_for, within,
     within_alone,
@@ -116,16 +116,13 @@ fn main_rig() -> (Rig, Facade, Arc<Registry>) {
     // A value every track reads, which a track born later takes in its copies.
     assert!(
         settings
-            .push(session_write(
+            .push(named_session_write(
                 "tally.play.max_per_tick",
                 SettingValue::Unsigned(9)
             ))
             .is_ok()
     );
-    let copies = settings
-        .registry_mut()
-        .track_born(main, Some(name_key("main")), None);
-    install_copies(&mut rig, main, copies);
+    install_born(&mut rig, &mut settings, main, "main");
     rig.conductor
         .set_settings_service(main_settings(&registry, settings));
     let mut facade = Facade {
@@ -236,12 +233,8 @@ fn born_track_settings_inserted_before_step_0() {
         let lot = rig.home_lot(track);
         // The value every track reads, in the copies of the world born, before any step.
         assert_eq!(
-            world_value(
-                &lot.world,
-                TallyPlaySettings::DECL,
-                TallyPlaySettings::MAX_PER_TICK.field
-            ),
-            SettingValue::Unsigned(9)
+            world_value(&lot.world, TallyPlaySettings::MAX_PER_TICK),
+            Some(SettingValue::Unsigned(9))
         );
         // The bounds the boundary read come from those copies.
         assert_eq!(

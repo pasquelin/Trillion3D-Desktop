@@ -29,7 +29,6 @@ mod trial;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use t3dd_settings::test_support::name_key;
 
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::CallRequest;
@@ -50,6 +49,7 @@ use t3dd_math::WorldPosition;
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetDecl;
 use t3dd_settings::SettingValue;
+use t3dd_settings::test_support::name_key;
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, GraphSlot};
 
 use l2_common::settings::{TrialSettings, TrialTrack};

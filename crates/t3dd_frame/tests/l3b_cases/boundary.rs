@@ -34,7 +34,7 @@ use super::tally::{
 };
 use super::trial::node_names;
 use super::trial::{TestSettings, add_track_in, core, idle};
-use crate::l2_common::facts::session_write;
+use crate::l2_common::facts::named_session_write;
 use crate::l2_common::settings::TrialTrack;
 use crate::l2_common::{Rig, STEP_120, within, world_of};
 
@@ -1131,7 +1131,7 @@ fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> HookedRun {
         ));
         // A value the round before did not hold: a version each round.
         let value = SettingValue::Unsigned(u64::from(round) + 1);
-        let write = session_write("trial.track.weight@main", value);
+        let write = named_session_write("trial.track.weight@main", value);
         assert!(
             super::home_settings::home_settings(&mut rig)
                 .push(write)

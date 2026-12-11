@@ -20,13 +20,14 @@ use t3dd_frame::step::{
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::SettingsService;
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{
     DeclIndex, PublishTarget, PublishedCopies, SettingSetDecl, SettingValue, SettingsEntry,
 };
 use t3dd_tasks::BoundGraph;
 
 use super::commands::{SAVES_SOURCE, project_write};
-use crate::l2_common::facts::{session_write, test_rules};
+use crate::l2_common::facts::{named_session_write, test_rules};
 use crate::l2_common::settings::TrialSettings;
 use crate::l2_common::{Rig, STEP_120, idle_service, locked, main_graph, spec, world_of};
 
@@ -272,6 +273,20 @@ pub fn install_copies(rig: &mut Rig, track: TrackId, copies: PublishedCopies) {
     assert!(lot.world.install_settings(copies).is_ok());
 }
 
+/// The world of `track` is born `name` in the settings service `service`: its copies.
+pub fn born_copies(service: &mut SettingsService, track: TrackId, name: &str) -> PublishedCopies {
+    service
+        .registry_mut()
+        .track_born(track, Some(name_key(name)), None)
+}
+
+/// The world of `track`, at home, is born `name` in the settings service `service`: its copies
+/// installed.
+pub fn install_born(rig: &mut Rig, service: &mut SettingsService, track: TrackId, name: &str) {
+    let copies = born_copies(service, track, name);
+    install_copies(rig, track, copies);
+}
+
 /// The registry of settings of the tests, which puts the buffers of its versions in the
 /// mailbox of a track at home, as the route of a lot of service would.
 pub struct TestSettings(TrialSettings);
@@ -291,7 +306,7 @@ impl TestSettings {
     /// Writes `value` to `name` (with its address) in the session, and puts the buffer of
     /// `track` in its mailbox, dated at its next step.
     pub fn write(&mut self, rig: &mut Rig, track: TrackId, name: &str, value: SettingValue) {
-        self.publish(rig, track, name, |_, _| session_write(name, value));
+        self.publish(rig, track, name, |_, _| named_session_write(name, value));
     }
 
     /// Writes `value` to `name` in the file of the project, swapped in, as `write` does.

@@ -47,23 +47,22 @@ fn registry() -> (TrialSettings, PublishedCopies, PublishedCopies) {
 fn write(settings: &mut TrialSettings, name: &str, value: u64) -> SettingsVersion {
     settings
         .write(name, value)
-        .unwrap_or_else(|| panic!("a version for {name}"))
+        .unwrap_or_else(|replies| panic!("a version for {name}: {replies}"))
 }
 
-/// The settings task runs without a new entry, after a value imposed: the version it makes.
-fn imposed(settings: &mut TrialSettings) -> SettingsVersion {
+/// The value of the first world written as `value`, then imposed on the second from step
+/// `at`: the version the settings task makes for the second world.
+fn imposed(settings: &mut TrialSettings, value: u64, at: TickIndex) -> SettingsVersion {
+    let version = write(settings, "trial.weight@first", value);
+    settings.give_back_version(version);
     settings
-        .apply_pending()
-        .unwrap_or_else(|replies| panic!("a version for the second world: {replies}"))
+        .impose(FIRST, SECOND, at)
+        .unwrap_or_else(|error| panic!("imposed on the second world: {error}"))
 }
 
 /// The weight the copies hold.
-fn weight(copies: &PublishedCopies) -> SettingValue {
-    value_of(
-        copies,
-        DatedTrialSettings::DECL,
-        DatedTrialSettings::WEIGHT.field,
-    )
+fn weight(copies: &PublishedCopies) -> Option<SettingValue> {
+    value_of(copies, DatedTrialSettings::WEIGHT)
 }
 
 /// Node 1 of step `tick`: applies every version due to the world's copies, and gives each
@@ -113,17 +112,17 @@ fn settings_version_dated_at_first_unbegun_step() {
 
     // Nothing before its step; the value at its step, in each world.
     assert!(boundary(&mut first_queue, TickIndex(9), &mut first, &mut settings).is_empty());
-    assert_eq!(weight(&first), SettingValue::Unsigned(1));
+    assert_eq!(weight(&first), Some(SettingValue::Unsigned(1)));
     assert_eq!(
         boundary(&mut first_queue, TickIndex(10), &mut first, &mut settings).len(),
         1
     );
-    assert_eq!(weight(&first), SettingValue::Unsigned(5));
+    assert_eq!(weight(&first), Some(SettingValue::Unsigned(5)));
     assert_eq!(
         boundary(&mut second_queue, TickIndex(3), &mut second, &mut settings).len(),
         1
     );
-    assert_eq!(weight(&second), SettingValue::Unsigned(5));
+    assert_eq!(weight(&second), Some(SettingValue::Unsigned(5)));
 
     // Two versions dated at the same step apply in the order they were dated.
     let mut numbers = Vec::new();
@@ -140,7 +139,7 @@ fn settings_version_dated_at_first_unbegun_step() {
         boundary(&mut first_queue, TickIndex(12), &mut first, &mut settings),
         numbers
     );
-    assert_eq!(weight(&first), SettingValue::Unsigned(7));
+    assert_eq!(weight(&first), Some(SettingValue::Unsigned(7)));
     assert!(first_queue.is_empty());
 }
 
@@ -150,16 +149,7 @@ fn version_forced_at_its_step() {
     let mut queue = DatedQueue::new();
     // The first world decides; its value is imposed on the second from step 20, the
     // first step neither has begun.
-    let version = write(&mut settings, "trial.weight@first", 9);
-    settings.give_back_version(version);
-    let values = settings.registry_mut().simulation_values(FIRST);
-    if let Err(error) = settings
-        .registry_mut()
-        .impose(SECOND, &values, TickIndex(20))
-    {
-        panic!("imposed: {error}");
-    }
-    let mut version = imposed(&mut settings);
+    let mut version = imposed(&mut settings, 9, TickIndex(20));
     let Some(delta) = version.take_delta(PublishTarget::Track(SECOND)) else {
         panic!("a buffer for the second world");
     };
@@ -172,20 +162,11 @@ fn version_forced_at_its_step() {
         boundary(&mut queue, TickIndex(20), &mut second, &mut settings).len(),
         1
     );
-    assert_eq!(weight(&second), SettingValue::Unsigned(9));
+    assert_eq!(weight(&second), Some(SettingValue::Unsigned(9)));
 
     // A step already begun cannot be gone back to: the version applies at the first step
     // not begun, and the step given back says so.
-    let version = write(&mut settings, "trial.weight@first", 11);
-    settings.give_back_version(version);
-    let values = settings.registry_mut().simulation_values(FIRST);
-    if let Err(error) = settings
-        .registry_mut()
-        .impose(SECOND, &values, TickIndex(21))
-    {
-        panic!("imposed: {error}");
-    }
-    let mut version = imposed(&mut settings);
+    let mut version = imposed(&mut settings, 11, TickIndex(21));
     let Some(delta) = version.take_delta(PublishTarget::Track(SECOND)) else {
         panic!("a buffer for the second world");
     };
@@ -195,7 +176,7 @@ fn version_forced_at_its_step() {
         boundary(&mut queue, TickIndex(30), &mut second, &mut settings).len(),
         1
     );
-    assert_eq!(weight(&second), SettingValue::Unsigned(11));
+    assert_eq!(weight(&second), Some(SettingValue::Unsigned(11)));
 }
 
 #[test]
@@ -228,5 +209,5 @@ fn dated_queue_allocates_nothing_in_steady_state() {
         }
     }
     assert!(frame_side.iter().all(|count| *count == 0), "{frame_side:?}");
-    assert_eq!(weight(&first), SettingValue::Unsigned(3));
+    assert_eq!(weight(&first), Some(SettingValue::Unsigned(3)));
 }

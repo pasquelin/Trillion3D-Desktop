@@ -3,12 +3,12 @@
 //! by the module `trial`, under the domains `trial.track` and `trial.output`: the directory of
 //! the modules of the tests is empty, so the registry takes any domain from its module.
 
-use t3dd_base::TrackId;
+use t3dd_base::{TickIndex, TrackId};
 use t3dd_ecs::World;
 use t3dd_reflect::Reflect;
 use t3dd_settings::test_support::name_key;
 use t3dd_settings::{
-    FieldIndex, PublishedCopies, SettingSetDecl, SettingValue, Settings, SettingsBatch,
+    PublishedCopies, SettingRef, SettingSetDecl, SettingValue, Settings, SettingsBatch,
     SettingsEntry, SettingsRegistry, SettingsVersion, VersionOut,
 };
 
@@ -72,17 +72,26 @@ impl TrialSettings {
         self.apply_pending()
     }
 
-    /// Applies what waits, without a new entry (a value imposed on a world): the version it
-    /// makes, or what the registry answered.
-    pub fn apply_pending(&mut self) -> Result<SettingsVersion, String> {
+    /// Applies what waits: the version it makes, or what the registry answered.
+    fn apply_pending(&mut self) -> Result<SettingsVersion, String> {
         self.registry
             .apply_batch(&mut self.batch, &mut self.out)
             .ok_or_else(|| format!("{:?}", self.out.replies))
     }
 
-    /// The registry itself, for what the envelope does not say (a value imposed on a world).
-    pub fn registry_mut(&mut self) -> &mut SettingsRegistry {
-        &mut self.registry
+    /// The values of the world of `from` imposed on the world of `onto` from the step `at`:
+    /// the version it makes, or what the registry answered.
+    pub fn impose(
+        &mut self,
+        from: TrackId,
+        onto: TrackId,
+        at: TickIndex,
+    ) -> Result<SettingsVersion, String> {
+        let values = self.registry.simulation_values(from);
+        self.registry
+            .impose(onto, &values, at)
+            .map_err(|error| error.to_string())?;
+        self.apply_pending()
     }
 
     /// The world of `track` is born, named `name`.
@@ -95,10 +104,12 @@ impl TrialSettings {
         self.registry.output_born(name_key(name))
     }
 
-    /// Writes `value` to the setting `name` (with its address), in the session: the version.
-    pub fn write(&mut self, name: &str, value: u64) -> Option<SettingsVersion> {
-        self.apply_with(|_, _| super::facts::session_write(name, SettingValue::Unsigned(value)))
-            .ok()
+    /// Writes `value` to the setting `name` (with its address), in the session: the version, or
+    /// what the registry answered.
+    pub fn write(&mut self, name: &str, value: u64) -> Result<SettingsVersion, String> {
+        self.apply_with(|_, _| {
+            super::facts::named_session_write(name, SettingValue::Unsigned(value))
+        })
     }
 
     /// A buffer applied comes back.
@@ -112,22 +123,27 @@ impl TrialSettings {
     }
 }
 
-/// The value of the field `field` of `set` in `copies`; empty when they do not hold the set.
-pub fn value_of(
-    copies: &PublishedCopies,
-    set: &'static SettingSetDecl,
-    field: FieldIndex,
-) -> SettingValue {
-    copies
-        .get(set)
-        .map_or(SettingValue::Empty, |set| set.read(field))
+/// The value of the setting `at` in `copies`, when they hold its set.
+pub fn value_of(copies: &PublishedCopies, at: SettingRef) -> Option<SettingValue> {
+    copies.get(at.set).map(|set| set.read(at.field))
 }
 
-/// The value of the field `field` of `set` in the copies `world` holds; empty when it holds no
-/// copy of the set (or lends none), as `value_of` is for copies: a test that awaits a value
-/// fails on the empty one.
-pub fn world_value(world: &World, set: &'static SettingSetDecl, field: FieldIndex) -> SettingValue {
-    let mut value = SettingValue::Empty;
-    let _ = world.with_settings(set, &mut |copy, _| value = copy.read(field));
+/// The value of the setting `at` in the copies `world` holds, when it holds its set. A world
+/// that lends no copy (one borrowed already) is a fault of the test.
+pub fn world_value(world: &World, at: SettingRef) -> Option<SettingValue> {
+    let mut value = None;
+    if let Err(error) =
+        world.with_settings(at.set, &mut |copy, _| value = Some(copy.read(at.field)))
+    {
+        panic!(
+            "the world lends its copy of {}: {error:?}",
+            at.set.type_name
+        );
+    }
     value
+}
+
+/// `value` as a `u32`, when it is a whole number that fits.
+pub fn as_u32(value: &SettingValue) -> Option<u32> {
+    u32::try_from(value.as_unsigned()?).ok()
 }

@@ -7,8 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use t3dd_base::{
-    HostKind, HostProfile, ModuleName, MonotonicClock, NameKey, NanoDuration, Rate, TickIndex,
-    TrackId,
+    HostKind, HostProfile, ModuleName, MonotonicClock, NanoDuration, Rate, TickIndex, TrackId,
 };
 use t3dd_command::{CallRequest, CallSource, CallTicket};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
@@ -17,6 +16,7 @@ use t3dd_ecs::{
     AuthorityCheck, Component, ComponentSet, EcsError, Query, ReflectedValues, TypeRegistry, World,
     WorldId, component_set, system,
 };
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{
     DeclaredKey, PublishTarget, SettingValue, SettingsBatch, SettingsBuilder, SettingsPublisher,
     SettingsRegistry, TrackDelta, VersionOut,
@@ -42,7 +42,7 @@ pub(crate) mod facts;
 #[path = "../../tests/l2_common/settings.rs"]
 pub(crate) mod settings;
 
-use settings::world_value;
+use settings::{as_u32, world_value};
 
 /// What the tests of the trim share with the tests of integration: entities of one store,
 /// chunks emptied, the account of the lanes of the slots.
@@ -383,7 +383,7 @@ fn families_with(solve_passes: Option<FamilyPasses>) -> Outcome<Families> {
         declare_test_family(
             &mut families,
             ModuleName("frame_test"),
-            NameKey::new(name)?,
+            name_key(name),
             cadence,
             passes,
         )?;
@@ -421,7 +421,7 @@ impl Versions {
     fn born(&mut self, world: &mut World, track: TrackId) -> Outcome {
         let copies = self
             .registry
-            .track_born(track, Some(NameKey::new("crowd")?), None);
+            .track_born(track, Some(name_key("crowd")), None);
         world.install_settings(copies)?;
         Ok(())
     }
@@ -900,7 +900,7 @@ fn family_registry() -> Outcome<SettingsRegistry> {
     builder.declare_keys(
         "frame_families",
         &[DeclaredKey::with_default(
-            NameKey::new("frame_test_crowd")?,
+            name_key("frame_test_crowd"),
             t3dd_settings::key_default!(FRAME_MODULE, CROWD_BUDGET_PERMILLE),
         )],
     );

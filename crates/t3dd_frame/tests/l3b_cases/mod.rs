@@ -1,7 +1,7 @@
 //! The cases of the boundary in the step, by subject.
 
 /// How the commands of the boundary of the tests read a setting of a world.
-pub(crate) use crate::l2_common::settings::world_value;
+pub(crate) use crate::l2_common::settings::{as_u32, world_value};
 /// What the commands of the boundary of the tests name of the crate.
 pub(crate) use t3dd_frame::clock::SimStep;
 pub(crate) use t3dd_frame::step::{BoundarySettingsReader, STEP_RESOURCES};

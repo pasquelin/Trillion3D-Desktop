@@ -344,7 +344,7 @@ fn registry() -> TrialSettings {
 fn write_threads(registry: &mut TrialSettings, threads: u64) -> Outcome<SettingsVersion> {
     registry
         .write("frame.publish.threads", threads)
-        .ok_or_else(|| "a version of the threads".into())
+        .map_err(|replies| format!("a version of the threads: {replies}").into())
 }
 
 /// Writes the tolerance of the shear, in the file of the project.
