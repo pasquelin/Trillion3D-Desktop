@@ -13,24 +13,24 @@
 //!
 //! It opens a window: it runs only when asked, by `T3DD_WINDOW_LOOP_TESTS=1`, on a machine with a
 //! screen and an adapter of Metal at the floor; otherwise it says « skipped » and passes. Off the
-//! systems of Apple, the binary does nothing.
+//! systems of Apple, or without the debug assertions (the barrier of the aids of the tests it
+//! runs on), the binary does nothing.
 
-#[cfg(target_os = "macos")]
+#[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
     use std::sync::Arc;
 
     use t3dd_base::{FrameIndex, NanoDuration};
-    use t3dd_gpu::conformance::{LentWindow, open_auto_device};
+    use t3dd_gpu::conformance::{open_auto_device, watched_device, window_surface};
     use t3dd_gpu::{
-        DeviceOptions, FinalPath, GpuDevice, GpuSurface, MainThreadToken, MemoryKind,
-        SurfaceColorSpace, SurfaceDesc, SurfaceTarget, TextureDesc, TextureFormat, TextureId,
-        TextureUsage,
+        DeviceOptions, GpuDevice, GpuSurface, MainThreadToken, MemoryKind, TextureDesc,
+        TextureFormat, TextureId, TextureUsage,
     };
     use t3dd_platform::test_support::{
         WindowTestOutcome, WindowTestResult, check, run_once_on_main,
     };
     use t3dd_present::test_support::{OutputPresenter, SDR_FORMAT};
-    use t3dd_tasks::{NativeThreads, Scheduler, SchedulerConfig};
+    use t3dd_tasks::SchedulerConfig;
     use t3dd_topology::test_support::one_level_machine;
     use winit::dpi::PhysicalSize;
     use winit::event_loop::ActiveEventLoop;
@@ -93,26 +93,16 @@ mod apple {
 
     /// The test, on the main thread.
     fn run_on_main(event_loop: &ActiveEventLoop) -> WindowTestResult {
-        // The scheduler first, the device after: on any early return the device, whose watcher
-        // runs on the scheduler, goes before it.
-        let scheduler = Scheduler::start_with(
+        let Some((scheduler, device)) = watched_device(
             &SchedulerConfig::for_tests(1, 1),
             &one_level_machine(CORES),
-            Box::new(NativeThreads),
-        )
-        .map_err(|error| format!("a scheduler: {error}"))?;
-        let Some(device) =
-            open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default())
-                .map_err(|error| format!("a device of Metal: {error:?}"))?
+            &|| open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default()),
+        )?
         else {
             return Ok(WindowTestOutcome::Skipped(
                 "no adapter of Metal at the floor",
             ));
         };
-        let device = Arc::new(device);
-        device
-            .start_watch_on(&scheduler)
-            .map_err(|error| format!("the watcher: {error:?}"))?;
         let window = Arc::new(
             event_loop
                 .create_window(
@@ -124,23 +114,14 @@ mod apple {
         );
         let size = window.inner_size();
         let before = [size.width, size.height];
-        let mut surface = device
-            .create_surface(
-                SurfaceTarget::Window(Box::new(LentWindow(Arc::<Window>::clone(&window)))),
-                &SurfaceDesc {
-                    name: t3dd_collections::intern("present.test")
-                        .map_err(|error| format!("{error:?}"))?,
-                    extent: before,
-                    format: FORMAT,
-                    color_space: SurfaceColorSpace::Srgb,
-                    extended_range: false,
-                    opaque: true,
-                    wants: FinalPath::Copy,
-                    images: None,
-                    present_mode: None,
-                },
-            )
-            .map_err(|error| format!("the surface: {error:?}"))?;
+        let mut surface = window_surface(
+            &device,
+            Arc::<Window>::clone(&window),
+            t3dd_collections::intern("present.test").map_err(|error| format!("{error:?}"))?,
+            before,
+            FORMAT,
+        )
+        .map_err(|error| format!("the surface: {error:?}"))?;
         let counters = OutputPresenter::default();
         let first = output(&device, before)?;
         check(
@@ -201,6 +182,6 @@ mod apple {
 }
 
 fn main() {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(debug_assertions, target_os = "macos"))]
     std::process::exit(apple::run());
 }

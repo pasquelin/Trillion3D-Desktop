@@ -14,9 +14,10 @@
 //!
 //! It opens a window: it runs only when asked, by `T3DD_WINDOW_LOOP_TESTS=1`, on a machine with a
 //! screen and an adapter of Metal at the floor; otherwise it says « skipped » and passes. Off the
-//! systems of Apple, the binary does nothing.
+//! systems of Apple, or without the debug assertions (the barrier of the aids of the tests it
+//! runs on), the binary does nothing.
 
-#[cfg(target_os = "macos")]
+#[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
     use core::time::Duration;
     use std::sync::Arc;
@@ -25,17 +26,17 @@ mod apple {
     use std::time::Instant;
 
     use t3dd_base::{FrameIndex, NanoDuration};
-    use t3dd_gpu::conformance::{LentWindow, open_auto_device};
+    use t3dd_gpu::conformance::{open_auto_device, watched_device, window_surface};
     use t3dd_gpu::{
         AccessMask, BackgroundSubmit, BufferTexels, DeviceOptions, FinalPath, FinalStep, GpuDevice,
         GpuError, GpuSurface, Layout, MemoryKind, OutputLastWrite, PassHeader, QueueRole,
-        StageMask, SurfaceColorSpace, SurfaceDesc, SurfaceTarget, TextureCopy, TextureDesc,
-        TextureFormat, TextureId, TextureRegion, TextureUsage,
+        StageMask, SurfaceColorSpace, SurfaceDesc, TextureCopy, TextureDesc, TextureFormat,
+        TextureId, TextureRegion, TextureUsage,
     };
     use t3dd_platform::test_support::{
         WindowTest, WindowTestOutcome, WindowTestResult, run_window_test,
     };
-    use t3dd_tasks::{NativeThreads, Scheduler, SchedulerConfig};
+    use t3dd_tasks::{Scheduler, SchedulerConfig};
     use t3dd_topology::test_support::one_level_machine;
     use winit::application::ApplicationHandler;
     use winit::dpi::PhysicalSize;
@@ -254,26 +255,16 @@ mod apple {
             &mut self,
             event_loop: &ActiveEventLoop,
         ) -> Result<Option<WindowTestOutcome>, String> {
-            // The scheduler first, the device after: on any early return the device, whose
-            // watcher runs on the scheduler, goes before it.
-            let scheduler = Scheduler::start_with(
+            let Some((scheduler, device)) = watched_device(
                 &SchedulerConfig::for_tests(1, 1),
                 &one_level_machine(CORES),
-                Box::new(NativeThreads),
-            )
-            .map_err(|error| format!("a scheduler: {error}"))?;
-            let Some(device) =
-                open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default())
-                    .map_err(|error| format!("a device of Metal: {error:?}"))?
+                &|| open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default()),
+            )?
             else {
                 return Ok(Some(WindowTestOutcome::Skipped(
                     "no adapter of Metal at the floor",
                 )));
             };
-            let device = Arc::new(device);
-            device
-                .start_watch_on(&scheduler)
-                .map_err(|error| format!("the watcher: {error:?}"))?;
             let window = Arc::new(
                 event_loop
                     .create_window(
@@ -285,23 +276,14 @@ mod apple {
                     .map_err(|error| format!("a window: {error}"))?,
             );
             let size = window.inner_size();
-            let surface = device
-                .create_surface(
-                    SurfaceTarget::Window(Box::new(LentWindow(Arc::<Window>::clone(&window)))),
-                    &SurfaceDesc {
-                        name: t3dd_collections::intern("present.test")
-                            .map_err(|error| format!("{error:?}"))?,
-                        extent: [size.width, size.height],
-                        format: FORMAT,
-                        color_space: SurfaceColorSpace::Srgb,
-                        extended_range: false,
-                        opaque: true,
-                        wants: FinalPath::Copy,
-                        images: None,
-                        present_mode: None,
-                    },
-                )
-                .map_err(|error| format!("the surface on the view of winit: {error:?}"))?;
+            let surface = window_surface(
+                &device,
+                Arc::<Window>::clone(&window),
+                t3dd_collections::intern("present.test").map_err(|error| format!("{error:?}"))?,
+                [size.width, size.height],
+                FORMAT,
+            )
+            .map_err(|error| format!("the surface on the view of winit: {error:?}"))?;
             let shared = Arc::clone(&device);
             let (back, surface_back) = channel();
             self.presenter = Some(std::thread::spawn(move || present(&shared, surface, back)));
@@ -386,6 +368,6 @@ mod apple {
 }
 
 fn main() {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(debug_assertions, target_os = "macos"))]
     std::process::exit(apple::run());
 }
