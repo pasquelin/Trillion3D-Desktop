@@ -21,7 +21,7 @@ qui a besoin d'y changer quelque chose le lui demande.
    de lancement, dossier de son manifeste, noms des programmes qu'il mesure, `settings`,
    `build`, `run`) et appelle `bench_runner::main(&mut mon_banc)`.
 3. Il se lance depuis la racine du dépôt :
-   `cargo run --manifest-path bench/<nom>/Cargo.toml --target-dir target/bench/<nom> -- [--trial] [--output <fichier>]`.
+   `cargo run --locked --manifest-path bench/<nom>/Cargo.toml --target-dir target/bench/<nom> -- [--trial] [--output <fichier>]`.
 
 Exemple complet : `bench/prep-maths/src/main.rs`.
 

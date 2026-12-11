@@ -2,7 +2,7 @@
 //! (`--describe`, or the settings of the launch and the words its bench adds), the one shape of
 //! its result, where the result goes, and the exit status of the process.
 
-use crate::{EXIT_FAILED, EXIT_USAGE, ParamsReader, build_description};
+use crate::{AFTER_THE_NAME, EXIT_FAILED, EXIT_USAGE, ParamsReader, build_description};
 use serde_json::{Value, json};
 use std::process::ExitCode;
 
@@ -153,9 +153,11 @@ pub fn checked_program_exit(
     }
 }
 
-/// Writes `message` after the name `program` on the error output; the exit status `status`.
-fn ended(program: &str, message: &str, status: u8) -> ExitCode {
-    eprintln!("{program}: {message}");
+/// Writes `message` after the name `program` on the error output (`<name>: <message>`,
+/// [`AFTER_THE_NAME`]); the exit status `status`. The one writing of the last word of a program
+/// of the benches that stops, a bench ([`crate::main`]) or the program it measures.
+pub(crate) fn ended(program: &str, message: &str, status: u8) -> ExitCode {
+    eprintln!("{program}{AFTER_THE_NAME}{message}");
     ExitCode::from(status)
 }
 

@@ -10,7 +10,7 @@ aucune logique du moteur et n'entre dans aucune crate.
 |---|---|
 | **Critères couverts** | aucun critère chiffré ; les choix marqués `[à mesurer : banc préparatoire prep-reglages-formats]` dans `reglages.md` (§3.11, §8, §10) |
 | **Chantier d'introduction** | P1 |
-| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-reglages-formats/Cargo.toml --target-dir target/bench/prep-reglages-formats --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
+| **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-reglages-formats/Cargo.toml --target-dir target/bench/prep-reglages-formats --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-reglages-formats.json` ; sorties brutes (logs des builds, un JSON par lancement du programme mesuré, les relevés de F7) dans `bench/resultats/brut/prep-reglages-formats/<date>/`, ignoré par git |
 | **Durée** | mesurée sur `4979a19`, la machine pas au repos : 1 034 s de lancement (`seconds.run`, environ 17 min), plus 462 s de builds, de pause et d'attente (`seconds.build_cooldown_and_wait`), soit environ 25 min ; voir « Durée » |
 
@@ -454,7 +454,7 @@ Depuis la racine, sur un commit, l'arbre propre :
 
 ```
 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
-  cargo run --manifest-path bench/prep-reglages-formats/Cargo.toml --target-dir target/bench/prep-reglages-formats --
+  cargo run --locked --manifest-path bench/prep-reglages-formats/Cargo.toml --target-dir target/bench/prep-reglages-formats --
 ```
 
 Un autre banc, l'outil de temps de build (`xtask`) ou un programme

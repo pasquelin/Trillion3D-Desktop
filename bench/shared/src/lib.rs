@@ -327,11 +327,12 @@ pub fn machine_lock() -> PathBuf {
 pub const RESULT_FORMAT: &str = "t3dd.bench-run.v1";
 
 /// The results of the benches, relative to the root of the repository.
-const RESULTS: &str = "bench/resultats";
-/// Their raw outputs, under [`RESULTS`], ignored by git.
-const RAW: &str = "brut";
+pub const RESULTS: &str = "bench/resultats";
+/// Their raw outputs, under [`RESULTS`], ignored by git: the raw folder of a run is
+/// `<RESULTS>/<RAW>/<name of the bench>/<date of the run>`.
+pub const RAW: &str = "brut";
 /// The result of a trial given no `--output`, in the raw folder of its run.
-const TRIAL_OUTPUT: &str = "trial.json";
+pub const TRIAL_OUTPUT: &str = "trial.json";
 /// Where a result set aside goes, in the raw folder of its run.
 const FAILED_OUTPUT: &str = "failed.json";
 /// Where a result that could not be written is kept, in the raw folder of its run.
@@ -598,15 +599,62 @@ pub const ALLOWED: &str = "1";
 /// The value of [`ALLOW_COMPILERS`] that does not allow them, its default.
 pub const NOT_ALLOWED: &str = "0";
 
+/// What follows the name of a bench at the head of the line [`main`] says of it,
+/// `<name>: <message>`: how a tool that runs the bench finds that line among the others.
+pub const AFTER_THE_NAME: &str = ": ";
+
+/// The option of a bench that makes its run a trial.
+pub const TRIAL_OPTION: &str = "--trial";
+
+/// The option of a bench that names the file of its result.
+pub const OUTPUT_OPTION: &str = "--output";
+
 /// Runs `bench` with the machine side around it; the exit status of the process.
 pub fn main(bench: &mut dyn Bench) -> ExitCode {
-    match drive(bench) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(stop) => {
-            eprintln!("{}: {}", bench.name(), hide_personal(stop.message()));
-            ExitCode::from(stop.code())
+    let named = env::current_exe()
+        .map_err(|e| Stop::Failed(format!("the program of the bench is not found: {e}")))
+        .and_then(|program| named_as_its_program(bench.name(), &program));
+    match named.and_then(|()| drive(bench)) {
+        Ok(last_line) => {
+            // The last line, for a tool that runs the bench and gives where it wrote.
+            eprintln!("{last_line}");
+            ExitCode::SUCCESS
         }
+        Err(stop) => launch::ended(bench.name(), &hide_personal(stop.message()), stop.code()),
     }
+}
+
+/// What follows the name of a bench ([`AFTER_THE_NAME`]) at the head of the last line [`main`]
+/// says of a run that ended well: `<name>: result <file>`, the file of its result as a shell
+/// word, written as a replayed command writes it ([`output_word`]): from the root of the
+/// repository when it lies under it, from `"$HOME"` under the home directory, from the
+/// temporary folder through its variable; an absolute path out of them, with its personal paths
+/// hidden ([`hide_personal`]), then quoted.
+pub const RESULT_HEAD: &str = "result ";
+
+/// The last line of a run of the bench `name` that wrote `written`, in the repository whose root
+/// is `root`, the home directory being `home` ([`RESULT_HEAD`]).
+fn result_line(name: &str, written: &Path, root: &Path, home: Option<&Path>) -> String {
+    let word = place_word(written, root, home, |absolute| {
+        quote(&hide_personal(absolute))
+    });
+    format!("{name}{AFTER_THE_NAME}{RESULT_HEAD}{word}")
+}
+
+/// Refuses (2) a bench whose name `name` is not that of its program `program` (its file name,
+/// without its extension): the name of its package, which the check of the benches holds to be
+/// that of its folder. A tool that runs a bench finds the lines it says of itself
+/// (`<name>: …`, [`AFTER_THE_NAME`]) and its folder of build by the name of its folder.
+fn named_as_its_program(name: &str, program: &Path) -> Result<(), Stop> {
+    let stem = program.file_stem().map(|stem| stem.to_string_lossy());
+    if stem.as_deref() == Some(name) {
+        return Ok(());
+    }
+    Err(Stop::Usage(format!(
+        "the bench calls itself `{name}`, its program is `{}`: give it the name of its package, \
+         which is that of its folder",
+        program.display()
+    )))
 }
 
 /// The settings of the machine side, as read.
@@ -1101,17 +1149,21 @@ impl MachineSettings {
 
 /// The command line: `--trial`, `--output <file>`.
 fn arguments(args: &[String]) -> Result<(bool, Option<String>), Stop> {
-    let usage = "usage: [--trial] [--output <file>]";
+    let usage = format!("usage: [{TRIAL_OPTION}] [{OUTPUT_OPTION} <file>]");
     let (mut trial, mut output) = (false, None);
     let mut words = args.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
-            "--trial" => trial = true,
-            "--output" => match words.next() {
+            TRIAL_OPTION => trial = true,
+            OUTPUT_OPTION => match words.next() {
                 Some(file) if !file.is_empty() && !file.starts_with("--") => {
                     output = Some(file.clone());
                 }
-                _ => return Err(Stop::Usage(format!("--output needs a file; {usage}"))),
+                _ => {
+                    return Err(Stop::Usage(format!(
+                        "{OUTPUT_OPTION} needs a file; {usage}"
+                    )));
+                }
             },
             other => return Err(Stop::Usage(format!("unknown argument '{other}'; {usage}"))),
         }
@@ -1119,7 +1171,8 @@ fn arguments(args: &[String]) -> Result<(bool, Option<String>), Stop> {
     Ok((trial, output))
 }
 
-fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
+/// Runs `bench`; the last line of its run, which names the file of its result ([`result_line`]).
+fn drive(bench: &mut dyn Bench) -> Result<String, Stop> {
     let args: Vec<String> = env::args().skip(1).collect();
     let (trial, given_output) = arguments(&args)?;
     check_maskable()?;
@@ -1180,7 +1233,7 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
             unwritten: &context.raw.join(UNWRITTEN_OUTPUT),
             who: bench.name(),
         })
-        .map(|_| ())
+        .map(|written| result_line(bench.name(), &written, &root, home.as_deref()))
 }
 
 /// The machine side of one run, from the lock to the result: taken by [`main`] around a bench,
@@ -1620,30 +1673,52 @@ fn replay_command(
 ) -> String {
     let mut line = launch.to_owned();
     if trial {
-        line.push_str(" --trial");
+        line.push(' ');
+        line.push_str(TRIAL_OPTION);
     }
     if let Some(path) = output {
-        let shown = if let Ok(inside) = path.strip_prefix(root) {
-            quote(&inside.to_string_lossy())
-        } else if let Some(home) = home.filter(|h| h.parent().is_some())
-            && let Ok(inside) = path.strip_prefix(home)
-        {
-            format!("\"$HOME\"/{}", quote(&inside.to_string_lossy()))
-        } else if let Some(inside) = temp_names()
-            .iter()
-            .find_map(|temp| path.strip_prefix(temp).ok())
-        {
-            // Under the temporary folder: written through its variable, so that the line
-            // replays where `hide_personal` would write `<temp>`, which a shell reads as a
-            // redirection.
-            format!("\"{TEMP_IN_A_SHELL}\"/{}", quote(&inside.to_string_lossy()))
-        } else {
-            quote(&path.to_string_lossy())
-        };
-        line.push_str(" --output ");
-        line.push_str(&shown);
+        line.push(' ');
+        line.push_str(OUTPUT_OPTION);
+        line.push(' ');
+        line.push_str(&output_word(path, root, home));
     }
     line
+}
+
+/// The file of a result `path` as a replayed command writes it, a shell word that runs where it
+/// is replayed: relative to the root `root` when it is under it, from `"$HOME"` when it is under
+/// the home directory `home`, from `"${TMPDIR:-…}"` (`TEMP_IN_A_SHELL`) when it is under the
+/// system's temporary folder, absolute otherwise, quoted whole when it holds the home directory
+/// or the user's name, so that a result that hides them later never makes a redirection of it.
+/// The one writing of it, for a bench and for a tool that runs one.
+pub fn output_word(path: &Path, root: &Path, home: Option<&Path>) -> String {
+    place_word(path, root, home, quote_personal)
+}
+
+/// The word of the file `path`, as [`output_word`] writes it, an absolute path out of the home
+/// directory and of the temporary folder given to `absolute`.
+fn place_word(
+    path: &Path,
+    root: &Path,
+    home: Option<&Path>,
+    absolute: impl FnOnce(&str) -> String,
+) -> String {
+    if let Ok(inside) = path.strip_prefix(root) {
+        quote(&inside.to_string_lossy())
+    } else if let Some(home) = home.filter(|h| h.parent().is_some())
+        && let Ok(inside) = path.strip_prefix(home)
+    {
+        format!("\"$HOME\"/{}", quote(&inside.to_string_lossy()))
+    } else if let Some(inside) = temp_names()
+        .iter()
+        .find_map(|temp| path.strip_prefix(temp).ok())
+    {
+        // Under the temporary folder: written through its variable, so that the line replays
+        // where `hide_personal` would write `<temp>`, which a shell reads as a redirection.
+        format!("\"{TEMP_IN_A_SHELL}\"/{}", quote(&inside.to_string_lossy()))
+    } else {
+        absolute(&path.to_string_lossy())
+    }
 }
 
 /// The system's temporary folder as a shell writes it in a replayed command: `TMPDIR`, or,
@@ -1657,7 +1732,7 @@ const TEMP_IN_A_SHELL: &str = "${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR)}";
 const TEMP_IN_A_SHELL: &str = "${TMPDIR:-/tmp}";
 
 /// The prefix of the variables of the engine and its tools, which a result records.
-const OWN_VARIABLE_PREFIX: &str = "T3DD_";
+pub const OWN_VARIABLE_PREFIX: &str = "T3DD_";
 
 /// The variables of `variables` whose name starts with `prefix`, sorted by name: a result
 /// writes them in one order, whatever the order the shell gave them in.
@@ -1759,34 +1834,8 @@ impl MachineLock {
     /// The lock at `file`, or a refusal when another run holds it; the refusal names the
     /// process that holds it, read in its [`holder_file`].
     fn take(file: &Path) -> Result<MachineLock, Stop> {
-        let handle = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(file)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", file.display())))?;
+        let handle = locked_or_refused(file)?;
         let holder = holder_file(file);
-        match handle.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                let process = fs::read_to_string(&holder).unwrap_or_default();
-                let process = match process.trim() {
-                    "" => "not written yet".to_owned(),
-                    number => format!("process {number}"),
-                };
-                return Err(refused(
-                    Reason::MachineLocked,
-                    format!(
-                        "another bench holds the lock of the machine ({}), {process}",
-                        file.display()
-                    ),
-                ));
-            }
-            Err(TryLockError::Error(e)) => {
-                return Err(Stop::Failed(format!("{}: {e}", file.display())));
-            }
-        }
         // Written while the lock is held: no other run writes it meanwhile.
         fs::write(&holder, std::process::id().to_string())
             .map_err(|e| Stop::Failed(format!("{}: {e}", holder.display())))?;
@@ -1794,6 +1843,49 @@ impl MachineLock {
             file: handle,
             holder,
         })
+    }
+}
+
+/// Whether the machine is free: refused, as `MachineLock` refuses, when another run holds the
+/// lock at `lock`, the process that holds it named; when it is free, the lock is released at
+/// once, and the process that names its holder left as it is. For a tool that must not build
+/// beside a measure, before it starts a bench that takes the lock itself: the bench refuses
+/// then if another run took it meanwhile.
+pub fn machine_free(lock: &Path) -> Result<(), Stop> {
+    let handle = locked_or_refused(lock)?;
+    // Released before the file is closed, as a [`MachineLock`] is.
+    handle
+        .unlock()
+        .map_err(|e| Stop::Failed(format!("{}: {e}", lock.display())))
+}
+
+/// The file `file`, opened and locked; refused when another run holds the lock, with the process
+/// that holds it, read in its [`holder_file`]: the one taking of the lock of the machine.
+fn locked_or_refused(file: &Path) -> Result<File, Stop> {
+    let handle = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(file)
+        .map_err(|e| Stop::Failed(format!("{}: {e}", file.display())))?;
+    match handle.try_lock() {
+        Ok(()) => Ok(handle),
+        Err(TryLockError::WouldBlock) => {
+            let process = fs::read_to_string(holder_file(file)).unwrap_or_default();
+            let process = match process.trim() {
+                "" => "not written yet".to_owned(),
+                number => format!("process {number}"),
+            };
+            Err(refused(
+                Reason::MachineLocked,
+                format!(
+                    "another bench holds the lock of the machine ({}), {process}",
+                    file.display()
+                ),
+            ))
+        }
+        Err(TryLockError::Error(e)) => Err(Stop::Failed(format!("{}: {e}", file.display()))),
     }
 }
 
@@ -4030,6 +4122,84 @@ mod tests {
         assert!(!holder.exists());
         assert!(MachineLock::take(&file).is_ok());
         assert!(!holder.exists());
+        let _cleaned = fs::remove_dir_all(&folder);
+    }
+
+    /// The last line of a run that ended well names the bench, then the file of its result.
+    #[test]
+    fn the_last_line_of_a_run_names_its_result() {
+        let root = Path::new("/repository");
+        let home = Path::new("/somewhere/ann");
+        let head = format!("prep-ecs{AFTER_THE_NAME}{RESULT_HEAD}");
+        let line = |written: &Path| result_line("prep-ecs", written, root, Some(home));
+        // Under the root: from it.
+        let relative = Path::new("bench")
+            .join("resultats")
+            .join("P1")
+            .join("prep-ecs.json");
+        assert_eq!(
+            line(&root.join(&relative))
+                .strip_prefix(&head)
+                .map(PathBuf::from),
+            Some(relative)
+        );
+        // Under the home directory: from `"$HOME"`, never the home itself.
+        let mine = line(&home.join("results").join("x.json"));
+        assert!(mine.starts_with(&format!("{head}\"$HOME\"/")), "{mine}");
+        assert!(!mine.contains("/somewhere/ann"), "{mine}");
+        // Absolute, out of them: its personal paths hidden, quoted as one word.
+        if let Ok(real) = env::var("HOME")
+            && Path::new(&real).parent().is_some()
+        {
+            let elsewhere = line(&Path::new(&real).join("elsewhere.json"));
+            assert!(!elsewhere.contains(&real), "{elsewhere}");
+            assert!(
+                elsewhere.ends_with("'<home>/elsewhere.json'"),
+                "{elsewhere}"
+            );
+        }
+    }
+
+    /// A bench named as its program runs; one named otherwise is refused (2), by both names.
+    #[test]
+    fn a_bench_is_named_as_its_program() {
+        let program = Path::new("target").join("debug").join("prep-ecs");
+        assert!(named_as_its_program("prep-ecs", &program).is_ok());
+        assert!(named_as_its_program("prep-ecs", &program.with_extension("exe")).is_ok());
+        match named_as_its_program("prep-ecs-2", &program) {
+            Err(Stop::Usage(message)) => {
+                assert!(message.contains("`prep-ecs-2`"), "{message}");
+            }
+            _ => panic!("a bench named otherwise than its program is refused (2)"),
+        }
+    }
+
+    /// The machine seen free is left free, and its holder file untouched; held, it is refused as
+    /// a second take is, the holder named.
+    #[test]
+    fn the_machine_is_seen_free_or_held() {
+        let folder = scratch("lock-free");
+        let file = folder.join("bench.flock");
+        let holder = folder.join("bench.flock.pid");
+        assert!(machine_free(&file).is_ok());
+        assert!(!holder.exists());
+        assert!(
+            machine_free(&file).is_ok(),
+            "the lock seen free is not kept"
+        );
+        {
+            let held = MachineLock::take(&file);
+            assert!(held.is_ok());
+            match machine_free(&file) {
+                Err(Stop::Refused(message)) => {
+                    assert!(message.ends_with("(machine_locked)"), "{message}");
+                    let me = std::process::id();
+                    assert!(message.contains(&format!("process {me}")), "{message}");
+                }
+                _ => panic!("a held machine is refused"),
+            }
+        }
+        assert!(machine_free(&file).is_ok());
         let _cleaned = fs::remove_dir_all(&folder);
     }
 

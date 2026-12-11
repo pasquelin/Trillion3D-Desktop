@@ -35,14 +35,14 @@ impl Rect {
         }
     }
 
-    /// Its right edge, outside it.
+    /// Its right edge, outside it, saturated at the end of the numbers.
     pub(crate) fn right(&self) -> i64 {
-        self.x + self.width
+        self.x.saturating_add(self.width)
     }
 
-    /// Its bottom edge, outside it.
+    /// Its bottom edge, outside it, saturated at the end of the numbers.
     pub(crate) fn bottom(&self) -> i64 {
-        self.y + self.height
+        self.y.saturating_add(self.height)
     }
 
     /// Whether the point `x`, `y` of the image, in pixels, is in it.
@@ -70,6 +70,41 @@ impl Rect {
             && self.y >= outer.y
             && self.right() <= outer.right()
             && self.bottom() <= outer.bottom()
+    }
+
+    /// The rectangle that bounds it and `other`, saturated at the ends of the numbers.
+    pub(crate) fn bounding(&self, other: &Self) -> Self {
+        let (left, top) = (self.x.min(other.x), self.y.min(other.y));
+        let right = self
+            .x
+            .saturating_add(self.width)
+            .max(other.x.saturating_add(other.width));
+        let bottom = self
+            .y
+            .saturating_add(self.height)
+            .max(other.y.saturating_add(other.height));
+        Self::new(
+            left,
+            top,
+            right.saturating_sub(left),
+            bottom.saturating_sub(top),
+        )
+    }
+
+    /// Its pixels, saturated; none for a rectangle with no width or no height.
+    pub(crate) fn pixels(&self) -> u64 {
+        let side = |value: i64| u64::try_from(value.max(0)).unwrap_or(u64::MAX);
+        side(self.width).saturating_mul(side(self.height))
+    }
+
+    /// Its part within `room`; none when they share no pixel.
+    pub(crate) fn cut_to(&self, room: &Self) -> Option<Self> {
+        let (left, top) = (self.x.max(room.x), self.y.max(room.y));
+        let (right, bottom) = (
+            self.right().min(room.right()),
+            self.bottom().min(room.bottom()),
+        );
+        (left < right && top < bottom).then(|| Self::new(left, top, right - left, bottom - top))
     }
 
     /// Whether it and `other` share a pixel.
@@ -245,6 +280,12 @@ impl Rect {
     pub(crate) fn control(self) -> t3dd_controls::widgets::Rect {
         t3dd_controls::widgets::Rect::new(self.x, self.y, self.width, self.height)
     }
+
+    /// The same rectangle as the canvas takes one (it lies below the editor): its corner, its
+    /// width and its height.
+    pub(crate) fn numbers(self) -> (i64, i64, i64, i64) {
+        (self.x, self.y, self.width, self.height)
+    }
 }
 
 /// An edge between zones that a drag moves.
@@ -345,6 +386,34 @@ impl Ui {
     /// The layer is painted again: its pieces are noted again.
     pub(crate) fn begin_under(&mut self) {
         self.under.clear();
+    }
+
+    /// A part of the layer is painted again alone: the pieces that lie within `area` are noted
+    /// again, the others kept. Cost: one pass over the pieces of the layer. No allocation.
+    pub(crate) fn begin_under_within(&mut self, area: Rect) {
+        self.under.retain(|(rect, _)| !rect.within(&area));
+    }
+
+    /// How many pieces of the layer are noted: where the pieces a part notes next begin.
+    pub(crate) fn pieces_noted(&self) -> usize {
+        self.under.len()
+    }
+
+    /// The pieces of the layer noted since `from`, each cut to the first of `rooms` it overlaps;
+    /// one that overlaps none let go: every piece a part notes lies within its rooms, so that
+    /// [`Self::begin_under_within`] forgets all of them when it is painted again alone.
+    /// Cost: one pass over those pieces. No allocation.
+    pub(crate) fn keep_within(&mut self, from: usize, rooms: &[Option<Rect>]) {
+        let mut kept = from;
+        for at in from..self.under.len() {
+            let (rect, hit) = self.under[at];
+            let cut = rooms.iter().flatten().find_map(|room| rect.cut_to(room));
+            if let Some(cut) = cut {
+                self.under[kept] = (cut, hit);
+                kept += 1;
+            }
+        }
+        self.under.truncate(kept);
     }
 
     /// The pieces over the view are drawn again.
@@ -752,6 +821,19 @@ pub(crate) struct Tool {
 }
 
 impl Paint<'_> {
+    /// Draws with `draw` a part of the layer lying in `rooms`, the pieces it notes cut to them
+    /// ([`Ui::keep_within`]): a part painted again alone forgets all of its own.
+    pub(crate) fn within_rooms<R>(
+        &mut self,
+        rooms: &[Option<Rect>],
+        draw: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let from = self.ui.pieces_noted();
+        let drawn = draw(self);
+        self.ui.keep_within(from, rooms);
+        drawn
+    }
+
     /// The pixels of `points` points.
     pub(crate) fn p(&self, points: f64) -> i64 {
         theme::px(points, self.scale)
@@ -1256,5 +1338,39 @@ mod tests {
         );
         inputs.start_typing(Hit::Colour(0), false, &spec);
         assert!(inputs.typing(Hit::Colour(0)));
+    }
+
+    /// The fault: a piece a part noted past its rooms was never forgotten when the part was
+    /// painted again alone, and the list of the pieces grew at each painting. Each piece is cut to
+    /// the rooms of its part; one outside them is let go; the list keeps its length.
+    #[test]
+    fn a_part_painted_again_alone_keeps_the_length_of_the_pieces() {
+        let mut ui = Ui::new();
+        let room = Rect::new(0, 0, 100, 50);
+        let elsewhere = Rect::new(200, 0, 20, 20);
+        ui.note(elsewhere, Hit::Readout);
+        let paint = |ui: &mut Ui| {
+            ui.begin_under_within(room);
+            let from = ui.pieces_noted();
+            ui.note(Rect::new(10, 10, 20, 20), Hit::Tree);
+            // Past the room by half, and wholly out of it.
+            ui.note(Rect::new(90, 40, 20, 20), Hit::FileList);
+            ui.note(Rect::new(300, 300, 5, 5), Hit::Crumbs);
+            ui.keep_within(from, &[Some(room), None]);
+        };
+        paint(&mut ui);
+        let length = ui.pieces_noted();
+        for _ in 0..10 {
+            paint(&mut ui);
+        }
+        assert_eq!(ui.pieces_noted(), length, "the list never grows");
+        assert_eq!(length, 3);
+        assert_eq!(ui.rect_of(Hit::FileList), Some(Rect::new(90, 40, 10, 10)));
+        assert_eq!(ui.rect_of(Hit::Crumbs), None);
+        assert_eq!(
+            ui.rect_of(Hit::Readout),
+            Some(elsewhere),
+            "another part's kept"
+        );
     }
 }

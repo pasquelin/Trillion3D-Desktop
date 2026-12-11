@@ -49,12 +49,14 @@ fn call(tool: &Tool, name: &str, args: &str) -> Result<Box<Envelope>> {
 
 /// The envelope of a dry run of `name` with `args` on `tool`: the plan, nothing run.
 fn dry_run(tool: &Tool, name: &str, args: &str) -> Result<Box<Envelope>> {
-    tool.registry
-        .call(&mut call_source(), CallRequest::json(name, args).dry_run())
-        .ready()
-        .ok_or_else(|| Error::Failed {
-            message: "a dry run answers at once".to_owned(),
-        })
+    tool.seated(|| {
+        tool.registry
+            .call(&mut call_source(), CallRequest::json(name, args).dry_run())
+            .ready()
+    })
+    .ok_or_else(|| Error::Failed {
+        message: "a dry run answers at once".to_owned(),
+    })
 }
 
 /// The summary of the plan `planned`, a dry run on `tool`: a failure when the dry run did not
@@ -95,9 +97,16 @@ fn series_of(args: &build_time::SeriesArgs) -> Result<SeriesOptions> {
 
 /// The tool, or the error of the test.
 fn tool() -> Result<Tool> {
-    Tool::new().map_err(|error| Error::Failed {
-        message: error.to_string(),
-    })
+    // No variable of the machine where the test runs is read: a `T3DD_BENCH_*` variable
+    // exported there makes no call or dry run of the tests refuse.
+    Tool::new()
+        .map(|mut tool| {
+            tool.surroundings.is_set = |_| false;
+            tool
+        })
+        .map_err(|error| Error::Failed {
+            message: error.to_string(),
+        })
 }
 
 /// The schema of the catalogue (`t3dd.catalog.v1`), kept by the command registry.
@@ -268,6 +277,7 @@ fn the_catalogue_holds_every_command_of_the_domain_dev() -> Result<()> {
     for name in [
         "dev.bare_graph.check",
         "dev.bench.check",
+        "dev.bench.run",
         "dev.build_time.measure",
         "dev.build_time.run_series",
         "dev.check.run",
@@ -292,6 +302,8 @@ fn the_catalogue_holds_every_command_of_the_domain_dev() -> Result<()> {
         "dev.build_time.trial_done",
         "dev.bench.waiting",
         "dev.bench.project_done",
+        "dev.bench.started",
+        "dev.bench.ended",
         "dev.check.step_done",
         "dev.settings_coverage.step_done",
     ] {
@@ -669,6 +681,13 @@ fn every_dry_run_refuses_what_its_call_refuses() -> Result<()> {
         ("dev.conformity.check", r#"{"sections": ["licences"]}"#),
         // A project is named from the folder the tool runs in: `xtask/` for the tests.
         ("dev.bench.check", r#"{"projects": ["../bench/nope"]}"#),
+        // A library the benches share, a folder of no bench, a load limit that is no number.
+        ("dev.bench.run", r#"{"bench": "shared"}"#),
+        ("dev.bench.run", r#"{"bench": "temps-de-build"}"#),
+        (
+            "dev.bench.run",
+            r#"{"bench": "prep-pistes", "load_limit_percent": "lots"}"#,
+        ),
     ] {
         let planned = dry_run(&tool, name, args)?;
         assert_eq!(exit_status(&planned), EXIT_USAGE, "{name} {args}");
@@ -689,6 +708,10 @@ fn every_dry_run_refuses_what_its_call_refuses() -> Result<()> {
         (
             "dev.bench.check",
             r#"{"projects": ["../bench/prep-maths"]}"#,
+        ),
+        (
+            "dev.bench.run",
+            r#"{"bench": "prep-pistes", "trial": true}"#,
         ),
     ] {
         let planned = dry_run(&tool, name, args)?;
@@ -1083,6 +1106,153 @@ fn the_arguments_of_a_series_are_the_settings_of_the_machine_side() -> Result<()
         assert!(fields.contains(&setting.key), "{}", setting.key);
     }
     assert!(!fields.contains(&bench_runner::COOLDOWN.key));
+    Ok(())
+}
+
+/// The surroundings of a test, its Cargo `cargo` in `tools` ([`crate::test_support::surroundings`]).
+fn test_surroundings(
+    tools: &crate::test_support::TemporaryDirectory,
+    is_set: bench_runner::VariableTest,
+) -> crate::process::Surroundings {
+    crate::test_support::surroundings(tools, &tools.path().join("cargo"), is_set)
+}
+
+/// A variable of the machine side set in the environment the tool gives is refused, by the
+/// argument that replaces it, by the call and by its dry run, before anything runs (the lock of
+/// the machine is not even looked at): for a bench run, every variable; for a series, those it
+/// reads.
+#[test]
+fn a_variable_of_the_machine_side_set_is_refused_by_the_call_and_its_dry_run() -> Result<()> {
+    let tools = crate::test_support::TemporaryDirectory::create("commands-variables")?;
+    let mut tool = tool()?;
+    tool.surroundings = test_surroundings(&tools, |name| name == bench_runner::COOLDOWN.variable);
+    // Refused as arguments not understood, the argument `key` named.
+    let refused_for = |envelope: &Envelope, key: &str| {
+        assert_eq!(
+            envelope.error_code(),
+            Some(codes::INVALID_ARGUMENTS),
+            "{envelope:?}"
+        );
+        assert!(
+            format!("{envelope:?}").contains(&format!("give the argument {key}")),
+            "{envelope:?}"
+        );
+    };
+    let run = r#"{"bench": "prep-pistes", "trial": true}"#;
+    refused_for(&*call(&tool, "dev.bench.run", run)?, "cooldown_seconds");
+    refused_for(&*dry_run(&tool, "dev.bench.run", run)?, "cooldown_seconds");
+    assert!(
+        !tool.surroundings.machine_lock.exists(),
+        "nothing ran, not even the look at the lock"
+    );
+    // The pause after the builds, which a series does not make, is left alone there; the
+    // interval between two looks at the load is refused.
+    let series = r#"{"name": "s", "mode": "cold", "trial": true}"#;
+    assert_eq!(
+        exit_status(&*dry_run(&tool, "dev.build_time.run_series", series)?),
+        0
+    );
+    tool.surroundings.is_set = |name| name == bench_runner::POLL.variable;
+    refused_for(
+        &*call(&tool, "dev.build_time.run_series", series)?,
+        "poll_seconds",
+    );
+    refused_for(
+        &*dry_run(&tool, "dev.build_time.run_series", series)?,
+        "poll_seconds",
+    );
+    assert!(!tool.surroundings.machine_lock.exists(), "nothing ran");
+    Ok(())
+}
+
+/// With no variable of the machine side set, a bench run reaches the Cargo of the surroundings,
+/// the test's, with the variables of the bench's own the call gives; its start and its end are
+/// events, the end with the status of the bench; its result names the file the last line of the
+/// bench names.
+#[cfg(unix)]
+#[test]
+fn a_bench_run_reaches_the_cargo_of_its_surroundings() -> Result<()> {
+    let tools = crate::test_support::TemporaryDirectory::create("commands-surroundings")?;
+    let record = tools.path().join("received.txt");
+    crate::test_support::executable_script(
+        &tools,
+        "cargo",
+        &format!(
+            "printf '%s\\n' \"$*\" \"$T3DD_GPU_PLAN_HEAD\" > '{}'\necho 'prep-pistes: {}bench/resultats/brut/x.json' >&2\n",
+            record.display(),
+            bench_runner::RESULT_HEAD
+        ),
+    )?;
+    let mut tool = tool()?;
+    tool.surroundings = test_surroundings(&tools, |_| false);
+    let events = Captured::default();
+    let (ran, _) = tool.call(
+        "dev.bench.run",
+        r#"{"bench": "prep-pistes", "trial": true, "variables": ["T3DD_GPU_PLAN_HEAD=abc"]}"#,
+        Box::new(events.clone()),
+    );
+    let ran = ran.map_err(|message| Error::Failed { message })?;
+    assert_eq!(exit_status(&ran), 0, "{ran:?}");
+    let received = std::fs::read_to_string(&record).unwrap_or_default();
+    assert!(received.contains("bench/prep-pistes"), "{received}");
+    assert!(received.lines().any(|line| line == "abc"), "{received}");
+    let said = String::from_utf8_lossy(&events.0.borrow()).into_owned();
+    assert!(said.contains("dev.bench.started trial=1"), "{said}");
+    assert!(said.contains("dev.bench.ended status=0"), "{said}");
+    let answer = json(&ran.to_json(&tool.registry))?;
+    assert_eq!(
+        answer["result"]["result"], "bench/resultats/brut/x.json",
+        "{answer}"
+    );
+    // A variable of the machine side among those of the bench is refused, by the argument of
+    // its setting, and nothing runs.
+    std::fs::remove_file(&record).map_err(Error::io("remove", &record))?;
+    let refused = call(
+        &tool,
+        "dev.bench.run",
+        r#"{"bench": "prep-pistes", "variables": ["T3DD_BENCH_POLL_SECONDS=1"]}"#,
+    )?;
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_ARGUMENTS),
+        "{refused:?}"
+    );
+    assert!(
+        format!("{refused:?}").contains("poll_seconds"),
+        "{refused:?}"
+    );
+    assert!(!record.exists(), "nothing ran");
+    Ok(())
+}
+
+/// The arguments of a bench run are every setting of the machine side, by its key, each of them
+/// a value of the session: the call goes over the project file.
+#[test]
+fn the_arguments_of_a_bench_run_are_every_setting_of_the_machine_side() -> Result<()> {
+    let tool = tool()?;
+    let decl = tool
+        .registry
+        .find("dev.bench.run")
+        .and_then(|id| tool.registry.decl(id))
+        .ok_or_else(|| Error::Failed {
+            message: "dev.bench.run is declared".to_owned(),
+        })?;
+    let fields: Vec<&str> = decl.args.fields.iter().map(|field| field.name).collect();
+    for setting in bench_runner::SETTINGS {
+        assert!(fields.contains(&setting.key), "{}", setting.key);
+    }
+    let planned = dry_run(
+        &tool,
+        "dev.bench.run",
+        r#"{"bench": "prep-pistes", "cooldown_seconds": 7, "clock_step_changes": 1234}"#,
+    )?;
+    let summary = planned_summary(&tool, &planned)?;
+    for given in [
+        "T3DD_BENCH_COOLDOWN_SECONDS=7 ",
+        "T3DD_BENCH_CLOCK_STEP_CHANGES=1234 ",
+    ] {
+        assert!(summary.contains(given), "{given}: {summary}");
+    }
     Ok(())
 }
 
