@@ -12,7 +12,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
 #[cfg(feature = "rmcp")]
 use tokio::task::JoinHandle;
 
-pub use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::Outcome;
 
 mod channel_input;
 mod lines;

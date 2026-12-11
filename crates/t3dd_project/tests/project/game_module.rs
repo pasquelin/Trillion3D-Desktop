@@ -5,12 +5,13 @@
 //! the commands that list the modules, leave them and mark them.
 
 use std::path::{Path, PathBuf};
+use t3dd_base::test_support::Outcome;
 
 use t3dd_base::ShippedOutput;
 use t3dd_project::{ListFilter, OnlyIn, Project, Suggestion, codes};
 
 use crate::outputs::build;
-use crate::support::{DiskWriter, Fixture, FixtureCrate, MODULE_LIBRARY, Outcome, TypeLines};
+use crate::support::{DiskWriter, Fixture, FixtureCrate, MODULE_LIBRARY, TypeLines};
 
 /// The file of the game that holds the definition of its module.
 const DEFINITION_FILE: &str = "src/world_demo.rs";

@@ -8,9 +8,10 @@
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    Outcome, TRACK, ask, closed, commands, grace_service, install_launch, journal_lines_after,
+    TRACK, ask, closed, commands, grace_service, install_launch, journal_lines_after,
     long_grace_ms, open_thread, prepared_host, present, result, said_host, scheduler, serve,
     serve_until_with, serve_with, short_grace_ms, switch_and_serve_with, world,
 };

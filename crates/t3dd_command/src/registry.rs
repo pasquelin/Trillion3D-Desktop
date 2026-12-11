@@ -2681,7 +2681,8 @@ fn lower_mark(mark: &AtomicBool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{Outcome, registry};
+    use crate::tests::registry;
+    use t3dd_base::test_support::Outcome;
 
     /// An observation that does nothing: the commands of the test of the near names.
     fn observe_nothing(

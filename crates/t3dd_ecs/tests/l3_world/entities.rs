@@ -1,6 +1,7 @@
 //! The handles of the entities, their reservation in advance, and the immediate changes.
 
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::Outcome;
 
 use t3dd_ecs::{
     AppliedFrom, Component, EcsError, EntityHandle, ReflectedValues, ReplicationGroup,
@@ -9,7 +10,7 @@ use t3dd_ecs::{
 use t3dd_reflect::{ReflectError, value_as};
 
 use crate::support::{
-    Follows, Frozen, Gauge, Holds, Leash, Mood, Nothing, One, Outcome, Position, Two, Velocity, at,
+    Follows, Frozen, Gauge, Holds, Leash, Mood, Nothing, One, Position, Two, Velocity, at,
     position_of, read, rules, test_types, test_world,
 };
 

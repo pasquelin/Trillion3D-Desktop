@@ -2,12 +2,13 @@
 //! ecs.md amendment 23 point 1): a reserve refused at the bound of the entities, a store busy
 //! at its replay, a value that does not copy.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsError, World};
 use t3dd_reflect::Reflect;
 
 use crate::apply::deferred_world;
 use crate::script::Census;
-use crate::support::{Bundle, Outcome, Position, Velocity, layout, read, type_key};
+use crate::support::{Bundle, Position, Velocity, layout, read, type_key};
 use t3dd_ecs::test_support::Two;
 
 /// Every live entity of `census` reads its position: the layouts and the columns agree.

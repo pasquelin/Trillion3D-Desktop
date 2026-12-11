@@ -2,6 +2,7 @@
 //! to the bit; only what changed; the shear; the exactness at 2⁴² units from the origin; a
 //! world whose authority is elsewhere; any count of workers.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::spatial::{
     ChildPlace, GlobalPlacement, PROPAGATE, Placement, PropagationCosts, PropagationForm,
 };
@@ -12,7 +13,7 @@ use t3dd_tasks::NodeRank;
 
 use crate::runner::{Machine, Runner};
 use crate::support::{
-    CHEAPER_BY_LEVELS, DIRTY_TREES, LEVELS, Outcome, all_exact, chain, exact, fan, forest, global,
+    CHEAPER_BY_LEVELS, DIRTY_TREES, LEVELS, all_exact, chain, exact, fan, forest, global,
     move_leaves, place, placement, reacting, read, same_everywhere, spawn, spawn_group, world,
 };
 

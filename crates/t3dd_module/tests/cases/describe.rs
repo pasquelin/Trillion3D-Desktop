@@ -3,10 +3,11 @@
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Log, Outcome, TRACK, Witness, board_registry, closed, prepare_and_attach, present,
-    result, scheduler, serve, values, witness, world,
+    DIRECTORY, Log, TRACK, Witness, board_registry, closed, prepare_and_attach, present, result,
+    scheduler, serve, values, witness, world,
 };
 use t3dd_base::MonotonicClock;
 use t3dd_module::commands::ModuleDescription;

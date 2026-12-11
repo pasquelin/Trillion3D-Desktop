@@ -2784,7 +2784,7 @@ mod tests {
             |host: &mut crate::host::ModuleHost,
              service: &mut t3dd_settings::commands::SettingsService| {
                 let mut ctx = crate::contract::ServiceContext {
-                    track: t3dd_base::TrackId::from_raw(0),
+                    track: t3dd_base::test_support::TEST_TRACK,
                     world: &mut world,
                     output: None,
                 };

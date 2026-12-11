@@ -16,8 +16,6 @@ use t3dd_reflect::{
     boxed_default, value_as, visit_composite,
 };
 
-pub use t3dd_base::test_support::Outcome;
-
 /// A structure of `f32` fields, reflected by hand.
 macro_rules! float_struct {
     ($ty:ident, $name:literal, $fields:ident, [$($field:ident),+]) => {

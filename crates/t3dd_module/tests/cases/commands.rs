@@ -3,9 +3,10 @@
 //! and their refusals.
 
 use super::common::{
-    Gate, Log, Outcome, TRACK, Witness, ask, board_registry, call, closed, prepare_and_attach,
-    present, result, said_host, scheduler, serve, serve_until, values, witness, world,
+    Gate, Log, TRACK, Witness, ask, board_registry, call, closed, prepare_and_attach, present,
+    result, said_host, scheduler, serve, serve_until, values, witness, world,
 };
+use t3dd_base::test_support::Outcome;
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId};
 use t3dd_command::test_support::{ResourceList, TestServiceLot};
 use t3dd_command::{

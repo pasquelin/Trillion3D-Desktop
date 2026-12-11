@@ -1,6 +1,7 @@
 //! The settings `ecs.spatial.*`, read by their reader from the copy the world holds: each
 //! changes what it rules.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
 use t3dd_collections::ContentHash;
 use t3dd_ecs::World;
@@ -13,9 +14,7 @@ use t3dd_settings::{
     SettingsBuilder,
 };
 
-use crate::support::{
-    CHEAPER_BY_LEVELS, LEVELS, Outcome, all_exact, chain, place, placement, spawn, world,
-};
+use crate::support::{CHEAPER_BY_LEVELS, LEVELS, all_exact, chain, place, placement, spawn, world};
 
 /// Gives `world` the copy of `ecs.spatial.*` where the setting `name` is `value`, written in
 /// the file of the project, and applies its rules.

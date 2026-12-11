@@ -144,6 +144,7 @@ pub(crate) mod tests {
     use core::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
+    use t3dd_base::test_support::Outcome;
 
     use t3dd_base::{ErrorCode, FrameIndex, HasErrorCode};
     use t3dd_tasks::{
@@ -160,7 +161,7 @@ pub(crate) mod tests {
     use crate::surface::tests::{COPIED, NO_WAIT, acquired, desc, output, surface, surface_of};
     use crate::surface::{GpuSurface, SurfaceImage};
     use crate::tape::cut::{AccessMask, Layout, StageMask, SubresourceRange};
-    use crate::watch::tests::{Outcome, scheduler};
+    use crate::watch::tests::scheduler;
 
     /// Fixed (test): the bound of a step of a test.
     pub(crate) const BOUND: Duration = Duration::from_secs(5);

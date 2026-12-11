@@ -8,6 +8,9 @@ use std::thread::ThreadId;
 use std::time::Instant;
 
 use t3dd_alloc::{TrimReport, TrimScope};
+/// The track of the tests, read by every case.
+pub use t3dd_base::test_support::TEST_TRACK as TRACK;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock,
     NanoDuration, Nanos,
@@ -26,11 +29,7 @@ use t3dd_ecs::{SystemDecl, TypeRegistry, World};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_journal::test_support::{count_after, settle_within};
-/// The track of the tests, read by every case.
-pub use t3dd_module::test_support::TEST_TRACK as TRACK;
-use t3dd_module::test_support::{
-    TEST_DEDICATED_THREADS, TEST_WAIT_LIMIT, host_values, present_module,
-};
+use t3dd_module::test_support::{TEST_DEDICATED_THREADS, host_values, present_module};
 use t3dd_module::{
     ChangeCause, HeldResource, LeftOver, ModuleBoard, ModuleDeclarations, ModuleDefinition,
     ModuleHost, ModuleHostValues, ModuleOpener, ModuleState, ModuleStateSettings, PrepareContext,
@@ -50,7 +49,7 @@ use t3dd_tasks::{
 };
 use t3dd_topology::{CpuTopology, ThreadClass};
 
-pub use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::Outcome;
 
 /// Fixed (structure): the pause between two looks of a wait: short against any wait, long
 /// enough that a test waiting leaves its cores to the threads it waits for.

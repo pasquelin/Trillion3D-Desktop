@@ -4,6 +4,7 @@
 //! both forms and on any count of workers.
 
 use std::sync::OnceLock;
+use t3dd_base::test_support::Outcome;
 
 use t3dd_ecs::spatial::{GlobalPlacement, PROPAGATE, ParentLink, PropagationCosts, SPATIAL_TYPES};
 use t3dd_ecs::{
@@ -14,8 +15,8 @@ use t3dd_reflect::Reflect;
 
 use crate::runner::{Machine, Runner};
 use crate::support::{
-    DIRTY_TREES, LEVELS, Outcome, exact, forest, links, place, placement, reacting,
-    same_everywhere, spawn, world_of,
+    DIRTY_TREES, LEVELS, exact, forest, links, place, placement, reacting, same_everywhere, spawn,
+    world_of,
 };
 
 /// An order to the system `rearrange`: what to do to its entity at the next step.

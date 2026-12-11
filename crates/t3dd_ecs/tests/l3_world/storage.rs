@@ -2,13 +2,14 @@
 //! trim, and what a frame never allocates.
 
 use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::test_support::log_held;
 use t3dd_ecs::{ArchetypeId, EcsError, EntityHandle, GroupKey, World};
 
 use crate::support::{
-    Follows, Holds, Leash, Mood, Nothing, One, Outcome, Position, Rank, Two, Velocity, Visible,
-    Zone, at, facts, position_of, rules_with_chunk, test_types, test_world,
+    Follows, Holds, Leash, Mood, Nothing, One, Position, Rank, Two, Velocity, Visible, Zone, at,
+    facts, position_of, rules_with_chunk, test_types, test_world,
 };
 
 /// The size of a row of `Position`.

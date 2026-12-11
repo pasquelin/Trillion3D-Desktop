@@ -2,6 +2,7 @@
 //! identity of generated objects, and the worlds of a process that share nothing.
 
 use std::thread;
+use t3dd_base::test_support::Outcome;
 
 use t3dd_base::StableId;
 use t3dd_ecs::{
@@ -14,8 +15,8 @@ use t3dd_reflect::Reflect;
 
 use crate::support::{
     ALIAS_ON_A_NAME_TYPES, ALIASED_TYPES, EXTRA_TYPES, LAMP_TYPES, Lantern, Mood, NET_TYPES, One,
-    Outcome, Position, TEST_TYPES, TWICE_ALIASED_TYPES, Two, Velocity, Wind, at, position_of,
-    rules, test_types, types_with_extra_first,
+    Position, TEST_TYPES, TWICE_ALIASED_TYPES, Two, Velocity, Wind, at, position_of, rules,
+    test_types, types_with_extra_first,
 };
 
 #[test]

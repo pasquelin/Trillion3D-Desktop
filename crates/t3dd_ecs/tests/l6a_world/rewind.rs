@@ -6,14 +6,15 @@
 //! allocate nothing.
 
 use core::sync::atomic::Ordering;
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::{EcsError, GraphSlot, GraphSystems, SystemDecl, codes};
 
 use crate::runner::{Machine, Runner};
 use crate::support::{
     ADVANCE, BLOOM, COLLAPSE, CRUMBLE, HEAR_MEASURED, HEAR_MEASURED_FAILS, HEAR_RETIRED,
-    HEAR_RETIRED_FAILS, HERALD, Health, LISTEN, Outcome, SNAG, SNAG_FAILS, SPROUT, STALL,
-    STALL_AFTER_QUIET, STALL_AFTER_QUIET_FAILS, STALL_FAILS, Wrapped, flock, heard,
-    lose_one_then_fail, page_rules, readers, rows_of, wrapped,
+    HEAR_RETIRED_FAILS, HERALD, Health, LISTEN, SNAG, SNAG_FAILS, SPROUT, STALL, STALL_AFTER_QUIET,
+    STALL_AFTER_QUIET_FAILS, STALL_FAILS, Wrapped, flock, heard, lose_one_then_fail, page_rules,
+    readers, rows_of, wrapped,
 };
 
 #[test]

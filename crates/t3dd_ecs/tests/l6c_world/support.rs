@@ -20,7 +20,7 @@ use t3dd_ecs::{
 };
 use t3dd_reflect::{Reflect, TypeDesc};
 
-pub use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::Outcome;
 
 /// A speed, written by the author: what the fingerprint of the content reads.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Component)]

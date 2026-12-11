@@ -3,12 +3,13 @@
 //! by one, a whole archetype emptied without a move, a marker given to a whole archetype by
 //! relabelling its columns.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::{Component, ComponentKey, EcsError, EntityHandle, QueryFilter, World, WriterId};
 
 use crate::apply::{Shape, deferred_world, write_step};
 use crate::script::{Census, Keys, Mix};
 use crate::support::{
-    Bundle, CHUNK_SIZES, Frozen, Health, Heavy, Holds, MOODY, Mood, Outcome, Position, Velocity,
+    Bundle, CHUNK_SIZES, Frozen, Health, Heavy, Holds, MOODY, Mood, Position, Velocity,
     WARM_ROUNDS, layout, read, steady_allocations, type_key,
 };
 

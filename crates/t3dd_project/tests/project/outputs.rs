@@ -5,6 +5,7 @@
 
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use t3dd_base::test_support::Outcome;
 
 use t3dd_alloc::AllocatorChoice;
 use t3dd_base::ShippedOutput;
@@ -13,7 +14,7 @@ use t3dd_project::{
     ProjectSettings, TEST_FEATURE, allocator_for_target, allocator_line, codes,
 };
 
-use crate::support::{DiskWriter, Fixture, Outcome, TestDirectory};
+use crate::support::{DiskWriter, Fixture, TestDirectory};
 
 /// Builds the game at `game` in `output`, with the game's `features` too, offline, and
 /// gives its binary.

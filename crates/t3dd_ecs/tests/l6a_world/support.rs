@@ -13,7 +13,7 @@ use t3dd_reflect::Reflect;
 
 pub use crate::page_rules::page_rules;
 
-pub use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::Outcome;
 
 /// A place.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Component)]

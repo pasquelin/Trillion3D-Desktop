@@ -7,14 +7,15 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread;
+use t3dd_base::test_support::Outcome;
 
 use t3dd_base::StableId;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::{BlockIndex, EcsError, EntityHandle, StableIdentity, StorageShare, World};
 
 use crate::support::{
-    Gauge, Outcome, Position, Two, Velocity, at, position_of, rules_with_chunk, test_types,
-    test_world, type_key,
+    Gauge, Position, Two, Velocity, at, position_of, rules_with_chunk, test_types, test_world,
+    type_key,
 };
 
 /// A world of `count` entities with a position and a velocity, in chunks of 128 rows.

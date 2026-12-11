@@ -4,12 +4,13 @@
 //! Each test is held by a latch, never by a delay.
 
 use core::sync::atomic::{AtomicBool, Ordering};
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
     CAUSE_COMMAND, CAUSE_FAILURE, CAUSE_HOST_STOP, Heard, Held, HeldStep, Inert, KeptOpener, Latch,
-    LatchHeld, Latched, Outcome, SPENT_LOT, StepHold, TRACK, UNCHANGED, ask, closed, head_of,
-    history, place, present, rest, result, said_host, scheduler, serve, serve_in, serve_until,
-    switch_of, switch_when_entered, until, world,
+    LatchHeld, Latched, SPENT_LOT, StepHold, TRACK, UNCHANGED, ask, closed, head_of, history,
+    place, present, rest, result, said_host, scheduler, serve, serve_in, serve_until, switch_of,
+    switch_when_entered, until, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;

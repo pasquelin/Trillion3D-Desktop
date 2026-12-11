@@ -2,12 +2,13 @@
 //! `docs/design/frame.md`, amendment 7, point 7): a value posed at once, the file written once,
 //! `setting.user_save_delay_ms` after the last change; a replayed call writes no file.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_base::{NanoDuration, Nanos};
 use t3dd_command::persist::copies_of;
 use t3dd_command::{Status, StorageCalls, StoragePath, StorageRoot};
 use t3dd_settings::commands::forms::{UserList, UserSaved};
 
-use crate::host::{Host, NS_PER_MS, Outcome, Start, queued, value};
+use crate::host::{Host, NS_PER_MS, Start, queued, value};
 
 /// The file of the player the host publishes.
 fn player_file() -> Outcome<StoragePath> {

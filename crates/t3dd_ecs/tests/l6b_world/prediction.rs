@@ -4,6 +4,7 @@
 //! predicted there, those that only read see the whole world; and the filter of the engine
 //! takes no place of the author's.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::{
     AuthorityCheck, Component, EcsError, Predicted, ReflectedValues, SystemSetup, TestWorld,
 };
@@ -12,7 +13,7 @@ use t3dd_tasks::NodeRank;
 use crate::runner::{Machine, Runner, Shape};
 use crate::support::{
     BUMP, Body, GAUGE, Gauge0, Gauge1, Gauge2, Gauge3, Gauge4, Gauge5, Gauge6, Gauge7, Health,
-    Idle, MARK, OVERGAUGE, Outcome, Probe, Wall, create, duel, values,
+    Idle, MARK, OVERGAUGE, Probe, Wall, create, duel, values,
 };
 
 /// A world of four bodies predicted here, two whose switch `Predicted` is off (marked

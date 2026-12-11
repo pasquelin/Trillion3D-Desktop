@@ -206,7 +206,7 @@ fn open_in_folder(
 
 /// A new folder of a test, named after `kind`, which goes with the test: a short name, so that
 /// the address of a socket in it fits.
-fn new_folder(kind: &str) -> TestFolder {
+pub(crate) fn new_folder(kind: &str) -> TestFolder {
     TestFolder::new(&format!("tl{kind}"))
 }
 

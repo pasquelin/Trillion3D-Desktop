@@ -11,6 +11,7 @@ use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+use t3dd_base::test_support::TEST_TRACK;
 use t3dd_base::test_support::until_within;
 use t3dd_base::{
     HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, NanoDuration, Nanos,
@@ -28,9 +29,7 @@ use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_gpu::{
     BackendChoice, GpuBackend, GpuDevice, GpuModule, GpuSettings, QueueRole, module_device,
 };
-use t3dd_module::test_support::{
-    self, PrepareGiven, TEST_TRACK, host_values, present_module, types_of,
-};
+use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
 use t3dd_module::{
     ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,
     Switch, SwitchSense,

@@ -209,7 +209,8 @@ mod tests {
     /// replaces its wait at a boundary: a wake given before and not yet taken ends its first
     /// wait at once, and a handle given out before wakes it, whatever the new method.
     #[test]
-    fn a_wake_not_taken_passes_to_the_wait_made_over_its_handle() -> crate::step::tests::Outcome {
+    fn a_wake_not_taken_passes_to_the_wait_made_over_its_handle() -> t3dd_base::test_support::Outcome
+    {
         let (scheduler, _attached, _, _) = crate::step::tests::scheduler()?;
         let clock = scheduler.clock();
         let helpers = FrameWaitHelperSettings::default();
@@ -260,7 +261,7 @@ mod tests {
     /// given after the change ends the new wait.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
-    fn a_wake_left_in_the_futex_word_ends_the_wait_after_it() -> crate::step::tests::Outcome {
+    fn a_wake_left_in_the_futex_word_ends_the_wait_after_it() -> t3dd_base::test_support::Outcome {
         let (scheduler, _attached, _, _) = crate::step::tests::scheduler()?;
         let clock = scheduler.clock();
         let helpers = FrameWaitHelperSettings::default();
@@ -305,7 +306,7 @@ mod tests {
     }
 
     #[test]
-    fn the_waiter_wakes_on_the_conductors_clock() -> crate::step::tests::Outcome {
+    fn the_waiter_wakes_on_the_conductors_clock() -> t3dd_base::test_support::Outcome {
         let (scheduler, _attached, _, _) = crate::step::tests::scheduler()?;
         std::thread::sleep(ORIGIN_GAP);
         let clock = scheduler.clock();

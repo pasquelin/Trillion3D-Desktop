@@ -2,14 +2,13 @@
 //! 20 point 19): the same world as the same systems run alone, one after the other, on the
 //! calling thread; the same world whatever the count of workers.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_collections::ContentHash;
 use t3dd_ecs::{EcsError, SystemDecl, World};
 use t3dd_tasks::NodeRank;
 
 use crate::runner::{Machine, Runner};
-use crate::support::{
-    ADVANCE, ANNOUNCE, GREET, HASTEN, LISTEN, Outcome, STEER, Tally, WRAP, flock, layout,
-};
+use crate::support::{ADVANCE, ANNOUNCE, GREET, HASTEN, LISTEN, STEER, Tally, WRAP, flock, layout};
 
 /// The steps of the tests.
 const STEPS: u64 = 12;

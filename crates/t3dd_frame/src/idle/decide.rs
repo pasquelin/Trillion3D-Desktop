@@ -249,6 +249,7 @@ const fn switch_bits(sleep: bool, verify: bool) -> u8 {
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::Ordering;
+    use t3dd_base::test_support::Outcome;
 
     use t3dd_base::{Rate, TickIndex, TrackId};
 
@@ -262,7 +263,7 @@ mod tests {
     use crate::clock::{RateAnchor, SimStep};
     use crate::conductor::{SleepRequest, TrackLot};
     use crate::step::BoundaryCommands;
-    use crate::step::tests::{Outcome, step_lot, tally, world};
+    use crate::step::tests::{step_lot, tally, world};
 
     /// What the rule of the closing node, sleep on, decides at the last step of `lot`, a step
     /// that wrote nothing.

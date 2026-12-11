@@ -5,9 +5,10 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Heard, Log, Outcome, Step, Witness, board_registry, closed, commands, head_of,
+    DIRECTORY, Heard, Log, Step, Witness, board_registry, closed, commands, head_of,
     hold_job_places, prepare_on, present, scheduler, scheduler_refusing_preparations,
     scheduler_with_low_service, scheduler_with_one_blocking_place, until, values, witness,
 };

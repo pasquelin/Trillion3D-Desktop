@@ -3,6 +3,7 @@
 //! without a column, references without a link, batches cancelled or made for other types,
 //! links given up, the budget of a service, and a passage that moves.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_base::{ModuleName, StableId};
 use t3dd_ecs::{
     AppliedFrom, BatchOrigin, BatchProgress, CreationBatch, EcsError, EcsRules, EntityHandle,
@@ -12,8 +13,7 @@ use t3dd_ecs::{
 use crate::batch::apply_all;
 use crate::script::Census;
 use crate::support::{
-    Aims, Bundle, CHUNK_SIZES, Mood, Outcome, PartOf, Position, Remembers, Velocity, read,
-    type_key, types,
+    Aims, Bundle, CHUNK_SIZES, Mood, PartOf, Position, Remembers, Velocity, read, type_key, types,
 };
 
 /// Rules of chunks of a page, a batch of the game cut at `rows` rows.

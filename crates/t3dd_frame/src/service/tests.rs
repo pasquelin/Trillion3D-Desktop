@@ -3,6 +3,7 @@
 
 use core::num::NonZeroUsize;
 use std::sync::Arc;
+use t3dd_base::test_support::Outcome;
 
 use t3dd_alloc::{FrameBuffer, TrimScope};
 use t3dd_base::{NameKey, NanoDuration, Nanos, Rate, TickIndex, TrackId};
@@ -26,7 +27,7 @@ use crate::step::tests::commands::{
 };
 use crate::step::tests::facts::{registry_of, session_write};
 use crate::step::tests::trim::{TRIM_TYPES, Weight, lanes_account, leave_room, still_given_back};
-use crate::step::tests::{AroundLot, Outcome, counted_rounds, lot_in, nothing, scheduler, world};
+use crate::step::tests::{AroundLot, counted_rounds, lot_in, nothing, scheduler, world};
 use crate::step::{FRAME_MODULE, StepTarget};
 
 /// A settings service of no set.

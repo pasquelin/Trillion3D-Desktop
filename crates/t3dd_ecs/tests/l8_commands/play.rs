@@ -3,6 +3,7 @@
 //! value standing; on its own entity, on an entity predicted here, or in a world in `off`, it is
 //! written.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_base::{IdSource, SessionSeed};
 use t3dd_command::test_support::CountingSink;
 use t3dd_command::{command_args, run_sent};
@@ -13,7 +14,7 @@ use t3dd_ecs::{
 };
 use t3dd_reflect::Reflect;
 
-use crate::support::{Bench, Health, Outcome};
+use crate::support::{Bench, Health};
 
 /// The arguments of `game.heal`: the entity healed and its new count of life.
 #[command_args]

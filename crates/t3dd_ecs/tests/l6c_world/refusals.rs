@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use t3dd_base::test_support::Outcome;
 
 use t3dd_base::ErrorCode;
 use t3dd_ecs::change::WorldVersion;
@@ -20,10 +21,10 @@ use crate::support::{
     FIRST_HEAT_TAKEN, FIRST_LONE, FIRST_NEXT, FIRST_RESHAPED, FIRST_RESOURCES,
     FIRST_RESOURCES_EVERY_STEP, FIRST_RESOURCES_PRESENTED, FIRST_RESOURCES_WIDE,
     FIRST_RESOURCES_WIDE_PING, FIRST_RETRACKED, FIRST_SINGLE, FIRST_UNHEATED, FIRST_UNLINKED,
-    FIRST_UNRECORDED, FIRST_WIDE, IN_ORDER, Keeper, LISTENER, Mark, Modules, Outcome, Pong,
-    REVERSED, SECOND, SECOND_DARK, SECOND_RESOURCES, SECOND_RESOURCES_SILENT, SECOND_UNGROUPED,
-    Seen, Sight, Speed, Spot, edges_followed, log_after, member, next_boundary, peopled, rows_of,
-    sight, step_after, type_key, types, world,
+    FIRST_UNRECORDED, FIRST_WIDE, IN_ORDER, Keeper, LISTENER, Mark, Modules, Pong, REVERSED,
+    SECOND, SECOND_DARK, SECOND_RESOURCES, SECOND_RESOURCES_SILENT, SECOND_UNGROUPED, Seen, Sight,
+    Speed, Spot, edges_followed, log_after, member, next_boundary, peopled, rows_of, sight,
+    step_after, type_key, types, world,
 };
 
 /// Moves every speed on: a parallel system of the trial.

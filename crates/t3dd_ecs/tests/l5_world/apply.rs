@@ -2,13 +2,14 @@
 //! naive model, the same changes applied at once; the pending entities; the refusals; the
 //! lanes a step abandoned; and the application that allocates nothing once warm.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::deferred::SystemId;
 use t3dd_ecs::{EcsError, EntityHandle, FingerprintForm, World, WriterId};
 use t3dd_tasks::NodeRank;
 
 use crate::script::{Act, Census, Keys, Mix, act, apply_now, creations, drawn, record};
 use crate::support::{
-    Aims, Bundle, CHUNK_SIZES, Outcome, Position, Velocity, layout, read, type_key, world,
+    Aims, Bundle, CHUNK_SIZES, Position, Velocity, layout, read, type_key, world,
 };
 
 /// The shape of a step of a script: the kinds of its changes, its items, the rows of a block,

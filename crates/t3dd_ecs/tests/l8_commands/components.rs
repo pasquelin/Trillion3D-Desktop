@@ -1,10 +1,11 @@
 //! The commands `component.*`: the declared types and their descriptions; a switch turned on
 //! and off, each the way back of the other.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::commands::{ComponentDescribeResult, ComponentListResult, SwitchResult};
 use t3dd_ecs::{Component, ReflectedValues};
 
-use crate::support::{Bench, Health, Outcome, Visible, text};
+use crate::support::{Bench, Health, Visible, text};
 
 #[test]
 fn component_list_and_describe() -> Outcome {

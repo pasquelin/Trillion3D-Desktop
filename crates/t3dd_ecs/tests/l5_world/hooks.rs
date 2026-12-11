@@ -4,6 +4,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+use t3dd_base::test_support::Outcome;
 
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::deferred::{DeferredRecord, IndexFate, RecordCheck, RecordKind, RecordVerdict};
@@ -16,7 +17,7 @@ use t3dd_reflect::Reflect;
 use crate::apply::deferred_world;
 use crate::script::Keys;
 use crate::support::{
-    Aims, Bundle, CHUNK_SIZES, Holds, Outcome, PartOf, Position, Velocity, layout, type_key,
+    Aims, Bundle, CHUNK_SIZES, Holds, PartOf, Position, Velocity, layout, type_key,
 };
 
 /// An entity of the machine `owner`, predicted here or not, with aims.

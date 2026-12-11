@@ -1741,6 +1741,7 @@ impl InputRings {
 mod tests {
     use core::num::{NonZeroU16, NonZeroUsize};
     use std::sync::Arc;
+    use t3dd_base::test_support::Outcome;
 
     use t3dd_base::Nanos;
     use t3dd_collections::intern;
@@ -1757,7 +1758,7 @@ mod tests {
         InputKind, InputRecord, NO_WINDOW, RecordFlags, TEXT_PIECE_BYTES, TouchPhase,
     };
     use crate::settings::Background;
-    use crate::test_support::{Outcome, drained};
+    use crate::test_support::drained;
 
     /// Rings of `records` records over a board of four slots.
     fn rings(records: usize, max_skew_ms: u32) -> Outcome<InputRings> {

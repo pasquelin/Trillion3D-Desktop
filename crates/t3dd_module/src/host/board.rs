@@ -1935,7 +1935,7 @@ mod tests {
         assert_eq!(counts.not_lent.load(Ordering::Acquire), 1);
         let mut world = test_world()?;
         let mut ctx = crate::contract::ServiceContext {
-            track: t3dd_base::TrackId::from_raw(0),
+            track: t3dd_base::test_support::TEST_TRACK,
             world: &mut world,
             output: None,
         };
@@ -2094,7 +2094,7 @@ mod tests {
         let board = host.board();
         let mut world = test_world()?;
         let mut ctx = crate::contract::ServiceContext {
-            track: t3dd_base::TrackId::from_raw(0),
+            track: t3dd_base::test_support::TEST_TRACK,
             world: &mut world,
             output: None,
         };
@@ -2169,7 +2169,7 @@ mod tests {
         };
         drop(host.board.request("systemic", off)?);
         let mut ctx = crate::contract::ServiceContext {
-            track: t3dd_base::TrackId::from_raw(0),
+            track: t3dd_base::test_support::TEST_TRACK,
             world: &mut world,
             output: None,
         };

@@ -3,9 +3,10 @@
 //! that no pass played gets its answer: `switch_races.rs`.)
 
 use super::common::{
-    CAUSE_FAILURE, Heard, Latch, Latched, Outcome, TRACK, UNCHANGED, ask, closed, head_of, history,
-    present, said_host, scheduler, serve_only, until, world,
+    CAUSE_FAILURE, Heard, Latch, Latched, TRACK, UNCHANGED, ask, closed, head_of, history, present,
+    said_host, scheduler, serve_only, until, world,
 };
+use t3dd_base::test_support::Outcome;
 use t3dd_module::{ChangeCause, PresentModule, ServiceContext, codes};
 
 static STOPPED_LATCH: Latch = Latch::new();

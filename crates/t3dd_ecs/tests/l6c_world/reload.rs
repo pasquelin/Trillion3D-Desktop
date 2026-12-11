@@ -2,6 +2,7 @@
 //! nothing copied, nothing that reads at the old keys.
 
 use std::sync::{Arc, Mutex, PoisonError};
+use t3dd_base::test_support::Outcome;
 
 use t3dd_ecs::RekeyRefusal;
 use t3dd_ecs::change::LogReaderId;
@@ -11,10 +12,10 @@ use t3dd_tasks::NodeRank;
 
 use crate::support::{
     Anchor, Band, Bundle, Chirp, Extra, FIRST, FIRST_CLAIMED, FIRST_RESOURCES, FIRST_UNHEATED,
-    Gauge, Heat, IN_ORDER, Keeper, LISTENER, Lamp, Leads, MARK_AT_START, Mark, Modules, Outcome,
-    Ping, Pong, RENAMED, REVERSED, SECOND, SECOND_RESOURCES, Score, Speed, Spot, THIRD,
-    THIRD_RESOURCES, Tide, Weight, edges_followed, log_after, member, next_boundary, peopled,
-    peopled_of, rows_of, sight, step_after, type_key, types, world, world_of,
+    Gauge, Heat, IN_ORDER, Keeper, LISTENER, Lamp, Leads, MARK_AT_START, Mark, Modules, Ping, Pong,
+    RENAMED, REVERSED, SECOND, SECOND_RESOURCES, Score, Speed, Spot, THIRD, THIRD_RESOURCES, Tide,
+    Weight, edges_followed, log_after, member, next_boundary, peopled, peopled_of, rows_of, sight,
+    step_after, type_key, types, world, world_of,
 };
 
 /// The address of the first row of the chunk of `entity` in the column of `T`: the same

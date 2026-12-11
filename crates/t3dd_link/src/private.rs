@@ -314,8 +314,6 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use t3dd_base::test_support::Outcome;
 
-    use t3dd_base::test_support::TestFolder;
-
     use super::*;
 
     /// Every socket fits.
@@ -325,7 +323,7 @@ mod tests {
 
     #[test]
     fn socket_dir_checked() -> Outcome {
-        let scratch = TestFolder::new("tl-dir");
+        let scratch = crate::tests::new_folder("dir");
         // Missing: made in 0700, with the files of the host in it.
         let set = scratch.path().join("t3dd");
         let files = prepare(Some(&set), scratch.path(), 7, &fits)?;
@@ -380,7 +378,7 @@ mod tests {
         target_os = "watchos"
     )))]
     fn socket_path_too_long_falls_back() -> Outcome {
-        let scratch = TestFolder::new("tl-long");
+        let scratch = crate::tests::new_folder("long");
         let long = scratch
             .path()
             .join("a-folder-whose-name-is-far-too-long-for-the-address-of-a-socket");
@@ -413,7 +411,7 @@ mod tests {
         target_os = "watchos"
     ))]
     fn no_fallback_where_no_shared_temporary_folder_is() -> Outcome {
-        let scratch = TestFolder::new("tl-mobile");
+        let scratch = crate::tests::new_folder("mobile");
         // No folder set, or one that cannot be made: refused, said by its code.
         assert!(matches!(
             prepare(None, fallback_root(), 7, &fits),
@@ -429,7 +427,7 @@ mod tests {
 
     #[test]
     fn a_private_folder_keeps_its_special_bits() -> Outcome {
-        let scratch = TestFolder::new("tl-setgid");
+        let scratch = crate::tests::new_folder("setgid");
         let dir = scratch.path().join("t3dd");
         make_private(&dir)?;
         // The bit a folder takes from a parent of a group: still the user's alone.
@@ -467,7 +465,7 @@ mod tests {
 
     #[test]
     fn a_file_cut_short_is_removed() -> Outcome {
-        let scratch = TestFolder::new("tl-cut");
+        let scratch = crate::tests::new_folder("cut");
         let path = scratch.path().join("h.token");
         let file = FullAfter {
             file: fs::File::create(&path)?,

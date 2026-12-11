@@ -11,7 +11,7 @@ use t3dd_ecs::{
     TestWorld, World,
 };
 
-pub use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::Outcome;
 
 pub use crate::shared::{
     DIRTY_TREES, LEVELS, first_inexact, forest, is_exact, page_rules, placement, read, spawn,

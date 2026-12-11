@@ -4,6 +4,7 @@
 //! for the check of the constants, and free after the freeze.
 
 use serde_json::json;
+use t3dd_base::test_support::Outcome;
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_command::Status;
 use t3dd_reflect::{Reflect, Reflected};
@@ -19,8 +20,8 @@ use t3dd_settings::{
 };
 
 use crate::host::{
-    FAST_LANE_WEIGHT, Host, LANE_KINDS, LANE_MODULE, LANE_SET, LaneSettings, Outcome, SWIFT_MODULE,
-    Start, lane_keys, value,
+    FAST_LANE_WEIGHT, Host, LANE_KINDS, LANE_MODULE, LANE_SET, LaneSettings, SWIFT_MODULE, Start,
+    lane_keys, value,
 };
 
 /// The name of the fast lane, whose default the module `swift` gives.

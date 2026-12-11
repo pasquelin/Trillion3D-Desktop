@@ -5,11 +5,12 @@
 //! its long list.
 
 use serde_json::json;
+use t3dd_base::test_support::Outcome;
 use t3dd_command::{Envelope, Status, StoragePath, StorageRoot};
 use t3dd_settings::codes;
 use t3dd_settings::commands::forms::{ExportResult, GetResult, ImportResult};
 
-use crate::host::{Host, Outcome, Start};
+use crate::host::{Host, Start};
 
 /// The list of choices.
 const CHOICES: &str = "pick.choices";

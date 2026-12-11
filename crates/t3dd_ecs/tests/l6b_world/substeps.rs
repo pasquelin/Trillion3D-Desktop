@@ -5,11 +5,12 @@
 //! application after the last, in the order of the passes; a pass the step does not make plans
 //! nothing. Played on the workers of a scheduler, at 1 and at 9 participants.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::{Component, FingerprintForm};
 
 use crate::runner::{Machine, Runner, Shape};
 use crate::support::{
-    Body, BornIn, Cadence, Outcome, SETTLE, TRACE, Trail, create, duel, set_cadence, values,
+    Body, BornIn, Cadence, SETTLE, TRACE, Trail, create, duel, set_cadence, values,
 };
 
 /// The passes compiled for the family.

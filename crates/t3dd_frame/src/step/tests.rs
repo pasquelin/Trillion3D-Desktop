@@ -5,6 +5,7 @@ use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{
     HostKind, HostProfile, ModuleName, MonotonicClock, NameKey, NanoDuration, Rate, TickIndex,
@@ -79,12 +80,9 @@ fn look(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
     marks.for_each_chunk(|_| {})
 }
 
-/// The bound of time of the test: a lot that never comes back fails it, never a success.
-const LIMIT: core::time::Duration = core::time::Duration::from_secs(60);
-
 pub(crate) use t3dd_tasks::test_support::{Back, KeptRuns as Keep};
 
-pub(crate) use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::Outcome;
 
 /// A test scheduler on the test's thread: the scheduler, the thread attached, the port and
 /// what the port keeps.
@@ -137,7 +135,7 @@ pub(crate) fn play(
             return Ok(back);
         }
         let _ = me.pump(NanoDuration(1_000_000));
-        if started.elapsed() > LIMIT {
+        if started.elapsed() > TEST_WAIT_LIMIT {
             return Err("the lot never came back".into());
         }
     }

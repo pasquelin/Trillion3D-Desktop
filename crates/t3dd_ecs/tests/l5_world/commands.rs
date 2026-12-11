@@ -3,6 +3,7 @@
 //! (`World::drain_sent_commands`) in that order, without serialization and without allocation.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use t3dd_base::test_support::Outcome;
 
 use t3dd_base::{HostKind, HostSet, IdSource, KnownModule, ModuleName, SessionSeed};
 use t3dd_command::test_support::CountingSink;
@@ -10,7 +11,7 @@ use t3dd_command::{Registry, command_args};
 use t3dd_ecs::{EcsError, SystemId, World, WriterId};
 use t3dd_tasks::NodeRank;
 
-use crate::support::{Bundle, Outcome, Score, world};
+use crate::support::{Bundle, Score, world};
 
 /// The digit a system adds to the score.
 #[command_args]

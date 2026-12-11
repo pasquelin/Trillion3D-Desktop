@@ -3,6 +3,7 @@
 //! commands, a write read back.
 
 use std::collections::BTreeSet;
+use t3dd_base::test_support::Outcome;
 
 use t3dd_command::{
     CallTicket, CommandId, Registry, SentCommandSink, Status, StepSink, WorldAccess,
@@ -17,7 +18,7 @@ use t3dd_settings::commands::forms::{
     SearchResult, SelectorRow, SetArgs, SettingRow, SettingState, Written,
 };
 
-use crate::host::{Host, Outcome, Start, queued};
+use crate::host::{Host, Start, queued};
 
 /// The project file the surface starts from.
 const PROJECT: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n";

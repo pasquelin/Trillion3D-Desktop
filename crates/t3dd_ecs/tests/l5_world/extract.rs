@@ -4,14 +4,15 @@
 //! the outside made dangling and counted, the types the world of arrival lacks named.
 
 use t3dd_base::StableId;
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::{
     BatchOrigin, Component, ComponentSet, CreationBatch, EcsError, EntityHandle, ExtractMode,
     ExtractSelection, FingerprintForm, StableIdentity, World,
 };
 
 use crate::support::{
-    Aims, Bundle, ChildOf, Health, Heavy, Holds, Mood, Outcome, PartOf, Position, Remembers,
-    Velocity, read, rules, type_key, types_of,
+    Aims, Bundle, ChildOf, Health, Heavy, Holds, Mood, PartOf, Position, Remembers, Velocity, read,
+    rules, type_key, types_of,
 };
 
 /// The module `game` without the mood and without the link `Remembers`.

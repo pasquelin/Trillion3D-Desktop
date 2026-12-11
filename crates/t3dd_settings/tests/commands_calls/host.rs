@@ -28,7 +28,7 @@ use t3dd_settings::{
     SettingSetDecl, SettingSetValue, SettingValue, Settings, SettingsBuilder,
 };
 
-pub use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::Outcome;
 
 use crate::pick_choice::PickChoice;
 

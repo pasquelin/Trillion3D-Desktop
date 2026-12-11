@@ -21,8 +21,6 @@ use t3dd_ecs::{
 };
 use t3dd_reflect::Reflect;
 
-pub use t3dd_base::test_support::Outcome;
-
 /// A place, of the role `authored`: marked by row.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect)]
 #[reflect(name = "game.position")]

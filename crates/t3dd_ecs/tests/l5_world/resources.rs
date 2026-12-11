@@ -3,6 +3,7 @@
 //! that changes at each step; the copies of the settings and their version; the draws of the
 //! world; the rings of queues of events, read by cursor, their losses counted.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_base::{HostKind, HostProfile, ModuleName, TickIndex, TrackId};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::test_support::step_versions;
@@ -15,7 +16,7 @@ use t3dd_settings::{
 };
 use t3dd_tasks::NodeRank;
 
-use crate::support::{Clock, Outcome, Ping, Score, world};
+use crate::support::{Clock, Ping, Score, world};
 use crate::view_settings::ViewSettings;
 
 /// The versions of the step of base `base`: four nodes.

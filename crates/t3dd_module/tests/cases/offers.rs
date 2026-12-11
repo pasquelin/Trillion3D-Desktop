@@ -7,9 +7,10 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Heard, Inert, Outcome, TRACK, ask, behind, closed, commands, grace_service, head_of,
+    DIRECTORY, Heard, Inert, TRACK, ask, behind, closed, commands, grace_service, head_of,
     install_launch, long_grace_ms, open_thread, past, place, points_with_work, prepared_host,
     present, said_host, scheduler, serve, serve_until, serve_until_with, serve_with,
     short_grace_ms, switch_and_serve, switch_and_serve_with, switch_of, until, values, world,

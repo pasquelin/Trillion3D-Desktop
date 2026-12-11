@@ -2,6 +2,7 @@
 //! content of a cell cut by counts, the same on any machine, never inside a group; a batch of a
 //! service by the clock; the origin and the births given to the observers.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_base::{ModuleName, StableId};
 use t3dd_collections::ContentHash;
 use t3dd_ecs::deferred::SectionId;
@@ -13,8 +14,8 @@ use t3dd_ecs::{
 
 use crate::machine;
 use crate::support::{
-    Aims, CHUNK_SIZES, Health, Heavy, Outcome, PartOf, Position, Recorder, Velocity, layout, read,
-    type_key, types,
+    Aims, CHUNK_SIZES, Health, Heavy, PartOf, Position, Recorder, Velocity, layout, read, type_key,
+    types,
 };
 
 /// What the observers of a world received: the origin of each application and its creations.

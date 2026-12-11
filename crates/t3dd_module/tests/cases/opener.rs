@@ -5,9 +5,10 @@
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    Inert, KeptOpener, Outcome, TRACK, ask, closed, commands, install_launch, prepared_host,
+    Inert, KeptOpener, TRACK, ask, closed, commands, install_launch, prepared_host,
     prepared_host_on, present, scheduler, scheduler_with, serve, switch_and_serve, until, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};

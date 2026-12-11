@@ -17,7 +17,7 @@ use t3dd_project::{
     RustTools, SceneTypeScanner, VcsSettings,
 };
 
-pub use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::Outcome;
 use t3dd_base::test_support::TestFolder;
 
 /// The toolchain of the repository, written beside the engine and the games of a test so

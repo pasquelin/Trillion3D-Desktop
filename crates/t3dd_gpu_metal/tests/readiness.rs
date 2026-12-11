@@ -28,6 +28,7 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
+use t3dd_base::test_support::TEST_TRACK;
 use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock, NameKey, NanoDuration};
 use t3dd_command::test_support::test_registry_builder;
 use t3dd_command::{Capabilities, HostFacts};
@@ -42,7 +43,7 @@ use t3dd_gpu::{
     TextureFormat, TextureId, TextureUsage, module_device,
 };
 use t3dd_module::test_support::{
-    self, PrepareGiven, TEST_DEDICATED_THREADS, TEST_TRACK, host_values, present_module, types_of,
+    self, PrepareGiven, TEST_DEDICATED_THREADS, host_values, present_module, types_of,
 };
 use t3dd_module::{
     ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,

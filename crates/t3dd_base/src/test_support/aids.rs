@@ -198,6 +198,13 @@ pub fn within_limit<T: Send + 'static>(
     }
 }
 
+/// The track of the tests of every crate: the first one, the track of a host of the tests.
+pub const TEST_TRACK: crate::TrackId = crate::TrackId::from_raw(0);
+
+/// Fixed (structure): the bound of a wait of a test for something that must come, a lot, a
+/// service, a fact. Only a hang reaches it: a slow machine does not change the result.
+pub const TEST_WAIT_LIMIT: core::time::Duration = core::time::Duration::from_secs(60);
+
 /// Numbers the folders of the tests of a process apart, mixed into the name of each.
 static FOLDERS: AtomicU64 = AtomicU64::new(0);
 

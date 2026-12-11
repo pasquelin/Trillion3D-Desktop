@@ -5,7 +5,9 @@ use core::convert::Infallible;
 use core::num::NonZeroUsize;
 use core::ops::ControlFlow;
 use core::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Instant;
+use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_collections::{FixedRecord, SequencedRing};
@@ -26,11 +28,8 @@ use crate::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, NoServices, ParkWaiter, TrackGraphs, TrackLot,
 };
 use crate::service::ServiceGraph;
-use crate::step::tests::{Outcome, world};
+use crate::step::tests::world;
 use crate::track::{TrackRole, TrackSpec};
-
-/// The bound of a test: a lot that never comes back fails it, never a success.
-const LIMIT: Duration = Duration::from_secs(60);
 
 /// The period of a step at 120 per second, what the cycles are led by.
 const STEP_120: u64 = 8_333_334;
@@ -154,7 +153,7 @@ impl Rig {
         while self.conductor.in_flight() > 0 {
             std::thread::yield_now();
             self.cycle(now)?;
-            if started.elapsed() > LIMIT {
+            if started.elapsed() > TEST_WAIT_LIMIT {
                 return Err("the lots never came back".into());
             }
         }
@@ -296,7 +295,7 @@ fn a_host_driven_cycle_writes_its_deadline_on_the_board() -> Outcome {
         let started = Instant::now();
         while rig.conductor.in_flight() > rig.conductor.lots_back() {
             std::thread::yield_now();
-            if started.elapsed() > LIMIT {
+            if started.elapsed() > TEST_WAIT_LIMIT {
                 return Err("the lots never came back".into());
             }
         }

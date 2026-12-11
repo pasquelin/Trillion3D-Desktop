@@ -9,6 +9,7 @@ use core::any::Any;
 use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+use t3dd_base::test_support::Outcome;
 
 use t3dd_collections::ContentHash;
 use t3dd_ecs::deferred::{ReduceInOrder, SystemId};
@@ -23,7 +24,7 @@ use t3dd_tasks::{
 
 use crate::apply::{Shape, deferred_world, deferred_world_of, item_of, write_step};
 use crate::script::{Census, Keys, Mix, act, drawn, record};
-use crate::support::{CHUNK_SIZES, Outcome, layout};
+use crate::support::{CHUNK_SIZES, layout};
 use runner::{MODULE, Machine, Runner, close_node, exclusive_node, fault, world_back};
 
 #[path = "../common/emptied.rs"]

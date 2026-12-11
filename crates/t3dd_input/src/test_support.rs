@@ -8,7 +8,7 @@ use t3dd_topology::test_support::one_level_machine;
 use crate::record::InputRecord;
 use crate::ring::InputRings;
 
-pub(crate) use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::Outcome;
 
 /// Fixed (structure): the looks a test gives a thread to end. Only a thread that never ends
 /// reaches it: a slow machine does not change the result.

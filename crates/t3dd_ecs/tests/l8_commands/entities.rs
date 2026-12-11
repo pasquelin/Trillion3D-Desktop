@@ -4,6 +4,7 @@
 //! hierarchy among them.
 
 use t3dd_base::StableId;
+use t3dd_base::test_support::Outcome;
 use t3dd_collections::intern;
 use t3dd_ecs::commands::{
     EntityDestroyResult, EntityListResult, EntitySearchResult, RelationListResult, RelationResult,
@@ -13,7 +14,7 @@ use t3dd_ecs::spatial::{PARENT_LINK_NAME, Placement};
 use t3dd_ecs::{Component, Name, ReflectedValues, StableIdentity};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 
-use crate::support::{Bench, Health, Outcome, Visible, global_of, placement_of, text};
+use crate::support::{Bench, Health, Visible, global_of, placement_of, text};
 
 /// A placement at `x` on the first axis, turned by `turn` around the second, scaled by
 /// `scale`.

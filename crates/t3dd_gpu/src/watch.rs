@@ -1671,7 +1671,7 @@ pub(crate) mod tests {
     };
     use t3dd_tasks::CoreOccupancy;
 
-    pub(crate) use t3dd_base::test_support::Outcome;
+    use t3dd_base::test_support::Outcome;
 
     /// Fixed (structure): the bound of time of a step of a test.
     const BOUND: Duration = Duration::from_secs(5);
