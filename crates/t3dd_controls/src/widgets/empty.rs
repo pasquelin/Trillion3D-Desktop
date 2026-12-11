@@ -10,7 +10,6 @@ use super::progress::{draw_progress, percent};
 use super::{Look, Rect, Small};
 use crate::canvas::{Canvas, Pixel, mix};
 use crate::icons::Icon;
-use crate::numbers::HALVES;
 use crate::text::{Style, Text};
 
 /// The empty state of a panel.
@@ -96,7 +95,7 @@ pub fn draw_lines(
         let part = &words[start..end];
         let left = match align {
             Align::Start => x,
-            Align::Middle => x + (width - text.width(style, part)) / HALVES,
+            Align::Middle => crate::numbers::centred_in(x, width, text.width(style, part)),
         };
         text.draw(canvas, (left, top), style, ink, part);
         top += line;

@@ -154,7 +154,7 @@ fn draw_line(
     } else {
         let tile = tile.min(box_side);
         let at = (
-            line.x + inset + (box_side - tile) / HALVES,
+            crate::numbers::centred_in(line.x + inset, box_side, tile),
             line.centred_y(tile),
         );
         draw_tile(

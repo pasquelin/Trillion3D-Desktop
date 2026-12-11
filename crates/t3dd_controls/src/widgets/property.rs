@@ -11,7 +11,7 @@ use super::empty::{Align, draw_lines, lines_height};
 use super::{ButtonState, Event, Intent, Look, Rect, ToolButton, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
-use crate::numbers::{HALVES, PERMILLE, TWICE};
+use crate::numbers::{PERMILLE, TWICE};
 use crate::text::{Cut, Style, Text};
 
 /// Where the parts of a line of property lie.
@@ -62,7 +62,7 @@ impl PropertyLine {
 
     /// How far the column of the actions reaches past the end of a row, in pixels.
     pub fn bleed(look: &Look) -> i64 {
-        (look.control - look.glyph_row) / HALVES
+        crate::numbers::centred_in(0, look.control, look.glyph_row)
     }
 
     /// Whether `name` (with a glyph before it if `icon`) is cut in the column of the name: its
@@ -222,7 +222,7 @@ impl ChooserColumns {
         let glyph_w = glyph_side.min(span.w);
         let glyph = Rect::new(
             span.x,
-            span.y + (span.h - glyph_side).max(0) / HALVES,
+            crate::numbers::centred_in(span.y, span.h.max(glyph_side), glyph_side),
             glyph_w,
             glyph_side.min(span.h),
         );

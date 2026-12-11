@@ -29,7 +29,7 @@ impl AppMark {
         let share = |of: f64| (side as f64 * of).round() as i64;
         canvas.fill_rounded((x, y, side, side), share(corner), look.accent);
         let glyph = share(glyph);
-        let inset = (side - glyph) / HALVES;
+        let inset = crate::numbers::centred_in(0, side, glyph);
         icons::draw(
             canvas,
             Icon::Cube,
@@ -70,8 +70,7 @@ impl AboutCard {
     /// The parts of the card in `room`, centred across it, from its top.
     fn parts((text, look): (&Text, &Look), room: Rect, words: &AboutWords<'_>) -> Parts {
         let side = look.about_mark;
-        let middle = room.x + room.w / HALVES;
-        let mark = Rect::new(middle - side / HALVES, room.y, side, side);
+        let mark = Rect::new(room.centred_x(side), room.y, side, side);
         let name = mark.bottom() + look.gap * TWICE;
         let version = name + page_title_height(text) + look.gap / HALVES;
         let rights = version + text.line_height(Style::Body) + look.gap / HALVES;
@@ -80,7 +79,7 @@ impl AboutCard {
         Parts {
             mark,
             lines: [name, version, rights],
-            button: Rect::new(middle - width / HALVES, top, width, look.control),
+            button: Rect::new(room.centred_x(width), top, width, look.control),
         }
     }
 
@@ -99,7 +98,6 @@ impl AboutCard {
     ) {
         let parts = Self::parts((text, look), room, words);
         AppMark::draw(canvas, look, (parts.mark.x, parts.mark.y), parts.mark.w);
-        let middle = room.x + room.w / HALVES;
         let lines = [
             (Style::PageTitle, look.text, words.name),
             (Style::Body, look.muted, words.version),
@@ -107,7 +105,7 @@ impl AboutCard {
         ];
         for ((style, color, line), top) in lines.into_iter().zip(parts.lines) {
             let width = text.width(style, line).min(room.w);
-            text.draw(canvas, (middle - width / HALVES, top), style, color, line);
+            text.draw(canvas, (room.centred_x(width), top), style, color, line);
         }
         Button::draw(
             canvas,

@@ -200,7 +200,7 @@ mod tests {
         let side = look.tick_mark.min(rect.w).min(rect.h);
         let marked = |disabled: bool, ink: crate::canvas::Pixel| {
             let mut canvas = drawn(false, disabled);
-            let (x, y) = (rect.x + (rect.w - side) / 2, rect.y + (rect.h - side) / 2);
+            let (x, y) = (rect.centred_x(side), rect.centred_y(side));
             text.icon(&mut canvas, Icon::Check, x, y, side, ink);
             canvas
         };

@@ -7,7 +7,7 @@
 use super::{ButtonState, Look, Rect, ToolButton, ToolHost, paint};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
-use crate::numbers::HALVES;
+use crate::numbers::centred_in;
 use crate::text::Text;
 
 /// The drawing of a drag of an icon of a rail.
@@ -78,7 +78,7 @@ impl RailDrag {
         at: (i64, i64),
     ) {
         let (side, _) = ToolButton::sizes(look, ToolHost::Rail);
-        let corner = (at.0 - side / HALVES, at.1 - side / HALVES);
+        let corner = (centred_in(at.0, 0, side), centred_in(at.1, 0, side));
         let (shade, blur, drop) = look.furniture_shadow;
         let square = Rect::new(corner.0, corner.1, side, side);
         shadow.draw(canvas, square, look.radius_middle, (blur, drop), shade);

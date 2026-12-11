@@ -218,7 +218,7 @@ pub use vector::{VectorField, VectorIntent};
 pub use window::{WindowButton, WindowHead, WindowPart};
 
 use crate::canvas::{Canvas, Pixel, rgb, rgb_word, with_alpha};
-use crate::numbers::{AXES, HALF_WIDE, HALVES, PERMILLE_F64, TWICE, centred_in};
+use crate::numbers::{AXES, HALVES, PERMILLE_F64, TWICE, centred_in};
 use crate::settings::LookValues;
 use crate::text::Style;
 use crate::theme;
@@ -262,24 +262,28 @@ impl Rect {
         self.y.saturating_add(self.h)
     }
 
-    /// Whether the point `x`, `y` (in pixels, in double, as the window gives the pointer) is
-    /// inside: the one test of a point in a rectangle of pixels. The edges being whole, the point
-    /// falls in the same pixels as its floor.
+    /// It in the plane of the foundation ([`t3dd_math::Rect`]), in double: the rectangle its
+    /// tests of a point and its centre are written on.
     #[inline]
-    pub fn contains_exact(&self, (x, y): (f64, f64)) -> bool {
-        x >= self.x as f64
-            && x < self.right() as f64
-            && y >= self.y as f64
-            && y < self.bottom() as f64
+    fn plane(&self) -> t3dd_math::Rect {
+        t3dd_math::Rect::of([self.x as f64, self.y as f64, self.w as f64, self.h as f64])
     }
 
-    /// Its centre, exact, in pixels in double ([`Rect::middle`] rounds it down to the grid).
+    /// Whether the point `x`, `y` (in pixels, in double, as the window gives the pointer) is
+    /// inside, as the plane of the foundation says it ([`t3dd_math::Rect::contains`]); the test
+    /// of a point that every rectangle of the controls and of the editor takes. The edges being
+    /// whole, the point falls in the same pixels as its floor.
+    #[inline]
+    pub fn contains_exact(&self, (x, y): (f64, f64)) -> bool {
+        self.plane().contains([x, y])
+    }
+
+    /// Its centre, exact, in pixels in double, as the plane of the foundation gives it
+    /// ([`t3dd_math::Rect::centre`]; [`Rect::middle`] rounds it down to the grid).
     #[inline]
     pub fn centre(&self) -> (f64, f64) {
-        (
-            self.x as f64 + self.w as f64 * HALF_WIDE,
-            self.y as f64 + self.h as f64 * HALF_WIDE,
-        )
+        let [x, y] = self.plane().centre();
+        (x, y)
     }
 
     /// Whether it holds a pixel and lies wholly in `canvas`.

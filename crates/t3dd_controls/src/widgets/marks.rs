@@ -7,7 +7,7 @@
 use super::{Look, Rect};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
-use crate::numbers::{HALVES, TWICE, centred_in};
+use crate::numbers::{TWICE, centred_in};
 use crate::text::{Cut, Style, Text};
 
 /// A line of words.
@@ -175,7 +175,7 @@ impl Glyph {
         canvas.resize(size, size);
         let [blue, green, red, _] = color;
         canvas.fill(0, 0, side, side, [blue, green, red, 0]);
-        let at = (side - glyph) / HALVES;
+        let at = centred_in(0, side, glyph);
         crate::icons::draw(&mut canvas, icon, at, at, glyph, color);
         let pixels = canvas
             .pixels()
