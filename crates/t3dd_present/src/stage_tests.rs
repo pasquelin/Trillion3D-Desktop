@@ -46,7 +46,8 @@ use crate::commands::PresentState;
 use crate::counters::{LostReason, OutputCounters};
 use crate::stage::{OutputShared, OutputState};
 use crate::tests::{
-    HZ, LOOK, PATIENCE, SIZE, period, period_at, reference_loop, test_texture_desc_in, window_spec,
+    HZ, LOOK, PATIENCE, SIZE, period, period_at, presented_and_lost, reference_loop,
+    test_texture_desc_in, window_spec,
 };
 
 /// The module `gpu` on the reference backend alone.
@@ -1302,9 +1303,10 @@ fn a_second_life_clears_the_wait_of_the_surfaces_left() {
 /// A list of the displays read while the main thread writes it poses no period (amendment 28
 /// point 4 (b)): the reader is given the list before, or none, and an empty list would give the
 /// window the cadence of fallback; every period stays as it was and the module asks its service
-/// again, the next point of service reading the list whole. Fault seen failing: the periods posed
-/// from the list the stale read gave (none here: the window of a display at 120 Hz at the 60 Hz of
-/// fallback, and the module not served again).
+/// again, the next point of service reading the list whole. The list is read only when it changed
+/// (amendment 29): the displays change (a scale) while the writes are held. Fault seen failing:
+/// the periods posed from the list the stale read gave (none here: the window of a display at
+/// 120 Hz at the 60 Hz of fallback, and the module not served again).
 #[test]
 fn a_stale_list_of_the_displays_poses_no_period() {
     let mut bench = Bench::of(&Setup {
@@ -1325,7 +1327,28 @@ fn a_stale_list_of_the_displays_poses_no_period() {
         .map(|_| bench.serve().served)
         .min()
         .unwrap_or_default();
+    // The displays read whole before the writes are held.
+    let mut displays = Vec::new();
+    assert!(!bench.client.displays().read(&mut displays), "read whole");
     t3dd_platform::conformance::hold_display_writes(&bench.client, true);
+    let scaled: Vec<_> = displays
+        .iter()
+        .map(|display| t3dd_platform::DisplayInfo {
+            scale: display.scale * 2.0,
+            ..*display
+        })
+        .collect();
+    let version = bench.client.displays().version();
+    bench
+        .events
+        .send(OwnedEvent::Displays(scaled))
+        .unwrap_or_else(|error| panic!("the displays said: {error}"));
+    bench.client.wake_loop();
+    assert!(
+        until_within(PATIENCE, LOOK, &mut || bench.client.displays().version()
+            != version),
+        "the displays written"
+    );
     module.ask_service_for_tests();
     let _ = bench.serve();
     assert_eq!(shared.period(), period_at(FASTER_HZ), "no period posed");
@@ -1339,14 +1362,14 @@ fn a_stale_list_of_the_displays_poses_no_period() {
     assert_eq!(shared.period(), period_at(FASTER_HZ), "read whole again");
 }
 
-/// The period of an output follows the cadence of the display of its window at each point of
-/// service (amendment 28 point 4 (d)): the person changes the cadence of the display, the window
-/// staying on it; once the displays are read again, the next point of service poses the period
-/// of the new cadence, the same stage presenting on, no image lost. Today the point of service
-/// comes from another cause, here asked by the test: the notice of a display that changes its own
-/// cadence comes with the lot `platform-avis-fenetres-ecrans` (`SurfaceLine::displays_changed`).
-/// Fault seen failing: the displays read only when the display of the window or the cadence of
-/// fallback changes (the period of the cadence before, for ever).
+/// The period of an output follows the cadence of the display of its window (amendment 28 point
+/// 4 (d), amendment 29): the person changes the cadence of the display, the window staying on
+/// it; the loop reads the displays on the notice of the system, tells the line of `present`
+/// (`SurfaceLine::displays_changed`), which asks the service of the module, whose point of
+/// service sees the version of the list move and poses the period of the new cadence, the same
+/// stage presenting on, no image lost. The test asks no service itself. Faults seen failing: the
+/// version left out of what the period is posed with (the period of the cadence before, for
+/// ever); the line that asks no service at the notice.
 #[test]
 fn the_period_follows_the_cadence_of_the_display() {
     let mut bench = Bench::new(true);
@@ -1370,14 +1393,8 @@ fn the_period_follows_the_cadence_of_the_display() {
         .events
         .send(OwnedEvent::Displays(vec![faster]))
         .unwrap_or_else(|error| panic!("the displays said: {error}"));
-    let module = bench.present_shared();
     assert!(
-        bench.until(|bench| {
-            // Asked at each look: a read before the loop took the new displays reads the old.
-            let _ = bench.client.request_display_reread();
-            module.ask_service_for_tests();
-            shared.period() == period_at(FASTER_HZ)
-        }),
+        bench.until(|_| shared.period() == period_at(FASTER_HZ)),
         "the period of the new cadence: {:?}",
         shared.period()
     );
@@ -1395,6 +1412,30 @@ fn the_period_follows_the_cadence_of_the_display() {
         crate::tests::presented_and_lost(&shared.counters).1,
         0,
         "no image lost"
+    );
+}
+
+/// A point of service while the displays do not change reads no list of the displays: one load of
+/// its version (amendment 29). Fault seen failing: the list read at each point of service.
+#[test]
+fn a_service_without_a_change_of_the_displays_reads_no_list() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let module = bench.present_shared();
+    let reads = module
+        .display_reads
+        .load(core::sync::atomic::Ordering::Relaxed);
+    for _ in 0..HELD_LOTS {
+        module.ask_service_for_tests();
+        let _ = bench.serve();
+    }
+    assert_eq!(
+        module
+            .display_reads
+            .load(core::sync::atomic::Ordering::Relaxed),
+        reads,
+        "no list read"
     );
 }
 
@@ -1666,6 +1707,76 @@ fn no_wait_on_frame_threads_for_present() {
     );
 }
 
+/// A window the loop writes as the module serves (a resize under way on the main thread) keeps
+/// its output: the list says it skipped a window, so no output ends, no entry is forgotten, and
+/// the service is asked again. Fault seen failing: the window absent from the list taken for gone,
+/// its output ended and made anew (another shared state).
+#[test]
+fn a_window_written_by_the_loop_as_the_module_serves_keeps_its_output() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(
+        bench.until(|bench| bench
+            .output_of(window)
+            .is_some_and(|(stage, _)| stage.is_some())),
+        "the stage added: {}",
+        bench.status()
+    );
+    let before = bench.shared_of(window);
+    let shared = Arc::clone(
+        &bench
+            .world
+            .resource::<PresentState>()
+            .unwrap_or_else(|error| panic!("{error}"))
+            .shared,
+    );
+    bench.client.hold_window_write_for_tests(window);
+    shared.ask_service_for_tests();
+    bench.serve();
+    let kept = bench
+        .output_of(window)
+        .map(|(_, now)| Arc::ptr_eq(&now, &before));
+    // The write ended before the verdict, so that a failure leaves the loop as it was.
+    bench.client.hold_window_write_for_tests(window);
+    assert_eq!(kept, Some(true), "the same output: {}", bench.status());
+}
+
+/// A window closed while the list skips another the loop is writing loses its output: each
+/// output absent from the list reads its window alone, the one skipped kept, the one gone ended.
+/// Fault seen failing: every output kept while a window is skipped (the output of the window
+/// closed kept for as long as the other is written).
+#[test]
+fn a_window_closed_while_another_is_skipped_loses_its_output() {
+    let mut bench = Bench::new(true);
+    let kept = bench.window();
+    let closed = bench.window();
+    assert!(
+        bench.until(|bench| [kept, closed].iter().all(|window| bench
+            .output_of(*window)
+            .is_some_and(|(stage, _)| stage.is_some()))),
+        "the stages added: {}",
+        bench.status()
+    );
+    let before = bench.shared_of(kept);
+    bench.client.hold_window_write_for_tests(kept);
+    bench
+        .client
+        .request_destroy(closed)
+        .unwrap_or_else(|error| panic!("the window closed: {error}"));
+    let gone = bench.until(|bench| bench.output_of(closed).is_none());
+    let same = bench
+        .output_of(kept)
+        .map(|(_, now)| Arc::ptr_eq(&now, &before));
+    // The write ended before the verdict, so that a failure leaves the loop as it was.
+    bench.client.hold_window_write_for_tests(kept);
+    assert!(
+        gone,
+        "the output of the window closed ended: {}",
+        bench.status()
+    );
+    assert_eq!(same, Some(true), "the window skipped kept its output");
+}
+
 /// `resize_never_waits_for_gpu_idle` (`docs/design/presentation.md` §2, LAT-F12; `gpu.md`
 /// §3.20): the card held, an image in flight never reaching it, a window resized has its surface
 /// made again at the new size and its output with it, the card still held, as quickly as when the
@@ -1908,6 +2019,68 @@ fn a_read_again_configures_the_surface_in_a_format_it_carries() {
         "never failed: {}",
         bench.status()
     );
+}
+
+/// A change of the brightness of the display alone (its headroom now) is said for the window by
+/// `present.hdr_changed`, counted, and configures nothing: the surface kept as it is, its mode
+/// not set again, no image lost, the output presenting on. It holds for the profile `sdr` alone,
+/// the one coded today: once the profiles of `presentation-L3` are, a headroom that changes the
+/// profile `auto` chooses configures the surface again (§3.13). Fault seen failing: the surface
+/// configured again for a range that changed alone.
+#[test]
+fn a_change_of_the_brightness_alone_is_said_and_configures_nothing() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
+    let shared = bench.shared_of(window);
+    let lost = |shared: &OutputShared| presented_and_lost(&shared.counters).1;
+    let lost_before = lost(&shared);
+    let changes_before = shared.capabilities().2;
+    let mut listener = bench.listen(&["present.hdr_changed"]);
+    let mut displays = Vec::new();
+    bench.client.displays().read(&mut displays);
+    let brighter: Vec<_> = displays
+        .iter()
+        .map(|display| t3dd_platform::DisplayInfo {
+            hdr: t3dd_platform::HdrCaps {
+                current_headroom: Some(2.0),
+                ..display.hdr
+            },
+            ..*display
+        })
+        .collect();
+    bench
+        .events
+        .send(OwnedEvent::Displays(brighter))
+        .unwrap_or_else(|error| panic!("the displays: {error}"));
+    let raw = window.raw();
+    let mut heard = Vec::new();
+    let said = bench.until(|bench| {
+        heard.extend(bench.heard(&mut listener));
+        heard.iter().any(|(_, words)| {
+            words[0] == u64::from(raw.index()) && words[1] == u64::from(raw.generation().get())
+        })
+    });
+    assert!(said, "the change said for its window: {}", bench.status());
+    assert!(
+        shared.capabilities().2 > changes_before,
+        "the change counted"
+    );
+    assert_eq!(
+        shared
+            .configures
+            .load(core::sync::atomic::Ordering::Relaxed),
+        0,
+        "nothing configured"
+    );
+    let presented = OutputCounters::read(&shared.counters.presented);
+    assert!(
+        bench.presented(window, presented + IMAGES),
+        "presents on: {}",
+        bench.status()
+    );
+    assert_eq!(lost(&shared), lost_before, "no image lost");
+    assert_eq!(shared.state(), OutputState::Running);
 }
 
 /// On a surface whose chain carries no 8-bit BGRA, the output is made in 8-bit RGBA, and the image

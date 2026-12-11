@@ -12,7 +12,7 @@ use t3dd_ecs::{
 };
 use t3dd_reflect::Reflect;
 
-use crate::support::{Health, LISTEN, Outcome, Position, Tally, Wrapped, flock, healths};
+use crate::support::{Health, LISTEN, Outcome, Position, Tally, Wrapped, flock, rows_of};
 
 /// A grouping that holds a writer of deferred changes: the task's lifetime, then the world's.
 #[derive(SystemNeeds)]
@@ -74,7 +74,7 @@ static KEYWORD: ComponentSet = component_set!(match: Position);
 fn a_grouping_holds_a_writer_or_an_outbox() -> Outcome {
     let mut world = flock(3)?;
     world.run(&SPAWN_EACH)?;
-    assert_eq!(healths(&mut world)?, 3);
+    assert_eq!(rows_of::<Health>(&mut world)?, 3);
     world.run(&LISTEN)?;
     world.run(&TELL_EACH)?;
     world.run(&LISTEN)?;

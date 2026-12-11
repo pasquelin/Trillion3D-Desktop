@@ -10,7 +10,7 @@ crate.
 |---|---|
 | **Critères couverts** | aucun critère chiffré ; choix de `commandes.md` §5 et §12 : moyen de réveil de chaque forme, forme du point d'entrée (avec `prep-commandes-socket` et `prep-commandes-compilation`), tenue sur cœurs occupés |
 | **Chantier d'introduction** | P1 |
-| **Commande** | **depuis un terminal au premier plan** (voir « Pièges connus »), à la racine du dépôt : `cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant ; les remesures de la troisième passe : « Remesures » |
+| **Commande** | **depuis un terminal au premier plan** (voir « Pièges connus »), à la racine du dépôt : `cargo run --locked --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant ; les remesures de la troisième passe : « Remesures » |
 | **Sortie** | `bench/resultats/P1/prep-commandes-reveil.json` avec les séries par défaut ; un autre choix de séries prend un autre nom (« Format du résultat ») ; sorties brutes (logs des deux builds, un JSON et un log par lancement, les séries fusionnées avec leurs échantillons) dans `bench/resultats/brut/prep-commandes-reveil/<date>/`, ignoré par git |
 | **Durée** | mesurée : 7 095 s (118 min) aux défauts, dont 74 min pour le build chronométré (réveils cadencés et contention), 20 min de séries de contrôle, 23 min de repos (voir « Durée ») |
 
@@ -287,7 +287,7 @@ Ni contention, ni comptage, ni repos : la mesure publiée les a donnés, loin de
 
    ```
    T3DD_PREP_REVEIL_SERIES=paced,control,control-saturated T3DD_PREP_REVEIL_RATES=60 \
-     cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil --
+     cargo run --locked --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil --
    ```
 
    Résultat : `bench/resultats/P1/prep-commandes-reveil-paced-control-control-saturated.json`.
@@ -308,7 +308,7 @@ Ni contention, ni comptage, ni repos : la mesure publiée les a donnés, loin de
    ```
    T3DD_PREP_REVEIL_SERIES=paced,control T3DD_PREP_REVEIL_CONTROL_WHEN=always \
    T3DD_PREP_REVEIL_CANDIDATES=B1 T3DD_PREP_REVEIL_RATES=120,1000 T3DD_PREP_REVEIL_LOADS=idle \
-     cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil --
+     cargo run --locked --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil --
    ```
 
    Résultat : `bench/resultats/P1/prep-commandes-reveil-paced-control.json`. B1 sur cœurs libres
@@ -324,7 +324,7 @@ pour avoir les p99 en `standard` de chacune, qu'elle tienne ou non :
 
 ```
 T3DD_PREP_REVEIL_SERIES=paced,control,control-saturated T3DD_PREP_REVEIL_CONTROL_WHEN=always \
-  cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil --
+  cargo run --locked --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil --
 ```
 
 Résultat : `bench/resultats/P1/prep-commandes-reveil-paced-control-control-saturated.json`,
@@ -489,7 +489,7 @@ T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
 T3DD_PREP_REVEIL_SERIES=paced,control,control-saturated T3DD_PREP_REVEIL_CONTROL_WHEN=always \
 T3DD_PREP_REVEIL_CANDIDATES=A1,B1,T T3DD_PREP_REVEIL_WAKES=200 T3DD_PREP_REVEIL_RATES=1000 \
 T3DD_PREP_REVEIL_WARMUP=5 T3DD_PREP_REVEIL_RUNS=2 \
-cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml \
+cargo run --locked --manifest-path bench/prep-commandes-reveil/Cargo.toml \
   --target-dir target/bench/prep-commandes-reveil -- --trial --output <fichier hors de l'arbre>
 ```
 
@@ -511,7 +511,7 @@ T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
 T3DD_PREP_REVEIL_SERIES=paced,control,control-saturated T3DD_PREP_REVEIL_CANDIDATES=A1,B1,T \
 T3DD_PREP_REVEIL_WAKES=200 T3DD_PREP_REVEIL_RATES=1000 T3DD_PREP_REVEIL_WARMUP=5 \
 T3DD_PREP_REVEIL_RUNS=2 T3DD_PREP_COMMANDES_SIM_RATE_HZ=1000000 \
-cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml \
+cargo run --locked --manifest-path bench/prep-commandes-reveil/Cargo.toml \
   --target-dir target/bench/prep-commandes-reveil -- --trial --output <fichier hors de l'arbre>
 ```
 
@@ -535,7 +535,7 @@ T3DD_PREP_REVEIL_CONTENTION_CALLS=2000 T3DD_PREP_REVEIL_RUNS=2
 T3DD_PREP_REVEIL_ALLOC_WAKES=200 T3DD_PREP_REVEIL_ALLOC_CONTENTION_CALLS=500
 T3DD_PREP_REVEIL_REST_FORMS=t T3DD_PREP_REVEIL_REST_CONNECTIONS=0
 T3DD_PREP_REVEIL_REST_SECONDS=2 T3DD_PREP_REVEIL_REST_SETTLE_SECONDS=1
-T3DD_PREP_REVEIL_REST_RUNS=1 cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml
+T3DD_PREP_REVEIL_REST_RUNS=1 cargo run --locked --manifest-path bench/prep-commandes-reveil/Cargo.toml
 --target-dir target/bench/prep-commandes-reveil -- --trial --output <fichier hors du dépôt>`,
 sorties brutes effacées ensuite. Ce n'est pas une mesure. Il a montré que l'appel de T
 chronomètre désormais son émission (de l'ordre d'un pas de l'horloge), quand celui de A1 laisse
@@ -549,7 +549,7 @@ T3DD_PREP_REVEIL_WAKES=200 T3DD_PREP_REVEIL_RATES=120,1000 T3DD_PREP_REVEIL_WARM
 T3DD_PREP_REVEIL_CONTENTION_CALLS=2000 T3DD_PREP_REVEIL_RUNS=2
 T3DD_PREP_REVEIL_ALLOC_WAKES=200 T3DD_PREP_REVEIL_ALLOC_CONTENTION_CALLS=500
 T3DD_PREP_REVEIL_REST_SECONDS=2 T3DD_PREP_REVEIL_REST_SETTLE_SECONDS=1
-T3DD_PREP_REVEIL_REST_RUNS=3 cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml
+T3DD_PREP_REVEIL_REST_RUNS=3 cargo run --locked --manifest-path bench/prep-commandes-reveil/Cargo.toml
 --target-dir target/bench/prep-commandes-reveil -- --trial --output <fichier hors du dépôt>`
 (les réglages de l'essai ci-dessous), sorties brutes effacées ensuite (DEC-131). Ce
 n'est pas une mesure. Il a montré que le build qui compte publie, pour chaque série comptée, les

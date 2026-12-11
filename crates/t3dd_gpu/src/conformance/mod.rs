@@ -28,6 +28,7 @@
 mod copies;
 mod cuts;
 mod indirect;
+mod opening;
 mod readback;
 mod residency;
 mod retire;
@@ -35,6 +36,7 @@ mod service;
 pub(crate) mod surface;
 mod timelines;
 
+pub use opening::{auto_adapter, open_auto_device};
 pub use service::service_point;
 
 use core::cell::Cell;
@@ -368,7 +370,11 @@ pub fn play_against_reference(
 
 /// A device of the reference backend, on the one adapter of its realization, with the default
 /// options.
-fn open_reference() -> Result<GpuDevice, GpuError> {
+///
+/// # Errors
+///
+/// The refusal of the backend, of the system or of the opening.
+pub fn open_reference() -> Result<GpuDevice, GpuError> {
     let backend = (REFERENCE_REALIZATION.make)(&BackendOptions::default())?;
     GpuSystem::new(backend, None)?.open(REFERENCE_ADAPTER, &DeviceOptions::default())
 }
