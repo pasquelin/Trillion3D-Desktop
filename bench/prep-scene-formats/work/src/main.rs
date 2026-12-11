@@ -80,15 +80,9 @@ fn protocol(a: &Args) -> Result<Protocol, String> {
 
 /// What this build was compiled for: proof of the build asked for.
 fn compiled() -> Value {
-    json!({
-        "simd": cfg!(feature = "simd"),
-        "debug_assertions": cfg!(debug_assertions),
-        "target_features": {
-            "neon": cfg!(target_feature = "neon"),
-            "bf16": cfg!(target_feature = "bf16"),
-            "i8mm": cfg!(target_feature = "i8mm"),
-        },
-    })
+    let mut compiled = bench_runner::build_description();
+    compiled["simd"] = json!(cfg!(feature = "simd"));
+    compiled
 }
 
 /// The scene files at each size, the expected checksums, and what each form weighs (Q-SC7).
@@ -204,11 +198,5 @@ fn main() -> ExitCode {
         }
         Ok(())
     });
-    match outcome {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("prep-scene-formats-work {part}: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    bench_runner::program_exit(&format!("prep-scene-formats-work {part}"), outcome)
 }

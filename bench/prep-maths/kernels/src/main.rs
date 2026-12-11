@@ -68,32 +68,25 @@ fn number<T: std::str::FromStr>(name: &str, text: &str) -> Result<T, String> {
 
 /// The arguments, or `None` for `--describe`.
 fn params() -> Result<Option<Params>, String> {
-    let mut args = std::env::args().skip(1);
-    let mut given: Vec<(String, String)> = Vec::new();
-    let mut exactness = false;
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--describe" => return Ok(None),
-            "--exactness" => exactness = true,
-            "--variant" | "--timed" | "--sizes" | "--samples" | "--sample-ms" | "--warmup-ms"
-            | "--seed" | "--order-seed" | "--output" | "--loops" => {
-                let value = args.next().ok_or(format!("{arg} needs a value"))?;
-                given.push((arg, value));
-            }
-            _ => {
-                return Err(format!(
-                    "unknown argument '{arg}'; see the head of src/main.rs"
-                ));
-            }
-        }
+    let line = bench_runner::TimedLaunch::read_with_flags(
+        &[
+            "--variant",
+            "--timed",
+            "--sizes",
+            "--samples",
+            "--sample-ms",
+            "--warmup-ms",
+            "--seed",
+            "--order-seed",
+            "--output",
+            "--loops",
+        ],
+        &["--exactness"],
+    )?;
+    if line.describes() {
+        return Ok(None);
     }
-    let get = |name: &str| {
-        given
-            .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.clone())
-            .ok_or(format!("{name} is required"))
-    };
+    let get = |name: &str| line.text(name).map(str::to_owned);
     let timed = get("--timed")?;
     let mut sizes: Vec<usize> = get("--sizes")?
         .split(',')
@@ -117,9 +110,9 @@ fn params() -> Result<Option<Params>, String> {
     if samples == 0 || sample_ms == 0 || warmup_ms == 0 {
         return Err("--samples, --sample-ms and --warmup-ms must be at least 1".into());
     }
-    let loops = match given.iter().find(|(k, _)| k == "--loops") {
+    let loops = match line.given("--loops") {
         None => LOOPS.iter().collect(),
-        Some((_, list)) => chosen_loops(list)?,
+        Some(list) => chosen_loops(list)?,
     };
     Ok(Some(Params {
         variant: get("--variant")?,
@@ -131,7 +124,7 @@ fn params() -> Result<Option<Params>, String> {
         seed: number("--seed", &get("--seed")?)?,
         order_seed: number("--order-seed", &get("--order-seed")?)?,
         output: get("--output")?.into(),
-        exactness,
+        exactness: line.flag("--exactness"),
         loops,
     }))
 }
@@ -160,19 +153,11 @@ fn main() -> ExitCode {
         }
         Some(p) => run(&p),
     });
-    match outcome {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => {
-            eprintln!(
-                "prep-maths-kernels: a loop failed its result check; see `check_failed` in the output"
-            );
-            ExitCode::FAILURE
-        }
-        Err(message) => {
-            eprintln!("prep-maths-kernels: {message}");
-            ExitCode::from(2)
-        }
-    }
+    bench_runner::checked_program_exit(
+        "prep-maths-kernels",
+        "a loop failed its result check; see `check_failed` in the output",
+        outcome,
+    )
 }
 
 /// What the bench learns of one case over every size.
@@ -368,17 +353,11 @@ fn loop_coverage(lp: &model::Loop, records: &[Record]) -> Result<Vec<Value>, Str
 
 /// The CPU features this build was compiled for, and its options: proof of the level asked for.
 fn compiled() -> Value {
-    json!({
-        "target_features": {
-            "neon": cfg!(target_feature = "neon"),
-            "fp16": cfg!(target_feature = "fp16"),
-            "dotprod": cfg!(target_feature = "dotprod"),
-            "bf16": cfg!(target_feature = "bf16"),
-            "i8mm": cfg!(target_feature = "i8mm"),
-        },
-        "glam_scalar_math": cfg!(feature = "glam-scalar"),
-        "debug_assertions": cfg!(debug_assertions),
-    })
+    let mut compiled = bench_runner::build_description();
+    compiled["target_features"]["fp16"] = json!(cfg!(target_feature = "fp16"));
+    compiled["target_features"]["dotprod"] = json!(cfg!(target_feature = "dotprod"));
+    compiled["glam_scalar_math"] = json!(cfg!(feature = "glam-scalar"));
+    compiled
 }
 
 /// Passes per sample. The warm-up runs batches of passes, doubling, each batch cut so that it

@@ -49,53 +49,29 @@ use t1::ChunkRule;
 use worlds::Shape;
 
 fn main() -> ExitCode {
-    match launch() {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => {
-            eprintln!("prep-ecs-loops: a load failed its check; see `check_failed` in the output");
-            ExitCode::FAILURE
-        }
-        Err(message) => {
-            eprintln!("prep-ecs-loops: {message}");
-            ExitCode::from(2)
-        }
-    }
+    bench_runner::checked_program_exit(
+        "prep-ecs-loops",
+        "a load failed its check; see `check_failed` in the output",
+        launch(),
+    )
 }
 
 /// What this build was compiled for: proof of the variant asked for.
 fn compiled() -> Value {
-    json!({
-        "target_features": {
-            "neon": cfg!(target_feature = "neon"),
-            "bf16": cfg!(target_feature = "bf16"),
-            "i8mm": cfg!(target_feature = "i8mm"),
-        },
-        "bevy_multi_threaded": cfg!(feature = "bevy-multi-threaded"),
-        "count_allocations": alloc_count::COUNTS,
-        "debug_assertions": cfg!(debug_assertions),
-    })
+    let mut compiled = bench_runner::build_description();
+    compiled["bevy_multi_threaded"] = json!(cfg!(feature = "bevy-multi-threaded"));
+    compiled["count_allocations"] = json!(alloc_count::COUNTS);
+    compiled
 }
 
 fn launch() -> Result<bool, String> {
-    let mut args = std::env::args().skip(1);
-    let (mut params, mut output) = (None, None);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--describe" => {
-                println!("{}", compiled());
-                return Ok(true);
-            }
-            "--params" => params = Some(PathBuf::from(args.next().ok_or("--params needs a file")?)),
-            "--output" => output = Some(PathBuf::from(args.next().ok_or("--output needs a file")?)),
-            other => {
-                return Err(format!(
-                    "unknown argument '{other}'; see the head of src/main.rs"
-                ));
-            }
-        }
+    let line = bench_runner::TimedLaunch::read(&["--params", "--output"])?;
+    if line.describes() {
+        println!("{}", compiled());
+        return Ok(true);
     }
-    let params_file = params.ok_or("--params is required")?;
-    let output = output.ok_or("--output is required")?;
+    let params_file = PathBuf::from(line.text("--params")?);
+    let output = PathBuf::from(line.text("--output")?);
     let text = std::fs::read_to_string(&params_file)
         .map_err(|e| format!("{}: {e}", params_file.display()))?;
     let p: Value =

@@ -279,41 +279,23 @@ fn measure(asked: &Asked) -> Result<(Value, Value), String> {
 }
 
 fn run() -> Result<(), String> {
-    let given =
-        bench_runner::timed_arguments(std::env::args(), &["--params", "--output", "--raw"])?;
-    let get = |name: &str| {
-        given
-            .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.clone())
-            .ok_or(format!("{name} is required"))
-    };
-    if given.iter().any(|(k, _)| k == "--describe") {
+    let launch = bench_runner::TimedLaunch::read(&["--params", "--output", "--raw"])?;
+    if launch.describes() {
         println!("{}", compiled());
         return Ok(());
     }
-    let params: Value =
-        serde_json::from_str(&get("--params")?).map_err(|e| format!("--params: {e}"))?;
+    let params = launch.params()?;
     let asked = Asked::read(&ParamsReader(&params))?;
     let (summary, raw) = measure(&asked)?;
-    let write = |path: String, value: &Value| {
-        std::fs::write(&path, value.to_string()).map_err(|e| format!("{path}: {e}"))
-    };
-    write(
-        get("--output")?,
-        &json!({ "compiled": compiled(), "params": params, "result": summary }),
+    launch.write(
+        "--output",
+        &bench_runner::launch_result(compiled(), params, summary),
     )?;
-    write(get("--raw")?, &raw)
+    launch.write("--raw", &raw)
 }
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("prep-reglages-lecture-timed: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    bench_runner::program_exit("prep-reglages-lecture-timed", run())
 }
 
 #[cfg(test)]

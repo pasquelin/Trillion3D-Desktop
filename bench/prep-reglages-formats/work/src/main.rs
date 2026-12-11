@@ -82,16 +82,10 @@ fn read_settings(text: &str) -> Result<Settings, String> {
 }
 
 fn describe() -> Value {
-    json!({
-        "kdl_span": cfg!(feature = "kdl-span"),
-        "toml_parser_simd": cfg!(feature = "simd"),
-        "debug_assertions": cfg!(debug_assertions),
-        "target_features": {
-            "neon": cfg!(target_feature = "neon"),
-            "bf16": cfg!(target_feature = "bf16"),
-            "i8mm": cfg!(target_feature = "i8mm"),
-        },
-    })
+    let mut described = bench_runner::build_description();
+    described["kdl_span"] = json!(cfg!(feature = "kdl-span"));
+    described["toml_parser_simd"] = json!(cfg!(feature = "simd"));
+    described
 }
 
 /// The first lines of a text, to show its layout in the result.
@@ -395,13 +389,7 @@ fn run(args: &[String]) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("prep-reglages-formats-work: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    bench_runner::program_exit("prep-reglages-formats-work", run(&args))
 }
 
 #[cfg(test)]

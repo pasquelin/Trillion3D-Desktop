@@ -63,10 +63,35 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   celle de `ordonnanceur` (`at_most`).
   `ParamsReader` sert aussi les programmes mesurés de `prep-frame-attente`,
   `prep-reglages-lecture` et `prep-temps-rationnel` (qui y lit ses cadences par un trait à lui,
-  `RateParams`) ; `build_description()` celui de `prep-temps-rationnel`. Gardent leur
-  description, qui ajoute à la commune ce que leur contrôle lit : `prep-pistes/timed`
-  (`simd128`), `prep-reglages-lecture/timed` (`rcpc`, `lse`, les cœurs et la ligne de cache),
-  `prep-frame-attente/timed` (l'attente active par défaut, les cœurs).
+  `RateParams`) ; `build_description()` celui de `prep-temps-rationnel`. Les autres programmes
+  mesurés partent de la description commune et y ajoutent ce que leur contrôle lit :
+  `prep-pistes/timed` (`simd128`), `prep-reglages-lecture/timed` (`rcpc`, `lse`, les cœurs et la
+  ligne de cache), `prep-frame-attente/timed` (l'attente active par défaut, les cœurs),
+  `prep-maths/kernels` (`fp16`, `dotprod`, les calculs scalaires de glam), `prep-ecs/loops`
+  (bevy en plusieurs fils, le compte des allocations), `prep-memoire/kernels` (l'allocateur, le
+  pas de l'horloge, les lignes de cache), `prep-reglages-formats/work` (les options de kdl et du
+  lecteur de TOML), `prep-scene-formats/work` (`simd`), la sonde de `prep-commandes-common`
+  (le compte des allocations, l'horloge, les cœurs) ; `prep-ordonnanceur/probe` la donne telle
+  quelle. Le ménage du 2026-12-11 a retiré leurs copies, qui ne décrivaient que `neon`, `bf16`
+  et `i8mm` : leur `--describe` dit en plus la stratégie de panique, l'architecture et les
+  extensions de x86-64, que leurs commandes ne lisent pas.
+
+- **Un lancement d'un programme mesuré** (`src/launch.rs`), une écriture pour tous :
+  `TimedLaunch::read(mots)` lit sa ligne de commande (`--describe`, et chacun des `mots`
+  déclarés suivi de sa valeur ; tout autre mot est refusé), `read_with_flags` y ajoute des
+  drapeaux sans valeur (`--exactness` de `prep-maths/kernels`) ; `describes`, `flag`, `given`,
+  `text` (une valeur requise), `params` (l'objet JSON de `--params`) et `write` (un résultat
+  écrit dans le fichier qu'un mot nomme, ou sur la sortie standard pour `-`) ;
+  `launch_result(compilé, réglages, mesure)`, la seule forme du résultat d'un lancement
+  (`compiled`, `params`, `result`) ; `printed_launch(mots, mesure)`, tout le lancement d'un
+  programme qui imprime son résultat (`gpu-plan`, `ordonnanceur`, `gpu-encodage-copies`,
+  `prep-temps-rationnel`) ; `program_exit(nom, issue)`, le statut de sortie d'un programme
+  mesuré, son erreur écrite après son nom (`program_exit_with` pour un autre statut d'erreur,
+  `checked_program_exit` pour un programme dont les charges contrôlent ce qu'elles calculent :
+  1 pour un contrôle manqué, 2 pour une erreur). Servent tous les programmes mesurés qui
+  dépendent de `bench_runner` ; restent à part `prep-reglages-formats/minimal` et le serveur
+  d'écho de `prep-commandes-common`, dont un banc pèse le binaire et qui ne dépendent pas de
+  `bench_runner`.
 
 - **Le profil `release` épinglé** (`src/profile.rs`) : `PINNED_RELEASE`, le profil `release`
   du moteur (`Cargo.toml` de la racine, T-BUILD-1) sans `strip`, en réglages `--config` qu'un

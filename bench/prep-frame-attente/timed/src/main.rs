@@ -64,48 +64,28 @@ fn compiled() -> Value {
 }
 
 fn run() -> Result<(), String> {
-    let given = bench_runner::timed_arguments(
-        std::env::args(),
-        &["--part", "--params", "--output", "--raw"],
-    )?;
-    let get = |name: &str| {
-        given
-            .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.clone())
-            .ok_or(format!("{name} is required"))
-    };
-    if given.iter().any(|(k, _)| k == "--describe") {
+    let launch = bench_runner::TimedLaunch::read(&["--part", "--params", "--output", "--raw"])?;
+    if launch.describes() {
         println!("{}", compiled());
         return Ok(());
     }
-    let part = get("--part")?;
-    let params: Value =
-        serde_json::from_str(&get("--params")?).map_err(|e| format!("--params: {e}"))?;
+    let part = launch.text("--part")?;
+    let params = launch.params()?;
     let reader = ParamsReader(&params);
-    let (summary, raw) = match part.as_str() {
+    let (summary, raw) = match part {
         "sleeper" => return sleeper::run(&reader),
         "waits" => waits::run(&reader)?,
         "wakes" => wake::run(&reader)?,
         "memory" => memory::run(&reader)?,
         _ => return Err(format!("unknown part '{part}'")),
     };
-    let write = |path: String, value: &Value| {
-        std::fs::write(&path, value.to_string()).map_err(|e| format!("{path}: {e}"))
-    };
-    write(
-        get("--output")?,
-        &json!({ "compiled": compiled(), "params": params, "result": summary }),
+    launch.write(
+        "--output",
+        &bench_runner::launch_result(compiled(), params, summary),
     )?;
-    write(get("--raw")?, &raw)
+    launch.write("--raw", &raw)
 }
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("prep-frame-attente-timed: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    bench_runner::program_exit("prep-frame-attente-timed", run())
 }

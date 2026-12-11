@@ -64,6 +64,7 @@ mod clock;
 mod cpu;
 mod date;
 mod fnv;
+mod launch;
 mod load_limit;
 mod noise;
 // The frame of a bench that measures one crate on a head against its reference: two copies, two
@@ -93,6 +94,10 @@ pub use clock::{
 pub use cpu::{AtLevel, CpuLevel, at_level, check_no_debug_assertions, machine_cpu};
 pub use date::{rfc3339_utc, utc_now, utc_stamp};
 pub use fnv::{FNV_OFFSET_BASIS, fnv1a};
+pub use launch::{
+    TimedLaunch, checked_program_exit, launch_result, printed_launch, program_exit,
+    program_exit_with,
+};
 pub use load_limit::{
     CoreLevels, DEFAULT_SAME_LEVEL_PERCENT, DERIVED, LEAST_LOAD_LIMIT_PERCENT, LoadLimit,
     MOST_SAME_LEVEL_PERCENT, ONE_CORE_PERCENT, load_limit_rule, machine_core_levels,
@@ -2355,30 +2360,6 @@ pub fn whole_nanos(duration: Duration) -> u64 {
     u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
 }
 
-/// The arguments of a timed program in `args`, its command line with the program's name first
-/// (`std::env::args()`), each with its value: `--describe` has none, each of `valued` takes the
-/// word that follows it; any other word is refused.
-pub fn timed_arguments(
-    args: impl IntoIterator<Item = String>,
-    valued: &[&str],
-) -> Result<Vec<(String, String)>, String> {
-    let mut args = args.into_iter().skip(1);
-    let mut given = Vec::new();
-    while let Some(arg) = args.next() {
-        if arg == "--describe" {
-            given.push((arg, String::new()));
-        } else if valued.contains(&arg.as_str()) {
-            let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
-            given.push((arg, value));
-        } else {
-            return Err(format!(
-                "unknown argument '{arg}'; see the head of src/main.rs"
-            ));
-        }
-    }
-    Ok(given)
-}
-
 /// The part `run` of `total` split over `runs`: the first runs take one more when it does not
 /// divide; `runs` of zero counts as one.
 pub fn share_of_run(total: u64, runs: u64, run: u64) -> u64 {
@@ -3064,32 +3045,6 @@ mod tests {
         assert_eq!((0..4).map(|r| share_of_run(21, 4, r)).sum::<u64>(), 21);
         // No run counts as one: the whole total.
         assert_eq!(share_of_run(7, 0, 0), 7);
-    }
-
-    #[test]
-    fn a_timed_program_takes_its_arguments_and_refuses_the_rest() {
-        let valued = ["--params", "--part"];
-        assert_eq!(
-            timed_arguments(
-                owned(&["timed", "--describe", "--params", "a b", "--part", "x"]),
-                &valued
-            ),
-            Ok(vec![
-                ("--describe".to_owned(), String::new()),
-                ("--params".to_owned(), "a b".to_owned()),
-                ("--part".to_owned(), "x".to_owned()),
-            ])
-        );
-        assert_eq!(timed_arguments(owned(&["timed"]), &valued), Ok(Vec::new()));
-        // A word nobody declared, and a valued word with no value after it.
-        assert_eq!(
-            timed_arguments(owned(&["timed", "--describe", "--speed"]), &valued),
-            Err("unknown argument '--speed'; see the head of src/main.rs".to_owned())
-        );
-        assert_eq!(
-            timed_arguments(owned(&["timed", "--part", "x", "--params"]), &valued),
-            Err("--params needs a value".to_owned())
-        );
     }
 
     /// The list kept is the one the git of the machine names: a git that adds a variable local
