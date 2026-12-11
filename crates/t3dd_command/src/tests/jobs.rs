@@ -3575,7 +3575,7 @@ fn a_resume_of_a_point_under_another_command_is_refused() -> Outcome {
     Ok(())
 }
 
-// --- New written, then old erased (docs/design/commandes.md amendment 68) ---------------
+// --- New written, then old erased (docs/design/commandes.md amendment 75) ---------------
 
 /// A job that writes a checkpoint and goes on; started again from one, it ends at once,
 /// without a point of its own.
@@ -4614,5 +4614,45 @@ fn a_failed_look_at_the_first_point_of_a_cancel_says_so() -> Outcome {
         finals[0].warnings.codes()
     );
     assert!(checkpoint_files(&storage).contains(&old));
+    Ok(())
+}
+
+#[test]
+fn a_paused_resume_cancelled_as_its_first_point_goes_to_disk_never_says_resumed() -> Outcome {
+    let (storage, _old, heir, runner, job) = taken_up()?;
+    let (topics, mut sorter) = crate::test_support::listen(
+        &heir,
+        &["job.paused", "job.resumed"],
+        crate::test_support::TEST_LISTENER,
+    )?;
+    storage.answer_later(true);
+    storage.apply_at_release(true);
+    assert!(until_renaming_held(&storage, &heir, &runner));
+    // Paused while its first point goes to the disk; cancelled as its step keeps it aside for
+    // the pause: the cancel takes it up from its pause, and its end erases the old point.
+    heir.jobs
+        .before_paused_kept
+        .set(Box::new(move |registry: &Registry, kept| {
+            if kept == job {
+                let _ = registry.cancel_job(job);
+            }
+        }))
+        .map_err(|_| "a hook")?;
+    heir.pause_job(job)?;
+    let ends = settle(&heir, &runner, &storage);
+    assert_eq!(
+        final_codes(&ends),
+        [Some(crate::codes::CANCELLED)],
+        "{ends:?}"
+    );
+    // Its pause is said; a job that ends never says `job.resumed`.
+    heir.sort_events(&mut sorter);
+    let said: Vec<_> = heir
+        .read_events(&topics, 0, 16)
+        .events
+        .iter()
+        .map(|event| event.topic)
+        .collect();
+    assert_eq!(said, [topics[0].0], "{said:?}");
     Ok(())
 }

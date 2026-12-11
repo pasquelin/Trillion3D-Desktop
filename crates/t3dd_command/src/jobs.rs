@@ -472,13 +472,13 @@ pub struct JobControl {
     /// What the housekeeping after its last checkpoint decided, kept until it is done.
     pub(crate) housekeeping: Option<Box<Housekeeping>>,
     /// A point of its own is written and durable: its write ended well, the sync of its
-    /// folder included. What lets a job resumed erase its old point (amendment 68).
+    /// folder included. What lets a job resumed erase its old point (amendment 75).
     pub(crate) point_durable: bool,
     /// A wake came while its old point was being erased, the job asleep: its sleep is taken
     /// up at once once the erasing is done, never lost.
     pub(crate) woken_while_clearing: bool,
     /// Refused by a runner that stops (the engine stopping): its end keeps every point, its
-    /// own and the old one of a resume, as a cancel does, and erases none (amendment 68).
+    /// own and the old one of a resume, as a cancel does, and erases none (amendment 75).
     pub(crate) stopped: bool,
 }
 
@@ -1282,11 +1282,12 @@ pub struct JobInfo {
 // |                   |                                  | given back                                   |                                    |
 //
 // The old point of a job resumed stays until its command writes its first point of its own
-// (amendment 68): new written, then old erased, in a pass of its own. A cancel or a death
+// (amendment 75): new written, then old erased, in a pass of its own. A cancel or a death
 // before leaves the old point alone, resumable: no work is lost. Between the first new point
 // and the erasing, the job holds two points, the old one marked: the housekeeping of a
-// folder never chooses a point a resume holds, so its bound `job.checkpoint_kept` is passed
-// by one for that time only, and a death then leaves both, resumable after a relaunch: a
+// folder never chooses nor counts a point a resume holds, nor a point that could not be
+// erased, so its bound `job.checkpoint_kept` is passed by one for that time only, plus the
+// points that could not be erased, and a death then leaves both, resumable after a relaunch: a
 // resume of either runs the job again from that point; the other stays until resumed or
 // erased by the housekeeping of its folder. So does a point that cannot be erased, marked
 // for the life of the registry.
@@ -1749,8 +1750,12 @@ impl Registry {
             // A job resumed from a checkpoint wrote its first point of its own, durable, or
             // comes to its end: its old point goes, in the very next pass, a pass of its own,
             // before anything else (its last step, a cancel, a pause, its next step, its
-            // sleep). Not a step: the sleep a step asked is left as it is.
-            self.resumed(slot, &task.control);
+            // sleep). Not a step: the sleep a step asked is left as it is. A job paused that
+            // runs again says `job.resumed`, never a job that ends (a cancel that took it up
+            // from its pause leaves its state paused until its end).
+            if task.control.closing.is_none() {
+                self.resumed(slot, &task.control);
+            }
             return self.clear_resumed_point(slot, task);
         }
         // A step of the job begins: it sleeps until no step, whoever woke it. Relaxed: a
@@ -1917,7 +1922,7 @@ impl Registry {
     }
 
     /// The job of a call `job.resume` becomes the job resumed, once its step read the point
-    /// (docs/design/commandes.md amendment 44 point 11, amendment 68): the same number, the
+    /// (docs/design/commandes.md amendment 44 point 11, amendment 75): the same number, the
     /// same place of the table and of the runner, nothing given back nor counted again. It
     /// takes the command resumed, its own envelope (the case put back in it, the old point
     /// kept until the command writes its first point of its own; the warnings of the call),
@@ -1974,7 +1979,7 @@ impl Registry {
     }
 
     /// The pass of a job resumed once the command wrote its first point of its own, or once
-    /// the job comes to its end (docs/design/commandes.md amendment 68): the old point is
+    /// the job comes to its end (docs/design/commandes.md amendment 75): the old point is
     /// erased, then its mark given back (a point that cannot be erased stays marked for the
     /// life of the registry, `command.io_failed` said with the end of the job), then an
     /// adopted folder given back; an operation that waits on the storage keeps the job aside,
@@ -2109,7 +2114,7 @@ impl Registry {
         if state == JobState::Cancelled && !task.control.stopped {
             // Cancelled while the first point of its own of a job resumed was being written:
             // when that point is there, durable, the old one goes, never two points left for
-            // one job (amendment 68).
+            // one job (amendment 75).
             self.check_cancelled_point(&mut task);
             if task.control.storage.is_waiting() {
                 return self.park(slot, task, Parking::Wait);
@@ -3202,7 +3207,7 @@ impl Registry {
             &options,
         )?;
         // Written and durable, the sync of its folder included: a job resumed may now erase
-        // its old point (amendment 68).
+        // its old point (amendment 75).
         control.point_durable = true;
         // What an earlier run chose is kept until the housekeeping is done; its marks go then.
         let mut kept = control.housekeeping.take().unwrap_or_default();
@@ -3273,7 +3278,7 @@ impl Registry {
             .lock()
             .map_err(|_| crate::gate::internal())?;
         // A point a resume holds (the old point of a job resumed, kept until its first point
-        // of its own is written, amendment 68) and a point that could not be erased are out
+        // of its own is written, amendment 75) and a point that could not be erased are out
         // of the count, under the same lock as the marks: neither is ever chosen, and neither
         // ever makes another job's point, resumable, go in its place.
         names.retain(|old| !folders.holds(old));
@@ -3812,7 +3817,7 @@ impl Registry {
     /// stopping, read from the code of the refusal by the runner, never from a state read
     /// later), it ends as a cancel does and keeps every point, its own and the old one of a
     /// resume, erasing none: the stop of the engine never loses a job it could resume
-    /// (amendment 68); refused for another reason, it fails.
+    /// (amendment 75); refused for another reason, it fails.
     fn close_refused(&self, slot: &JobSlot, mut task: JobTask, error: CommandError) {
         if let Some((state, _)) = task.control.closing {
             self.close_off_runner(slot, task, state);
