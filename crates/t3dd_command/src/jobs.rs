@@ -92,6 +92,11 @@ struct JobSlot {
     /// An operation of storage the job waits on has ended: set by the service of storage,
     /// read by the job as it parks.
     storage_woken: AtomicBool,
+    /// A wake that is not of the storage came (a sleep due, an answer, room made), since the
+    /// last step began: raised by `wake_job` before `storage_woken`, lowered by the holder of
+    /// the task alone. What a job resumed, asleep while its old point is erased, reads: its
+    /// sleep is woken once, never a storage answer taken for it.
+    sleep_woken: AtomicBool,
     /// The generation of the job listed among the ends waiting for room of its track, 0
     /// for none: at most one entry per job. Raised by the job as it lists itself, lowered by
     /// the end of the boundary that takes the entry out; a job of a later generation is never
@@ -168,6 +173,10 @@ pub(crate) struct JobTable {
     /// before the task is kept aside.
     #[cfg(test)]
     pub(crate) before_paused_kept: std::sync::OnceLock<StepHook>,
+    /// For the tests: called by the pass that erases the old point of a job resumed, between
+    /// its forgetting of a wake of the storage and its reading of a wake of its sleep.
+    #[cfg(test)]
+    pub(crate) between_wakes_of_clearing: std::sync::OnceLock<StepHook>,
     /// For the tests: called by a boundary that wakes a sleeper, between its read of the
     /// state of the place and its read of the generation.
     #[cfg(test)]
@@ -219,6 +228,7 @@ impl JobTable {
                     command: AtomicU32::new(0),
                     ended: AtomicU64::new(0),
                     storage_woken: AtomicBool::new(false),
+                    sleep_woken: AtomicBool::new(false),
                     room_listed: AtomicU32::new(0),
                     asleep_until: AtomicU64::new(NO_SLEEPER_DUE),
                     asleep_on: AtomicU16::new(0),
@@ -232,6 +242,8 @@ impl JobTable {
             running: AtomicU32::new(0),
             #[cfg(test)]
             before_paused_kept: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            between_wakes_of_clearing: std::sync::OnceLock::new(),
             #[cfg(test)]
             between_sleep_and_generation: std::sync::OnceLock::new(),
             #[cfg(test)]
@@ -677,10 +689,11 @@ pub trait BackgroundRunner: Send + Sync {
     /// panic, never on the way of a step that does not panic. Nothing by default.
     fn handler_panicked(&self) {}
 
-    /// Whether the runner stops (the engine stopping): a job it refuses then ends as a cancel
-    /// does and keeps every point it could resume from (`Registry::close_refused`). `false` by
-    /// default.
-    fn is_stopping(&self) -> bool {
+    /// Whether `error`, a refusal of this runner, says that it stops (the engine stopping):
+    /// the job refused then ends as a cancel does and keeps every point it could resume from
+    /// (`Registry::close_refused`). Read from the code of the refusal, never from a state of
+    /// the runner read later. `false` by default.
+    fn refused_for_stop(&self, _error: &CommandError) -> bool {
         false
     }
 }
@@ -700,8 +713,8 @@ impl<T: BackgroundRunner + ?Sized> BackgroundRunner for std::sync::Arc<T> {
         (**self).handler_panicked();
     }
 
-    fn is_stopping(&self) -> bool {
-        (**self).is_stopping()
+    fn refused_for_stop(&self, error: &CommandError) -> bool {
+        (**self).refused_for_stop(error)
     }
 }
 
@@ -1720,6 +1733,10 @@ impl Registry {
         if slot.asleep_until.load(Ordering::Relaxed) != NO_SLEEPER_DUE {
             slot.asleep_until.store(NO_SLEEPER_DUE, Ordering::Relaxed);
         }
+        // A wake of a sleep before this step is spent: only one after it wakes its sleep.
+        if slot.sleep_woken.load(Ordering::Relaxed) {
+            slot.sleep_woken.store(false, Ordering::SeqCst);
+        }
         if task.control.ending {
             return self.post_job_end(slot, task);
         }
@@ -1821,6 +1838,8 @@ impl Registry {
             }
             Ok(JobStep::Continue) => JobPoll::Continue(task),
             Ok(JobStep::Done) => {
+                // A sleep is for a step that goes on: a job that ends never waits for a wake.
+                task.control.sleeping = false;
                 if task.decl.apply.is_none()
                     && task.envelope.status == Status::Pending
                     && !task.control.answers_pending
@@ -1830,6 +1849,7 @@ impl Registry {
                 self.close_job(slot, task, JobState::Finished)
             }
             Err(error) => {
+                task.control.sleeping = false;
                 task.envelope.fail(error);
                 self.close_job(slot, task, JobState::Failed)
             }
@@ -1940,11 +1960,16 @@ impl Registry {
     /// fresh log, never on the answers of this one; a job whose step asked to sleep sleeps
     /// now, and a wake that came meanwhile takes it up at once.
     fn clear_resumed_point(&self, slot: &JobSlot, mut task: JobTask) -> JobPoll {
-        // A wake that came before this pass is forgotten as for any run again, but, the job
-        // asleep, kept in mind: it may be the one of its sleep, which comes only once.
-        let woken = slot.storage_woken.load(Ordering::Relaxed);
+        // A wake of the storage that came before this pass is forgotten, as for any run
+        // again; a wake of its sleep, read after in one exchange, is kept in mind: it comes
+        // only once. `wake_job` raises the second before the first: whatever the moment of a
+        // wake, one of the two reads sees it.
         slot.forget_storage_wake();
-        if woken && task.control.sleeping {
+        #[cfg(test)]
+        if let Some(hook) = self.jobs.between_wakes_of_clearing.get() {
+            hook(self, task.control.id);
+        }
+        if slot.sleep_woken.swap(false, Ordering::SeqCst) && task.control.sleeping {
             task.control.woken_while_clearing = true;
         }
         task.control.storage.rewind();
@@ -1971,11 +1996,14 @@ impl Registry {
         }
         task.control.storage.clear();
         task.envelope.spawned = None;
-        if task.control.sleeping {
-            // The sleep its step asked, once the old point is gone: kept aside until a wake,
-            // or taken up at once when one came meanwhile.
-            task.control.sleeping = false;
-            if core::mem::take(&mut task.control.woken_while_clearing) {
+        let woken = core::mem::take(&mut task.control.woken_while_clearing);
+        // The sleep its step asked, once the old point is gone, for a job that goes on only:
+        // a job that closes, or whose end waits, comes to its last step at once.
+        let closes = task.control.closing.is_some() || task.control.ending;
+        if core::mem::take(&mut task.control.sleeping) && !closes {
+            // Taken up at once when a wake of its sleep came meanwhile, or when it is
+            // cancelled (its next pass closes it); kept aside until a wake otherwise.
+            if woken || slot.cancel.load(Ordering::Acquire) {
                 return JobPoll::Continue(task);
             }
             return self.park(slot, task, false);
@@ -2040,6 +2068,15 @@ impl Registry {
             }
             task.control.storage.clear();
             task.control.closing = Some((state, true));
+        }
+        if task.control.stopped && task.control.storage.is_waiting() {
+            // Refused by a runner that stops while an operation of its last step (the check
+            // of a cancel, the erasing of an old point) waits: its answer is taken first, never
+            // left with the storage.
+            if !task.control.storage.settle(self.storage()) {
+                return self.park(slot, task, false);
+            }
+            task.control.storage.clear();
         }
         // Cancelled, or refused by a runner that stops (the engine stopping): every point is
         // kept, to resume; none is erased by this end.
@@ -2120,12 +2157,24 @@ impl Registry {
         };
         control.storage.rewind();
         let mut files = StorageCalls::new(self.storage(), &mut control.storage);
-        if !files.exists(point).unwrap_or(false) {
-            return;
+        // A real error of the storage is said (`command.io_failed`); a wait runs it again.
+        let warnings = &mut task.envelope.warnings;
+        match files.exists(point) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                if !error.waiting {
+                    warnings.push(codes::IO_FAILED);
+                }
+                return;
+            }
         }
         if self.live.persist_sync() == crate::settings::PersistSync::Full
-            && files.sync_folder(&point.folder()).is_err()
+            && let Err(error) = files.sync_folder(&point.folder())
         {
+            if !error.waiting {
+                warnings.push(codes::IO_FAILED);
+            }
             return;
         }
         control.point_durable = true;
@@ -3182,23 +3231,30 @@ impl Registry {
     ) -> Result<Vec<StoragePath>, CommandError> {
         let kept = usize::try_from(LiveSettings::get(&self.live.job_checkpoint_kept))
             .unwrap_or(usize::MAX);
+        // Made and sorted out of the lock: only the count and the marks are under it.
+        let mut names: Vec<StoragePath> = names
+            .iter()
+            .filter(|name| name.ends_with(CHECKPOINT_SUFFIX) && *name != path.file_name())
+            .filter_map(|name| folder.join(name))
+            .filter(|old| !self.checkpoint_of_living_job(old))
+            .collect();
+        // Oldest first: the names begin with their birth.
+        names.sort_unstable_by(|first, second| first.file_name().cmp(second.file_name()));
         let mut folders = self
             .checkpoint_folders
             .lock()
             .map_err(|_| crate::gate::internal())?;
         // A point a resume holds (the old point of a job resumed, kept until its first point
-        // of its own is written, amendment 68) is out of the count, under the same lock: it
-        // is never chosen, and never makes another job's point go in its place.
-        let mut names: Vec<StoragePath> = names
-            .iter()
-            .filter(|name| name.ends_with(CHECKPOINT_SUFFIX) && *name != path.file_name())
-            .filter_map(|name| folder.join(name))
-            .filter(|old| !self.checkpoint_of_living_job(old) && !folders.holds(old))
-            .collect();
-        // Oldest first: the names begin with their birth.
-        names.sort_unstable_by(|first, second| first.file_name().cmp(second.file_name()));
+        // of its own is written, amendment 68) is out of the count, under the same lock as
+        // the marks: it never makes another job's point go in its place. A point that could
+        // not be erased stays in the count: it is on the disk; it is never chosen.
+        names.retain(|old| !folders.resuming.contains(old));
         let extra = (names.len() + 1).saturating_sub(kept);
-        let chosen: Vec<StoragePath> = names.into_iter().take(extra).collect();
+        let chosen: Vec<StoragePath> = names
+            .into_iter()
+            .filter(|old| !folders.holds(old))
+            .take(extra)
+            .collect();
         folders.resuming.extend(chosen.iter().cloned());
         Ok(chosen)
     }
@@ -3510,7 +3566,7 @@ impl Registry {
         let mut taken = 0;
         self.storage().woken(&mut |wake| {
             if let Some(id) = RawHandle::from_word(wake.0).map(JobId::from_raw)
-                && self.wake_job(id)
+                && self.wake_job_for_storage(id)
             {
                 taken += 1;
             }
@@ -3730,13 +3786,20 @@ impl Registry {
     /// old one of a resume, erasing none: the stop of the engine never loses a job it could
     /// resume (amendment 68). Otherwise, in failure.
     fn close_refused(&self, slot: &JobSlot, mut task: JobTask, error: CommandError) {
+        // Decided by the refusal itself, never by what the runner says later.
+        let stops = self
+            .runner
+            .get()
+            .is_some_and(|runner| runner.refused_for_stop(&error));
         task.envelope.fail(error);
-        if self.runner.get().is_some_and(|runner| runner.is_stopping()) {
-            task.control.stopped = true;
-            self.close_off_runner(slot, task, JobState::Cancelled);
-            return;
-        }
-        self.close_off_runner(slot, task, JobState::Failed);
+        task.control.stopped |= stops;
+        // A last step begun keeps its state; otherwise, a stop ends as a cancel.
+        let state = match task.control.closing {
+            Some((state, _)) => state,
+            None if stops => JobState::Cancelled,
+            None => JobState::Failed,
+        };
+        self.close_off_runner(slot, task, state);
     }
 
     /// The last step of a job no runner takes: run here, off any frame, as long as it goes
@@ -3763,11 +3826,29 @@ impl Registry {
         ended
     }
 
-    /// Takes a parked job again: what it waited on came. `true` when it was parked.
+    /// Takes a parked job again: what it waited on came (a sleep due, an answer, room made).
+    /// `true` when it was parked.
     pub(crate) fn wake_job(&self, id: JobId) -> bool {
         let Some(slot) = self.jobs.slot(id) else {
             return false;
         };
+        // Before the flag every wake raises: a pass that forgets that flag, then reads this
+        // one, never loses the wake of a sleep.
+        slot.sleep_woken.store(true, Ordering::SeqCst);
+        self.take_up_woken(slot)
+    }
+
+    /// Takes a parked job again: an operation of storage it waits on ended. `true` when it
+    /// was parked.
+    fn wake_job_for_storage(&self, id: JobId) -> bool {
+        let Some(slot) = self.jobs.slot(id) else {
+            return false;
+        };
+        self.take_up_woken(slot)
+    }
+
+    /// Raises the wake of `slot`, then takes its task again when it is parked.
+    fn take_up_woken(&self, slot: &JobSlot) -> bool {
         slot.storage_woken.store(true, Ordering::SeqCst);
         // Closes the wake against the keeping of a job that waits (`park`): the flag
         // written, then the task looked for; one of the two sees the other.

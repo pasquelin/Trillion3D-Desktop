@@ -517,7 +517,7 @@ impl BackgroundRunner for EveryMethodCounted {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
-    fn is_stopping(&self) -> bool {
+    fn refused_for_stop(&self, _error: &CommandError) -> bool {
         self.stopping
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         true
@@ -555,7 +555,12 @@ fn an_arc_relays_every_method_of_its_runner() -> Outcome {
     assert_eq!(count(&counted.spawned), 2);
     assert_eq!(count(&counted.cancelled), 1);
     assert_eq!(count(&counted.panicked), 1);
-    assert!(<std::sync::Arc<EveryMethodCounted> as BackgroundRunner>::is_stopping(&counted));
+    let refusal = CommandError::new(crate::codes::UNAVAILABLE, t3dd_base::message!("a refusal"));
+    assert!(
+        <std::sync::Arc<EveryMethodCounted> as BackgroundRunner>::refused_for_stop(
+            &counted, &refusal
+        )
+    );
     assert_eq!(count(&counted.stopping), 1);
     Ok(())
 }
@@ -3451,6 +3456,7 @@ static PANICS_RESUMED_SET: CommandSet = CommandSet {
         &ENDS_RESUMED,
         &CARELESS_RESUMED,
         &RESTING_RESUMED,
+        &DROWSY_RESUMED,
     ],
     topics: &[],
 };
@@ -3848,23 +3854,17 @@ static RESTING_RESUMED: CommandDecl = CommandDecl::new(
 .plan(plan)
 .job(JobPriority::Background, crate::decl::Resumable::Checkpoint);
 
+/// A point left on a storage, and the registry that left it.
+struct LeftPoint {
+    storage: std::sync::Arc<crate::persist::MemoryStorage>,
+    registry: Registry,
+    runner: std::sync::Arc<HeldJobs>,
+    old: crate::persist::StoragePath,
+}
+
 /// A storage, a registry with the commands of the second round over it, its runner, and the
 /// point left by a job of `command` cancelled after its first step.
-#[expect(
-    clippy::type_complexity,
-    reason = "the storage, the registry, its runner and the point: what each test reads"
-)]
-fn left_of(
-    command: &str,
-) -> Result<
-    (
-        std::sync::Arc<crate::persist::MemoryStorage>,
-        Registry,
-        std::sync::Arc<HeldJobs>,
-        crate::persist::StoragePath,
-    ),
-    Box<dyn std::error::Error>,
-> {
+fn left_of(command: &str) -> Result<LeftPoint, Box<dyn std::error::Error>> {
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     storage.exclusive_locks(true);
     let registry = registry_on_storage(
@@ -3885,7 +3885,12 @@ fn left_of(
         .into_iter()
         .next()
         .ok_or("a checkpoint")?;
-    Ok((storage, registry, runner, old))
+    Ok(LeftPoint {
+        storage,
+        registry,
+        runner,
+        old,
+    })
 }
 
 #[test]
@@ -3936,7 +3941,12 @@ fn the_first_new_point_of_a_resume_erases_no_point_of_another_job() -> Outcome {
 
 #[test]
 fn a_first_point_whose_write_failed_keeps_the_old() -> Outcome {
-    let (storage, registry, runner, old) = left_of("ck.careless.run")?;
+    let LeftPoint {
+        storage,
+        registry,
+        runner,
+        old,
+    } = left_of("ck.careless.run")?;
     // Every write fails from now: one write let through, the next ones refused.
     storage.fail_writes_after(1);
     let spare = crate::persist::StoragePath::new(crate::persist::StorageRoot::Project, "spare")
@@ -3999,7 +4009,12 @@ fn a_cancel_while_the_first_new_point_goes_to_disk_leaves_one_point() -> Outcome
 
 #[test]
 fn a_resume_that_sleeps_after_its_first_point_erases_the_old_first() -> Outcome {
-    let (storage, registry, runner, old) = left_of("ck.rest.run")?;
+    let LeftPoint {
+        storage,
+        registry,
+        runner,
+        old,
+    } = left_of("ck.rest.run")?;
     let job = ask_resume(&registry, &mut interface(), &old)?
         .job
         .ok_or("the call goes on as a job")?;
@@ -4025,7 +4040,7 @@ fn a_resume_that_sleeps_after_its_first_point_erases_the_old_first() -> Outcome 
 }
 
 /// A runner that refuses every job once it stops, as the scheduler does when the engine
-/// stops, and runs the others.
+/// stops, with a code of its own that says so, and runs the others.
 struct StoppingRunner {
     inner: std::sync::Arc<HeldJobs>,
     stops: std::sync::atomic::AtomicBool,
@@ -4033,7 +4048,7 @@ struct StoppingRunner {
 
 impl BackgroundRunner for StoppingRunner {
     fn spawn(&self, job: JobTask) -> Result<(), Box<crate::jobs::SpawnRefused>> {
-        if self.is_stopping() {
+        if self.stops.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(Box::new(crate::jobs::SpawnRefused {
                 task: job,
                 error: CommandError::new(
@@ -4045,8 +4060,8 @@ impl BackgroundRunner for StoppingRunner {
         self.inner.spawn(job)
     }
 
-    fn is_stopping(&self) -> bool {
-        self.stops.load(std::sync::atomic::Ordering::Relaxed)
+    fn refused_for_stop(&self, error: &CommandError) -> bool {
+        error.code() == crate::codes::UNAVAILABLE
     }
 }
 
@@ -4111,5 +4126,127 @@ fn a_stop_of_the_engine_keeps_every_point_a_job_could_resume_from() -> Outcome {
     );
     assert!(checkpoint_files(&storage).contains(&old));
     assert!(!heir.holds_point(&old));
+    Ok(())
+}
+
+// --- The third round of review: a job resumed that sleeps never stays kept aside for ever --
+
+/// A job that writes a checkpoint and goes on; started again from one, it writes its point,
+/// asks to sleep, and ends in the same step.
+fn drowsy_resumed_run(
+    _raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut JobCtx<'_>,
+) -> Result<JobStep, CommandError> {
+    if ctx.resumed_stage() == 0 {
+        ctx.checkpoint(1, &[])?;
+        return Ok(JobStep::Continue);
+    }
+    ctx.checkpoint(2, &[])?;
+    ctx.sleep();
+    value_as_mut::<ValueResult>(out)
+        .ok_or_else(crate::gate::internal)?
+        .value = 3;
+    Ok(JobStep::Done)
+}
+
+static DROWSY_RESUMED: CommandDecl = CommandDecl::new(
+    "ck.drowsy.run",
+    "Write a checkpoint at each step; started again, write one, ask to sleep and end.",
+    desc!(crate::commands::NoArgs),
+    desc!(ValueResult),
+    Entry::Background {
+        effect: crate::decl::Effect::Control,
+        run: drowsy_resumed_run,
+    },
+)
+.examples(ONE)
+.plan(plan)
+.job(JobPriority::Background, crate::decl::Resumable::Checkpoint);
+
+/// A job of `ck.rest.run` resumed, its step run: its first point written, asleep, its old
+/// point to erase at the next pass.
+fn asleep_after_first_point() -> Result<(LeftPoint, crate::ids::JobId), Box<dyn std::error::Error>>
+{
+    let left = left_of("ck.rest.run")?;
+    let job = ask_resume(&left.registry, &mut interface(), &left.old)?
+        .job
+        .ok_or("the call goes on as a job")?;
+    left.runner.run_once(&left.registry);
+    left.runner.run_once(&left.registry);
+    Ok((left, job))
+}
+
+#[test]
+fn a_resume_that_sleeps_then_ends_is_never_kept_aside() -> Outcome {
+    let LeftPoint {
+        storage,
+        registry,
+        runner,
+        old,
+    } = left_of("ck.drowsy.run")?;
+    let _ = ask_resume(&registry, &mut interface(), &old)?;
+    // Its step writes its point, asks to sleep and ends: its old point goes, then its end
+    // comes, no wake needed.
+    let ends = settle(&registry, &runner, &storage);
+    assert_eq!(final_statuses(&ends), [Status::Done], "{ends:?}");
+    assert_eq!(checkpoint_files(&storage), Vec::new());
+    Ok(())
+}
+
+#[test]
+fn a_cancel_while_a_resume_erases_its_old_point_before_sleeping_ends_it() -> Outcome {
+    let (left, job) = asleep_after_first_point()?;
+    // Cancelled while its task is held for the pass that erases the old point: that pass
+    // never keeps it aside for its sleep.
+    left.registry.cancel_job(job)?;
+    let ends = settle(&left.registry, &left.runner, &left.storage);
+    assert_eq!(
+        final_codes(&ends),
+        [Some(crate::codes::CANCELLED)],
+        "{ends:?}"
+    );
+    assert!(!checkpoint_files(&left.storage).contains(&left.old));
+    Ok(())
+}
+
+#[test]
+fn a_wake_of_its_sleep_during_the_erasing_is_never_lost() -> Outcome {
+    let (left, job) = asleep_after_first_point()?;
+    // The wake of its sleep comes in the middle of the pass that erases the old point.
+    let set = left.registry.jobs.between_wakes_of_clearing.set(Box::new(
+        move |registry: &Registry, woken| {
+            if woken == job {
+                let _ = registry.wake_job(job);
+            }
+        },
+    ));
+    assert!(set.is_ok());
+    let ends = settle(&left.registry, &left.runner, &left.storage);
+    assert_eq!(final_statuses(&ends), [Status::Done], "{ends:?}");
+    Ok(())
+}
+
+#[test]
+fn an_answer_of_the_storage_never_wakes_a_sleep() -> Outcome {
+    let (left, job) = asleep_after_first_point()?;
+    // The erasing of the old point waits on the storage, then its answer wakes the job: once
+    // the erasing is done, the job sleeps on; only a wake of its sleep takes it up.
+    left.storage.answer_later(true);
+    left.storage.apply_at_release(true);
+    let _ = settle(&left.registry, &left.runner, &left.storage);
+    assert!(!checkpoint_files(&left.storage).contains(&left.old));
+    assert!(
+        left.registry
+            .job_info(job)
+            .is_some_and(|info| !info.state.is_over()),
+        "a wake of the storage taken for the wake of its sleep"
+    );
+    assert_eq!(left.runner.held(), 0);
+    left.storage.answer_later(false);
+    left.storage.apply_at_release(false);
+    assert!(left.registry.wake_job(job));
+    let ends = settle(&left.registry, &left.runner, &left.storage);
+    assert_eq!(final_statuses(&ends), [Status::Done], "{ends:?}");
     Ok(())
 }

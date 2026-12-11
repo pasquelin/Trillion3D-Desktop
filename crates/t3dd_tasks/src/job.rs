@@ -1653,9 +1653,10 @@ impl BackgroundRunner for JobRunner {
         Ok(())
     }
 
-    /// The scheduler stops: a job it refuses now keeps every point it could resume from.
-    fn is_stopping(&self) -> bool {
-        self.shared.stopping.load(Ordering::Acquire)
+    /// A refusal because the scheduler stops (`task.stopping`): the job refused keeps every
+    /// point it could resume from.
+    fn refused_for_stop(&self, error: &CommandError) -> bool {
+        error.code() == crate::participant::codes::STOPPING
     }
 
     /// The registry cancelled `job`: paused for energy, it is queued again, so that its last
