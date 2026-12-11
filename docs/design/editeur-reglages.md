@@ -935,7 +935,7 @@ pas 2 d'`editeur.md`. Aucune promesse n'est retirée (DEC-264) ; le bloc « Vali
 
 ### Amendement 1 — ce que le départ de L1 a trouvé : deux trous de la façade, une dépendance, des précisions (2026-12-11, BROUILLON)
 
-**Statut : brouillon, à valider par l'agent qui conduit (DEC-233)** : aucune promesse n'est retirée
+**Statut : validé par l'agent qui conduit le 2026-12-11 (DEC-233), après la conformité de l'amendement 1 d'`editeur-reglages.md` et sa reprise** : aucune promesse n'est retirée
 (DEC-264), aucun `unsafe`, un réglage neuf (`editor.engine_host.start_wait_ms`, point 5). Écrit par
 l'implémenteur de L1 (branche `lot/editeur-reglages-L1`, partie de `develop` à `f11b11537`), qui s'est
 arrêté avant d'écrire du code ; repris après la conformité du même jour (M1 à M5, m1 à m9). Les deux

@@ -1855,7 +1855,7 @@ L'auto-essai final (`--self-test`, tête du lot) **passe** : 327 étapes. Sa pre
 | | |
 |---|---|
 | **Écrit par** | l'implémenteur de L1 d'`editeur-reglages.md` (branche `lot/editeur-reglages-L1`, partie de `develop` à `f11b11537`), le 2026-12-11, à la demande de la conformité de son amendement 1 (M4) |
-| **Nature** | brouillon, à valider par l'agent qui conduit (DEC-233) ; il accorde la file à une décision du mainteneur ; aucune promesse retirée (DEC-264), aucun réglage, aucune commande neufs |
+| **Nature** | validé par l'agent qui conduit le 2026-12-11 (DEC-233), après la conformité de l'amendement 1 d'`editeur-reglages.md` et sa reprise ; il accorde la file à une décision du mainteneur ; aucune promesse retirée (DEC-264), aucun réglage, aucune commande neufs |
 | **Validé par** | — |
 
 **1. D'où vient l'ordre.** Le questionnaire du mainteneur du 2026-12-11, consigné dans `docs/plan/ETAT.md`
