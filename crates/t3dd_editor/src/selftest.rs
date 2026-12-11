@@ -388,6 +388,9 @@ pub(crate) struct Seen {
     /// The language of the window, and the one it opened in.
     pub(crate) language: Language,
     pub(crate) opening_language: Language,
+    /// Whether the key of the boost the session holds is Option (`editor.navigation.boost_key`, as
+    /// the host of the engine gave it back).
+    pub(crate) boost_option: bool,
     /// The words of the first line of each form of the panels, by its place (empty when that
     /// line holds no words).
     pub(crate) typed: Vec<String>,
@@ -474,6 +477,9 @@ enum Expect {
     Folder(usize),
     /// Images in this language; in the language of the opening.
     Language(Language),
+    /// The key of the boost the session holds is Option, or is not: a setting of the engine
+    /// written by the host and given back to the editor.
+    Boost(bool),
     OpeningLanguage,
     /// Images of the view, the world still, all the same: the view is noted.
     ViewNoted,
@@ -756,14 +762,14 @@ impl SelfTest {
             // orbit (which would take the flight and end it at its release): the flight goes on.
             step(
                 Gesture::Setting(BOOST_KEY_SETTING, Some(BOOST_KEY_OPTION)),
-                Expect::Played("preview.setting.set"),
+                Expect::Boost(true),
             ),
             step(Gesture::Fly(KeyCode::KeyW, true), Expect::ViewChanged),
             step(Gesture::PressInFlight, Expect::ViewChanged),
             step(Gesture::Fly(KeyCode::KeyW, false), Expect::Calm),
             step(
                 Gesture::Setting(BOOST_KEY_SETTING, None),
-                Expect::Played("preview.setting.clear"),
+                Expect::Boost(false),
             ),
             step(Gesture::Wheel(WHEEL_LINES), Expect::ViewChanged),
             // The pointer off the view, as when the view was noted: a handle of the box chosen
@@ -1216,11 +1222,11 @@ impl SelfTest {
             // Where the values of the window go, written by its command.
             step(
                 Gesture::Setting("settings.scope", Some("1")),
-                Expect::Played("preview.setting.set"),
+                Expect::Played("preview.sample.set"),
             ),
             step(
                 Gesture::Setting("settings.scope", None),
-                Expect::Played("preview.setting.clear"),
+                Expect::Played("preview.sample.clear"),
             ),
             // The panels that take a zone in turn: each opened by its rail closes the one before;
             // the panels of the opening given back.
@@ -1236,7 +1242,7 @@ impl SelfTest {
             ),
             step(
                 Gesture::ChooseInSurface(THIRD),
-                Expect::Played("preview.setting.set"),
+                Expect::Played("preview.sample.set"),
             ),
             // The list gives the keys back at Escape; then nothing chosen.
             step(key(KeyCode::Escape), Expect::Surface(None)),
@@ -1862,6 +1868,7 @@ impl SelfTest {
                     .is_some_and(|(text, refused)| !refused && text.starts_with(name))
             }
             Expect::Language(language) => seen.language == language,
+            Expect::Boost(option) => seen.boost_option == option,
             Expect::OpeningLanguage => seen.language == seen.opening_language,
             Expect::ViewNoted => {
                 let Some(view) = seen.view.filter(|_| !seen.moving) else {
@@ -1962,6 +1969,7 @@ mod tests {
             folder: None,
             language: Language::French,
             opening_language: Language::French,
+            boost_option: false,
             typed: Vec::new(),
             focus: None,
             library: (0, None),
@@ -1992,7 +2000,9 @@ mod tests {
     #[test]
     fn each_setting_the_steps_apply_is_taken_by_the_session() {
         let test = SelfTest::new(START, 2.0, 5, Instant::now());
-        let (_host, mut session) = crate::test_kit::opened(0);
+        let mut turn = crate::test_kit::host_turn();
+        let (settings, mut link) = turn.settings();
+        let (_host, mut session) = crate::test_kit::opened_on(settings, 0);
         let mut applied = 0_usize;
         for step in &test.steps {
             let Order::Gesture(Gesture::Setting(name, value)) = step.order else {
@@ -2004,8 +2014,12 @@ mod tests {
             };
             assert_eq!(taken, Ok(()), "{name} {value:?}");
             if name == BOOST_KEY_SETTING && value.is_some() {
-                let followed = session.settings.followed().navigation.now().boost_key;
-                assert_eq!(followed, crate::settings::BoostKey::Alt, "Option chosen");
+                let chosen = crate::test_kit::until(crate::test_kit::PATIENCE, || {
+                    session.serve_settings(&mut link);
+                    session.settings.followed().navigation.now().boost_key
+                        == crate::settings::BoostKey::Alt
+                });
+                assert!(chosen, "Option chosen");
             }
             applied += 1;
         }

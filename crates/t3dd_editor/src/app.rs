@@ -162,12 +162,14 @@ pub(crate) enum Wake {
     WorldMade,
     FoldersRead,
     Presentation,
+    /// The host of the engine answered, or a value of a set the editor follows moved.
+    EngineHost,
 }
 
 /// Runs the editor: reads the arguments of its command line, opens the window, runs its loop until
 /// it closes.
 pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
-    let mut options = match args::parse(arguments) {
+    let options = match args::parse(arguments) {
         Ok(Parsed::Run(options)) => *options,
         Ok(Parsed::Help) => {
             println!("{}", args::usage());
@@ -193,16 +195,12 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // The engine's settings, before the window: the command line is one of their sources, written
-    // for the session; the run takes what it reads at the opening from them.
-    let settings = match open_settings(&options.given) {
-        Ok(settings) => settings,
-        Err(message) => {
-            eprintln!("t3dd-editor: {message}");
-            return ExitCode::FAILURE;
-        }
-    };
-    options.adopt(&settings);
+    // The host of the engine, started first, on its thread: it reads the machine and the files of
+    // the project while the loop, the journal and the window open; joined before the first image
+    // (docs/design/editeur-reglages.md, amendment 1 point 5). The command line is one of the
+    // sources of its settings (`--set`).
+    let wake = crate::engine_host::HostWake::new();
+    let host = begin_host(&options, &[], std::sync::Arc::clone(&wake));
     // A run that closes by itself (the self-test, a snapshot, a run of seconds) never takes the
     // hand from the application the person works in: the application is not made active, and
     // its windows open without the focus.
@@ -228,13 +226,17 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
         }
     };
     let proxy = event_loop.create_proxy();
+    let host_proxy = proxy.clone();
+    wake.aim(Box::new(move || {
+        let _ = host_proxy.send_event(Wake::EngineHost);
+    }));
     let menu_proxy = proxy.clone();
     let tap = events.tap();
     muda::MenuEvent::set_event_handler(Some(move |event: muda::MenuEvent| {
         tap.row_given(&event.id.0);
         let _ = menu_proxy.send_event(Wake::Menu(event));
     }));
-    let mut app = App::new(options, settings, proxy, events);
+    let mut app = App::new(options, host, proxy, events);
     if let Err(error) = event_loop.run_app(&mut app) {
         eprintln!("t3dd-editor: the loop of events: {error}");
         return ExitCode::FAILURE;
@@ -242,18 +244,62 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
     app.exit_code()
 }
 
-/// The engine's settings opened, with the values `given` by the command line written for the
-/// session; a value a setting refuses stops the opening, named.
-pub(crate) fn open_settings(
-    given: &[(&'static str, String)],
-) -> Result<crate::engine_settings::EngineSettings, String> {
-    let mut settings = crate::engine_settings::EngineSettings::open()?;
-    for (name, words) in given {
-        settings
-            .set(name, words)
-            .map_err(|refusal| format!("{name} refuses {words}: {refusal:?}"))?;
+/// Starts the host of the engine on the project of the launch (`--project`, else the sample;
+/// amendment 1 point 6) with the values the command line of `options` gives (`--set`) and the
+/// facade's own arguments `more`; returns at once.
+pub(crate) fn begin_host(
+    options: &Options,
+    more: &[String],
+    wake: std::sync::Arc<crate::engine_host::HostWake>,
+) -> crate::engine_host::HostStart {
+    crate::engine_host::HostStart::begin(
+        crate::engine_host::arguments(&options.launch_project(), &options.given, more),
+        &crate::engine_settings::FOLLOWED,
+        wake,
+    )
+}
+
+/// The engine's settings once the host `start` serves, waited for at most as long as
+/// `editor.engine_host.start_wait_ms` says on the command line of `options`; without a host, the
+/// declared defaults and why, said once (D11): the editor opens all the same.
+pub(crate) fn join_host(
+    start: crate::engine_host::HostStart,
+    options: &Options,
+) -> (
+    crate::engine_settings::EngineSettings,
+    Option<crate::engine_host::EngineHostLink>,
+) {
+    let wait = Duration::from_millis(u64::from(options.host_wait_ms()));
+    match start.join(wait) {
+        Ok((mut link, served)) => {
+            let mut settings =
+                crate::engine_settings::EngineSettings::of_host(&mut link, served.follows);
+            // What came before the loop could hear it.
+            settings.serve(&mut link);
+            (settings, Some(link))
+        }
+        Err(why) => {
+            eprintln!("t3dd-editor: the editor opens without the host of the engine: {why}");
+            (
+                crate::engine_settings::EngineSettings::without_host(why),
+                None,
+            )
+        }
     }
-    Ok(settings)
+}
+
+/// The engine's settings of a launch with `options`, and the link of its host: the host started
+/// and joined.
+#[cfg(test)]
+pub(crate) fn open_settings(
+    options: &Options,
+    more: &[String],
+) -> (
+    crate::engine_settings::EngineSettings,
+    Option<crate::engine_host::EngineHostLink>,
+) {
+    let start = begin_host(options, more, crate::engine_host::HostWake::new());
+    join_host(start, options)
 }
 
 /// The counts of the images handed over to the thread of presentation of the main window, for the
@@ -862,6 +908,9 @@ impl core::fmt::Display for SentAreas {
 /// The open window and what draws into it. The presenter is first, so that the surface ends
 /// before the window it is attached to.
 struct Running {
+    /// The window's link to the host of the engine, when one serves the editor: kept here, beside
+    /// the session, which threads read (a source of calls belongs to one thread).
+    host_link: Option<crate::engine_host::EngineHostLink>,
     presenter: Presenter,
     window: Window,
     /// The three buttons of the system of the window, on the line of its header.
@@ -4753,20 +4802,45 @@ impl Running {
         }
     }
 
-    /// Calls the command that gives the setting `name` the value `value` (in words), or puts it
-    /// back to its default (`None`).
+    /// Gives the setting `name` the value `value` (in words), or puts it back (`None`): a line
+    /// of example by the commands of the editor (`preview.sample.*`); a setting of the engine by
+    /// those of its host (`setting.set`, `setting.clear`), its answer read at a wake. A value
+    /// refused before it is sent is said, never in silence.
     fn call_setting(&mut self, name: String, value: Option<String>) {
-        let (command, args): (&str, Box<dyn t3dd_reflect::Reflect>) = match value {
-            Some(value) => (
-                "preview.setting.set",
-                Box::new(command::SettingArgs { name, value }),
-            ),
-            None => (
-                "preview.setting.clear",
-                Box::new(command::SettingNameArgs { name }),
-            ),
+        if crate::sample_data::Samples::rank(&name).is_some() {
+            let (command, args): (&str, Box<dyn t3dd_reflect::Reflect>) = match value {
+                Some(value) => (
+                    "preview.sample.set",
+                    Box::new(command::SettingArgs { name, value }),
+                ),
+                None => (
+                    "preview.sample.clear",
+                    Box::new(command::SettingNameArgs { name }),
+                ),
+            };
+            self.send(command, args, Source::Button);
+            return;
+        }
+        let sent = match &value {
+            Some(words) => self.session.settings.set(&name, words),
+            None => self.session.settings.reset(&name),
         };
-        self.send(command, args, Source::Button);
+        match sent {
+            // Sent in the same turn: the host answers at a wake.
+            Ok(()) => {
+                self.serve_settings();
+            }
+            Err(refusal) => eprintln!("t3dd-editor: {name} is not written: {refusal:?}"),
+        }
+    }
+
+    /// Sends what the window asked of the host of the engine and reads what came from it
+    /// ([`Session::serve_settings`]); whether anything moved. Nothing without a host.
+    fn serve_settings(&mut self) -> bool {
+        match self.host_link.as_mut() {
+            Some(link) => self.session.serve_settings(link),
+            None => false,
+        }
     }
 
     /// Sends the command `name` with `args`, called by `source` and no step of a gesture: refused
@@ -6683,9 +6757,8 @@ fn points_of(at: PhysicalPosition<i32>, size: PhysicalSize<u32>, scale: f64) -> 
 /// The preview.
 struct App {
     options: Options,
-    /// The engine's settings, opened before the window with what the command line wrote, until
-    /// the session takes them at the opening of the window.
-    settings: Option<crate::engine_settings::EngineSettings>,
+    /// The host of the engine started at the launch, until the opening of the window joins it.
+    host: Option<crate::engine_host::HostStart>,
     proxy: EventLoopProxy<Wake>,
     running: Option<Running>,
     stats: Stats,
@@ -6705,14 +6778,14 @@ struct App {
 impl App {
     fn new(
         options: Options,
-        settings: crate::engine_settings::EngineSettings,
+        host: crate::engine_host::HostStart,
         proxy: EventLoopProxy<Wake>,
         events: EventsLog,
     ) -> Self {
         Self {
             events,
             options,
-            settings: Some(settings),
+            host: Some(host),
             proxy,
             running: None,
             stats: Stats::default(),
@@ -6744,18 +6817,28 @@ impl App {
     fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
         let main = main_marker()?;
         // What the first image needs (the text ready for the density of the window, its two
-        // images at its size) made on a thread of its own while the window, the device, the
-        // surface and the session open: the first image finds it ready. The fonts first; the
-        // rest once the window says its density and its size.
-        let opening = Opening::start(opening::Fonts {
+        // images at its size) made on a thread of its own while the host of the engine is joined
+        // and the window, the device, the surface and the session open: the first image finds it
+        // ready. The fonts first, on the font the command line gives and the declared values of
+        // the text; made again only when the host gives others.
+        let guessed = opening::Fonts {
             font: self.options.font.clone(),
-            values: self
-                .settings
-                .as_ref()
-                .ok_or("the engine's settings are taken once")?
-                .text()
-                .clone(),
-        });
+            values: t3dd_controls::settings::TextValues::default(),
+        };
+        let mut opening = Opening::start(guessed.clone());
+        let host = self
+            .host
+            .take()
+            .ok_or("the host of the engine is joined once")?;
+        let (settings, host_link) = join_host(host, &self.options);
+        self.options.adopt(&settings);
+        let fonts = opening::Fonts {
+            font: self.options.font.clone(),
+            values: settings.text().clone(),
+        };
+        if fonts != guessed {
+            opening = Opening::start(fonts);
+        }
         let language = self.options.language.unwrap_or_else(Language::of_system);
         // What the system is, read once and kept for the look of the controls.
         let system = crate::panes::system_look(event_loop);
@@ -6765,10 +6848,6 @@ impl App {
             given,
             "the clipboard of the system given once, at the opening"
         );
-        let settings = self
-            .settings
-            .take()
-            .ok_or("the engine's settings are taken once")?;
         let followed = settings.followed();
         // The look and the chart of the editor, before the window they bound, read once; they
         // follow their settings and the theme of the window afterwards.
@@ -7027,6 +7106,7 @@ impl App {
             pointer_shape: widgets::Cursor::Default,
             modifiers: ModifiersState::empty(),
             occluded: false,
+            host_link,
             config: None,
             settings_pane: None,
             config_page: self.options.settings,
@@ -7387,6 +7467,14 @@ impl App {
                         folder: running.windows.iter().find_map(EditorWindow::folder_chosen),
                         language: running.language,
                         opening_language: running.opening_language,
+                        boost_option: running
+                            .session
+                            .settings
+                            .followed()
+                            .navigation
+                            .now()
+                            .boost_key
+                            == crate::settings::BoostKey::Alt,
                         focus: running.focus,
                         typed: running
                             .inputs
@@ -9836,6 +9924,11 @@ impl App {
             let words = running.session.shortcuts.written();
             keep_file(&path, &words, "the shortcuts", &mut running.events);
         }
+        // The host of the engine stopped in its order: what the files of the person wait for is
+        // written before it returns (`engine.stop.user_files_budget_ms`).
+        if let Some(link) = running.host_link.take() {
+            link.stop();
+        }
         if self.self_test.is_some() && !self.self_test_passed && self.failure.is_none() {
             let message = "self-test: ended before its last step".to_owned();
             eprintln!("t3dd-editor: {message}");
@@ -10526,6 +10619,13 @@ impl ApplicationHandler<Wake> for App {
             }
             // The turn of the loop that follows reads what the thread of presentation did.
             Wake::Presentation => {}
+            // What the host answered, the copies of the sets followed, the events of the topics
+            // the window follows: read now, a turn of the loop asked only when something moved.
+            Wake::EngineHost => {
+                if running.serve_settings() {
+                    running.woken = true;
+                }
+            }
         }
     }
 
@@ -11849,9 +11949,15 @@ mod tests {
     /// the readout's, the capacity blocked; the setting is written like any other.
     #[test]
     fn the_system_host_before_its_service_shows_only_the_readout_curves() {
-        let mut settings = crate::test_kit::settings();
-        assert_eq!(settings.set("editor.tooltip.host", "1"), Ok(()));
-        let host = settings.followed().tooltip.now().host;
+        let (_turn, _host, mut session, mut link) = crate::test_kit::opened_on_host(0);
+        let written = crate::test_kit::write_setting(
+            &mut session,
+            &mut link,
+            "editor.tooltip.host",
+            Some("1"),
+        );
+        assert_eq!(written, Ok(()));
+        let host = session.settings.followed().tooltip.now().host;
         assert_eq!(host, crate::settings::TooltipHost::System);
         assert!(!bubble_shown(host, false), "no bubble of a control");
         assert!(
@@ -13447,30 +13553,33 @@ mod tests {
                 .filter(|_| take_text_settings(&session.settings, seen, text, densities))
                 .count()
         }
-        let (_host, mut session) = crate::test_kit::opened(0);
+        let (_turn, _host, mut session, mut link) = crate::test_kit::opened_on_host(0);
         let Some(line) = crate::sample_data::Samples::text_size() else {
             panic!("the line of the size of the text");
+        };
+        let mut write = |session: &mut Session, words: Option<&str>| {
+            crate::test_kit::write_setting(session, &mut link, "controls.text.scale", words)
         };
         let shown = |session: &Session| session.samples.value(line).cloned();
         let near = |text: &Text, scale: f32| (text.text_scale() - scale).abs() < 1e-6;
         let mut text = crate::test_kit::text(1.0);
         let mut densities = Densities::new();
         let mut seen = session.settings.text_version();
-        assert_eq!(session.set_setting("controls.text.scale", "1.2"), Ok(()));
+        assert_eq!(write(&mut session, Some("1.2")), Ok(()));
         assert_eq!(passes(&session, &mut seen, &mut text, &mut densities), 1);
         assert!(near(&text, 1.2), "{}", text.text_scale());
         assert_eq!(
             shown(&session),
             Some(crate::sample_data::Value::Number(f64::from(1.2_f32)))
         );
-        assert_eq!(session.set_setting("controls.text.scale", "1.3"), Ok(()));
+        assert_eq!(write(&mut session, Some("1.3")), Ok(()));
         assert_eq!(session.settings.text().scale, 1.3);
         assert_eq!(passes(&session, &mut seen, &mut text, &mut densities), 1);
         assert!(near(&text, 1.3), "{}", text.text_scale());
-        assert!(session.set_setting("controls.text.scale", "9").is_err());
+        assert!(write(&mut session, Some("9")).is_err());
         assert_eq!(passes(&session, &mut seen, &mut text, &mut densities), 0);
         assert!(near(&text, 1.3), "a value refused leaves the scale");
-        assert_eq!(session.reset_setting("controls.text.scale"), Ok(()));
+        assert_eq!(write(&mut session, None), Ok(()));
         assert_eq!(passes(&session, &mut seen, &mut text, &mut densities), 1);
         assert!(near(&text, 1.0), "{}", text.text_scale());
         assert!(!session.samples.changed(line), "the line at its default");

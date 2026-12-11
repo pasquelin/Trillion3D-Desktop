@@ -126,6 +126,9 @@ Options:
                      entity by the list and by the view, check every image, then close (exit
                      code 0 if every check passed); the mouse and keys of a person are ignored
                      meanwhile
+  --host-wait <ms>   how long the editor waits at most for the host of the engine before its
+                     first image (the setting editor.engine_host.start_wait_ms, default 10000);
+                     past it, the editor opens on the defaults and its window of settings says why
   --readout-period <ms>
                      the period of the readout of the header (default 200): the window its
                      figures are smoothed over when a click on it asked so (by default each
@@ -283,6 +286,26 @@ impl Options {
             followed.full_screen.now(),
             followed.system_buttons.now(),
         );
+    }
+
+    /// The folder of the project the host of the engine starts on: the one the command line gives,
+    /// else the sample (docs/design/editeur-reglages.md, amendment 1 point 6).
+    pub(crate) fn launch_project(&self) -> PathBuf {
+        self.given_paths
+            .0
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(SAMPLE_PROJECT))
+    }
+
+    /// How long the editor waits for the host of the engine, in milliseconds: as the command line
+    /// gives `editor.engine_host.start_wait_ms`, else its declared default; read before the host
+    /// answers.
+    pub(crate) fn host_wait_ms(&self) -> u32 {
+        self.given
+            .iter()
+            .find(|(name, _)| *name == "editor.engine_host.start_wait_ms")
+            .and_then(|(_, words)| words.parse().ok())
+            .unwrap_or(crate::settings::EngineHostSettings::START_WAIT_MS_DEFAULT)
     }
 
     /// Whether the run closes by itself (the self-test, a snapshot, a run of seconds): it then
@@ -486,6 +509,11 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                     .ok_or_else(|| format!("{name} needs a path"))?;
                 return Ok(Parsed::Bundle(PathBuf::from(path)));
             }
+            "--host-wait" => {
+                let range = crate::settings::EngineHostSettings::START_WAIT_MS_RANGE;
+                let wait = within(&name, arguments.next(), &range)?;
+                options.give("editor.engine_host.start_wait_ms", wait);
+            }
             "--readout-period" => {
                 let range = ReadoutSettings::PERIOD_MS_RANGE;
                 let period = within(&name, arguments.next(), &range)?;
@@ -508,11 +536,13 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                     .next()
                     .ok_or_else(|| format!("{name} needs black or header"))?;
                 let value = value.to_string_lossy();
-                let rank = crate::system_buttons::BandFill::NAMED
+                // Given by its name, as the host reads a choice.
+                let named = crate::system_buttons::BandFill::NAMED
                     .iter()
-                    .position(|(_, named)| *named == value)
+                    .find(|(_, named)| *named == value)
+                    .map(|(_, named)| *named)
                     .ok_or_else(|| format!("{name} needs black or header, not {value}"))?;
-                options.give("system_ui.full_screen.band_fill", rank);
+                options.give("system_ui.full_screen.band_fill", named);
             }
             "--exit-answer-wait" => {
                 let range = crate::settings::FullScreenSettings::EXIT_ANSWER_WAIT_MS_RANGE;
@@ -676,13 +706,12 @@ mod tests {
             given(&edges, "controls.text.cache_icons"),
             Some(icons.start().to_string())
         );
-        let settings = match crate::app::open_settings(&[
-            ("controls.text.cache_icons", icons.start().to_string()),
-            ("controls.text.cache_icon_bytes", bytes.end().to_string()),
-        ]) {
-            Ok(settings) => settings,
-            Err(error) => panic!("{error}"),
+        let Ok(Parsed::Run(options)) = parse(words(&edges)) else {
+            panic!("{edges} is read");
         };
+        let mut turn = crate::test_kit::host_turn();
+        let folder = turn.alone();
+        let (settings, _link) = crate::app::open_settings(&options, &folder.facts());
         assert_eq!(settings.text().cache_icons, *icons.start());
         // Past the bounds: refused, the bounds said, rather than an editor that does not open.
         for (asked, bounds) in [
@@ -832,10 +861,11 @@ mod tests {
         let Ok(Parsed::Run(options)) = parse(words(line)) else {
             panic!("the arguments are read");
         };
-        let settings = match crate::app::open_settings(&options.given) {
-            Ok(settings) => settings,
-            Err(error) => panic!("{error}"),
-        };
+        let mut turn = crate::test_kit::host_turn();
+        let folder = turn.alone();
+        let (settings, link) = crate::app::open_settings(&options, &folder.facts());
+        drop(link);
+        drop(turn);
         let followed = settings.followed();
         assert_eq!(followed.history.now().depth, 9);
         assert_eq!(followed.window_size.now().width, 800.0);

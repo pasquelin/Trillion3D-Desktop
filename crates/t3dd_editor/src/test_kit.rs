@@ -29,17 +29,25 @@ pub(crate) fn text(scale: f64) -> Text {
     text
 }
 
-/// The engine's settings as the editor opens them, every value at its default.
+/// The engine's settings of an editor without a host, every value at its declared default and no
+/// line of the engine: what a test that writes no setting runs on.
 pub(crate) fn settings() -> crate::engine_settings::EngineSettings {
-    match crate::engine_settings::EngineSettings::open() {
-        Ok(settings) => settings,
-        Err(error) => panic!("the registry of settings opens: {error}"),
-    }
+    crate::engine_settings::EngineSettings::without_host(String::new())
 }
 
 /// The registry of the commands and the session of the editor over the world of the opening and a
-/// swarm of `boxes` boxes, every setting at its default: the one opening of the tests.
+/// swarm of `boxes` boxes, every setting at its default, without a host of the engine: the one
+/// opening of the tests that write no setting of the engine.
 pub(crate) fn opened(boxes: u64) -> (crate::session::Host, crate::session::Session) {
+    opened_on(settings(), boxes)
+}
+
+/// The registry of the commands and the session of the editor over the world of the opening and a
+/// swarm of `boxes` boxes, on `settings`.
+pub(crate) fn opened_on(
+    settings: crate::engine_settings::EngineSettings,
+    boxes: u64,
+) -> (crate::session::Host, crate::session::Session) {
     let swarm = match crate::swarm::Swarm::new(boxes, Some(TEST_RATE_HZ)) {
         Ok(swarm) => swarm,
         Err(error) => panic!("a world: {error}"),
@@ -50,15 +58,16 @@ pub(crate) fn opened(boxes: u64) -> (crate::session::Host, crate::session::Sessi
             hz: TEST_RATE_HZ,
             follows_assumed: false,
         },
-        settings(),
+        settings,
     ) {
         Ok(opened) => opened,
         Err(error) => panic!("the registry: {error}"),
     }
 }
 
-/// The options of the command line `arguments` as a run takes them: read, its settings written for
-/// the session, then taken back from the registry, the one writer of the values of the settings.
+/// The options of the command line `arguments` as a run takes them: read, the host of the engine
+/// started with the settings it gives (`--set`), then the values taken back from the host, the one
+/// writer of the values of the settings. The host of the program is stopped for the time of it.
 pub(crate) fn run_options(
     arguments: impl IntoIterator<Item = std::ffi::OsString>,
 ) -> crate::args::Options {
@@ -66,11 +75,263 @@ pub(crate) fn run_options(
         panic!("the arguments are read");
     };
     let mut options = *options;
-    match crate::app::open_settings(&options.given) {
-        Ok(settings) => options.adopt(&settings),
-        Err(error) => panic!("the settings the command line gives: {error}"),
+    let mut turn = host_turn();
+    let folder = turn.alone();
+    // A project that is no folder leaves the editor without a host: it opens all the same, on the
+    // declared defaults (D11).
+    let (settings, link) = crate::app::open_settings(&options, &folder.facts());
+    options.adopt(&settings);
+    if let Some(link) = link {
+        link.stop();
     }
     options
+}
+
+/// The registry of the commands and the session of the editor over the world of the opening and a
+/// swarm of `boxes` boxes, on the host of the program, with the turn of the test on it and the
+/// link of its window: what the tests that write a setting of the engine open.
+pub(crate) fn opened_on_host(
+    boxes: u64,
+) -> (
+    HostTurn,
+    crate::session::Host,
+    crate::session::Session,
+    crate::engine_host::EngineHostLink,
+) {
+    let mut turn = host_turn();
+    let (settings, mut link) = turn.settings();
+    let (host, mut session) = opened_on(settings, boxes);
+    // The values the host gives, read before the test looks at them.
+    settle(&mut session, &mut link);
+    (turn, host, session, link)
+}
+
+/// The turn of a test on the host of the program and the link of its window, held together: the
+/// link goes first (what the test wrote cleared), then the turn.
+pub(crate) struct OnHost {
+    pub(crate) link: crate::engine_host::EngineHostLink,
+    _turn: HostTurn,
+}
+
+impl OnHost {
+    /// The link `link` of a window, on the turn `turn`.
+    pub(crate) fn new(link: crate::engine_host::EngineHostLink, turn: HostTurn) -> Self {
+        Self { link, _turn: turn }
+    }
+}
+
+/// Gives the setting `name` the value `words` as the window does, and waits until the host
+/// answered and the editor took what it gave back: the line, the sets followed.
+pub(crate) fn write_setting(
+    session: &mut crate::session::Session,
+    link: &mut crate::engine_host::EngineHostLink,
+    name: &str,
+    words: Option<&str>,
+) -> Result<(), crate::engine_settings::Refusal> {
+    match words {
+        Some(words) => session.set_setting(name, words)?,
+        None => session.reset_setting(name)?,
+    }
+    settle(session, link);
+    Ok(())
+}
+
+/// Waits until the window has nothing in flight, then until a reading asked after it answered:
+/// what the host posted for the calls before it is taken.
+pub(crate) fn settle(
+    session: &mut crate::session::Session,
+    link: &mut crate::engine_host::EngineHostLink,
+) {
+    let quiet = |session: &mut crate::session::Session,
+                 link: &mut crate::engine_host::EngineHostLink| {
+        until(PATIENCE, || {
+            session.serve_settings(link);
+            !session.settings.waits()
+        })
+    };
+    assert!(quiet(session, link), "the host answers");
+    session.settings.fence();
+    assert!(quiet(session, link), "the host answers the fence");
+    session.serve_settings(link);
+}
+
+/// Fixed (time): how long a test waits for what the host of the engine does on its own thread
+/// (an answer, a copy of a set followed) before it says a fault: far past what a loaded machine
+/// takes, never a time a test measures.
+pub(crate) const PATIENCE: core::time::Duration = core::time::Duration::from_secs(30);
+
+/// The value the file of the project of the host of the tests gives a setting, which
+/// `the_window_reads_the_value_of_the_project_file` reads.
+pub(crate) const PROJECT_VALUE: (&str, t3dd_settings::SettingValue) = (
+    "history.max_steps",
+    t3dd_settings::SettingValue::Unsigned(777),
+);
+
+/// The folder of a test of the host: a project, and the folders of the person given as facts, so
+/// that no test reads or writes the person's own; removed with it.
+pub(crate) struct TestFolder {
+    root: std::path::PathBuf,
+}
+
+impl TestFolder {
+    /// A folder of its own, its project holding `project_toml` when given.
+    pub(crate) fn new(project_toml: Option<&str>) -> Self {
+        static FOLDERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "t3dd-editor-{}-{}",
+            std::process::id(),
+            FOLDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let folder = Self { root };
+        for made in [folder.project().join("settings"), folder.user()] {
+            if let Err(error) = std::fs::create_dir_all(&made) {
+                panic!("the folder of a test is made: {error}");
+            }
+        }
+        if let Some(text) = project_toml
+            && let Err(error) = std::fs::write(folder.project().join("settings/project.toml"), text)
+        {
+            panic!("the file of the project is written: {error}");
+        }
+        folder
+    }
+
+    /// The folder of the project.
+    pub(crate) fn project(&self) -> std::path::PathBuf {
+        self.root.join("project")
+    }
+
+    /// The folder of configuration of the person, given as a fact.
+    pub(crate) fn user(&self) -> std::path::PathBuf {
+        self.root.join("user")
+    }
+
+    /// The arguments of a launch of the host on this folder: its project, the folders of the person
+    /// as facts.
+    pub(crate) fn facts(&self) -> Vec<String> {
+        [
+            ("os.user_config_dir", self.user()),
+            ("os.user_data_dir", self.root.join("data")),
+            ("os.user_cache_dir", self.root.join("cache")),
+        ]
+        .iter()
+        .map(|(fact, folder)| format!("--fact={fact}={}", folder.display()))
+        .collect()
+    }
+
+    /// A host started on this folder with the values `given`, its link and its follow box once it
+    /// serves.
+    pub(crate) fn start(
+        &self,
+        given: &[(&str, String)],
+    ) -> Result<
+        (
+            crate::engine_host::EngineHostLink,
+            crate::engine_host::Served,
+        ),
+        String,
+    > {
+        let wake = crate::engine_host::HostWake::new();
+        crate::engine_host::HostStart::begin(
+            crate::engine_host::arguments(&self.project(), given, &self.facts()),
+            &crate::engine_settings::FOLLOWED,
+            std::sync::Arc::clone(&wake),
+        )
+        .join(PATIENCE)
+    }
+}
+
+impl Drop for TestFolder {
+    fn drop(&mut self) {
+        let _removed = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// The host of the engine the tests of this program share, one per process (the facade runs one
+/// host at a time): started at the first turn, on a project of its own whose file gives
+/// [`PROJECT_VALUE`].
+struct SharedHost {
+    link: crate::engine_host::EngineHostLink,
+    served: crate::engine_host::Served,
+    wake: std::sync::Arc<crate::engine_host::HostWake>,
+    _folder: TestFolder,
+}
+
+/// The shared host, taken by one test at a time.
+static HOST: std::sync::Mutex<Option<SharedHost>> = std::sync::Mutex::new(None);
+
+/// The turn of a test on the host of the program: the tests that read or write the settings of the
+/// engine run one after the other, each leaving the session of the host as it found it.
+pub(crate) struct HostTurn(std::sync::MutexGuard<'static, Option<SharedHost>>);
+
+/// The turn of the calling test on the host of the program, once the test before it ended.
+pub(crate) fn host_turn() -> HostTurn {
+    HostTurn(
+        HOST.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
+impl HostTurn {
+    /// The host of the program, started if it is not.
+    fn shared(&mut self) -> &mut SharedHost {
+        self.0.get_or_insert_with(|| {
+            let folder = TestFolder::new(Some(&format!(
+                "format = \"t3dd.settings.v1\"\n[values]\n\"{}\" = 777\n",
+                PROJECT_VALUE.0
+            )));
+            let wake = crate::engine_host::HostWake::new();
+            let joined = crate::engine_host::HostStart::begin(
+                crate::engine_host::arguments(&folder.project(), &[], &folder.facts()),
+                &crate::engine_settings::FOLLOWED,
+                std::sync::Arc::clone(&wake),
+            )
+            .join(PATIENCE);
+            let (link, served) = match joined {
+                Ok(joined) => joined,
+                Err(why) => panic!("the host of the tests starts: {why}"),
+            };
+            SharedHost {
+                link,
+                served,
+                wake,
+                _folder: folder,
+            }
+        })
+    }
+
+    /// The settings of a window of its own on the host of the program, and its link: a source of
+    /// calls of its own, the sets followed as the host holds them now. What the window writes in
+    /// the session is cleared when the link goes.
+    pub(crate) fn settings(
+        &mut self,
+    ) -> (
+        crate::engine_settings::EngineSettings,
+        crate::engine_host::EngineHostLink,
+    ) {
+        let shared = self.shared();
+        let mut link = match crate::engine_host::EngineHostLink::beside(
+            std::sync::Arc::clone(&shared.served.commands),
+            std::sync::Arc::clone(&shared.wake),
+        ) {
+            Ok(link) => link,
+            Err(why) => panic!("a source of calls: {why}"),
+        };
+        let settings = crate::engine_settings::EngineSettings::of_host(
+            &mut link,
+            std::sync::Arc::clone(&shared.served.follows),
+        );
+        (settings, link)
+    }
+
+    /// Stops the host of the program, for a test that starts its own (the facade runs one host at
+    /// a time): the next turn starts it again. A folder of its own for that host.
+    pub(crate) fn alone(&mut self) -> TestFolder {
+        if let Some(shared) = self.0.take() {
+            shared.link.stop();
+        }
+        TestFolder::new(None)
+    }
 }
 
 /// The rate of the steps of the world of the tests, a screen at 120 images a second.
