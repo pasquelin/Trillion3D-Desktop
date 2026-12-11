@@ -1645,10 +1645,6 @@ impl ModuleHost {
                 // whole, once per distinct reason: a rare event, already in the journal.
                 if let Some(entry) = self.board.entries.get(place) {
                     entry.set_blocked(blocked.name, blocked.head);
-                    // The gate learns it with the board, never after.
-                    if let Some(commands) = &self.commands {
-                        entry.tell_gate(commands, super::board::StateByte::Blocked);
-                    }
                 }
                 let kept = self.board.reasons.keep(&blocked.reason);
                 self.board
@@ -1873,10 +1869,17 @@ impl ModuleHost {
     /// before the state it reads exists, nor after it is gone. The capabilities in force follow
     /// (`publish_capabilities`): what the module gives comes and goes with it.
     pub(super) fn gate_says(&self, name: ModuleName, on: bool) {
+        // Switched on, what it gives is in force before its commands pass; switched off, its
+        // commands stop before what it gave goes.
+        if on {
+            self.publish_capabilities();
+        }
         if let Some(commands) = &self.commands {
             commands.set_module_on(name.0, on);
         }
-        self.publish_capabilities();
+        if !on {
+            self.publish_capabilities();
+        }
     }
 
     /// A failure took modules out of the set wanted: the generation wanted rises, and node S3

@@ -1,6 +1,6 @@
-//! The codes of the domain `module`: a closed list, and `ALL` holds it — but `BLOCKED`, written by
-//! the commands, whose gate answers it (`t3dd_command::codes::MODULE_CODES`), which lives outside
-//! `ALL` and `LIST`.
+//! The codes of the domain `module`: a closed list, and `ALL` holds it — but `module.blocked`
+//! (`BLOCKED`) and `module.starting`, written by the commands, whose gate answers them
+//! (`t3dd_command::codes::MODULE_CODES`), which lives outside `ALL` and `LIST`.
 
 /// A module present misses what it needs to run — a fact, a device: it waits, blocked, until it
 /// can be prepared again; the error says why. Written by the commands, whose gate refuses a

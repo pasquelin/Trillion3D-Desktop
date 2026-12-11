@@ -620,7 +620,6 @@ fn read_the_state(
     Ok(t3dd_command::Applied::Done)
 }
 
-/// The set of commands of the needy module.
 /// The command of the needy module that needs a window, which the host of the tests lacks; it
 /// is allowed while the module is off, so that only the capability refuses it.
 static PINGED_VIEW: t3dd_command::CommandDecl = t3dd_command::CommandDecl {
