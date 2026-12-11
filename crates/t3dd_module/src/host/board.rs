@@ -26,7 +26,9 @@ use super::recipe::GraphRecipe;
 use super::switch_outcomes::{
     OutcomeHead, OutcomeRecord, ReasonTable, RingFound, SwitchKind, SwitchRequest, find_outcome,
 };
-use super::switch_queue::{Deposit, Hardware, PlaceRead, PlaceUse, SwitchQueue};
+use super::switch_queue::{
+    Deposit, HELD_OUTCOME_WORDS, Hardware, PlaceRead, PlaceState, PlaceUse, SwitchQueue,
+};
 use crate::codes;
 use crate::contract::PresentModule;
 use crate::declarations::{DeclaredAccount, ModuleDeclarations};
@@ -1132,6 +1134,34 @@ impl ModuleBoard {
         }
     }
 
+    /// Whether the host answered the request whose receipt was handed as `noted`: its place,
+    /// held until its wait ends, says answered at the use of the receipt. One load,
+    /// sequentially consistent: the wait reads it after its own fence.
+    pub(crate) fn switch_answered(&self, noted: u64) -> bool {
+        let used = PlaceUse::of_word(noted);
+        self.switches.as_ref().is_some_and(|switches| {
+            switches
+                .word_of(used)
+                .is_some_and(|word| word.is(used.count, PlaceState::Answered))
+        })
+    }
+
+    /// The outcome of the request whose receipt was handed as `noted`, its bits written into
+    /// `named` (⌈N/64⌉ words), once the host answered it; `None` before. Read in its place,
+    /// which the wait holds until it ends: never in the ring.
+    pub(crate) fn switch_outcome(
+        &self,
+        noted: u64,
+        named: &mut [u64],
+    ) -> Option<[u64; HELD_OUTCOME_WORDS]> {
+        let used = PlaceUse::of_word(noted);
+        let switches = self.switches.as_ref()?;
+        switches
+            .word_of(used)
+            .is_some_and(|word| word.is(used.count, PlaceState::Answered))
+            .then(|| switches.outcome_of(used, named))
+    }
+
     /// The reader of the ring of the outcomes, which the host alone writes at each answer.
     pub fn outcomes(&self) -> &RingReader<OutcomeRecord> {
         &self.outcomes
@@ -1466,7 +1496,7 @@ pub(crate) enum SwitchFound {
     /// when that head does not read back.
     Answered {
         module: u32,
-        held: [u64; super::switch_queue::HELD_OUTCOME_WORDS],
+        held: [u64; HELD_OUTCOME_WORDS],
     },
     /// Neither in the places nor in the ring, with the records the ring lost.
     NotFound { lost: u64 },

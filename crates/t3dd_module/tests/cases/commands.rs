@@ -15,10 +15,10 @@ use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName, Monoton
 use t3dd_command::test_support::{ResourceList, TestServiceLot};
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandSet, Envelope, Grants,
-    Plan, Registry, RegistryBuilder,
+    Plan, Registry, RegistryBuilder, Status,
 };
 use t3dd_ecs::{AuthorityCheck, World};
-use t3dd_module::commands::{ChangeList, HostStatus, ModuleDescription, ModuleList, Switched};
+use t3dd_module::commands::{ChangeList, HostStatus, ModuleDescription, ModuleList};
 use t3dd_module::{
     ChangeCause, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState,
     PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput,
@@ -268,16 +268,18 @@ fn switching_an_admin_module_follows_the_scope_of_its_caller() -> Outcome {
     }
     // Nothing was deposited: a deposit would have given the host work.
     assert!(!host.board().pending(), "a refused switch was deposited");
-    // A module that needs no scope is deposited for the agent: done at once, with the number of
-    // its invocation, which `module.get_switch_outcome` takes; the host decides it at its pass.
+    // A module that needs no scope is deposited for the agent, and the module that needs it for
+    // the interface: the host never serves here, so each wait ends `pending`, naming the command
+    // that reads its outcome by the number of its invocation.
     for (source, module) in [(&mut agent, "core_part"), (&mut interface, "guard_part")] {
         let args = format!("{{\"name\":\"{module}\"}}");
         let switched = answer(source, CallRequest::json("module.enable", &args))?;
-        let answer = switched
-            .result_as::<Switched>()
-            .ok_or("the answer of a switch")?;
-        assert!(answer.modules.is_empty(), "{answer:?}");
-        assert_ne!(answer.invocation, 0, "{answer:?}");
+        assert_eq!(switched.status, Status::Pending, "{switched:?}");
+        assert_eq!(
+            switched.after_pending,
+            Some("module.get_switch_outcome"),
+            "{switched:?}"
+        );
     }
     assert!(
         host.board().pending(),

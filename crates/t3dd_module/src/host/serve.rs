@@ -8,7 +8,7 @@
 //! off — and, first, the modules that require it — never the engine. Without a panic, a call
 //! costs a call.
 
-use core::sync::atomic::{AtomicBool, Ordering, fence};
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -31,6 +31,7 @@ use super::switch_rules::{Act, Answered, BlockedBy, HostEvent, Start};
 use super::waiting::{Waiting, sweep};
 use super::{ModuleHost, Phase, SetOwner, SupplierOffer, step_failed};
 use crate::codes;
+use crate::commands::Ends;
 use crate::commands::{ChangeSaid, name_head};
 use crate::contract::ServiceContext;
 use crate::declarations::ModuleDeclarations;
@@ -2360,14 +2361,16 @@ impl ModuleHost {
                 && matches!(self.modules[failed.module].phase, Phase::Off);
             if recorded {
                 let said = self.record_unstarted(failed.module, (failed.cause, failed.code));
-                self.say_change(&said, crate::commands::change_invocation(&said.change));
+                let invocation = crate::commands::change_invocation(&said.change);
+                self.say_change(&said, (invocation, Ends::Nothing));
             }
         }
         let carried = said.and_then(|said| self.answer_carrying(&said));
         if carried.is_none()
             && let Some(said) = &said
         {
-            self.say_change(said, crate::commands::change_invocation(&said.change));
+            let invocation = crate::commands::change_invocation(&said.change);
+            self.say_change(said, (invocation, Ends::Nothing));
         }
         let answers = self.effects.answers.len();
         for at in 0..answers {
@@ -2377,7 +2380,10 @@ impl ModuleHost {
             self.write_answer(answered);
             match (carried, said) {
                 (Some(carrier), Some(said)) if carrier == at => {
-                    self.say_change(&said, answered.invocation);
+                    self.say_change(
+                        &said,
+                        (answered.invocation, Ends::Request(answered.invocation)),
+                    );
                 }
                 _ => self.say_answer(answered, said.as_ref()),
             }
@@ -2429,9 +2435,9 @@ impl ModuleHost {
 
     /// Writes the outcome of `answered` in its place, then its copy in the ring of the
     /// outcomes, then marks the place answered by a sequentially consistent exchange — the
-    /// place given back when the wait of its command ended already —, then passes a fence,
-    /// so that a wait that counted itself before sees the place answered, or the event that
-    /// follows sees the wait counted.
+    /// place given back when the wait of its command ended already. The event that follows
+    /// passes the fence of its emission (`Registry::emit_after_outcome`), so that a wait that
+    /// counted itself before sees the place answered, or that event sees the wait counted.
     fn write_answer(&mut self, answered: Answered) {
         let Some(switches) = &self.board.switches else {
             return;
@@ -2454,7 +2460,6 @@ impl ModuleHost {
         self.ring
             .copy(answered.invocation, held, named, self.modules.len());
         switches.answer(used);
-        fence(Ordering::SeqCst);
     }
 
     /// Says `answered` by the event of its end: `module.started` or `module.stopped` for a
@@ -2468,21 +2473,17 @@ impl ModuleHost {
         };
         let name = hosted.present.name;
         let head = answered.head;
+        let invocation = answered.invocation;
         match (head.kind.sense(), head.decision) {
             (Direction::On, SwitchDecision::Failed) => crate::commands::say_start_failed(
                 commands,
-                place,
-                name,
-                answered.invocation,
+                (place, name),
+                (invocation, Ends::Request(invocation)),
                 (head.code, head.capability),
             ),
-            (Direction::Off, SwitchDecision::Failed) => crate::commands::say_stop_cancelled(
-                commands,
-                place,
-                name,
-                answered.invocation,
-                head.code,
-            ),
+            (Direction::Off, SwitchDecision::Failed) => {
+                crate::commands::say_stop_cancelled(commands, (place, name), invocation, head.code)
+            }
             (sense, SwitchDecision::Done | SwitchDecision::Unchanged) => {
                 let state = match sense {
                     Direction::On => RecordedState::On,
@@ -2507,13 +2508,20 @@ impl ModuleHost {
                     unchanged: head.unchanged,
                     code: 0,
                 };
-                crate::commands::say_change(commands, name, &change, answered.invocation, said);
+                crate::commands::say_change(
+                    commands,
+                    name,
+                    &change,
+                    (invocation, Ends::Request(invocation)),
+                    said,
+                );
             }
         }
     }
 
-    /// Says the change `said` with `invocation`: `module.started` or `module.stopped`.
-    fn say_change(&self, said: &Said, invocation: u64) {
+    /// Says the change `said` with `invocation`, for what `ends` says: `module.started` or
+    /// `module.stopped`.
+    fn say_change(&self, said: &Said, invocation: (u64, Ends)) {
         let place = usize::try_from(said.change.place).unwrap_or(usize::MAX);
         if let (Some(commands), Some(module)) = (&self.commands, self.modules.get(place)) {
             crate::commands::say_change(
@@ -2532,9 +2540,8 @@ impl ModuleHost {
         if let (Some(commands), Some(module)) = (&self.commands, self.modules.get(place)) {
             crate::commands::say_start_failed(
                 commands,
-                place,
-                module.present.name,
-                invocation,
+                (place, module.present.name),
+                (invocation, Ends::Nothing),
                 heads,
             );
         }

@@ -668,7 +668,6 @@ impl<A: QueueAtomics> SwitchQueue<A> {
 
     /// The word of the place of `used`, read sequentially consistent: what the final answer
     /// reads after its own fence.
-    #[cfg(test)]
     pub(crate) fn word_of(&self, used: PlaceUse) -> Option<PlaceWord> {
         Some(self.place(used.rank)?.word(Ordering::SeqCst))
     }

@@ -7,13 +7,17 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::common::{
     CAUSE_COMMAND, CAUSE_FAILURE, CAUSE_HOST_STOP, Heard, Held, HeldStep, Inert, KeptOpener, Latch,
-    LatchHeld, Latched, Outcome, SPENT_LOT, StepHold, TRACK, UNCHANGED, ask, closed, head_of,
-    history, place, present, rest, result, said_host, scheduler, serve, serve_in, serve_until,
-    switch_of, switch_when_entered, until, world,
+    LatchHeld, Latched, Outcome, SPENT_LOT, StepHold, TRACK, UNCHANGED, ask, closed,
+    command_settings, head_of, history, host_facts, place, prepare_and_attach, present, rest,
+    result, said_host, scheduler, serve, serve_in, serve_until, switch_of, switch_when_entered,
+    until, values, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::EngineError;
-use t3dd_command::Registry;
+use t3dd_base::{EngineError, ModuleName};
+use t3dd_command::{
+    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, CommandDecl, CommandSet, Grants,
+    Registry, RegistryBuilder, Status,
+};
 use t3dd_module::commands::SwitchOutcomeEntry;
 use t3dd_module::{
     ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext,
@@ -1042,45 +1046,162 @@ fn an_outcome_waited_behind_a_blocked_module_stays_whole() -> Outcome {
 
 static P_FROM_THREAD: PresentModule = present("from_another_thread", &[], &PLAIN);
 
-/// A request deposited from another thread than the gate, its outcome written before anyone
-/// reads it, keeps its answer.
-///
-/// No fault of its own makes it fall yet: nobody waits for the answer, so an outcome written
-/// before a wait begins is not played here; only a fault that breaks every switch — a deposit
-/// that wakes nobody — does. It proves that a request deposited from another thread is applied.
+/// A switch asked through the gate from another thread, while the host serves on this one,
+/// keeps its answer, whichever comes first: the outcome written before the wait counts itself
+/// is read at its registration, one written after is said by the event the wait reads.
 #[test]
 fn a_switch_posed_from_another_thread_keeps_its_answer() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_FROM_THREAD], false, &scheduler)?;
+    let mut sorter = commands.event_sorter().ok_or("a sorter")?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
         world: &mut world,
         output: None,
     };
-    let board = host.board();
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                board
-                    .request("from_another_thread", switch(true, 161))
-                    .map(drop)
-                    .map_err(|error| error.to_string())
-            })
-            .join()
+    let mut source = agent();
+    let asked = AtomicBool::new(false);
+    let waiting = std::thread::scope(|scope| {
+        let sender = scope.spawn(|| {
+            let request = CallRequest::json("module.enable", r#"{"name":"from_another_thread"}"#)
+                .wait(LONG_WAIT_MS);
+            let ticket = commands.call(&mut source, request);
+            asked.store(true, Ordering::Release);
+            ticket
+        });
+        // The host serves while the call is made: its answer may come before the wait counts
+        // itself, or after.
+        while !asked.load(Ordering::Acquire) {
+            serve(&mut host, &mut ctx);
+        }
+        sender.join()
     })
-    .map_err(|_| "the sender panicked")??;
-    drop(board);
-    assert!(serve_until(
-        &mut host,
-        &mut ctx,
-        "from_another_thread",
-        ModuleState::On
-    ));
-    assert_eq!(outcome(&commands, 161)?.status, "done");
+    .map_err(|_| "the sender panicked")?;
+    let CallTicket::Ready(waiting) = waiting else {
+        return Err("a switch is played on the thread of its caller".into());
+    };
+    let mut answers = vec![waiting];
+    assert!(until(|| {
+        if answers.iter().any(|answer| answer.status == Status::Done) {
+            return true;
+        }
+        serve(&mut host, &mut ctx);
+        commands.sort_events(&mut sorter);
+        answers.extend(commands.service_waits(&mut source));
+        false
+    }));
+    assert_eq!(
+        host.board().state_of("from_another_thread"),
+        Some(ModuleState::On)
+    );
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     drop(commands);
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+/// A wait no test of this file outlives.
+const LONG_WAIT_MS: u32 = 60_000;
+
+/// An agent linked to the engine, granted every class but `admin`.
+fn agent() -> CallSource {
+    CallSource::new(
+        2,
+        CallOrigin::Link,
+        Grants::NONE.grant_all(),
+        (AuthorKind::Agent, 1),
+        false,
+    )
+}
+
+static P_UNDECLARED: PresentModule = present("undeclared_end", &[], &PLAIN);
+
+/// The command of `module.enable` under another name, without its declaration of an end: its
+/// handler deposits, hands its receipt to a wait, and is refused the wait.
+fn undeclared_enable() -> Outcome<&'static CommandSet> {
+    let enable = t3dd_module::commands::SET
+        .commands
+        .iter()
+        .find(|decl| decl.name == "module.enable")
+        .ok_or("module.enable")?;
+    let decl: &'static CommandDecl = Box::leak(Box::new(CommandDecl {
+        name: "undeclared_end.enable",
+        ending: None,
+        ..**enable
+    }));
+    let commands: &'static [&'static CommandDecl] = Box::leak(Box::new([decl]));
+    Ok(Box::leak(Box::new(CommandSet {
+        module: Some(ModuleName("undeclared_end")),
+        commands,
+        topics: &[],
+    })))
+}
+
+/// A wait refused to the handler of a switch (`command.ending_undeclared`) gives the place of
+/// its request back: its reader gone, the host gives it back as it answers. More refusals than
+/// the reserve holds places, the host serving between them, and a switch still finds one.
+#[test]
+fn a_refused_ending_gives_its_place_back() -> Outcome {
+    let scheduler = scheduler()?;
+    let clock = t3dd_base::MonotonicClock::start();
+    let mut host = ModuleHost::declare(&[&P_UNDECLARED], &[], values(), clock)?;
+    let settings = command_settings();
+    let mut builder = RegistryBuilder::new(&[], &settings, host_facts());
+    builder.with_clock(clock);
+    builder.add_set(&t3dd_module::commands::SET)?;
+    builder.add_set(undeclared_enable()?)?;
+    builder.publish(Box::new(host.board()))?;
+    let commands = std::sync::Arc::new(builder.freeze()?);
+    // On from the launch: its own commands pass the gate.
+    prepare_and_attach(&mut host, true, &scheduler, &commands, clock)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "undeclared_end",
+        ModuleState::On
+    ));
+    let mut source = agent();
+    let args = r#"{"name":"undeclared_end"}"#;
+    // The reserve holds twice the bound per module present for the commands.
+    let places = 2 * values().switch_requests_per_module + 1;
+    for _ in 0..places {
+        let CallTicket::Ready(refused) = commands.call(
+            &mut source,
+            CallRequest::json("undeclared_end.enable", args).wait(LONG_WAIT_MS),
+        ) else {
+            return Err("a switch is played on the thread of its caller".into());
+        };
+        assert_eq!(
+            refused.error_code(),
+            Some(t3dd_command::codes::ENDING_UNDECLARED),
+            "{refused:?}"
+        );
+        // The host takes the request and answers it: its reader gone, the place comes back.
+        serve(&mut host, &mut ctx);
+    }
+    let CallTicket::Ready(asked) = commands.call(
+        &mut source,
+        CallRequest::json("module.enable", args).wait(LONG_WAIT_MS),
+    ) else {
+        return Err("a switch is played on the thread of its caller".into());
+    };
+    assert_ne!(
+        asked.error_code(),
+        Some(codes::SWITCHES_BUSY),
+        "a place stayed without its reader: {asked:?}"
+    );
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    scheduler.stop();
+    drop(commands);
+    drop(source);
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
