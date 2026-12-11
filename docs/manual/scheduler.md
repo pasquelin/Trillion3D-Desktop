@@ -84,8 +84,10 @@ included, at their next call) and the thread of the timekeeper try a refused cla
 change of `task.frame_class`, `task.service_class` or `task.waited_class`, without telling it
 again; the attached threads and the timekeeper also try again when their own class
 (`task.conductor_class`, `task.timekeeper_class`) changes: give the process the right, and the
-next change takes it. A dedicated thread poses its class once, when it opens: it tries again
-only when it is opened again.
+next change takes it. A dedicated thread poses its class when it opens; its module may have it
+pose another one later, from its own body (`DedicatedContext::pose_class`), as the threads of
+presentation do when `present.thread_class` changes: the list of the threads then shows the new
+class, and a refusal is said as for any other thread.
 
 ## Preparing every worker once
 
