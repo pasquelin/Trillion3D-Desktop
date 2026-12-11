@@ -20,7 +20,7 @@ use crate::commands::forms::{
     PlatformClearArgs, PlatformCreateArgs, PlatformSetArgs, ProfileArgs, ProfileClearArgs,
     ProfileWriteArgs, ProjectSetArgs, SaveArgs, SaveTarget,
 };
-use crate::commands::observe::key_named;
+use crate::commands::observe::{Aim, key_named};
 use crate::commands::service::SettingsService;
 use crate::commands::session::{facts_of, session_keys};
 use crate::decl::{Selects, Source, TakesEffect, Writer};
@@ -28,7 +28,7 @@ use crate::fact::FactValue;
 use crate::file::{FileEdit, FileSection};
 use crate::index::SettingKey;
 use crate::registry::SettingsRegistry;
-use crate::registry::types::Refusal;
+use crate::registry::types::{Position, Refusal};
 use crate::source::{ConditionTest, EntryValue, FileLayer, ProfileDef, SourceSnapshot};
 use crate::value::SettingValue;
 
@@ -251,7 +251,8 @@ pub(crate) fn project_set(
             value,
         }],
     )?;
-    Ok(AuthorWork::new(service, vec![file]).writes(vec![key]))
+    let aim = Aim::Direct(Position::direct(Source::Project, false));
+    Ok(AuthorWork::new(service, vec![file]).writes(vec![key], aim))
 }
 
 /// `setting.project.clear`: values removed from `settings/project.toml`.
@@ -275,7 +276,7 @@ pub(crate) fn project_clear(
         })
         .collect();
     let file = project_file(registry, change)?;
-    Ok(AuthorWork::new(service, vec![file]).writes(keys))
+    Ok(AuthorWork::new(service, vec![file]).writes(keys, Aim::Cleared(Source::Project)))
 }
 
 /// A limit of the device given as text: a number, never `auto`.
@@ -348,7 +349,11 @@ pub(crate) fn platform_set(
         ));
     }
     let file = platform_file(registry, platform, change)?;
-    Ok(AuthorWork::new(service, vec![file]).writes(written))
+    // A platform whose conditions do not hold on this machine fills no place: nothing to say.
+    let aim = registry
+        .posed_in(Source::Platform, Some(platform))
+        .map_or(Aim::Unplaced, Aim::Direct);
+    Ok(AuthorWork::new(service, vec![file]).writes(written, aim))
 }
 
 /// `setting.platform.clear`: values and limits removed from a platform file.
@@ -378,7 +383,7 @@ pub(crate) fn platform_clear(
     limits.dedup();
     change.extend(limits.into_iter().map(|key| FileEdit::RemoveLimit { key }));
     let file = platform_file(registry, platform, change)?;
-    Ok(AuthorWork::new(service, vec![file]).writes(keys))
+    Ok(AuthorWork::new(service, vec![file]).writes(keys, Aim::Cleared(Source::Platform)))
 }
 
 /// A condition on a fact, as a call gives it: the fact must be known.
@@ -814,7 +819,7 @@ pub(crate) fn profile_create(
     let (values, keys) = profile_values(service, named, &args.selector, &args.values)?;
     change.extend(values);
     let file = FileWork::of(layer, path, held.as_ref(), edits(change, true));
-    Ok(AuthorWork::new(service, vec![file]).writes(keys))
+    Ok(AuthorWork::new(service, vec![file]).writes(keys, Aim::Profile { selector, profile }))
 }
 
 /// `setting.profile.set`: a profile that exists, changed; a profile shipped by the engine is
@@ -872,7 +877,8 @@ pub(crate) fn profile_set(
     );
     change.extend(values);
     let file = FileWork::of(layer, path, held.as_ref(), edits(change, true));
-    let mut work = AuthorWork::new(service, vec![file]).writes(keys);
+    let mut work =
+        AuthorWork::new(service, vec![file]).writes(keys, Aim::Profile { selector, profile });
     if replaced {
         work = work.warn(codes::warnings::PROFILE_REPLACED);
     }
@@ -941,7 +947,7 @@ pub(crate) fn profile_clear(
         })
         .collect();
     let file = FileWork::of(layer, path, Some(snapshot), edits(change, false));
-    Ok(AuthorWork::new(service, vec![file]).writes(keys))
+    Ok(AuthorWork::new(service, vec![file]).writes(keys, Aim::Unplaced))
 }
 
 /// Who uses the profile `profile` of `selector`: the sources that choose it, the profiles that
@@ -1108,7 +1114,10 @@ pub(crate) fn save_to_file(
         Some(platform) => platform_file(registry, platform, change)?,
         None => project_file(registry, change)?,
     };
+    let aim = registry
+        .posed_in(source, platform)
+        .map_or(Aim::Unplaced, Aim::Direct);
     Ok(AuthorWork::new(service, vec![file])
-        .writes(keys)
+        .writes(keys, aim)
         .then_clear_session(moved))
 }

@@ -1938,9 +1938,11 @@ impl SettingsRegistry {
             by,
             over: fields
                 .filter(|&(field, _)| {
+                    // The declaration first, a comparison of two scopes: the rule, which reads
+                    // the set, only for a pair it admits.
                     field != info.field
-                        && rule(set, field) == Some(info.field)
                         && admitted(field, info.field)
+                        && rule(set, field) == Some(info.field)
                 })
                 .map(|(field, other)| (other, set.read(field)))
                 .collect(),
@@ -2082,6 +2084,35 @@ impl SettingsRegistry {
             copy = caught;
         }
         Some(copy)
+    }
+
+    /// The settings `request` would remove an entry of, nothing removed, each with the address
+    /// its states are read back at: its own for a name; the common one, which reads every
+    /// context, for a prefix or every entry (`docs/design/reglages.md`, amendment 45). A
+    /// command's read, before the clear: never on the path of a frame.
+    pub(crate) fn cleared_keys(&self, request: &ClearRequest) -> Vec<(SettingKey, Address)> {
+        let everywhere = |key: &SettingKey| self.entries_everywhere(*key, request.source) > 0;
+        let all = || (0..self.settings.len()).filter_map(crate::registry::key_at);
+        match &request.what {
+            ClearWhat::One(target) => self
+                .target_key(target)
+                .ok()
+                .filter(|&(key, address)| {
+                    self.address_ctx(key, address)
+                        .is_ok_and(|ctx| self.has_entry(key, ctx, request.source))
+                })
+                .into_iter()
+                .collect(),
+            ClearWhat::Prefix(prefix) => all()
+                .filter(|key| self.name(*key).starts_with(&**prefix))
+                .filter(everywhere)
+                .map(|key| (key, Address::Common))
+                .collect(),
+            ClearWhat::All => all()
+                .filter(everywhere)
+                .map(|key| (key, Address::Common))
+                .collect(),
+        }
     }
 
     /// The verdict of a clear, with nothing removed: the count of entries it would remove.

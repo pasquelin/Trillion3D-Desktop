@@ -364,12 +364,12 @@ pub struct FloorSettings {
     /// The value asked.
     #[reflect(range(0..=64), unit = "none")]
     #[setting(default = 4, machine = none, origin = "reasoning: a test",
-              sources = "project, user, session", writer = player)]
+              sources = "project, platform, user, session", writer = player)]
     pub wanted: u32,
     /// The least value that acts.
     #[reflect(range(0..=64), unit = "none")]
     #[setting(default = 2, machine = none, origin = "reasoning: a test",
-              sources = "project, user, session", writer = player)]
+              sources = "project, platform, user, session", writer = player)]
     pub least: u32,
 }
 

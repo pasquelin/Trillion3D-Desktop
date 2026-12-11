@@ -204,33 +204,134 @@ impl Said {
     }
 }
 
-/// Whether a stronger position than `source` masks the value `source` holds in `row`: `source`
-/// holds one, and the winning position is of a stronger source. A source that holds nothing (a
-/// value cleared) is masked by nothing.
-fn masked_above(row: &ProvenanceRow, source: Source) -> bool {
-    row.position.source() > source
-        && row
-            .candidates
-            .iter()
-            .any(|candidate| candidate.position.source() == source)
+/// What a write or a clear of a source fills, for the judgment of what its answer says
+/// (`docs/design/reglages.md` §3.8, amendment 45).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Aim {
+    /// A value posed at this position: a direct entry of the project, of a platform that
+    /// applies, of the user source, of the session.
+    Direct(Position),
+    /// A value of the profile `profile` of `selector`: a file of profiles of the author.
+    #[cfg(feature = "author-files")]
+    Profile {
+        /// The selector.
+        selector: SettingKey,
+        /// The profile.
+        profile: NameKey,
+    },
+    /// Entries removed from this source: what shows again.
+    Cleared(Source),
+    /// Nothing the judgment can place (a platform that does not apply, the values of a profile
+    /// removed): the answer says nothing more.
+    #[default]
+    Unplaced,
 }
 
-/// The common states of `key` a write to the files of `source` reads back, pushed to `out`, and
-/// what they say (`Said`): each row masked when a stronger position masks what `source` holds
-/// (`masked_above`).
+impl Aim {
+    /// The aim as the registry stands: a profile its selector does not choose fills no place.
+    #[cfg(feature = "author-files")]
+    fn resolved(self, registry: &SettingsRegistry) -> Self {
+        match self {
+            Self::Profile { selector, profile } if !profile_chosen(registry, selector, profile) => {
+                Self::Unplaced
+            }
+            aim => aim,
+        }
+    }
+
+    /// The aim as the registry stands: without the files of the author, no profile to choose.
+    #[cfg(not(feature = "author-files"))]
+    fn resolved(self, _registry: &SettingsRegistry) -> Self {
+        self
+    }
+}
+
+/// Whether two positions are the same place of a resolution: a direct entry by its source,
+/// its address and its platform, `auto` or not; any other by itself.
+fn same_place(held: Position, aimed: Position) -> bool {
+    match (held, aimed) {
+        (
+            Position::Direct {
+                source,
+                addressed,
+                platform,
+                ..
+            },
+            Position::Direct {
+                source: aimed_source,
+                addressed: aimed_addressed,
+                platform: aimed_platform,
+                ..
+            },
+        ) => source == aimed_source && addressed == aimed_addressed && platform == aimed_platform,
+        _ => held == aimed,
+    }
+}
+
+/// Whether the selector `selector` chooses the profile `profile` in the common value.
+#[cfg(feature = "author-files")]
+fn profile_chosen(registry: &SettingsRegistry, selector: SettingKey, profile: NameKey) -> bool {
+    let Some(selects) = registry.info(selector).and_then(|info| info.decl.selects) else {
+        return false;
+    };
+    let chosen = registry.effective(selector, Address::Common);
+    match selects {
+        Selects::Group(_) => t3dd_collections::find_name(profile.as_str())
+            .is_some_and(|name| chosen == Some(&SettingValue::Name(name))),
+        Selects::Free(name) => {
+            name == profile.as_str() && chosen == Some(&SettingValue::Bool(true))
+        }
+    }
+}
+
+/// What `aim` is in `row`: `Some(false)` when its value is the one that wins, `Some(true)` when
+/// a stronger position masks the value it holds, `None` when the judgment has nothing to say —
+/// the source holds no value there (a platform whose conditions do not hold, a profile not
+/// chosen), or, for a clear, a stronger source than the one cleared gives the value.
+fn judged(row: &ProvenanceRow, aim: Aim) -> Option<bool> {
+    // The value `fills` places: the one that wins, or one a stronger position masks.
+    let placed = |fills: &dyn Fn(Position) -> bool| {
+        if fills(row.position) {
+            Some(false)
+        } else {
+            row.candidates
+                .iter()
+                .any(|candidate| fills(candidate.position))
+                .then_some(true)
+        }
+    };
+    match aim {
+        Aim::Unplaced => None,
+        Aim::Cleared(source) => (row.position.source() <= source).then_some(false),
+        Aim::Direct(aimed) => placed(&|position| same_place(position, aimed)),
+        #[cfg(feature = "author-files")]
+        Aim::Profile { selector, .. } => placed(
+            &|position| matches!(position, Position::Profile { selector: held, .. } if held == selector),
+        ),
+    }
+}
+
+/// The states of `key` at `address` a write or a clear reads back, pushed to `out`, and what
+/// they say (`Said`), judged on the row of the address written alone, as `setting.set` is
+/// (`judged`): masked by a stronger position, outweighed or outweighing; nothing when the
+/// judgment has nothing to say.
 pub(crate) fn written_states_of(
     registry: &SettingsRegistry,
     texts: &mut ValueTexts<'_>,
-    key: SettingKey,
-    source: Option<Source>,
+    (key, address): (SettingKey, Address),
+    aim: Aim,
     out: &mut Vec<SettingState>,
 ) -> Result<Said, CommandError> {
-    let provenance = provenance_of(registry, key, Address::Common, registry.name(key))?;
+    let provenance = provenance_of(registry, key, address, registry.name(key))?;
+    let aim = aim.resolved(registry);
     let mut said = Said::default();
-    for row in &provenance.rows {
+    for (at, row) in provenance.rows.iter().enumerate() {
         let state = state_of(registry, texts, key, row);
-        let masked = source.is_some_and(|source| masked_above(row, source));
-        said = said.and(Said::of(&state, masked));
+        if at == 0
+            && let Some(masked) = judged(row, aim)
+        {
+            said = Said::of(&state, masked);
+        }
         out.push(state);
     }
     Ok(said)

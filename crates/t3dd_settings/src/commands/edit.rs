@@ -37,13 +37,14 @@ use t3dd_command::{
     Prepared, StoragePath,
 };
 
+use crate::address::Address;
 use crate::address::UserProfileId;
 use crate::codes;
 use crate::commands::answer::{
     ValueTexts, author_files_absent, catalog, failure, no_service, settings_file_error,
 };
 use crate::commands::forms::{FileWritten, PATH_BYTES, SettingState};
-use crate::commands::observe::{Said, written_states_of};
+use crate::commands::observe::{Aim, Said, written_states_of};
 use crate::commands::service::SettingsService;
 use crate::decl::Source;
 use crate::file::{
@@ -230,6 +231,9 @@ pub(crate) struct AuthorWork {
     schema: Option<String>,
     /// The settings whose entries the call writes: refused once written, the answer says so.
     written: Vec<SettingKey>,
+    /// What the call fills of them, for what its answer says (`docs/design/reglages.md`,
+    /// amendment 45).
+    aim: Aim,
     /// The entries of the session to clear once the files are in (`setting.save`), each with
     /// the value written: an entry the session changed meanwhile stays.
     clear_session: Vec<(SettingKey, EntryValue)>,
@@ -263,10 +267,11 @@ impl AuthorWork {
         }
     }
 
-    /// The settings the call writes.
+    /// The settings the call writes, and what it fills of them (`Aim`).
     #[cfg(feature = "author-files")]
-    pub(crate) fn writes(mut self, keys: Vec<SettingKey>) -> Self {
+    pub(crate) fn writes(mut self, keys: Vec<SettingKey>, aim: Aim) -> Self {
         self.written = keys;
+        self.aim = aim;
         self
     }
 
@@ -946,18 +951,17 @@ fn pose(
         }
     }
     let registry = service.registry();
-    // The source the work writes: the strongest of the files the registry takes in.
-    let source = work
-        .files
-        .iter()
-        .filter(|file| file.swaps)
-        .map(|file| crate::file::source_of(file.layer))
-        .max();
     let mut texts = ValueTexts::new(registry.decl_index());
     let mut states: Vec<SettingState> = Vec::new();
     let mut said = Said::default();
     for key in &work.written {
-        let of_key = written_states_of(registry, &mut texts, *key, source, &mut states)?;
+        let of_key = written_states_of(
+            registry,
+            &mut texts,
+            (*key, Address::Common),
+            work.aim,
+            &mut states,
+        )?;
         // A value the registry refused acts nowhere: nothing to say of it but its refusal.
         if !refused.contains(key) {
             said = said.and(of_key);

@@ -637,12 +637,13 @@ pub mod commands {
               errors = READ)]
     fn clear(args: &NamesArgs, result: &mut Cleared, ctx: &mut ControlCtx<'_>) -> HandlerResult {
         let call = ctx.site().invocation();
-        *result = ctx
+        let said;
+        (*result, said) = ctx
             .with_module_state::<SettingsService, _>(|service| {
                 session::clear(service, call, args, Source::Session)
             })
             .map_err(|_| no_service())??;
-        for code in session::clear_warnings(result) {
+        for code in said.codes() {
             ctx.site().warn(code);
         }
         Ok(if result.removed == 0 {

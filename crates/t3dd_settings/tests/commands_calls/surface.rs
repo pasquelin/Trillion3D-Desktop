@@ -885,6 +885,90 @@ fn a_clear_says_what_shows_again() -> Outcome {
     Ok(())
 }
 
+/// A save of the session to the user source says what the values saved do, as any write
+/// (`docs/design/reglages.md`, amendment 45, point 14 (a)): a value under its floor,
+/// `setting.masked`; a floor saved over the value, `setting.outweighs`; a value the session
+/// keeps over the one saved, `setting.masked`. Fault seen failing: the save said nothing.
+#[test]
+fn a_save_to_the_user_says_what_its_values_do() -> Outcome {
+    let mut host = Host::new(Start {
+        floored: true,
+        user_place: true,
+        ..Start::default()
+    });
+    let mut run = |name: &str, args: &str| {
+        let answer = host.run(name, args);
+        assert_eq!(answer.status, Status::Done, "{name} {args}: {answer:?}");
+        outweighing_warned(&answer)
+    };
+    run("setting.set", r#"{"name":"floor.wanted","value":"1"}"#);
+    assert_eq!(
+        run("setting.save", r#"{"names":["floor.wanted"],"to":"user"}"#),
+        (true, false)
+    );
+    run("setting.set", r#"{"name":"floor.least","value":"3"}"#);
+    assert_eq!(
+        run("setting.save", r#"{"names":["floor.least"],"to":"user"}"#),
+        (false, true)
+    );
+    run("setting.set", r#"{"name":"floor.wanted","value":"9"}"#);
+    assert_eq!(
+        run(
+            "setting.save",
+            r#"{"names":["floor.wanted"],"to":"user","keep_in_session":true}"#
+        ),
+        (true, false)
+    );
+    Ok(())
+}
+
+/// A clear says what it removed, and only that (`docs/design/reglages.md`, amendment 45,
+/// point 14 (d), tour 2): a clear by a prefix, or of every entry, reads back each setting it
+/// removed; a clear of a value the source does not hold says nothing of the value it did not
+/// touch; a clear under a stronger source says nothing of the value of that source. Faults seen
+/// failing: the prefix said nothing; the value not held said `setting.outweighs`; the value of the
+/// session said `setting.outweighs` for a clear of the user source.
+#[test]
+fn a_clear_says_what_it_removed_alone() -> Outcome {
+    let mut host = Host::new(Start {
+        floored: true,
+        user_place: true,
+        ..Start::default()
+    });
+    let mut run = |name: &str, args: &str| {
+        let answer = host.run(name, args);
+        assert_eq!(answer.status, Status::Done, "{name} {args}: {answer:?}");
+        outweighing_warned(&answer)
+    };
+    run("setting.set", r#"{"name":"floor.least","value":"1"}"#);
+    run("setting.set", r#"{"name":"floor.wanted","value":"1"}"#);
+    // By a prefix: the default floor comes back over the value of the session.
+    assert_eq!(
+        run("setting.clear", r#"{"prefix":"floor.least"}"#),
+        (false, true)
+    );
+    run("setting.set", r#"{"name":"floor.least","value":"1"}"#);
+    assert_eq!(run("setting.clear", r#"{"all":true}"#), (false, false));
+    run("setting.set", r#"{"name":"floor.wanted","value":"1"}"#);
+    // The user source holds nothing of the floor: its clear touches nothing.
+    let untouched = host.run("setting.user.clear", r#"{"names":["floor.least"]}"#);
+    assert_eq!(untouched.status, Status::Unchanged, "{untouched:?}");
+    assert_eq!(outweighing_warned(&untouched), (false, false));
+    // The session holds a floor over the one of the user cleared: nothing said of it.
+    let mut run = |name: &str, args: &str| {
+        let answer = host.run(name, args);
+        assert_eq!(answer.status, Status::Done, "{name} {args}: {answer:?}");
+        outweighing_warned(&answer)
+    };
+    run("setting.user.set", r#"{"name":"floor.least","value":"1"}"#);
+    run("setting.set", r#"{"name":"floor.least","value":"5"}"#);
+    assert_eq!(
+        run("setting.user.clear", r#"{"names":["floor.least"]}"#),
+        (false, false)
+    );
+    Ok(())
+}
+
 #[test]
 fn set_is_read_back_and_listed() -> Outcome {
     let mut host = Host::new(Start {

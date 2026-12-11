@@ -22,7 +22,8 @@ use crate::commands::forms::{
     SettingState, Written,
 };
 use crate::commands::observe::{
-    Said, derived_reads_of, limit_texts, outweighing_lines, outweighing_texts, states_of, target_of,
+    Aim, Said, derived_reads_of, limit_texts, outweighing_lines, outweighing_texts, states_of,
+    target_of, written_states_of,
 };
 use crate::commands::service::SettingsService;
 use crate::decl::{DefaultRule, Source, TakesEffect};
@@ -141,20 +142,6 @@ pub(crate) fn warnings_of(
         .into_iter()
         .filter_map(|(said, code)| said.then_some(code)),
     )
-}
-
-/// The warnings of a clear (`docs/design/reglages.md`, amendment 45): the values that show again
-/// read back, a value cleared masking nothing — `setting.masked` when another setting of its set
-/// outweighs one of them, `setting.outweighs` when one outweighs another (a floor cleared that
-/// brings back a default above the value it bounds).
-pub(crate) fn clear_warnings(cleared: &Cleared) -> impl Iterator<Item = ErrorCode> {
-    cleared
-        .states
-        .iter()
-        .fold(Said::default(), |said, state| {
-            said.and(Said::of(state, false))
-        })
-        .codes()
 }
 
 /// A write of `args` to `source`, in the pass: the outcome, or the refusal.
@@ -500,12 +487,9 @@ fn before_and_after(
                 let before = registry.effective(key, address)?;
                 let after = match source {
                     // The registry poses no entry of a file of the author: resolved here.
-                    Source::Project => written_in_file(
-                        registry,
-                        (key, &first_row(registry, key, address)?),
-                        (given, value),
-                        source,
-                    ),
+                    Source::Project => first_row(registry, key, address).and_then(|row| {
+                        written_in_file(registry, (key, &row), (given, value), source)
+                    }),
                     _ => write_request(registry, given, value, source)
                         .ok()
                         .and_then(|request| registry.try_write(&request).ok())
@@ -705,9 +689,19 @@ pub(crate) fn clear(
     call: InvocationId,
     args: &NamesArgs,
     source: Source,
-) -> Result<Cleared, CommandError> {
+) -> Result<(Cleared, Said), CommandError> {
     let requests = clear_requests(service.registry(), args, source)?;
     try_clears(service.registry(), &requests, |_, _| {})?;
+    // The settings the clear removes an entry of, read before it: what it says is said of them
+    // alone (`docs/design/reglages.md`, amendment 45).
+    let mut cleared: Vec<(SettingKey, crate::Address)> = Vec::new();
+    for request in &requests {
+        for held in service.registry().cleared_keys(request) {
+            if !cleared.contains(&held) {
+                cleared.push(held);
+            }
+        }
+    }
     let mut removed = 0;
     let mut refused = Vec::new();
     for request in requests {
@@ -734,15 +728,32 @@ pub(crate) fn clear(
     let registry = service.registry();
     let mut texts = ValueTexts::new(registry.decl_index());
     let mut states = Vec::new();
+    let mut said = Said::default();
+    for held in &cleared {
+        let of_key = written_states_of(
+            registry,
+            &mut texts,
+            *held,
+            Aim::Cleared(source),
+            &mut states,
+        )?;
+        said = said.and(of_key);
+    }
+    // A name the clear held nothing of still reads back, and says nothing.
     for name in &args.names {
         let (key, address) = target_of(registry, name)?;
-        states_of(registry, &mut texts, key, address, name, &mut states)?;
+        if !cleared.contains(&(key, address)) {
+            states_of(registry, &mut texts, key, address, name, &mut states)?;
+        }
     }
-    Ok(Cleared {
-        removed,
-        states,
-        refused,
-    })
+    Ok((
+        Cleared {
+            removed,
+            states,
+            refused,
+        },
+        said,
+    ))
 }
 
 /// The entries each of `requests` would remove, nothing removed, the first refusal answered:

@@ -99,6 +99,117 @@ fn a_file_write_says_what_masks_or_outweighs_it() -> Outcome {
     Ok(())
 }
 
+/// The warnings of a call, as the two of amendment 45: `setting.masked`, `setting.outweighs`.
+fn warned(host: &mut Host, name: &str, args: &str) -> (bool, bool) {
+    let answer = host.run(name, args);
+    assert_eq!(answer.status, Status::Done, "{name}: {answer:?}");
+    let codes = answer.warnings.codes();
+    (
+        codes.contains(&codes::warnings::MASKED),
+        codes.contains(&codes::warnings::OUTWEIGHS),
+    )
+}
+
+/// A project that holds a quality, and a profile of the tier that sets it.
+const TIERED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.quality\" = 3\n\n[profiles.\"calls.tier\".high]\n\"calls.quality\" = 6\n";
+
+/// A write of a profile is judged at the place it fills, the profile its selector chooses
+/// (`docs/design/reglages.md`, amendment 45, point 14 (b), tour 2): a value of the profile the
+/// session chooses wins over the value of the project, and says nothing; a direct value of the
+/// session over that profile masks it, `setting.masked`. Faults seen failing: the profile said
+/// masked by the source of its selector; the direct value of the session over it said nothing.
+#[test]
+fn a_profile_write_is_judged_at_its_place() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(TIERED),
+        ..Start::default()
+    });
+    let chosen = host.run("setting.set", r#"{"name":"calls.tier","value":"high"}"#);
+    assert_eq!(chosen.status, Status::Done, "{chosen:?}");
+    let profile = r#"{"selector":"calls.tier","profile":"high","values":[{"name":"calls.quality","value":"5"}]}"#;
+    assert_eq!(
+        warned(&mut host, "setting.profile.set", profile),
+        (false, false)
+    );
+    assert_eq!(value(&mut host, "calls.quality")?, "5");
+    let cleared = host.run("setting.project.clear", r#"{"names":["calls.quality"]}"#);
+    assert_eq!(cleared.status, Status::Done, "{cleared:?}");
+    let direct = host.run("setting.set", r#"{"name":"calls.quality","value":"4"}"#);
+    assert_eq!(direct.status, Status::Done, "{direct:?}");
+    let profile = r#"{"selector":"calls.tier","profile":"high","values":[{"name":"calls.quality","value":"7"}]}"#;
+    assert_eq!(
+        warned(&mut host, "setting.profile.set", profile),
+        (true, false)
+    );
+    Ok(())
+}
+
+/// A write to a platform is judged at its own place (`docs/design/reglages.md`, amendment 45,
+/// point 14 (b), tour 2): a platform whose conditions do not hold says nothing, never what the
+/// value of another source does; of two platforms that hold, the one the order puts under the
+/// other is masked by it, `setting.masked`, and outweighs nothing. Faults seen failing: the
+/// platform that does not hold said `setting.outweighs` from the floor of the session; the
+/// platform under the other said `setting.outweighs` from the floor of the other.
+#[test]
+fn a_platform_write_is_judged_at_its_place() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(FLOORED),
+        floored: true,
+        ..Start::default()
+    });
+    for platform in ["far", "near", "nearer"] {
+        let os = if platform == "far" { "haiku" } else { "macos" };
+        let created = host.run(
+            "setting.platform.create",
+            &format!(
+                r#"{{"platform":"{platform}","conditions":[{{"fact":"os","equals":"{os}"}}]}}"#
+            ),
+        );
+        assert_eq!(created.status, Status::Done, "{created:?}");
+    }
+    let simulated = host.run(
+        "setting.fact.simulate",
+        r#"{"facts":[{"name":"os","value":"macos"}]}"#,
+    );
+    assert_eq!(simulated.status, Status::Done, "{simulated:?}");
+    let set = host.run("setting.set", r#"{"name":"floor.least","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let far = r#"{"platform":"far","name":"floor.least","value":"7"}"#;
+    assert_eq!(
+        warned(&mut host, "setting.platform.set", far),
+        (false, false)
+    );
+    let cleared = host.run("setting.clear", r#"{"names":["floor.least"]}"#);
+    assert_eq!(cleared.status, Status::Done, "{cleared:?}");
+    for platform in ["near", "nearer"] {
+        let set = host.run(
+            "setting.platform.set",
+            &format!(r#"{{"platform":"{platform}","name":"floor.least","value":"6"}}"#),
+        );
+        assert_eq!(set.status, Status::Done, "{set:?}");
+    }
+    // The one the order puts under the other: not the platform the value comes from.
+    let got = host.run("setting.get", r#"{"names":["floor.least"]}"#);
+    let position = got
+        .result_as::<t3dd_settings::commands::forms::GetResult>()
+        .ok_or("the state")?
+        .states[0]
+        .position
+        .clone();
+    let under = if position.contains("nearer") {
+        "near"
+    } else {
+        "nearer"
+    };
+    let args = format!(r#"{{"platform":"{under}","name":"floor.least","value":"7"}}"#);
+    assert_eq!(
+        warned(&mut host, "setting.platform.set", &args),
+        (true, false),
+        "{position}"
+    );
+    Ok(())
+}
+
 #[test]
 fn each_file_is_checked_and_compared_as_its_source() -> Outcome {
     let mut host = shaped();

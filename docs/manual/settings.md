@@ -32,7 +32,16 @@ answers `setting.outweighs`, and the state names the setting it now acts in plac
 (`outweighs`); a bound that a stronger source masks acts in place of nothing, and its write
 answers `setting.masked` instead. Clearing a bound, or a value, says the same of what shows
 again, and a dry run says it in its plan. `setting.get` shows both at any time. Both settings of
-such a pair have the same scope.
+such a pair have the same scope, and neither is per key, whatever their values: the module that
+declares the pair answers for it. The check made when the module comes in sees only the default
+values, and refuses a pair it finds across two scopes; a pair across scopes that only other
+values would show is set aside, never said.
+
+A write to a file is judged at the place it fills: a value of the project, of a platform
+(ranked by the order of the platforms), or of the profile its selector chooses. A platform whose
+conditions do not hold on this machine, or a profile its selector does not choose, fills no
+place, and the write says nothing of it. A clear says what it removed, and nothing of a value a
+stronger source holds.
 
 Some settings only make sense together (a least value below a greatest one, for instance): the
 module checks them as a whole, every time one of them changes, at the start of the program and
