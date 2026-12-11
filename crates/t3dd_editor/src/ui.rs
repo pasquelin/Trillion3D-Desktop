@@ -72,6 +72,31 @@ impl Rect {
             && self.bottom() <= outer.bottom()
     }
 
+    /// The rectangle that bounds it and `other`, saturated at the ends of the numbers.
+    pub(crate) fn bounding(&self, other: &Self) -> Self {
+        let (left, top) = (self.x.min(other.x), self.y.min(other.y));
+        let right = self
+            .x
+            .saturating_add(self.width)
+            .max(other.x.saturating_add(other.width));
+        let bottom = self
+            .y
+            .saturating_add(self.height)
+            .max(other.y.saturating_add(other.height));
+        Self::new(
+            left,
+            top,
+            right.saturating_sub(left),
+            bottom.saturating_sub(top),
+        )
+    }
+
+    /// Its pixels, saturated; none for a rectangle with no width or no height.
+    pub(crate) fn pixels(&self) -> u64 {
+        let side = |value: i64| u64::try_from(value.max(0)).unwrap_or(u64::MAX);
+        side(self.width).saturating_mul(side(self.height))
+    }
+
     /// Its part within `room`; none when they share no pixel.
     pub(crate) fn cut_to(&self, room: &Self) -> Option<Self> {
         let (left, top) = (self.x.max(room.x), self.y.max(room.y));

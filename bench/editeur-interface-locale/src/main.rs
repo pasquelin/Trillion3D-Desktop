@@ -65,6 +65,21 @@ pub const IN_FLIGHT_MANY_DEFAULT: u64 = 4;
 /// `T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_FEW`.
 pub const IN_FLIGHT_FEW_DEFAULT: u64 = 2;
 
+/// Setting default (bench.editeur_interface_locale.spin_runs): the launches of each count of
+/// images in flight, 5, in turn: a median and its interquartile range, which the noise rule of
+/// DEC-103 reads. Read from `T3DD_EDITEUR_INTERFACE_LOCALE_SPIN_RUNS`.
+pub const SPIN_RUNS_DEFAULT: u64 = 5;
+
+/// Setting bound (bench.editeur_interface_locale.spin_runs): two launches at least, a range.
+pub const SPIN_RUNS_LEAST: u64 = 2;
+
+/// Fixed (structure): the launches of a pair of counts of images in flight, the order turned
+/// round every other pair.
+const PAIR_TURN: u64 = 2;
+
+/// Fixed (math): the lower and upper quartiles of a series.
+const QUARTILES: (f64, f64) = (0.25, 0.75);
+
 /// Setting bound (bench.editeur_interface_locale.in_flight_many): the fewest images in flight,
 /// one, as `editor.present.images_in_flight` takes them.
 pub const IN_FLIGHT_LEAST: u64 = 1;
@@ -118,6 +133,7 @@ struct Settings {
     work_most_us: u64,
     spin_milliradians: u64,
     in_flight: (u64, u64),
+    spin_runs: u64,
 }
 
 #[derive(Default)]
@@ -230,6 +246,11 @@ impl Bench for LocalChange {
                 SPIN_MILLIRADIANS_DEFAULT,
                 1,
             )?,
+            spin_runs: whole_setting(
+                "T3DD_EDITEUR_INTERFACE_LOCALE_SPIN_RUNS",
+                SPIN_RUNS_DEFAULT,
+                SPIN_RUNS_LEAST,
+            )?,
             in_flight: (
                 in_flight(
                     "T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_MANY",
@@ -257,6 +278,7 @@ impl Bench for LocalChange {
             "spin_milliradians": settings.spin_milliradians,
             "in_flight_many": settings.in_flight.0,
             "in_flight_few": settings.in_flight.1,
+            "spin_runs": settings.spin_runs,
         }))
     }
 
@@ -268,16 +290,24 @@ impl Bench for LocalChange {
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let settings = *bench_runner::read_before(&self.settings)?;
         let editor = bench_runner::read_before(&self.editor)?;
-        let parts = [
-            Part::Sweep("hover"),
-            Part::Sweep("type"),
-            Part::Spin(settings.in_flight.0),
-            Part::Spin(settings.in_flight.1),
-        ];
+        let (many, few) = settings.in_flight;
+        // The sweeps once each; the turns of the camera, each count of images in flight
+        // `spin_runs` times, in turn, the order of each pair turned round.
+        let mut parts = vec![Part::Sweep("hover"), Part::Sweep("type")];
+        for run in 0..settings.spin_runs {
+            let pair = if run.is_multiple_of(PAIR_TURN) {
+                [many, few]
+            } else {
+                [few, many]
+            };
+            parts.extend(pair.map(Part::Spin));
+        }
         let mut launches = Vec::with_capacity(parts.len());
-        let mut skipped = Vec::with_capacity(parts.len());
-        for part in parts {
-            let name = part.name();
+        // What each count of images in flight gave, launch by launch: the share of the images
+        // skipped, the standard deviation of the gaps shown.
+        let mut spun: (Spun, Spun) = Default::default();
+        for (rank, part) in parts.into_iter().enumerate() {
+            let name = format!("{}-{rank}", part.name());
             let mut args = vec!["--seconds".to_owned(), settings.seconds.to_string()];
             args.extend(part.args(&settings));
             let journal = context.raw.join(format!("{name}.txt"));
@@ -310,33 +340,78 @@ impl Bench for LocalChange {
             };
             let counts = presented_and_replaced(&run.stdout);
             let share = counts.and_then(skipped_share);
-            if let Part::Spin(_) = part {
-                skipped.push(share);
+            let cadence = cadence(&shown, period);
+            if let Part::Spin(images) = part {
+                let side = if images == few {
+                    &mut spun.1
+                } else {
+                    &mut spun.0
+                };
+                side.0.push(share.unwrap_or(f64::NAN));
+                side.1.push(
+                    cadence["standard_deviation_ms"]
+                        .as_f64()
+                        .unwrap_or(f64::NAN),
+                );
             }
             launches.push(json!({
                 "launch": name,
                 "command": format!("{} --full-screen {} --events-log <raw>/{name}.txt", editor.program.display(), args.join(" ")),
                 "screen_period_ms": period,
                 "images": figures,
-                "cadence": cadence(&shown, period),
+                "cadence": cadence,
                 "presented_and_replaced": counts,
                 "share_skipped": share,
                 "end_lines": run.stdout,
                 "machine_not_at_rest": context.not_at_rest_around("the launch", &before, &after),
             }));
         }
-        // The fewer images in flight are taken when they skip no larger share of the images than
-        // the many (T-LAT-2), each launch read in proportion of its own images.
-        let few_no_worse = match skipped[..] {
-            [Some(many), Some(few)] => Some(few <= many),
-            _ => None,
-        };
+        let ((many_skipped, many_deviation), (few_skipped, few_deviation)) = &spun;
+        let (many_share, few_share) = (spread(many_skipped), spread(few_skipped));
         Ok(json!({
             "build": { "replay": editor.replay, "cpu_level": editor.cpu.level },
             "launches": launches,
-            "few_in_flight_skip_no_larger_share_than_many": few_no_worse,
+            "t_lat_2": {
+                "in_flight": { "many": many, "few": few },
+                "share_skipped": { "many": many_share.1, "few": few_share.1 },
+                "standard_deviation_ms": {
+                    "many": spread(many_deviation).1,
+                    "few": spread(few_deviation).1,
+                },
+                "noise_rule": bench_runner::noise_rule_text(),
+                "verdict": t_lat_2(many_share.0, few_share.0),
+            },
         }))
     }
+}
+
+/// The median and the interquartile range of `values`, and what a result writes of them: the
+/// median, the interquartile range, the values in their order.
+fn spread(values: &[f64]) -> ((f64, f64), Value) {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let median = bench_runner::quantile(&sorted, MEDIAN);
+    let range =
+        bench_runner::quantile(&sorted, QUARTILES.1) - bench_runner::quantile(&sorted, QUARTILES.0);
+    (
+        (median, range),
+        json!({ "median": median, "interquartile_range": range, "values": values }),
+    )
+}
+
+/// What the launches of one count of images in flight gave: the share of the images skipped, and
+/// the standard deviation of the gaps shown, launch by launch.
+type Spun = (Vec<f64>, Vec<f64>);
+
+/// The verdict of T-LAT-2 between the share of the images skipped with many images in flight and
+/// with few, each its median and its interquartile range, by the noise rule of DEC-103: the fewer
+/// are taken only when they skip a smaller share beyond the noise; in the noise, the count in
+/// place (the many) stays.
+fn t_lat_2(many: (f64, f64), few: (f64, f64)) -> &'static str {
+    bench_runner::noise_gap(many, few, None).words(
+        "the many skip fewer: the count in place stays",
+        "the few skip fewer: take the few",
+    )
 }
 
 #[cfg(test)]
@@ -351,6 +426,22 @@ mod tests {
             bytes,
             whole,
         }
+    }
+
+    /// T-LAT-2 is read by the noise rule: a gap inside the noise keeps the count in place; the
+    /// few are taken only when they skip a smaller share beyond it.
+    #[test]
+    fn two_in_flight_are_taken_only_beyond_the_noise() {
+        assert_eq!(
+            t_lat_2((0.02, 0.01), (0.019, 0.01)),
+            bench_runner::IN_THE_NOISE
+        );
+        assert_eq!(
+            t_lat_2((0.10, 0.001), (0.01, 0.001)),
+            "the few skip fewer: take the few"
+        );
+        let ((median, range), _) = spread(&[1.0, 2.0, 3.0, 4.0, 5.0]);
+        assert_eq!((median, range), (3.0, 2.0));
     }
 
     #[test]

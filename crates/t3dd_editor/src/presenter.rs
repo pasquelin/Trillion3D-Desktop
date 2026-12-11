@@ -16,6 +16,7 @@
 
 use crate::readout::MILLI;
 use crate::settings::PresentSettings;
+use crate::ui::Rect;
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::time::Duration;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -239,81 +240,18 @@ const COPY_AFTER_COPY: Cut = Cut {
 };
 
 /// Fixed (structure): the room for rectangles a set of changes holds, the highest value of
-/// `editor.present.changed_rects_most`; past the setting, the pair that grows the least is joined
-/// ([`keep_in`]), as a compositor bounds the rectangles of its damage (wlroots,
+/// `editor.present.changed_rects_most`; past the setting, the pair whose union adds the fewest
+/// pixels is joined ([`keep_in`]), as a compositor bounds the rectangles of its damage (wlroots,
 /// `wlr_damage_ring.c`, `WLR_DAMAGE_RING_MAX_RECTS`): a few rectangles cost a copy each, the rows
 /// of many small ones are better sent in fewer.
 pub(crate) const CHANGED_ROOM: usize = *PresentSettings::CHANGED_RECTS_MOST_RANGE.end() as usize;
 
-/// A rectangle of an image, cut to it: its corner, its width and its height, in pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct Area {
-    pub(crate) x: u32,
-    pub(crate) y: u32,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-}
-
-impl Area {
-    /// The rectangle as the drawings read one: corner, width and height.
-    pub(crate) fn wide(self) -> (i64, i64, i64, i64) {
-        (
-            i64::from(self.x),
-            i64::from(self.y),
-            i64::from(self.width),
-            i64::from(self.height),
-        )
-    }
-
-    /// The part of `(x, y, width, height)` inside an image of `extent`; none when it holds no
-    /// pixel.
-    fn cut((x, y, width, height): (i64, i64, i64, i64), extent: LayerExtent) -> Option<Self> {
-        let (right, bottom) = (i64::from(extent.width), i64::from(extent.height));
-        let left = x.clamp(0, right);
-        let top = y.clamp(0, bottom);
-        let far = x.saturating_add(width).clamp(0, right);
-        let low = y.saturating_add(height).clamp(0, bottom);
-        (left < far && top < low).then(|| Self {
-            x: left as u32,
-            y: top as u32,
-            width: (far - left) as u32,
-            height: (low - top) as u32,
-        })
-    }
-
-    /// Whether it holds the whole of `other`.
-    fn holds(self, other: Self) -> bool {
-        self.x <= other.x
-            && self.y <= other.y
-            && self.x + self.width >= other.x + other.width
-            && self.y + self.height >= other.y + other.height
-    }
-
-    /// The rectangle that bounds it and `other`.
-    fn bounding(self, other: Self) -> Self {
-        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
-        let right = (self.x + self.width).max(other.x + other.width);
-        let bottom = (self.y + self.height).max(other.y + other.height);
-        Self {
-            x,
-            y,
-            width: right - x,
-            height: bottom - y,
-        }
-    }
-
-    /// Its pixels.
-    fn pixels(self) -> usize {
-        pixel_count(self.width, self.height)
-    }
-}
-
 /// What changed in an image since the one before, as the drawings give it: the whole image, or a
-/// few rectangles of it (corner, width and height, which may pass its edges); past
-/// [`CHANGED_ROOM`], each new one joined to the one it grows the least.
+/// few rectangles of it (which may pass its edges), kept by the rule of a region of changes
+/// ([`keep_in`]): past [`CHANGED_ROOM`], the pair whose union adds the fewest pixels is joined.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Changed {
-    areas: [(i64, i64, i64, i64); CHANGED_ROOM],
+    areas: [Rect; CHANGED_ROOM],
     count: usize,
     whole: bool,
 }
@@ -322,7 +260,7 @@ impl Changed {
     /// Nothing changed.
     pub(crate) const fn none() -> Self {
         Self {
-            areas: [(0, 0, 0, 0); CHANGED_ROOM],
+            areas: [Rect::new(0, 0, 0, 0); CHANGED_ROOM],
             count: 0,
             whole: false,
         }
@@ -352,7 +290,7 @@ impl Changed {
     }
 
     /// The rectangles that changed, as given; none when the whole image did.
-    pub(crate) fn areas(&self) -> &[(i64, i64, i64, i64)] {
+    pub(crate) fn areas(&self) -> &[Rect] {
         if self.whole {
             &[]
         } else {
@@ -360,87 +298,15 @@ impl Changed {
         }
     }
 
-    /// The rectangle `(x, y, width, height)` changed too, kept by the rule of a region of changes
-    /// ([`keep_in`]), [`CHANGED_ROOM`] rectangles at most.
+    /// The rectangle `area` changed too, kept by the rule of a region of changes ([`keep_in`]),
+    /// [`CHANGED_ROOM`] rectangles at most.
     ///
     /// Cost: a few passes over those held; full, the pairs weighed once. No allocation.
-    pub(crate) fn add(&mut self, area: (i64, i64, i64, i64)) {
-        if self.whole || area.2 <= 0 || area.3 <= 0 {
+    pub(crate) fn add(&mut self, area: Rect) {
+        if self.whole || area.width <= 0 || area.height <= 0 {
             return;
         }
         keep_in(&mut self.areas, &mut self.count, CHANGED_ROOM, area);
-    }
-}
-
-/// A rectangle of a region of changes, as the rule of [`keep_in`] reads it: one of the drawings
-/// (corner, width and height, which may pass the edges of the image) or one cut to the image
-/// ([`Area`]).
-trait Rectangle: Copy {
-    /// The rectangle that bounds it and `other`.
-    fn bounding(self, other: Self) -> Self;
-    /// Its pixels, saturated.
-    fn area(self) -> u64;
-    /// Whether it holds the whole of `other`.
-    fn holds(self, other: Self) -> bool;
-    /// Whether it and `other` share a pixel.
-    fn overlaps(self, other: Self) -> bool;
-}
-
-impl Rectangle for (i64, i64, i64, i64) {
-    fn bounding(self, other: Self) -> Self {
-        let (left, top) = (self.0.min(other.0), self.1.min(other.1));
-        let right = self
-            .0
-            .saturating_add(self.2)
-            .max(other.0.saturating_add(other.2));
-        let bottom = self
-            .1
-            .saturating_add(self.3)
-            .max(other.1.saturating_add(other.3));
-        (
-            left,
-            top,
-            right.saturating_sub(left),
-            bottom.saturating_sub(top),
-        )
-    }
-
-    fn area(self) -> u64 {
-        u64::try_from(self.2.max(0))
-            .unwrap_or(u64::MAX)
-            .saturating_mul(u64::try_from(self.3.max(0)).unwrap_or(u64::MAX))
-    }
-
-    fn holds(self, other: Self) -> bool {
-        self.0 <= other.0
-            && self.1 <= other.1
-            && self.0.saturating_add(self.2) >= other.0.saturating_add(other.2)
-            && self.1.saturating_add(self.3) >= other.1.saturating_add(other.3)
-    }
-
-    fn overlaps(self, other: Self) -> bool {
-        self.0 < other.0.saturating_add(other.2)
-            && other.0 < self.0.saturating_add(self.2)
-            && self.1 < other.1.saturating_add(other.3)
-            && other.1 < self.1.saturating_add(self.3)
-    }
-}
-
-impl Rectangle for Area {
-    fn bounding(self, other: Self) -> Self {
-        Area::bounding(self, other)
-    }
-
-    fn area(self) -> u64 {
-        u64::from(self.width).saturating_mul(u64::from(self.height))
-    }
-
-    fn holds(self, other: Self) -> bool {
-        Area::holds(self, other)
-    }
-
-    fn overlaps(self, other: Self) -> bool {
-        self.wide().overlaps(other.wide())
     }
 }
 
@@ -451,32 +317,31 @@ impl Rectangle for Area {
 /// 1. Held by one kept, it adds nothing; those it holds are let go.
 /// 2. Each kept it shares a pixel with joins it, as their bounding rectangle, again until none does
 ///    (at most as many joins as kept).
-/// 3. Room left, it is kept. Else, of the kept and it, the pair whose bounding rectangle grows the
-///    least past the pixels of the two (the fewest pixels sent that did not change) is joined,
-///    and the joined one kept again by the same rule: two changes far apart stay two
-///    rectangles. Slint's partial renderer bounds its region of damage the same way, joining a
-///    new rectangle to the one it grows the least (`DirtyRegion::add_box`); here the pair is
-///    chosen among all, the new one included.
+/// 3. Room left, it is kept. Else, of the kept and it, the pair whose union adds the fewest pixels
+///    is joined (the fewest pixels sent that did not change), and the joined one kept again by the
+///    same rule: two changes far apart stay two rectangles. Slint's partial renderer bounds its
+///    region of damage the same way, joining a new rectangle to the one it grows the least
+///    (`DirtyRegion::add_box`); here the pair is chosen among all, the new one included.
 ///
 /// Cost: at most `most × (most + 1) / 2` pairs weighed once, and a few passes over the kept. No
 /// allocation.
-fn keep_in<T: Rectangle>(kept: &mut [T], count: &mut usize, most: usize, area: T) {
+fn keep_in(kept: &mut [Rect], count: &mut usize, most: usize, area: Rect) {
     let most = most.min(kept.len());
     let mut pending = area;
     // One pending rectangle at a time: a join that takes a pair puts the joined one back here,
     // the room then left for it; at most two rounds.
     loop {
-        if kept[..*count].iter().any(|held| held.holds(pending)) {
+        if kept[..*count].iter().any(|held| pending.within(held)) {
             return;
         }
         let mut at = 0;
         while at < *count {
             let held = kept[at];
-            if pending.holds(held) {
+            if held.within(&pending) {
                 kept[at] = kept[*count - 1];
                 *count -= 1;
-            } else if pending.overlaps(held) {
-                pending = pending.bounding(held);
+            } else if pending.overlaps(&held) {
+                pending = pending.bounding(&held);
                 kept[at] = kept[*count - 1];
                 *count -= 1;
                 // The rectangle grew: those passed may share a pixel with it now.
@@ -490,24 +355,24 @@ fn keep_in<T: Rectangle>(kept: &mut [T], count: &mut usize, most: usize, area: T
             *count += 1;
             return;
         }
-        // Full: the pair, among the kept and the pending one (at `count`), whose join grows the
-        // least.
-        let item = |at: usize, kept: &[T]| if at == *count { pending } else { kept[at] };
+        // Full: the pair, among the kept and the pending one (at `count`), whose union adds the
+        // fewest pixels.
+        let item = |at: usize, kept: &[Rect]| if at == *count { pending } else { kept[at] };
         let mut best = (0, *count, u64::MAX);
         for one in 0..=*count {
             for other in one + 1..=*count {
                 let (a, b) = (item(one, kept), item(other, kept));
-                let grown = a
-                    .bounding(b)
-                    .area()
-                    .saturating_sub(a.area().saturating_add(b.area()));
-                if grown < best.2 {
-                    best = (one, other, grown);
+                let added = a
+                    .bounding(&b)
+                    .pixels()
+                    .saturating_sub(a.pixels().saturating_add(b.pixels()));
+                if added < best.2 {
+                    best = (one, other, added);
                 }
             }
         }
         let (one, other, _) = best;
-        let joined = item(one, kept).bounding(item(other, kept));
+        let joined = item(one, kept).bounding(&item(other, kept));
         if other == *count {
             // The pending one and a kept one: the kept one let go, the joined one pending.
             kept[one] = kept[*count - 1];
@@ -522,12 +387,23 @@ fn keep_in<T: Rectangle>(kept: &mut [T], count: &mut usize, most: usize, area: T
     }
 }
 
-/// What an image sends to the output image: the whole image, or a few rectangles cut to it, none
-/// held by another (`most` at most, `editor.present.changed_rects_most`, past which each new one
-/// joins the one it grows the least).
+/// The whole of an image of `extent`.
+fn image_rect(extent: LayerExtent) -> Rect {
+    Rect::new(0, 0, i64::from(extent.width), i64::from(extent.height))
+}
+
+/// The pixels of `area`, cut to an image already: as a count.
+fn pixels_of(area: Rect) -> usize {
+    usize::try_from(area.pixels()).unwrap_or(usize::MAX)
+}
+
+/// What an image sends to the output image: the whole image, or a few rectangles cut to it, kept
+/// by the rule of a region of changes ([`keep_in`]), `most` at most
+/// (`editor.present.changed_rects_most`), past which the pair whose union adds the fewest pixels
+/// is joined.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Areas {
-    areas: [Area; CHANGED_ROOM],
+    areas: [Rect; CHANGED_ROOM],
     count: usize,
     whole: bool,
     most: usize,
@@ -535,15 +411,10 @@ pub(crate) struct Areas {
 
 impl Areas {
     /// Nothing to send; `most` rectangles at most (one at least, [`CHANGED_ROOM`] at most), past
-    /// which each new one joins the one it grows the least.
+    /// which the pair whose union adds the fewest pixels is joined.
     const fn none(most: usize) -> Self {
         Self {
-            areas: [Area {
-                x: 0,
-                y: 0,
-                width: 0,
-                height: 0,
-            }; CHANGED_ROOM],
+            areas: [Rect::new(0, 0, 0, 0); CHANGED_ROOM],
             count: 0,
             whole: false,
             most: if most == 0 {
@@ -570,11 +441,11 @@ impl Areas {
         self.count = 0;
     }
 
-    /// Becomes `changed`, cut to an image of `extent`, in place: each rectangle cut, one held by
-    /// another left out; the whole image when the rectangles would send as many pixels as it has
+    /// Becomes `changed`, cut to an image of `extent`, in place: each rectangle cut, kept by the
+    /// rule of a region of changes; the whole image when the rectangles hold as many pixels as it
     /// (its rows then go in one copy).
     ///
-    /// Cost: a comparison of each rectangle with each one kept; no copy of the room. No
+    /// Cost: a few passes over those kept for each rectangle; no copy of the room. No
     /// allocation.
     fn cut_from(&mut self, changed: &Changed, extent: LayerExtent, most: usize) {
         self.clear(most);
@@ -582,8 +453,9 @@ impl Areas {
             self.set_whole();
             return;
         }
+        let image = image_rect(extent);
         for area in changed.areas() {
-            if let Some(area) = Area::cut(*area, extent) {
+            if let Some(area) = area.cut_to(&image) {
                 self.keep(area);
             }
         }
@@ -594,7 +466,7 @@ impl Areas {
     fn whole_if_as_large(&mut self, extent: LayerExtent) {
         let pixels: usize = self.areas[..self.count]
             .iter()
-            .map(|area| area.pixels())
+            .map(|area| pixels_of(*area))
             .sum();
         if pixels >= pixel_count(extent.width, extent.height) {
             self.set_whole();
@@ -604,7 +476,7 @@ impl Areas {
     /// Keeps `area` by the rule of a region of changes ([`keep_in`]), `most` rectangles at most.
     ///
     /// Cost: a few passes over those kept; full, the pairs weighed once. No allocation.
-    fn keep(&mut self, area: Area) {
+    fn keep(&mut self, area: Rect) {
         keep_in(&mut self.areas, &mut self.count, self.most, area);
     }
 
@@ -625,22 +497,16 @@ impl Areas {
 
     /// The rectangles to send of an image of `extent`: the whole image as one when it all
     /// changed (it then holds no rectangle of its own).
-    fn areas_in(&self, extent: LayerExtent) -> impl Iterator<Item = Area> + '_ {
-        let whole = Area {
-            x: 0,
-            y: 0,
-            width: extent.width,
-            height: extent.height,
-        };
+    fn areas_in(&self, extent: LayerExtent) -> impl Iterator<Item = Rect> + '_ {
         self.whole
-            .then_some(whole)
+            .then_some(image_rect(extent))
             .into_iter()
             .chain(self.areas[..self.count].iter().copied())
     }
 
     /// The bytes its rectangles take, packed, in an image of `extent`.
     fn bytes(&self, extent: LayerExtent) -> usize {
-        self.areas_in(extent).map(Area::pixels).sum::<usize>() * PIXEL_BYTES
+        self.areas_in(extent).map(pixels_of).sum::<usize>() * PIXEL_BYTES
     }
 }
 
@@ -1403,7 +1269,9 @@ impl Presenter {
         self.hand_over(gpu, changed, &mut |sent, out| {
             let mut at = 0;
             for area in sent.areas_in(extent) {
-                image.rows_of(area.wide(), &mut |row| {
+                // The canvas takes a rectangle as its four numbers (it lies below the editor).
+                let rows = (area.x, area.y, area.width, area.height);
+                image.rows_of(rows, &mut |row| {
                     if let Some(place) = out.get_mut(at..at + row.len()) {
                         place.write_copy_of_slice(row);
                     }
@@ -1704,7 +1572,13 @@ fn encode(
     batch.cut(device, &COPY_AFTER_COPY)?;
     let mut at = offset;
     for area in areas.areas_in(extent) {
-        let bytes_per_row = (area.width as usize * PIXEL_BYTES) as u64;
+        // Cut to the image: its numbers are those of pixels of the image, none below zero.
+        let texels = |value: i64| u32::try_from(value).unwrap_or_default();
+        let (origin, size) = (
+            [texels(area.x), texels(area.y)],
+            [texels(area.width), texels(area.height)],
+        );
+        let bytes_per_row = (size[0] as usize * PIXEL_BYTES) as u64;
         batch.copy_buffer_to_texture(
             device,
             &BufferToTexture {
@@ -1712,11 +1586,11 @@ fn encode(
                 source_offset: at,
                 bytes_per_row,
                 destination: output,
-                origin: [area.x, area.y],
-                extent: [area.width, area.height],
+                origin,
+                extent: size,
             },
         )?;
-        at += bytes_per_row * u64::from(area.height);
+        at += bytes_per_row * u64::from(size[1]);
     }
     batch.cut(device, &COPY_AFTER_COPY)?;
     batch.present(device, surface, Some(output), image, None)
@@ -1917,14 +1791,17 @@ mod tests {
     fn changes(areas: &[(i64, i64, i64, i64)]) -> Changed {
         let mut changed = Changed::none();
         for area in areas {
-            changed.add(*area);
+            changed.add(Rect::new(area.0, area.1, area.2, area.3));
         }
         changed
     }
 
     /// The rectangles sent, as the drawings give them.
     fn sent(areas: &Areas) -> Vec<(i64, i64, i64, i64)> {
-        areas.areas_in(IMAGE).map(Area::wide).collect()
+        areas
+            .areas_in(IMAGE)
+            .map(|area| (area.x, area.y, area.width, area.height))
+            .collect()
     }
 
     /// The fault: the whole image was copied into the ring and sent at every image. Once the
@@ -2046,15 +1923,18 @@ mod tests {
         // As the drawings give them, past their room, the same rule.
         let mut drawn = Changed::none();
         for at in 0..CHANGED_ROOM as i64 {
-            drawn.add((3 * (at % 8), 3 * (at / 8), 2, 2));
+            drawn.add(Rect::new(3 * (at % 8), 3 * (at / 8), 2, 2));
         }
-        drawn.add((1_000, 500, 10, 10));
+        drawn.add(Rect::new(1_000, 500, 10, 10));
         assert_eq!(drawn.areas().len(), CHANGED_ROOM);
         assert!(
-            drawn.areas().contains(&(1_000, 500, 10, 10)),
+            drawn.areas().contains(&Rect::new(1_000, 500, 10, 10)),
             "the far one kept"
         );
-        assert!(drawn.areas().iter().all(|area| area.2 < 100), "none across");
+        assert!(
+            drawn.areas().iter().all(|area| area.width < 100),
+            "none across"
+        );
     }
 
     /// The fault: a rectangle joined to another came to share pixels with a third, counted and

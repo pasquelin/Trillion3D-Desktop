@@ -44,6 +44,14 @@ pub const REST_S_LEAST: u64 = 2;
 /// `T3DD_EDITEUR_AU_REPOS_CPU_MOST_MS`.
 pub const CPU_MOST_MS_DEFAULT: u64 = 50;
 
+/// Setting default (bench.editeur_au_repos.rest_runs): the rests measured, 3: their images and
+/// wakes held at the worst, their processor time at the median. Read from
+/// `T3DD_EDITEUR_AU_REPOS_REST_RUNS`.
+pub const REST_RUNS_DEFAULT: u64 = 3;
+
+/// Fixed (math): the median of a series.
+const MEDIAN: f64 = 0.5;
+
 /// Fixed (format): the seconds of a minute, and the minutes of an hour, as `ps` writes a time.
 const SIXTY: f64 = 60.0;
 
@@ -69,6 +77,7 @@ struct Settings {
     settle_s: u64,
     rest_s: u64,
     cpu_most_ms: u64,
+    rest_runs: u64,
     /// The step the processor time is read to here, in milliseconds, read once with the settings
     /// and finer than `cpu_most_ms`.
     cpu_step_ms: f64,
@@ -243,11 +252,13 @@ impl Bench for AtRest {
         // The step the processor time is read to, checked before anything is launched.
         let cpu_step_ms = cpu_step_ms()?;
         fine_enough(cpu_step_ms, cpu_most_ms)?;
+        let rest_runs = whole_setting("T3DD_EDITEUR_AU_REPOS_REST_RUNS", REST_RUNS_DEFAULT, 1)?;
         let settings = Settings {
             settle_s,
             rest_s,
             cpu_most_ms,
             cpu_step_ms,
+            rest_runs,
         };
         self.settings = Some(settings);
         Ok(json!({
@@ -255,6 +266,7 @@ impl Bench for AtRest {
             "rest_s": settings.rest_s,
             "cpu_most_ms": settings.cpu_most_ms,
             "cpu_step_ms": settings.cpu_step_ms,
+            "rest_runs": settings.rest_runs,
         }))
     }
 
@@ -272,53 +284,70 @@ impl Bench for AtRest {
         );
         let seconds = settle + rest;
         let args = vec!["--seconds".to_owned(), seconds.as_secs().to_string()];
-        let journal = context.raw.join("journal.txt");
-        let before = context.machine.conditions();
-        // The processor time at the start of the rest and near its end, the editor running.
-        let unread = CpuTime {
-            ms: 0.0,
-            step_ms: 0.0,
-        };
-        let mut cpu = (unread, unread);
-        let mut watch = |pid: u32| {
-            let started = Instant::now();
-            std::thread::sleep(settle);
-            cpu.0 = cpu_ms(pid, &settings)?;
-            std::thread::sleep((seconds - READ_BEFORE_END).saturating_sub(started.elapsed()));
-            cpu.1 = cpu_ms(pid, &settings)?;
-            Ok(())
-        };
-        let run = launch(editor, &args, &journal, &mut watch)?;
-        let after = context.machine.conditions();
-        // A journal that lost lines could hide an image of the rest.
-        if let Some(lost) = losses(&run.journal) {
-            return Err(Stop::Failed(format!(
-                "the journal lost what the figures are read from: {lost}"
-            )));
+        let mut runs = Vec::with_capacity(usize::try_from(settings.rest_runs).unwrap_or(0));
+        let (mut images_most, mut wakes_most, mut step_most) = (0, 0, 0.0_f64);
+        let mut cpu_rests = Vec::with_capacity(runs.capacity());
+        for rank in 0..settings.rest_runs {
+            let journal = context.raw.join(format!("journal-{rank}.txt"));
+            let before = context.machine.conditions();
+            // The processor time at the start of the rest and near its end, the editor running.
+            let unread = CpuTime {
+                ms: 0.0,
+                step_ms: 0.0,
+            };
+            let mut cpu = (unread, unread);
+            let mut watch = |pid: u32| {
+                let started = Instant::now();
+                std::thread::sleep(settle);
+                cpu.0 = cpu_ms(pid, &settings)?;
+                std::thread::sleep((seconds - READ_BEFORE_END).saturating_sub(started.elapsed()));
+                cpu.1 = cpu_ms(pid, &settings)?;
+                Ok(())
+            };
+            let run = launch(editor, &args, &journal, &mut watch)?;
+            let after = context.machine.conditions();
+            // A journal that lost lines could hide an image of the rest.
+            if let Some(lost) = losses(&run.journal) {
+                return Err(Stop::Failed(format!(
+                    "the journal lost what the figures are read from: {lost}"
+                )));
+            }
+            let from_ms = settle.as_secs_f64() * MILLI;
+            let to_ms = (seconds - READ_BEFORE_END).as_secs_f64() * MILLI;
+            let (images, wakes, last_image) = rest_of(&run.journal, (from_ms, to_ms));
+            let cpu_rest_ms = cpu.1.ms - cpu.0.ms;
+            // The coarser of the two readings: the one the time of the rest is known to.
+            let cpu_step = cpu.0.step_ms.max(cpu.1.step_ms);
+            images_most = images_most.max(images);
+            wakes_most = wakes_most.max(wakes);
+            step_most = step_most.max(cpu_step);
+            cpu_rests.push(cpu_rest_ms);
+            runs.push(json!({
+                "rest_ms": to_ms - from_ms,
+                "images_in_the_rest": images,
+                "wakes_by_time_in_the_rest": wakes,
+                "last_image_before_the_rest_ms": last_image,
+                "cpu_in_the_rest_ms": cpu_rest_ms,
+                "cpu_step_ms": cpu_step,
+                "end_lines": run.stdout,
+                "machine_not_at_rest": context.not_at_rest_around("the launch", &before, &after),
+            }));
         }
-        let not_at_rest = context.not_at_rest_around("the launch", &before, &after);
-        let from_ms = settle.as_secs_f64() * MILLI;
-        let to_ms = (seconds - READ_BEFORE_END).as_secs_f64() * MILLI;
-        let (images, wakes, last_image) = rest_of(&run.journal, (from_ms, to_ms));
-        let cpu_rest_ms = cpu.1.ms - cpu.0.ms;
-        // The coarser of the two readings: the one the time of the rest is known to.
-        let cpu_step = cpu.0.step_ms.max(cpu.1.step_ms);
+        cpu_rests.sort_by(f64::total_cmp);
+        let cpu_median = bench_runner::quantile(&cpu_rests, MEDIAN);
         Ok(json!({
             "build": { "replay": editor.replay, "cpu_level": editor.cpu.level },
-            "command": format!("{} --full-screen {} --events-log <raw>/journal.txt", editor.program.display(), args.join(" ")),
-            "rest_ms": to_ms - from_ms,
-            "images_in_the_rest": images,
-            "wakes_by_time_in_the_rest": wakes,
-            "last_image_before_the_rest_ms": last_image,
-            "cpu_in_the_rest_ms": cpu_rest_ms,
-            "cpu_step_ms": cpu_step,
-            "end_lines": run.stdout,
+            "command": format!("{} --full-screen {} --events-log <raw>/journal-<run>.txt", editor.program.display(), args.join(" ")),
+            "runs": runs,
+            "images_in_the_rest_most": images_most,
+            "wakes_by_time_in_the_rest_most": wakes_most,
+            "cpu_in_the_rest_ms": { "median": cpu_median, "values": cpu_rests },
+            "cpu_step_ms": step_most,
             "c5": {
-                "no_image": images == 0,
-                "at_most_one_wake_after_the_last_image": wakes <= 1,
-                "processor_in_the_noise": rest_in_the_noise(cpu_rest_ms, cpu_step, settings.cpu_most_ms),
+                "no_image": images_most == 0,
+                "at_most_one_wake_after_the_last_image": wakes_most <= 1,
+                "processor_in_the_noise": rest_in_the_noise(cpu_median, step_most, settings.cpu_most_ms),
             },
-            "machine_not_at_rest": not_at_rest,
         }))
     }
 }
