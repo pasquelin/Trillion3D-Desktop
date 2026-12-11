@@ -37,7 +37,7 @@ use t3dd_settings::{SettingKey, SettingSetDecl, SettingSetValue, SettingValue};
 use crate::engine_host::{Copier, EngineHostLink};
 
 /// The sets of settings the crates of the engine declare that the host of the editor does not
-/// carry, each by its stable name, with its reason: every other set is carried (`carried_sets`),
+/// carry, each by its stable name, with its reason: every other set is carried (`linked_sets`),
 /// which the guard `every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out` holds to.
 #[cfg(test)]
 pub(crate) const LEFT_OUT: [(&str, &str); 6] = [
@@ -56,15 +56,15 @@ pub(crate) const LEFT_OUT: [(&str, &str); 6] = [
 const PROJECT_LEFT_OUT: &str = "declared by the tool t3dd_project, which no host links: they wait \
                                 for a crate a host links (docs/design/editeur.md §3.14)";
 
-/// Every set the host of the editor carries, as its facade inscribes them: the registry's own, the
-/// scheduler's, the engine's, the world's, the conductor's (`start`), those of the modules the
-/// editor declares and of their host (`start_declaring`), then the sets the editor passes. What the
-/// guard of the sets reads; the window itself reads the host's schema.
-#[cfg(test)]
-pub(crate) fn carried_sets() -> Result<Vec<&'static SettingSetDecl>, String> {
-    let mut sets: Vec<&'static SettingSetDecl> = t3dd_settings::SETTING_SETS
-        .iter()
-        .copied()
+/// Every set the editor links and its host carries, as its facade inscribes them: the registry's
+/// own, the scheduler's, the engine's, the world's, the conductor's (`start`), those of the modules
+/// the editor declares and of their host (`start_declaring`), then the sets the editor passes. What
+/// the names of the choices of the window are read from ([`static_choices`]) and what the guard of
+/// the sets reads; the values and the lines themselves are the host's schema.
+pub(crate) fn linked_sets() -> Result<Vec<&'static SettingSetDecl>, String> {
+    let mut sets: Vec<&'static SettingSetDecl> = [t3dd_settings::RegistrySettings::DECL]
+        .into_iter()
+        .chain(t3dd_settings::SETTING_SETS.iter().copied())
         .chain(t3dd_tasks::TASK_SETS.iter().copied())
         .chain(t3dd_engine::settings::memory::MEMORY_SETS.iter().copied())
         .chain(
@@ -101,11 +101,12 @@ const APPLIED_MODULES: &[&str] = &[
     "system_ui",
 ];
 
-/// The budget of the stop of the host for the files of the person.
-const STOP_BUDGET: &str = "engine.stop.user_files_budget_ms";
-
 /// The source of a value at its default, as the host writes it in a list or a state.
 const DEFAULT_SOURCE: &str = "default";
+
+/// The budget of the stop of the host for the files of the person: what the editor waits for at
+/// its close, with its margin.
+const STOP_BUDGET: &str = "engine.stop.user_files_budget_ms";
 
 /// The source the window writes in: the session (§3.3; the target of a write is lot L2).
 const SESSION_SOURCE: &str = "session";
@@ -177,8 +178,8 @@ pub(crate) enum LineKind {
 /// A value that waits for the answer of the one in flight on its line: the last given replaces it.
 #[derive(Debug)]
 enum Waiting {
-    /// `setting.set`, its arguments in JSON.
-    Write(String),
+    /// `setting.set` of this value: its arguments written in JSON when it is sent.
+    Write(SettingValue),
     /// `setting.clear`.
     Clear,
 }
@@ -189,6 +190,9 @@ struct Line {
     name: Box<str>,
     kind: LineKind,
     range: Option<(f64, f64)>,
+    /// The bounds of a whole number, read whole from the schema: what a value written is checked
+    /// against, exactly.
+    whole_range: Option<(i128, i128)>,
     choices: Box<[&'static str]>,
     help: Arc<str>,
     category: Option<&'static str>,
@@ -318,7 +322,7 @@ macro_rules! followed {
 }
 
 /// Fixed (structure): the count of the sets the editor follows, the editor's own and the controls'.
-const FOLLOWED_SETS: usize = 25;
+const FOLLOWED_SETS: usize = 26;
 
 /// Fixed (structure): every set the editor follows, the editor's own and the controls', in the order
 /// of [`FollowedSets`]: what it passes to the host and what the host follows for it.
@@ -350,6 +354,7 @@ pub(crate) static FOLLOWED: [(&SettingSetDecl, &TypeDesc, Copier); FOLLOWED_SETS
         followed!(t3dd_controls::variants::LightValues),
         followed!(t3dd_controls::variants::CompactValues),
         followed!(TextValues),
+        followed!(own::EngineHostSettings),
     ]
 };
 
@@ -429,9 +434,13 @@ pub(crate) fn read_schema(
         )
         .ready()
         .ok_or("the schema of the settings did not come at once")?;
-    let schema = envelope
-        .result_as::<SchemaResult>()
-        .ok_or("the schema of the settings has no text")?;
+    let schema = envelope.result_as::<SchemaResult>().ok_or_else(|| {
+        let why = envelope.error.as_ref().map(ToString::to_string);
+        format!(
+            "the schema of the settings has no text: {}",
+            why.as_deref().unwrap_or("no error said")
+        )
+    })?;
     schema_of(&schema.schema)
 }
 
@@ -520,14 +529,54 @@ impl EngineSettings {
         }
     }
 
-    /// The budget of the stop of the host for the files of the person
-    /// (`engine.stop.user_files_budget_ms`), once the window read it; the margin of the editor for
-    /// the rest of its stop is read on its command line (`Options::host_stop_margin_ms`).
-    pub(crate) fn stop_budget_ms(&self) -> Option<u32> {
+    /// How long the editor waits for the end of its host: the budget the host holds for the files
+    /// of the person (`engine.stop.user_files_budget_ms`, a budget the project or the session sets
+    /// comprised) and the margin of the editor (`editor.engine_host.stop_margin_ms`, the command
+    /// line before the person's file), both as the host resolves them now. The margin is read from
+    /// the set the editor follows; the budget, from its line as the window keeps it (its page, its
+    /// events). When the window has not read it yet (a host started again at once, a close before
+    /// the first page), its schema and its page are waited for through `link`, asleep, at most
+    /// `wait`; past it, or without a host, the declared defaults.
+    pub(crate) fn stop_wait(
+        &mut self,
+        link: Option<&mut EngineHostLink>,
+        wait: std::time::Duration,
+    ) -> std::time::Duration {
+        self.take_follows();
+        if let Some(link) = link
+            && self.stop_budget().is_none()
+        {
+            let until = std::time::Instant::now() + wait;
+            if self.schema_pending()
+                && let Some(read) = link.wait_schema(wait)
+            {
+                self.took_schema(read);
+            }
+            // Its line known, its value asked with the first page: the answer waited for.
+            while self.key(STOP_BUDGET).is_some() && self.stop_budget().is_none() {
+                self.serve(link);
+                if self.stop_budget().is_some() || !link.wait_wake(until) {
+                    break;
+                }
+            }
+        }
+        self.stop_bound_now()
+    }
+
+    /// The budget of the stop of the host for the files of the person, as the window read it.
+    fn stop_budget(&self) -> Option<u32> {
         match self.value(self.key(STOP_BUDGET)?)? {
-            SettingValue::Unsigned(value) => u32::try_from(*value).ok(),
+            SettingValue::Unsigned(budget) => u32::try_from(*budget).ok(),
             _ => None,
         }
+    }
+
+    /// [`Self::stop_wait`] from the values as the window holds them.
+    fn stop_bound_now(&self) -> std::time::Duration {
+        crate::engine_host::stop_bound((
+            self.stop_budget(),
+            Some(self.followed.engine_host.now().stop_margin_ms),
+        ))
     }
 
     /// Whether a host serves the editor and its schema has not come yet: the lines of the engine
@@ -708,54 +757,65 @@ impl EngineSettings {
         }
     }
 
-    /// The value the words `words` give `key` (`true`, a number, the rank of a choice, a text), in
-    /// the JSON `setting.set` reads; refused if they do not fit its kind or its bounds.
-    fn value_json(&self, key: SettingKey, words: &str) -> Result<String, Refusal> {
+    /// The value the words `words` give `key` (`true`, a number, the rank of a choice, a text), as
+    /// its line holds it; refused if they do not fit its kind or its bounds. A whole number is
+    /// checked against bounds read whole from the schema, never through a decimal. Allocates
+    /// nothing but for a text.
+    fn value_of_words(&self, key: SettingKey, words: &str) -> Result<SettingValue, Refusal> {
         /// Words that do not read as the kind of the setting.
         fn unfit<E>(_: E) -> Refusal {
             Refusal::Unfit
         }
         let line = self.line(key).ok_or(Refusal::Unknown)?;
-        let within = |number: f64| {
-            line.range
+        let within_whole = |number: i128| {
+            line.whole_range
                 .is_none_or(|(least, most)| (least..=most).contains(&number))
         };
-        match line.kind {
-            LineKind::Bool => Ok(words.parse::<bool>().map_err(unfit)?.to_string()),
+        let value = match line.kind {
+            LineKind::Bool => SettingValue::Bool(words.parse().map_err(unfit)?),
             LineKind::Choice => {
                 let rank: usize = words.parse().map_err(unfit)?;
-                let choice = line.choices.get(rank).ok_or(Refusal::Unfit)?;
-                serde_json::to_string(choice).map_err(unfit)
+                if rank >= line.choices.len() {
+                    return Err(Refusal::Unfit);
+                }
+                SettingValue::Choice(u16::try_from(rank).map_err(unfit)?)
             }
-            LineKind::Whole { signed } => {
-                let number = if signed {
-                    words.parse::<i64>().map_err(unfit)? as f64
-                } else {
-                    words.parse::<u64>().map_err(unfit)? as f64
-                };
-                within(number)
-                    .then(|| words.to_owned())
-                    .ok_or(Refusal::Unfit)
+            LineKind::Whole { signed: true } => {
+                let number: i64 = words.parse().map_err(unfit)?;
+                within_whole(i128::from(number))
+                    .then_some(SettingValue::Signed(number))
+                    .ok_or(Refusal::Unfit)?
+            }
+            LineKind::Whole { signed: false } => {
+                let number: u64 = words.parse().map_err(unfit)?;
+                within_whole(i128::from(number))
+                    .then_some(SettingValue::Unsigned(number))
+                    .ok_or(Refusal::Unfit)?
             }
             LineKind::Decimal => {
                 let number: f64 = words.parse().map_err(unfit)?;
-                (number.is_finite() && within(number))
-                    .then(|| number.to_string())
-                    .ok_or(Refusal::Unfit)
+                let within = line
+                    .range
+                    .is_none_or(|(least, most)| (least..=most).contains(&number));
+                (number.is_finite() && within)
+                    .then_some(SettingValue::Float(number))
+                    .ok_or(Refusal::Unfit)?
             }
-            LineKind::Text => serde_json::to_string(words).map_err(unfit),
-            LineKind::Other => Err(Refusal::Unfit),
-        }
+            LineKind::Text => SettingValue::Text(Box::from(words)),
+            LineKind::Other => return Err(Refusal::Unfit),
+        };
+        Ok(value)
     }
 
     /// Gives `name` the value the words `words` say, in the session of the host, at once: the
     /// answer comes later and updates its line. Refused now when the name, the line or the words
-    /// do not fit; never waits.
+    /// do not fit; never waits. A value given while another of its line is in flight waits in the
+    /// place of its line, the last one replacing the one before, with no allocation (a scalar): the
+    /// call is written only when it is sent.
     pub(crate) fn set(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
         let key = self.settable_line(name)?;
-        let value = self.value_json(key, words)?;
-        let args = serde_json::json!({"name": name, "value": value}).to_string();
-        self.send(key, Waiting::Write(args));
+        let value = self.value_of_words(key, words)?;
+        self.send(key, Waiting::Write(value));
         Ok(())
     }
 
@@ -779,7 +839,7 @@ impl EngineSettings {
         line.in_flight = true;
         let (set, clear) = line.writes.commands();
         let (name, args) = match what {
-            Waiting::Write(args) => (set, args),
+            Waiting::Write(value) => (set, write_args(line, &value)),
             Waiting::Clear => (
                 clear,
                 serde_json::json!({"names": [&*line.name]}).to_string(),
@@ -791,6 +851,12 @@ impl EngineSettings {
     /// Calls `name` with `args` for `asked`, at the next look of the link ([`Self::serve`]).
     fn call(&mut self, name: &'static str, args: String, asked: Asked) {
         self.outbox.push_back((name, args, asked));
+    }
+
+    /// Sends the calls the window asked since the last look, and nothing else: what a gesture does
+    /// in its turn, the answers read at the wake that follows.
+    pub(crate) fn send_calls(&mut self, link: &mut EngineHostLink) {
+        self.flush(link);
     }
 
     /// Sends the calls waiting: an answer ready now is read at once (and what it asks is sent in
@@ -835,6 +901,8 @@ impl EngineSettings {
         self.take_follows();
         self.read_events(link);
         self.flush(link);
+        // The end of the host, whatever drops its link, waited for as long as its close.
+        link.bound_stop(self.stop_bound_now());
         before != (self.version, self.seen)
     }
 
@@ -862,7 +930,9 @@ impl EngineSettings {
         let mut lost = false;
         // Only `setting.changed` carries a value: the other topics' words read as none.
         let changed = link.changed_topic();
-        while let Some(read) = link.read_events() {
+        let limit =
+            usize::try_from(self.followed.engine_host.now().events_per_read).unwrap_or(usize::MAX);
+        while let Some(read) = link.read_events(limit) {
             lost |= !read.gaps.is_empty();
             // Read until a page holds neither an event nor a loss.
             if read.events.is_empty() && read.gaps.is_empty() {
@@ -943,11 +1013,12 @@ impl EngineSettings {
                 }
             }
             Asked::Write(key) => {
-                // The window learns the outcome of its write, moved or not; a refusal is said.
-                self.version += 1;
+                // The line moves when its value or its mark moved ([`Self::take_state`]); a
+                // refusal is said, and the window reads its line again.
                 if let Some(error) = &envelope.error {
                     let name = self.line_name(key.0).into();
                     self.refused.push((name, error.to_string().into()));
+                    self.version += 1;
                 }
                 if let Some(written) = envelope.result_as::<Written>() {
                     self.take_state(key, &written.state);
@@ -1021,6 +1092,25 @@ impl EngineSettings {
     }
 }
 
+/// The arguments of `setting.set` (or `setting.user.set`) that give `line` the value `value`, in
+/// JSON, written when the call is sent: a choice by the name of its variant, a text quoted.
+fn write_args(line: &Line, value: &SettingValue) -> String {
+    let words = match value {
+        SettingValue::Bool(on) => on.to_string(),
+        SettingValue::Signed(number) => number.to_string(),
+        SettingValue::Unsigned(number) => number.to_string(),
+        SettingValue::Float(number) => number.to_string(),
+        SettingValue::Choice(rank) => line
+            .choices
+            .get(usize::from(*rank))
+            .and_then(|choice| serde_json::to_string(choice).ok())
+            .unwrap_or_default(),
+        SettingValue::Text(text) => serde_json::to_string(&**text).unwrap_or_default(),
+        _ => String::new(),
+    };
+    serde_json::json!({"name": &*line.name, "value": words}).to_string()
+}
+
 /// The line of the setting `name`, from `entry`, its schema: kind, bounds, choices, sentence, and
 /// whether the window writes it.
 fn line_of(name: &str, entry: &serde_json::Value) -> Line {
@@ -1038,19 +1128,30 @@ fn line_of(name: &str, entry: &serde_json::Value) -> Line {
             .and_then(Value::as_str)
     };
     let number = |key: &str| shape.get(key).and_then(Value::as_f64);
-    let choices: Box<[&'static str]> = shape
+    let named: Vec<&str> = shape
         .get("enum")
         .and_then(Value::as_array)
-        .map(|names| {
-            names
-                .iter()
-                .filter_map(Value::as_str)
-                .map(interned)
-                .collect()
-        })
+        .map(|names| names.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    let kind = if !choices.is_empty() {
-        LineKind::Choice
+    // The names of its choices from the declaration of its set, in the order of their ranks, when
+    // they are the schema's: words that live as long as the program, never a copy kept for ever.
+    let choices: Box<[&'static str]> = static_choices(name)
+        .filter(|variants| {
+            variants.len() == named.len()
+                && variants
+                    .iter()
+                    .zip(&named)
+                    .all(|(variant, named)| variant.name == *named)
+        })
+        .map(|variants| variants.iter().map(|variant| variant.name).collect())
+        .unwrap_or_default();
+    let kind = if !named.is_empty() {
+        // A choice the editor links no declaration of is read, not set.
+        if choices.is_empty() {
+            LineKind::Other
+        } else {
+            LineKind::Choice
+        }
     } else {
         // A rate (`x-t3dd-kind: rate`, a whole number or a fraction) is read, not set: its first
         // form is not its value.
@@ -1066,6 +1167,17 @@ fn line_of(name: &str, entry: &serde_json::Value) -> Line {
         }
     };
     let range = match (number("minimum"), number("maximum")) {
+        (Some(least), Some(most)) => Some((least, most)),
+        _ => None,
+    };
+    let whole = |key: &str| {
+        let bound = shape.get(key)?;
+        bound
+            .as_i64()
+            .map(i128::from)
+            .or_else(|| bound.as_u64().map(i128::from))
+    };
+    let whole_range = match (whole("minimum"), whole("maximum")) {
         (Some(least), Some(most)) => Some((least, most)),
         _ => None,
     };
@@ -1087,6 +1199,7 @@ fn line_of(name: &str, entry: &serde_json::Value) -> Line {
         name: Box::from(name),
         kind,
         range,
+        whole_range,
         choices,
         help: Arc::from(
             entry
@@ -1112,23 +1225,48 @@ fn line_of(name: &str, entry: &serde_json::Value) -> Line {
     }
 }
 
-/// The name of a choice of the schema, kept once for the life of the program: the lists of the
-/// window take words that live as long as it (`Select`). Bounded: one word per name of a choice the
-/// engine declares (a few hundred short words), each kept once however many hosts start; taken at
-/// the opening of the window, never at an image.
-fn interned(word: &str) -> &'static str {
-    static WORDS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
-    let mut words = WORDS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    match words.binary_search(&word) {
-        Ok(found) => words[found],
-        Err(at) => {
-            let kept: &'static str = Box::leak(Box::from(word));
-            words.insert(at, kept);
-            kept
+/// The variants of the choice the setting `name` holds, from the static declaration of its set
+/// among the sets the editor links ([`linked_sets`]): names that live as long as the program,
+/// which the lists of the window take (`Select`), never a copy kept for ever. A setting per key
+/// (`name.*.field`) is found by its template. None for a setting whose field the editor does not
+/// read as a choice. The table is made once, at the first schema read, from the declarations.
+fn static_choices(name: &str) -> Option<&'static [t3dd_reflect::VariantDesc]> {
+    static TABLE: std::sync::OnceLock<Vec<(&'static str, &'static [t3dd_reflect::VariantDesc])>> =
+        std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let context = t3dd_settings::DefaultContext {
+            host: t3dd_base::HostKind::Editor,
+            profile: t3dd_base::HostProfile::Development,
+        };
+        let mut table = Vec::new();
+        for set in linked_sets().unwrap_or_default() {
+            let values = (set.new_default)(&context);
+            for setting in set.settings {
+                let [rank] = setting.path else {
+                    continue;
+                };
+                // A setting per key holds its choice as the item of its container.
+                let variants = values.field(*rank as usize).map_or(&[][..], |field| {
+                    let desc = field.type_desc();
+                    match (desc.variants, desc.fields) {
+                        ([], [item]) => item.type_desc().variants,
+                        (variants, _) => variants,
+                    }
+                });
+                if !variants.is_empty() {
+                    table.push((setting.name, variants));
+                }
+            }
         }
-    }
+        table
+    });
+    table.iter().find_map(|(template, variants)| {
+        let found = match template.split_once(".*") {
+            Some((head, tail)) => name.starts_with(head) && name.ends_with(tail),
+            None => *template == name,
+        };
+        found.then_some(*variants)
+    })
 }
 
 /// The category the editor's or the controls' own declaration gives the setting `name`, read from
@@ -1352,6 +1490,7 @@ pub(crate) struct FollowedSets {
     pub(crate) light: Followed<t3dd_controls::variants::LightValues>,
     pub(crate) compact: Followed<t3dd_controls::variants::CompactValues>,
     pub(crate) text: Followed<TextValues>,
+    pub(crate) engine_host: Followed<crate::settings::EngineHostSettings>,
 }
 
 impl FollowedSets {
@@ -1390,6 +1529,7 @@ impl FollowedSets {
             &mut self.light,
             &mut self.compact,
             &mut self.text,
+            &mut self.engine_host,
         ]
     }
 
@@ -1699,11 +1839,54 @@ mod tests {
     /// Every setting of every set the host carries — the modules the editor declares among them —
     /// has its line in the window; a setting with keys, one per key at least. Fault caught: a set of
     /// `gpu`, `input` or `link` forgotten (taken from the time 1 of the calibrator).
+    /// Every choice of the schema of the host is a choice of the window, its names those of the
+    /// static declaration of its set: none read only for want of a name, none kept by a copy for
+    /// ever. Fault caught: a choice the editor finds no declaration of, its line no longer set.
+    #[test]
+    fn every_choice_of_the_schema_is_a_choice_of_the_window_by_its_declared_names() {
+        let mut turn = host_turn();
+        let (settings, mut link) = turn.settings();
+        let Some(envelope) = link.call(SCHEMA_CALL.0, SCHEMA_CALL.1).ready() else {
+            panic!("the schema comes at once");
+        };
+        let Some(schema) = envelope.result_as::<SchemaResult>() else {
+            panic!("a schema");
+        };
+        let document: serde_json::Value = match serde_json::from_str(&schema.schema) {
+            Ok(document) => document,
+            Err(error) => panic!("{error}"),
+        };
+        let Some(defs) = document.get("$defs").and_then(serde_json::Value::as_object) else {
+            panic!("settings defined");
+        };
+        let mut choices = 0;
+        let mut not_set = Vec::new();
+        for (name, entry) in defs {
+            let shape = entry
+                .get("anyOf")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|forms| forms.first())
+                .unwrap_or(entry);
+            if shape.get("enum").is_none() {
+                continue;
+            }
+            choices += 1;
+            if settings.key(name).and_then(|key| settings.kind(key)) != Some(LineKind::Choice) {
+                not_set.push(name.clone());
+            }
+        }
+        assert!(choices > 20, "{choices}");
+        assert!(
+            not_set.is_empty(),
+            "choices the window does not set: {not_set:?}"
+        );
+    }
+
     #[test]
     fn the_settings_window_shows_every_set_its_modules_declare() {
         let mut turn = host_turn();
         let (settings, _link) = turn.settings();
-        let sets = match carried_sets() {
+        let sets = match linked_sets() {
             Ok(sets) => sets,
             Err(message) => panic!("{message}"),
         };
@@ -1869,6 +2052,126 @@ mod tests {
         });
         assert_eq!(counted.count_total, 0, "the answer allocated");
         assert_eq!(settings.value(key), Some(&SettingValue::Unsigned(321)));
+    }
+
+    /// The end of the host is waited for as long as the host holds its budget and the margin of
+    /// the editor: those the command line gives, the budget as the host resolves it (its schema and
+    /// its value waited for when the editor stops it before they came), then values written after
+    /// the start; the bound of a close, of a host started again, and of a link dropped.
+    /// Fault caught: the bound read from the command line or the schema alone, a budget or a margin
+    /// written by the session left out; the schema of the window read without the right to read,
+    /// its lines never made.
+    #[test]
+    fn the_end_of_the_host_is_waited_for_as_long_as_the_host_holds() {
+        let mut turn = host_turn();
+        let folder = turn.alone();
+        let given = host_words(&[
+            ("editor.engine_host.stop_margin_ms", String::from("5123")),
+            (STOP_BUDGET, String::from("7321")),
+        ]);
+        let (mut link, served) = match folder.start(&given) {
+            Ok(joined) => joined,
+            Err(why) => panic!("the host starts: {why}"),
+        };
+        let mut settings = EngineSettings::of_host(served.follows);
+        // Stopped at once, before its schema came to the window: waited for.
+        assert!(settings.schema_pending());
+        assert_eq!(
+            settings.stop_wait(Some(&mut link), PATIENCE),
+            std::time::Duration::from_millis(5_123 + 7_321),
+            "the budget the host resolves, the margin of the command line"
+        );
+        assert_eq!(settings.unreadable(), None, "the schema is read");
+        assert!(settings.len() > 0, "its lines made");
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        assert_eq!(
+            settings.set("editor.engine_host.stop_margin_ms", "1234"),
+            Ok(())
+        );
+        assert_eq!(settings.set(STOP_BUDGET, "2345"), Ok(()));
+        let wanted = std::time::Duration::from_millis(1_234 + 2_345);
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
+            !settings.waits() && settings.stop_bound_now() == wanted
+        }));
+        assert_eq!(settings.stop_wait(Some(&mut link), PATIENCE), wanted);
+        assert_eq!(
+            link.stop_bound(),
+            Some(wanted),
+            "a link dropped waits as long"
+        );
+        link.stop();
+    }
+
+    /// A whole number is checked against its bounds whole: one past a bound a decimal does not hold
+    /// exactly (2^53 + 1) is refused, the bound itself taken. Fault caught: the words and the bounds
+    /// compared as decimals, the number past the bound rounded onto it and sent.
+    #[test]
+    fn a_whole_number_past_its_bound_is_refused_exactly() {
+        let mut settings = EngineSettings::without_host(String::new());
+        let schema = schema_of(
+            r#"{"$defs": {"test.count": {"type": "integer", "minimum": 0, "maximum": 9007199254740992}}}"#,
+        );
+        let Ok(schema) = schema else {
+            panic!("a schema");
+        };
+        settings.install(schema);
+        let Some(key) = settings.key("test.count") else {
+            panic!("a line");
+        };
+        assert_eq!(
+            settings.value_of_words(key, "9007199254740992"),
+            Ok(SettingValue::Unsigned(9_007_199_254_740_992))
+        );
+        assert_eq!(
+            settings.value_of_words(key, "9007199254740993"),
+            Err(Refusal::Unfit)
+        );
+    }
+
+    /// A write the host answers with the value and the mark its line already shows moves nothing:
+    /// the window is not redrawn for it (D16). Fault caught: every answer of a write counted as a
+    /// change.
+    #[test]
+    fn a_write_that_moves_nothing_leaves_the_window_still() {
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        let name = "history.max_steps";
+        assert_eq!(settings.set(name, "321"), Ok(()));
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        let version = settings.version();
+        assert_eq!(settings.set(name, "321"), Ok(()));
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        assert_eq!(
+            settings.version(),
+            version,
+            "the same value moved the window"
+        );
+    }
+
+    /// A value given while another of its line is in flight waits in the place of its line with no
+    /// allocation, the last one replacing the one before; its call is written when it is sent, at
+    /// the answer of the one in flight. Fault caught: the arguments of a call written at each
+    /// gesture of a drag, a text allocated per value given.
+    #[test]
+    fn a_value_given_while_another_is_in_flight_waits_without_allocating() {
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        let name = "history.max_steps";
+        let Some(key) = settings.key(name) else {
+            panic!("{name} has a line");
+        };
+        assert_eq!(settings.set(name, "321"), Ok(()));
+        settings.send_calls(&mut link);
+        let counted = allocation_counter::measure(|| {
+            assert_eq!(settings.set(name, "400"), Ok(()));
+            assert_eq!(settings.set(name, "500"), Ok(()));
+        });
+        assert_eq!(counted.count_total, 0, "a value waiting allocated");
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
+            !settings.waits() && settings.value(key) == Some(&SettingValue::Unsigned(500))
+        }));
     }
 
     /// A write never waits for its answer: the host busy for [`SLOW_HOST_MS`] (the lot of

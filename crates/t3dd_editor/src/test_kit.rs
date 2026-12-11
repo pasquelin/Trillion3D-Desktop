@@ -253,7 +253,7 @@ impl TestFolder {
     > {
         crate::engine_host::HostStart::begin(
             crate::engine_host::arguments(&self.project(), given, &self.facts()),
-            PATIENCE,
+            (PATIENCE, PATIENCE),
             &crate::engine_settings::FOLLOWED,
             crate::engine_host::HostWake::new(),
         )

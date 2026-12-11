@@ -296,9 +296,13 @@ pub(crate) fn begin_host(
     wake: std::sync::Arc<crate::engine_host::HostWake>,
 ) -> crate::engine_host::HostStart {
     let given = crate::engine_settings::host_words(&options.given);
+    // The stop of a host not joined yet, or joined late, is waited for within the same bound as
+    // the one of a host that serves: the budget of the host before it answers (its declared
+    // default) and the margin the command line gives, else its declared default.
+    let stop = crate::engine_host::stop_bound((None, Some(options.host_stop_margin_ms())));
     crate::engine_host::HostStart::begin(
         crate::engine_host::arguments(project, &given, more),
-        options.host_wait(),
+        (options.host_wait(), stop),
         &crate::engine_settings::FOLLOWED,
         wake,
     )
@@ -4928,10 +4932,11 @@ impl Running {
             None => self.session.settings.reset(&name),
         };
         match sent {
-            // Sent in the same turn: the host answers at a wake.
+            // Sent in the same turn, nothing else read: the host answers at a wake. A value given
+            // while one of its line is in flight waits in its line, sent at its answer.
             Ok(()) => {
-                if self.serve_settings() {
-                    self.woken = true;
+                if let Some(link) = self.host_link.as_mut() {
+                    self.session.settings.send_calls(link);
                 }
             }
             // Refused before it was sent: said in the log, never in silence.
@@ -7012,10 +7017,10 @@ impl App {
             // `editor.engine_host.restart_wait_factor` times the bound of its stop: the next one
             // starts only once none runs; one that does not stop leaves the editor without a host,
             // said as a start that failed.
-            let bound = crate::engine_host::stop_bound((
-                settings.stop_budget_ms(),
-                Some(self.options.host_stop_margin_ms()),
-            )) * self.options.host_restart_factor();
+            let mut settings = settings;
+            let mut host_link = host_link;
+            let bound = settings.stop_wait(host_link.as_mut(), self.options.host_wait())
+                * settings.followed().engine_host.now().restart_wait_factor;
             eprintln!(
                 "t3dd-editor: waiting at most {} ms for the end of the host of the engine before another starts on {}",
                 bound.as_millis(),
@@ -7026,6 +7031,12 @@ impl App {
             ));
             let ended = host_link.is_none_or(|link| link.stop_within(bound))
                 && host_end.is_none_or(|end| end.bounded(bound).finish());
+            if !ended {
+                self.events.fact(format_args!(
+                    "the host of the engine did not end within {} ms: left to the end of the program",
+                    bound.as_millis()
+                ));
+            }
             let project = self.options.project.clone();
             let wake = crate::engine_host::HostWake::new();
             let proxy = self.proxy.clone();
@@ -10135,17 +10146,24 @@ impl App {
         }
         // The host of the engine stopped in its order: what the files of the person wait for is
         // written before it returns (`engine.stop.user_files_budget_ms`).
-        let bound = crate::engine_host::stop_bound((
-            running.session.settings.stop_budget_ms(),
-            Some(self.options.host_stop_margin_ms()),
-        ));
-        if let Some(link) = running.host_link.take() {
-            let _ended = link.stop_within(bound);
-        }
+        let bound = running
+            .session
+            .settings
+            .stop_wait(running.host_link.as_mut(), self.options.host_wait());
+        let mut ended = running
+            .host_link
+            .take()
+            .is_none_or(|link| link.stop_within(bound));
         // A host that was still starting when the editor stopped waiting for it ends too, within
         // the same bound.
         if let Some(end) = running.host_end.take() {
-            let _ended = end.bounded(bound).finish();
+            ended &= end.bounded(bound).finish();
+        }
+        if !ended {
+            running.events.fact(format_args!(
+                "the host of the engine did not end within {} ms: left to the end of the program",
+                bound.as_millis()
+            ));
         }
         if self.self_test.is_some() && !self.self_test_passed && self.failure.is_none() {
             let message = "self-test: ended before its last step".to_owned();

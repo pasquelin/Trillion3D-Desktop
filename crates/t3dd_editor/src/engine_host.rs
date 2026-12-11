@@ -48,10 +48,6 @@ pub(crate) const FOLLOWED_TOPICS: [&str; 3] = [
 /// The topic whose events carry the value of a setting changed.
 const SETTING_CHANGED_TOPIC: &str = "setting.changed";
 
-/// Fixed (structure): the events one read of the subscription takes at most; what is left is read
-/// at the next turn of the reading, in the same wake.
-pub(crate) const EVENTS_PER_READ: usize = 64;
-
 /// The module `gpu`, for its declarations alone: no realization, the editor opens no device
 /// through it.
 static GPU_MODULE: t3dd_gpu::GpuModule = t3dd_gpu::GpuModule::new(&[], None);
@@ -181,6 +177,8 @@ pub(crate) struct HostWake {
     raised: AtomicBool,
     /// What a wake calls: an event of the loop of the window.
     target: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// The thread that waits for a wake outside of the loop ([`Self::wait_raised`]), woken too.
+    waiter: arc_swap::ArcSwapOption<std::thread::Thread>,
 }
 
 impl HostWake {
@@ -189,6 +187,7 @@ impl HostWake {
         Arc::new(Self {
             raised: AtomicBool::new(false),
             target: OnceLock::new(),
+            waiter: arc_swap::ArcSwapOption::empty(),
         })
     }
 
@@ -207,6 +206,32 @@ impl HostWake {
         {
             target();
         }
+        if let Some(waiter) = &*self.waiter.load() {
+            waiter.unpark();
+        }
+    }
+
+    /// Waits, asleep, until a wake raises the permit or `until` comes; whether it is raised. What
+    /// the editor does outside of its loop, when it needs an answer before it goes on (the budget
+    /// of the stop of its host, before it stops it): never at an image.
+    fn wait_raised(&self, until: std::time::Instant) -> bool {
+        // Known before the permit is read: a wake given after the read unparks it, and its unpark
+        // is kept if it comes before the park.
+        self.waiter.store(Some(Arc::new(std::thread::current())));
+        let raised = loop {
+            if self.raised.load(Ordering::Acquire) {
+                break true;
+            }
+            let Some(left) = until
+                .checked_duration_since(std::time::Instant::now())
+                .filter(|left| !left.is_zero())
+            else {
+                break false;
+            };
+            std::thread::park_timeout(left);
+        };
+        self.waiter.store(None);
+        raised
     }
 
     /// Lowers the permit before a read: a wake given from now on calls the target again.
@@ -244,6 +269,9 @@ pub(crate) struct HostStart {
     ready: Receiver<Result<Served, String>>,
     end: Option<HostEnd>,
     wake: Arc<HostWake>,
+    /// How long its stop is waited for ([`stop_bound`]), whatever ends it: a close, a launch that
+    /// stops early, a wait that ran out.
+    stop_wait: Duration,
 }
 
 /// Why the editor has no host, and the end of a host still starting when the wait for it ran
@@ -307,9 +335,9 @@ impl HostEnd {
 }
 
 /// The longest the end of a host is waited for: its budget for the files of the person
-/// (`engine.stop.user_files_budget_ms`, as the window read it, else its declared default), and
-/// `editor.engine_host.stop_margin_ms` for the rest of its stop (as the command line gives it,
-/// else its declared default). A write of the file of the player is never cut.
+/// (`engine.stop.user_files_budget_ms`), and `editor.engine_host.stop_margin_ms` for the rest of
+/// its stop, as the host holds them ([`crate::engine_settings::EngineSettings::stop_wait`]), else
+/// their declared defaults. A write of the file of the player is never cut.
 pub(crate) fn stop_bound((budget_ms, margin_ms): (Option<u32>, Option<u32>)) -> Duration {
     let budget =
         budget_ms.unwrap_or(t3dd_engine::settings::foundation::DEFAULT_STOP_USER_FILES_BUDGET_MS);
@@ -362,7 +390,7 @@ impl HostStart {
     /// the editor opens. At the opening: it allocates.
     pub(crate) fn begin(
         arguments: Vec<String>,
-        bound: Duration,
+        (bound, stop_wait): (Duration, Duration),
         follow: &'static [(
             &'static SettingSetDecl,
             &'static t3dd_reflect::TypeDesc,
@@ -415,9 +443,10 @@ impl HostStart {
                 stop: Some(stop),
                 thread,
                 done,
-                bound: bound + stop_bound((None, None)),
+                bound: bound + stop_wait,
             }),
             wake,
+            stop_wait,
         }
     }
 
@@ -440,7 +469,7 @@ impl HostStart {
                 let mut end = self.end.take();
                 if let Some(end) = end.as_mut() {
                     end.tell();
-                    end.bound = stop_bound((None, None));
+                    end.bound = self.stop_wait;
                 }
                 return Err(Absent {
                     why: format!(
@@ -456,7 +485,7 @@ impl HostStart {
             Arc::clone(&self.wake),
             self.end.take().map(|mut end| {
                 // Serving: its stop alone is waited for.
-                end.bound = stop_bound((None, None));
+                end.bound = self.stop_wait;
                 end
             }),
         )
@@ -518,7 +547,9 @@ fn serve_the_editor(
     }));
     // The schema (some hundreds of kilobytes) read and its lines made here, after the editor was
     // told the host serves: never on the way to its first image.
-    let read = local_source(&commands, Grants::NONE).and_then(|mut source| {
+    // A source that reads, and nothing else: the schema and the budget of the stop.
+    let reads = Grants::NONE.grant(t3dd_command::Effect::Observe);
+    let read = local_source(&commands, reads).and_then(|mut source| {
         let read = crate::engine_settings::read_schema(&commands, &mut source);
         commands.end_source(&mut source);
         read
@@ -673,6 +704,11 @@ impl EngineHostLink {
         self.wake.lower();
     }
 
+    /// Waits, asleep, until the host wakes the link or `until` comes; whether it woke it.
+    pub(crate) fn wait_wake(&self, until: std::time::Instant) -> bool {
+        self.wake.wait_raised(until)
+    }
+
     /// The next answer of a call of the window in the outbound queue; the answers of another
     /// source (none: the window is the one endpoint of the host) are dropped.
     pub(crate) fn next_answer(&self) -> Option<Box<Envelope>> {
@@ -691,6 +727,18 @@ impl EngineHostLink {
     }
 
     /// The lines the thread of the host made from the schema, once they came; asked once.
+    /// The schema the thread of the host reads, waited for at most `wait` when it has not come:
+    /// what the editor needs before it stops its host at once (the budget of its stop). Blocks the
+    /// calling thread, never at an image: before a host started again, or at the close.
+    pub(crate) fn wait_schema(
+        &mut self,
+        wait: Duration,
+    ) -> Option<Result<crate::engine_settings::Schema, String>> {
+        let read = self.schema.as_ref()?.recv_timeout(wait).ok()?;
+        self.schema = None;
+        Some(read)
+    }
+
     pub(crate) fn take_schema(&mut self) -> Option<Result<crate::engine_settings::Schema, String>> {
         let read = self.schema.as_ref()?.try_recv().ok()?;
         self.schema = None;
@@ -711,11 +759,27 @@ impl EngineHostLink {
 
     /// The events of the followed topics sorted since the last read; `None` without a
     /// subscription, or once the subscription is gone.
-    pub(crate) fn read_events(&self) -> Option<EventsRead> {
+    /// At most `limit` events (`editor.engine_host.events_per_read`).
+    pub(crate) fn read_events(&self, limit: usize) -> Option<EventsRead> {
         let subscription = self.subscription?;
         self.commands
-            .read_subscription(self.source.id(), subscription, EVENTS_PER_READ)
+            .read_subscription(self.source.id(), subscription, limit)
             .ok()
+    }
+
+    /// The end of the host this link owns, waited for within `bound` when the link goes
+    /// ([`crate::engine_settings::EngineSettings::stop_wait`]): what its budget and the margin of
+    /// the editor say as the host holds them.
+    pub(crate) fn bound_stop(&mut self, bound: Duration) {
+        if let Some(end) = self.ending.as_mut() {
+            end.bound = bound;
+        }
+    }
+
+    /// How long the end of the host is waited for when the link goes.
+    #[cfg(test)]
+    pub(crate) fn stop_bound(&self) -> Option<Duration> {
+        self.ending.as_ref().map(|end| end.bound)
     }
 
     /// [`Self::stop`], the end of the host this link owns waited for within `bound` (a multiple of
@@ -929,7 +993,7 @@ mod tests {
         let missing = folder.project().join("no-such-folder");
         let refused = HostStart::begin(
             arguments(&missing, &[], &folder.facts()),
-            PATIENCE,
+            (PATIENCE, PATIENCE),
             &crate::engine_settings::FOLLOWED,
             HostWake::new(),
         )
@@ -951,7 +1015,7 @@ mod tests {
         let start = || {
             HostStart::begin(
                 arguments(&folder.project(), &[], &folder.facts()),
-                PATIENCE,
+                (PATIENCE, PATIENCE),
                 &crate::engine_settings::FOLLOWED,
                 HostWake::new(),
             )

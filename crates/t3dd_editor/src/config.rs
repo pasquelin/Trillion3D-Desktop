@@ -4306,7 +4306,7 @@ mod tests {
         }
         // At least one name per setting without keys of the sets inscribed: none is lost before
         // the window reads them.
-        let carried = match crate::engine_settings::carried_sets() {
+        let carried = match crate::engine_settings::linked_sets() {
             Ok(carried) => carried,
             Err(message) => panic!("{message}"),
         };

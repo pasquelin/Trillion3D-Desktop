@@ -262,10 +262,14 @@ input, the window, the presentation, the link), which it declares without runnin
 waits for it before its first image, at most `editor.engine_host.start_wait_ms` (`--host-wait <ms>`,
 default 10 000). At its close, the editor waits for the stop of its host at most the budget the
 host keeps for the files of the person (`engine.stop.user_files_budget_ms`) and a margin
-(`editor.engine_host.stop_margin_ms`, `--host-stop-margin <ms>`, default 2 000). Started again on
-another project, the editor first says it waits for the end of the host before, at most
-`editor.engine_host.restart_wait_factor` times that bound (`--host-restart-factor <n>`, default 4);
-a host that does not stop leaves the editor without a host, said as a start refused. A host that
+(`editor.engine_host.stop_margin_ms`, `--host-stop-margin <ms>`, default 2 000), both as the host
+holds them when the editor waits: a value the person's file or the window gives counts, the command
+line before them. Started again on another project, the editor first says it waits for the end of
+the host before, at most `editor.engine_host.restart_wait_factor` times that bound
+(`--host-restart-factor <n>`, default 4); a host that does not stop leaves the editor without a
+host, said as a start refused. A host not ended within its bound is left to the end of the program,
+and the journal of the editor says so. The window of settings reads the events of the settings
+changed at most `editor.engine_host.events_per_read` at once (default 64). A host that
 cannot start, or that takes longer, leaves the editor open on the
 defaults of its settings: the window of settings then says, at the head of its first page, that the
 engine did not start, and why.

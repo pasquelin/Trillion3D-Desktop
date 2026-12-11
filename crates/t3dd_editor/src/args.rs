@@ -336,21 +336,13 @@ impl Options {
             .unwrap_or(default)
     }
 
-    /// The margin of the stop of the host of the engine, in milliseconds
-    /// (`editor.engine_host.stop_margin_ms`).
+    /// The margin of the stop of the host of the engine, in milliseconds, as the command line gives
+    /// it, else its declared default (`editor.engine_host.stop_margin_ms`): what bounds the end of
+    /// a host before it answered; once it answered, the editor reads the margin the host holds.
     pub(crate) fn host_stop_margin_ms(&self) -> u32 {
         self.given_number(
             "editor.engine_host.stop_margin_ms",
             crate::settings::EngineHostSettings::STOP_MARGIN_MS_DEFAULT,
-        )
-    }
-
-    /// How many times its budget of stop the editor waits for the host it stops to start another
-    /// (`editor.engine_host.restart_wait_factor`).
-    pub(crate) fn host_restart_factor(&self) -> u32 {
-        self.given_number(
-            "editor.engine_host.restart_wait_factor",
-            crate::settings::EngineHostSettings::RESTART_WAIT_FACTOR_DEFAULT,
         )
     }
 

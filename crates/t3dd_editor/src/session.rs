@@ -639,30 +639,33 @@ impl Session {
     /// whether anything moved. The lines of example that show a setting show it, and « Text size »
     /// the scale of the text the host holds, once it moved: the host is the one source.
     pub(crate) fn serve_settings(&mut self, link: &mut crate::engine_host::EngineHostLink) -> bool {
-        if !self.settings.serve(link) {
-            return false;
+        let moved = self.settings.serve(link);
+        // The scale shown again even for a write that left it where it was: a comparison, and a
+        // write of the line only when it says another value.
+        let realigned = self.text_size_follows();
+        if moved {
+            self.samples.mirror(&self.settings);
         }
-        self.text_size_follows();
-        self.samples.mirror(&self.settings);
-        true
+        moved || realigned
     }
 
     /// The line « Text size » shows the scale of the text the host holds, after any answer or
     /// change read: written by its name alone (the window sends it, as a command does), the scale
     /// is the host's alone, and the two lines never say two values.
-    fn text_size_follows(&mut self) {
+    fn text_size_follows(&mut self) -> bool {
         let scale = self.settings.text().scale;
         let Some(rank) = Samples::text_size() else {
-            return;
+            return false;
         };
         let shown = crate::sample_data::Value::Number(f64::from(scale));
         if self.samples.value(rank) == Some(&shown) {
-            return;
+            return false;
         }
         // The scale as the line holds its bounds, widened from the host's: the shortest words
         // that give that number back.
         let set = self.samples.set(rank, &f64::from(scale).to_string());
         debug_assert!(set.is_ok(), "the line has the bounds of the setting");
+        true
     }
 }
 

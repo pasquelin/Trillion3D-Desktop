@@ -529,7 +529,7 @@ fn argument<'a>(attribute: &'a str, head: &str, key: &str) -> Option<&'a str> {
 
 #[test]
 fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
-    let carried = match crate::engine_settings::carried_sets() {
+    let carried = match crate::engine_settings::linked_sets() {
         Ok(carried) => carried,
         Err(message) => panic!("{message}"),
     };
@@ -584,7 +584,7 @@ fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
     assert!(
         missing.is_empty(),
         "sets of the engine the host of the editor neither carries nor leaves out with a reason \
-         (engine_settings::carried_sets, engine_settings::LEFT_OUT): {missing:?}"
+         (engine_settings::linked_sets, engine_settings::LEFT_OUT): {missing:?}"
     );
     // Each set left out is still declared: one inscribed since leaves the list.
     for (left, _) in crate::engine_settings::LEFT_OUT {
