@@ -2392,10 +2392,13 @@ impl Running {
                         bounds,
                         page,
                     );
-                    if let Some(name) = self.config_press.take()
-                        && !config.press(&name, (&self.text, &self.inputs.look), &self.session)
-                    {
-                        eprintln!("t3dd-editor: --open: no line {name} shown whole on the page");
+                    if let Some(name) = self.config_press.take() {
+                        // Kept until the schema of the host came, then pressed again.
+                        self.config_press = config.press_when_ready(
+                            name,
+                            (&self.text, &self.inputs.look),
+                            &self.session,
+                        );
                     }
                     self.config = Some(config);
                 }
@@ -4647,20 +4650,27 @@ impl Running {
     /// The window of settings opened before the schema of the host came makes its lines again
     /// once it came (or says it could not be read), what waits in it kept.
     fn follow_schema(&mut self) {
+        // Not under a text being typed: made again once its edit ends, the focus kept meanwhile.
         if !self
             .config
             .as_ref()
-            .is_some_and(|config| config.schema_moved(&self.session))
+            .is_some_and(|config| config.schema_moved(&self.session) && !config.typing())
         {
             return;
         }
         let bounds = self.settings_bounds();
         if let Some(config) = self.config.take() {
-            self.config = Some(config.in_language(
+            let mut config = config.in_language(
                 &self.session,
                 (self.language, &self.inputs.look, &self.text),
                 bounds,
-            ));
+            );
+            // A line `--open` names, waiting for the lines of the engine.
+            if let Some(name) = self.config_press.take() {
+                self.config_press =
+                    config.press_when_ready(name, (&self.text, &self.inputs.look), &self.session);
+            }
+            self.config = Some(config);
         }
         if let Some(pane) = self.settings_pane.as_mut() {
             pane.stale = true;
@@ -7001,7 +7011,7 @@ impl App {
             // The first host waited for until it ended, within the budget of its stop: the next
             // one starts once none runs.
             if let Some(link) = host_link {
-                link.stop_within(settings.stop_bounds());
+                link.stop_until_ended();
             }
             drop(host_end);
             let project = self.options.project.clone();
@@ -7026,13 +7036,15 @@ impl App {
         };
         let language = self.options.language.unwrap_or_else(Language::of_system);
         window.set_title(TITLE.text(language));
-        // The state first, then the size: a window that leaves the state it filled the screen in
-        // takes back the size set.
-        window.set_maximized(!self.options.size_given && !self.options.self_test);
-        let requested = window.request_inner_size(LogicalSize::new(
+        // The size first, then the state: the size set stays the standard frame the window takes
+        // back once it leaves the state it filled the screen in (a size asked after would undo
+        // that state: winit 0.30 sets the size of the content under macOS, and clears the state
+        // under Windows).
+        let _requested = window.request_inner_size(LogicalSize::new(
             self.options.width_points,
             self.options.height_points,
         ));
+        window.set_maximized(!self.options.size_given && !self.options.self_test);
         let fonts = opening::Fonts {
             font: self.options.font.clone(),
             values: settings.text().clone(),
@@ -7054,7 +7066,7 @@ impl App {
             Duration::from_millis(present.close_wait_ms),
             Duration::from_micros(present.busy_wait_most_us),
         );
-        let extent = extent_of(requested.unwrap_or_else(|| window.inner_size()))
+        let extent = extent_of(window.inner_size())
             .ok_or_else(|| "the window opened without a size".to_owned())?;
         let largest_pixels = event_loop
             .available_monitors()
@@ -10098,7 +10110,10 @@ impl App {
         // The host of the engine stopped in its order: what the files of the person wait for is
         // written before it returns (`engine.stop.user_files_budget_ms`).
         if let Some(link) = running.host_link.take() {
-            link.stop_within(running.session.settings.stop_bounds());
+            link.stop_within((
+                running.session.settings.stop_budget_ms(),
+                Some(self.options.host_stop_margin_ms()),
+            ));
         }
         // A host that was still starting when the editor stopped waiting for it ends too.
         drop(running.host_end.take());

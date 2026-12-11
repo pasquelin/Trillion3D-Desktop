@@ -172,33 +172,40 @@ pub(crate) const PROJECT_VALUE: (&str, t3dd_settings::SettingValue) = (
 pub(crate) struct TestFolder {
     root: std::path::PathBuf,
     /// The lock of the folder, held while it lives.
-    _held: std::fs::File,
+    held: Option<std::fs::File>,
 }
 
 impl TestFolder {
     /// A folder of its own, its project holding `project_toml` when given.
     pub(crate) fn new(project_toml: Option<&str>) -> Self {
         static FOLDERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "{FOLDER_PREFIX}{}-{}",
+        let name = format!(
+            "{}-{}",
             std::process::id(),
             FOLDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        for made in [root.join("project").join("settings"), root.join("user")] {
+        );
+        // Made under a name no other program removes, held, then given its name at once: a folder
+        // of the tests is never seen without its lock.
+        let making = std::env::temp_dir().join(format!("{MAKING_PREFIX}{name}"));
+        let root = std::env::temp_dir().join(format!("{FOLDER_PREFIX}{name}"));
+        for made in [making.join("project").join("settings"), making.join("user")] {
             if let Err(error) = std::fs::create_dir_all(&made) {
                 panic!("the folder of a test is made: {error}");
             }
         }
         // Held for the life of the folder: no other program of tests removes it meanwhile.
-        let held = std::fs::File::create(root.join(LOCK_FILE)).and_then(|held| {
+        let held = std::fs::File::create(making.join(LOCK_FILE)).and_then(|held| {
             held.try_lock().map_err(std::io::Error::other)?;
             Ok(held)
         });
-        let held = match held {
+        let held = match held.and_then(|held| std::fs::rename(&making, &root).map(|()| held)) {
             Ok(held) => held,
             Err(error) => panic!("the folder of a test is held: {error}"),
         };
-        let folder = Self { root, _held: held };
+        let folder = Self {
+            root,
+            held: Some(held),
+        };
         if let Some(text) = project_toml
             && let Err(error) = std::fs::write(folder.project().join("settings/project.toml"), text)
         {
@@ -263,9 +270,13 @@ fn remove_leftovers() {
         if !name.starts_with(FOLDER_PREFIX) || name.starts_with(&own) {
             continue;
         }
-        // A program of tests still alive holds the lock of each of its folders: never removed.
-        let free = std::fs::File::open(entry.path().join(LOCK_FILE))
-            .is_ok_and(|lock| lock.try_lock().is_ok());
+        // A program of tests still alive holds the lock of each of its folders: never removed. A
+        // folder without its lock is no live program's (a folder is held before it takes its
+        // name). The lock taken is let go before the folder goes (Windows removes no open file).
+        let free = match std::fs::File::open(entry.path().join(LOCK_FILE)) {
+            Ok(lock) => lock.try_lock().is_ok(),
+            Err(_) => true,
+        };
         if free {
             let _removed = std::fs::remove_dir_all(entry.path());
         }
@@ -275,11 +286,16 @@ fn remove_leftovers() {
 /// The file of a folder of a test its program holds locked while it lives.
 const LOCK_FILE: &str = "held";
 
+/// The start of the name of a folder of a test while it is made, before it is held.
+const MAKING_PREFIX: &str = "t3dd-editor-making-";
+
 /// The start of the name of a folder of a test of the host.
 const FOLDER_PREFIX: &str = "t3dd-editor-tests-";
 
 impl Drop for TestFolder {
     fn drop(&mut self) {
+        // The lock let go first: Windows removes no open file.
+        drop(self.held.take());
         let _removed = std::fs::remove_dir_all(&self.root);
     }
 }

@@ -2855,6 +2855,31 @@ impl Config {
         }
     }
 
+    /// Presses the control of the line named `name` ([`Config::press`]), or gives the name back to
+    /// be pressed again once the schema of the host came, when it has not come yet (`--settings
+    /// <page> --open <line>` given before the lines of the engine). A line not shown whole once the
+    /// schema came is said.
+    pub(crate) fn press_when_ready(
+        &mut self,
+        name: String,
+        setup: (&Text, &Look),
+        session: &Session,
+    ) -> Option<String> {
+        if self.press(&name, setup, session) {
+            return None;
+        }
+        if session.settings.schema_pending() {
+            return Some(name);
+        }
+        eprintln!("t3dd-editor: --open: no line {name} shown whole on the page");
+        None
+    }
+
+    /// Whether a text is being typed in a line: the window is not made again under it.
+    pub(crate) fn typing(&self) -> bool {
+        self.typing.is_some()
+    }
+
     /// Presses the control of the line named `name` as the mouse would (its list or its picker
     /// opens); whether the line is shown whole.
     pub(crate) fn press(
@@ -4143,6 +4168,36 @@ mod tests {
         );
         assert!(engine(&config) > 900, "{}", engine(&config));
         assert!(!config.schema_moved(&session));
+    }
+
+    /// A line `--open` names before the schema of the host came is kept, then pressed once the
+    /// window is made again with the lines of the engine. Fault caught: a line of the engine named
+    /// at the opening that is never pressed because its line came late.
+    #[test]
+    fn a_line_named_before_the_schema_is_pressed_once_it_came() {
+        let mut turn = crate::test_kit::host_turn();
+        let mut link = turn.link();
+        let settings = crate::engine_settings::EngineSettings::of_host(turn.follows());
+        let (_host, mut session) = crate::test_kit::opened_on(settings, 0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let name = "editor.tooltip.host";
+        let mut config = window(&session, (&text, &look), PageId::General);
+        let kept = config.press_when_ready(name.to_owned(), (&text, &look), &session);
+        assert_eq!(kept.as_deref(), Some(name), "kept until the schema comes");
+        session.settings.read_schema_now(&mut link);
+        let bounds = Rect::new(0, 0, 3000, 2000);
+        let mut config = config.in_language(&session, (Language::French, &look, &text), bounds);
+        let page = config.rows[row_named(&config, name)].page;
+        config.show_page(page, (&text, &look));
+        let Some(name) = kept else {
+            panic!("kept");
+        };
+        // Pressed: its line shown whole, nothing kept any more.
+        assert_eq!(
+            config.press_when_ready(name, (&text, &look), &session),
+            None
+        );
     }
 
     /// A host of the engine that cannot start leaves the editor open on the declared defaults of

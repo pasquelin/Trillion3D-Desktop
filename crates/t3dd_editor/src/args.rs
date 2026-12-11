@@ -126,6 +126,10 @@ Options:
                      entity by the list and by the view, check every image, then close (exit
                      code 0 if every check passed); the mouse and keys of a person are ignored
                      meanwhile
+  --host-stop-margin <ms>
+                     what the editor waits at its close for the stop of the host of the engine,
+                     besides its budget for the files of the person (the setting
+                     editor.engine_host.stop_margin_ms, default 2000)
   --host-wait <ms>   how long the editor waits at most for the host of the engine before its
                      first image (the setting editor.engine_host.start_wait_ms, default 10000);
                      past it, the editor opens on the defaults and its window of settings says why
@@ -187,6 +191,9 @@ pub(crate) struct Options {
     pub(crate) height_points: f64,
     /// Whether its width or its height was given: else it opens filling the screen.
     pub(crate) size_given: bool,
+    /// Whether the command line gave its width or its height: what [`Options::adopt`] adds to the
+    /// settings, never accumulated from one call to the next.
+    size_on_the_line: bool,
     /// Whether the window opens in the full screen of the system.
     pub(crate) full_screen: bool,
     /// Whether to run the self-test.
@@ -263,7 +270,7 @@ impl Options {
         let followed = settings.followed();
         let size = followed.window_size.now();
         (self.width_points, self.height_points) = (size.width, size.height);
-        self.size_given |= !followed.window.now().open_maximized;
+        self.size_given = self.size_on_the_line || !followed.window.now().open_maximized;
         self.readout_period_ms = followed.readout.now().period_ms;
         // A path the command line gave is kept as it gave it.
         let project = &followed.project.now().path;
@@ -314,6 +321,16 @@ impl Options {
         self.project != self.launch_project()
     }
 
+    /// The margin of the stop of the host of the engine, in milliseconds: as the command line gives
+    /// `editor.engine_host.stop_margin_ms`, the last one given, else its declared default.
+    pub(crate) fn host_stop_margin_ms(&self) -> u32 {
+        self.given
+            .iter()
+            .rfind(|(name, _)| *name == "editor.engine_host.stop_margin_ms")
+            .and_then(|(_, words)| words.parse().ok())
+            .unwrap_or(crate::settings::EngineHostSettings::STOP_MARGIN_MS_DEFAULT)
+    }
+
     /// How long the editor waits for the host of the engine: as the command line gives
     /// `editor.engine_host.start_wait_ms`, else its declared default; read before the host answers.
     pub(crate) fn host_wait(&self) -> std::time::Duration {
@@ -348,6 +365,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         width_points: WindowSizeSettings::WIDTH_DEFAULT,
         height_points: WindowSizeSettings::HEIGHT_DEFAULT,
         size_given: false,
+        size_on_the_line: false,
         full_screen: false,
         self_test: false,
         swarm: crate::settings::EditorSettings::SWARM_DEFAULT,
@@ -507,12 +525,14 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 let range = WindowSizeSettings::WIDTH_RANGE;
                 let width = within(&name, arguments.next(), &range)?;
                 options.size_given = true;
+                options.size_on_the_line = true;
                 options.give("editor.window.default_size_pt.width", width);
             }
             "--height" => {
                 let range = WindowSizeSettings::HEIGHT_RANGE;
                 let height = within(&name, arguments.next(), &range)?;
                 options.size_given = true;
+                options.size_on_the_line = true;
                 options.give("editor.window.default_size_pt.height", height);
             }
             "--font" => {
@@ -533,6 +553,11 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                     .next()
                     .ok_or_else(|| format!("{name} needs a path"))?;
                 return Ok(Parsed::Bundle(PathBuf::from(path)));
+            }
+            "--host-stop-margin" => {
+                let range = crate::settings::EngineHostSettings::STOP_MARGIN_MS_RANGE;
+                let margin = within(&name, arguments.next(), &range)?;
+                options.give("editor.engine_host.stop_margin_ms", margin);
             }
             "--host-wait" => {
                 let range = crate::settings::EngineHostSettings::START_WAIT_MS_RANGE;

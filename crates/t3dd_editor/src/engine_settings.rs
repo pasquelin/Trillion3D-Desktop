@@ -104,9 +104,6 @@ const APPLIED_MODULES: &[&str] = &[
 /// The budget of the stop of the host for the files of the person.
 const STOP_BUDGET: &str = "engine.stop.user_files_budget_ms";
 
-/// The margin of the editor for the rest of the stop of its host.
-const STOP_MARGIN: &str = "editor.engine_host.stop_margin_ms";
-
 /// The source of a value at its default, as the host writes it in a list or a state.
 const DEFAULT_SOURCE: &str = "default";
 
@@ -526,12 +523,18 @@ impl EngineSettings {
     /// The budget of the stop of the host for the files of the person
     /// (`engine.stop.user_files_budget_ms`), and the margin of the editor for the rest of its stop
     /// (`editor.engine_host.stop_margin_ms`), each once the host gave it.
-    pub(crate) fn stop_bounds(&self) -> (Option<u32>, Option<u32>) {
+    pub(crate) fn stop_budget_ms(&self) -> Option<u32> {
         let read = |name: &str| match self.value(self.key(name)?)? {
             SettingValue::Unsigned(value) => u32::try_from(*value).ok(),
             _ => None,
         };
-        (read(STOP_BUDGET), read(STOP_MARGIN))
+        read(STOP_BUDGET)
+    }
+
+    /// Whether a host serves the editor and its schema has not come yet: the lines of the engine
+    /// are still to come.
+    pub(crate) fn schema_pending(&self) -> bool {
+        self.absent.is_none() && self.schema_version == 0
     }
 
     /// How many times the schema came (its lines, or why it could not be read): a window opened
@@ -862,9 +865,6 @@ impl EngineSettings {
         let changed = link.changed_topic();
         while let Some(read) = link.read_events() {
             lost |= !read.gaps.is_empty();
-            // A page shorter than the limit, with no gap, holds the last events sorted: none waits.
-            let last =
-                read.events.len() < crate::engine_host::EVENTS_PER_READ && read.gaps.is_empty();
             if read.events.is_empty() {
                 break;
             }
@@ -875,9 +875,6 @@ impl EngineSettings {
                 {
                     self.changed_by(&event);
                 }
-            }
-            if last {
-                break;
             }
         }
         if lost {
@@ -1551,7 +1548,7 @@ mod tests {
             .filter(|name| !name.starts_with("setting."))
             .filter(|name| !LEFT_OUT.iter().any(|(left, _)| left == *name))
             // A setting the window reads by its name, not a command.
-            .filter(|name| **name != STOP_BUDGET && **name != STOP_MARGIN)
+            .filter(|name| **name != STOP_BUDGET)
             .collect();
         assert!(
             foreign.is_empty(),
@@ -1752,6 +1749,50 @@ mod tests {
 
     /// What another caller writes while the window is open shows in it, by `setting.changed`.
     /// Fault caught: a window that does not follow the other writers.
+    /// A burst of writes of another caller that overflows the events the window follows: the
+    /// window reads them all, or reads the values again, and its line ends on the last value.
+    /// Fault caught: a reading of the events that stops on a short page while events still wait
+    /// (the marks of losses count in its limit), the line left on an old value.
+    #[test]
+    fn a_burst_past_the_ring_of_the_events_ends_on_the_last_value() {
+        let mut turn = host_turn();
+        let (mut window, mut window_link) = turn.settings();
+        let (_agent, mut agent_link) = turn.settings();
+        let name = "editor.log_lines";
+        let Some(key) = window.key(name) else {
+            panic!("{name} has a line");
+        };
+        assert!(window.serve_until(&mut window_link, PATIENCE, |settings| !settings.waits()));
+        let mut asked = Vec::with_capacity(BURST);
+        for rank in 0..BURST {
+            let lines = 10 + rank % 50;
+            let args = serde_json::json!({"name": name, "value": lines.to_string()}).to_string();
+            if let CallTicket::Queued(invocation) = agent_link.call("setting.set", &args) {
+                asked.push(invocation);
+            }
+        }
+        let last = (10 + (BURST - 1) % 50) as u64;
+        let answered = crate::test_kit::until(PATIENCE, || {
+            while let Some(answer) = agent_link.next_answer() {
+                asked.retain(|invocation| *invocation != answer.invocation);
+            }
+            asked.is_empty()
+        });
+        assert!(answered, "the burst is answered");
+        // Its events sorted: read by the window only now, at one wake.
+        std::thread::sleep(Duration::from_millis(SORTED_MS));
+        window.serve(&mut window_link);
+        assert!(window.serve_until(&mut window_link, PATIENCE, |settings| !settings.waits()));
+        assert_eq!(window.value(key), Some(&SettingValue::Unsigned(last)));
+    }
+
+    /// Fixed (structure): a burst of writes past the ring of the events of a topic
+    /// (`event.ring_capacity`, 1 024 by default).
+    const BURST: usize = 1_500;
+
+    /// Fixed (structure): long past the interval the host sorts its events at.
+    const SORTED_MS: u64 = 200;
+
     #[test]
     fn an_agent_write_shows_in_the_open_window() {
         let mut turn = host_turn();

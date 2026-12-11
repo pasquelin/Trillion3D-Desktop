@@ -263,7 +263,8 @@ pub(crate) struct HostEnd {
     thread: Option<std::thread::JoinHandle<()>>,
     /// Disconnected when the body of the thread ends: what its end waits on, woken at once.
     done: Receiver<()>,
-    bound: Duration,
+    /// None: waited for until it ends.
+    bound: Option<Duration>,
 }
 
 impl HostEnd {
@@ -290,12 +291,20 @@ impl Drop for HostEnd {
         let Some(thread) = self.thread.take() else {
             return;
         };
-        if let Err(RecvTimeoutError::Disconnected) = self.done.recv_timeout(self.bound) {
+        let ended = match self.bound {
+            Some(bound) => matches!(
+                self.done.recv_timeout(bound),
+                Err(RecvTimeoutError::Disconnected)
+            ),
+            // Until its body ends: nothing is ever sent on this channel.
+            None => self.done.recv().is_err(),
+        };
+        if ended {
             let _ = thread.join();
         } else {
             eprintln!(
                 "t3dd-editor: the host of the engine did not end within {} ms: left to the end of the program",
-                self.bound.as_millis()
+                self.bound.unwrap_or_default().as_millis()
             );
         }
     }
@@ -393,7 +402,7 @@ impl HostStart {
                 stop: Some(stop),
                 thread,
                 done,
-                bound: bound + stop_bound((None, None)),
+                bound: Some(bound + stop_bound((None, None))),
             }),
             wake,
         }
@@ -413,10 +422,12 @@ impl HostStart {
                 )));
             }
             Err(RecvTimeoutError::Timeout) => {
-                // Told to stop as soon as it serves; joined when the editor closes.
+                // Told to stop as soon as it serves; joined when the editor closes, within the bound
+                // of its stop alone: the wait for its start is spent.
                 let mut end = self.end.take();
                 if let Some(end) = end.as_mut() {
                     end.tell();
+                    end.bound = Some(stop_bound((None, None)));
                 }
                 return Err(Absent {
                     why: format!(
@@ -432,7 +443,7 @@ impl HostStart {
             Arc::clone(&self.wake),
             self.end.take().map(|mut end| {
                 // Serving: its stop alone is waited for.
-                end.bound = stop_bound((None, None));
+                end.bound = Some(stop_bound((None, None)));
                 end
             }),
         )
@@ -699,7 +710,17 @@ impl EngineHostLink {
     /// ([`stop_bound`]).
     pub(crate) fn stop_within(mut self, bounds: (Option<u32>, Option<u32>)) {
         if let Some(end) = self.ending.as_mut() {
-            end.bound = stop_bound(bounds);
+            end.bound = Some(stop_bound(bounds));
+        }
+        self.stop();
+    }
+
+    /// [`Self::stop`], the end of the host this link owns waited for until it really ends: the
+    /// host bounds its own writes by `engine.stop.user_files_budget_ms`, so the next host never
+    /// starts while this one writes (a host started again on another project).
+    pub(crate) fn stop_until_ended(mut self) {
+        if let Some(end) = self.ending.as_mut() {
+            end.bound = None;
         }
         self.stop();
     }
@@ -729,16 +750,21 @@ impl EngineHostLink {
             let mut names = std::mem::take(written);
             names.sort();
             names.dedup();
-            serde_json::json!({"names": names}).to_string()
+            (!names.is_empty()).then(|| serde_json::json!({"names": names}).to_string())
         };
         let (clear, clear_user) = (names(&mut self.written), names(&mut self.written_user));
         // The copies the lot of the clear posts come after its answer: a reading asked after it is
         // answered after that lot.
         for (name, args) in [
-            ("setting.clear", clear.as_str()),
-            ("setting.user.clear", clear_user.as_str()),
-            ("setting.list", r#"{"limit":1}"#),
-        ] {
+            ("setting.clear", clear),
+            ("setting.user.clear", clear_user),
+            ("setting.list", Some(String::from(r#"{"limit":1}"#))),
+        ]
+        .into_iter()
+        // A list left empty sends nothing.
+        .filter_map(|(name, args)| Some((name, args?)))
+        {
+            let args = args.as_str();
             let CallTicket::Queued(asked) = self.call(name, args) else {
                 continue;
             };
