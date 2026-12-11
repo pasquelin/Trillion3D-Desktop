@@ -202,7 +202,7 @@ mod apple {
             t3dd_collections::intern("presents.alone").map_err(|error| format!("{error:?}"))?;
         let mut surface = device
             .create_surface(
-                SurfaceTarget::Window(Box::new(LentWindow(Arc::clone(&window)))),
+                SurfaceTarget::Window(Box::new(LentWindow(Arc::<Window>::clone(&window)))),
                 &SurfaceDesc {
                     name,
                     extent,
