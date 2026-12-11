@@ -280,6 +280,12 @@ impl Rect {
     pub(crate) fn control(self) -> t3dd_controls::widgets::Rect {
         t3dd_controls::widgets::Rect::new(self.x, self.y, self.width, self.height)
     }
+
+    /// The same rectangle as the canvas takes one (it lies below the editor): its corner, its
+    /// width and its height.
+    pub(crate) fn numbers(self) -> (i64, i64, i64, i64) {
+        (self.x, self.y, self.width, self.height)
+    }
 }
 
 /// An edge between zones that a drag moves.

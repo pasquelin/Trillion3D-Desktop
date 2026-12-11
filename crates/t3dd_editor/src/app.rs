@@ -491,50 +491,62 @@ impl ShownChange {
     /// status bar; the history: its panel, the mark of a scene not saved on the tab and in the
     /// header; a search: its panel; a world being made: what it greys).
     fn of(before: &PanelsShown, after: &PanelsShown) -> Self {
+        // Every field named, none left out: a field added to what the panels show does not build
+        // until it says what it paints again.
+        let PanelsShown {
+            chosen,
+            panels,
+            moving,
+            tree,
+            files,
+            filters,
+            log_filter,
+            world,
+            making,
+            history,
+            fullscreen,
+            parts,
+        } = after;
         let mut change = Self::default();
-        if before.panels != after.panels || before.fullscreen != after.fullscreen {
+        if before.panels != *panels || before.fullscreen != *fullscreen {
             change.whole = true;
             return change;
         }
         let mut mark = |panel: PanelId| change.panels[panel.index()] = true;
-        if before.chosen != after.chosen {
+        if before.chosen != *chosen {
             mark(PanelId::Properties);
             mark(PanelId::SceneTree);
             change.frame.mark(Part::Status);
             change.overlays = true;
         }
-        if before.tree != after.tree {
+        if before.tree != *tree {
             mark(PanelId::SceneTree);
         }
-        if before.files != after.files {
+        if before.files != *files {
             mark(PanelId::Files);
         }
-        for (place, (was, is)) in before.filters.iter().zip(&after.filters).enumerate() {
-            if was != is
-                && let Some(panel) = PanelId::ALL
-                    .into_iter()
-                    .find(|panel| crate::ui::search_of(*panel).map(usize::from) == Some(place))
-            {
+        for ((was, is), panel) in before.filters.iter().zip(filters).zip(crate::ui::SEARCHES) {
+            if was != is {
                 mark(panel);
             }
         }
-        if before.log_filter != after.log_filter {
+        if before.log_filter != *log_filter {
             mark(PanelId::Log);
         }
-        if before.parts != after.parts {
+        if before.parts != *parts {
             mark(PanelId::Properties);
         }
-        if before.history != after.history {
+        if before.history != *history {
             mark(PanelId::History);
             change.frame.mark(Part::Document);
             change.frame.mark(Part::Header);
         }
-        if before.world != after.world {
+        if before.world != *world {
             mark(PanelId::SceneTree);
             change.frame.mark(Part::Status);
             change.overlays = true;
         }
-        if before.making != after.making {
+        if before.making != *making {
             for panel in [
                 PanelId::History,
                 PanelId::Palette,
@@ -546,7 +558,7 @@ impl ShownChange {
             change.frame.mark(Part::Status);
             change.overlays = true;
         }
-        if before.moving != after.moving {
+        if before.moving != *moving {
             change.overlays = true;
         }
         change
@@ -2081,10 +2093,8 @@ impl Running {
             .following(|panel| editor.open(panel), editor.maximized());
         // Its count of lines changed by a command: the log keeps the newest that fit.
         self.log.follow(self.session.settings.editor());
-        // A turn of the camera changes the view alone: the panels are painted again only when
-        // what they show changed.
-        // Only what shows what changed is painted again: the layer whole only for the panels
-        // open or the full screen.
+        // A turn of the camera changes the view alone. Only what shows what changed is painted
+        // again: the layer whole only for the panels open or the full screen.
         let after = self.shown_by_panels();
         self.repaint_shown(&ShownChange::of(&before, &after));
         let editor = &mut self.session.editor;
@@ -6229,7 +6239,7 @@ impl Running {
         let size = (self.layer.width(), self.layer.height());
         let held =
             self.frame_holds == Some(hole) && (self.frame.width(), self.frame.height()) == size;
-        let area = hole.map(|view| (view.x, view.y, view.width, view.height));
+        let area = hole.map(Rect::numbers);
         let width = i64::from(size.0);
         if !held || self.painted.is_whole() {
             self.frame
@@ -6240,9 +6250,7 @@ impl Running {
         } else {
             let readout = [self.readout.place, self.readout.status_place];
             for part in self.painted.areas() {
-                // The canvas takes a rectangle as its four numbers (it lies below the editor).
-                let rows = (part.x, part.y, part.width, part.height);
-                self.frame.copy_around(&self.layer, rows, area);
+                self.frame.copy_around(&self.layer, part.numbers(), area);
                 self.changed.add(*part);
                 // A part under the readout took its words away: they are written again.
                 if readout
@@ -6256,8 +6264,7 @@ impl Running {
                 // Only the bands of the readout whose words changed; else the image keeps them.
                 for at in readout {
                     let band = Rect::new(0, at.y, width, at.height);
-                    let rows = (band.x, band.y, band.width, band.height);
-                    self.frame.copy_around(&self.layer, rows, area);
+                    self.frame.copy_around(&self.layer, band.numbers(), area);
                     self.changed.add(band);
                 }
             }
@@ -7623,9 +7630,9 @@ impl App {
                 }
             }
             (Some(Drag::Axis { .. }), Some(at)) => {
-                if running.gesture_to.moved(at, None) {
-                    running.woken = true;
-                }
+                // No point played to come back to: each move asks an image.
+                running.gesture_to.moved(at, None);
+                running.woken = true;
             }
             (Some(Drag::Rail { .. }), Some(at)) => running.carry_rail(at),
             (Some(Drag::Edge(edge)), Some(at)) => {
@@ -13045,7 +13052,7 @@ mod tests {
             panels::palette(&mut paint, zone, &editor);
             ui.keep_within(from, &[Some(zone), None]);
             // Taken into the image, and sent.
-            frame.copy_around(layer, (zone.x, zone.y, zone.width, zone.height), None);
+            frame.copy_around(layer, zone.numbers(), None);
             changed.clear();
             changed.add(zone);
             let _ = view_tools::Bar::ALL.map(|bar| tools.face(bar));
@@ -13111,12 +13118,12 @@ mod tests {
             fullscreen: false,
             parts: 0,
         };
-        let parts = |panels: &[PanelId]| {
-            let mut marked = [false; crate::session::PANEL_COUNT];
+        let marked = |panels: &[PanelId]| {
+            let mut mask = [false; crate::session::PANEL_COUNT];
             for panel in panels {
-                marked[panel.index()] = true;
+                mask[panel.index()] = true;
             }
-            marked
+            mask
         };
         // A row of the tree clicked: the properties and the tree, the count of the status bar.
         let chosen = PanelsShown {
@@ -13127,7 +13134,7 @@ mod tests {
         assert!(!change.whole, "{change:?}");
         assert_eq!(
             change.panels,
-            parts(&[PanelId::Properties, PanelId::SceneTree])
+            marked(&[PanelId::Properties, PanelId::SceneTree])
         );
         assert_eq!(change.frame.parts().collect::<Vec<_>>(), [Part::Status]);
         // A level of the log: its panel alone.
@@ -13137,14 +13144,14 @@ mod tests {
         };
         let change = ShownChange::of(&before, &logged);
         assert!(!change.whole && change.frame.none());
-        assert_eq!(change.panels, parts(&[PanelId::Log]));
+        assert_eq!(change.panels, marked(&[PanelId::Log]));
         // An edit undone: the history, the tab and the header that mark the scene not saved.
         let undone = PanelsShown {
             history: ((1, 0), false),
             ..before
         };
         let change = ShownChange::of(&before, &undone);
-        assert_eq!(change.panels, parts(&[PanelId::History]));
+        assert_eq!(change.panels, marked(&[PanelId::History]));
         assert_eq!(
             change.frame.parts().collect::<Vec<_>>(),
             [Part::Header, Part::Document]

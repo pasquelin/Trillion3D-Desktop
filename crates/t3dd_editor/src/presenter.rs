@@ -1269,9 +1269,7 @@ impl Presenter {
         self.hand_over(gpu, changed, &mut |sent, out| {
             let mut at = 0;
             for area in sent.areas_in(extent) {
-                // The canvas takes a rectangle as its four numbers (it lies below the editor).
-                let rows = (area.x, area.y, area.width, area.height);
-                image.rows_of(rows, &mut |row| {
+                image.rows_of(area.numbers(), &mut |row| {
                     if let Some(place) = out.get_mut(at..at + row.len()) {
                         place.write_copy_of_slice(row);
                     }
@@ -1798,10 +1796,7 @@ mod tests {
 
     /// The rectangles sent, as the drawings give them.
     fn sent(areas: &Areas) -> Vec<(i64, i64, i64, i64)> {
-        areas
-            .areas_in(IMAGE)
-            .map(|area| (area.x, area.y, area.width, area.height))
-            .collect()
+        areas.areas_in(IMAGE).map(Rect::numbers).collect()
     }
 
     /// The fault: the whole image was copied into the ring and sent at every image. Once the

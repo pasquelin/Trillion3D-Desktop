@@ -284,17 +284,19 @@ impl Bench for AtRest {
         );
         let seconds = settle + rest;
         let args = vec!["--seconds".to_owned(), seconds.as_secs().to_string()];
-        let mut runs = Vec::with_capacity(usize::try_from(settings.rest_runs).unwrap_or(0));
+        let count = usize::try_from(settings.rest_runs).unwrap_or(0);
+        let (mut runs, mut cpu_rests) = (Vec::with_capacity(count), Vec::with_capacity(count));
         let (mut images_most, mut wakes_most, mut step_most) = (0, 0, 0.0_f64);
-        let mut cpu_rests = Vec::with_capacity(runs.capacity());
+        let from_ms = settle.as_secs_f64() * MILLI;
+        let to_ms = (seconds - READ_BEFORE_END).as_secs_f64() * MILLI;
+        let unread = CpuTime {
+            ms: 0.0,
+            step_ms: 0.0,
+        };
         for rank in 0..settings.rest_runs {
             let journal = context.raw.join(format!("journal-{rank}.txt"));
             let before = context.machine.conditions();
             // The processor time at the start of the rest and near its end, the editor running.
-            let unread = CpuTime {
-                ms: 0.0,
-                step_ms: 0.0,
-            };
             let mut cpu = (unread, unread);
             let mut watch = |pid: u32| {
                 let started = Instant::now();
@@ -312,8 +314,6 @@ impl Bench for AtRest {
                     "the journal lost what the figures are read from: {lost}"
                 )));
             }
-            let from_ms = settle.as_secs_f64() * MILLI;
-            let to_ms = (seconds - READ_BEFORE_END).as_secs_f64() * MILLI;
             let (images, wakes, last_image) = rest_of(&run.journal, (from_ms, to_ms));
             let cpu_rest_ms = cpu.1.ms - cpu.0.ms;
             // The coarser of the two readings: the one the time of the rest is known to.

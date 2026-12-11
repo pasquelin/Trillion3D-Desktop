@@ -77,9 +77,6 @@ pub const SPIN_RUNS_LEAST: u64 = 2;
 /// round every other pair.
 const PAIR_TURN: u64 = 2;
 
-/// Fixed (math): the lower and upper quartiles of a series.
-const QUARTILES: (f64, f64) = (0.25, 0.75);
-
 /// Setting bound (bench.editeur_interface_locale.in_flight_many): the fewest images in flight,
 /// one, as `editor.present.images_in_flight` takes them.
 pub const IN_FLIGHT_LEAST: u64 = 1;
@@ -385,18 +382,14 @@ impl Bench for LocalChange {
     }
 }
 
-/// The median and the interquartile range of `values`, and what a result writes of them: the
-/// median, the interquartile range, the values in their order.
+/// The median and the interquartile range of `values`, and what a result writes of them: their
+/// spread ([`bench_runner::spread`]) and the values in their order.
 fn spread(values: &[f64]) -> ((f64, f64), Value) {
-    let mut sorted = values.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    let median = bench_runner::quantile(&sorted, MEDIAN);
-    let range =
-        bench_runner::quantile(&sorted, QUARTILES.1) - bench_runner::quantile(&sorted, QUARTILES.0);
-    (
-        (median, range),
-        json!({ "median": median, "interquartile_range": range, "values": values }),
-    )
+    let mut written = bench_runner::spread(values);
+    let figure = |name: &str| written[name].as_f64().unwrap_or(f64::NAN);
+    let pair = (figure("median"), figure("iqr"));
+    written["values"] = json!(values);
+    (pair, written)
 }
 
 /// What the launches of one count of images in flight gave: the share of the images skipped, and
