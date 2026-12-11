@@ -181,10 +181,17 @@ fn fine_enough(step_ms: f64, most_ms: u64) -> Result<(), Stop> {
 
 /// The processor time of `pid`, in milliseconds, read to the step checked with `settings`; each
 /// reading of `ps` checked again, its step that of its own decimals.
-fn cpu_ms(pid: u32, settings: &Settings) -> Result<f64, Stop> {
+fn cpu_ms(pid: u32, settings: &Settings) -> Result<CpuTime, Stop> {
     let read = cpu_time(pid, settings.cpu_step_ms)?;
     fine_enough(read.step_ms, settings.cpu_most_ms)?;
-    Ok(read.ms)
+    Ok(read)
+}
+
+/// Whether the processor time of the rest, `rest_ms`, read to `step_ms`, holds the bound of C-5,
+/// `most_ms`, even at the error of its reading: a time read under the bound by less than a step
+/// may be over it.
+fn rest_in_the_noise(rest_ms: f64, step_ms: f64, most_ms: u64) -> bool {
+    rest_ms + step_ms <= most_ms as f64
 }
 
 /// What the journal says of the rest, from `from_ms` to `to_ms` since the opening: the images
@@ -268,7 +275,11 @@ impl Bench for AtRest {
         let journal = context.raw.join("journal.txt");
         let before = context.machine.conditions();
         // The processor time at the start of the rest and near its end, the editor running.
-        let mut cpu = (0.0, 0.0);
+        let unread = CpuTime {
+            ms: 0.0,
+            step_ms: 0.0,
+        };
+        let mut cpu = (unread, unread);
         let mut watch = |pid: u32| {
             let started = Instant::now();
             std::thread::sleep(settle);
@@ -289,7 +300,9 @@ impl Bench for AtRest {
         let from_ms = settle.as_secs_f64() * MILLI;
         let to_ms = (seconds - READ_BEFORE_END).as_secs_f64() * MILLI;
         let (images, wakes, last_image) = rest_of(&run.journal, (from_ms, to_ms));
-        let cpu_rest_ms = cpu.1 - cpu.0;
+        let cpu_rest_ms = cpu.1.ms - cpu.0.ms;
+        // The coarser of the two readings: the one the time of the rest is known to.
+        let cpu_step = cpu.0.step_ms.max(cpu.1.step_ms);
         Ok(json!({
             "build": { "replay": editor.replay, "cpu_level": editor.cpu.level },
             "command": format!("{} --full-screen {} --events-log <raw>/journal.txt", editor.program.display(), args.join(" ")),
@@ -298,12 +311,12 @@ impl Bench for AtRest {
             "wakes_by_time_in_the_rest": wakes,
             "last_image_before_the_rest_ms": last_image,
             "cpu_in_the_rest_ms": cpu_rest_ms,
-            "cpu_step_ms": settings.cpu_step_ms,
+            "cpu_step_ms": cpu_step,
             "end_lines": run.stdout,
             "c5": {
                 "no_image": images == 0,
                 "at_most_one_wake_after_the_last_image": wakes <= 1,
-                "processor_in_the_noise": cpu_rest_ms <= settings.cpu_most_ms as f64,
+                "processor_in_the_noise": rest_in_the_noise(cpu_rest_ms, cpu_step, settings.cpu_most_ms),
             },
             "machine_not_at_rest": not_at_rest,
         }))
@@ -341,6 +354,22 @@ mod tests {
             "a day and more"
         );
         assert_eq!(read("n/a"), None);
+    }
+
+    /// The fault: a time of the rest read under the bound by less than its step was said to hold
+    /// it, though the reading could hide a step more. It holds only with its step added.
+    #[test]
+    fn the_rest_holds_c5_only_with_the_step_of_its_reading() {
+        assert!(rest_in_the_noise(30.0, 10.0, 50));
+        assert!(
+            rest_in_the_noise(40.0, 10.0, 50),
+            "at the bound with its step"
+        );
+        assert!(
+            !rest_in_the_noise(45.0, 10.0, 50),
+            "under the bound, not with its step"
+        );
+        assert!(!rest_in_the_noise(60.0, 10.0, 50));
     }
 
     /// The fault: a reading as coarse as the bound of C-5, or coarser, measured nothing and

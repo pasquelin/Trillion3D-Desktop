@@ -53,7 +53,7 @@ L'éditeur tourne avec ses réglages par défaut.
 | `images_in_the_rest` | nombre | lignes « main: image by … » du journal pendant le repos ; C-5 : 0 |
 | `wakes_by_time_in_the_rest` | nombre | lignes « loop woken by its time » pendant le repos ; C-5 : au plus une (le compteur, une période après la dernière image) |
 | `cpu_in_the_rest_ms` | ms | temps de processeur du processus pendant le repos, lu sous Linux dans `/proc/<pid>/stat`, ailleurs par `ps` ; C-5 : dans le bruit d'un programme endormi |
-| `cpu_step_ms` | ms | le pas de cette lecture, vérifié avant tout lancement : un pas qui n'est pas plus fin que `cpu_most_ms` refuse le banc |
+| `cpu_step_ms` | ms | le plus grossier des pas des deux lectures, vérifié avant tout lancement : un pas qui n'est pas plus fin que `cpu_most_ms` refuse le banc ; C-5 n'est tenu que si `cpu_in_the_rest_ms + cpu_step_ms <= cpu_most_ms` |
 | `last_image_before_the_rest_ms` | ms | heure de la dernière image avant le repos, depuis l'ouverture |
 
 ## Comparaison avec Unreal
