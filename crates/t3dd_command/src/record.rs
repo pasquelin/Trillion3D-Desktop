@@ -1078,6 +1078,7 @@ fn token_asked(envelope: &Envelope) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3dd_base::test_support::Outcome;
 
     #[test]
     fn call_records_round_trip() {
@@ -1105,7 +1106,7 @@ mod tests {
     }
 
     #[test]
-    fn a_replay_without_a_game_action_owes_no_mark() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_replay_without_a_game_action_owes_no_mark() -> Outcome {
         let registry = crate::tests::registry()?;
         let mut track = crate::tests::Track::open(&registry, crate::tests::MAIN)?;
         let text = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\

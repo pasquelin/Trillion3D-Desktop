@@ -977,7 +977,7 @@ mod tests {
 
     #[test]
     fn fingerprints_each_changed_file_as_it_is() -> Result<()> {
-        let directory = TemporaryDirectory::create("tree-change")?;
+        let directory = TemporaryDirectory::create("tree-change");
         directory.write("changed.rs", "one")?;
         directory.write("untracked/inside.rs", "")?;
         let change = |path: &str| TreeChange::of(directory.path(), path.to_owned());
@@ -1061,7 +1061,7 @@ mod tests {
 
     #[test]
     fn lists_the_configuration_of_the_root_and_of_what_is_above() -> Result<()> {
-        let directory = TemporaryDirectory::create("configuration")?;
+        let directory = TemporaryDirectory::create("configuration");
         directory.write(".cargo/config.toml", "a")?;
         test_support::commit(&directory)?;
         directory.write("nested/root/.cargo/config.toml", "")?;

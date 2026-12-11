@@ -38,10 +38,7 @@ fn world_of(sets: &[&'static ComponentSet]) -> Result<World, EcsError> {
 
 /// A tree of `parts` parts of a whole, each aiming at the next, identities given; and an
 /// entity outside it, which the first part aims at.
-fn tree(
-    world: &mut World,
-    parts: u16,
-) -> Result<(EntityHandle, Vec<EntityHandle>, EntityHandle), Box<dyn std::error::Error>> {
+fn tree(world: &mut World, parts: u16) -> Outcome<(EntityHandle, Vec<EntityHandle>, EntityHandle)> {
     let outside = world.create_now(&mut Bundle::at(-1.0))?;
     let whole = world.create_now(&mut Bundle {
         identity: Some(StableIdentity(StableId::from_parts(3, 0))),

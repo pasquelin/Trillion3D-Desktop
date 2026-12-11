@@ -18,7 +18,7 @@ use crate::support::{
 fn ran_in(
     mode: AuthorityCheck,
     system: &'static t3dd_ecs::SystemDecl,
-) -> Result<(u32, usize, usize), Box<dyn std::error::Error>> {
+) -> Outcome<(u32, usize, usize)> {
     let mut world = duel()?;
     world.set_authority_check(mode)?;
     let blocks = world.run_alone_at(system, NodeRank(0))?.blocks;

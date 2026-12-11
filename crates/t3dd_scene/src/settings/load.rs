@@ -151,6 +151,7 @@ impl SceneLoadSettingSets {
 #[cfg(test)]
 mod tests {
     use t3dd_base::HostKind;
+    use t3dd_base::test_support::Outcome;
     use t3dd_settings::test_support::{common_value as value, registry_of_sets};
     use t3dd_settings::{FactSet, SettingValue};
 
@@ -159,8 +160,7 @@ mod tests {
     /// The sets freeze in a registry, which resolves each setting to its default, and a value
     /// the project gives wins.
     #[test]
-    fn the_sets_resolve_to_their_defaults_and_follow_the_project()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn the_sets_resolve_to_their_defaults_and_follow_the_project() -> Outcome {
         let sets: Vec<_> = SceneLoadSettingSets::SETS
             .iter()
             .map(|set| ("scene", *set))

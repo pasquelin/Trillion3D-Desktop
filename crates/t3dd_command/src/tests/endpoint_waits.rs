@@ -2,6 +2,7 @@
 //! answer, and the waits of a source, read without its lock.
 
 use core::time::Duration;
+use t3dd_base::test_support::Outcome;
 
 use super::*;
 use crate::envelope::Status;
@@ -39,7 +40,7 @@ fn read_waiting(
     registry: &Registry,
     source: &mut CallSource,
     wait_ms: u32,
-) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+) -> Outcome<Box<Envelope>> {
     let args = format!("{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{wait_ms}}}");
     match registry.call(source, CallRequest::json("event.read", &args)) {
         CallTicket::Ready(envelope) => Ok(envelope),
@@ -565,7 +566,7 @@ fn the_approved_calls_are_counted_until_their_source_takes_them() -> Outcome {
     let registry = registry()?;
     let (mut first, mut second) = (confirmed_agent(7), confirmed_agent(8));
     // Two calls of the first source parked, one of the second.
-    let park = |agent: &mut CallSource| -> Result<(), Box<dyn std::error::Error>> {
+    let park = |agent: &mut CallSource| -> Outcome {
         let asked = registry
             .call(agent, CallRequest::json("demo.remove", "{}"))
             .ready()
@@ -799,10 +800,7 @@ fn read_by_name(key: &str) -> String {
 }
 
 /// The JSON of `envelope`, as an endpoint writes it.
-fn json_of(
-    registry: &Registry,
-    envelope: &crate::Envelope,
-) -> Result<String, Box<dyn std::error::Error>> {
+fn json_of(registry: &Registry, envelope: &crate::Envelope) -> Outcome<String> {
     let mut out = Vec::new();
     envelope.write_json(registry, &mut out)?;
     Ok(String::from_utf8(out)?)

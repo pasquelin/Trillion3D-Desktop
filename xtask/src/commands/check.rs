@@ -794,7 +794,7 @@ mod tests {
     /// make the run pass.
     #[test]
     fn a_script_that_ends_badly_is_said() -> Result<()> {
-        let root = crate::test_support::TemporaryDirectory::create("check-script")?;
+        let root = crate::test_support::TemporaryDirectory::create("check-script");
         root.write(
             CHECK_SCRIPT,
             "printf '== fmt\\nformatted\\n== fmt: passed\\n'\nexit 9\n",
@@ -822,7 +822,7 @@ mod tests {
     /// ends, heard in its order, with all its lines; nothing is reserved from the number.
     #[test]
     fn a_witness_script_runs_its_steps_in_order() -> Result<()> {
-        let root = crate::test_support::TemporaryDirectory::create("check-witness")?;
+        let root = crate::test_support::TemporaryDirectory::create("check-witness");
         root.write(
             CHECK_SCRIPT,
             "printf '\\n== a\\none\\n== a: passed\\n\\n== b\\ntwo\\nthree\\n== b: FAILED\\n'\n\
@@ -859,7 +859,7 @@ mod tests {
     /// same way; a path is taken as it is; an empty value is refused as an argument.
     #[test]
     fn finds_the_first_bash_of_the_path() -> Result<()> {
-        let tree = crate::test_support::TemporaryDirectory::create("check-shell")?;
+        let tree = crate::test_support::TemporaryDirectory::create("check-shell");
         let name = bash_name();
         tree.write(&format!("tools/{name}"), "")?;
         tree.write(&format!("later/{name}"), "")?;
@@ -889,7 +889,7 @@ mod tests {
     /// case, it is refused as an argument. The bash of Git is not taken for it.
     #[test]
     fn skips_the_launcher_of_the_linux_subsystem() -> Result<()> {
-        let tree = crate::test_support::TemporaryDirectory::create("check-wsl")?;
+        let tree = crate::test_support::TemporaryDirectory::create("check-wsl");
         let name = bash_name();
         tree.write(&format!("Windows/System32/{name}"), "")?;
         tree.write(&format!("Git/bin/{name}"), "")?;
@@ -933,7 +933,7 @@ mod tests {
     /// reason.
     #[test]
     fn a_problem_of_the_shell_is_not_a_step_that_failed() -> Result<()> {
-        let tree = crate::test_support::TemporaryDirectory::create("check-no-bash")?;
+        let tree = crate::test_support::TemporaryDirectory::create("check-no-bash");
         tree.write("empty/.keep", "")?;
         let empty = tree.path().join("empty");
         let code =
@@ -978,7 +978,7 @@ mod tests {
     /// without the right to run it).
     #[test]
     fn a_shell_that_does_not_start_is_missing() -> Result<()> {
-        let tree = crate::test_support::TemporaryDirectory::create("check-dead-shell")?;
+        let tree = crate::test_support::TemporaryDirectory::create("check-dead-shell");
         tree.write(CHECK_SCRIPT, "printf '== fmt\\n== fmt: passed\\n'\n")?;
         tree.write(&format!("tools-of-path/{}", bash_name()), "")?;
         let nowhere = tree.path().join("nowhere").join(bash_name());
@@ -1022,7 +1022,7 @@ mod tests {
             let launcher = launcher.replace("{users}", &crate::test_support::users_folder());
             assert!(is_subsystem_launcher(Path::new(&launcher)), "{launcher}");
         }
-        let tree = crate::test_support::TemporaryDirectory::create("check-wsl-folders")?;
+        let tree = crate::test_support::TemporaryDirectory::create("check-wsl-folders");
         let name = bash_name();
         tree.write(&format!("Sysnative/{name}"), "")?;
         tree.write(&format!("WindowsApps/{name}"), "")?;
@@ -1044,8 +1044,8 @@ mod tests {
     /// argument refused.
     #[test]
     fn an_unreadable_script_is_internal() -> Result<()> {
-        let empty = crate::test_support::TemporaryDirectory::create("check-no-script")?;
-        let listless = crate::test_support::TemporaryDirectory::create("check-no-defaults")?;
+        let empty = crate::test_support::TemporaryDirectory::create("check-no-script");
+        let listless = crate::test_support::TemporaryDirectory::create("check-no-defaults");
         listless.write(CHECK_SCRIPT, "printf 'no list'\n")?;
         for root in [empty.path(), listless.path()] {
             match planned_steps(root, &[]) {

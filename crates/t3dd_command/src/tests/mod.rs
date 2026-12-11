@@ -625,7 +625,7 @@ pub(crate) fn registry_on_storage(
     storage: Box<dyn crate::persist::StorageBackend>,
     values: &CommandSettingsValues,
     sets: &[&'static CommandSet],
-) -> Result<Registry, Box<dyn std::error::Error>> {
+) -> Outcome<Registry> {
     let mut builder = RegistryBuilder::new(DIRECTORY, values, host(true));
     builder.with_storage(storage);
     builder.add_set(&crate::commands::CORE_SET)?;
@@ -683,10 +683,7 @@ pub(crate) struct Track {
 }
 
 impl Track {
-    pub(crate) fn open(
-        registry: &Registry,
-        id: TrackId,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    pub(crate) fn open(registry: &Registry, id: TrackId) -> Outcome<Self> {
         let limits = PlayLimits::with_rules(STEPS_NONZERO);
         let commands = registry.open_track(id, &limits)?;
         Ok(Self {
@@ -810,7 +807,7 @@ pub(crate) fn call_on_track(
     track: &mut Track,
     source: &mut CallSource,
     request: crate::gate::CallRequest<'_>,
-) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+) -> Outcome<Box<Envelope>> {
     match registry.call(source, request) {
         crate::gate::CallTicket::Ready(envelope) => Ok(envelope),
         crate::gate::CallTicket::Queued(invocation) => {
@@ -892,7 +889,7 @@ impl TimeBase for TestTimecodes {
 }
 
 /// The name of a time base of test.
-pub(crate) fn base_name(text: &str) -> Result<TimeBaseName, Box<dyn std::error::Error>> {
+pub(crate) fn base_name(text: &str) -> Outcome<TimeBaseName> {
     Ok(TimeBaseName(t3dd_base::NameKey::new(text)?))
 }
 
@@ -941,7 +938,7 @@ pub(crate) fn moved(
     registry: &Registry,
     source: &mut CallSource,
     dx: i32,
-) -> Result<crate::ids::InvocationId, Box<dyn std::error::Error>> {
+) -> Outcome<crate::ids::InvocationId> {
     match registry.call(
         source,
         crate::gate::CallRequest::json("demo.move", &format!("{{\"dx\":{dx}}}")),

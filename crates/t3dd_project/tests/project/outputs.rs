@@ -22,7 +22,7 @@ fn build_with(
     game: &Path,
     output: ShippedOutput,
     features: &[&str],
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+) -> Outcome<PathBuf> {
     let target_directory = fixture.directory.path().join("target");
     let mut command = Command::new(&fixture.tools.cargo);
     command
@@ -59,11 +59,7 @@ fn build_with(
 }
 
 /// Builds the game at `game` in `output`.
-pub(crate) fn build(
-    fixture: &Fixture,
-    game: &Path,
-    output: ShippedOutput,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+pub(crate) fn build(fixture: &Fixture, game: &Path, output: ShippedOutput) -> Outcome<PathBuf> {
     build_with(fixture, game, output, &[])
 }
 
@@ -196,11 +192,7 @@ fn game_with_and_without_a_module_in_three_outputs() -> Outcome {
 }
 
 /// A binary made of other bytes around `mark`, as a build leaves it.
-fn binary_with(
-    fixture: &Fixture,
-    name: &str,
-    mark: &BuildMarkText,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+fn binary_with(fixture: &Fixture, name: &str, mark: &BuildMarkText) -> Outcome<PathBuf> {
     let mut bytes = b"\x7fELF\0\0\0code".to_vec();
     bytes.extend_from_slice(mark.to_text().as_bytes());
     bytes.extend_from_slice(b"\0engine.info\0");
@@ -524,7 +516,7 @@ fn too_many_build_variants_refused_with_their_options() -> Outcome {
 }
 
 /// The path from the current directory to `to`, made of `..` and the parts of `to`.
-fn relative_from_here(to: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+fn relative_from_here(to: &Path) -> Outcome<PathBuf> {
     let here = std::env::current_dir()?;
     let mut relative = PathBuf::new();
     for component in here.components() {

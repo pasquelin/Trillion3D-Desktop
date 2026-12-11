@@ -130,7 +130,15 @@ pub fn placement_from_root(
     world: &World,
     entity: EntityHandle,
 ) -> Result<GlobalPlacement, EcsError> {
-    let key = type_key::<Placement>(world)?;
+    placement_from_root_of(world, type_key::<Placement>(world)?, entity)
+}
+
+/// `placement_from_root`, the key of `Placement` looked up once for the whole chain.
+fn placement_from_root_of(
+    world: &World,
+    key: ComponentKey,
+    entity: EntityHandle,
+) -> Result<GlobalPlacement, EcsError> {
     let own = if world.has(entity, key)? {
         // The store is held while the value lives: read, then let go before the parent.
         let value = world.read_reflected(entity, key)?;
@@ -140,7 +148,7 @@ pub fn placement_from_root(
     };
     match world.parent_of(entity)? {
         None => Ok(GlobalPlacement::of_root(&own)),
-        Some(parent) => Ok(placement_from_root(world, parent)?.then_local(&own)),
+        Some(parent) => Ok(placement_from_root_of(world, key, parent)?.then_local(&own)),
     }
 }
 

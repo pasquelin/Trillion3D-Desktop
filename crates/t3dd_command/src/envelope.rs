@@ -1341,6 +1341,7 @@ mod value_out {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3dd_base::test_support::Outcome;
 
     #[test]
     fn warnings_kept_follow_their_build_setting() {
@@ -1392,18 +1393,14 @@ mod tests {
     }
 
     /// The length `write_json` writes of `envelope`.
-    fn written(
-        envelope: &Envelope,
-        registry: &Registry,
-    ) -> Result<u64, Box<dyn std::error::Error>> {
+    fn written(envelope: &Envelope, registry: &Registry) -> Outcome<u64> {
         let mut out = Vec::new();
         envelope.write_json(registry, &mut out)?;
         Ok(u64::try_from(out.len())?)
     }
 
     #[test]
-    fn measuring_an_envelope_matches_its_written_length() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn measuring_an_envelope_matches_its_written_length() -> Outcome {
         let registry = crate::tests::registry()?;
         let mut refused = measured("", 0.0);
         refused.fail(crate::gate::internal());
@@ -1417,7 +1414,7 @@ mod tests {
     }
 
     #[test]
-    fn measuring_stops_past_its_bound() -> Result<(), Box<dyn std::error::Error>> {
+    fn measuring_stops_past_its_bound() -> Outcome {
         let registry = crate::tests::registry()?;
         let envelope = measured(&"a".repeat(4096), 1.0);
         let length = written(&envelope, &registry)?;
@@ -1434,7 +1431,7 @@ mod tests {
     }
 
     #[test]
-    fn measuring_an_unwritable_envelope_says_so() -> Result<(), Box<dyn std::error::Error>> {
+    fn measuring_an_unwritable_envelope_says_so() -> Outcome {
         let registry = crate::tests::registry()?;
         let envelope = measured("a", f64::NAN);
         assert_eq!(
@@ -1489,7 +1486,7 @@ mod tests {
     /// within the bound, its head counted; past the bound or without JSON, its short refusal, at
     /// its own measure with the same head.
     #[test]
-    fn a_kept_measure_counts_the_head_of_its_host() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_kept_measure_counts_the_head_of_its_host() -> Outcome {
         // Fixed (structure): the bytes a host of the test writes around an envelope.
         const HEAD: u64 = 12;
         let registry = crate::tests::registry()?;
@@ -1546,7 +1543,7 @@ mod tests {
     }
 
     /// An envelope that names a job, a document and a stamp, `named`, or none of them.
-    fn with_ids(named: bool) -> Result<Envelope, Box<dyn std::error::Error>> {
+    fn with_ids(named: bool) -> Outcome<Envelope> {
         let generation = core::num::NonZeroU32::new(1).ok_or("a generation")?;
         let mut envelope = Envelope::new(
             InvocationId {
@@ -1581,8 +1578,7 @@ mod tests {
     const WRITTEN_ROOM: usize = 1024;
 
     #[test]
-    fn writing_the_ids_of_an_envelope_allocates_nothing() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn writing_the_ids_of_an_envelope_allocates_nothing() -> Outcome {
         let registry = crate::tests::registry()?;
         // The bytes, written by hand: the identifiers as their `Display` writes them.
         let expected = [
@@ -1623,7 +1619,7 @@ mod tests {
     }
 
     #[test]
-    fn an_envelope_as_a_value_reads_as_its_text() -> Result<(), Box<dyn std::error::Error>> {
+    fn an_envelope_as_a_value_reads_as_its_text() -> Outcome {
         let registry = crate::tests::registry()?;
         let mut refused = measured("", 0.0);
         refused.fail(crate::gate::internal());
@@ -1663,7 +1659,7 @@ mod tests {
     }
 
     #[test]
-    fn a_narrow_number_as_a_value_reads_as_its_text() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_narrow_number_as_a_value_reads_as_its_text() -> Outcome {
         let registry = crate::tests::registry()?;
         // A tenth and its negative, whose bits widened read 0.10000000149011612; a small number
         // written with an exponent; the largest finite `f32` and its negative.

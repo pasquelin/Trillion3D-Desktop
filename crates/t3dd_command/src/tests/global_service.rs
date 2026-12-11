@@ -10,6 +10,7 @@ use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::jobs::JobState;
 use crate::persist::{FileWrite, MemoryStorage, StoragePath, StorageRoot};
+use t3dd_base::test_support::Outcome;
 
 /// A state a module publishes with the registry: frozen, nothing that changes.
 struct FrozenLabel {
@@ -117,10 +118,7 @@ fn service_lot(
 }
 
 /// The envelope of `invocation` among `out`.
-fn answer_of(
-    out: &[Box<Envelope>],
-    invocation: crate::ids::InvocationId,
-) -> Result<&Envelope, Box<dyn std::error::Error>> {
+fn answer_of(out: &[Box<Envelope>], invocation: crate::ids::InvocationId) -> Outcome<&Envelope> {
     out.iter()
         .find(|envelope| envelope.invocation == invocation)
         .map(Box::as_ref)
@@ -128,7 +126,7 @@ fn answer_of(
 }
 
 /// The invocation of a call queued for a boundary.
-fn queued(ticket: CallTicket) -> Result<crate::ids::InvocationId, Box<dyn std::error::Error>> {
+fn queued(ticket: CallTicket) -> Outcome<crate::ids::InvocationId> {
     match ticket {
         CallTicket::Queued(invocation) => Ok(invocation),
         CallTicket::Ready(envelope) => Err(format!("answered at once: {envelope:?}").into()),
@@ -796,7 +794,7 @@ struct Prepared3 {
 }
 
 impl Prepared3 {
-    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+    fn new() -> Outcome<Self> {
         Self::with(&settings(), true, &WITNESSES_DROPPED)
     }
 
@@ -806,7 +804,7 @@ impl Prepared3 {
         settings: &crate::settings::CommandSettingsValues,
         runs_jobs: bool,
         witnesses: &'static core::sync::atomic::AtomicUsize,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    ) -> Outcome<Self> {
         let storage = std::sync::Arc::new(MemoryStorage::new());
         let shared = std::sync::Arc::clone(&storage);
         let registry = registry_past_bounds(settings, host(true), |builder| {
@@ -844,11 +842,7 @@ impl Prepared3 {
     }
 
     /// Calls `gi.save` with `value`, queued for the main track.
-    fn save(
-        &mut self,
-        value: i64,
-        dry_run: bool,
-    ) -> Result<crate::ids::InvocationId, Box<dyn std::error::Error>> {
+    fn save(&mut self, value: i64, dry_run: bool) -> Outcome<crate::ids::InvocationId> {
         let args = format!("{{\"value\":{value}}}");
         let request = CallRequest::json("gi.save", &args);
         let request = if dry_run { request.dry_run() } else { request };
@@ -1152,7 +1146,7 @@ fn applied_says_its_phase_and_counts_its_rank_by_phase() -> Outcome {
     host.lot();
     host.registry.sort_events(&mut sorter);
     let events = host.registry.read_events(&[applied], 0, 1024).events;
-    let word = |name: &str| -> Result<u64, Box<dyn std::error::Error>> {
+    let word = |name: &str| -> Outcome<u64> {
         Ok(u64::from(host.registry.find(name).ok_or("declared")?.0))
     };
     let (set, save) = (word("demo.set")?, word("gi.save")?);
@@ -1630,7 +1624,7 @@ fn answers_of(out: &[Box<Envelope>], call: crate::ids::InvocationId) -> Vec<(Sta
 /// A host whose outbound queue has a single place.
 fn host_with_one_place_out(
     witnesses: &'static core::sync::atomic::AtomicUsize,
-) -> Result<Prepared3, Box<dyn std::error::Error>> {
+) -> Outcome<Prepared3> {
     Prepared3::with(
         &settings_with(|values| values.outbound_capacity = 1),
         true,
@@ -1957,7 +1951,7 @@ static GI_ENDS_SET: CommandSet = CommandSet {
 };
 
 /// A registry of the jobs whose ends enter a queue, run by the runner of the tests.
-fn ends_registry() -> Result<(Registry, std::sync::Arc<HeldJobs>), Box<dyn std::error::Error>> {
+fn ends_registry() -> Outcome<(Registry, std::sync::Arc<HeldJobs>)> {
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&GI_ENDS_SET)
     })?;
@@ -2232,7 +2226,7 @@ fn read_on(
     registry: &Registry,
     source: &mut CallSource,
     track: TrackId,
-) -> Result<crate::ids::InvocationId, Box<dyn std::error::Error>> {
+) -> Outcome<crate::ids::InvocationId> {
     queued(registry.call(source, CallRequest::json("demo.get", "{}").on(track)))
 }
 
@@ -4002,7 +3996,7 @@ struct GlobalSession {
 type Replayed = (Vec<(usize, Status, serde_json::Value)>, i64, i64);
 
 impl GlobalSession {
-    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+    fn new() -> Outcome<Self> {
         let registry = gi_registry(None)?;
         let main = Track::open(&registry, MAIN)?;
         let lent = TestWorld::lent(&main.limits);
@@ -4034,10 +4028,7 @@ impl GlobalSession {
     }
 
     /// Replays `script` from its first step until it is done.
-    fn replay(
-        &mut self,
-        script: crate::record::Script,
-    ) -> Result<Replayed, Box<dyn std::error::Error>> {
+    fn replay(&mut self, script: crate::record::Script) -> Outcome<Replayed> {
         let mut run =
             crate::record::ScriptRun::new(script, 1, crate::endpoint::Grants::interface(), true);
         for _ in 0..32 {
@@ -4167,8 +4158,7 @@ fn exported_session_with_global_calls_replays_alike() -> Outcome {
 /// queue full, the waiting table two places from its reserve, what the end applied writes
 /// reserved. The end takes a place and makes the retry due, the retry takes the last. With
 /// the calls of the holder, of the retried one and of the newer one.
-fn a_newer_one_to_hold_at_the_head()
--> Result<(Prepared3, [crate::ids::InvocationId; 3]), Box<dyn std::error::Error>> {
+fn a_newer_one_to_hold_at_the_head() -> Outcome<(Prepared3, [crate::ids::InvocationId; 3])> {
     let settings = settings_with(least_queues);
     let mut host = Prepared3::with(&settings, true, &WITNESSES_DROPPED)?;
     let room = host.registry.global_queue.capacity();
@@ -4407,7 +4397,7 @@ fn caller_grants_survive_until_the_boundary() -> Outcome {
     service_lot(&registry, &mut main, &mut lent, &mut waiting, None);
     service_lot(&registry, &mut main, &mut lent, &mut waiting, None);
     let out = drain(&registry);
-    let admin_of = |invocation| -> Result<Option<i64>, Box<dyn std::error::Error>> {
+    let admin_of = |invocation| -> Outcome<Option<i64>> {
         Ok(answer_of(&out, invocation)?
             .result_as::<ValueResult>()
             .map(|result| result.value))

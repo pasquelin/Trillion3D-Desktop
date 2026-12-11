@@ -3,6 +3,7 @@
 //! ranks, what node S2 holds of its own.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
+use t3dd_base::test_support::Outcome;
 
 use t3dd_base::{NanoDuration, StableId};
 
@@ -80,7 +81,7 @@ fn agent(number: u32, player: u32) -> CallSource {
 }
 
 /// A track of `players` players, its first boundary passed (what a first call makes is made).
-fn track_of(registry: &Registry, players: u32) -> Result<Track, Box<dyn std::error::Error>> {
+fn track_of(registry: &Registry, players: u32) -> Outcome<Track> {
     let mut track = Track::open(registry, MAIN)?;
     {
         let table = track.world.resource::<PlayerTable>().ok_or("players")?;
@@ -173,7 +174,7 @@ fn boundary_hook_refusal_fails_the_call() -> Outcome {
 }
 
 /// The players of the world of `track`, removed ones included.
-fn players(track: &mut Track) -> Result<Vec<(u32, bool)>, Box<dyn std::error::Error>> {
+fn players(track: &mut Track) -> Outcome<Vec<(u32, bool)>> {
     Ok(track
         .world
         .resource::<PlayerTable>()
@@ -190,7 +191,7 @@ fn change_players(
     track: &mut Track,
     request: CallRequest<'_>,
     hook: &mut RecordingHook,
-) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+) -> Outcome<Box<Envelope>> {
     let mut source = interface();
     let CallTicket::Queued(invocation) = registry.call(&mut source, request) else {
         return Err("a change of players waits for a boundary".into());
@@ -441,7 +442,7 @@ struct PlayedStep {
 }
 
 impl PlayedStep {
-    fn play() -> Result<Self, Box<dyn std::error::Error>> {
+    fn play() -> Outcome<Self> {
         let registry = registry()?;
         let mut track = track_of(&registry, 1)?;
         let mut ui = interface();
@@ -654,7 +655,7 @@ fn sent_calls_allocate_nothing() -> Outcome {
 
 /// Four identities of a fresh track: the first three drawn by its systems through the sink
 /// (or, `through_sink` false, by its boundary), the last by its boundary.
-fn drawn_on_a_fresh_track(through_sink: bool) -> Result<Vec<StableId>, Box<dyn std::error::Error>> {
+fn drawn_on_a_fresh_track(through_sink: bool) -> Outcome<Vec<StableId>> {
     let registry = registry()?;
     let mut track = Track::open(&registry, MAIN)?;
     let tick = TickIndex(track.tick);
@@ -734,7 +735,7 @@ fn reported_pass(
 
 /// What the page `command.status` counts as left for want of a place for answers: the
 /// field published.
-fn room_on_the_page(registry: &Registry) -> Result<u64, Box<dyn std::error::Error>> {
+fn room_on_the_page(registry: &Registry) -> Outcome<u64> {
     let mut source = interface();
     let page = registry
         .call(&mut source, CallRequest::json("command.status", "{}"))
@@ -763,13 +764,13 @@ impl BoundedService {
     /// track, what the lot lends, and what node S2 holds, opened once and warmed (what the
     /// storage of test makes at its first service is made); a stop passes the calls stuck
     /// before it after `STOP_WAIT_OF_TESTS_MS`.
-    fn open() -> Result<Self, Box<dyn std::error::Error>> {
+    fn open() -> Outcome<Self> {
         Self::open_with_wait(STOP_WAIT_OF_TESTS_MS)
     }
 
     /// `open`, a stop passing the calls stuck before it after `wait_ms`
     /// (`command.stop_wait_max_ms`).
-    fn open_with_wait(wait_ms: u32) -> Result<Self, Box<dyn std::error::Error>> {
+    fn open_with_wait(wait_ms: u32) -> Outcome<Self> {
         let mut values = settings();
         least_queues(&mut values);
         values.stop_wait_max_ms = wait_ms;

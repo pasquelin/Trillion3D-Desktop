@@ -33,7 +33,7 @@ pub struct TestDirectory {
 impl TestDirectory {
     /// A new directory of the system's temporary directory, named after `label`.
     pub fn new(label: &str) -> std::io::Result<Self> {
-        Self::holding_the_toolchain(TestFolder::new(&format!("t3dd-project-{label}")))
+        Self::new_in(&std::env::temp_dir(), label)
     }
 
     /// A new directory of `base`, named after `label`.
@@ -235,30 +235,24 @@ pub struct Fixture {
 
 impl Fixture {
     /// Writes the engine and exports its catalogue, in the system's temporary directory.
-    pub fn new(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new(label: &str) -> Outcome<Self> {
         Self::in_directory(TestDirectory::new(label)?)
     }
 
     /// Writes the engine and exports its catalogue, in `directory`.
-    pub fn in_directory(directory: TestDirectory) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn in_directory(directory: TestDirectory) -> Outcome<Self> {
         Self::of_edition(directory, ENGINE_EDITION)
     }
 
     /// Writes the engine, written in the edition `edition`, and exports its catalogue, in
     /// `directory`.
-    pub fn of_edition(
-        directory: TestDirectory,
-        edition: &str,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn of_edition(directory: TestDirectory, edition: &str) -> Outcome<Self> {
         Self::of_edition_with(directory, edition, &[])
     }
 
     /// Writes the engine with the crates `more` besides its own, and exports its catalogue,
     /// in the system's temporary directory.
-    pub fn with_crates(
-        label: &str,
-        more: &[FixtureCrate],
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn with_crates(label: &str, more: &[FixtureCrate]) -> Outcome<Self> {
         Self::of_edition_with(TestDirectory::new(label)?, ENGINE_EDITION, more)
     }
 
@@ -268,7 +262,7 @@ impl Fixture {
         directory: TestDirectory,
         edition: &str,
         more: &[FixtureCrate],
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    ) -> Outcome<Self> {
         let engine = directory.path().join("engine");
         write_engine(&engine, edition)?;
         for fixture in more {

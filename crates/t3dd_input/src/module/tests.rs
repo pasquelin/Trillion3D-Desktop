@@ -6,8 +6,9 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::MonotonicClock;
-use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName};
+use t3dd_base::{
+    EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock,
+};
 use t3dd_command::test_support::{CommandGate, Heard};
 use t3dd_command::{CallRequest, HostFacts, Registry, Status};
 use t3dd_ecs::World;

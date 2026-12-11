@@ -688,7 +688,7 @@ mod tests {
     /// for no code, and a file that is not UTF-8 or not Rust are passed over.
     #[test]
     fn the_files_a_crate_compiles_as_its_own_are_found() -> Result<()> {
-        let directory = crate::test_support::TemporaryDirectory::create("borrowed")?;
+        let directory = crate::test_support::TemporaryDirectory::create("borrowed");
         let root = directory.path();
         let members = [
             Package::member_of_test(root, "crates/owner", "owner"),
@@ -818,7 +818,7 @@ mod tests {
     /// the files, or one per core when 0, the same files are found, in the same order.
     #[test]
     fn the_borrowed_files_are_the_same_on_any_count_of_threads() -> Result<()> {
-        let directory = crate::test_support::TemporaryDirectory::create("borrowed-threads")?;
+        let directory = crate::test_support::TemporaryDirectory::create("borrowed-threads");
         let root = directory.path();
         let members = [
             Package::member_of_test(root, "crates/owner", "owner"),
@@ -853,7 +853,7 @@ mod tests {
     /// what to write instead named: the check could not say which file it compiles.
     #[test]
     fn an_include_of_no_literal_path_is_refused() -> Result<()> {
-        let directory = crate::test_support::TemporaryDirectory::create("borrowed-refused")?;
+        let directory = crate::test_support::TemporaryDirectory::create("borrowed-refused");
         let root = directory.path();
         let members = [Package::member_of_test(root, "crates/borrower", "borrower")];
         let listed = [declared(
@@ -887,7 +887,7 @@ mod tests {
     /// never refused, beside a literal `include!` that is read.
     #[test]
     fn the_code_the_build_writes_is_passed_over() -> Result<()> {
-        let directory = crate::test_support::TemporaryDirectory::create("borrowed-made")?;
+        let directory = crate::test_support::TemporaryDirectory::create("borrowed-made");
         let root = directory.path();
         let members = [Package::member_of_test(root, "crates/borrower", "borrower")];
         directory.write("crates/owner/src/a.rs", "pub const A: u32 = 1;\n")?;

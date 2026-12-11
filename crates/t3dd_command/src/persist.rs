@@ -2932,7 +2932,7 @@ mod tests {
 
     use t3dd_base::test_support::{Outcome, TestFolder};
 
-    fn path(relative: &str) -> Result<StoragePath, Box<dyn std::error::Error>> {
+    fn path(relative: &str) -> Outcome<StoragePath> {
         StoragePath::new(StorageRoot::Project, relative).ok_or_else(|| "bad path".into())
     }
 
@@ -2955,7 +2955,7 @@ mod tests {
         storage: &dyn StorageBackend,
         sync: PersistSync,
         cut: CutPoint,
-    ) -> Result<(StoragePath, StoragePath), Box<dyn std::error::Error>> {
+    ) -> Outcome<(StoragePath, StoragePath)> {
         let (a, b) = (path("scenes/a.toml")?, path("scenes/b.toml")?);
         replace_files(
             &mut StorageCalls::immediate(storage),
@@ -3176,7 +3176,7 @@ mod tests {
         later: bool,
         sync: PersistSync,
         cut: CutPoint,
-    ) -> Result<(MemoryStorage, StoragePath), Box<dyn std::error::Error>> {
+    ) -> Outcome<(MemoryStorage, StoragePath)> {
         let storage = MemoryStorage::new();
         storage.answer_later(later);
         storage.apply_at_release(later);

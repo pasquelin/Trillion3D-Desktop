@@ -17,7 +17,7 @@ pub(super) const LEAF_SOURCE: &str =
 /// binary `app`, which both depend on `base` and on which nothing depends; and the
 /// library `tool`, a member that a plain `cargo build` leaves out.
 pub(super) fn fixture(label: &str) -> Result<TemporaryDirectory> {
-    let directory = TemporaryDirectory::create(label)?;
+    let directory = TemporaryDirectory::create(label);
     directory.write(".gitignore", "/target/\n")?;
     directory.write(
         "Cargo.toml",

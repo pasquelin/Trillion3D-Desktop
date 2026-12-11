@@ -51,11 +51,7 @@ fn alone(decls: &[&'static SystemDecl], steps: u64) -> Result<Sight, EcsError> {
 }
 
 /// The world `decls` give after `steps` steps played by `workers` workers, in two lots.
-fn played(
-    workers: u32,
-    decls: &[&'static SystemDecl],
-    steps: u64,
-) -> Result<Sight, Box<dyn std::error::Error>> {
+fn played(workers: u32, decls: &[&'static SystemDecl], steps: u64) -> Outcome<Sight> {
     let mut runner = Runner::start(workers)?;
     let world = flock(MOVERS)?.into_world();
     let mut machine = Machine::new(&mut runner, world, decls)?;

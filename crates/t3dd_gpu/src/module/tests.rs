@@ -8,8 +8,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 
-use t3dd_base::TickIndex;
-use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
+use t3dd_base::{
+    HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, TickIndex,
+};
 use t3dd_command::test_support::{CommandGate, Heard};
 use t3dd_command::{CallRequest, Capabilities, Envelope, HostFacts, Plan, Registry, Status};
 use t3dd_ecs::test_support::test_world;

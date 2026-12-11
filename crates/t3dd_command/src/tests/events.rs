@@ -9,8 +9,9 @@ use crate::envelope::Status;
 use crate::events::{SubscriptionId, TopicId};
 use crate::gate::CallRequest;
 use crate::ids::{AuthorKind, CallOrigin, InvocationId, SourceId};
+use t3dd_base::test_support::Outcome;
 
-fn topic(registry: &Registry, name: &str) -> Result<TopicId, Box<dyn std::error::Error>> {
+fn topic(registry: &Registry, name: &str) -> Outcome<TopicId> {
     registry.topic(name).ok_or_else(|| name.into())
 }
 
@@ -588,7 +589,7 @@ fn end_of_a_connection_takes_its_confirmations_away_approved_ones_too() -> Outco
             false,
         )
     };
-    let park = |agent: &mut CallSource| -> Result<(), Box<dyn std::error::Error>> {
+    let park = |agent: &mut CallSource| -> Outcome {
         let asked = registry
             .call(agent, CallRequest::json("demo.remove", "{}"))
             .ready()

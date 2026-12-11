@@ -28,7 +28,9 @@ use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_gpu::{
     BackendChoice, GpuBackend, GpuDevice, GpuModule, GpuSettings, QueueRole, module_device,
 };
-use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
+use t3dd_module::test_support::{
+    self, PrepareGiven, TEST_TRACK, host_values, present_module, types_of,
+};
 use t3dd_module::{
     ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,
     Switch, SwitchSense,
@@ -359,7 +361,7 @@ impl Bench {
         self.host.graphs_in_force(wanted);
         self.host.serve(
             &mut ServiceContext {
-                track: t3dd_base::TrackId::from_raw(0),
+                track: TEST_TRACK,
                 world: &mut self.world,
                 output: Some(&self.board),
             },
@@ -787,7 +789,7 @@ impl Drop for Bench {
         }
         self.host.stop_all(
             &mut ServiceContext {
-                track: t3dd_base::TrackId::from_raw(0),
+                track: TEST_TRACK,
                 world: &mut self.world,
                 output: Some(&self.board),
             },

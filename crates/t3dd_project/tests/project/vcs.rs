@@ -92,7 +92,7 @@ fn project_create_prepares_git() -> Outcome {
 
 /// What the system's git prints in `directory`, without the variables that would send it
 /// to another repository.
-fn git_says(directory: &Path, arguments: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+fn git_says(directory: &Path, arguments: &[&str]) -> Outcome<String> {
     let mut command = std::process::Command::new("git");
     command.args(arguments).current_dir(directory);
     for variable in [
@@ -184,7 +184,7 @@ fn vcs_prepare_off_writes_nothing() -> Outcome {
 }
 
 /// The program of git on the search path of the tests.
-fn git_on_search_path() -> Result<PathBuf, Box<dyn std::error::Error>> {
+fn git_on_search_path() -> Outcome<PathBuf> {
     let search_path = std::env::var_os("PATH").ok_or("a search path")?;
     let program = format!("git{}", std::env::consts::EXE_SUFFIX);
     std::env::split_paths(&search_path)

@@ -62,7 +62,7 @@ fn plan_not_due_in_an_abandoned_step_takes_nothing_back() -> Outcome {
 /// The allocations of a round, each measured: an event; a step whose inbox reads it, keeps
 /// its reader, then fails; the abandon that gives the reader back; the step after it, which
 /// takes it back and reads the event again.
-fn round(machine: &mut Machine<'_>) -> Result<(u64, u64, u64), Box<dyn std::error::Error>> {
+fn round(machine: &mut Machine<'_>) -> Outcome<(u64, u64, u64)> {
     let key = wrapped(machine.world()?)?;
     let read = heard(machine.world()?)?;
     machine.world()?.add_event(key, &Wrapped { x: 2.0 })?;

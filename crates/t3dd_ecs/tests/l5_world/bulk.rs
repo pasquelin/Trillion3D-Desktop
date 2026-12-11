@@ -118,7 +118,7 @@ fn record_each(
 }
 
 /// A world of every kind of entity, made by the script, with its census and its writer.
-fn populated(chunk: u32) -> Result<(World, Census, WriterId), Box<dyn std::error::Error>> {
+fn populated(chunk: u32) -> Outcome<(World, Census, WriterId)> {
     let (mut world, census, writers) = deferred_world(chunk, 1, 1)?;
     let keys = Keys::of(&world)?;
     let shape = Shape {

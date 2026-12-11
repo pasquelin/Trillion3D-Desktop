@@ -7,8 +7,9 @@ use crate::endpoint::{Grants, KeyLookup};
 use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::ids::{AuthorKind, CallOrigin};
+use t3dd_base::test_support::Outcome;
 
-fn ready(ticket: CallTicket) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+fn ready(ticket: CallTicket) -> Outcome<Box<Envelope>> {
     ticket.ready().ok_or_else(|| "an envelope now".into())
 }
 
@@ -520,7 +521,7 @@ fn default_registry_widens_by_shipped_synonyms() -> Outcome {
     let shipped = crate::search::parse_synonyms(crate::search::SHIPPED_SYNONYMS)
         .map_err(|error| format!("the shipped table does not read: {error:?}"))?;
     assert!(shipped.contains(&pair));
-    let search = |registry: &Registry| -> Result<bool, Box<dyn std::error::Error>> {
+    let search = |registry: &Registry| -> Outcome<bool> {
         let found = ready(registry.call(
             &mut interface(),
             CallRequest::json("command.search", "{\"query\":\"revert\"}"),
@@ -559,7 +560,7 @@ fn author_set_by_gate() -> Outcome {
 
 #[test]
 fn session_info_says_the_project() -> Outcome {
-    let info = |registry: &Registry| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let info = |registry: &Registry| -> Outcome<serde_json::Value> {
         let mut source = interface();
         let envelope = ready(registry.call(&mut source, CallRequest::json("session.info", "{}")))?;
         Ok(serde_json::from_str(&envelope.to_json(registry))?)
@@ -1147,7 +1148,7 @@ fn park_removal(
     registry: &Registry,
     agent: &mut CallSource,
     key: &str,
-) -> Result<(Box<Envelope>, u64), Box<dyn std::error::Error>> {
+) -> Outcome<(Box<Envelope>, u64)> {
     let tokens = || -> Vec<u64> {
         let waiting = registry.confirmations.waiting(0);
         waiting.iter().map(|parked| parked.token).collect()
@@ -1435,7 +1436,7 @@ fn switch(
     source: &mut CallSource,
     module: &str,
     dry_run: bool,
-) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+) -> Outcome<Box<Envelope>> {
     let args = format!("{{\"name\":\"{module}\"}}");
     let request = CallRequest::json("gi.set", &args);
     ready(registry.call(source, if dry_run { request.dry_run() } else { request }))

@@ -733,7 +733,7 @@ mod tests {
     /// list of macOS only, and a workspace without features gives no argument.
     #[test]
     fn lists_the_features_permitted_on_each_system() -> Result<()> {
-        let directory = TemporaryDirectory::create("features")?;
+        let directory = TemporaryDirectory::create("features");
         directory.write(
             "Cargo.toml",
             "[workspace]\nresolver = \"3\"\nmembers = [\"gpu\"]\n",
@@ -813,7 +813,7 @@ mod tests {
         source: &str,
         options: &[&str],
     ) -> Result<TargetReport> {
-        let directory = TemporaryDirectory::create(label)?;
+        let directory = TemporaryDirectory::create(label);
         directory.write(
             "Cargo.toml",
             "[workspace]\nresolver = \"3\"\nmembers = [\"witness\"]\n",
@@ -1132,7 +1132,7 @@ mod tests {
     /// alone is named.
     fn apple_mobile_goes_on_past_a_crate_that_fails(clean: &str, faulty: &str) -> Result<()> {
         let started = std::time::SystemTime::now();
-        let directory = TemporaryDirectory::create("apple-keep-going")?;
+        let directory = TemporaryDirectory::create("apple-keep-going");
         directory.write(
             "Cargo.toml",
             "[workspace]\nresolver = \"3\"\nmembers = [\"witness\", \"sound\", \"first\", \"second\"]\n",
@@ -1601,7 +1601,7 @@ mod tests {
     /// that is none of its crate's, are said; a tool is left out.
     #[test]
     fn the_apple_mobile_guard_sees_each_fault() -> Result<()> {
-        let directory = TemporaryDirectory::create("apple-mobile-guard")?;
+        let directory = TemporaryDirectory::create("apple-mobile-guard");
         directory.write(
             "Cargo.toml",
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
@@ -1709,7 +1709,7 @@ mod tests {
     /// condition of `mod big_sink` says nothing of `mod sink`.
     #[test]
     fn the_apple_mobile_guard_reads_the_options_of_a_module() -> Result<()> {
-        let directory = TemporaryDirectory::create("apple-mobile-options")?;
+        let directory = TemporaryDirectory::create("apple-mobile-options");
         directory.write(
             "Cargo.toml",
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
@@ -1938,7 +1938,7 @@ mod tests {
 
     #[test]
     fn knows_a_target_by_its_libraries() -> Result<()> {
-        let sysroot = TemporaryDirectory::create("sysroot")?;
+        let sysroot = TemporaryDirectory::create("sysroot");
         sysroot.write("lib/rustlib/wasm32-unknown-unknown/lib/libcore.rlib", "")?;
         sysroot.write("lib/rustlib/aarch64-apple-ios/bin/tool", "")?;
         assert!(target_installed(sysroot.path(), WEB_TARGET));

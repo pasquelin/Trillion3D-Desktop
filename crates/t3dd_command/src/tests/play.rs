@@ -1,6 +1,7 @@
 //! The game actions: the stamp of the gate, the order and the checks of node 1, the dates
 //! on other bases.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_base::{Rate, RationalTime, Timecode, TimecodeFormat};
 
 use super::*;
@@ -337,7 +338,7 @@ fn undeclared_time_base_refused() -> Outcome {
     Ok(())
 }
 
-fn registry_with_bases() -> Result<Registry, Box<dyn std::error::Error>> {
+fn registry_with_bases() -> Outcome<Registry> {
     let mixer = base_name("mixer")?;
     let desk = base_name("desk")?;
     Ok(registry_with(&settings(), host(true), |builder| {

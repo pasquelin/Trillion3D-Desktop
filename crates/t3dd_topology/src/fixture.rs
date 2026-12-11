@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+use t3dd_base::test_support::TestFolder;
+
 /// The values of the tests, written once (the folder `values`): the files the unit tests read.
 pub(crate) mod values {
     pub(crate) mod levels;
@@ -10,21 +12,17 @@ pub(crate) mod values {
 }
 
 /// A tree of files, removed when dropped.
-pub(crate) struct Tree {
-    root: t3dd_base::test_support::TestFolder,
-}
+pub(crate) struct Tree(TestFolder);
 
 impl Tree {
     /// An empty tree, named after `name`, this process and a count.
     pub(crate) fn new(name: &str) -> Self {
-        Self {
-            root: t3dd_base::test_support::TestFolder::new(&format!("t3dd_topology_{name}")),
-        }
+        Self(TestFolder::new(&format!("t3dd_topology_{name}")))
     }
 
     /// The root of the tree.
     pub(crate) fn root(&self) -> &Path {
-        self.root.path()
+        self.0.path()
     }
 
     /// Writes `text` to the file `path`, under the root, with its folders.

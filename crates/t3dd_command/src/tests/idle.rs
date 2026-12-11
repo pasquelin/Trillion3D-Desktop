@@ -2,6 +2,7 @@
 //! clock, no walk of a table; and what comes is still taken at its step.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use t3dd_base::test_support::Outcome;
 
 use super::*;
 use crate::envelope::Status;
@@ -23,7 +24,7 @@ fn queue_set(
     registry: &Registry,
     source: &mut CallSource,
     value: i64,
-) -> Result<crate::ids::InvocationId, Box<dyn std::error::Error>> {
+) -> Outcome<crate::ids::InvocationId> {
     match registry.call(
         source,
         CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
@@ -380,7 +381,7 @@ fn paused_job(
     registry: &Registry,
     runner: &HeldJobs,
     source: &mut CallSource,
-) -> Result<crate::ids::JobId, Box<dyn std::error::Error>> {
+) -> Outcome<crate::ids::JobId> {
     let job = registry
         .call(source, CallRequest::json("demo.run", "{}"))
         .ready()
@@ -402,9 +403,7 @@ fn sleepers_counted(run: impl FnOnce()) -> (u64, u64) {
 
 /// A registry whose table of jobs has `places` places, all of them for jobs running
 /// (`job.finished_kept` at 0), with a runner that keeps its jobs for the test.
-fn registry_of_places(
-    places: u32,
-) -> Result<(Registry, std::sync::Arc<HeldJobs>), Box<dyn std::error::Error>> {
+fn registry_of_places(places: u32) -> Outcome<(Registry, std::sync::Arc<HeldJobs>)> {
     let mut values = settings();
     values.job_max_running = places;
     values.job_finished_kept = 0;
@@ -1239,7 +1238,7 @@ fn set_then_add_player(
     registry: &Registry,
     track: &mut Track,
     hook: Option<&mut dyn crate::play::BoundaryHook>,
-) -> Result<(u64, Box<Envelope>), Box<dyn std::error::Error>> {
+) -> Outcome<(u64, Box<Envelope>)> {
     let mut source = interface();
     queue_set(registry, &mut source, 1)?;
     let CallTicket::Queued(invocation) =

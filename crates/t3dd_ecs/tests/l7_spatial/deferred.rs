@@ -101,12 +101,12 @@ pub fn rearrange(
 }
 
 /// A world of the module `spatial` and of the orders, keeping its hierarchy, by `costs`.
-fn world(costs: PropagationCosts) -> Result<World, Box<dyn std::error::Error>> {
+fn world(costs: PropagationCosts) -> Outcome<World> {
     Ok(test_world(costs)?.into_world())
 }
 
 /// `world`, as a test world.
-fn test_world(costs: PropagationCosts) -> Result<TestWorld, Box<dyn std::error::Error>> {
+fn test_world(costs: PropagationCosts) -> Outcome<TestWorld> {
     let mut world = world_of(&[&SPATIAL_TYPES, &ORDERS])?;
     world.set_propagation_costs(costs)?;
     let types = world.types();

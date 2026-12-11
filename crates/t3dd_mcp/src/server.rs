@@ -1694,7 +1694,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_call_its_client_cancelled_keeps_its_cancellation_when_its_connection_is_lost()
-    -> Result<(), Box<dyn std::error::Error>> {
+    -> t3dd_base::test_support::Outcome {
         let mut server = McpServer::new(Box::new(One), McpSettings::default());
         let params = json!({"name": "garden.water.run", "arguments": {}});
         let mut begun = |id: u64| -> Result<PreparedCall, String> {
@@ -1726,7 +1726,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn trace_context_reaches_profiler_zone() -> Result<(), Box<dyn std::error::Error>> {
+    fn trace_context_reaches_profiler_zone() -> t3dd_base::test_support::Outcome {
         const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
         let server = McpServer::new(Box::new(One), McpSettings::default());
         let params = json!({"name": "session.info", "arguments": {},

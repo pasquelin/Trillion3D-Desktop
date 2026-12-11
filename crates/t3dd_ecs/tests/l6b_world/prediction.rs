@@ -18,7 +18,7 @@ use crate::support::{
 /// A world of four bodies predicted here, two whose switch `Predicted` is off (marked
 /// `Idle`), three players received with their health and without `Predicted`, and three walls
 /// of the scenery.
-fn scene() -> Result<TestWorld, Box<dyn std::error::Error>> {
+fn scene() -> Outcome<TestWorld> {
     let mut world = duel()?;
     let switch = world
         .types()
@@ -145,7 +145,7 @@ fn a_query_of_eight_filters_is_admitted_everywhere() -> Outcome {
 
 /// A world of two bodies predicted here, two whose switch `Predicted` is off and two received
 /// without it, each with the eight marks the filters of `GAUGE` test.
-fn gauged() -> Result<TestWorld, Box<dyn std::error::Error>> {
+fn gauged() -> Outcome<TestWorld> {
     let mut world = duel()?;
     let switch = world
         .types()

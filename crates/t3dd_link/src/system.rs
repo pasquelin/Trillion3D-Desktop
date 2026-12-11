@@ -243,18 +243,19 @@ pub(crate) fn send_buffer_bytes(socket: &impl std::os::windows::io::AsSocket) ->
 #[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::net::UnixStream;
+    use t3dd_base::test_support::Outcome;
 
     use nix::sys::socket::{getsockopt, sockopt};
 
     use super::*;
 
     /// The size of the buffer of sending the system holds for `socket`.
-    fn send_size(socket: &UnixStream) -> Result<u64, Box<dyn std::error::Error>> {
+    fn send_size(socket: &UnixStream) -> Outcome<u64> {
         Ok(u64::try_from(getsockopt(socket, sockopt::SndBuf)?)?)
     }
 
     #[test]
-    fn socket_buffers_follow_setting() -> Result<(), Box<dyn std::error::Error>> {
+    fn socket_buffers_follow_setting() -> Outcome {
         use std::io::{Read as _, Write as _};
 
         let (ours, theirs) = UnixStream::pair()?;
@@ -320,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn a_buffer_never_asked_is_never_said_refused() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_buffer_never_asked_is_never_said_refused() -> Outcome {
         // What is not a socket refuses any size asked of it: a refusal says the system was
         // asked, and 0 asks nothing.
         let scratch = t3dd_base::test_support::TestFolder::new("tl-never");
@@ -337,7 +338,7 @@ mod tests {
     }
 
     #[test]
-    fn the_peer_of_our_own_socket_is_us() -> Result<(), Box<dyn std::error::Error>> {
+    fn the_peer_of_our_own_socket_is_us() -> Outcome {
         let (ours, _theirs) = UnixStream::pair()?;
         assert_eq!(peer_user(&ours), Some(our_user()));
         Ok(())

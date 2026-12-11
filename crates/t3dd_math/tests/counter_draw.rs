@@ -3,7 +3,6 @@
 //! the engine, shared by the world, the effects and the generation, and by the graphics
 //! card, which must find the same values.
 
-use std::error::Error;
 use std::thread;
 
 use t3dd_math::draw;
@@ -28,11 +27,11 @@ fn case(i: u64) -> (u64, u128) {
     (key, counter)
 }
 
-fn hex_u32(text: &str) -> Result<u32, Box<dyn Error>> {
+fn hex_u32(text: &str) -> Outcome<u32> {
     Ok(u32::from_str_radix(text, 16)?)
 }
 
-fn words(fields: &[&str]) -> Result<[u32; 4], Box<dyn Error>> {
+fn words(fields: &[&str]) -> Outcome<[u32; 4]> {
     match fields {
         [a, b, c, d] => Ok([hex_u32(a)?, hex_u32(b)?, hex_u32(c)?, hex_u32(d)?]),
         _ => Err(format!("four words expected, found {fields:?}").into()),

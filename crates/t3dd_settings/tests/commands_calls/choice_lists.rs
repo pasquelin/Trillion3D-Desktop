@@ -344,7 +344,7 @@ fn load_player_notes(host: &mut Host, count: usize) -> Outcome {
 
 /// How many notes `name` holds now.
 #[cfg(feature = "author-files")]
-fn count_of(host: &mut Host, name: &str) -> Result<usize, Box<dyn std::error::Error>> {
+fn count_of(host: &mut Host, name: &str) -> Outcome<usize> {
     Ok(crate::host::value(host, name)?.matches("\"n\"").count())
 }
 

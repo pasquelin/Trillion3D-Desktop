@@ -328,7 +328,7 @@ fn batch_origin_reaches_observer() -> Outcome {
 }
 
 /// The origin of the content of the cell (3, 4, 5) at level 2.
-fn cell_origin(version: u8) -> Result<BatchOrigin, Box<dyn std::error::Error>> {
+fn cell_origin(version: u8) -> Outcome<BatchOrigin> {
     Ok(BatchOrigin::Cell {
         cell: CellKey::new(2, 3, 4, 5)?,
         version: ContentHash::of(&[version]),

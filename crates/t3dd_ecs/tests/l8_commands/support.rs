@@ -14,7 +14,7 @@ use t3dd_command::{
     boundary_read_count, play_boundary_reads,
 };
 use t3dd_ecs::spatial::{GlobalPlacement, ParentLink, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
-use t3dd_ecs::test_support::test_rules;
+use t3dd_ecs::test_support::test_world;
 use t3dd_ecs::{
     Component, EntityHandle, ReflectedValues, RelationOrder, StorageShare, TypeRegistry, World,
     component_set,
@@ -104,7 +104,7 @@ impl Bench {
         let track = registry
             .open_track(MAIN_TRACK, &limits)
             .map_err(|error| format!("the main track opens: {error:?}"))?;
-        let mut world = World::new(&types.freeze()?, &test_rules())?;
+        let mut world = test_world(types)?;
         world.insert_resource(BoundaryReads::new(&track))?;
         Ok(Self {
             registry,

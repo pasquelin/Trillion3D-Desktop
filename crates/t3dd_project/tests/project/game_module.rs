@@ -25,7 +25,7 @@ fn game_with_module(
     name: &str,
     module: &str,
     requires: &str,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+) -> Outcome<PathBuf> {
     game_declaring(
         fixture,
         name,
@@ -42,7 +42,7 @@ fn game_declaring(
     name: &str,
     modules: Option<&[&str]>,
     table: &str,
-) -> Result<PathBuf, Box<dyn std::error::Error>> {
+) -> Outcome<PathBuf> {
     let (game, _) = fixture.create_game(name, modules)?;
     let manifest = game.join("Cargo.toml");
     let mut written = std::fs::read_to_string(&manifest)?;
@@ -68,7 +68,7 @@ fn game_declaring(
 fn generated<'f>(
     fixture: &'f Fixture,
     game: &Path,
-) -> Result<(Project<'f>, t3dd_project::GeneratedList), Box<dyn std::error::Error>> {
+) -> Outcome<(Project<'f>, t3dd_project::GeneratedList)> {
     let project = fixture.project(game)?;
     let report = project.generate(&mut DiskWriter::default())?;
     Ok((project, report.list))

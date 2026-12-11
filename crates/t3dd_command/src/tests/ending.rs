@@ -5,6 +5,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
+use t3dd_base::test_support::Outcome;
 
 use super::*;
 use crate::codes;
@@ -281,10 +282,7 @@ static ENDER_DIRECTORY: &[KnownModule] = &[KnownModule {
 
 /// A registry of the foundation and the module of test, its ring published, of `values`, for a
 /// host whose caller may wait or not.
-fn ender_registry_of(
-    values: &CommandSettingsValues,
-    caller_may_wait: bool,
-) -> Result<Registry, Box<dyn std::error::Error>> {
+fn ender_registry_of(values: &CommandSettingsValues, caller_may_wait: bool) -> Outcome<Registry> {
     let mut builder = RegistryBuilder::new(ENDER_DIRECTORY, values, host(caller_may_wait));
     builder.add_set(&crate::commands::CORE_SET)?;
     builder.add_set(&ENDER_SET)?;
@@ -293,7 +291,7 @@ fn ender_registry_of(
 }
 
 /// A registry of the module of test, at the settings of the tests.
-fn ender_registry() -> Result<Registry, Box<dyn std::error::Error>> {
+fn ender_registry() -> Outcome<Registry> {
     ender_registry_of(&settings(), true)
 }
 
@@ -303,7 +301,7 @@ fn start(
     source: &mut CallSource,
     (place, subject): (u64, u64),
     wait_ms: u32,
-) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+) -> Outcome<Box<Envelope>> {
     start_on(registry, source, (place, subject), (MAIN, wait_ms))
 }
 
@@ -313,7 +311,7 @@ fn start_on(
     source: &mut CallSource,
     (place, subject): (u64, u64),
     (track, wait_ms): (TrackId, u32),
-) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+) -> Outcome<Box<Envelope>> {
     let args = format!("{{\"place\":{place},\"subject\":{subject}}}");
     let request = CallRequest::json("ender.run", &args)
         .on(track)
@@ -331,7 +329,7 @@ fn apply(
     topic: &str,
     (place, outcome): (u64, u64),
     (invocation, subject): (InvocationId, u64),
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Outcome<bool> {
     write(registry, place, outcome)?;
     let topic = registry.topic(topic).ok_or("the topic")?;
     Ok(registry.emit_after_outcome(
@@ -344,7 +342,7 @@ fn apply(
 }
 
 /// The module writes the outcome of `place`, without an event.
-fn write(registry: &Registry, place: u64, outcome: u64) -> Result<(), Box<dyn std::error::Error>> {
+fn write(registry: &Registry, place: u64, outcome: u64) -> Outcome {
     Outcomes::of(registry)?
         .place(place)
         .ok_or("a place")?
@@ -354,7 +352,7 @@ fn write(registry: &Registry, place: u64, outcome: u64) -> Result<(), Box<dyn st
 }
 
 /// How many times the module was told the end of the request of `place`.
-fn ended(registry: &Registry, place: u64) -> Result<u32, Box<dyn std::error::Error>> {
+fn ended(registry: &Registry, place: u64) -> Outcome<u32> {
     Ok(Outcomes::of(registry)?
         .place(place)
         .ok_or("a place")?
@@ -364,7 +362,7 @@ fn ended(registry: &Registry, place: u64) -> Result<u32, Box<dyn std::error::Err
 
 /// Waits until the deadline of a wait of `SHORT_WAIT_MS` begun now has passed on the clock of
 /// `registry`.
-fn past_a_short_wait(registry: &Registry) -> Result<(), Box<dyn std::error::Error>> {
+fn past_a_short_wait(registry: &Registry) -> Outcome {
     let until = registry.clock().now().0 + u64::from(SHORT_WAIT_MS) * t3dd_base::NS_PER_MS;
     let given_up = std::time::Instant::now() + FACT_WAIT;
     while registry.clock().now().0 <= until {

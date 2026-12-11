@@ -801,6 +801,7 @@ mod tests {
     use super::{CANONICAL_NAN_BITS, FingerprintForm, Tag};
     use crate::test_support::Two;
     use crate::{Component, ComponentDecl, ComponentSet, Role, StableIdentity, World};
+    use t3dd_base::test_support::Outcome;
     use t3dd_base::{KIB, StableId};
     use t3dd_collections::ContentHash;
 
@@ -835,7 +836,7 @@ mod tests {
 
     /// A small world written in the test: three placed entities with an identity, a count on
     /// the second, the first destroyed.
-    fn small_world() -> Result<World, Box<dyn std::error::Error>> {
+    fn small_world() -> Outcome<World> {
         let types = crate::test_support::types_of(&[&PIN_TYPES])?;
         let rules = crate::test_support::test_rules_with_l1d(u32::try_from(64 * KIB)?);
         let mut world = World::new(&types, &rules)?;
@@ -860,7 +861,7 @@ mod tests {
     /// The fingerprints of a small world are those written here: a format machines compare
     /// with each other, whose order of writing, byte order or hash cannot change in silence.
     #[test]
-    fn the_fingerprints_of_a_small_world_are_pinned() -> Result<(), Box<dyn std::error::Error>> {
+    fn the_fingerprints_of_a_small_world_are_pinned() -> Outcome {
         let world = small_world()?;
         let layout = world.fingerprint(FingerprintForm::Layout)?;
         let content = world.fingerprint(FingerprintForm::Content)?;
@@ -878,7 +879,7 @@ mod tests {
     /// Two reads of one boundary never refuse each other: while a reader holds the room the
     /// world keeps, another works in a room of its own and finds the same fingerprints.
     #[test]
-    fn a_second_reader_works_in_a_room_of_its_own() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_second_reader_works_in_a_room_of_its_own() -> Outcome {
         let world = small_world()?;
         let content = world.fingerprint(FingerprintForm::Content)?;
         let mut alone = [("", ContentHash([0; t3dd_collections::CONTENT_HASH_BYTES])); 4];

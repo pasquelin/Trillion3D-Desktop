@@ -8,6 +8,7 @@ use crate::history::{StepSink, TileDiff, TileTarget, UndoRequest, write_tiles_al
 use crate::ids::{
     Author, AuthorId, AuthorKind, BatchId, InvocationId, StepGroup, StepNumber, StepScope,
 };
+use t3dd_base::test_support::Outcome;
 
 pub(super) fn scope(seq: u32, group: StepGroup) -> StepScope {
     StepScope {
@@ -431,11 +432,7 @@ fn record_on(track: &mut Track, seq: u32) -> Outcome {
 }
 
 /// The numbers of the steps `history.get` gives for `step` of the document `0v1`.
-fn get_step(
-    registry: &Registry,
-    track: &mut Track,
-    step: u64,
-) -> Result<Vec<u64>, Box<dyn std::error::Error>> {
+fn get_step(registry: &Registry, track: &mut Track, step: u64) -> Outcome<Vec<u64>> {
     let mut source = interface();
     let args = format!(r#"{{"document":"0v1","step":{step}}}"#);
     let one = call_on_track(
@@ -456,7 +453,7 @@ fn list_page(
     track: &mut Track,
     cursor: u64,
     limit: u32,
-) -> Result<(Vec<u64>, u64), Box<dyn std::error::Error>> {
+) -> Outcome<(Vec<u64>, u64)> {
     let mut source = interface();
     let args = format!(r#"{{"document":"0v1","limit":{limit},"cursor":{cursor}}}"#);
     let page = call_on_track(

@@ -797,7 +797,7 @@ mod tests {
     /// sources, before anything is built; another project is not held to it.
     #[test]
     fn the_check_of_a_project_holds_a_bench_to_its_name_and_its_launch() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-check-name")?;
+        let root = TemporaryDirectory::create("bench-check-name");
         root.write(
             "bench/tiny/Cargo.toml",
             &crate::test_support::package_manifest(
@@ -1009,7 +1009,7 @@ mod tests {
 
     #[test]
     fn a_member_takes_the_lints_of_its_workspace() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-inherited")?;
+        let root = TemporaryDirectory::create("bench-inherited");
         let workspace_of_leaves = FULL_LINTS.replace("[lints.", "[workspace.lints.");
         root.write(
             "bench/w/Cargo.toml",
@@ -1037,7 +1037,7 @@ mod tests {
     /// weaker lints than the workspace's fails its workspace.
     #[test]
     fn a_member_with_weaker_lints_fails_its_workspace() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-weak-member")?;
+        let root = TemporaryDirectory::create("bench-weak-member");
         let workspace_of_leaves = FULL_LINTS.replace("[lints.", "[workspace.lints.");
         root.write(
             "bench/w/Cargo.toml",
@@ -1087,7 +1087,7 @@ mod tests {
 
     #[test]
     fn a_project_without_its_lints_is_refused() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-lints")?;
+        let root = TemporaryDirectory::create("bench-lints");
         project(
             &root,
             "missing",
@@ -1106,7 +1106,7 @@ mod tests {
 
     #[test]
     fn a_project_without_its_link_is_not_verified() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-unlinked")?;
+        let root = TemporaryDirectory::create("bench-unlinked");
         // As the loops of prep-maths: the link, ignored by git, is no member of their
         // workspace.
         let tables = "exclude = [\"trillion3d-math\"]\n\n[dependencies]\n\
@@ -1121,7 +1121,7 @@ mod tests {
 
     #[test]
     fn a_project_whose_dependencies_cannot_be_read_fails() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-unreadable")?;
+        let root = TemporaryDirectory::create("bench-unreadable");
         let tables = "[dependencies]\nelsewhere = { path = \"../nowhere\" }\n";
         project(&root, "unreadable", tables, FULL_LINTS)?;
         match outcome_of(&root, "unreadable")? {
@@ -1139,7 +1139,7 @@ mod tests {
     /// A project whose manifest is not TOML fails, and says so (review of LT4, zone D).
     #[test]
     fn a_project_whose_manifest_is_not_toml_fails() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-not-toml")?;
+        let root = TemporaryDirectory::create("bench-not-toml");
         root.write("bench/broken/Cargo.toml", "[package\nname = \"broken\"\n")?;
         root.write(
             "bench/broken/src/main.rs",
@@ -1159,7 +1159,7 @@ mod tests {
 
     #[test]
     fn lists_the_projects_but_the_member_and_the_results() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-projects")?;
+        let root = TemporaryDirectory::create("bench-projects");
         for manifest in [
             "bench/one/Cargo.toml",
             "bench/one/inner/Cargo.toml",

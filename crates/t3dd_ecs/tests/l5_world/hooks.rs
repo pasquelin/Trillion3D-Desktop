@@ -201,7 +201,7 @@ fn plan_node_without_check_costs_the_same() -> Outcome {
         lanes: 2,
         backwards: true,
     };
-    let play = |check: Option<Counting>| -> Result<_, Box<dyn std::error::Error>> {
+    let play = |check: Option<Counting>| -> Outcome<_> {
         let (mut world, census, writers) = deferred_world(CHUNK_SIZES[0], 2, 2)?;
         let keys = Keys::of(&world)?;
         world.set_record_check(check.map(|check| Box::new(check) as Box<dyn RecordCheck>));

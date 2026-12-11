@@ -312,6 +312,7 @@ impl Drop for MadeFiles {
 #[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
+    use t3dd_base::test_support::Outcome;
 
     use t3dd_base::test_support::TestFolder;
 
@@ -323,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn socket_dir_checked() -> Result<(), Box<dyn std::error::Error>> {
+    fn socket_dir_checked() -> Outcome {
         let scratch = TestFolder::new("tl-dir");
         // Missing: made in 0700, with the files of the host in it.
         let set = scratch.path().join("t3dd");
@@ -378,7 +379,7 @@ mod tests {
         target_os = "visionos",
         target_os = "watchos"
     )))]
-    fn socket_path_too_long_falls_back() -> Result<(), Box<dyn std::error::Error>> {
+    fn socket_path_too_long_falls_back() -> Outcome {
         let scratch = TestFolder::new("tl-long");
         let long = scratch
             .path()
@@ -411,7 +412,7 @@ mod tests {
         target_os = "visionos",
         target_os = "watchos"
     ))]
-    fn no_fallback_where_no_shared_temporary_folder_is() -> Result<(), Box<dyn std::error::Error>> {
+    fn no_fallback_where_no_shared_temporary_folder_is() -> Outcome {
         let scratch = TestFolder::new("tl-mobile");
         // No folder set, or one that cannot be made: refused, said by its code.
         assert!(matches!(
@@ -427,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn a_private_folder_keeps_its_special_bits() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_private_folder_keeps_its_special_bits() -> Outcome {
         let scratch = TestFolder::new("tl-setgid");
         let dir = scratch.path().join("t3dd");
         make_private(&dir)?;
@@ -465,7 +466,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_cut_short_is_removed() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_file_cut_short_is_removed() -> Outcome {
         let scratch = TestFolder::new("tl-cut");
         let path = scratch.path().join("h.token");
         let file = FullAfter {

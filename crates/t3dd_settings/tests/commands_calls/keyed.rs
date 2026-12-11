@@ -122,10 +122,7 @@ fn launch_lanes(
 
 /// The default of `name`, the module that gives it and its origin, as `setting.describe` says
 /// them.
-fn described(
-    host: &mut Host,
-    name: &str,
-) -> Result<(String, String, String), Box<dyn std::error::Error>> {
+fn described(host: &mut Host, name: &str) -> Outcome<(String, String, String)> {
     let envelope = host.run("setting.describe", &json!({ "name": name }).to_string());
     let description = envelope.result_as::<Description>().ok_or("a description")?;
     Ok((
@@ -137,10 +134,7 @@ fn described(
 
 /// The origin of the default of `name` and its kind, as the schema of the catalogue says them,
 /// then the reason the manual drawn from that schema gives.
-fn schema_and_manual_origin(
-    host: &mut Host,
-    name: &str,
-) -> Result<(String, String, String), Box<dyn std::error::Error>> {
+fn schema_and_manual_origin(host: &mut Host, name: &str) -> Outcome<(String, String, String)> {
     let catalog = SettingsCatalog::freeze(host.lent.0.registry());
     let schema: serde_json::Value = serde_json::from_slice(&catalog.schema().full)?;
     let def = schema
@@ -171,10 +165,7 @@ fn schema_and_manual_origin(
 
 /// The value and the origin of the position of the default of `name`, as
 /// `setting.source.list` gives it for the common value.
-fn default_row(
-    host: &mut Host,
-    name: &str,
-) -> Result<(String, String), Box<dyn std::error::Error>> {
+fn default_row(host: &mut Host, name: &str) -> Outcome<(String, String)> {
     let envelope = host.run("setting.source.list", &json!({ "name": name }).to_string());
     let provenance = envelope
         .result_as::<ProvenanceResult>()

@@ -1230,6 +1230,7 @@ impl McpHost for GateHost {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::test_support::Outcome;
     use t3dd_command::{AuthorKind, CallOrigin, Grants};
 
     use super::*;
@@ -1298,8 +1299,7 @@ mod tests {
     /// A table that keeps no key measures nothing: an answer is given unmeasured, at 0 bytes,
     /// never serialized for nothing, even one without JSON; with a bound, it is measured.
     #[test]
-    fn an_answer_to_a_table_that_keeps_no_key_is_not_measured()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn an_answer_to_a_table_that_keeps_no_key_is_not_measured() -> Outcome {
         let gate = foundation_gate()?;
         let registry = gate.gate.commands.as_ref();
         let mut envelope = Envelope::link_interrupted(InvocationId::NONE);
@@ -1356,7 +1356,7 @@ mod tests {
     }
 
     /// A gate over a registry of the foundation alone, for an agent granted every class.
-    fn foundation_gate() -> Result<GateHost, Box<dyn std::error::Error>> {
+    fn foundation_gate() -> Outcome<GateHost> {
         let facts = t3dd_command::HostFacts {
             kind: t3dd_base::HostKind::Tool,
             profile: t3dd_base::HostProfile::Headless,
@@ -1380,7 +1380,7 @@ mod tests {
     }
 
     #[test]
-    fn a_call_in_the_process_writes_no_text() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_call_in_the_process_writes_no_text() -> Outcome {
         let gate = foundation_gate()?;
         let calls = [
             HostCall::new(t3dd_command::COMMAND_LIST, "{}"),

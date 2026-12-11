@@ -9,6 +9,7 @@ use crate::codes;
 use crate::envelope::Status;
 use crate::gate::CallRequest;
 use crate::scripts::ScriptReport;
+use t3dd_base::test_support::Outcome;
 
 /// The header of a script of test.
 const HEADER: &str = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}";
@@ -33,11 +34,7 @@ fn places(track: &Track) -> u64 {
 }
 
 /// Starts a replay of `script` with `script.run` and `args` besides: its answer, `pending`.
-fn start(
-    registry: &Registry,
-    script: &str,
-    args: serde_json::Value,
-) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+fn start(registry: &Registry, script: &str, args: serde_json::Value) -> Outcome<Box<Envelope>> {
     let mut args = args;
     args["script"] = serde_json::Value::from(script);
     let pending = registry
@@ -80,7 +77,7 @@ fn replay(
     runner: &HeldJobs,
     track: &mut Track,
     script: &str,
-) -> Result<ScriptReport, Box<dyn std::error::Error>> {
+) -> Outcome<ScriptReport> {
     let asap = serde_json::json!({"timing": "asap"});
     replay_with(registry, runner, track, script, asap)
 }
@@ -92,7 +89,7 @@ fn replay_with(
     track: &mut Track,
     script: &str,
     args: serde_json::Value,
-) -> Result<ScriptReport, Box<dyn std::error::Error>> {
+) -> Outcome<ScriptReport> {
     let pending = start(registry, script, args)?;
     let (report, _) = run_until_answered(registry, runner, track, pending.invocation, 16);
     let report = report.ok_or("a report")?;
@@ -281,7 +278,7 @@ fn a_game_action_called_by_name_gives_back_its_place() -> Outcome {
 }
 
 /// The places the table of players of `track` has taken in its windows of duplicates.
-fn places_taken(track: &mut Track) -> Result<usize, Box<dyn std::error::Error>> {
+fn places_taken(track: &mut Track) -> Outcome<usize> {
     Ok(track
         .world
         .resource::<PlayerTable>()
@@ -309,9 +306,7 @@ fn answer(registry: &Registry, token: u64, approve: bool) -> Outcome {
 
 /// A replay driven by its host whose two moves each wait for a person: the first approved and
 /// sent to its track, the second still waiting for its person, the first not applied yet.
-fn first_sent_second_waiting(
-    registry: &Registry,
-) -> Result<(crate::record::ScriptRun, u64), Box<dyn std::error::Error>> {
+fn first_sent_second_waiting(registry: &Registry) -> Outcome<(crate::record::ScriptRun, u64)> {
     let grants = crate::endpoint::Grants::NONE
         .grant(crate::decl::Effect::Observe)
         .under_confirmation(crate::decl::Effect::Control);

@@ -563,7 +563,7 @@ fn settings_copies_allocate_nothing() -> Outcome {
     world.install_settings(registry.track_born(track, None, None))?;
     // A version of the settings for the track, a count and a text: made by the registry, off
     // the world.
-    let mut delta_of = |lanes: u64, banner: &str| -> Result<_, Box<dyn std::error::Error>> {
+    let mut delta_of = |lanes: u64, banner: &str| -> Outcome<_> {
         let mut batch = SettingsBatch::new();
         let mut out = VersionOut::new();
         let values = [

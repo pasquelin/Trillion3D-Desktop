@@ -2712,6 +2712,8 @@ fn lives_exhausted(module: ModuleName) -> EngineError {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::test_support::Outcome;
+
     use super::next_life;
 
     /// Each life takes the number after the last, rising; the one that would reach the last
@@ -2729,7 +2731,7 @@ mod tests {
     /// The facts the core sink is told moved: node S3 calls `facts_moved` once when the facts
     /// of the registry moved, never when they did not (`core.md` amendment 30 point 2 (f)).
     #[test]
-    fn facts_moved_reaches_the_core_sink() -> Result<(), Box<dyn std::error::Error>> {
+    fn facts_moved_reaches_the_core_sink() -> Outcome {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicU32, Ordering};
 

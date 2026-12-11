@@ -321,7 +321,7 @@ mod tests {
     /// may change.
     #[test]
     fn the_games_checked_follow_the_games_of_the_workspace() -> crate::error::Result<()> {
-        let root = TemporaryDirectory::create("coverage-games")?;
+        let root = TemporaryDirectory::create("coverage-games");
         root.write(
             PROJECT_FILE,
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.crate_graph.game_workspaces\" = [\"examples/other\"]\n",

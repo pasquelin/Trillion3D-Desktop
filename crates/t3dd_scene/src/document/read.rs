@@ -926,6 +926,7 @@ fn count_descendants(
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::test_support::Outcome;
     use t3dd_ecs::{Component, ComponentDecl, ComponentSet, Role};
 
     use super::*;
@@ -949,7 +950,7 @@ mod tests {
         components: &[Thing::DECL],
     };
 
-    fn opened(text: &str) -> Result<Document, Box<dyn std::error::Error>> {
+    fn opened(text: &str) -> Outcome<Document> {
         let types = t3dd_ecs::test_support::types_of(&[&THINGS])?;
         let migrations = MigrationRegistry::new();
         let context = DocumentRead {
@@ -964,8 +965,7 @@ mod tests {
     }
 
     #[test]
-    fn a_value_its_column_refuses_is_kept_and_written_back()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn a_value_its_column_refuses_is_kept_and_written_back() -> Outcome {
         let head = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n";
         let whole = format!("{head}\n[object.\"test.thing@1\"]\nlevel = 3\n");
         let mut written = String::new();
@@ -986,14 +986,14 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_key_of_source_follows_its_setting() -> Result<(), Box<dyn std::error::Error>> {
+    fn the_longest_key_of_source_follows_its_setting() -> Outcome {
         let types = t3dd_ecs::test_support::types_of(&[&THINGS])?;
         let migrations = MigrationRegistry::new();
         let key = "k".repeat(20);
         let text = format!(
             "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nsource_key = \"{key}\"\n"
         );
-        let said = |limits: DocumentLimits| -> Result<usize, Box<dyn std::error::Error>> {
+        let said = |limits: DocumentLimits| -> Outcome<usize> {
             let context = DocumentRead {
                 types: &types,
                 migrations: &migrations,

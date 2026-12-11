@@ -774,17 +774,13 @@ label = "box"
     }
 
     /// The canonical text of `text`: read, then written by the writer of the documents.
-    fn canonical(text: &str) -> Result<String, Box<dyn std::error::Error>> {
+    fn canonical(text: &str) -> Outcome<String> {
         let (types, migrations) = (types()?, migrations()?);
         let document = open_document(text, &types, &migrations)?.0;
         crate::written::written(&document)
     }
 
-    fn validate(
-        text: &str,
-        check_canonical: bool,
-        deny: &[&str],
-    ) -> Result<Validation, Box<dyn std::error::Error>> {
+    fn validate(text: &str, check_canonical: bool, deny: &[&str]) -> Outcome<Validation> {
         let (types, migrations) = (types()?, migrations()?);
         let mut out = Validation::new();
         Validator::new().validate_text(
@@ -1116,7 +1112,7 @@ order = "a2"
     // ---- what the first review settled (amendment 18) ----
 
     /// The entries between two texts, read by syntax.
-    fn compare(a: &str, b: &str) -> Result<(Vec<Seen>, String), Box<dyn std::error::Error>> {
+    fn compare(a: &str, b: &str) -> Outcome<(Vec<Seen>, String)> {
         let (seen, text, _) = entries(&tree_of(a)?, &tree_of(b)?);
         Ok((seen, text))
     }
@@ -1471,7 +1467,7 @@ next = []
         text: &str,
         types: &FrozenTypes,
         migrations: &MigrationRegistry,
-    ) -> Result<(Shelf, Resolution), Box<dyn std::error::Error>> {
+    ) -> Outcome<(Shelf, Resolution)> {
         let document = open_document(text, types, migrations)?.0;
         let key = document.key().ok_or("a document with an identity")?;
         let sources = Shelf(vec![document]);
@@ -1496,7 +1492,7 @@ next = []
         types: &FrozenTypes,
         mass: f32,
         stray: bool,
-    ) -> Result<(World, EntityHandle), Box<dyn std::error::Error>> {
+    ) -> Outcome<(World, EntityHandle)> {
         let mut world = World::new(types, &rules())?;
         let made = world.create_now(&mut ReflectedValues(&[(Lamp::DECL, &Lamp::default())]))?;
         let pushed = Placement {
@@ -1530,11 +1526,7 @@ next = []
     type Found = (ProjectionDifferenceKind, Option<String>, Option<String>);
 
     /// What a comparison of a projection gives.
-    fn differences(
-        resolution: &Resolution,
-        sources: &Shelf,
-        world: &World,
-    ) -> Result<Vec<Found>, Box<dyn std::error::Error>> {
+    fn differences(resolution: &Resolution, sources: &Shelf, world: &World) -> Outcome<Vec<Found>> {
         let mut found = Vec::new();
         ProjectionDiff::new().diff(resolution, sources, world, None, &mut |d| {
             found.push((

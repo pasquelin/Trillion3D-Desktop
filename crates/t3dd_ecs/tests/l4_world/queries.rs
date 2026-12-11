@@ -79,7 +79,7 @@ fn plan_follows(
     state: &mut QueryState<&'static Position>,
     world: &World,
     last: WorkPlan,
-) -> Result<WorkPlan, Box<dyn std::error::Error>> {
+) -> Outcome<WorkPlan> {
     let plan = state.plan_world(world)?;
     assert_eq!(
         plan,

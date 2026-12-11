@@ -49,7 +49,7 @@ fn emptied_world() -> Result<World, EcsError> {
 }
 
 /// The tasks of the nodes of the step `trim` of `world`, bound to it.
-fn bound_trim_tasks(world: &World) -> Result<Vec<Box<dyn FrameTask>>, Box<dyn std::error::Error>> {
+fn bound_trim_tasks(world: &World) -> Outcome<Vec<Box<dyn FrameTask>>> {
     let mut binding = world.storage_binding()?;
     let mut tasks = Vec::new();
     for node in trim_nodes(world.id(), world.types()).take_nodes() {

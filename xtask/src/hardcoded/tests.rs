@@ -180,7 +180,7 @@ fn the_setting_constants_are_listed_with_their_path() -> Result<()> {
 /// path to the macro, with its line; the code of tests is left out.
 #[test]
 fn the_build_settings_are_listed_with_their_variable() -> Result<()> {
-    let directory = TemporaryDirectory::create("hardcoded-build-settings")?;
+    let directory = TemporaryDirectory::create("hardcoded-build-settings");
     directory.write(
         "crates/t3dd_a/src/lib.rs",
         "const A: BuildSetting =\n    build_setting!(\"a.b_c\", \"T3DD_A_B_C\", D, L, M);\n\
@@ -216,7 +216,7 @@ fn the_build_settings_are_listed_with_their_variable() -> Result<()> {
 /// not followed.
 #[test]
 fn the_constants_the_check_of_a_set_names_are_given_for_its_settings() -> Result<()> {
-    let directory = TemporaryDirectory::create("hardcoded-checks")?;
+    let directory = TemporaryDirectory::create("hardcoded-checks");
     directory.write(
         "crates/t3dd_a/src/lib.rs",
         "#[settings(domain = \"a.topology\", group = none, check = topology_valid)]\n\
@@ -380,7 +380,7 @@ fn the_list_admitted_is_the_one_given() -> Result<()> {
 
 #[test]
 fn a_file_that_does_not_read_fails_the_check() -> Result<()> {
-    let directory = TemporaryDirectory::create("hardcoded-unreadable")?;
+    let directory = TemporaryDirectory::create("hardcoded-unreadable");
     directory.write("crates/t3dd_a/src/lib.rs", "fn broken( {\n")?;
     let outcome = checked(directory.path(), &["crates/*/src"]);
     assert!(
@@ -394,7 +394,7 @@ fn a_file_that_does_not_read_fails_the_check() -> Result<()> {
 /// order of the paths, of the earliest wave that meets one (here they all are in one wave).
 #[test]
 fn the_first_file_that_does_not_read_is_the_one_named() -> Result<()> {
-    let directory = TemporaryDirectory::create("hardcoded-unreadables")?;
+    let directory = TemporaryDirectory::create("hardcoded-unreadables");
     // Many files, so that several threads meet one that does not read.
     for at in 0..32 {
         directory.write(&format!("crates/t3dd_a/src/f{at:02}.rs"), "fn broken( {\n")?;
@@ -411,7 +411,7 @@ fn the_first_file_that_does_not_read_is_the_one_named() -> Result<()> {
 /// of tests that does not read fails nothing.
 #[test]
 fn a_file_of_tests_is_never_opened() -> Result<()> {
-    let directory = TemporaryDirectory::create("hardcoded-unopened")?;
+    let directory = TemporaryDirectory::create("hardcoded-unopened");
     directory.write(
         "crates/t3dd_a/src/lib.rs",
         "mod inner;\n#[cfg(test)]\nmod tests;\n",
@@ -429,7 +429,7 @@ fn a_file_of_tests_is_never_opened() -> Result<()> {
 /// it a module of tests.
 #[test]
 fn a_folder_declared_tests_by_the_mod_file_above_is_left_out() -> Result<()> {
-    let directory = TemporaryDirectory::create("hardcoded-declared-mod")?;
+    let directory = TemporaryDirectory::create("hardcoded-declared-mod");
     directory.write("crates/t3dd_a/Cargo.toml", "[package]\nname = \"t3dd_a\"\n")?;
     directory.write("crates/t3dd_a/src/lib.rs", "mod foo;\n")?;
     directory.write("crates/t3dd_a/src/foo/mod.rs", "#[cfg(test)]\nmod bar;\n")?;
@@ -445,7 +445,7 @@ fn a_folder_declared_tests_by_the_mod_file_above_is_left_out() -> Result<()> {
 /// is left out unopened: its declarer is the file further up that writes the inline module.
 #[test]
 fn a_module_of_tests_declared_inline_is_never_opened() -> Result<()> {
-    let directory = TemporaryDirectory::create("hardcoded-inline-tests")?;
+    let directory = TemporaryDirectory::create("hardcoded-inline-tests");
     directory.write(
         "crates/t3dd_a/src/lib.rs",
         "mod a {\n    mod b {\n        #[cfg(test)]\n        mod tests;\n    }\n}\n",
@@ -461,7 +461,7 @@ fn a_module_of_tests_declared_inline_is_never_opened() -> Result<()> {
 #[cfg(unix)]
 #[test]
 fn a_link_is_refused_by_its_name() -> Result<()> {
-    let directory = TemporaryDirectory::create("hardcoded-links")?;
+    let directory = TemporaryDirectory::create("hardcoded-links");
     directory.write("crates/t3dd_a/src/lib.rs", "fn a() {}\n")?;
     let link = |target: &str, at: &str| {
         std::os::unix::fs::symlink(directory.path().join(target), directory.path().join(at))
@@ -491,7 +491,7 @@ fn a_link_is_refused_by_its_name() -> Result<()> {
 /// folder of tests named itself is read.
 #[test]
 fn a_package_given_by_hand_leaves_its_tests_out() -> Result<()> {
-    let directory = TemporaryDirectory::create("hardcoded-package")?;
+    let directory = TemporaryDirectory::create("hardcoded-package");
     directory.write("crates/t3dd_a/Cargo.toml", "[package]\nname = \"t3dd_a\"\n")?;
     directory.write("crates/t3dd_a/src/lib.rs", "fn a() -> u32 {\n    5\n}\n")?;
     directory.write("crates/t3dd_a/tests/a.rs", "fn t() -> u32 {\n    6\n}\n")?;
@@ -519,7 +519,7 @@ fn a_package_given_by_hand_leaves_its_tests_out() -> Result<()> {
 /// it, as when the whole crate is read.
 #[test]
 fn a_folder_given_by_hand_leaves_the_tests_its_module_declares_out() -> Result<()> {
-    let directory = TemporaryDirectory::create("hardcoded-declared")?;
+    let directory = TemporaryDirectory::create("hardcoded-declared");
     directory.write("crates/t3dd_a/Cargo.toml", "[package]\nname = \"t3dd_a\"\n")?;
     directory.write("crates/t3dd_a/src/lib.rs", "mod foo;\n")?;
     directory.write(
@@ -549,7 +549,7 @@ fn a_folder_given_by_hand_leaves_the_tests_its_module_declares_out() -> Result<(
 /// relative root, a folder inside a repository and a folder in none are refused.
 #[test]
 fn another_working_tree_is_read_from_its_root() -> Result<()> {
-    let directory = TemporaryDirectory::create("hardcoded-root")?;
+    let directory = TemporaryDirectory::create("hardcoded-root");
     directory.write("crates/t3dd_a/src/lib.rs", "fn a() -> u32 {\n    5\n}\n")?;
     crate::test_support::commit(&directory)?;
     let root = given_root(directory.path())?;
@@ -559,14 +559,14 @@ fn another_working_tree_is_read_from_its_root() -> Result<()> {
     let usage = |given: &Path| matches!(given_root(given), Err(Error::Usage(_)));
     assert!(usage(Path::new("crates")));
     assert!(usage(&directory.path().join("crates")));
-    let outside = TemporaryDirectory::create("hardcoded-root-none")?;
+    let outside = TemporaryDirectory::create("hardcoded-root-none");
     assert!(usage(outside.path()));
     Ok(())
 }
 
 #[test]
 fn the_paths_are_read_with_their_wildcards() -> Result<()> {
-    let directory = TemporaryDirectory::create("hardcoded-paths")?;
+    let directory = TemporaryDirectory::create("hardcoded-paths");
     directory.write("crates/t3dd_a/src/lib.rs", "fn a() -> u32 { 5 }\n")?;
     directory.write("crates/t3dd_b/src/inner/deep.rs", "fn b() {}\n")?;
     directory.write("crates/t3dd_b/tests/out.rs", "fn c() -> u32 { 6 }\n")?;
@@ -610,7 +610,7 @@ fn the_paths_are_read_with_their_wildcards() -> Result<()> {
 /// them, and a path whose every file is left out is no path that names nothing.
 #[test]
 fn an_excluded_folder_is_left_out_of_the_paths() -> Result<()> {
-    let directory = TemporaryDirectory::create("hardcoded-excluded")?;
+    let directory = TemporaryDirectory::create("hardcoded-excluded");
     directory.write("bench/old/src/main.rs", "fn a() -> u32 { 5 }\n")?;
     directory.write("bench/old/timed/src/main.rs", "fn b() -> u32 { 6 }\n")?;
     directory.write("bench/new/src/main.rs", "fn c() -> u32 { 7 }\n")?;
@@ -644,7 +644,7 @@ fn an_excluded_folder_is_left_out_of_the_paths() -> Result<()> {
 /// nothing: it reads nothing, and is not refused.
 #[test]
 fn a_path_whose_files_all_lie_under_a_folder_left_out_below_it_is_not_refused() -> Result<()> {
-    let directory = TemporaryDirectory::create("hardcoded-excluded-below")?;
+    let directory = TemporaryDirectory::create("hardcoded-excluded-below");
     directory.write("bench/old/src/main.rs", "fn a() -> u32 { 5 }\n")?;
     directory.write("bench/old/timed/src/main.rs", "fn b() -> u32 { 6 }\n")?;
     let files = listed_files(
@@ -660,7 +660,7 @@ fn a_path_whose_files_all_lie_under_a_folder_left_out_below_it_is_not_refused() 
 /// other files of the folder read.
 #[test]
 fn an_excluded_file_is_left_out_of_its_folder() -> Result<()> {
-    let directory = TemporaryDirectory::create("hardcoded-excluded-file")?;
+    let directory = TemporaryDirectory::create("hardcoded-excluded-file");
     directory.write("bench/new/src/main.rs", "fn a() -> u32 { 5 }\n")?;
     directory.write("bench/new/src/old.rs", "fn b() -> u32 { 6 }\n")?;
     let files = listed_files(
@@ -681,7 +681,7 @@ fn an_excluded_file_is_left_out_of_its_folder() -> Result<()> {
 /// what it names.
 #[test]
 fn an_excluded_folder_absent_or_with_a_wildcard_is_refused() -> Result<()> {
-    let directory = TemporaryDirectory::create("hardcoded-excluded-refused")?;
+    let directory = TemporaryDirectory::create("hardcoded-excluded-refused");
     directory.write("bench/new/src/main.rs", "fn c() {}\n")?;
     let paths = ["bench/*/src".to_owned()];
     for refused in ["bench/gone", "bench/*", "../bench", "/bench", ""] {

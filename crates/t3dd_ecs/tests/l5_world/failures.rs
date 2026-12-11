@@ -233,7 +233,7 @@ fn set_refs_then_apply(
     writer: t3dd_ecs::WriterId,
     aimer: t3dd_ecs::EntityHandle,
     step: Option<u64>,
-) -> Result<t3dd_ecs::ApplyReport, Box<dyn std::error::Error>> {
+) -> Outcome<t3dd_ecs::ApplyReport> {
     let keys = crate::script::Keys::of(world)?;
     let position = type_key::<Position>(world)?;
     // The first field of each type: `Position.x`, `Mood.level`, `Aims.target`.

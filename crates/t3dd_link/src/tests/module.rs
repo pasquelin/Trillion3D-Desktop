@@ -4,6 +4,7 @@
 //! of the user of the test's own, which goes with the test.
 
 use std::path::{Path, PathBuf};
+use t3dd_base::test_support::Outcome;
 
 use t3dd_base::{HostSet, KnownModule, ModuleName, MonotonicClock};
 use t3dd_command::test_support::OneResource;
@@ -60,7 +61,7 @@ static P_LINK: PresentModule = PresentModule {
 /// The settings service of a host whose settings `link.*` are those a registry of settings
 /// derives when the folder of run of the user is `run` — its private folder is `run/t3dd` —,
 /// and a world of the main track that reads them.
-pub(super) fn world_reading_link(run: &Path) -> Result<(World, SettingsService), Box<dyn Error>> {
+pub(super) fn world_reading_link(run: &Path) -> Outcome<(World, SettingsService)> {
     let mut world = world()?;
     let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
     builder.add_set(ModuleName("link"), LinkSettings::DECL)?;
@@ -88,7 +89,7 @@ pub(super) struct Hosted {
 
 impl Hosted {
     /// The host of `registry`, the module declared and off.
-    fn new(registry: &Arc<Registry>) -> Result<Self, Box<dyn Error>> {
+    fn new(registry: &Arc<Registry>) -> Outcome<Self> {
         let run = new_folder("m");
         let (world, settings) = world_reading_link(run.path())?;
         Self::over(registry, run, world, settings)
@@ -101,7 +102,7 @@ impl Hosted {
         run: TestFolder,
         world: World,
         settings: SettingsService,
-    ) -> Result<Self, Box<dyn Error>> {
+    ) -> Outcome<Self> {
         let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
         let clock = MonotonicClock::start();
         let mut host = ModuleHost::declare(
@@ -162,7 +163,7 @@ impl Hosted {
     }
 
     /// The files of the host in its private folder: none when the folder is not made.
-    fn files(&self) -> Result<usize, Box<dyn Error>> {
+    fn files(&self) -> Outcome<usize> {
         match std::fs::read_dir(self.private_dir()) {
             Ok(entries) => Ok(entries.count()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
@@ -171,13 +172,13 @@ impl Hosted {
     }
 
     /// The announcement the module wrote in its private folder.
-    pub(super) fn announcement(&self) -> Result<HostAnnouncement, Box<dyn Error>> {
+    pub(super) fn announcement(&self) -> Outcome<HostAnnouncement> {
         announced_in(&self.private_dir())
     }
 
     /// A client of the endpoint the module serves, attached as `identity` with the token of
     /// its announcement.
-    pub(super) fn attach(&self, identity: &ClientIdentity) -> Result<LinkClient, Box<dyn Error>> {
+    pub(super) fn attach(&self, identity: &ClientIdentity) -> Outcome<LinkClient> {
         let announcement = self.announcement()?;
         let token = announcement.read_token()?;
         Ok(attach_bounded(&announcement, &token, identity)?)
@@ -212,10 +213,7 @@ impl Hosted {
 
     /// A client of the endpoint the module serves, whose call waits for a job of `jobs`, given
     /// once this returns and held by the test; the number of the call.
-    fn call_waiting_for_its_job(
-        &self,
-        jobs: &probe::HeldJobs,
-    ) -> Result<(LinkClient, u64), Box<dyn Error>> {
+    fn call_waiting_for_its_job(&self, jobs: &probe::HeldJobs) -> Outcome<(LinkClient, u64)> {
         let mut client = self.attach(&ClientIdentity::default())?;
         let given = jobs.given();
         let id = client.send(&ClientCall {
@@ -354,7 +352,7 @@ impl Hosted {
 }
 
 /// The records of the channel of the link numbered past `after` that hold `text`.
-fn journal_lines_after(after: u64, text: &str) -> Result<usize, Box<dyn Error>> {
+fn journal_lines_after(after: u64, text: &str) -> Outcome<usize> {
     Ok(link_messages_after(after)?
         .iter()
         .filter(|message| message.contains(text))
@@ -518,7 +516,7 @@ fn exchanged(
     sent: Vec<u8>,
     count: usize,
     start: Instant,
-) -> Result<Vec<String>, Box<dyn Error>> {
+) -> Outcome<Vec<String>> {
     let messages = while_turning(stepped, raw, start, move |raw| {
         send_raw(raw, &sent)?;
         (0..count)
@@ -532,7 +530,7 @@ fn exchanged(
 }
 
 /// A connection of `stepped` that greeted, its welcome read.
-fn greeted(stepped: &mut Stepped, start: Instant) -> Result<UnixStream, Box<dyn Error>> {
+fn greeted(stepped: &mut Stepped, start: Instant) -> Outcome<UnixStream> {
     let mut raw = stepped.raw()?;
     let before = stepped.endpoint.greeted();
     send_raw(&mut raw, &hello(&stepped.token))?;

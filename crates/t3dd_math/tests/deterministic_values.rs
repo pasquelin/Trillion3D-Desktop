@@ -426,7 +426,7 @@ fn series_results(r: &mut Results) -> Outcome {
     Ok(())
 }
 
-fn all_results() -> Result<Vec<Labelled>, Box<dyn Error>> {
+fn all_results() -> Outcome<Vec<Labelled>> {
     let mut r = Results::default();
     transcendental_results(&mut r);
     single_operation_results(&mut r);

@@ -5,6 +5,7 @@ use crate::codes;
 use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::settings::CommandSettingsChanged;
+use t3dd_base::test_support::Outcome;
 
 static WORLD_SET: CommandDecl = CommandDecl::new(
     "gi.set",
@@ -148,11 +149,7 @@ fn find_key<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a serde_jso
 
 /// Fills the queue of the main track past its capacity: the delay the call refused with
 /// `busy` advises, in milliseconds.
-fn busy_delay(
-    registry: &Registry,
-    source: &mut CallSource,
-    capacity: u32,
-) -> Result<u64, Box<dyn std::error::Error>> {
+fn busy_delay(registry: &Registry, source: &mut CallSource, capacity: u32) -> Outcome<u64> {
     let mut busy = None;
     for value in 0..=capacity {
         if let CallTicket::Ready(envelope) = registry.call(
@@ -451,7 +448,7 @@ fn boundary_allocates_nothing() -> Outcome {
 }
 
 /// Opens a document of test on `track`, at the value 0.
-fn open_document(track: &mut Track) -> Result<crate::ids::DocumentId, Box<dyn std::error::Error>> {
+fn open_document(track: &mut Track) -> Outcome<crate::ids::DocumentId> {
     let document =
         crate::ids::DocumentId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN));
     track

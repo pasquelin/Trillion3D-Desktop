@@ -605,7 +605,7 @@ mod tests {
     /// asked for, it is the file written, its point passed.
     #[test]
     fn a_report_not_asked_for_leaves_nothing_on_the_disk() -> Result<()> {
-        let outside = TemporaryDirectory::create("coverage-kept")?;
+        let outside = TemporaryDirectory::create("coverage-kept");
         outside.write(".gitignore", "ignored/\n")?;
         commit(&outside)?;
         let folder = outside.path().join("ignored/report");
@@ -890,7 +890,7 @@ mod tests {
     /// joined, and one left unjoined fails the join rather than pass in silence.
     #[test]
     fn the_join_fails_only_once_the_declarations_of_the_game_are_read() -> Result<()> {
-        let root = TemporaryDirectory::create("coverage-constants")?;
+        let root = TemporaryDirectory::create("coverage-constants");
         let listed = |name: &str| crate::hardcoded::ListedConstant {
             file: "crates/t3dd_alloc/src/lib.rs".to_owned(),
             path: format!("t3dd_alloc::{name}"),
@@ -936,7 +936,7 @@ mod tests {
     /// named, or each game missing.
     #[test]
     fn the_point_of_the_games_not_run_is_said_not_run() -> Result<()> {
-        let root = TemporaryDirectory::create("coverage-games-point")?;
+        let root = TemporaryDirectory::create("coverage-games-point");
         let none = games_point(root.path(), &[])?;
         assert_eq!(none.outcome(), NOT_RUN);
         assert!(none.said().contains("dev.crate_graph.game_workspaces"));
@@ -949,7 +949,7 @@ mod tests {
 
     #[test]
     fn the_game_point_says_what_is_missing() -> Result<()> {
-        let root = TemporaryDirectory::create("coverage-game")?;
+        let root = TemporaryDirectory::create("coverage-game");
         let said = game_point(root.path(), "examples/game")?;
         assert!(matches!(&said, GamePoint::NotRun(reason) if reason.contains("examples/game")));
         root.write("examples/game/Cargo.toml", "")?;
@@ -966,7 +966,7 @@ mod tests {
 
     #[test]
     fn the_report_is_written_once_and_never_where_git_sees_it() -> Result<()> {
-        let root = TemporaryDirectory::create("coverage-report")?;
+        let root = TemporaryDirectory::create("coverage-report");
         root.write(".gitignore", "ignored/\n")?;
         commit(&root)?;
         let test = super::TestRun {

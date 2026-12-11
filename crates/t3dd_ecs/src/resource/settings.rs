@@ -309,7 +309,7 @@ mod tests {
         track: TrackId,
         sets: &[&'static SettingSetDecl],
         value: u64,
-    ) -> Result<TrackDelta, Box<dyn std::error::Error>> {
+    ) -> Outcome<TrackDelta> {
         let mut batch = SettingsBatch::new();
         let mut out = VersionOut::new();
         for &set in sets {
@@ -341,7 +341,7 @@ mod tests {
     /// gives `scene`.
     fn born_with(
         scene: &[(&str, SettingValue)],
-    ) -> Result<(SettingsRegistry, TrackId, PublishedCopies), Box<dyn std::error::Error>> {
+    ) -> Outcome<(SettingsRegistry, TrackId, PublishedCopies)> {
         let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
         builder.add_set(ModuleName("probe"), FirstSettings::DECL)?;
         builder.add_set(ModuleName("probe"), SecondSettings::DECL)?;
@@ -358,7 +358,7 @@ mod tests {
     }
 
     /// A registry of the two sets of the tests, and a track born of it without a scene.
-    fn born() -> Result<(SettingsRegistry, TrackId, PublishedCopies), Box<dyn std::error::Error>> {
+    fn born() -> Outcome<(SettingsRegistry, TrackId, PublishedCopies)> {
         born_with(&[])
     }
 

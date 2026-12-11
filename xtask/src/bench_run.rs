@@ -680,7 +680,7 @@ mod tests {
     /// A repository that holds the bench of the tests, a library, and a program that does not
     /// run through the machine side.
     pub(super) fn repository() -> Result<TemporaryDirectory> {
-        let root = TemporaryDirectory::create("bench-run")?;
+        let root = TemporaryDirectory::create("bench-run");
         let runner = "[dependencies]\nbench-runner = { path = \"../shared\" }\n";
         root.write(
             &format!("bench/{BENCH}/{MANIFEST}"),
@@ -836,7 +836,7 @@ mod tests {
     /// A repository without `bench/` holds no bench: refused as such (2), not a failure.
     #[test]
     fn a_repository_without_benches_runs_none() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-run-none")?;
+        let root = TemporaryDirectory::create("bench-run-none");
         let refused = launch(&base(BENCH), root.path(), root.path()).err();
         assert!(
             matches!(&refused, Some(Error::Usage(message)) if message.contains("not a bench")),
@@ -922,7 +922,7 @@ mod tests {
     #[test]
     fn every_start_has_its_end() -> Result<()> {
         let root = repository()?;
-        let tools = TemporaryDirectory::create("bench-run-absent")?;
+        let tools = TemporaryDirectory::create("bench-run-absent");
         let around =
             crate::test_support::surroundings(&tools, &tools.path().join("no-such-cargo"), |_| {
                 false
@@ -1034,7 +1034,7 @@ mod shell_tests {
     #[test]
     fn a_setting_of_the_project_file_reaches_the_bench_run() -> Result<()> {
         let root = repository()?;
-        let tools = TemporaryDirectory::create("bench-run-tools")?;
+        let tools = TemporaryDirectory::create("bench-run-tools");
         root.write(
             PROJECT_FILE,
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.bench.cooldown_seconds\" = 7\n\"dev.bench.clock_step_changes\" = 1234\n\"dev.bench.noise_iqr_permille\" = 3000\n",
@@ -1104,7 +1104,7 @@ mod shell_tests {
     #[test]
     fn a_run_refuses_while_another_bench_holds_the_machine() -> Result<()> {
         let root = repository()?;
-        let tools = TemporaryDirectory::create("bench-run-tools")?;
+        let tools = TemporaryDirectory::create("bench-run-tools");
         let lock = crate::test_support::machine_lock(&tools);
         let held = File::create(&lock).map_err(Error::io("create", &lock))?;
         held.try_lock().map_err(|error| Error::Failed {
@@ -1154,7 +1154,7 @@ mod shell_tests {
             }
         }
         let root = repository()?;
-        let tools = TemporaryDirectory::create("bench-run-tools")?;
+        let tools = TemporaryDirectory::create("bench-run-tools");
         let number = tools.path().join("left-running.pid");
         let _left_running = LeftRunning(number.clone());
         // Far longer than the run takes: it would hold a run that waited for the end of its
@@ -1187,7 +1187,7 @@ mod shell_tests {
     #[test]
     fn nothing_read_before_the_end_is_lost() -> Result<()> {
         let root = repository()?;
-        let tools = TemporaryDirectory::create("bench-run-tools")?;
+        let tools = TemporaryDirectory::create("bench-run-tools");
         let result = format!("tiny: {}bench/x.json", bench_runner::RESULT_HEAD);
         let cargo = fake_cargo(&tools, "cargo", &["tiny: measured", &result], "exit 0")?;
         let asked = Asked {
@@ -1209,7 +1209,7 @@ mod shell_tests {
     #[test]
     fn the_end_of_the_bench_is_the_answer() -> Result<()> {
         let root = repository()?;
-        let tools = TemporaryDirectory::create("bench-run-tools")?;
+        let tools = TemporaryDirectory::create("bench-run-tools");
         let asked = asked(&root, &MachineGiven::default(), false)?;
         // A refusal as the machine side of the benches writes it: over several lines, the
         // changes of the tree one a line, the reason at the end.

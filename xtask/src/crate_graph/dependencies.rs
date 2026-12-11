@@ -402,7 +402,7 @@ mod tests {
 
     #[test]
     fn cites_by_designs_and_by_the_stack_of_open_work_packages() -> Result<()> {
-        let directory = TemporaryDirectory::create("citations")?;
+        let directory = TemporaryDirectory::create("citations");
         directory.write("docs/design/core.md", &design("VALIDÉ", "P1", "serde"))?;
         directory.write("docs/design/gpu.md", &design("SOUMIS", "P2", "ash"))?;
         directory.write("docs/design/notes.txt", "| `ignored` |\n")?;
@@ -430,7 +430,7 @@ mod tests {
 
     #[test]
     fn fails_loudly_when_no_design_has_the_section() -> Result<()> {
-        let directory = TemporaryDirectory::create("citations-none")?;
+        let directory = TemporaryDirectory::create("citations-none");
         directory.write("docs/design/core.md", "# Design\n\n## 10. Stack\n")?;
         directory.write(STACK_RULE, STACK)?;
         directory.write(ROOT_MANIFEST, "[workspace.dependencies]\nserde = \"1\"\n")?;

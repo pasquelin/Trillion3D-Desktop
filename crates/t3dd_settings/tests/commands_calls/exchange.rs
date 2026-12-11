@@ -650,7 +650,7 @@ fn a_change_made_while_the_player_file_is_read_stays() -> Outcome {
 
 /// A host whose player's file is written, then changed by hand to `calls.count: 5`: nothing
 /// is due, the registry holds what it wrote.
-fn player_file_changed_by_hand() -> Result<Host, Box<dyn std::error::Error>> {
+fn player_file_changed_by_hand() -> Outcome<Host> {
     let mut host = Host::new(Start {
         user_place: true,
         ..Start::default()

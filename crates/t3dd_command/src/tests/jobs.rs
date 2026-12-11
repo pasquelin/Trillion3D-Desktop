@@ -6,7 +6,7 @@ use crate::gate::{CallRequest, CallTicket};
 use crate::jobs::JobState;
 use crate::persist::StorageCalls;
 
-fn start(registry: &Registry) -> Result<crate::ids::JobId, Box<dyn std::error::Error>> {
+fn start(registry: &Registry) -> Outcome<crate::ids::JobId> {
     let mut source = interface();
     let envelope = registry
         .call(&mut source, CallRequest::json("demo.run", "{}"))
@@ -87,7 +87,7 @@ struct PauseEvents {
 }
 
 impl PauseEvents {
-    fn of(registry: &Registry) -> Result<Self, Box<dyn std::error::Error>> {
+    fn of(registry: &Registry) -> Outcome<Self> {
         let topics = [
             registry.topic("job.paused").ok_or("job.paused")?,
             registry.topic("job.resumed").ok_or("job.resumed")?,
@@ -610,9 +610,7 @@ fn job_wait_answers_pending_then_once() -> Outcome {
 }
 
 /// The checkpoints of `demo.run` in the folder of `registry`, running jobs' included.
-fn own_checkpoints(
-    registry: &Registry,
-) -> Result<Vec<crate::persist::StoragePath>, Box<dyn std::error::Error>> {
+fn own_checkpoints(registry: &Registry) -> Outcome<Vec<crate::persist::StoragePath>> {
     let folder = crate::persist::StoragePath::new(
         crate::persist::StorageRoot::Checkpoint,
         &format!("{}/demo.run", registry.checkpoint_token),
@@ -866,7 +864,7 @@ const BOTH: [Answers; 2] = [Answers::AtOnce, Answers::AtRelease];
 fn registry_in_memory(
     storage: &std::sync::Arc<crate::persist::MemoryStorage>,
     values: &crate::settings::CommandSettingsValues,
-) -> Result<Registry, Box<dyn std::error::Error>> {
+) -> Outcome<Registry> {
     registry_on_storage(
         Box::new(std::sync::Arc::clone(storage)),
         values,
@@ -883,7 +881,7 @@ type Life = (
 
 /// A storage answering as `answers`, its locks exclusive, a registry over it and its
 /// runner.
-fn life(answers: Answers) -> Result<Life, Box<dyn std::error::Error>> {
+fn life(answers: Answers) -> Outcome<Life> {
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     storage.exclusive_locks(true);
     let registry = registry_in_memory(&storage, &settings())?;
@@ -1000,7 +998,7 @@ fn left_checkpoint(
     registry: &Registry,
     runner: &HeldJobs,
     storage: &crate::persist::MemoryStorage,
-) -> Result<crate::persist::StoragePath, Box<dyn std::error::Error>> {
+) -> Outcome<crate::persist::StoragePath> {
     let job = start(registry)?;
     until_written(registry, runner, storage)?;
     registry.cancel_job(job)?;
@@ -1016,7 +1014,7 @@ fn ask_resume(
     registry: &Registry,
     source: &mut crate::endpoint::CallSource,
     path: &crate::persist::StoragePath,
-) -> Result<Box<crate::envelope::Envelope>, Box<dyn std::error::Error>> {
+) -> Outcome<Box<crate::envelope::Envelope>> {
     registry
         .call(
             source,
@@ -1464,7 +1462,7 @@ fn disk(
 fn on_disk(
     roots: &[(crate::persist::StorageRoot, std::path::PathBuf)],
     sets: &[&'static CommandSet],
-) -> Result<Registry, Box<dyn std::error::Error>> {
+) -> Outcome<Registry> {
     on_disk_with(roots, sets, &settings())
 }
 
@@ -1474,7 +1472,7 @@ fn on_disk_with(
     roots: &[(crate::persist::StorageRoot, std::path::PathBuf)],
     sets: &[&'static CommandSet],
     values: &CommandSettingsValues,
-) -> Result<Registry, Box<dyn std::error::Error>> {
+) -> Outcome<Registry> {
     registry_on_storage(
         Box::new(crate::persist::NativeFiles::new(roots.to_vec())),
         values,
@@ -1483,9 +1481,7 @@ fn on_disk_with(
 }
 
 /// The names of the files at the root of the checkpoints.
-fn root_files(
-    roots: &[(crate::persist::StorageRoot, std::path::PathBuf)],
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+fn root_files(roots: &[(crate::persist::StorageRoot, std::path::PathBuf)]) -> Outcome<Vec<String>> {
     let root = roots
         .iter()
         .find(|(root, _)| *root == crate::persist::StorageRoot::Checkpoint)
@@ -1507,7 +1503,7 @@ fn left_on_disk(
     registry: &Registry,
     runner: &HeldJobs,
     command: &str,
-) -> Result<crate::persist::StoragePath, Box<dyn std::error::Error>> {
+) -> Outcome<crate::persist::StoragePath> {
     let job = registry
         .call(&mut interface(), CallRequest::json(command, "{}"))
         .ready()
@@ -1856,7 +1852,7 @@ fn resume_of_a_path_not_a_checkpoint_is_refused_before_any_file() -> Outcome {
 fn dead_folder(
     storage: &std::sync::Arc<crate::persist::MemoryStorage>,
     points: usize,
-) -> Result<Vec<crate::persist::StoragePath>, Box<dyn std::error::Error>> {
+) -> Outcome<Vec<crate::persist::StoragePath>> {
     let owner = registry_in_memory(storage, &settings())?;
     let owner_runner = held_jobs(&owner);
     let jobs = (0..points)
@@ -1878,7 +1874,7 @@ fn dead_folder(
 }
 
 /// The lock file of the folder `token`.
-fn lock_of(token: &str) -> Result<crate::persist::StoragePath, Box<dyn std::error::Error>> {
+fn lock_of(token: &str) -> Outcome<crate::persist::StoragePath> {
     crate::persist::StoragePath::new(
         crate::persist::StorageRoot::Checkpoint,
         &format!("{token}.lock"),
@@ -1924,7 +1920,7 @@ fn adoption_and_mark_in_one_hold_resume_each_point_once() -> Outcome {
     }));
     let _ = ask_resume(&heir, &mut interface(), &paths[0])?;
     let tasks = runner.take_all();
-    let freed = std::thread::scope(|scope| -> Result<bool, Box<dyn std::error::Error>> {
+    let freed = std::thread::scope(|scope| -> Outcome<bool> {
         let claim = scope.spawn(|| {
             for task in tasks {
                 let _ = heir.step_job(task);
@@ -2259,11 +2255,7 @@ fn disk_an_owner_frozen_while_others_list_and_resume_is_never_adopted() -> Outco
 // --- The seventh pass: runs again read again, harvests read first, no copies ----------
 
 /// Asks `command` with `args`: its job.
-fn ask_job(
-    registry: &Registry,
-    command: &str,
-    args: &str,
-) -> Result<crate::ids::JobId, Box<dyn std::error::Error>> {
+fn ask_job(registry: &Registry, command: &str, args: &str) -> Outcome<crate::ids::JobId> {
     registry
         .call(&mut interface(), CallRequest::json(command, args))
         .ready()
@@ -2320,7 +2312,7 @@ fn point_costs(
     runner: &HeldJobs,
     storage: &crate::persist::MemoryStorage,
     points: u32,
-) -> Result<Vec<u64>, Box<dyn std::error::Error>> {
+) -> Outcome<Vec<u64>> {
     let job = ask_job(
         registry,
         "ck.points.generate",
@@ -2515,9 +2507,7 @@ impl crate::persist::StorageBackend for Watching {
 }
 
 /// A registry over a watching storage.
-fn watched_registry(
-    watching: &std::sync::Arc<Watching>,
-) -> Result<Registry, Box<dyn std::error::Error>> {
+fn watched_registry(watching: &std::sync::Arc<Watching>) -> Outcome<Registry> {
     registry_on_storage(
         Box::new(std::sync::Arc::clone(watching)),
         &settings(),
@@ -2865,7 +2855,7 @@ fn until_giving_back(
     storage: &crate::persist::MemoryStorage,
     path: &crate::persist::StoragePath,
     answers: &mut Vec<Box<crate::envelope::Envelope>>,
-) -> Result<crate::ids::JobId, Box<dyn std::error::Error>> {
+) -> Outcome<crate::ids::JobId> {
     let call = ask_resume(heir, &mut interface(), path)?
         .job
         .ok_or("the call goes on as a job")?;

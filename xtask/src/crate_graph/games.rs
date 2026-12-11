@@ -398,7 +398,7 @@ mod tests {
     /// module that does not name it is refused, with the module.
     #[test]
     fn server_graph_refuses_client_module() -> Result<()> {
-        let directory = TemporaryDirectory::create("games-server")?;
+        let directory = TemporaryDirectory::create("games-server");
         write_workspace(&directory)?;
         let (root, members) = members_of(&directory)?;
         let mut violations = Vec::new();
@@ -430,7 +430,7 @@ mod tests {
 
     #[test]
     fn a_game_takes_no_tool_and_no_module_wider_than_what_it_requires() -> Result<()> {
-        let directory = TemporaryDirectory::create("games-client")?;
+        let directory = TemporaryDirectory::create("games-client");
         write_workspace(&directory)?;
         let (root, members) = members_of(&directory)?;
         let mut violations = Vec::new();
@@ -465,7 +465,7 @@ mod tests {
 
     #[test]
     fn an_editor_module_linked_by_a_game_is_refused() -> Result<()> {
-        let directory = TemporaryDirectory::create("games-editor")?;
+        let directory = TemporaryDirectory::create("games-editor");
         write_workspace(&directory)?;
         // The editor tools, no longer optional.
         let manifest = directory

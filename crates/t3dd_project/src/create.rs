@@ -1011,19 +1011,13 @@ mod tests {
     /// The tries of the default of `project.create.lock_reopen_tries`.
     const TRIES: u32 = crate::settings::CreateSettings::LOCK_REOPEN_TRIES_DEFAULT;
 
-    /// A directory of the system's temporary directory, removed with what it holds when
-    /// dropped.
-    struct Place(TestFolder);
-
-    impl Place {
-        /// A new, empty directory named after `label`; the copy of a game there and its
-        /// lock file.
-        fn new(label: &str) -> (Self, PathBuf, PathBuf) {
-            let directory = TestFolder::new(&format!("t3dd-project-place-{label}"));
-            let copy = directory.path().join(".game.t3dd-creating");
-            let lock = directory.path().join(".game.t3dd-creating.lock");
-            (Self(directory), copy, lock)
-        }
+    /// A new, empty directory of the system's temporary directory named after `label`,
+    /// removed with what it holds when dropped; the copy of a game there and its lock file.
+    fn place(label: &str) -> (TestFolder, PathBuf, PathBuf) {
+        let directory = TestFolder::new(&format!("t3dd-project-place-{label}"));
+        let copy = directory.path().join(".game.t3dd-creating");
+        let lock = directory.path().join(".game.t3dd-creating.lock");
+        (directory, copy, lock)
     }
 
     /// Opens the lock file at `lock`, as a creation does: none while it is being removed.
@@ -1061,7 +1055,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_lock_taken_on_a_file_removed_meanwhile_is_taken_again_on_the_one_named() -> Outcome {
-        let (_place, copy, lock) = Place::new("removed");
+        let (_place, copy, lock) = place("removed");
         let first = hold(open(&lock)?, &copy, &lock)?;
         // A second creation opens the lock file; the first ends before it takes the lock.
         let opened = open(&lock)?;
@@ -1081,7 +1075,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_refusal_by_a_passing_copy_of_a_removed_file_is_not_one() -> Outcome {
-        let (_place, copy, lock) = Place::new("passing");
+        let (_place, copy, lock) = place("passing");
         let first = hold(open(&lock)?, &copy, &lock)?;
         // A child process started at that moment holds a copy of the first creation's lock
         // file, and of its lock, until it starts its own program.
@@ -1099,7 +1093,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn every_opening_again_is_followed_by_a_try() -> Outcome {
-        let (_place, copy, lock) = Place::new("tries");
+        let (_place, copy, lock) = place("tries");
         // Each opening but the last meets a lock file that a creation which ends removes
         // before the lock is taken.
         let mut openings = 0;
@@ -1128,7 +1122,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_openings_follow_the_tries_of_the_setting() -> Outcome {
-        let (_place, copy, lock) = Place::new("setting");
+        let (_place, copy, lock) = place("setting");
         for reopen_tries in [1, 3, TRIES] {
             // Every opening meets a lock file that a creation which ends removes.
             let mut openings = 0;
@@ -1157,14 +1151,14 @@ mod tests {
         let tools = RustTools::default();
         let vcs = VcsSettings::default();
         let git = crate::vcs::GitProgram::new(&vcs);
-        let (place, _copy, _lock) = Place::new("created");
+        let (place, _copy, _lock) = place("created");
         for lock_reopen_tries in [2, TRIES, 5] {
             let settings = ProjectSettings {
                 create: crate::settings::CreateSettings { lock_reopen_tries },
                 ..ProjectSettings::default()
             };
             let game = NewProject {
-                path: place.0.path().join("game"),
+                path: place.path().join("game"),
                 host: HostKind::Game,
                 platform: String::from("macos"),
                 modules: Some(vec![String::from("scene")]),
@@ -1202,7 +1196,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_lock_file_moved_at_every_opening_stops_the_creation() -> Outcome {
-        let (_place, copy, lock) = Place::new("moved");
+        let (_place, copy, lock) = place("moved");
         // Every opening, the last included, meets a lock file that a creation which ends
         // removes before the lock is taken.
         let mut openings = 0;
@@ -1231,7 +1225,7 @@ mod tests {
 
     #[test]
     fn a_lock_file_always_being_removed_stops_the_creation_beside_the_game() -> Outcome {
-        let (_place, copy, lock) = Place::new("removing");
+        let (_place, copy, lock) = place("removing");
         // Each opening meets a lock file a creation which ends is removing.
         let mut openings = 0;
         let mut open = |_: &Path| -> Result<Opening, ClaimError> {
@@ -1252,7 +1246,7 @@ mod tests {
 
     #[test]
     fn an_opening_denied_once_is_tried_again() -> Outcome {
-        let (_place, copy, lock) = Place::new("denied-once");
+        let (_place, copy, lock) = place("denied-once");
         // The first opening meets a lock file waiting to be removed, on a volume that keeps
         // its name until then.
         let mut openings = 0;
@@ -1272,7 +1266,7 @@ mod tests {
 
     #[test]
     fn a_place_denied_at_every_opening_cannot_be_written() -> Outcome {
-        let (_place, copy, lock) = Place::new("denied");
+        let (_place, copy, lock) = place("denied");
         let mut openings = 0;
         let mut open = |_: &Path| -> Result<Opening, ClaimError> {
             openings += 1;
@@ -1289,7 +1283,7 @@ mod tests {
 
     #[test]
     fn a_lock_file_on_a_system_that_keeps_no_lock_is_not_left_behind() -> Outcome {
-        let (_place, copy, lock) = Place::new("no-lock");
+        let (_place, copy, lock) = place("no-lock");
         let refuse = |_: &File| -> Result<(), TryLockError> {
             Err(TryLockError::Error(std::io::Error::from(
                 std::io::ErrorKind::Unsupported,
@@ -1309,7 +1303,7 @@ mod tests {
         // A failure that may pass (no lock available for a while, on a network share) says
         // nothing of the file: another creation may hold it.
         for &code in NO_LOCK_ERRORS {
-            let (_place, copy, lock) = Place::new(&format!("passing-failure-{code}"));
+            let (_place, copy, lock) = place(&format!("passing-failure-{code}"));
             let refuse = |_: &File| -> Result<(), TryLockError> {
                 Err(TryLockError::Error(std::io::Error::from_raw_os_error(code)))
             };
@@ -1344,7 +1338,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_lock_file_held_open_stays_and_is_taken_by_the_one_that_holds_it() -> Outcome {
-        let (_place, copy, lock) = Place::new("held-open");
+        let (_place, copy, lock) = place("held-open");
         let first = hold(open(&lock)?, &copy, &lock)?;
         // A second creation opens the lock file; the first ends: its removal is refused.
         let opened = open(&lock)?;
@@ -1362,7 +1356,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_lock_file_being_removed_is_opened_again_never_taken_for_unwritable() -> Outcome {
-        let (_place, copy, lock) = Place::new("being-removed");
+        let (_place, copy, lock) = place("being-removed");
         drop(open(&lock)?);
         // A creation that ends is removing the lock file: an opening is refused.
         let removal = open_as_removal(&lock)?;
@@ -1384,7 +1378,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_lock_file_always_denied_on_windows_sends_the_copy_apart() -> Outcome {
-        let (_place, copy, lock) = Place::new("read-only");
+        let (_place, copy, lock) = place("read-only");
         drop(open(&lock)?);
         // A lock file that may not be written: every opening is denied.
         let before = std::fs::metadata(&lock)?.permissions();

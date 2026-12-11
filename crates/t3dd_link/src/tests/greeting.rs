@@ -3,9 +3,10 @@
 //! The deadlines are reached by the clock of the test, never waited for.
 
 use super::*;
+use t3dd_base::test_support::Outcome;
 
 /// A greeting of the tests, as a raw socket sends it.
-fn greet_raw(stepped: &Stepped) -> Result<UnixStream, Box<dyn Error>> {
+fn greet_raw(stepped: &Stepped) -> Outcome<UnixStream> {
     let mut stream = stepped.raw()?;
     send_raw(&mut stream, &hello(&stepped.token))?;
     Ok(stream)
@@ -146,7 +147,7 @@ const REFUSALS: u64 = 8;
 
 /// The counts the journal said, after the record `after`, in the lines of the channel of the
 /// link that end with `said`.
-fn journaled_counts(after: u64, said: &str) -> Result<Vec<u64>, Box<dyn Error>> {
+fn journaled_counts(after: u64, said: &str) -> Outcome<Vec<u64>> {
     Ok(link_messages_after(after)?
         .iter()
         .filter_map(|message| message.strip_suffix(said)?.trim().parse().ok())

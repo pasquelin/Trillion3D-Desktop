@@ -1280,7 +1280,7 @@ mod tests {
     #[test]
     fn a_result_hides_the_home_directory_in_every_path() -> Result<()> {
         let directory = fixture("home")?;
-        let home = TemporaryDirectory::create("home-of-ann")?;
+        let home = TemporaryDirectory::create("home-of-ann");
         let home_text = home.path().to_string_lossy().into_owned();
         let workspace = Workspace::load(directory.path())?;
         let mut options = options(Measure::Cold)?;
@@ -1372,7 +1372,7 @@ mod tests {
     fn the_measures_of_two_tests_meet_in_no_environment() -> Result<()> {
         use std::process::{Command, Stdio};
 
-        let shared = TemporaryDirectory::create("shared-target")?;
+        let shared = TemporaryDirectory::create("shared-target");
         let test_program = env::current_exe().map_err(Error::io("locate", "the test program"))?;
         for variable in TARGET_DIRECTORY_VARIABLES {
             // The test harness says a failure on the standard output: both streams are kept.
@@ -1405,7 +1405,7 @@ mod tests {
 
     #[test]
     fn a_unit_that_survives_the_emptying_is_not_counted_as_compiled() -> Result<()> {
-        let directory = TemporaryDirectory::create("cold-survivor")?;
+        let directory = TemporaryDirectory::create("cold-survivor");
         directory.write("target/compiled.rlib", "one")?;
         directory.write("elsewhere/survivor.rlib", "one")?;
         let units = [

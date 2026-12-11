@@ -3,6 +3,7 @@
 //! registry, and the named tests of the plan of tests.
 
 use std::sync::Arc;
+use t3dd_base::test_support::Outcome;
 
 use super::global_service::{count_service_wakes, wakes_of};
 use super::*;
@@ -21,7 +22,7 @@ fn doc() -> DocumentId {
     DocumentId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN))
 }
 
-fn open_doc(track: &mut Track, value: i64) -> Result<(), Box<dyn std::error::Error>> {
+fn open_doc(track: &mut Track, value: i64) -> Outcome {
     track
         .world
         .resource::<OpenDocuments>()
@@ -197,7 +198,7 @@ fn command_call_runs_the_named_command() -> Outcome {
 
 // --- Storage ---------------------------------------------------------------------------
 
-fn registry_on(storage: &Arc<MemoryStorage>) -> Result<Registry, Box<dyn std::error::Error>> {
+fn registry_on(storage: &Arc<MemoryStorage>) -> Outcome<Registry> {
     registry_on_storage(
         Box::new(Arc::clone(storage)),
         &settings(),
@@ -956,7 +957,7 @@ fn sliced_undo_finishes_alone() -> Outcome {
 
 // --- Events ----------------------------------------------------------------------------------
 
-fn topics(registry: &Registry, names: &[&str]) -> Result<Vec<TopicId>, Box<dyn std::error::Error>> {
+fn topics(registry: &Registry, names: &[&str]) -> Outcome<Vec<TopicId>> {
     names
         .iter()
         .map(|name| registry.topic(name).ok_or_else(|| (*name).into()))
@@ -1115,7 +1116,7 @@ fn every_outcome_has_declared_code() -> Outcome {
             "{text}"
         );
     }
-    let describe_errors = |name: &str| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let describe_errors = |name: &str| -> Outcome<Vec<String>> {
         let describe: serde_json::Value = serde_json::from_slice(registry.describe(name)?)?;
         Ok(describe["errors"]
             .as_array()
@@ -1657,7 +1658,7 @@ type GlobalMarked = (
 
 /// A registry of the jobs of `gi`, its runner, its main track open, and the count of the wakes
 /// of its service.
-fn global_marked() -> Result<GlobalMarked, Box<dyn std::error::Error>> {
+fn global_marked() -> Outcome<GlobalMarked> {
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&PROBE_SET).map(|_| ())
     })?;
@@ -1954,7 +1955,7 @@ fn recorded_script(
     registry: &Registry,
     track: &mut Track,
     source: &mut CallSource,
-) -> Result<String, Box<dyn std::error::Error>> {
+) -> Outcome<String> {
     call_on_track(
         registry,
         track,
@@ -2126,7 +2127,7 @@ fn job_list_filters_by_state_and_pages() -> Outcome {
     for _ in 0..2 {
         registry.call(&mut source, CallRequest::json("demo.run", "{}"));
     }
-    let list = |args: &str| -> Result<crate::commands::JobList, Box<dyn std::error::Error>> {
+    let list = |args: &str| -> Outcome<crate::commands::JobList> {
         let mut source = interface();
         registry
             .call(&mut source, CallRequest::json("job.list", args))

@@ -7,12 +7,14 @@
 
 use std::path::{Path, PathBuf};
 
+use t3dd_settings::fact_names::{USER_CACHE_DIR, USER_CONFIG_DIR, USER_DATA_DIR};
+
 /// The three facts of the folders of the user, each with the name of its folder under the folder
 /// of a test.
 const USER_FOLDERS: [(&str, &str); 3] = [
-    ("os.user_config_dir", "config"),
-    ("os.user_data_dir", "data"),
-    ("os.user_cache_dir", "cache"),
+    (USER_CONFIG_DIR, "config"),
+    (USER_DATA_DIR, "data"),
+    (USER_CACHE_DIR, "cache"),
 ];
 
 /// The three folders of the user of a launch of a test under `folder`, by the name of their fact:
@@ -23,8 +25,8 @@ pub fn user_folders(folder: &Path) -> [(&'static str, PathBuf); 3] {
 
 /// The folder of configuration of the user of a launch of a test under `folder`.
 pub fn user_config_folder(folder: &Path) -> PathBuf {
-    let [(_, config), _, _] = user_folders(folder);
-    config
+    let [(_, config), _, _] = USER_FOLDERS;
+    folder.join(config)
 }
 
 /// The three folders of the user under `folder` given as facts (`--fact=name=path`), nothing made.

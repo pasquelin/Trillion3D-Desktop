@@ -1,5 +1,3 @@
-use std::error::Error;
-
 use t3dd_base::{GIB, KIB};
 
 use super::*;
@@ -522,7 +520,7 @@ fn a_block_taken_back_keeps_its_retired_slots_out() -> Outcome {
 }
 
 /// Brings the occupant of `handle` to the last generation, in either layout.
-fn spend<T>(pool: &mut Pool<T>, handle: RawHandle) -> Result<RawHandle, Box<dyn Error>> {
+fn spend<T>(pool: &mut Pool<T>, handle: RawHandle) -> Outcome<RawHandle> {
     let spent = match &mut pool.storage {
         Storage::Blocks(store) => store.spend_generation_for_test(handle),
         Storage::Flat(store) => store.spend_generation_for_test(handle),
@@ -531,7 +529,7 @@ fn spend<T>(pool: &mut Pool<T>, handle: RawHandle) -> Result<RawHandle, Box<dyn 
 }
 
 /// `handle` with another generation.
-fn with_generation(handle: RawHandle, generation: u32) -> Result<RawHandle, Box<dyn Error>> {
+fn with_generation(handle: RawHandle, generation: u32) -> Outcome<RawHandle> {
     let generation = core::num::NonZeroU32::new(generation).ok_or("a generation is not zero")?;
     Ok(RawHandle::new(handle.index(), generation))
 }

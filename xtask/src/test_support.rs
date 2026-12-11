@@ -154,10 +154,10 @@ pub struct TemporaryDirectory {
 
 impl TemporaryDirectory {
     /// Creates an empty directory whose name carries `label`.
-    pub fn create(label: &str) -> Result<Self> {
-        Ok(Self {
+    pub fn create(label: &str) -> Self {
+        Self {
             folder: TestFolder::new(&format!("xtask-test-{label}")),
-        })
+        }
     }
 
     /// The directory.

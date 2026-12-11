@@ -361,7 +361,7 @@ mod tests {
     /// on itself renamed, does not.
     #[test]
     fn the_check_of_a_workspace_on_disk_reads_the_rule() -> Result<()> {
-        let directory = TemporaryDirectory::create("crate-graph-test-support")?;
+        let directory = TemporaryDirectory::create("crate-graph-test-support");
         directory.write(
             "Cargo.toml",
             "[workspace]\nresolver = \"3\"\nmembers = [\"tools/*\"]\n",

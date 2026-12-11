@@ -276,7 +276,7 @@ mod tests {
 
     #[test]
     fn lists_the_public_elements() -> Result<()> {
-        let directory = TemporaryDirectory::create("math-usage")?;
+        let directory = TemporaryDirectory::create("math-usage");
         directory.write(
             "lib.rs",
             "pub struct Vec3;\nstruct Hidden;\npub(crate) fn inside() {}\n\

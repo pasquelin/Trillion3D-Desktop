@@ -1,6 +1,7 @@
 //! The component types of the tests, the steps of their module, a sink that keeps what a
 //! reading gives, and the reading itself.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_base::{AssetId, FieldPath, RawHandle, StableId};
 use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{Component, ComponentDecl, ComponentKey, ComponentSet, EcsError, FrozenTypes, Role};
@@ -312,10 +313,7 @@ impl RecordSink for Records {
 }
 
 /// Reads `text` with the test types and the steps of `migrations`, no entity.
-pub fn read_with(
-    text: &str,
-    migrations: &MigrationRegistry,
-) -> Result<(Records, ReadReport), Box<dyn std::error::Error>> {
+pub fn read_with(text: &str, migrations: &MigrationRegistry) -> Outcome<(Records, ReadReport)> {
     let types = types()?;
     let mut entities = NoEntities;
     let mut context = ReadContext {
@@ -330,7 +328,7 @@ pub fn read_with(
 }
 
 /// Reads `text` with the test types and their steps, no entity.
-pub fn read(text: &str) -> Result<(Records, ReadReport), Box<dyn std::error::Error>> {
+pub fn read(text: &str) -> Outcome<(Records, ReadReport)> {
     read_with(text, &migrations()?)
 }
 

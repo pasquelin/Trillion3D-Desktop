@@ -723,7 +723,7 @@ mod tests {
 
     /// What the check finds in one file of source `text`.
     fn exposed_in(text: &str) -> Result<Vec<(String, String)>> {
-        let directory = TemporaryDirectory::create("math-api")?;
+        let directory = TemporaryDirectory::create("math-api");
         directory.write("lib.rs", text)?;
         Ok(check(directory.path())?
             .exposed
@@ -736,7 +736,7 @@ mod tests {
     /// method, not of its implementation.
     #[test]
     fn a_refused_signature_says_its_line() -> Result<()> {
-        let directory = TemporaryDirectory::create("math-api-lines")?;
+        let directory = TemporaryDirectory::create("math-api-lines");
         directory.write(
             "lib.rs",
             "pub struct Mine;\n\n\
@@ -758,7 +758,7 @@ mod tests {
     /// that implementation out: each file is read once (fifth review of LT4, T1).
     #[test]
     fn a_private_trait_read_after_its_implementation_leaves_it_out() -> Result<()> {
-        let directory = TemporaryDirectory::create("math-api-order")?;
+        let directory = TemporaryDirectory::create("math-api-order");
         directory.write(
             "a.rs",
             "pub struct Mine;\nimpl Inner for Mine { type Raw = glam::Vec3; }\n",
@@ -774,7 +774,7 @@ mod tests {
     /// line of documentation (review of LT4, zone D, F1).
     #[test]
     fn a_documented_signature_says_the_line_of_its_keyword() -> Result<()> {
-        let directory = TemporaryDirectory::create("math-api-documented")?;
+        let directory = TemporaryDirectory::create("math-api-documented");
         directory.write(
             "lib.rs",
             "/// A struct.\n\

@@ -556,7 +556,7 @@ mod tests {
     /// (status 2), refused before anything is written.
     #[test]
     fn refuses_a_build_directory_that_is_a_file_or_not_text() -> Result<()> {
-        let directory = TemporaryDirectory::create("layout-file")?;
+        let directory = TemporaryDirectory::create("layout-file");
         directory.write("a-file", "")?;
         let workspace = described(&directory)?;
         for given in ["a-file", "a-file/below"] {
@@ -585,7 +585,7 @@ mod tests {
 
     #[test]
     fn places_a_measure_under_the_target_directory_by_default() -> Result<()> {
-        let directory = TemporaryDirectory::create("layout-default")?;
+        let directory = TemporaryDirectory::create("layout-default");
         let workspace = described(&directory)?;
         let mut options = options(Measure::Cold)?;
         options.build_directory = None;
@@ -615,8 +615,8 @@ mod tests {
 
     #[test]
     fn writes_a_build_directory_relative_to_the_root_only_when_it_is_under_it() -> Result<()> {
-        let directory = TemporaryDirectory::create("layout-relative")?;
-        let root = TemporaryDirectory::create("layout-relative-root")?;
+        let directory = TemporaryDirectory::create("layout-relative");
+        let root = TemporaryDirectory::create("layout-relative-root");
         let workspace = described(&root)?;
         let start = root.path().join("sub");
         fs::create_dir_all(&start).map_err(Error::io("create directory", &start))?;
@@ -692,7 +692,7 @@ mod tests {
         assert_eq!(directory.read("partial/.gitignore")?, "/cold/\n");
 
         // A directory outside any work tree that holds something gets no ignore file.
-        let outside = TemporaryDirectory::create("layout-ignore-outside")?;
+        let outside = TemporaryDirectory::create("layout-ignore-outside");
         outside.write("kept.txt", "")?;
         options.build_directory = Some(outside.path().to_path_buf());
         Layout::locate(&workspace, root, &options)?;
@@ -707,7 +707,7 @@ mod tests {
 
     #[test]
     fn takes_over_only_what_a_measure_created() -> Result<()> {
-        let directory = TemporaryDirectory::create("layout-claim")?;
+        let directory = TemporaryDirectory::create("layout-claim");
         let root = directory.path();
         let layout = Layout::locate(&described(&directory)?, root, &options(Measure::Cold)?)?;
         let measure = layout.path(&layout.measure);
@@ -742,7 +742,7 @@ mod tests {
 
     #[test]
     fn clears_what_an_interrupted_deletion_left() -> Result<()> {
-        let directory = TemporaryDirectory::create("layout-interrupted")?;
+        let directory = TemporaryDirectory::create("layout-interrupted");
         let root = directory.path();
         let layout = Layout::locate(&described(&directory)?, root, &options(Measure::Cold)?)?;
         let measure = layout.path(&layout.measure);
@@ -780,7 +780,7 @@ mod tests {
 
     #[test]
     fn keeps_two_runs_apart() -> Result<()> {
-        let directory = TemporaryDirectory::create("layout-lock")?;
+        let directory = TemporaryDirectory::create("layout-lock");
         let layout = Layout::locate(
             &described(&directory)?,
             directory.path(),
@@ -813,7 +813,7 @@ mod tests {
     fn a_lock_dropped_is_released_while_another_process_shares_its_file() -> Result<()> {
         use std::process::{Command, Stdio};
 
-        let directory = TemporaryDirectory::create("layout-lock-shared")?;
+        let directory = TemporaryDirectory::create("layout-lock-shared");
         let layout = Layout::locate(
             &described(&directory)?,
             directory.path(),

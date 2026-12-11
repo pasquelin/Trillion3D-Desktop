@@ -42,7 +42,7 @@ impl Observer {
 /// Plays 200 steps, a command at the boundary every seventh; with `observers`, three
 /// observers read every type after node 1, after node 3, and at the boundary after its
 /// commands.
-fn play(observers: bool) -> Result<Played, Box<dyn std::error::Error>> {
+fn play(observers: bool) -> Outcome<Played> {
     let mut world = world(4096)?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
     let velocity = world.types().key_of::<Velocity>().ok_or("velocity")?;

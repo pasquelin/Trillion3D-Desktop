@@ -164,7 +164,7 @@ mod tests {
     /// upward dependency, a circle and a dependency on tooling are each reported.
     #[test]
     fn reports_the_violations_of_a_workspace_on_disk() -> Result<()> {
-        let directory = TemporaryDirectory::create("crate-graph")?;
+        let directory = TemporaryDirectory::create("crate-graph");
         let crate_manifest = |name: &str, layer: Option<&str>, dependencies: &str| {
             let metadata = layer
                 .map(|layer| format!("[package.metadata.t3dd]\ncouche = {layer}\n"))
@@ -267,7 +267,7 @@ mod tests {
     /// case per refusal, next to a neighbour that passes.
     #[test]
     fn reports_what_the_manifests_of_modules_break() -> Result<()> {
-        let directory = TemporaryDirectory::create("crate-graph-modules")?;
+        let directory = TemporaryDirectory::create("crate-graph-modules");
         let crate_at = |name: &str, layer: u32, tables: &str| -> Result<()> {
             directory.write(
                 &format!("crates/{name}/Cargo.toml"),

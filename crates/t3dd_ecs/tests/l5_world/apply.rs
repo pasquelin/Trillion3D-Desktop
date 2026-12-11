@@ -522,7 +522,7 @@ fn cycle(
 /// plugged; and what it applied.
 pub fn warm_application(
     check: Option<Box<dyn t3dd_ecs::deferred::RecordCheck>>,
-) -> Result<(u64, t3dd_ecs::ApplyReport), Box<dyn std::error::Error>> {
+) -> Outcome<(u64, t3dd_ecs::ApplyReport)> {
     let (mut world, census, writers) = deferred_world(4096, 1, 2)?;
     world.set_record_check(check);
     let keys = Keys::of(&world)?;

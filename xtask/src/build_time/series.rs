@@ -653,8 +653,8 @@ mod tests {
     #[test]
     fn a_series_runs_end_to_end_and_writes_its_files() -> Result<()> {
         let workspace = fixture("series")?;
-        let tools = TemporaryDirectory::create("series-tools")?;
-        let results = TemporaryDirectory::create("series-results")?;
+        let tools = TemporaryDirectory::create("series-tools");
+        let results = TemporaryDirectory::create("series-results");
         let cargo = recording_cargo(&tools)?;
         let asked = series("moteur-no-change", Measure::NoChange, results.path())?;
 
@@ -712,7 +712,7 @@ mod tests {
     #[test]
     fn a_series_refuses_what_it_cannot_measure() -> Result<()> {
         let workspace = fixture("series-refused")?;
-        let tools = TemporaryDirectory::create("series-refused-tools")?;
+        let tools = TemporaryDirectory::create("series-refused-tools");
         let cargo = recording_cargo(&tools)?;
 
         // 3: a folder of results git sees, inside the workspace: refused, nothing made.
@@ -726,7 +726,7 @@ mod tests {
         assert!(!seen.exists());
 
         // 3: the lock of the machine held by another run.
-        let results = TemporaryDirectory::create("series-refused-results")?;
+        let results = TemporaryDirectory::create("series-refused-results");
         let lock = crate::test_support::machine_lock(&tools);
         let held = hold(&lock)?;
         let asked = series("s", Measure::NoChange, results.path())?;
@@ -781,8 +781,8 @@ mod tests {
     #[test]
     fn a_trial_series_of_each_measure_runs() -> Result<()> {
         let workspace = fixture("series-each")?;
-        let tools = TemporaryDirectory::create("series-each-tools")?;
-        let results = TemporaryDirectory::create("series-each-results")?;
+        let tools = TemporaryDirectory::create("series-each-tools");
+        let results = TemporaryDirectory::create("series-each-results");
         let cargo = recording_cargo(&tools)?;
         for measure in Measure::ALL {
             let mut asked = series(measure.name(), measure, results.path())?;
@@ -805,8 +805,8 @@ mod tests {
     #[test]
     fn a_measure_that_fails_sets_its_series_aside() -> Result<()> {
         let workspace = fixture("series-failed")?;
-        let tools = TemporaryDirectory::create("series-failed-tools")?;
-        let results = TemporaryDirectory::create("series-failed-results")?;
+        let tools = TemporaryDirectory::create("series-failed-tools");
+        let results = TemporaryDirectory::create("series-failed-results");
         let cargo = recording_cargo(&tools)?;
         let broken = "//! Leaf.\n\n/// Broken.\npub fn broken() -> u32 {\n    not_defined\n}\n";
         workspace.write("crates/leaf/src/lib.rs", broken)?;
@@ -833,7 +833,7 @@ mod tests {
     /// was planned.
     #[test]
     fn the_replay_of_an_incremental_series_names_the_crate_planned() -> Result<()> {
-        let results = TemporaryDirectory::create("series-replay-crate")?;
+        let results = TemporaryDirectory::create("series-replay-crate");
         let mut series = series("s", Measure::Incremental, results.path())?;
         series.measure.modified_crate = None;
         let replay = replay_arguments(&series, Some("x"), &[], "target/b", None, None);

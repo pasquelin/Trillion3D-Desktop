@@ -2,6 +2,7 @@
 //! and says that its call ran; a client reads no message past the bound it was announced.
 
 use super::*;
+use t3dd_base::test_support::Outcome;
 
 /// The least bound of a message the setting admits: every message of these tests but the long
 /// answers is under it.
@@ -34,7 +35,7 @@ fn late_answer(bytes: usize) -> t3dd_command::Envelope {
 }
 
 /// The length of the body of `envelope`, measured whole.
-fn body_of(registry: &Registry, envelope: &t3dd_command::Envelope) -> Result<u64, Box<dyn Error>> {
+fn body_of(registry: &Registry, envelope: &t3dd_command::Envelope) -> Outcome<u64> {
     match envelope.measure_json(registry, u64::MAX) {
         t3dd_command::JsonMeasure::Fits(body) => Ok(body),
         other => Err(format!("{other:?}").into()),

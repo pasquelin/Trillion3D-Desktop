@@ -274,7 +274,7 @@ mod tests {
 
     #[test]
     fn refuses_a_second_compiler_and_a_nightly_feature() -> Result<()> {
-        let directory = TemporaryDirectory::create("toolchain")?;
+        let directory = TemporaryDirectory::create("toolchain");
         directory.write(
             "rust-toolchain.toml",
             "[toolchain]\nchannel = \"1.100.0\"\n",

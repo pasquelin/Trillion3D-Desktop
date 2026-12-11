@@ -103,7 +103,7 @@ fn registry() -> Result<Registry, String> {
 }
 
 /// A sink of `registry`.
-fn sink(registry: &Registry) -> Result<CountingSink<'_>, Box<dyn std::error::Error>> {
+fn sink(registry: &Registry) -> Outcome<CountingSink<'_>> {
     Ok(CountingSink::new(
         registry,
         IdSource::new(SessionSeed(0xa1), 0)?,

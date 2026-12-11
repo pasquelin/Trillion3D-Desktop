@@ -717,7 +717,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_build_past_its_limit_is_stopped_with_what_it_started() -> Result<()> {
-        let directory = TemporaryDirectory::create("stop-tree")?;
+        let directory = TemporaryDirectory::create("stop-tree");
         let group_file = directory.path().join("group");
         let child_file = directory.path().join("child");
         let options = crate::build_time::fixture::options(crate::build_time::Measure::Cold)?;
@@ -759,8 +759,8 @@ mod tests {
     /// folder through its variable, as the command that replays the measure writes it.
     #[test]
     fn the_measured_command_writes_the_temporary_folder_by_its_variable() -> Result<()> {
-        let directory = TemporaryDirectory::create("measured-command")?;
-        let elsewhere = TemporaryDirectory::create("measured-command-builds")?;
+        let directory = TemporaryDirectory::create("measured-command");
+        let elsewhere = TemporaryDirectory::create("measured-command-builds");
         let mut options = crate::build_time::fixture::options(crate::build_time::Measure::Cold)?;
         options.build_directory = Some(elsewhere.path().join("b"));
         let line = builder_in(&directory, &options, |builder| builder.command_line(None))??;
@@ -898,7 +898,7 @@ mod tests {
 
     #[test]
     fn reads_the_last_lines_of_a_log_from_its_end() -> Result<()> {
-        let directory = TemporaryDirectory::create("last-lines")?;
+        let directory = TemporaryDirectory::create("last-lines");
         let lines: Vec<String> = (0..5_000).map(|line| format!("line {line}")).collect();
         directory.write("log", &format!("{}\n", lines.join("\n")))?;
         let path = directory.path().join("log");
@@ -925,7 +925,7 @@ mod tests {
 
     #[test]
     fn finds_the_member_of_each_unit() -> Result<()> {
-        let directory = TemporaryDirectory::create("members-of-units")?;
+        let directory = TemporaryDirectory::create("members-of-units");
         // Two members whose manifests end alike, `core` and `x/core`, their copies, and a
         // manifest of neither.
         for manifest in [
@@ -989,7 +989,7 @@ mod tests {
 
     #[test]
     fn tells_which_units_were_rewritten() -> Result<()> {
-        let directory = TemporaryDirectory::create("watch")?;
+        let directory = TemporaryDirectory::create("watch");
         directory.write("first.rlib", "one")?;
         directory.write("second.rlib", "one")?;
         let unit = |label: &str, files: &[&str]| Unit {

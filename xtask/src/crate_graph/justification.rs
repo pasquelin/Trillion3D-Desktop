@@ -72,7 +72,7 @@ mod tests {
 
     #[test]
     fn finds_a_section_by_its_number_or_its_whole_heading() -> Result<()> {
-        let directory = TemporaryDirectory::create("sections")?;
+        let directory = TemporaryDirectory::create("sections");
         directory.write(
             "docs/design/sky.md",
             "# Design\n\n## 3. Architecture\n\n### 3.6 Les modules d'un projet\n\ntext #3.7\n",

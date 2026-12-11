@@ -45,16 +45,13 @@ const BOTH: [Served; 1] = [Served::PlanB];
 
 /// A server over a registry of the foundation and of `present`, under `settings`; and the
 /// handle on its host.
-fn mcp_over(
-    present: &[&str],
-    settings: McpSettings,
-) -> Result<(McpServer, RegistryHost), Box<dyn std::error::Error>> {
+fn mcp_over(present: &[&str], settings: McpSettings) -> Outcome<(McpServer, RegistryHost)> {
     let host = RegistryHost::new(registry(present, None)?, &settings);
     Ok((McpServer::new(Box::new(host.clone()), settings), host))
 }
 
 /// Settings that list every tool, `size` a page.
-fn all_by(size: u32) -> Result<McpSettings, Box<dyn std::error::Error>> {
+fn all_by(size: u32) -> Outcome<McpSettings> {
     Ok(McpSettings::default()
         .with_exposure(Exposure::All)
         .with_list_page_size(size)?)
@@ -102,7 +99,7 @@ fn code_of(answer: &Value) -> &Value {
 }
 
 /// The tools of the answer of a list.
-fn tools_of(answer: &Value) -> Result<&Vec<Value>, Box<dyn std::error::Error>> {
+fn tools_of(answer: &Value) -> Outcome<&Vec<Value>> {
     Ok(answer["result"]["tools"].as_array().ok_or("tools")?)
 }
 
@@ -530,7 +527,7 @@ fn mcp_search_mode_under_8k() -> Outcome {
     ];
     for served in BOTH {
         for exchange in &exchanges {
-            let large = |settings: &McpSettings| -> Result<McpServer, Box<dyn std::error::Error>> {
+            let large = |settings: &McpSettings| -> Outcome<McpServer> {
                 let inner = RegistryHost::new(registry(every(), None)?, settings);
                 Ok(McpServer::new(Box::new(Large { inner }), settings.clone()))
             };
@@ -759,7 +756,7 @@ fn call_in_thread(call: HttpCall) -> std::sync::mpsc::Receiver<HttpCalled> {
 fn called_within(
     called: &std::sync::mpsc::Receiver<HttpCalled>,
     bound: Duration,
-) -> Result<HttpCalled, Box<dyn std::error::Error>> {
+) -> Outcome<HttpCalled> {
     Ok(called
         .recv_timeout(bound)
         .map_err(|_| "the call did not end in time")?)
@@ -1305,7 +1302,7 @@ fn another_request_served_during_a_job_wait() -> Outcome {
                 call_latest(2, "release.now", json!({})),
             ],
         )?;
-        let result = |id| -> Result<Value, Box<dyn std::error::Error>> {
+        let result = |id| -> Outcome<Value> {
             Ok(answer_to(&answers, &json!(id))?["result"]["structuredContent"]["result"].clone())
         };
         assert_eq!(result(2)?["saw_a_wait"], true, "{served:?}: {answers:?}");
@@ -2103,7 +2100,7 @@ fn mcp_list_ttl_ms_taken_while_the_session_stays_open() -> Outcome {
 }
 
 /// The text block of the result an answer of HTTP carries.
-fn text_block(reply: &HttpReply) -> Result<String, Box<dyn std::error::Error>> {
+fn text_block(reply: &HttpReply) -> Outcome<String> {
     let answer: Value = serde_json::from_slice(&reply.body)?;
     Ok(answer["result"]["content"][0]["text"]
         .as_str()
@@ -2511,10 +2508,7 @@ struct EventHost {
 impl EventHost {
     /// A server under `settings` over a registry of the foundation and of `present`, and its
     /// host.
-    fn over(
-        present: &[&str],
-        settings: &McpSettings,
-    ) -> Result<(McpServer, Self), Box<dyn std::error::Error>> {
+    fn over(present: &[&str], settings: &McpSettings) -> Outcome<(McpServer, Self)> {
         Self::answering(present, settings, Waits::Held)
     }
 
@@ -2524,7 +2518,7 @@ impl EventHost {
         present: &[&str],
         settings: &McpSettings,
         waits: Waits,
-    ) -> Result<(McpServer, Self), Box<dyn std::error::Error>> {
+    ) -> Outcome<(McpServer, Self)> {
         let host = Self::new(present, settings, waits)?;
         Ok((
             McpServer::new(Box::new(host.clone()), settings.clone()),
@@ -2534,11 +2528,7 @@ impl EventHost {
 
     /// A host over a registry of the foundation and of `present`, under `settings`, which
     /// answers a read that asks to wait as `waits` says.
-    fn new(
-        present: &[&str],
-        settings: &McpSettings,
-        waits: Waits,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    fn new(present: &[&str], settings: &McpSettings, waits: Waits) -> Outcome<Self> {
         let host = Self {
             inner: RegistryHost::new(registry(present, None)?, settings),
             published: Arc::default(),
@@ -2811,7 +2801,7 @@ impl McpHost for EventHost {
 }
 
 /// Settings whose read that watches waits the least its declaration admits.
-fn watching_settings() -> Result<McpSettings, Box<dyn std::error::Error>> {
+fn watching_settings() -> Outcome<McpSettings> {
     Ok(McpSettings::default().with_event_watch_ms(least_u32(McpSettings::EVENT_WATCH_MS)?)?)
 }
 
@@ -2867,13 +2857,13 @@ fn stream_of(line: &Value) -> &Value {
 const CACHE_HINTS: [&str; 3] = ["resultType", "ttlMs", "cacheScope"];
 
 /// The page of `event.read` the result `result` of `resources/read` carries as its text.
-fn page_of(result: &Value) -> Result<Value, Box<dyn std::error::Error>> {
+fn page_of(result: &Value) -> Outcome<Value> {
     let text = result["contents"][0]["text"].as_str().ok_or("a text")?;
     Ok(serde_json::from_str(text)?)
 }
 
 /// The least value `setting`, a setting of `mcp.*` of 32 bits without a sign, admits.
-fn least_u32(setting: SettingRef) -> Result<u32, Box<dyn std::error::Error>> {
+fn least_u32(setting: SettingRef) -> Outcome<u32> {
     Ok(u32::try_from(least_unsigned(setting)?)?)
 }
 
@@ -4166,7 +4156,7 @@ async fn ended_once_broken(
     serving: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     to_server: &mut tokio::io::DuplexStream,
     line: &[u8],
-) -> Result<std::io::Result<()>, Box<dyn std::error::Error>> {
+) -> Outcome<std::io::Result<()>> {
     use tokio::io::AsyncWriteExt;
     Ok(tokio::time::timeout(FACT_WAIT, async {
         loop {
@@ -4252,7 +4242,7 @@ fn listed_before_and_after(
     served: Served,
     older: &McpSettings,
     newer: McpSettings,
-) -> Result<Vec<Vec<Value>>, Box<dyn std::error::Error>> {
+) -> Outcome<Vec<Vec<Value>>> {
     let (server, _host) = mcp_over(&["garden", "weather"], older.clone())?;
     let inbox = server.settings_inbox();
     // At 2025-11-25, where a changed list is told on the connection.
@@ -4280,7 +4270,7 @@ fn listed_before_and_after(
 }
 
 /// The names of the tools of a page of `tools/list` among `lines`.
-fn names_listed(lines: &[Value]) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+fn names_listed(lines: &[Value]) -> Outcome<Vec<String>> {
     Ok(tools_of(answer_of(lines)?)?
         .iter()
         .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
@@ -4502,7 +4492,7 @@ struct CountedGate {
 impl CountedGate {
     /// A server under `settings` over a gate whose source has the scopes of `settings`; and the
     /// gate.
-    fn over(settings: &McpSettings) -> Result<(McpServer, Self), Box<dyn std::error::Error>> {
+    fn over(settings: &McpSettings) -> Outcome<(McpServer, Self)> {
         let source = CallSource::new(
             7,
             CallOrigin::Link,
@@ -4737,9 +4727,7 @@ const NARROW_PIPE: usize = 16;
 
 /// Two lists asked, then the input fails: what `served` returns, and every line it wrote, read
 /// once it returned.
-fn queued_then_unreadable(
-    served: Served,
-) -> Result<(std::io::Result<()>, Vec<Value>), Box<dyn std::error::Error>> {
+fn queued_then_unreadable(served: Served) -> Outcome<(std::io::Result<()>, Vec<Value>)> {
     let (server, _host) = mcp_over(&["garden"], McpSettings::default())?;
     let lists = [
         request(1, "tools/list", json!({})),
@@ -4798,9 +4786,7 @@ fn the_lines_queued_when_the_input_fails_are_written_whole() -> Outcome {
 
 /// A list answered, then the output fails, and more lists come: what `served` returns once it
 /// stopped, and the lines the client read.
-fn answered_then_broken(
-    served: Served,
-) -> Result<(std::io::Result<()>, Vec<Value>), Box<dyn std::error::Error>> {
+fn answered_then_broken(served: Served) -> Outcome<(std::io::Result<()>, Vec<Value>)> {
     let (server, _host) = mcp_over(&["garden"], McpSettings::default())?;
     let broken = Arc::new(AtomicBool::new(false));
     match served {
@@ -4886,9 +4872,7 @@ struct CancelledThenBroken {
 /// read once the service ended, so that a late second cancellation would be seen. The loss of
 /// the connection tells the host of the second call; the test waits for that before it lets
 /// the calls go, so that the first ends past the loss.
-fn cancelled_then_broken(
-    served: Served,
-) -> Result<CancelledThenBroken, Box<dyn std::error::Error>> {
+fn cancelled_then_broken(served: Served) -> Outcome<CancelledThenBroken> {
     let host = Jobs::default();
     let server = McpServer::new(Box::new(host.clone()), McpSettings::default());
     let broken = Arc::new(AtomicBool::new(false));

@@ -3,8 +3,8 @@
 
 pub use t3dd_base::test_support::Draws;
 
-pub use crate::edge_filter::EdgeFilter;
-pub use crate::pick_choice::PickChoice;
+use crate::edge_filter::EdgeFilter;
+use crate::pick_choice::PickChoice;
 use t3dd_base::{ColorSpace, HostKind, HostProfile, HostSet, KnownModule, ModuleName, Rate};
 use t3dd_collections::{ContentHash, NameId};
 use t3dd_math::Vec3;

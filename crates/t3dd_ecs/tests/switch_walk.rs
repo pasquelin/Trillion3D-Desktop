@@ -258,7 +258,7 @@ fn by_runs<T: Component, F: RowFilter>(
 /// A world, and its entities, whose lamps were flipped by a walk that writes them, as a system
 /// does (`set_toggle`), and by the world (`set_enabled_now`), written, and born, in the first
 /// step (`FIRST_STEP`); whose flags were switched on before it and in it, and born in it.
-fn stepped_world() -> Result<(World, Vec<EntityHandle>), Box<dyn std::error::Error>> {
+fn stepped_world() -> Outcome<(World, Vec<EntityHandle>)> {
     let mut world = world()?;
     let (lamp, flag) = (type_key::<Lamp>(&world)?, type_key::<Flag>(&world)?);
     let mut entities = populate(&mut world, 0..ENTITIES)?;
