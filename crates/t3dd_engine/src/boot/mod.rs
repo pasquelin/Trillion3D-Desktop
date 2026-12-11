@@ -676,7 +676,9 @@ fn freeze(
         (Some(declared), Some(StartModules::Run(conductor))) => {
             (Some((declared, conductor)), Vec::new())
         }
-        (Some(declared), Some(StartModules::Declared(_))) => (None, declared.stop_waits()),
+        (Some(declared), Some(StartModules::Declared(_))) => {
+            (None, declared.stop_waits().collect())
+        }
         _ => (None, Vec::new()),
     };
     let own = RegistrySettings::reading_at_launch();
@@ -846,7 +848,7 @@ fn freeze(
     let given_device_class = !matches!(machine.given.get(DEVICE_CLASS), FactValue::Absent);
     // After the freeze: the unit of each `stop_wait` of the modules only declared checked; those a
     // conductor runs check theirs, then are born again on the resolved values.
-    run::check_stop_waits(&declared_waits, &registry)?;
+    run::check_stop_waits(declared_waits, &registry)?;
     let modules = match to_run {
         Some((declared, conductor)) => {
             let host = run::born_on_resolved(declared, conductor.modules(), &registry, clock)?;

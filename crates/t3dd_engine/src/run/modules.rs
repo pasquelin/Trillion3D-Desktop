@@ -2,10 +2,10 @@
 //! steps 3 and 4, amendment 28 points 2 (b) and 7, amendment 29 point 2, amendment 63): born
 //! before the sets of the engine are inscribed, so that the keys of the families of its modules
 //! are declared once with them; its own sets and keys inscribed just after them, before the command
-//! line is read. Once the registry is frozen, the unit of each `stop_wait` is checked for every
-//! host given modules; a host without a track that declares its modules only lets their host go
-//! there, a host with a conductor makes it born a second time when a value it reads at its birth
-//! is resolved otherwise.
+//! line is read. A host without a track that declares its modules only lets their host go once
+//! their sets are inscribed, only their `stop_wait` pairs kept for the check after the freeze; a
+//! host with a conductor, once the registry is frozen, checks the unit of each `stop_wait` and
+//! makes its host born a second time when a value it reads at its birth is resolved otherwise.
 
 use std::num::NonZeroUsize;
 
@@ -79,11 +79,10 @@ impl DeclaredModules {
 
     /// The setting each module names as the time its threads may take to end (`stop_wait`), with
     /// its module: what `check_stop_waits` reads after the freeze, without the host.
-    pub(crate) fn stop_waits(&self) -> Vec<(ModuleName, &'static str)> {
+    pub(crate) fn stop_waits(&self) -> impl Iterator<Item = (ModuleName, &'static str)> + '_ {
         self.host
             .declarations()
             .filter_map(|(module, declared)| Some((module, declared.stop_wait_setting()?)))
-            .collect()
     }
 
     /// The channels of the journal the modules declared, each with its module and its default
@@ -196,7 +195,7 @@ pub(crate) fn born_on_resolved(
     registry: &SettingsRegistry,
     clock: MonotonicClock,
 ) -> Result<ModuleHost, EngineError> {
-    check_stop_waits(&declared.stop_waits(), registry)?;
+    check_stop_waits(declared.stop_waits(), registry)?;
     let (values, reads) = host_values(
         &resolved::<ModuleSettings>(registry, ModuleSettings::DECL),
         &resolved::<EngineSettings>(registry, EngineSettings::DECL),
@@ -220,10 +219,10 @@ pub(crate) fn born_on_resolved(
 ///
 /// `module.stop_wait_unknown`: a `stop_wait` that names a setting not in milliseconds.
 pub(crate) fn check_stop_waits(
-    waits: &[(ModuleName, &'static str)],
+    waits: impl IntoIterator<Item = (ModuleName, &'static str)>,
     registry: &SettingsRegistry,
 ) -> Result<(), EngineError> {
-    for &(module, setting) in waits {
+    for (module, setting) in waits {
         check_stop_wait_unit(registry, module, setting)?;
     }
     Ok(())

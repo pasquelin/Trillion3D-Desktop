@@ -167,17 +167,14 @@ fn answer(host: &mut RunningHost, name: &str, args: &str) -> serde_json::Value {
     json(host, &envelope)
 }
 
-/// The names and values `setting.list` gives under `prefix`.
-fn listed(host: &mut RunningHost, prefix: &str) -> Vec<(String, String)> {
+/// The names `setting.list` gives under `prefix`.
+fn listed(host: &mut RunningHost, prefix: &str) -> Vec<String> {
     let page = answer(host, "setting.list", &format!(r#"{{"prefix":"{prefix}"}}"#));
     page["result"]["rows"]
         .as_array()
         .unwrap_or_else(|| panic!("setting.list gives its rows: {page}"))
         .iter()
-        .map(|row| {
-            let text = |field: &str| row[field].as_str().unwrap_or_default().to_owned();
-            (text("name"), text("value"))
-        })
+        .map(|row| row["name"].as_str().unwrap_or_default().to_owned())
         .collect()
 }
 
@@ -207,10 +204,7 @@ fn a_host_without_a_track_inscribes_a_keyed_set_of_a_module() {
         "the modules are declared just after the sets of the engine: {steps:?}"
     );
     assert_eq!(at(BootStep::ModuleHostBorn), None, "{steps:?}");
-    let widths: Vec<String> = listed(&mut host, "lanes.width.")
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
+    let widths = listed(&mut host, "lanes.width.");
     let mut keyed: Vec<String> = LANE_KINDS
         .iter()
         .map(|kind| format!("lanes.width.{kind}"))
