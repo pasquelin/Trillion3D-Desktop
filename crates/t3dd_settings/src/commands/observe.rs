@@ -284,9 +284,9 @@ pub(crate) fn describe(
         limit_max: limit.and_then(|limit| value_of(&limit.max, &mut texts)),
         unit: unit_of(registry, key),
         description: String::from(search.description_of(key)),
-        sources: Source::ALL
-            .iter()
-            .filter(|source| decl.sources.contains(**source))
+        sources: decl
+            .sources
+            .members()
             .map(|source| String::from(source.as_str()))
             .collect(),
         writer: String::from(match decl.writer {

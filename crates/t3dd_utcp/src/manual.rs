@@ -249,13 +249,7 @@ pub fn utcp_manual(
     if let Some(refused) = uncovered_refusal(not_asked, http_off) {
         return Err(refused);
     }
-    let protocols = Value::from(
-        Template::ALL
-            .into_iter()
-            .filter(|template| used.contains(*template))
-            .map(Template::as_str)
-            .collect::<Vec<_>>(),
-    );
+    let protocols = Value::from(used.members().map(Template::as_str).collect::<Vec<_>>());
     let tools = commands
         .into_iter()
         .zip(calls)

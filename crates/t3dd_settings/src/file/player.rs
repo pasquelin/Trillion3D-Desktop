@@ -513,11 +513,7 @@ pub(crate) fn source_refusal(
         return None;
     }
     let mut from = String::new();
-    for admitted in Source::ALL
-        .iter()
-        .copied()
-        .filter(|admitted| *admitted != Source::Declared && decl.sources.contains(*admitted))
-    {
+    for admitted in decl.sources.without(Source::Declared).members() {
         if !from.is_empty() {
             from.push_str(", ");
         }

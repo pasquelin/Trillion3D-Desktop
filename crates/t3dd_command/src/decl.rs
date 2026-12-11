@@ -250,7 +250,7 @@ t3dd_base::define_flags! {
     /// The capabilities of a host a command may require (docs/design/commandes.md §3.13). The
     /// registry holds the capabilities in force in one atomic word, `bits` and `of_bits`
     /// (`Registry::set_capabilities`).
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct Capabilities(u16) {
         /// A GPU.
         GPU => "gpu",

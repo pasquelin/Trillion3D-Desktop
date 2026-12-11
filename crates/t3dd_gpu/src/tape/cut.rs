@@ -19,7 +19,7 @@ use crate::tape::recorder::PassRecorder;
 
 t3dd_base::define_flags! {
     /// Stages of the pipelines, as a set of bits.
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct StageMask(pub u32) {
         /// The reading of the arguments of indirect commands.
         INDIRECT,
@@ -44,7 +44,7 @@ t3dd_base::define_flags! {
     /// The sorts of the native passes the commands of a batch are encoded in, as a set of three
     /// bits (`docs/design/gpu.md` §3.9, amendment 29 line 1): what a command serves, what a cut
     /// owes to the work that follows it on its native queue.
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct PassKinds(u8) {
         /// The render passes.
         RENDER,
@@ -193,7 +193,7 @@ fn every_word_set(words: &mut CommandWords<'_>, axes: usize) -> bool {
 
 t3dd_base::define_flags! {
     /// Accesses to memory, as a set of bits.
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct AccessMask(pub u32) {
         /// The reading of indirect arguments.
         INDIRECT_READ,

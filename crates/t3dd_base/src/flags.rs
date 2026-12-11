@@ -14,7 +14,7 @@
 /// ```
 /// t3dd_base::define_flags! {
 ///     /// What a probe holds.
-///     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+///     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 ///     pub struct ProbeFlags(u8) {
 ///         /// The first flag.
 ///         FIRST => "first",
@@ -55,7 +55,7 @@
 /// }
 /// t3dd_base::define_flags! {
 ///     /// A set of sides.
-///     #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+///     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 ///     pub struct SideSet(u8) of Side;
 /// }
 /// let left = SideSet::NONE.with(Side::Left);
@@ -71,7 +71,8 @@
 /// dropped) and `members` (those of the set, in the order of `ALL`). A member whose
 /// discriminant is past the integer stops the compilation.
 ///
-/// The caller writes the derives (`Clone` and `Copy` at least) and the visibility of the
+/// The caller writes the derives (`Clone` and `Copy` at least, never `Default`: the macro writes
+/// it, the empty set `NONE`, the one writing of the empty set) and the visibility of the
 /// integer, so that each type keeps its own. Meant for public types: the methods are public,
 /// and a private type that leaves one unused gets a dead-code warning.
 #[macro_export]
@@ -132,23 +133,25 @@ macro_rules! define_flags {
         // `ALL` lists the members in the order of their discriminants, from 0, without a gap,
         // and every member is a bit of the integer: otherwise the compilation stops.
         const _: () = {
+            ::core::assert!(
+                <$member>::ALL.len() <= <$repr>::BITS as usize,
+                "a member of the set is past the bits of its integer"
+            );
             let mut at = 0;
             while at < <$member>::ALL.len() {
                 ::core::assert!(
                     <$member>::ALL[at] as usize == at,
                     "the ALL of the members of a set skips or repeats a discriminant"
                 );
-                ::core::assert!(
-                    (<$member>::ALL[at] as u32) < <$repr>::BITS,
-                    "a member of the set is past the bits of its integer"
-                );
                 at += 1;
             }
         };
 
+        $crate::define_flags!(
+            @shared $name($repr), "member", member: $member => (1 << (member as $repr))
+        );
+
         impl $name {
-            /// No member.
-            pub const NONE: Self = Self(0);
             /// Every member.
             pub const ALL: Self = {
                 let mut bits = 0;
@@ -169,45 +172,6 @@ macro_rules! define_flags {
                     at += 1;
                 }
                 set
-            }
-
-            /// The set with `member` added.
-            #[must_use]
-            #[inline]
-            pub const fn with(self, member: $member) -> Self {
-                Self(self.0 | (1 << (member as $repr)))
-            }
-
-            /// The set with `member` taken out.
-            #[must_use]
-            #[inline]
-            pub const fn without(self, member: $member) -> Self {
-                Self(self.0 & !(1 << (member as $repr)))
-            }
-
-            /// Whether `member` is in the set.
-            #[inline]
-            pub const fn contains(self, member: $member) -> bool {
-                self.0 & (1 << (member as $repr)) != 0
-            }
-
-            /// Whether the set holds no member.
-            #[inline]
-            pub const fn is_empty(self) -> bool {
-                self.0 == 0
-            }
-
-            /// Its bits: the bit of each member at the rank of its discriminant.
-            #[inline]
-            pub const fn bits(self) -> $repr {
-                self.0
-            }
-
-            /// The members of the word `bits`, those it holds of `ALL`; its other bits are
-            /// dropped.
-            #[inline]
-            pub const fn of_bits(bits: $repr) -> Self {
-                Self(bits & Self::ALL.0)
             }
 
             /// The members of the set, in the order of `ALL`.
@@ -235,40 +199,48 @@ macro_rules! define_flags {
             "a set of flags holds more flags than its integer has bits"
         );
 
+        $crate::define_flags!(@shared $name($repr), "flag", other: Self => other.0);
+
         impl $name {
             $crate::define_flags!(@flag 0; $($(#[$flag_meta])* $flag),+);
-            /// No flag.
-            pub const NONE: Self = Self(0);
             /// Every flag.
             pub const ALL: Self = Self(0 $(| Self::$flag.0)+);
-
-            /// Both sets.
-            #[must_use]
-            #[inline]
-            pub const fn with(self, other: Self) -> Self {
-                Self(self.0 | other.0)
-            }
-
-            /// The flags of this set that are not in `other`.
-            #[must_use]
-            #[inline]
-            pub const fn without(self, other: Self) -> Self {
-                Self(self.0 & !other.0)
-            }
-
-            /// Whether every flag of `other` is in this set.
-            #[inline]
-            pub const fn contains(self, other: Self) -> bool {
-                self.0 & other.0 == other.0
-            }
 
             /// Whether a flag of `other` is in this set.
             #[inline]
             pub const fn intersects(self, other: Self) -> bool {
                 self.0 & other.0 != 0
             }
+        }
+    };
+    // What both forms share, written once: the empty set, its default, and the operations on
+    // `item`, whose bits are `bits` (the bits of a set, or the bit of a member).
+    (@shared $name:ident($repr:ty), $what:literal, $item:ident: $arg:ty => $bits:expr) => {
+        impl $name {
+            #[doc = ::core::concat!("No ", $what, ": the default.")]
+            pub const NONE: Self = Self(0);
 
-            /// Whether the set holds no flag.
+            #[doc = ::core::concat!("The set with `", ::core::stringify!($item), "` added.")]
+            #[must_use]
+            #[inline]
+            pub const fn with(self, $item: $arg) -> Self {
+                Self(self.0 | $bits)
+            }
+
+            #[doc = ::core::concat!("The set with `", ::core::stringify!($item), "` taken out.")]
+            #[must_use]
+            #[inline]
+            pub const fn without(self, $item: $arg) -> Self {
+                Self(self.0 & !$bits)
+            }
+
+            #[doc = ::core::concat!("Whether `", ::core::stringify!($item), "` is all in the set.")]
+            #[inline]
+            pub const fn contains(self, $item: $arg) -> bool {
+                self.0 & $bits == $bits
+            }
+
+            #[doc = ::core::concat!("Whether the set holds no ", $what, ".")]
             #[inline]
             pub const fn is_empty(self) -> bool {
                 self.0 == 0
@@ -280,11 +252,20 @@ macro_rules! define_flags {
                 self.0
             }
 
-            /// The flags of the word `bits`, those it holds of `ALL`; its other bits are
-            /// dropped.
+            #[doc = ::core::concat!(
+                "The ", $what, "s of the word `bits`, those it holds of `ALL`; its other bits are dropped."
+            )]
             #[inline]
             pub const fn of_bits(bits: $repr) -> Self {
                 Self(bits & Self::ALL.0)
+            }
+        }
+
+        impl ::core::default::Default for $name {
+            /// The empty set, `NONE`.
+            #[inline]
+            fn default() -> Self {
+                Self::NONE
             }
         }
     };
@@ -301,7 +282,7 @@ macro_rules! define_flags {
 mod tests {
     crate::define_flags! {
         /// A probe of named flags, with their words.
-        #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
         pub struct ProbeFlags(u16) {
             /// At bit 0.
             LOW => "low",
@@ -353,7 +334,7 @@ mod tests {
 
     crate::define_flags! {
         /// A probe of a set of members.
-        #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
         pub struct ProbeMembers(u8) of ProbeMember;
     }
 

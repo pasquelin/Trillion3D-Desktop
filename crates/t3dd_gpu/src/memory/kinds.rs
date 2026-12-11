@@ -51,7 +51,7 @@ impl MemoryKind {
 t3dd_base::define_flags! {
     /// What a buffer is used for, compared with each use; each use has its word, as the
     /// commands say it.
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct BufferUsage(u32) {
         /// The source of a copy.
         COPY_SOURCE => "copy_source",
@@ -76,7 +76,7 @@ impl BufferUsage {
 t3dd_base::define_flags! {
     /// What a texture is used for, compared with each use; each use has its word, as the
     /// commands say it.
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct TextureUsage(u32) {
         /// The source of a copy.
         COPY_SOURCE => "copy_source",

@@ -50,7 +50,7 @@ impl Template {
 
 t3dd_base::define_flags! {
     /// A set of templates: those asked for, or those a manual uses.
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct TemplateSet(u8) of Template;
 }
 
@@ -365,6 +365,16 @@ mod tests {
     use std::net::Ipv6Addr;
 
     use super::*;
+
+    /// `Template::ALL` lists every template once, in order: the members of `TemplateSet`.
+    #[test]
+    fn every_template_is_listed() {
+        t3dd_base::test_support::lists_every_variant(&Template::ALL, |template| match template {
+            Template::Cli => Some(Template::Http),
+            Template::Http => Some(Template::Sse),
+            Template::Sse => None,
+        });
+    }
 
     #[test]
     fn template_names_round_trip() {

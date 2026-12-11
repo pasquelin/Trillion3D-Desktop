@@ -352,7 +352,7 @@ pub struct LengthRange {
 t3dd_base::define_flags! {
     /// The flags of a field. Each bit of the representation is a flag, and has its word in
     /// `WORDS`, in the order the catalog writes them: the one place a flag is named.
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct FieldFlags(u8) {
         /// Written to the scene and to saves.
         SAVED => "saved",

@@ -42,7 +42,7 @@ t3dd_base::define_flags! {
     /// A set of kinds of lots, one bit a kind: those whose return would wake a sleep of the
     /// conductor (`FrameConductor::wakes_awaited`), which each port of end is given before the
     /// conductor sleeps, and filters the returns by (amendment 9, point 17).
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
     pub struct LotKinds(pub(crate) u8) of LotKind;
 }
 
@@ -212,6 +212,16 @@ mod tests {
 
     use super::*;
     use crate::conductor::output::OutputId;
+
+    /// `LotKind::ALL` lists every kind of lot once, in order: the members of `LotKinds`.
+    #[test]
+    fn every_kind_of_lot_is_listed() {
+        t3dd_base::test_support::lists_every_variant(&LotKind::ALL, |kind| match kind {
+            LotKind::Step => Some(LotKind::Service),
+            LotKind::Service => Some(LotKind::Image),
+            LotKind::Image => None,
+        });
+    }
 
     /// The filter of the returns (amendment 9, point 17): a lot that did not ask to wake the
     /// conductor wakes it only when its kind is awaited.

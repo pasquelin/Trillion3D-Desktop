@@ -615,7 +615,7 @@ impl Host {
         change(&mut after);
         let changed = CommandSettingsChanged::between(&self.command_settings, &after);
         let refused = self.commands.apply_settings(&after, &changed);
-        if refused != CommandSettingsChanged::default() {
+        if refused != CommandSettingsChanged::NONE {
             return Err(format!("the registry refused the fields {refused:?}").into());
         }
         self.command_settings = after;

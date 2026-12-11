@@ -72,7 +72,7 @@ impl fmt::Display for Source {
 
 t3dd_base::define_flags! {
     /// The sources where a setting admits a value, besides its default.
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct SourceSet(u8) of Source;
 }
 
@@ -562,6 +562,19 @@ mod tests {
 
     use super::*;
     use crate::Settings;
+
+    /// `Source::ALL` lists every source once, in order: the members of `SourceSet`.
+    #[test]
+    fn every_source_is_listed() {
+        t3dd_base::test_support::lists_every_variant(Source::ALL, |source| match source {
+            Source::Declared => Some(Source::Project),
+            Source::Project => Some(Source::Platform),
+            Source::Platform => Some(Source::Scene),
+            Source::Scene => Some(Source::User),
+            Source::User => Some(Source::Session),
+            Source::Session => None,
+        });
+    }
 
     /// A set of one field.
     #[derive(Clone, Debug, PartialEq, Settings, Reflect)]

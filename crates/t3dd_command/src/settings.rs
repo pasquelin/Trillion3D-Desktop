@@ -842,8 +842,8 @@ pub fn history_total_bytes_rule(memory_allowed_bytes: u64, total_memory_permille
 t3dd_base::define_flags! {
     /// The fields of `CommandSettingsValues` that changed, one bit each, by the rank of
     /// `SettingField`.
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-    pub struct CommandSettingsChanged(pub u64) of SettingField;
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct CommandSettingsChanged(u64) of SettingField;
 }
 
 impl CommandSettingsChanged {
@@ -1014,7 +1014,7 @@ impl CommandSettingsChanged {
         ]
         .into_iter()
         .filter(|(differ, _)| *differ)
-        .fold(Self::default(), |changed, (_, field)| changed.with(field))
+        .fold(Self::NONE, |changed, (_, field)| changed.with(field))
     }
 }
 
@@ -1525,7 +1525,7 @@ impl LiveSettings {
             self.script_stop_on_error
                 .store(values.script_stop_on_error, Ordering::Relaxed);
         }
-        let mut refused = CommandSettingsChanged::default();
+        let mut refused = CommandSettingsChanged::NONE;
         for (field, cell, value) in [
             (
                 F::PersistBackupDir,
@@ -1746,14 +1746,7 @@ mod tests {
     /// `CommandSettingsChanged::ALL` marks every field.
     #[test]
     fn every_field_is_listed_in_its_rank() {
-        let mut chain = vec![SettingField::ALL[0]];
-        while let Some(next) = chain.last().copied().and_then(next_field) {
-            chain.push(next);
-        }
-        assert_eq!(chain, SettingField::ALL);
-        for field in SettingField::ALL {
-            assert!(CommandSettingsChanged::ALL.contains(field), "{field:?}");
-        }
+        t3dd_base::test_support::lists_every_variant(&SettingField::ALL, next_field);
     }
 
     /// Each field changed alone marks its field alone; nothing changed marks nothing.
@@ -1762,14 +1755,14 @@ mod tests {
         let before = CommandSettingsValues::with_rules(None, 8 << 30);
         assert_eq!(
             CommandSettingsChanged::between(&before, &before),
-            CommandSettingsChanged::default()
+            CommandSettingsChanged::NONE
         );
         for (field, change) in CHANGES {
             let mut after = before.clone();
             change(&mut after);
             assert_eq!(
                 CommandSettingsChanged::between(&before, &after),
-                CommandSettingsChanged::default().with(*field),
+                CommandSettingsChanged::NONE.with(*field),
                 "{field:?}"
             );
         }
@@ -1779,17 +1772,14 @@ mod tests {
     fn live_settings_say_the_paths_their_cells_refused() {
         let values = CommandSettingsValues::with_rules(None, 8 << 30);
         let live = LiveSettings::new(&values);
-        let changed = CommandSettingsChanged::default()
+        let changed = CommandSettingsChanged::NONE
             .with(SettingField::PersistBackupDir)
             .with(SettingField::JobCheckpointDir);
         // Paths a cell holds: written, none said refused.
         let mut held = values.clone();
         held.persist_backup_dir = Some(PathBuf::from("/data/backup"));
         held.job_checkpoint_dir = Some(PathBuf::from("/data/checkpoints"));
-        assert_eq!(
-            live.apply(&held, changed),
-            CommandSettingsChanged::default()
-        );
+        assert_eq!(live.apply(&held, changed), CommandSettingsChanged::NONE);
         assert_eq!(live.persist_backup_dir.read(), held.persist_backup_dir);
         // A path past its cell, given past the checks of the construction: said refused, its
         // cell keeps the path before; the other is written.
@@ -1798,7 +1788,7 @@ mod tests {
         long.job_checkpoint_dir = Some(PathBuf::from("x".repeat(PATH_SETTING_MAX_BYTES + 1)));
         assert_eq!(
             live.apply(&long, changed),
-            CommandSettingsChanged::default().with(SettingField::JobCheckpointDir)
+            CommandSettingsChanged::NONE.with(SettingField::JobCheckpointDir)
         );
         assert_eq!(live.job_checkpoint_dir.read(), held.job_checkpoint_dir);
         assert_eq!(live.persist_backup_dir.read(), long.persist_backup_dir);

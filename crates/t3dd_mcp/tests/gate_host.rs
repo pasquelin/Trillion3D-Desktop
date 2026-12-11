@@ -2534,7 +2534,7 @@ fn a_call_again_waits_its_bound_once_no_key_is_kept_any_more() -> Outcome {
         &none_kept,
         &t3dd_command::CommandSettingsChanged::between(&before, &none_kept),
     );
-    assert_eq!(refused, t3dd_command::CommandSettingsChanged::default());
+    assert_eq!(refused, t3dd_command::CommandSettingsChanged::NONE);
     let started = std::time::Instant::now();
     let again = called_by_name(
         &gate,

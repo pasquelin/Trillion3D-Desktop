@@ -447,7 +447,7 @@ impl InputStateBoard {
     /// The kinds served natively now: the other producer writes no record of them.
     #[inline]
     pub fn native_kinds(&self) -> InputKinds {
-        InputKinds(self.native_kinds.load(Ordering::Acquire))
+        InputKinds::of_bits(self.native_kinds.load(Ordering::Acquire))
     }
 
     /// A sum of motion of `slot`, in steps of `MOTION_SUM_SCALE`.

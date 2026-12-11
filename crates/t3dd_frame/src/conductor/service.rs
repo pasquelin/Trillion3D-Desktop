@@ -27,7 +27,7 @@ pub enum RunOwner {
 t3dd_base::define_flags! {
     /// What waits for the service point of a track: a set of reasons, read by the conductor at
     /// each cycle where the track is home.
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct ServiceDemand(u32) {
         /// A module to start, stop or install, or a set of its settings changed.
         MODULES,

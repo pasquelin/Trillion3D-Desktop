@@ -292,7 +292,7 @@ impl PresentMode {
 t3dd_base::define_flags! {
     /// A set of modes of presentation, a bit per rank of `PresentMode::ALL`: those a surface
     /// announces.
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct PresentModes(u8) of PresentMode;
 }
 
@@ -796,6 +796,17 @@ mod tests {
         HISTORY_SPAN, PresentedKind, PresentedTime, presented_history, presented_window,
         push_presented_time,
     };
+
+    /// `PresentMode::ALL` lists every mode of presentation once, in order: the members of `PresentModes`.
+    #[test]
+    fn every_mode_of_presentation_is_listed() {
+        t3dd_base::test_support::lists_every_variant(&super::PresentMode::ALL, |mode| match mode {
+            super::PresentMode::Fifo => Some(super::PresentMode::FifoLatestReady),
+            super::PresentMode::FifoLatestReady => Some(super::PresentMode::Mailbox),
+            super::PresentMode::Mailbox => Some(super::PresentMode::Immediate),
+            super::PresentMode::Immediate => None,
+        });
+    }
 
     /// The history keeps its window of the last times, slid back in place once its room is full,
     /// without growing, and says when it held a whole window already, the push that slides it

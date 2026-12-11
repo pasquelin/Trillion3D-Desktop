@@ -384,7 +384,7 @@ t3dd_base::define_flags! {
     /// What waits on the board, as one word: the facade reads it in one atomic load
     /// (`ModuleBoard::demand`), and clears a bit before it empties what the bit says is ready, so
     /// that nothing is lost.
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct ModuleDemand(u8) {
         /// Node S3 has work: a switch asked, a preparation ended, a service asked, graphs in
         /// force.
