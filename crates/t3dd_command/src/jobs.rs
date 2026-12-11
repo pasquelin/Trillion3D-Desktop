@@ -1918,14 +1918,15 @@ impl Registry {
         }));
         if let Err(payload) = caught {
             // Given back now: the end of the job never runs the erasing again.
-            let what = match task.envelope.spawned.take() {
-                Some(spawned) => {
-                    self.give_case_back(&spawned);
-                    match spawned.old_point() {
-                        Some(path) => format!("the erasing of the resumed checkpoint {path}"),
-                        None => "the erasing of a resumed checkpoint".to_owned(),
-                    }
-                }
+            let spawned = task.envelope.spawned.take();
+            if let Some(spawned) = &spawned {
+                self.give_case_back(spawned);
+            }
+            let what = match spawned
+                .as_ref()
+                .and_then(crate::envelope::SpawnedCall::old_point)
+            {
+                Some(path) => format!("the erasing of the resumed checkpoint {path}"),
                 None => "the erasing of a resumed checkpoint".to_owned(),
             };
             return self.close_after_panic(slot, task, &what, payload.as_ref());

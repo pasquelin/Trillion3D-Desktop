@@ -303,11 +303,10 @@ impl SpawnedCall {
     /// Moves an old point kept on to its erasing, once the job resumed wrote its first point
     /// or comes to its end: whether its erasing is due, now or already.
     pub(crate) fn clearing_due(&mut self) -> bool {
-        if let ResumeStep::Kept(_) = self.resume
-            && let ResumeStep::Kept(path) = core::mem::replace(&mut self.resume, ResumeStep::Start)
-        {
-            self.resume = ResumeStep::Clearing(path);
-        }
+        self.resume = match core::mem::replace(&mut self.resume, ResumeStep::Start) {
+            ResumeStep::Kept(path) => ResumeStep::Clearing(path),
+            other => other,
+        };
         matches!(self.resume, ResumeStep::Clearing(_))
     }
 

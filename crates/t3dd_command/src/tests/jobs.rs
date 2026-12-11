@@ -3300,10 +3300,7 @@ fn a_resume_cancelled_while_its_point_goes_erases_it() -> Outcome {
     // The step of the call, then the first step of the command: its first point written.
     runner.run_once(&heir);
     runner.run_once(&heir);
-    let new = checkpoint_files(&storage)
-        .into_iter()
-        .find(|path| path.relative.starts_with(&heir.checkpoint_token))
-        .ok_or("the first point of the job resumed")?;
+    let new = own_point(&storage, &heir).ok_or("the first point of the job resumed")?;
     // The pass that erases the old point: its one operation held by the storage.
     storage.answer_later(true);
     storage.apply_at_release(true);
@@ -3589,6 +3586,16 @@ static ENDS_RESUMED: CommandDecl = CommandDecl::new(
 .plan(plan)
 .job(JobPriority::Background, crate::decl::Resumable::Checkpoint);
 
+/// The point of a job in the folder of `registry`: the point a job resumed wrote.
+fn own_point(
+    storage: &crate::persist::MemoryStorage,
+    registry: &Registry,
+) -> Option<crate::persist::StoragePath> {
+    checkpoint_files(storage)
+        .into_iter()
+        .find(|path| path.relative.starts_with(&registry.checkpoint_token))
+}
+
 /// A dead folder with one point of `demo.run`, a registry over the same storage that resumes
 /// it, and the step of its call run: the job taken up, its old point kept.
 #[expect(
@@ -3679,15 +3686,9 @@ fn a_death_before_the_first_point_of_a_resume_keeps_the_old() -> Outcome {
 #[test]
 fn a_resume_erases_its_old_point_in_a_pass_of_its_own_after_its_first_new() -> Outcome {
     let (storage, old, heir, runner, _job) = taken_up()?;
-    // The point of the job resumed, in the folder of the heir.
-    let new_of = || {
-        checkpoint_files(&storage)
-            .into_iter()
-            .find(|path| path.relative.starts_with(&heir.checkpoint_token))
-    };
     // The first step of the command: its point written, the old one still there.
     runner.run_once(&heir);
-    let new = new_of().ok_or("the first point of the job resumed")?;
+    let new = own_point(&storage, &heir).ok_or("the first point of the job resumed")?;
     assert!(checkpoint_files(&storage).contains(&old));
     // Read as the disk holds it: the folder of the heir is locked for its life.
     let first = storage
