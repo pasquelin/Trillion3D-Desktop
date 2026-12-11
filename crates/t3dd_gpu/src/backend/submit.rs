@@ -242,6 +242,10 @@ impl BatchList {
     }
 }
 
+/// A command skipped at the encoding: why, and its refusal (the error `EncodeReport::first_skip`
+/// keeps when it is the first fault).
+pub type SkippedCommand = (SkipReason, GpuError);
+
 /// Why a command was skipped at the encoding.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SkipReason {

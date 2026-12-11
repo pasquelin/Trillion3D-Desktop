@@ -30,7 +30,7 @@ pub use objects::{
 };
 pub use submit::{
     BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, KeptEntry, KeptStale, NativeBatch,
-    ReadRingId, SkipReason, SlotRead, SubmitBackend, WaitOutcome,
+    ReadRingId, SkipReason, SkippedCommand, SlotRead, SubmitBackend, WaitOutcome,
 };
 pub use surface::{
     ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,

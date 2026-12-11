@@ -17,8 +17,9 @@ use t3dd_gpu::{
     BatchKind, BatchList, BufferUsage, CHANNELS, CommandTape, CopyKind, EXTENT_AXES, EncodeReport,
     FILL_ALIGN, GpuError, HandleTable, HandleWord, HeadCuts, KeptBatch, KeptStale, LoadAction,
     MemoryKind, NativeBatch, NativeQueue, NativeWait, Opcode, PLACE_FIELDS, PassKinds, ReadKind,
-    ReadRingId, ReserveCount, Resolved, SkipReason, SlotRead, StageMask, SubmitBackend, SyncCut,
-    Technique, TextureFormat, TextureUsage, WaitOutcome, places_overlap, read_cuts,
+    ReadRingId, ReserveCount, Resolved, SkipReason, SkippedCommand, SlotRead, StageMask,
+    SubmitBackend, SyncCut, Technique, TextureFormat, TextureUsage, WaitOutcome, places_overlap,
+    read_cuts,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -336,7 +337,7 @@ impl ReadRings {
 }
 
 /// The skip of a command for a refusal of the boundary.
-fn skip(error: bridge::BridgeError) -> (SkipReason, GpuError) {
+fn skip(error: bridge::BridgeError) -> SkippedCommand {
     let reason = match error {
         bridge::BridgeError::StaleHandle => SkipReason::StaleHandle,
         bridge::BridgeError::NotLive => SkipReason::UseAfterDestroy,
@@ -351,7 +352,7 @@ fn skip(error: bridge::BridgeError) -> (SkipReason, GpuError) {
 /// read by a copy and the texture written by one, and the texture is outside the memory of
 /// uploads, which the boundary does not copy rows into. A texture of depth passes: its copy is a
 /// path blocked, said once every fault is checked (`docs/design/gpu.md` amendment 21 line 6).
-fn copy_uses(source: BufferUsage, target: NamedTexture) -> Result<(), Skip> {
+fn copy_uses(source: BufferUsage, target: NamedTexture) -> Result<(), SkippedCommand> {
     if !source.contains(BufferUsage::COPY_SOURCE) {
         return Err(misuse(NO_COPY_SOURCE));
     }
@@ -360,7 +361,7 @@ fn copy_uses(source: BufferUsage, target: NamedTexture) -> Result<(), Skip> {
 
 /// A copy into `target`, refused unless a copy may write it and it is outside the memory of
 /// uploads, which the boundary does not copy into.
-fn copy_into(target: NamedTexture) -> Result<(), Skip> {
+fn copy_into(target: NamedTexture) -> Result<(), SkippedCommand> {
     if !target.usage.contains(TextureUsage::COPY_DESTINATION) {
         return Err(misuse(NO_COPY_DESTINATION));
     }
@@ -371,7 +372,7 @@ fn copy_into(target: NamedTexture) -> Result<(), Skip> {
 }
 
 /// The fault of a command whose resource lacks a use, or a memory, it needs.
-const fn misuse(what: &'static str) -> Skip {
+const fn misuse(what: &'static str) -> SkippedCommand {
     (SkipReason::Faulty, GpuError::UsageMismatch { what })
 }
 
@@ -404,24 +405,24 @@ fn rows_span(rows: u32, row_bytes: u64, row: u64) -> u64 {
 }
 
 /// The skip of a command the boundary does not encode yet.
-const fn later(capability: &'static str) -> (SkipReason, GpuError) {
+const fn later(capability: &'static str) -> SkippedCommand {
     (SkipReason::PathBlocked, blocked(capability))
 }
 
 /// The skip of a copy of rows into a texture of depth, which the boundary does not carry before
 /// its states of depth (`docs/design/gpu.md` amendment 22 line 6).
-fn depth_copy_blocked() -> Skip {
+fn depth_copy_blocked() -> SkippedCommand {
     later(Technique::DepthTextureCopy.name())
 }
 
 /// The skip of a copy out of a texture of depth, into a buffer, a slot or another texture: the
 /// same wait for the states of depth of the boundary.
-fn depth_read_blocked() -> Skip {
+fn depth_read_blocked() -> SkippedCommand {
     later(Technique::DepthTextureRead.name())
 }
 
 /// The fault of an offset of rows off the step of a copy from a texture to a buffer.
-const OFF_THE_STEP_FROM_TEXTURE: Skip = (
+const OFF_THE_STEP_FROM_TEXTURE: SkippedCommand = (
     SkipReason::Faulty,
     GpuError::OutOfBounds {
         what: "an offset of rows off the step of a copy from a texture",
@@ -429,7 +430,7 @@ const OFF_THE_STEP_FROM_TEXTURE: Skip = (
 );
 
 /// The fault of an offset of rows off the step of a copy from a buffer to a texture.
-const OFF_THE_STEP_TO_TEXTURE: Skip = (
+const OFF_THE_STEP_TO_TEXTURE: SkippedCommand = (
     SkipReason::Faulty,
     GpuError::OutOfBounds {
         what: "an offset of rows off the step of a copy to a texture",
@@ -437,7 +438,7 @@ const OFF_THE_STEP_TO_TEXTURE: Skip = (
 );
 
 /// The fault of a step of rows off the step of the rows of a copy between a buffer and a texture.
-const OFF_THE_PITCH: Skip = (
+const OFF_THE_PITCH: SkippedCommand = (
     SkipReason::Faulty,
     GpuError::OutOfBounds {
         what: "a step of rows off the pitch of a copy",
@@ -445,7 +446,7 @@ const OFF_THE_PITCH: Skip = (
 );
 
 /// The fault of a copy whose source and destination share a texel of one texture.
-const OVERLAPPING: Skip = (
+const OVERLAPPING: SkippedCommand = (
     SkipReason::Faulty,
     GpuError::OutOfBounds {
         what: "a copy within one resource whose source and destination overlap",
@@ -463,11 +464,8 @@ const fn origin(place: [u32; PLACE_FIELDS]) -> [u32; EXTENT_AXES] {
     [place[2], place[3]]
 }
 
-/// Why a command is skipped.
-type Skip = (SkipReason, GpuError);
-
 /// Counts a command skipped in `report`, by its reason; the first fault is kept.
-fn count_skip(report: &mut EncodeReport, (reason, error): Skip) {
+fn count_skip(report: &mut EncodeReport, (reason, error): SkippedCommand) {
     if let Some(count) = report.skipped.get_mut(reason as usize) {
         *count += 1;
     }
@@ -475,7 +473,7 @@ fn count_skip(report: &mut EncodeReport, (reason, error): Skip) {
 }
 
 /// The skip of a command whose words do not hold its format.
-const OUTSIDE: Skip = (
+const OUTSIDE: SkippedCommand = (
     SkipReason::Faulty,
     GpuError::OutOfBounds {
         what: "a command outside its format",
@@ -523,7 +521,7 @@ impl MetalDevice {
         &self,
         handles: &HandleTable<'_>,
         word: HandleWord,
-    ) -> Result<arc_swap::Guard<Option<Arc<Native>>>, Skip> {
+    ) -> Result<arc_swap::Guard<Option<Arc<Native>>>, SkippedCommand> {
         let slot = match handles.resolve(word) {
             Resolved::Live(slot) => slot,
             Resolved::Stale => {
@@ -557,7 +555,7 @@ impl MetalDevice {
         &self,
         handles: &HandleTable<'_>,
         word: HandleWord,
-    ) -> Result<(bridge::NativeSlot, BufferShape), Skip> {
+    ) -> Result<(bridge::NativeSlot, BufferShape), SkippedCommand> {
         match self.named(handles, word)?.as_deref() {
             Some(Native::Buffer { slot, shape }) => Ok((*slot, *shape)),
             Some(Native::Ring { ring, shape }) => Ok((ring.ring.slot(), *shape)),
@@ -566,7 +564,11 @@ impl MetalDevice {
     }
 
     /// The texture a handle word names: its slot, its extent, its format and its uses.
-    fn texture(&self, handles: &HandleTable<'_>, word: HandleWord) -> Result<NamedTexture, Skip> {
+    fn texture(
+        &self,
+        handles: &HandleTable<'_>,
+        word: HandleWord,
+    ) -> Result<NamedTexture, SkippedCommand> {
         match self.named(handles, word)?.as_deref() {
             Some(Native::Texture {
                 slot,
@@ -598,7 +600,7 @@ impl MetalDevice {
         colours: u32,
         clears: &mut [Option<(bridge::NativeSlot, [f32; CHANNELS])>;
                  bridge::APPLE_COLOR_TARGETS_PER_PASS],
-    ) -> Result<(), Skip> {
+    ) -> Result<(), SkippedCommand> {
         let count = widen(colours);
         if count > bridge::APPLE_COLOR_TARGETS_PER_PASS {
             return Err((
@@ -635,7 +637,7 @@ impl MetalDevice {
     /// The step of rows of a copy between a buffer and a texture of `texel` bytes, at most a row
     /// of the largest side of a texture of the adapter (P53; `docs/design/gpu.md` amendment 21
     /// line 5): a fault before any path blocked, and before the boundary.
-    fn row_step_within_side(&self, row_bytes: u64, texel: u64) -> Result<(), Skip> {
+    fn row_step_within_side(&self, row_bytes: u64, texel: u64) -> Result<(), SkippedCommand> {
         if row_bytes > texel.saturating_mul(u64::from(self.max_texture_side)) {
             return Err((
                 SkipReason::Faulty,
@@ -654,7 +656,7 @@ impl MetalDevice {
         handles: &HandleTable<'_>,
         mut words: t3dd_gpu::CommandWords<'_>,
         batch: &mut bridge::NativeBatch,
-    ) -> Result<(), Skip> {
+    ) -> Result<(), SkippedCommand> {
         let ring = ReadRingId::new(words.word(), words.word());
         let index = words.word();
         let stale = |error| (SkipReason::StaleHandle, error);
@@ -675,7 +677,7 @@ impl MetalDevice {
         index: u32,
         mut words: t3dd_gpu::CommandWords<'_>,
         batch: &mut bridge::NativeBatch,
-    ) -> Result<(), Skip> {
+    ) -> Result<(), SkippedCommand> {
         let from = match ReadKind::of(words.word()).ok_or(OUTSIDE)? {
             ReadKind::Buffer => {
                 let (buffer, offset, bytes) = words.range().ok_or(OUTSIDE)?;
@@ -754,7 +756,7 @@ impl MetalDevice {
         row_bytes: u64,
         (extent, texel): ([u32; EXTENT_AXES], u64),
         to_texture: bool,
-    ) -> Result<(bridge::NativeSlot, BufferShape), Skip> {
+    ) -> Result<(bridge::NativeSlot, BufferShape), SkippedCommand> {
         let (buffer, shape) = self.buffer(handles, rows)?;
         let row = u64::from(extent[0]) * texel;
         let in_buffer = offset
@@ -792,7 +794,7 @@ impl MetalDevice {
         handles: &HandleTable<'_>,
         mut words: t3dd_gpu::CommandWords<'_>,
         batch: &mut bridge::NativeBatch,
-    ) -> Result<(), Skip> {
+    ) -> Result<(), SkippedCommand> {
         let (rows, row_bytes) = words.texels().ok_or(OUTSIDE)?;
         let (texture, place) = words.region().ok_or(OUTSIDE)?;
         let extent = [words.word(), words.word()];
@@ -830,7 +832,7 @@ impl MetalDevice {
         handles: &HandleTable<'_>,
         mut words: t3dd_gpu::CommandWords<'_>,
         batch: &mut bridge::NativeBatch,
-    ) -> Result<(), Skip> {
+    ) -> Result<(), SkippedCommand> {
         let (texture, place) = words.region().ok_or(OUTSIDE)?;
         let (rows, row_bytes) = words.texels().ok_or(OUTSIDE)?;
         let extent = [words.word(), words.word()];
@@ -875,7 +877,7 @@ impl MetalDevice {
         handles: &HandleTable<'_>,
         mut words: t3dd_gpu::CommandWords<'_>,
         batch: &mut bridge::NativeBatch,
-    ) -> Result<(), Skip> {
+    ) -> Result<(), SkippedCommand> {
         let (from, from_place) = words.region().ok_or(OUTSIDE)?;
         let (to, to_place) = words.region().ok_or(OUTSIDE)?;
         let extent = [words.word(), words.word()];
@@ -927,7 +929,7 @@ impl MetalDevice {
         handles: &HandleTable<'_>,
         mut words: t3dd_gpu::CommandWords<'_>,
         batch: &mut bridge::NativeBatch,
-    ) -> Result<(), Skip> {
+    ) -> Result<(), SkippedCommand> {
         let (target, offset, bytes) = words.range().ok_or(OUTSIDE)?;
         let value = words.word();
         let (buffer, shape) = self.buffer(handles, target)?;
@@ -971,7 +973,7 @@ impl MetalDevice {
         opcode: Opcode,
         mut words: t3dd_gpu::CommandWords<'_>,
         open: &mut OpenBatch,
-    ) -> Result<(), Skip> {
+    ) -> Result<(), SkippedCommand> {
         let batch = &mut open.batch;
         match opcode {
             Opcode::ChunkEnd | Opcode::Accesses | Opcode::PushData | Opcode::NextPhase => Ok(()),

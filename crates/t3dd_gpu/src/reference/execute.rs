@@ -61,7 +61,7 @@ use crate::backend::objects::{
 };
 use crate::backend::submit::{
     BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, KeptStale, NativeBatch, ReadRingId,
-    SkipReason, SlotRead, SubmitBackend, WaitOutcome,
+    SkipReason, SkippedCommand, SlotRead, SubmitBackend, WaitOutcome,
 };
 use crate::handle_table::{HandleTable, Resolved};
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
@@ -1454,11 +1454,8 @@ fn read_shape(shapes: &[ShapeCell], rank: u32, generation: u32) -> Option<Shape>
     (cell.generation.load(Ordering::Relaxed) == generation).then_some(shape)
 }
 
-/// Why a command is skipped at its encoding, and its refusal.
-type Skip = (SkipReason, GpuError);
-
 /// A command at fault.
-const fn faulty(error: GpuError) -> Skip {
+const fn faulty(error: GpuError) -> SkippedCommand {
     (SkipReason::Faulty, error)
 }
 
@@ -1498,7 +1495,7 @@ const OVERLAPPING: GpuError = GpuError::OutOfBounds {
 
 /// A copy whose source, when it names one, has not `COPY_SOURCE`, or whose target, when it
 /// names one, has not `COPY_DESTINATION`: skipped, at fault.
-fn copy_usages(source: Option<&Shape>, target: Option<&Shape>) -> Result<(), Skip> {
+fn copy_usages(source: Option<&Shape>, target: Option<&Shape>) -> Result<(), SkippedCommand> {
     if source.is_some_and(|shape| !shape.copies_from()) {
         return Err(faulty(GpuError::UsageMismatch {
             what: "a copy from a resource without copy_source",
@@ -1751,7 +1748,7 @@ impl ReferenceDevice {
         &self,
         handles: &HandleTable<'_>,
         word: HandleWord,
-    ) -> Result<(HandleWord, Shape), Skip> {
+    ) -> Result<(HandleWord, Shape), SkippedCommand> {
         let slot = match handles.resolve(word) {
             Resolved::Live(slot) => slot,
             Resolved::Stale => {
@@ -1786,7 +1783,7 @@ impl ReferenceDevice {
         &self,
         handles: &HandleTable<'_>,
         (word, offset, bytes): (HandleWord, u64, u64),
-    ) -> Result<(HandleWord, Shape), Skip> {
+    ) -> Result<(HandleWord, Shape), SkippedCommand> {
         let (native, shape) = self.native(handles, word)?;
         let inside = offset
             .checked_add(bytes)
@@ -1810,7 +1807,7 @@ impl ReferenceDevice {
         extent: [u32; EXTENT_AXES],
         texel: u64,
         way: TexelWay,
-    ) -> Result<(HandleWord, Shape), Skip> {
+    ) -> Result<(HandleWord, Shape), SkippedCommand> {
         let (native, shape) = self.native_range(handles, (rows.buffer, rows.offset, rows.bytes))?;
         let row = u64::from(extent[0]) * texel;
         let needed = u64::from(extent[1].saturating_sub(1)) * u64::from(rows.row_bytes) + row;
@@ -1848,7 +1845,7 @@ impl ReferenceDevice {
         handles: &HandleTable<'_>,
         place: Place,
         extent: [u32; EXTENT_AXES],
-    ) -> Result<(HandleWord, Shape), Skip> {
+    ) -> Result<(HandleWord, Shape), SkippedCommand> {
         let (native, shape) = self.native(handles, place.texture)?;
         if !shape.holds(place.place, extent) {
             return Err(faulty(OUTSIDE));
@@ -1866,7 +1863,7 @@ impl ReferenceDevice {
         mut words: CommandWords<'_>,
         out: &mut CaseWords,
         head: &mut u64,
-    ) -> Result<(), Skip> {
+    ) -> Result<(), SkippedCommand> {
         let length = t3dd_base::noise::saturated_u32(words.len());
         match opcode {
             // The reference executes in order, alone: a cut, pushed data or a phase change
@@ -2097,7 +2094,7 @@ impl ReferenceDevice {
         mut words: CommandWords<'_>,
         length: u32,
         out: &mut CaseWords,
-    ) -> Result<(), Skip> {
+    ) -> Result<(), SkippedCommand> {
         let counts = words.word();
         let flags = words.word();
         let attachments = attachment_count(counts);
@@ -2161,7 +2158,7 @@ impl ReferenceDevice {
         length: u32,
         out: &mut CaseWords,
         head: &mut u64,
-    ) -> Result<(), Skip> {
+    ) -> Result<(), SkippedCommand> {
         let ring = ReadRingId::new(words.word(), words.word());
         let slot = words.word();
         let kind = ReadKind::of(words.word()).ok_or(faulty(OUTSIDE))?;
