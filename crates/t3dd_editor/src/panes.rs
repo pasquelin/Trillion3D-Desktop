@@ -323,7 +323,7 @@ impl Pane {
         self.cursor = Some(at);
         // Its size is asked of the system only while a drag is out of it.
         if self.grip.left {
-            let inside = self.bounds().contains((at.0 as f32, at.1 as f32));
+            let inside = self.bounds().contains_exact(at);
             self.grip.moved(inside);
         }
     }

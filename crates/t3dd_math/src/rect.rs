@@ -44,6 +44,12 @@ impl Rect {
         self.left + self.width
     }
 
+    /// The bottom edge.
+    #[inline]
+    pub const fn bottom(&self) -> f64 {
+        self.top + self.height
+    }
+
     /// The centre: left, top.
     #[inline]
     pub const fn centre(&self) -> [f64; PAIR_PARTS] {
@@ -64,6 +70,7 @@ mod tests {
         let rect = Rect::of(parts);
         assert_eq!(rect.parts(), parts);
         assert_eq!(rect.right(), 40.0);
+        assert_eq!(rect.bottom(), 60.0);
         assert_eq!(rect.centre(), [25.0, 40.0]);
     }
 }

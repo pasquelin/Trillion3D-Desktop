@@ -1923,7 +1923,7 @@ mod apple {
         let system_bar = system
             .bar
             .ok_or("the container of the system is not found")?;
-        let system_bottom = system_bar.top + system_bar.height;
+        let system_bottom = system_bar.bottom();
         let now = seen(&made.appkit)?;
         let bar = now
             .bar
@@ -1931,11 +1931,11 @@ mod apple {
         check(system_bottom < ROW_BOTTOM, || {
             format!("the system's container ends at {system_bottom}, past the row's bottom")
         })?;
-        check(bar.top + bar.height >= ROW_BOTTOM - TOLERANCE, || {
+        check(bar.bottom() >= ROW_BOTTOM - TOLERANCE, || {
             format!(
                 "the container ends at {}, short of the row's bottom at {ROW_BOTTOM}: no band \
                      was gained",
-                bar.top + bar.height
+                bar.bottom()
             )
         })?;
         let downs = [

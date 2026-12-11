@@ -45,8 +45,7 @@ pub(crate) fn outer_corner(frame: Rect, inner: (f64, f64), outer: (f64, f64)) ->
 pub(crate) fn on_screens(frame: Rect, screens: &[Rect], least: f64) -> Rect {
     let shows = |screen: &Rect| {
         let across = frame.right().min(screen.right()) - frame.left.max(screen.left);
-        let down =
-            (frame.top + frame.height).min(screen.top + screen.height) - frame.top.max(screen.top);
+        let down = frame.bottom().min(screen.bottom()) - frame.top.max(screen.top);
         across >= least.min(frame.width) && down >= least.min(frame.height)
     };
     let Some(first) = screens.first() else {
@@ -58,8 +57,8 @@ pub(crate) fn on_screens(frame: Rect, screens: &[Rect], least: f64) -> Rect {
     let width = frame.width.min(first.width);
     let height = frame.height.min(first.height);
     Rect {
-        left: within(frame.left, first.left, first.left + first.width - width),
-        top: within(frame.top, first.top, first.top + first.height - height),
+        left: within(frame.left, first.left, first.right() - width),
+        top: within(frame.top, first.top, first.bottom() - height),
         width,
         height,
     }

@@ -897,9 +897,9 @@ pub(crate) fn rail_aim(
     panel: PanelId,
     at: (f64, f64),
 ) -> Option<(PanelZone, usize)> {
-    let right = if rails.0.contains_exact(at.0, at.1) {
+    let right = if rails.0.contains_exact(at) {
         false
-    } else if rails.1.contains_exact(at.0, at.1) {
+    } else if rails.1.contains_exact(at) {
         true
     } else {
         return None;
@@ -924,7 +924,7 @@ pub(crate) fn rail_aim(
             let slot = rail_places(lay, (rail, right), layout, Some(carried))
                 .find(|(item, _)| *item == wanted);
             if let Some((_, slot)) = slot {
-                let middle = slot.y as f64 + slot.h as f64 / crate::numbers::HALVES_F64;
+                let middle = slot.centre().1;
                 let distance = (middle - at.1).abs();
                 // Two places at one spot (an empty first half above the icons of the second, and
                 // the first rank of the second): the first above the middle, the second below.
@@ -1489,10 +1489,7 @@ mod tests {
         let (_, rect) = rail_places(RailLay::new(1.0), (rail, right), layout, carried)
             .find(|(item, _)| *item == wanted)
             .unwrap_or_else(|| panic!("{wanted:?} on the rail"));
-        (
-            rect.x as f64 + rect.w as f64 / 2.0,
-            rect.y as f64 + rect.h as f64 / 2.0,
-        )
+        rect.centre()
     }
 
     /// Every place the icon of `panel` can be aimed at, the pointer run down the middle of both
@@ -1504,7 +1501,7 @@ mod tests {
     ) -> Vec<PanelZone> {
         let mut zones = Vec::new();
         for rail in [rails.0, rails.1] {
-            let x = rail.x as f64 + rail.w as f64 / 2.0;
+            let x = rail.centre().0;
             for y in rail.y..rail.bottom() {
                 if let Some((zone, _)) = rail_aim(layout, (rails, scale), panel, (x, y as f64))
                     && !zones.contains(&zone)

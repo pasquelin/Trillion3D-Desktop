@@ -49,8 +49,9 @@ pub const RECT_PARTS: usize = 4;
 /// height).
 pub const PAIR_PARTS: usize = 2;
 
-/// Fixed (math): one half, in double: the centre of a rectangle of the plane.
-pub(crate) const HALF_WIDE: f64 = 0.5;
+/// Fixed (math): one half, in double: the centre of a rectangle of the plane, a length centred
+/// in another by half the room left.
+pub const HALF_WIDE: f64 = 0.5;
 
 /// Fixed (math): one half, of an angle (a quaternion, a field of view) or of a sum and a
 /// difference (the centre and the half extent of a box).

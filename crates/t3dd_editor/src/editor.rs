@@ -101,10 +101,9 @@ impl Zones {
 
     /// The zone shown under the point `at`, if one.
     pub(crate) fn zone_at(&self, at: (f64, f64)) -> Option<PanelZone> {
-        PanelZone::ALL.into_iter().find(|zone| {
-            self.of(*zone)
-                .is_some_and(|rect| rect.contains_exact(at.0, at.1))
-        })
+        PanelZone::ALL
+            .into_iter()
+            .find(|zone| self.of(*zone).is_some_and(|rect| rect.contains_exact(at)))
     }
 
     /// Checks that every zone lies within an image of `width` by `height` pixels and that no

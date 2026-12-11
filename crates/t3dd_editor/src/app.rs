@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use t3dd_metal_bridge::{ApiPath, LayerExtent, MainThreadMarker, main_thread};
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalSize};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{
     ElementState, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent,
 };
@@ -1297,7 +1297,7 @@ impl Running {
         let origin = shell::rail_origin(&self.session.editor.layout, panel);
         // Let go out of the main window: the panel moves to a window of its own, there.
         let bounds = self.bounds();
-        let within = |at: &(f64, f64)| bounds.contains((at.0 as f32, at.1 as f32));
+        let within = |at: &(f64, f64)| bounds.contains_exact(*at);
         if held.carried && held.aim.is_none() && !self.cursor.is_some_and(|at| within(&at)) {
             let mut frame = self.detach_frame(panel);
             if let (Some(at), Ok(inner)) = (self.cursor, self.window.inner_position()) {
@@ -3901,15 +3901,7 @@ impl Running {
                     let screens: Vec<t3dd_math::Rect> = event_loop
                         .available_monitors()
                         .map(|screen| {
-                            let scale = screen.scale_factor();
-                            let at = screen.position().to_logical::<f64>(scale);
-                            let size = screen.size().to_logical::<f64>(scale);
-                            t3dd_math::Rect {
-                                left: at.x,
-                                top: at.y,
-                                width: size.width,
-                                height: size.height,
-                            }
+                            points_of(screen.position(), screen.size(), screen.scale_factor())
                         })
                         .collect();
                     let frame = crate::layout::on_screens(
@@ -4226,7 +4218,7 @@ impl Running {
         // The window of a panel of its own never reaches the view.
         self.apart.is_none()
             && self.inputs.documents.scene_shown()
-            && self.zones.view.contains_exact(at.0, at.1)
+            && self.zones.view.contains_exact(at)
     }
 
     /// Gives `event` to the window of settings, if it is open, and plays what it asks; whether it
@@ -4620,7 +4612,7 @@ impl Running {
             let distance = (seen.at - eye).length();
             if let Some(point) = scene
                 .screen_of(seen.at)
-                .filter(|point| view.contains_exact(point.0, point.1))
+                .filter(|point| view.contains_exact(*point))
                 && nearest.is_none_or(|(best, _, _)| distance < best)
             {
                 nearest = Some((distance, point, entity));
@@ -6095,15 +6087,23 @@ struct Detached {
 /// The frame of a window of the system, in points of the screens: the left and the top of its
 /// content, its width and its height.
 fn frame_of(window: &Window) -> Option<t3dd_math::Rect> {
-    let scale = window.scale_factor();
-    let at = window.inner_position().ok()?.to_logical::<f64>(scale);
-    let size = window.inner_size().to_logical::<f64>(scale);
-    Some(t3dd_math::Rect {
+    Some(points_of(
+        window.inner_position().ok()?,
+        window.inner_size(),
+        window.scale_factor(),
+    ))
+}
+
+/// The rectangle at `at` of size `size`, in pixels of a screen of scale `scale`, in points.
+fn points_of(at: PhysicalPosition<i32>, size: PhysicalSize<u32>, scale: f64) -> t3dd_math::Rect {
+    let at = at.to_logical::<f64>(scale);
+    let size = size.to_logical::<f64>(scale);
+    t3dd_math::Rect {
         left: at.x,
         top: at.y,
         width: size.width,
         height: size.height,
-    })
+    }
 }
 
 /// The preview.
@@ -7155,9 +7155,8 @@ impl App {
         };
         let lines = lines_moved(delta, (running.screen(), running.wheel_points()));
         let step = (lines * running.inputs.look.control as f32) as i64;
-        let over = |zone: Option<crate::ui::Rect>| {
-            zone.is_some_and(|rect| rect.contains_exact(cursor.0, cursor.1))
-        };
+        let over =
+            |zone: Option<crate::ui::Rect>| zone.is_some_and(|rect| rect.contains_exact(cursor));
         // The panel the wheel scrolls whole, if any: the one open in the right column's second
         // half under the pointer, or the one of the window of its own the wheel turns in.
         let scrolled = match running.apart {
@@ -7233,9 +7232,7 @@ impl App {
         // What the surface open hangs from: a press away from it that closes the surface is not
         // swallowed, it acts on what lies under it.
         let anchor = running.surface.anchor_in(running.events_window());
-        let away = |at: (f64, f64)| {
-            anchor.is_some_and(|anchor| !anchor.contains((at.0 as f32, at.1 as f32)))
-        };
+        let away = |at: (f64, f64)| anchor.is_some_and(|anchor| !anchor.contains_exact(at));
         match state {
             ElementState::Pressed => {
                 let Some(at) = running.cursor else {
@@ -8987,7 +8984,7 @@ impl App {
                 .rect_of(Hit::LibraryKinds(crate::ui::LibraryPlace::Band))?;
             let look = &running.inputs.look;
             Some((
-                rect.x as f64 + rect.w as f64 / crate::numbers::HALVES_F64,
+                rect.centre().0,
                 (rect.y + look.nav.1 + look.control / crate::numbers::HALVES) as f64,
             ))
         });
@@ -9399,7 +9396,7 @@ fn categories_under(
     let at = at?;
     let shelves = ui.rect_of(Hit::Shelves)?;
     let list = widgets::Shelves::categories_rect(look, shelves)?;
-    (ui.at(at) == Some(Hit::Shelves) && list.contains((at.0 as f32, at.1 as f32))).then_some(list)
+    (ui.at(at) == Some(Hit::Shelves) && list.contains_exact(at)).then_some(list)
 }
 
 /// The bubble of the search of the bar of place `place`: its name, and what it finds.
@@ -9587,12 +9584,12 @@ fn pressed_for_hand(
     ];
     match apart {
         Some(panel) => Some(Pressed::Panel(Some(panel))),
-        None if zones.document.contains_exact(at.0, at.1) => Some(Pressed::Document),
+        None if zones.document.contains_exact(at) => Some(Pressed::Document),
         None => match zones.zone_at(at) {
             Some(zone) => Some(Pressed::Panel(editor.open_in(zone))),
             None => bars
                 .iter()
-                .any(|bar| bar.contains_exact(at.0, at.1))
+                .any(|bar| bar.contains_exact(at))
                 .then_some(Pressed::Bar),
         },
     }
@@ -9602,7 +9599,7 @@ fn pressed_for_hand(
 /// the document; `None` elsewhere (a rail, the header, the status bar, a gutter), where the focus
 /// stays.
 fn pressed_part(zones: &Zones, at: (f64, f64)) -> Option<Option<u8>> {
-    if zones.document.contains_exact(at.0, at.1) {
+    if zones.document.contains_exact(at) {
         return Some(None);
     }
     zones.zone_at(at).map(|zone| Some(zone.part()))
@@ -9615,7 +9612,7 @@ fn status_cursor(zones: &Zones, piece: crate::ui::Rect) -> Option<widgets::Curso
     let middle = middle_of(piece);
     zones
         .status
-        .contains_exact(middle.0, middle.1)
+        .contains_exact(middle)
         .then(widgets::StatusFlyout::cursor)
 }
 

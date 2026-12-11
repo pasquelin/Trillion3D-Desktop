@@ -263,11 +263,11 @@ impl Rect {
         self.y + self.h
     }
 
-    /// Whether the point `x`, `y` (in pixels, in double) is inside: the point taken to the pixel
-    /// it falls in, compared in double ([`Rect::contains`] compares in single precision).
+    /// Whether the point `x`, `y` (in pixels, in double) is inside, compared in double
+    /// ([`Rect::contains`] compares in single precision). The edges being whole, the point falls
+    /// in the same pixels as its floor.
     #[inline]
-    pub fn contains_exact(&self, x: f64, y: f64) -> bool {
-        let (x, y) = (x.floor(), y.floor());
+    pub fn contains_exact(&self, (x, y): (f64, f64)) -> bool {
         x >= self.x as f64
             && x < self.right() as f64
             && y >= self.y as f64

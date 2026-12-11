@@ -14,7 +14,7 @@
 //! A rectangle is `[left, top, width, height]`, in points from the window's top-left corner, `top`
 //! going down.
 
-use t3dd_math::{PAIR_PARTS, Rect, RectPt};
+use t3dd_math::{HALF_WIDE, PAIR_PARTS, RECT_PARTS, Rect, RectPt};
 
 use crate::menu_band::finite_above_zero;
 
@@ -29,9 +29,6 @@ const MINIMIZE: usize = 1;
 
 /// Fixed (structure): the rank of zoom among the three buttons.
 const ZOOM: usize = 2;
-
-/// Fixed (math): half of a length; a button is centred in its row by half the room left.
-const HALF: f64 = 0.5;
 
 /// The row of a header the buttons are placed in: points, from the window's top-left corner. The
 /// tolerance, read from its setting by the caller, is passed beside it.
@@ -104,12 +101,7 @@ pub enum TitleBarDecision {
 }
 
 /// Fixed (structure): an empty rectangle, the state of a machine before its first reading.
-const NO_RECT: Rect = Rect {
-    left: 0.0,
-    top: 0.0,
-    width: 0.0,
-    height: 0.0,
-};
+const NO_RECT: Rect = Rect::of([0.0; RECT_PARTS]);
 
 /// Fixed (structure): an empty place, the state of a machine before its first reading.
 const NO_PLACE: PlaceKept = PlaceKept {
@@ -199,7 +191,7 @@ fn target_place(
         .iter_mut()
         .zip(buttons.iter().zip(read.offsets_pt))
     {
-        offset[0] = row.top_pt + (row.height_pt - button.height) * HALF - bar.top;
+        offset[0] = row.top_pt + (row.height_pt - button.height) * HALF_WIDE - bar.top;
         offset[1] = first + (was[1] - read.offsets_pt[CLOSE][1]);
     }
     target
@@ -738,7 +730,7 @@ impl HeadOnRow {
                 } else {
                     self.row.left_pt + offsets[index]
                 },
-                top: self.row.top_pt + (self.row.height_pt - height) * HALF,
+                top: self.row.top_pt + (self.row.height_pt - height) * HALF_WIDE,
                 width,
                 height,
             };
@@ -800,7 +792,7 @@ pub fn button_group(buttons: &[RectPt; BUTTONS]) -> RectPt {
         .fold(f64::NEG_INFINITY, f64::max);
     let bottom = buttons
         .iter()
-        .map(|b| b.top + b.height)
+        .map(Rect::bottom)
         .fold(f64::NEG_INFINITY, f64::max);
     [left, top, right - left, bottom - top]
 }
@@ -917,9 +909,9 @@ mod tests {
                 write.container_pt,
                 [0.0, 0.0, 800.0, ROW.top_pt + ROW.height_pt]
             );
-            let centre = ROW.top_pt + ROW.height_pt * HALF;
+            let centre = ROW.top_pt + ROW.height_pt * HALF_WIDE;
             for (index, origin) in write.origins_pt.iter().enumerate() {
-                assert_near(origin[1] + BUTTON[1] * HALF, centre, "centred");
+                assert_near(origin[1] + BUTTON[1] * HALF_WIDE, centre, "centred");
                 let across = if from_right {
                     WINDOW[0] - (origin[0] + BUTTON[0])
                 } else {
@@ -942,7 +934,7 @@ mod tests {
 
             // Already at the target, a button a little low within the tolerance: nothing to write.
             let mut near_target = back;
-            near_target.buttons_pt[2][1] += TOLERANCE * HALF;
+            near_target.buttons_pt[2][1] += TOLERANCE * HALF_WIDE;
             let mut plan = ButtonsOnRow::new(ROW, TOLERANCE);
             assert_eq!(plan.first(&near_target), TitleBarDecision::Keep);
         }
@@ -1349,7 +1341,7 @@ mod tests {
     /// button not covered put above.
     #[test]
     fn head_plan_in_order() {
-        let centre = ROW.top_pt + ROW.height_pt * HALF;
+        let centre = ROW.top_pt + ROW.height_pt * HALF_WIDE;
         for from_right in [false, true] {
             let read = head_reading(from_right);
             let mut plan = HeadOnRow::new(ROW, TOLERANCE);
@@ -1359,7 +1351,7 @@ mod tests {
                 let Some([left, top]) = origin else {
                     panic!("{from_right}: button {index} not written");
                 };
-                assert_near(top + BUTTON[1] * HALF, centre, "centred");
+                assert_near(top + BUTTON[1] * HALF_WIDE, centre, "centred");
                 let across = if from_right {
                     HEAD_WINDOW[0] - (left + BUTTON[0])
                 } else {

@@ -2462,7 +2462,7 @@ mod tests {
         );
         for y in 0..140 {
             for x in 0..240 {
-                let inside = VIEW.contains_exact(x as f64, y as f64);
+                let inside = VIEW.contains_exact((x as f64, y as f64));
                 assert_eq!(
                     inside,
                     image.pixel(x, y) != Some(Pixel::default()),
@@ -2799,7 +2799,7 @@ mod tests {
             for x in 0..240 {
                 let drawn = image.pixel(x, y) != Some(Pixel::default());
                 assert!(
-                    !drawn || VIEW.contains_exact(x as f64, y as f64),
+                    !drawn || VIEW.contains_exact((x as f64, y as f64)),
                     "{x}, {y}"
                 );
             }
@@ -3010,7 +3010,7 @@ mod tests {
             for along in [-4.0, 4.0] {
                 if let Some(point) = scene
                     .screen_of(lift + axis * along)
-                    .filter(|point| VIEW.contains_exact(point.0, point.1))
+                    .filter(|point| VIEW.contains_exact(*point))
                 {
                     assert!(ink_near(&image, ink, point, 1), "{axis:?} at {along}");
                 }
@@ -3035,7 +3035,7 @@ mod tests {
             .into_iter()
             .flat_map(|along| floor_axes().map(|(axis, ink)| (lift + axis * along, ink)))
             .filter_map(|(at, ink)| Some((scene.screen_of(at)?, ink)))
-            .filter(|(point, _)| VIEW.contains_exact(point.0, point.1))
+            .filter(|(point, _)| VIEW.contains_exact(*point))
             .collect::<Vec<_>>();
         assert!(!far.is_empty(), "a far end of an axis is in the view");
         for (point, ink) in far {
@@ -3054,7 +3054,7 @@ mod tests {
                     } else {
                         (run.x, run.y + k)
                     };
-                    assert!(view.contains_exact(x as f64, y as f64), "{x}, {y}");
+                    assert!(view.contains_exact((x as f64, y as f64)), "{x}, {y}");
                     writes[((y - view.y) * view.w + x - view.x) as usize] += 1;
                 }
             });

@@ -262,12 +262,12 @@ impl Ui {
     }
 
     /// The piece under the point `at`, if any: those over the view first, the last drawn first.
-    pub(crate) fn at(&self, (x, y): (f64, f64)) -> Option<Hit> {
+    pub(crate) fn at(&self, at: (f64, f64)) -> Option<Hit> {
         self.over
             .iter()
             .rev()
             .chain(self.under.iter().rev())
-            .find(|(rect, _)| rect.contains_exact(x, y))
+            .find(|(rect, _)| rect.contains_exact(at))
             .map(|(_, hit)| *hit)
     }
 
