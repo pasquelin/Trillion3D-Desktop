@@ -580,11 +580,10 @@ impl t3dd_ecs::Component for Unsaid {
                 t3dd_ecs::RelationTargets::Many,
                 t3dd_ecs::OnTargetDestroyed::Remove,
             )
-            .with_relation(t3dd_ecs::RelationDecl {
-                targets: t3dd_ecs::RelationTargets::Many,
-                on_target_destroyed: t3dd_ecs::OnTargetDestroyed::Remove,
-                ordered: false,
-            });
+            .with_relation(t3dd_ecs::RelationDecl::unordered(
+                t3dd_ecs::RelationTargets::Many,
+                t3dd_ecs::OnTargetDestroyed::Remove,
+            ));
 }
 
 /// The module `unsaid`.

@@ -15,7 +15,9 @@ use t3dd_alloc::MemoryAccount;
 use t3dd_base::test_support::until_within;
 use t3dd_base::{FrameIndex, MonotonicClock, NanoDuration, Rate};
 use t3dd_collections::NameId;
-use t3dd_gpu::{BackendOptions, DeviceOptions, GpuDevice, GpuSystem, ImageAccess};
+use t3dd_gpu::conformance::open_reference;
+use t3dd_gpu::test_support::watched_device;
+use t3dd_gpu::{GpuDevice, ImageAccess};
 use t3dd_module::EngineEnd;
 use t3dd_platform::conformance::{
     NativeLog, NativeOp, OwnedEvent, ReferenceBackend, ask_leave, one_display, test_client,
@@ -255,27 +257,14 @@ impl Rig {
 
     /// The rig, its surfaces made, resized and destroyed on `surface_thread`.
     fn on(surface_thread: crate::handoff::SurfaceThread) -> Self {
-        let config = SchedulerConfig::for_tests(1, 1);
-        let scheduler =
-            Scheduler::start_with(&config, &one_level_machine(CORES), Box::new(NativeThreads))
-                .unwrap_or_else(|error| panic!("a scheduler: {error}"));
-        let backend = (t3dd_gpu::reference::REFERENCE_REALIZATION.make)(&BackendOptions::default())
-            .unwrap_or_else(|error| panic!("the reference: {error}"));
-        let mut system =
-            GpuSystem::new(backend, None).unwrap_or_else(|error| panic!("a system: {error}"));
-        let adapter = system
-            .adapters()
-            .first()
-            .map(|adapter| adapter.id)
-            .unwrap_or_else(|| panic!("an adapter"));
-        let device = Arc::new(
-            system
-                .open(adapter, &DeviceOptions::default())
-                .unwrap_or_else(|error| panic!("a device: {error}")),
-        );
-        device
-            .start_watch_on(&scheduler)
-            .unwrap_or_else(|error| panic!("the watcher: {error}"));
+        let Some((scheduler, device)) = watched_device(
+            &SchedulerConfig::for_tests(1, 1),
+            &one_level_machine(CORES),
+            &|| open_reference().map(Some),
+        )
+        .unwrap_or_else(|error| panic!("the device of the reference: {error}")) else {
+            panic!("the reference backend has its adapter");
+        };
         let access = device
             .image_access()
             .unwrap_or_else(|error| panic!("the gate: {error}"));

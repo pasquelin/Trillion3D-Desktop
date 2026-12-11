@@ -2,7 +2,9 @@
 //! (docs/regles/07-conventions-rust.md): declared by `test_support` under
 //! `cfg(any(test, all(feature = "test-support", debug_assertions)))`, and re-exported by it.
 
+use core::any::Any;
 use core::num::NonZeroUsize;
+use core::ops::Range;
 
 use t3dd_base::ModuleName;
 use t3dd_collections::BoundedQueue;
@@ -11,10 +13,10 @@ use t3dd_topology::CpuTopology;
 
 use crate::participant::{WAITED_ROLE, WORKER_THREAD_PREFIX};
 use crate::{
-    BoundGraph, CompletionPort, Count, ExclusiveOutcome, ExclusiveTask, Family, GraphSlot,
-    GraphSpec, JobHandle, NativeThreads, NodeKind, NodeSpec, RunInput, RunOutcome, RunReport,
-    Scheduler, SchedulerConfig, SteppedJob, TIMEKEEPER_THREAD, TaskContext, TaskError, TaskFault,
-    TaskKind, TaskPayload, ThreadProvider,
+    BindError, BoundGraph, CompletionPort, Count, ExclusiveOutcome, ExclusiveTask, Family,
+    FrameTask, GraphSlot, GraphSpec, JobHandle, NativeThreads, NodeKind, NodeSpec, PlanInput,
+    RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, SteppedJob, TIMEKEEPER_THREAD,
+    TaskContext, TaskError, TaskFault, TaskKind, TaskPayload, ThreadProvider, WorkPlan,
 };
 
 /// Fixed (structure): the workers of frame of the scheduler of a host of the tests.
@@ -84,6 +86,87 @@ impl ExclusiveTask for FinishingNode {
         _: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
         Ok(ExclusiveOutcome::Finish)
+    }
+}
+
+/// A parallel node of `blocks` blocks that does nothing; its drop runs `on_drop`, if given, for a
+/// test that counts the bodies of its graphs let go.
+pub struct IdleBlocks {
+    /// Its blocks.
+    blocks: u32,
+    /// What its drop does, if anything.
+    on_drop: Option<fn()>,
+}
+
+impl IdleBlocks {
+    /// A node of `blocks` blocks whose drop does nothing.
+    pub const fn new(blocks: u32) -> Self {
+        Self {
+            blocks,
+            on_drop: None,
+        }
+    }
+
+    /// A node of `blocks` blocks whose drop runs `on_drop`.
+    pub const fn counted(blocks: u32, on_drop: fn()) -> Self {
+        Self {
+            blocks,
+            on_drop: Some(on_drop),
+        }
+    }
+}
+
+impl FrameTask for IdleBlocks {
+    fn plan(&self, _: &PlanInput) -> WorkPlan {
+        WorkPlan {
+            blocks: self.blocks,
+            rows: None,
+        }
+    }
+
+    fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+        Ok(())
+    }
+}
+
+impl Drop for IdleBlocks {
+    fn drop(&mut self) {
+        if let Some(on_drop) = self.on_drop {
+            on_drop();
+        }
+    }
+}
+
+/// A parallel node of one block whose run always panics, with `a system fails`.
+pub struct AlwaysPanics;
+
+impl FrameTask for AlwaysPanics {
+    fn plan(&self, _: &PlanInput) -> WorkPlan {
+        WorkPlan {
+            blocks: 1,
+            rows: None,
+        }
+    }
+
+    fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+        panic!("a system fails");
+    }
+}
+
+/// A parallel node whose binding panics, with `a binding fails`.
+pub struct BindPanics;
+
+impl FrameTask for BindPanics {
+    fn plan(&self, _: &PlanInput) -> WorkPlan {
+        WorkPlan::default()
+    }
+
+    fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+        Ok(())
+    }
+
+    fn bind(&mut self, _: &mut dyn Any) -> Result<(), BindError> {
+        panic!("a binding fails");
     }
 }
 
