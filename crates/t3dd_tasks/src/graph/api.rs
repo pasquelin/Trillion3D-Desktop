@@ -78,7 +78,8 @@ pub struct NodeReading {
     /// The steps it ran in, over the runs of the graph ended since it was compiled.
     pub runs: u64,
     /// The steps of those runs it did not run in: held, its module absent, its plan nothing,
-    /// its bound thread gone, its run failed or ended before it. `runs + skips` is the steps of
+    /// its bound thread gone, its task refused or its input taken before it ran, its run
+    /// failed or ended before it. `runs + skips` is the steps of
     /// the graph, but in a reading made while a run ends, whose steps may be counted before its
     /// runs.
     pub skips: u64,
@@ -129,7 +130,7 @@ impl Scheduler {
     ///
     /// `task.graph_cycle`, `task.graph_band_inversion`, `task.graph_unknown_node`,
     /// `task.graph_too_large`,
-    /// `task.gpu_variant_on_deterministic_node`.
+    /// `task.gpu_variant_on_deterministic_node`, `task.milestone_with_presence`.
     pub fn compile_graph(&self, spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
         compile(spec)
     }

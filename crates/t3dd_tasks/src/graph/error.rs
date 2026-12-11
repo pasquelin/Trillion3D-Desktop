@@ -47,6 +47,9 @@ pub mod codes {
         pub PORT_TABLE_FULL = "task.port_table_full";
         /// A node refused its binding, or the body of the graph was shared.
         pub BIND_FAILED = "task.bind_failed";
+        /// A milestone declares the flag of presence of a module: absent, it would end without
+        /// its signal and release its successors.
+        pub MILESTONE_WITH_PRESENCE = "task.milestone_with_presence";
         /// A GPU version declared on a node whose determinism is required (DEC-173).
         pub GPU_VARIANT_ON_DETERMINISTIC_NODE = "task.gpu_variant_on_deterministic_node";
         /// A node panicked: of the template, or of a system under `task.panic.on_system =
@@ -112,6 +115,11 @@ pub enum GraphError {
         /// The node.
         node: &'static str,
     },
+    /// `task.milestone_with_presence`.
+    MilestoneWithPresence {
+        /// The milestone.
+        node: &'static str,
+    },
     /// `task.system_not_suspended`.
     SystemNotSuspended,
     /// `task.node_not_a_system`.
@@ -138,6 +146,7 @@ impl HasErrorCode for GraphError {
             Self::InboxTooSmall => codes::INBOX_TOO_SMALL,
             Self::PortTableFull => codes::PORT_TABLE_FULL,
             Self::GpuVariantOnDeterministicNode { .. } => codes::GPU_VARIANT_ON_DETERMINISTIC_NODE,
+            Self::MilestoneWithPresence { .. } => codes::MILESTONE_WITH_PRESENCE,
             Self::SystemNotSuspended => codes::SYSTEM_NOT_SUSPENDED,
             Self::NodeNotASystem => codes::NODE_NOT_A_SYSTEM,
             Self::MilestoneRefused => codes::MILESTONE_REFUSED,
@@ -215,6 +224,10 @@ impl fmt::Display for GraphError {
             Self::GpuVariantOnDeterministicNode { node } => write!(
                 f,
                 "`{node}` declares a GPU version and requires determinism: a simulation identical from one machine to another stays on the processor"
+            ),
+            Self::MilestoneWithPresence { node } => write!(
+                f,
+                "the milestone `{node}` declares the presence of a module: a milestone ends by its signal, never because a module is absent"
             ),
             Self::SystemNotSuspended => f.write_str("this system is not suspended"),
             Self::NodeNotASystem => f.write_str(

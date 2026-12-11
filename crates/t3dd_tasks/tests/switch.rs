@@ -12,11 +12,12 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::{HasErrorCode, ModuleName};
-use t3dd_tasks::test_support::exclusive_node;
+use t3dd_tasks::test_support::{KeptRuns, exclusive_node};
 use t3dd_tasks::{
-    AttachedThread, ExclusiveOutcome, FrameTask, GraphError, GraphSlot, GraphSpec, NodeId,
-    NodeKind, NodeOrigin, NodeReading, NodeSpec, PlanInput, RunOutcome, Scheduler, SchedulerConfig,
-    TaskContext, TaskFault, WorkPlan, graph_codes,
+    AttachedThread, Band, ExclusiveOutcome, FrameTask, GraphError, GraphSlot, GraphSpec,
+    ModulePresence, NodeId, NodeKind, NodeOrigin, NodeReading, NodeSpec, PlanInput, RunInput,
+    RunOutcome, RunWait, Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase, WorkPlan,
+    graph_codes,
 };
 use t3dd_topology::test_support::one_level_machine;
 
@@ -342,6 +343,117 @@ fn a_node_whose_thread_left_is_not_counted_as_run() {
             let end = reading(scheduler, slot, "end");
             assert_eq!((end.runs, end.skips), (0, 1), "{end:?}");
         });
+    });
+}
+
+/// The input of a run that carries nothing.
+struct Empty;
+
+impl RunInput for Empty {
+    fn as_any_mut(&mut self) -> &mut dyn core::any::Any {
+        self
+    }
+}
+
+/// A node bound to a thread, its task waiting in the inbox of that thread when the thread
+/// leaves, never ran: the run fails, the node reads one skip and no run, and the report of the
+/// run counts it skipped.
+#[test]
+fn a_node_left_in_the_inbox_of_a_thread_gone_is_not_counted_as_run() {
+    in_turn(|| {
+        let (scheduler, mut me) = start(false);
+        let kept = Arc::new(KeptRuns::new(core::num::NonZeroUsize::MIN));
+        let port = scheduler
+            .register_port(Arc::clone(&kept) as Arc<dyn t3dd_tasks::CompletionPort>)
+            .unwrap_or_else(|error| panic!("no port: {error}"));
+        std::thread::scope(|scope| {
+            let (place, leave, gone) = (mpsc::channel(), mpsc::channel::<()>(), mpsc::channel());
+            let (give_place, leave_now, say_gone) = (place.0, leave.1, gone.0);
+            let scheduler = &scheduler;
+            // Attached, it never pumps: the task bound to it waits in its inbox.
+            scope.spawn(move || {
+                let other = l5_graphs::participant(scheduler);
+                let _ = give_place.send(other.id());
+                let _ = leave_now.recv();
+                drop(other);
+                let _ = say_gone.send(());
+            });
+            let id = place
+                .1
+                .recv()
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| panic!("the other thread runs tasks"));
+            let mut bound = system_node("bound", &System::new());
+            bound.affinity = Some(id);
+            let slot = install(scheduler, vec![always("before"), bound]);
+            let ticket = me
+                .run_graph_owned(slot, Band::Frame, VersionBase(0), Box::new(Empty), port)
+                .unwrap_or_else(|refused| panic!("the run was refused: {}", refused.error));
+            let started = std::time::Instant::now();
+            while scheduler.status().inbox_waiting == 0 {
+                assert!(
+                    started.elapsed() < LIMIT,
+                    "the bound task never came to the inbox"
+                );
+                std::thread::yield_now();
+            }
+            let _ = leave.0.send(());
+            let _ = gone.1.recv();
+            loop {
+                match me.wait(ticket) {
+                    Ok(RunWait::Finished(_)) => break,
+                    Ok(RunWait::NotYet) => {}
+                    Err(error) => panic!("the wait failed: {error}"),
+                }
+            }
+            let back = loop {
+                if let Some(back) = kept.take() {
+                    break back;
+                }
+                assert!(started.elapsed() < LIMIT, "the port never received the run");
+                std::thread::yield_now();
+            };
+            assert_eq!(
+                back.outcome,
+                RunOutcome::Failed {
+                    node: "bound",
+                    origin: NodeOrigin::System,
+                    code: graph_codes::BOUND_THREAD_GONE
+                }
+            );
+            // `before` ran; `bound` and the final node after the failure did not.
+            assert_eq!(
+                (back.report.nodes_run, back.report.nodes_skipped),
+                (1, 2),
+                "{:?}",
+                back.report
+            );
+            let bound = reading(scheduler, slot, "bound");
+            assert_eq!((bound.runs, bound.skips), (0, 1), "{bound:?}");
+        });
+    });
+}
+
+/// A milestone ends by its signal: one that declares the presence of a module, which would
+/// end it on the spot when the module is absent, is refused at the compilation.
+#[test]
+fn a_milestone_with_a_presence_is_refused() {
+    in_turn(|| {
+        let (scheduler, _me) = start(false);
+        let mut milestone = NodeSpec::new("milestone", MODULE, NodeKind::Milestone);
+        milestone.presence = Some(ModulePresence::new_absent());
+        let refused = scheduler
+            .compile_graph(GraphSpec::new("test", vec![milestone]))
+            .err();
+        assert_eq!(
+            refused,
+            Some(GraphError::MilestoneWithPresence { node: "milestone" })
+        );
+        assert_eq!(
+            refused.map(|error| error.code()),
+            Some(graph_codes::MILESTONE_WITH_PRESENCE)
+        );
     });
 }
 

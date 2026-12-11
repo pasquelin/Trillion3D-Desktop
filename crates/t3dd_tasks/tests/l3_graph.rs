@@ -2841,36 +2841,70 @@ fn still_waits(harness: &Harness, ticket: t3dd_tasks::RunTicket) -> bool {
     harness.me.is_done(ticket).is_none()
 }
 
+/// A parallel node of one block that fails with a code of its own while its flag is set.
+struct FailsWhile(Arc<AtomicBool>);
+
+impl FrameTask for FailsWhile {
+    fn plan(&self, _: &PlanInput) -> WorkPlan {
+        WorkPlan {
+            blocks: 1,
+            rows: None,
+        }
+    }
+
+    fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+        if self.0.load(Ordering::Acquire) {
+            return Err(TaskFault { code: OWN_FAULT });
+        }
+        Ok(())
+    }
+}
+
+/// A milestone ended on the spot — its run failed before it, a node still in flight beside it
+/// — drops a signal that comes late in that run; the next run waits for its own. (A milestone
+/// never declares the presence of a module, and is never switched off: a failed run is what
+/// ends one on the spot, ordonnanceur.md amendment 60 points 6 and 7.)
 #[test]
 fn a_milestone_ended_on_the_spot_drops_a_late_signal() {
     within(|| {
         let mut harness = Harness::new(&config(2), &one_level(4));
-        let presence = ModulePresence::new_absent();
         let go = Arc::new(AtomicBool::new(false));
         let told = Arc::clone(&go);
+        let fails = Arc::new(AtomicBool::new(true));
         let mut loaded = NodeSpec::new("loaded", MODULE, NodeKind::Milestone);
-        loaded.presence = Some(presence.clone());
+        loaded.order = vec![OrderConstraint::After(1)];
         let slot = harness.install(GraphSpec::new(
             "test",
             vec![
-                loaded,
-                excl("after", move |_, _| {
+                par("slow", 1, move |_, _| {
                     let _ = comes(&told);
-                    ExclusiveOutcome::Finish
                 }),
+                NodeSpec::new(
+                    "failing",
+                    MODULE,
+                    NodeKind::Parallel(Box::new(FailsWhile(Arc::clone(&fails)))),
+                ),
+                loaded,
             ],
         ));
         let milestone = milestone_of(&harness, slot, "loaded");
-        // Its module absent, the milestone ends on the spot; the host signals it late, while
-        // the run is still in flight.
+        // The run fails at `failing`: the milestone after it ends on the spot while `slow`
+        // still runs; the host signals it late, the run still in flight.
         let first = launch(&mut harness.me, slot, Band::Frame);
         std::thread::sleep(Duration::from_millis(30));
         let _late = harness.scheduler.signal_milestone(milestone);
         std::thread::sleep(Duration::from_millis(30));
         go.store(true, Ordering::Release);
-        assert_eq!(ended(&harness.me, first), Some(RunOutcome::Done));
+        assert_eq!(
+            ended(&harness.me, first),
+            Some(RunOutcome::Failed {
+                node: "failing",
+                origin: NodeOrigin::System,
+                code: OWN_FAULT,
+            })
+        );
         // The next run waits for its own signal.
-        presence.set_present();
+        fails.store(false, Ordering::Release);
         let second = launch(&mut harness.me, slot, Band::Frame);
         assert!(
             still_waits(&harness, second),

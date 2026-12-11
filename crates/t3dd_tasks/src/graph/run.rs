@@ -76,7 +76,8 @@ pub struct RunReport {
     /// The steps played again by `RepeatStep`.
     pub steps: u32,
     /// The nodes that ran, and those ended on the spot (plan of nothing, absent module,
-    /// system suspended or switched off, run failed).
+    /// system suspended or switched off, its attached thread gone or its task refused before
+    /// it ran, its input taken, run failed).
     pub nodes_run: u32,
     /// See `nodes_run`.
     pub nodes_skipped: u32,
@@ -817,7 +818,8 @@ impl<'a> Exec<'a> {
     }
 
     /// A task no queue took: the run fails, and the task's work is counted out so that the
-    /// run drains.
+    /// run drains. A task that holds every unit of its node — an exclusive node, or a parallel
+    /// node whole, never begun — ends the node without its having run (amendment 60 point 6).
     fn refused(&mut self, task: GraphWork) {
         let full = crate::participant::codes::QUEUE_FULL;
         let next = match task {
@@ -825,7 +827,11 @@ impl<'a> Exec<'a> {
                 node, start, end, ..
             } => {
                 self.fail(node, full);
-                self.units_done(node, task_units(start, end))
+                if self.holds_the_whole_node(node, start, end) {
+                    self.end_and_release(node, false)
+                } else {
+                    self.units_done(node, task_units(start, end))
+                }
             }
             GraphWork::Release {
                 node, start, end, ..
@@ -847,6 +853,23 @@ impl<'a> Exec<'a> {
         };
         if let Some(next) = next {
             self.spill(next);
+        }
+    }
+
+    /// Whether the task of node `node` over `start..end` holds every unit of the node, none
+    /// begun: an exclusive node's one task, or the whole range of a parallel node's plan — a
+    /// half never covers it. A milestone's task is a signal, never the whole node.
+    fn holds_the_whole_node(&self, node: u32, start: u32, end: u32) -> bool {
+        let (Some(spec), Some(state)) = (
+            self.body.nodes.get(node as usize),
+            self.body.state.get(node as usize),
+        ) else {
+            return false;
+        };
+        match spec.task {
+            NodeTask::Exclusive(_) => true,
+            NodeTask::Parallel(_) => start == 0 && end == state.plan().0.blocks,
+            NodeTask::Milestone => false,
         }
     }
 
@@ -1600,8 +1623,10 @@ impl<'a> Exec<'a> {
         let is_final = body.final_node == Some(node);
         let outcome = match result {
             None => {
+                // The input taken: the node never ran — it ends without having run, its unit
+                // with it, and it posted no child (amendment 60 point 6).
                 self.fail(node, codes::INPUT_BUSY);
-                OUTCOME_CONTINUE
+                return self.end_and_release(node, false);
             }
             Some(Err(payload)) => {
                 self.caught_panic(node, payload.as_ref());
@@ -2605,5 +2630,192 @@ mod tests {
             left.is_none(),
             "the stack of a mark of step that panicked outlives it"
         );
+    }
+
+    /// The runs and the skips of node `name` of the graph of `slot`.
+    fn counts(scheduler: &Scheduler, slot: crate::graph::GraphSlot, name: &str) -> (u64, u64) {
+        let Ok(nodes) = scheduler.graph_nodes(slot) else {
+            panic!("the graph is read");
+        };
+        let Some(node) = nodes.into_iter().find(|node| node.name == name) else {
+            panic!("no node `{name}`");
+        };
+        (node.runs, node.skips)
+    }
+
+    /// An exclusive node that goes on.
+    struct GoesOn;
+
+    impl crate::graph::ExclusiveTask for GoesOn {
+        fn run(
+            &self,
+            _: &TaskContext<'_>,
+            _: &mut dyn crate::graph::RunInput,
+        ) -> Result<crate::graph::ExclusiveOutcome, TaskFault> {
+            Ok(crate::graph::ExclusiveOutcome::Continue)
+        }
+    }
+
+    /// A node of one block that takes the input of its run away, so that the exclusive node
+    /// after it finds it taken.
+    struct TakesTheInput;
+
+    impl FrameTask for TakesTheInput {
+        fn plan(&self, _: &PlanInput) -> WorkPlan {
+            WorkPlan {
+                blocks: 1,
+                rows: None,
+            }
+        }
+
+        fn run(&self, ctx: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+            if let Some(node) = ctx.node
+                && let Some(state) = ctx.shared.graphs.slot(node.slot)
+            {
+                drop(state.input.pop());
+            }
+            Ok(())
+        }
+    }
+
+    /// An exclusive node that finds the input of its run taken never ran: the run fails with
+    /// `task.input_busy`, and the node counts a skip, not a run (amendment 60 point 6).
+    #[test]
+    fn an_exclusive_node_without_its_input_is_not_counted_as_run() {
+        let (scheduler, mut me, slot) = with_graph(vec![
+            NodeSpec::new(
+                "takes",
+                t3dd_base::ModuleName("test"),
+                NodeKind::Parallel(Box::new(TakesTheInput)),
+            ),
+            NodeSpec::new(
+                "whole",
+                t3dd_base::ModuleName("test"),
+                NodeKind::Exclusive(Box::new(GoesOn)),
+            ),
+        ]);
+        let back = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
+        let Ok(port) =
+            scheduler.register_port(std::sync::Arc::new(Counts(std::sync::Arc::clone(&back))))
+        else {
+            panic!("no port");
+        };
+        let Ok(ticket) = me.run_graph_owned(
+            slot,
+            Band::Frame,
+            VersionBase(0),
+            Box::new(crate::graph::NoInput),
+            port,
+        ) else {
+            panic!("refused");
+        };
+        assert_eq!(
+            pumped(&mut me, ticket),
+            Some(RunOutcome::Failed {
+                node: "whole",
+                origin: crate::graph::NodeOrigin::System,
+                code: super::codes::INPUT_BUSY,
+            })
+        );
+        assert_eq!(counts(&scheduler, slot, "takes"), (1, 0));
+        assert_eq!(counts(&scheduler, slot, "whole"), (0, 1));
+    }
+
+    /// A node whose whole task no queue took never ran: the run fails with `task.queue_full`,
+    /// and the node counts a skip, not a run — an exclusive node, and a parallel node whose
+    /// `finish` is never called (amendment 60 point 6).
+    #[test]
+    fn a_node_refused_whole_is_not_counted_as_run() {
+        let finished = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
+        let parallel = NodeKind::Parallel(Box::new(CountsFinish(std::sync::Arc::clone(&finished))));
+        for kind in [NodeKind::Exclusive(Box::new(GoesOn)), parallel] {
+            let (scheduler, mut me) =
+                attached_alone(|config| config.global_queue_slots = Count::Set(FEWEST_GLOBAL));
+            let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
+                "test",
+                vec![NodeSpec::new("node", t3dd_base::ModuleName("test"), kind)],
+            )) else {
+                panic!("not compiled");
+            };
+            let Ok(bound) = compiled.bind(&mut ()) else {
+                panic!("not bound");
+            };
+            let Ok(slot) = scheduler.reserve_graph_slot() else {
+                panic!("no slot");
+            };
+            assert!(scheduler.install_graph(slot, bound).is_ok());
+            // The run in flight, its start left in the queue of the test thread, never played:
+            // its roots are released below, from outside, the global shelf full.
+            let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
+                panic!("refused");
+            };
+            while scheduler
+                .spawn_fixed(
+                    &crate::test_support::DOES_NOTHING,
+                    TaskPayload::default(),
+                    Band::Frame,
+                )
+                .is_ok()
+            {}
+            let shared = &scheduler.shared;
+            let Some(state) = shared.graphs.slot(slot.index) else {
+                panic!("no state");
+            };
+            let Some(body) = state.body.try_borrow().ok().and_then(|body| body.clone()) else {
+                panic!("no body");
+            };
+            let (mut spill, mut spill_high, mut sampler) = (Vec::new(), 0, 0);
+            let mut exec = Exec {
+                shared,
+                tunables: &shared.graphs.tunables,
+                place: None,
+                chain: false,
+                scratch: None,
+                index: slot.index,
+                state,
+                body: &body,
+                top: NO_NODE,
+                spill: &mut spill,
+                spill_high: &mut spill_high,
+                sampler: &mut sampler,
+                occupant: None,
+            };
+            let roots = u32::try_from(body.successors(body.source()).len()).unwrap_or(0);
+            assert!(exec.release_range(body.source(), 0, roots).is_none());
+            assert_eq!(
+                me.is_done(ticket),
+                Some(RunOutcome::Failed {
+                    node: "node",
+                    origin: crate::graph::NodeOrigin::System,
+                    code: crate::participant::codes::QUEUE_FULL,
+                })
+            );
+            assert_eq!(counts(&scheduler, slot, "node"), (0, 1));
+        }
+        assert_eq!(
+            finished.load(Ordering::Acquire),
+            0,
+            "a parallel node that never ran is never finished"
+        );
+    }
+
+    /// A node of one block that counts its `finish`.
+    struct CountsFinish(std::sync::Arc<core::sync::atomic::AtomicU32>);
+
+    impl FrameTask for CountsFinish {
+        fn plan(&self, _: &PlanInput) -> WorkPlan {
+            WorkPlan {
+                blocks: 1,
+                rows: None,
+            }
+        }
+
+        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+            Ok(())
+        }
+
+        fn finish(&self) {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
     }
 }

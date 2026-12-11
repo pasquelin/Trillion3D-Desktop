@@ -347,11 +347,12 @@ mod set {
     ///
     /// Each node also says whether it is suspended, whether it is switched off, and since its
     /// graph was compiled, over the runs ended, the steps it ran (`runs`), those it skipped
-    /// (`skips`: held, its module absent, its plan nothing, its bound thread gone) and its time
-    /// summed over the runs it ran timed (`total_ns`, absent until one). A reading made while a
-    /// run ends may count its steps as skips until its runs are counted. The batches it ran are
-    /// those of the last run ended. Each parallel node gives the work plan it last kept (blocks, rows, blocks per
-    /// batch), or none. A plan is cleared when its step planned nothing and, at the end of a
+    /// (`skips`: held, its module absent, its plan nothing, its bound thread gone, its task
+    /// refused or its input taken before it ran) and its time summed over the runs it ran timed
+    /// (`total_ns`, absent until one). A reading made while a run ends may count its steps as
+    /// skips until its runs are counted. The batches it ran are those of the last run ended.
+    /// Each parallel node gives the work plan it last kept (blocks, rows, blocks per batch), or
+    /// none. A plan is cleared when its step planned nothing and, at the end of a
     /// run, when the node ran no batch in it. Read while a run is under way, the plan may come
     /// from that run and the batches from the run before. The time of a node is that of its
     /// batches, or of its exclusive run, summed over the last run ended (0 for a node that did
