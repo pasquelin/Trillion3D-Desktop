@@ -4,17 +4,19 @@
 //! image goes through, and its thread of presentation (`handoff.rs`), which holds the surface, the
 //! output image the surface copies from, and one command pool per image in flight.
 //!
-//! Each image: the main thread writes the composed pixels into a region of the upload ring and
-//! hands the region over, never waiting; the thread of presentation, woken by the display link at
-//! each update of the screen, takes the image of the update (which never waits under a link),
-//! copies the region into the output image, which the batch copies into the image of the surface,
-//! and presents it. Nothing is allocated and nothing waits, past the first images: a region still
+//! Each image: the main thread writes the rectangles of the composed image that changed into a
+//! region of the upload ring and hands the region over, never waiting; the thread of presentation,
+//! woken by the display link at each update of the screen, takes the image of the update (which
+//! never waits under a link), copies those rectangles into the output image, which it keeps from one
+//! image to the next and the batch copies whole into the image of the surface on the GPU, and
+//! presents it ([`Changed`], [`Ledger`]). Nothing is allocated and nothing waits, past the first images: a region still
 //! read by the GPU is never written, a pool still read makes the thread try at the next update.
 //! The images the window asks only because it is live are paced by the screen: the next is
 //! composed once the one before is taken.
 
 use crate::readout::MILLI;
 use crate::settings::PresentSettings;
+use crate::ui::Rect;
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::time::Duration;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -28,10 +30,10 @@ use t3dd_metal_bridge::{
     BufferToTexture, BufferUsage, CommandPool, Cut, DisplayLinkControl, DisplayLinkDesc,
     DisplayLinkSink, FinalCopy, FloorVerdict, FrameRateRange, LayerColorSpace, LayerDesc,
     LayerExtent, LinkUpdate, MainThreadMarker, MemoryKind, NativeBatch, NativeQueue, NativeSlot,
-    NativeWait, OpenOptions, PassStages, PoolSizes, PresentReserves, PresentedTimesMode,
-    RegionOutcome, ReleaseRefusal, ServicePoint, SpentBatch, SurfaceImage, SurfaceTimes,
-    TextureDesc, TextureFormat, TextureUsage, UploadRing, Watcher, adapters, create_surface,
-    main_thread, open,
+    NativeWait, OpenOptions, PassStages, PoolSizes, PresentReserves, PresentedKind,
+    PresentedTimesMode, RegionOutcome, ReleaseRefusal, ServicePoint, SpentBatch, SurfaceImage,
+    SurfaceTimes, TextureDesc, TextureFormat, TextureUsage, UploadRing, Watcher, adapters,
+    create_surface, main_thread, open,
 };
 use winit::event_loop::EventLoopProxy;
 use winit::monitor::MonitorHandle;
@@ -39,7 +41,7 @@ use winit::monitor::MonitorHandle;
 use crate::app::Wake;
 use crate::handoff::{Handoff, PresentTimes, Screen, Shown};
 use crate::token_wait::TokenWait;
-use t3dd_controls::canvas::pixel_count;
+use t3dd_controls::canvas::{Canvas, pixel_count};
 
 /// The path of Metal the device is opened on: Metal 3. Under Metal 4, the bridge has a known
 /// fault, a batch opened right after the end of the one before that sometimes stops the process;
@@ -237,6 +239,359 @@ const COPY_AFTER_COPY: Cut = Cut {
     after: PassStages::COPY,
 };
 
+/// Fixed (structure): the room for rectangles a set of changes holds, the highest value of
+/// `editor.present.changed_rects_most`; past the setting, the pair whose union adds the fewest
+/// pixels is joined ([`keep_in`]), as a compositor bounds the rectangles of its damage (wlroots,
+/// `wlr_damage_ring.c`, `WLR_DAMAGE_RING_MAX_RECTS`): a few rectangles cost a copy each, the rows
+/// of many small ones are better sent in fewer.
+pub(crate) const CHANGED_ROOM: usize = *PresentSettings::CHANGED_RECTS_MOST_RANGE.end() as usize;
+
+/// What changed in an image since the one before, as the drawings give it: the whole image, or a
+/// few rectangles of it (which may pass its edges), kept by the rule of a region of changes
+/// ([`keep_in`]): past [`CHANGED_ROOM`], the pair whose union adds the fewest pixels is joined.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Changed {
+    areas: [Rect; CHANGED_ROOM],
+    count: usize,
+    whole: bool,
+}
+
+impl Changed {
+    /// Nothing changed.
+    pub(crate) const fn none() -> Self {
+        Self {
+            areas: [Rect::new(0, 0, 0, 0); CHANGED_ROOM],
+            count: 0,
+            whole: false,
+        }
+    }
+
+    /// The whole image changed.
+    pub(crate) const fn whole() -> Self {
+        let mut changed = Self::none();
+        changed.whole = true;
+        changed
+    }
+
+    /// Whether the whole image changed.
+    pub(crate) fn is_whole(&self) -> bool {
+        self.whole
+    }
+
+    /// The whole image changed, from now on.
+    pub(crate) fn set_whole(&mut self) {
+        self.whole = true;
+    }
+
+    /// Nothing changed, in place: its rectangles are forgotten, not touched.
+    pub(crate) fn clear(&mut self) {
+        self.count = 0;
+        self.whole = false;
+    }
+
+    /// The rectangles that changed, as given; none when the whole image did.
+    pub(crate) fn areas(&self) -> &[Rect] {
+        if self.whole {
+            &[]
+        } else {
+            &self.areas[..self.count]
+        }
+    }
+
+    /// The rectangle `area` changed too, kept by the rule of a region of changes ([`keep_in`]),
+    /// [`CHANGED_ROOM`] rectangles at most.
+    ///
+    /// Cost: a few passes over those held; full, the pairs weighed once. No allocation.
+    pub(crate) fn add(&mut self, area: Rect) {
+        if self.whole || area.w <= 0 || area.h <= 0 {
+            return;
+        }
+        keep_in(&mut self.areas, &mut self.count, CHANGED_ROOM, area);
+    }
+}
+
+/// Keeps `area` among the `count` first of `kept`, `most` of them at most, as a region of
+/// changes: none held by another, none sharing a pixel with another, so that no pixel is counted
+/// or sent twice.
+///
+/// 1. Held by one kept, it adds nothing; those it holds are let go.
+/// 2. Each kept it shares a pixel with joins it, as their bounding rectangle, again until none does
+///    (at most as many joins as kept).
+/// 3. Room left, it is kept. Else, of the kept and it, the pair whose union adds the fewest pixels
+///    is joined (the fewest pixels sent that did not change), and the joined one kept again by the
+///    same rule: two changes far apart stay two rectangles. Slint's partial renderer bounds its
+///    region of damage the same way, joining a new rectangle to the one it grows the least
+///    (`DirtyRegion::add_box`); here the pair is chosen among all, the new one included.
+///
+/// Cost: at most `most × (most + 1) / 2` pairs weighed once, and a few passes over the kept. No
+/// allocation.
+fn keep_in(kept: &mut [Rect], count: &mut usize, most: usize, area: Rect) {
+    let most = most.min(kept.len());
+    let mut pending = area;
+    // One pending rectangle at a time: a join that takes a pair puts the joined one back here,
+    // the room then left for it; at most two rounds.
+    loop {
+        if kept[..*count].iter().any(|held| pending.within(held)) {
+            return;
+        }
+        let mut at = 0;
+        while at < *count {
+            let held = kept[at];
+            if held.within(&pending) {
+                kept[at] = kept[*count - 1];
+                *count -= 1;
+            } else if pending.overlaps(&held) {
+                pending = pending.bounding(&held);
+                kept[at] = kept[*count - 1];
+                *count -= 1;
+                // The rectangle grew: those passed may share a pixel with it now.
+                at = 0;
+            } else {
+                at += 1;
+            }
+        }
+        if *count < most {
+            kept[*count] = pending;
+            *count += 1;
+            return;
+        }
+        // Full: the pair, among the kept and the pending one (at `count`), whose union adds the
+        // fewest pixels.
+        let item = |at: usize, kept: &[Rect]| if at == *count { pending } else { kept[at] };
+        let mut best = (0, *count, u64::MAX);
+        for one in 0..=*count {
+            for other in one + 1..=*count {
+                let (a, b) = (item(one, kept), item(other, kept));
+                let added = a
+                    .bounding(&b)
+                    .pixels()
+                    .saturating_sub(a.pixels().saturating_add(b.pixels()));
+                if added < best.2 {
+                    best = (one, other, added);
+                }
+            }
+        }
+        let (one, other, _) = best;
+        let joined = item(one, kept).bounding(&item(other, kept));
+        if other == *count {
+            // The pending one and a kept one: the kept one let go, the joined one pending.
+            kept[one] = kept[*count - 1];
+            *count -= 1;
+        } else {
+            // Two kept: both let go, the pending one kept in their room, the joined one pending.
+            kept[other] = kept[*count - 1];
+            *count -= 1;
+            kept[one] = pending;
+        }
+        pending = joined;
+    }
+}
+
+/// The whole of an image of `extent`.
+fn image_rect(extent: LayerExtent) -> Rect {
+    Rect::new(0, 0, i64::from(extent.width), i64::from(extent.height))
+}
+
+/// The pixels of `area`, cut to an image already: as a count.
+fn pixels_of(area: Rect) -> usize {
+    usize::try_from(area.pixels()).unwrap_or(usize::MAX)
+}
+
+/// What an image sends to the output image: the whole image, or a few rectangles cut to it, kept
+/// by the rule of a region of changes ([`keep_in`]), `most` at most
+/// (`editor.present.changed_rects_most`), past which the pair whose union adds the fewest pixels
+/// is joined.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Areas {
+    areas: [Rect; CHANGED_ROOM],
+    count: usize,
+    whole: bool,
+    most: usize,
+}
+
+impl Areas {
+    /// Nothing to send; `most` rectangles at most (one at least, [`CHANGED_ROOM`] at most), past
+    /// which the pair whose union adds the fewest pixels is joined.
+    const fn none(most: usize) -> Self {
+        Self {
+            areas: [Rect::new(0, 0, 0, 0); CHANGED_ROOM],
+            count: 0,
+            whole: false,
+            most: if most == 0 {
+                1
+            } else if most < CHANGED_ROOM {
+                most
+            } else {
+                CHANGED_ROOM
+            },
+        }
+    }
+
+    /// Nothing to send, in place: `most` rectangles at most from now on. Its rectangles are not
+    /// touched, only forgotten.
+    fn clear(&mut self, most: usize) {
+        self.count = 0;
+        self.whole = false;
+        self.most = most.clamp(1, CHANGED_ROOM);
+    }
+
+    /// The whole image to send, in place.
+    fn set_whole(&mut self) {
+        self.whole = true;
+        self.count = 0;
+    }
+
+    /// Becomes `changed`, cut to an image of `extent`, in place: each rectangle cut, kept by the
+    /// rule of a region of changes; the whole image when the rectangles hold as many pixels as it
+    /// (its rows then go in one copy).
+    ///
+    /// Cost: a few passes over those kept for each rectangle; no copy of the room. No
+    /// allocation.
+    fn cut_from(&mut self, changed: &Changed, extent: LayerExtent, most: usize) {
+        self.clear(most);
+        if changed.whole {
+            self.set_whole();
+            return;
+        }
+        let image = image_rect(extent);
+        for area in changed.areas() {
+            if let Some(area) = area.cut_to(image) {
+                self.keep(area);
+            }
+        }
+        self.whole_if_as_large(extent);
+    }
+
+    /// The whole image instead, when its rectangles hold as many pixels as an image of `extent`.
+    fn whole_if_as_large(&mut self, extent: LayerExtent) {
+        let pixels: usize = self.areas[..self.count]
+            .iter()
+            .map(|area| pixels_of(*area))
+            .sum();
+        if pixels >= pixel_count(extent.width, extent.height) {
+            self.set_whole();
+        }
+    }
+
+    /// Keeps `area` by the rule of a region of changes ([`keep_in`]), `most` rectangles at most.
+    ///
+    /// Cost: a few passes over those kept; full, the pairs weighed once. No allocation.
+    fn keep(&mut self, area: Rect) {
+        keep_in(&mut self.areas, &mut self.count, self.most, area);
+    }
+
+    /// These and `other` together, in an image of `extent`.
+    fn join(&mut self, other: &Self, extent: LayerExtent) {
+        if self.whole {
+            return;
+        }
+        if other.whole {
+            self.set_whole();
+            return;
+        }
+        for area in &other.areas[..other.count] {
+            self.keep(*area);
+        }
+        self.whole_if_as_large(extent);
+    }
+
+    /// The rectangles to send of an image of `extent`: the whole image as one when it all
+    /// changed (it then holds no rectangle of its own).
+    fn areas_in(&self, extent: LayerExtent) -> impl Iterator<Item = Rect> + '_ {
+        self.whole
+            .then_some(image_rect(extent))
+            .into_iter()
+            .chain(self.areas[..self.count].iter().copied())
+    }
+
+    /// The bytes its rectangles take, packed, in an image of `extent`.
+    fn bytes(&self, extent: LayerExtent) -> usize {
+        self.areas_in(extent).map(pixels_of).sum::<usize>() * PIXEL_BYTES
+    }
+}
+
+/// Fixed (structure): the images whose changes the ledger remembers: as many as can be handed over
+/// and not yet known applied, the regions of a ring and those of the ring before a growth
+/// (`Handoff::spawn`, twice the images in flight). Past them, an image is sent whole.
+const LEDGER_IMAGES: usize = 2 * IMAGES_IN_FLIGHT_MOST;
+
+/// What the output image of a window holds, as the main thread knows it: what each image handed
+/// over changed, by its number, and the last one known applied to the output image. An image sends
+/// what it changed and what every image after the last one known applied changed: the output
+/// image, which held that one or a later one, then holds this one. The method of the age of a
+/// buffer (Khronos, `EGL_EXT_buffer_age`: « applications can keep track of all the regions that
+/// have changed over the last n frames and [...] efficiently repair buffers »), with one image kept
+/// on the GPU, written only by its submissions, in their order.
+#[derive(Debug, Clone, Copy)]
+struct Ledger {
+    /// What each image changed, by its number modulo [`LEDGER_IMAGES`].
+    changes: [Areas; LEDGER_IMAGES],
+    /// The rectangles an image sends at most (`editor.present.changed_rects_most`).
+    most: usize,
+    /// The number of the next image.
+    next: u64,
+    /// The first number whose image the output image may not hold: the one after the last known
+    /// applied, or the first since the output image was made.
+    unknown_from: u64,
+    /// The size of the images handed over last; none before the first, or once the output image
+    /// was made again.
+    extent: Option<LayerExtent>,
+}
+
+impl Ledger {
+    /// Nothing handed over yet: the first image is sent whole; `most` rectangles an image at most.
+    fn new(most: usize) -> Self {
+        Self {
+            changes: [Areas::none(most); LEDGER_IMAGES],
+            most,
+            next: 0,
+            unknown_from: 0,
+            extent: None,
+        }
+    }
+
+    /// An image of `extent` is handed over, `changed` since the one before: its number, and what
+    /// it sends, cut to `extent`. Whole when its size is not the size before (a new output image),
+    /// or when more images than the ledger remembers wait to be known applied.
+    ///
+    /// Cost: a join of the changes of each image not known applied, a few at most. No allocation.
+    fn hand(&mut self, changed: &Changed, extent: LayerExtent, sent: &mut Areas) -> u64 {
+        let number = self.next;
+        self.next += 1;
+        let own = &mut self.changes[number as usize % LEDGER_IMAGES];
+        if self.extent == Some(extent) {
+            own.cut_from(changed, extent, self.most);
+        } else {
+            own.clear(self.most);
+            own.set_whole();
+        }
+        self.extent = Some(extent);
+        sent.clear(self.most);
+        if number - self.unknown_from >= LEDGER_IMAGES as u64 {
+            sent.set_whole();
+            return number;
+        }
+        for before in self.unknown_from..=number {
+            sent.join(&self.changes[before as usize % LEDGER_IMAGES], extent);
+        }
+        number
+    }
+
+    /// The image `number` reached the output image: it holds it, or a later one.
+    fn applied(&mut self, number: u64) {
+        if number >= self.unknown_from {
+            self.unknown_from = number + 1;
+        }
+    }
+
+    /// The output image was made again: it holds nothing, the next image is sent whole, and an
+    /// image handed over before tells nothing of it.
+    fn forget(&mut self) {
+        self.unknown_from = self.next;
+        self.extent = None;
+    }
+}
+
 /// What lets an object of the device go from any thread: retired on the device, then given to
 /// the service point of [`Gpu`], which gives it back once the GPU is done with it.
 #[derive(Debug, Clone)]
@@ -285,6 +640,13 @@ pub(crate) struct Region {
     after: u64,
     /// Where the image written starts, in bytes.
     offset: u64,
+    /// The rectangles written there, packed one after the other, each cut to the image.
+    changed: Areas,
+    /// The number of the image written there, in the order the main thread hands them over.
+    number: u64,
+    /// Whether its rectangles reached the output image: set by the thread of presentation when
+    /// the submission that copies them is accepted, read by the main thread when it comes back.
+    applied: bool,
 }
 
 /// The device every window presents through, opened once: its queue, and the objects the
@@ -315,9 +677,15 @@ pub(crate) struct Gpu {
     /// The sendings again an update read past its deadline still gets, the queue busy
     /// (`editor.present.late_busy_retries`).
     late_retries: u32,
+    /// The rectangles an image of a window sends at most (`editor.present.changed_rects_most`).
+    changed_most: usize,
     /// The wait of the threads of presentation for the token of its queue, each wait bounded by
     /// `editor.present.busy_wait_most_us`.
     token_wait: Arc<TokenWait>,
+    /// The times of presentation the next presenter made keeps, at most: set by the main window
+    /// before its presenter while the journal of the events is open (the journal of the images),
+    /// taken by that presenter; none for every other window.
+    pub(crate) keep_times: usize,
 }
 
 impl Gpu {
@@ -329,7 +697,7 @@ impl Gpu {
     pub(crate) fn open(
         adapter: &AdapterInfo,
         wake: EventLoopProxy<Wake>,
-        (images, assumed_period_ms, late_retries): (usize, f32, u32),
+        (images, assumed_period_ms, late_retries, changed_most): (usize, f32, u32, usize),
         (display_margin, close_wait, busy_wait_most): (Duration, Duration, Duration),
     ) -> Result<Self, String> {
         let opened = open_device(adapter, close_wait)?;
@@ -351,8 +719,16 @@ impl Gpu {
             assumed_period_ms,
             display_margin,
             late_retries,
+            changed_most,
             token_wait: Arc::new(TokenWait::new(busy_wait_most)),
+            keep_times: 0,
         })
+    }
+
+    /// The rectangles an image sends at most, for the presenters made from now on
+    /// (`editor.present.changed_rects_most`, read at the creation of each presenter).
+    pub(crate) fn set_changed_most(&mut self, most: u32) {
+        self.changed_most = usize::try_from(most).unwrap_or(usize::MAX);
     }
 
     /// The path of Metal the device is opened on.
@@ -471,6 +847,34 @@ pub(crate) struct Presenter {
     images: usize,
     /// The period of a screen that gives none, in milliseconds, as its device was told.
     assumed_period_ms: f32,
+    /// What each image handed over changed, until the output image is known to hold it.
+    ledger: Ledger,
+    /// What was sent to the GPU so far.
+    sent: Sent,
+}
+
+/// What a presenter sent to the GPU: the images, their bytes in all, and those of the last image
+/// with the count of its rectangles and when it was handed over, in seconds of the clock of the
+/// display (the clock of the times the screen shows the images at: a measure reads them from it).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Sent {
+    pub(crate) images: u64,
+    pub(crate) bytes: u64,
+    pub(crate) last_bytes: usize,
+    /// The rectangles of the last image; none when it was sent whole.
+    pub(crate) last_areas: Option<usize>,
+    pub(crate) last_handed_at: f64,
+}
+
+/// The times of presentation a presenter kept (the journal of the images): each time in seconds of
+/// the clock of the display, and whether the image showed (else a later one showed first, or the
+/// time is estimated); and the times lost past what it kept.
+#[derive(Debug, Default)]
+pub(crate) struct KeptTimes {
+    pub(crate) times: Vec<(f64, bool)>,
+    pub(crate) lost: u64,
+    /// The times the surface itself lost, more waiting than its history holds.
+    pub(crate) surface_lost: u64,
 }
 
 impl Presenter {
@@ -557,6 +961,11 @@ impl Presenter {
             spent: Vec::with_capacity(1),
             margin: gpu.display_margin,
             acquired_in: Duration::ZERO,
+            kept: KeptTimes {
+                times: Vec::with_capacity(core::mem::take(&mut gpu.keep_times)),
+                lost: 0,
+                surface_lost: 0,
+            },
         })?;
         gpu.service()?;
         let mut presenter = Self {
@@ -572,6 +981,8 @@ impl Presenter {
             link,
             rate,
             paused: false,
+            ledger: Ledger::new(gpu.changed_most),
+            sent: Sent::default(),
         };
         presenter.fill_regions();
         Ok(presenter)
@@ -597,6 +1008,9 @@ impl Presenter {
             index,
             after: 0,
             offset: 0,
+            changed: Areas::none(0),
+            number: 0,
+            applied: false,
         }));
     }
 
@@ -604,6 +1018,11 @@ impl Presenter {
     /// ring are let go, given back by the device once the GPU is done with them. Off the images:
     /// it waits for its thread to end its turn.
     pub(crate) fn close(self, gpu: &mut Gpu) -> Result<(), String> {
+        self.close_keeping_times(gpu).map(drop)
+    }
+
+    /// [`Self::close`], giving back the times of presentation its thread kept.
+    pub(crate) fn close_keeping_times(self, gpu: &mut Gpu) -> Result<KeptTimes, String> {
         let Self {
             handoff,
             ring,
@@ -614,10 +1033,17 @@ impl Presenter {
         let screen = handoff.finish()?;
         // Its regions let go, then its ring with the last of them, before the service point.
         drop((free, opened, ring));
+        let mut kept = KeptTimes::default();
         if let Some(screen) = screen {
             screen.retirer.retire(screen.output)?;
+            kept = screen.kept;
+            kept.surface_lost = screen
+                .surface
+                .as_ref()
+                .map_or(0, |surface| surface.counters().times_lost);
         }
-        gpu.service()
+        gpu.service()?;
+        Ok(kept)
     }
 
     /// The size of the images it presents, in pixels: the one asked last.
@@ -711,10 +1137,12 @@ impl Presenter {
                 .map_err(|error| refused("the pause of the display link", error))?;
             self.paused = true;
         }
-        // The size the layer took: the next images are composed at it.
+        // The size the layer took: the next images are composed at it, the first one whole, into
+        // the output image made for it.
         if let Some(taken) = made {
             self.extent = taken;
             self.taken = taken;
+            self.ledger.forget();
         }
         Ok(())
     }
@@ -760,6 +1188,9 @@ impl Presenter {
     /// of a ring before is let go), then the first free one the GPU no longer reads.
     fn open_region(&mut self, gpu: &Gpu) -> Result<bool, String> {
         while let Some(region) = self.handoff.given_back() {
+            if region.applied {
+                self.ledger.applied(region.number);
+            }
             if Arc::ptr_eq(&region.ring, &self.ring) {
                 self.free.push(region);
             }
@@ -787,14 +1218,13 @@ impl Presenter {
         Ok(false)
     }
 
-    /// Hands `pixels` over, an image of the size asked in the layer's format, rows packed: written
-    /// into a region of the ring; true. False when no region is free yet ([`Self::ready`]): the
-    /// loop is woken when one is.
+    /// Hands `pixels` over, an image of the size asked in the layer's format, rows packed, all of
+    /// it changed: written whole into a region of the ring; true. False when no region is free yet
+    /// ([`Self::ready`]): the loop is woken when one is.
     ///
     /// Cost: one service point of the device; one copy of the pixels into the upload ring; one
     /// send. No allocation, no wait.
     pub(crate) fn present(&mut self, gpu: &mut Gpu, pixels: &[u8]) -> Result<bool, String> {
-        gpu.service()?;
         let extent = self.extent;
         if pixels.len() != image_bytes(extent) {
             return Err(format!(
@@ -804,6 +1234,60 @@ impl Presenter {
                 extent.height
             ));
         }
+        // Whole: one copy, the rows already packed as the ring takes them.
+        self.hand_over(gpu, &Changed::whole(), &mut |_, out| {
+            if let Some(place) = out.get_mut(..pixels.len()) {
+                place.write_copy_of_slice(pixels);
+            }
+        })
+    }
+
+    /// Hands `image` over, of the size asked, of which only the rectangles `changed` differ from
+    /// the image handed over before: those rectangles, with those of the images before that the
+    /// output image is not known to hold yet ([`Ledger`]), are written into a region of the ring,
+    /// their rows packed; true. False when no region is free yet ([`Self::ready`]): the loop is
+    /// woken when one is.
+    ///
+    /// Cost: one service point of the device; one copy of the rows of the rectangles sent into the
+    /// upload ring; one send. No allocation, no wait.
+    pub(crate) fn present_changed(
+        &mut self,
+        gpu: &mut Gpu,
+        image: &Canvas,
+        changed: &Changed,
+    ) -> Result<bool, String> {
+        let extent = self.extent;
+        if (image.width(), image.height()) != (extent.width, extent.height) {
+            return Err(format!(
+                "an image of {}x{} pixels for a surface of {}x{} pixels",
+                image.width(),
+                image.height(),
+                extent.width,
+                extent.height
+            ));
+        }
+        self.hand_over(gpu, changed, &mut |sent, out| {
+            let mut at = 0;
+            for area in sent.areas_in(extent) {
+                image.rows_of(area.numbers(), &mut |row| {
+                    if let Some(place) = out.get_mut(at..at + row.len()) {
+                        place.write_copy_of_slice(row);
+                    }
+                    at += row.len();
+                });
+            }
+        })
+    }
+
+    /// Hands an image over, `changed` since the one before: what is to be sent worked out by the
+    /// ledger, written by `write` into a region of the ring, which it fills.
+    fn hand_over(
+        &mut self,
+        gpu: &mut Gpu,
+        changed: &Changed,
+        write: &mut dyn FnMut(&Areas, &mut [core::mem::MaybeUninit<u8>]),
+    ) -> Result<bool, String> {
+        gpu.service()?;
         if !self.open_region(gpu)? {
             self.handoff.ask_wake();
             return Ok(false);
@@ -811,22 +1295,46 @@ impl Presenter {
         let Some(mut region) = self.opened.take() else {
             return Ok(false);
         };
-        let mut slice = region
-            .ring
-            .ring
-            .upload_slice(region.index, pixels.len())
-            .map_err(|refusal| {
-                format!(
-                    "a slice of the upload ring: refused ({}, {refusal:?})",
-                    refusal.code()
-                )
-            })?;
-        slice.bytes().write_copy_of_slice(pixels);
-        region.offset = slice.offset();
-        drop(slice);
+        let extent = self.extent;
+        // Worked out where it goes, the room of the rectangles never copied.
+        let number = self.ledger.hand(changed, extent, &mut region.changed);
+        let sent = &region.changed;
+        let bytes = sent.bytes(extent);
+        region.offset = 0;
+        if bytes > 0 {
+            let _zone = t3dd_profiling::cpu_zone!("editor.image.copy_to_ring");
+            let mut slice =
+                region
+                    .ring
+                    .ring
+                    .upload_slice(region.index, bytes)
+                    .map_err(|refusal| {
+                        format!(
+                            "a slice of the upload ring: refused ({}, {refusal:?})",
+                            refusal.code()
+                        )
+                    })?;
+            write(sent, slice.bytes());
+            region.offset = slice.offset();
+        }
+        let last_areas = (!region.changed.whole).then_some(region.changed.count);
+        region.number = number;
+        region.applied = false;
+        self.sent = Sent {
+            images: self.sent.images + 1,
+            bytes: self.sent.bytes + bytes as u64,
+            last_bytes: bytes,
+            last_areas,
+            last_handed_at: CACurrentMediaTime(),
+        };
         self.handoff.post(region, extent)?;
         self.wake_link()?;
         Ok(true)
+    }
+
+    /// What it sent to the GPU so far.
+    pub(crate) fn sent(&self) -> Sent {
+        self.sent
     }
 
     /// What its thread of presentation measured so far.
@@ -862,6 +1370,9 @@ struct WindowScreen {
     /// How long taking the image of the screen took for the batch in `batches`, kept while the
     /// queue is busy.
     acquired_in: Duration,
+    /// The times of presentation kept for the journal of the images, room reserved once; none
+    /// when the journal is off.
+    kept: KeptTimes,
 }
 
 impl Screen for WindowScreen {
@@ -873,7 +1384,20 @@ impl Screen for WindowScreen {
     ///
     /// Cost: the update read; one read of each clock. No allocation.
     fn updated(&mut self) -> Option<Instant> {
-        let update = self.surface.as_mut()?.link_update()?;
+        let surface = self.surface.as_mut()?;
+        let update = surface.link_update()?;
+        // The journal of the images: each time the screen gave, within the room reserved.
+        let kept = &mut self.kept;
+        if kept.times.capacity() > 0 {
+            surface.take_presented_times(&mut |time| {
+                if kept.times.len() < kept.times.capacity() {
+                    kept.times
+                        .push((time.seconds, time.kind == PresentedKind::Shown));
+                } else {
+                    kept.lost += 1;
+                }
+            });
+        }
         Some(taken_until(
             &update,
             CACurrentMediaTime(),
@@ -893,6 +1417,7 @@ impl Screen for WindowScreen {
     /// waiting under the link; two copies and a presentation encoded; one submission
     /// ([`Self::submit`]). No allocation.
     fn show(&mut self, region: &mut Region) -> Result<Shown, String> {
+        let _zone = t3dd_profiling::cpu_zone!("editor.image.present");
         let Some(device) = self.device.upgrade() else {
             return Err("the device ended before its window".to_owned());
         };
@@ -919,15 +1444,14 @@ impl Screen for WindowScreen {
         };
         let acquired_in = asked.elapsed();
         let extent = surface.extent();
-        let copy = BufferToTexture {
-            source: region.ring.ring.slot(),
-            source_offset: region.offset,
-            bytes_per_row: (extent.width as usize * PIXEL_BYTES) as u64,
-            destination: self.output,
-            origin: [0, 0],
-            extent: [extent.width, extent.height],
-        };
-        if let Err(error) = encode(&device, &mut batch, surface, &copy, image) {
+        let sent = (region.ring.ring.slot(), region.offset, &region.changed);
+        if let Err(error) = encode(
+            &device,
+            &mut batch,
+            surface,
+            (sent, extent, self.output),
+            image,
+        ) {
             let _ = pool.discard(batch);
             return Err(refused("the commands of the image", error));
         }
@@ -995,7 +1519,11 @@ impl WindowScreen {
     fn submit(&mut self, device: &BridgeDevice, region: &mut Region) -> Result<Shown, String> {
         let pool = &mut self.pools[self.next];
         match device.submit(&mut self.batches, &[], &mut self.spent) {
-            Ok(value) => region.after = value,
+            Ok(value) => {
+                region.after = value;
+                // Its rectangles are in the output image, in the order of the submissions.
+                region.applied = true;
+            }
             Err(BridgeError::QueueBusy) => return Ok(Shown::Busy),
             Err(error) => {
                 // Thrown away, the image of the update goes back to the surface, held.
@@ -1026,20 +1554,44 @@ fn let_go_held_images(surface: &mut BridgeSurface) -> u32 {
     surface.let_go_held()
 }
 
-/// The commands of one image: the upload copied into the output image, then the output image
-/// copied into the image of the surface, presented. Each copy waits for the copies before it
-/// that touch the same image (the resources of the bridge are not tracked by the driver).
+/// The commands of one image: each rectangle `sent` (the ring, where its rows start, the
+/// rectangles packed there) copied from the upload into the output image of `extent`, which keeps
+/// the rest from the images before; then the output image copied whole into the image of the
+/// surface, on the GPU, and presented. The copies wait for the copies before them that touch the
+/// same image (the resources of the bridge are not tracked by the driver); those of the rectangles,
+/// which write the same pixels where they overlap, need no cut between them.
 fn encode(
     device: &BridgeDevice,
     batch: &mut NativeBatch,
     surface: &mut BridgeSurface,
-    copy: &BufferToTexture,
+    ((ring, offset, areas), extent, output): ((NativeSlot, u64, &Areas), LayerExtent, NativeSlot),
     image: SurfaceImage,
 ) -> Result<(), BridgeError> {
     batch.cut(device, &COPY_AFTER_COPY)?;
-    batch.copy_buffer_to_texture(device, copy)?;
+    let mut at = offset;
+    for area in areas.areas_in(extent) {
+        // Cut to the image: its numbers are those of pixels of the image, none below zero.
+        let texels = |value: i64| u32::try_from(value).unwrap_or_default();
+        let (origin, size) = (
+            [texels(area.x), texels(area.y)],
+            [texels(area.w), texels(area.h)],
+        );
+        let bytes_per_row = (size[0] as usize * PIXEL_BYTES) as u64;
+        batch.copy_buffer_to_texture(
+            device,
+            &BufferToTexture {
+                source: ring,
+                source_offset: at,
+                bytes_per_row,
+                destination: output,
+                origin,
+                extent: size,
+            },
+        )?;
+        at += bytes_per_row * u64::from(size[1]);
+    }
     batch.cut(device, &COPY_AFTER_COPY)?;
-    batch.present(device, surface, Some(copy.destination), image, None)
+    batch.present(device, surface, Some(output), image, None)
 }
 
 /// Until when the image of `update` takes an image handed over, on the clock of `now`, the clock of
@@ -1204,5 +1756,223 @@ mod tests {
         // same.
         assert_eq!(ring_grown(1000 * PIXEL_BYTES, 1500, screen), Some(2000));
         assert_eq!(ring_grown(ring * PIXEL_BYTES, full, Some(1000)), Some(full));
+    }
+
+    /// The rectangles an image sends at most, by default.
+    const MOST: usize = PresentSettings::CHANGED_RECTS_MOST_DEFAULT as usize;
+
+    const IMAGE: LayerExtent = LayerExtent {
+        width: 100,
+        height: 80,
+    };
+
+    /// An image handed over to `ledger`, of the size of [`IMAGE`]: its number, and what it sends.
+    fn hand(ledger: &mut Ledger, changed: &Changed) -> (u64, Areas) {
+        hand_at(ledger, changed, IMAGE)
+    }
+
+    /// An image of `extent` handed over to `ledger`: its number, and what it sends.
+    fn hand_at(ledger: &mut Ledger, changed: &Changed, extent: LayerExtent) -> (u64, Areas) {
+        let mut sent = Areas::none(MOST);
+        let number = ledger.hand(changed, extent, &mut sent);
+        (number, sent)
+    }
+
+    /// `changed`, cut to [`IMAGE`].
+    fn areas_of(changed: &Changed) -> Areas {
+        let mut areas = Areas::none(MOST);
+        areas.cut_from(changed, IMAGE, MOST);
+        areas
+    }
+
+    /// Changes of the rectangles `areas`.
+    fn changes(areas: &[(i64, i64, i64, i64)]) -> Changed {
+        let mut changed = Changed::none();
+        for area in areas {
+            changed.add(Rect::new(area.0, area.1, area.2, area.3));
+        }
+        changed
+    }
+
+    /// The rectangles sent, as the drawings give them.
+    fn sent(areas: &Areas) -> Vec<(i64, i64, i64, i64)> {
+        areas.areas_in(IMAGE).map(|area| area.numbers()).collect()
+    }
+
+    /// The fault: the whole image was copied into the ring and sent at every image. Once the
+    /// output image is known to hold the image before, an image sends what it changed alone; the
+    /// first image of an output image is sent whole.
+    #[test]
+    fn only_the_rectangles_changed_are_sent_once_the_output_image_holds_the_image_before() {
+        let mut ledger = Ledger::new(MOST);
+        let (first, whole) = hand(&mut ledger, &changes(&[(1, 2, 3, 4)]));
+        assert!(whole.whole, "the first image fills the output image");
+        assert_eq!(whole.bytes(IMAGE), 100 * 80 * PIXEL_BYTES);
+        ledger.applied(first);
+        let (_, sent_now) = hand(&mut ledger, &changes(&[(10, 10, 5, 2)]));
+        assert_eq!(sent(&sent_now), [(10, 10, 5, 2)]);
+        assert_eq!(sent_now.bytes(IMAGE), 5 * 2 * PIXEL_BYTES);
+        // Nothing changed, nothing sent.
+        let mut ledger = Ledger::new(MOST);
+        let (first, _) = hand(&mut ledger, &Changed::none());
+        ledger.applied(first);
+        assert_eq!(hand(&mut ledger, &Changed::none()).1.bytes(IMAGE), 0);
+    }
+
+    /// The images handed over and not yet known in the output image (replaced, put off by a busy
+    /// queue, or still on their way) have their changes sent again with the next one, until one
+    /// is known applied; a rectangle cut to the image.
+    #[test]
+    fn the_changes_of_the_images_not_known_applied_are_sent_again() {
+        let mut ledger = Ledger::new(MOST);
+        let (first, _) = hand(&mut ledger, &Changed::none());
+        ledger.applied(first);
+        let (_, one) = hand(&mut ledger, &changes(&[(0, 0, 10, 10)]));
+        assert_eq!(sent(&one), [(0, 0, 10, 10)]);
+        let (two, both) = hand(&mut ledger, &changes(&[(90, 70, 20, 20)]));
+        assert_eq!(
+            sent(&both),
+            [(0, 0, 10, 10), (90, 70, 10, 10)],
+            "cut to the image"
+        );
+        ledger.applied(two);
+        // An image known applied late, older than the last: it tells nothing more.
+        ledger.applied(first);
+        let (_, three) = hand(&mut ledger, &changes(&[(50, 50, 1, 1)]));
+        assert_eq!(sent(&three), [(50, 50, 1, 1)]);
+    }
+
+    /// An output image made again (a new size) holds nothing: the next image is sent whole, and an
+    /// image applied before it tells nothing of it; past the images the ledger remembers, whole.
+    #[test]
+    fn a_new_output_image_or_too_many_images_not_known_applied_send_the_whole_image() {
+        let mut ledger = Ledger::new(MOST);
+        let (first, _) = hand(&mut ledger, &Changed::none());
+        let (second, _) = hand(&mut ledger, &changes(&[(1, 1, 1, 1)]));
+        ledger.forget();
+        ledger.applied(first);
+        ledger.applied(second);
+        let (_, after) = hand(&mut ledger, &changes(&[(1, 1, 1, 1)]));
+        assert!(after.whole, "made again: whole");
+        // Another size: whole.
+        let other = LayerExtent {
+            width: 50,
+            height: 40,
+        };
+        assert!(
+            hand_at(&mut ledger, &changes(&[(1, 1, 1, 1)]), other)
+                .1
+                .whole
+        );
+        // None known applied over more images than remembered: whole.
+        let mut ledger = Ledger::new(MOST);
+        let (first, _) = hand(&mut ledger, &Changed::none());
+        ledger.applied(first);
+        // As many as it remembers: their rectangles; one more: whole.
+        for _ in 0..LEDGER_IMAGES {
+            assert!(!hand(&mut ledger, &changes(&[(1, 1, 1, 1)])).1.whole);
+        }
+        assert!(hand(&mut ledger, &changes(&[(1, 1, 1, 1)])).1.whole);
+    }
+
+    /// A rectangle held by another is sent once; one that holds others takes their place; as
+    /// many pixels as the image, whole.
+    #[test]
+    fn a_rectangle_held_by_another_is_sent_once() {
+        let held = areas_of(&changes(&[(0, 0, 10, 10), (2, 2, 3, 3)]));
+        assert_eq!(sent(&held), [(0, 0, 10, 10)]);
+        let holding = areas_of(&changes(&[(2, 2, 3, 3), (6, 6, 1, 1), (0, 0, 10, 10)]));
+        assert_eq!(sent(&holding), [(0, 0, 10, 10)]);
+        let large = areas_of(&changes(&[(0, 0, 100, 40), (0, 40, 100, 40)]));
+        assert!(large.whole, "the rows of the whole image in one copy");
+    }
+
+    /// Whether no two of `areas` share a pixel.
+    fn apart(areas: &[(i64, i64, i64, i64)]) -> bool {
+        let share = |a: &(i64, i64, i64, i64), b: &(i64, i64, i64, i64)| {
+            a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+        };
+        areas
+            .iter()
+            .enumerate()
+            .all(|(at, one)| areas[at + 1..].iter().all(|other| !share(one, other)))
+    }
+
+    /// The fault: past the bound, a new rectangle far away joined a kept one across the image.
+    /// Sixteen small ones grouped in a corner and one far away: the far one stays as it is, and
+    /// no rectangle reaches across the image.
+    #[test]
+    fn past_the_bound_a_rectangle_far_away_is_not_stretched_across_the_image() {
+        let far = (90, 70, 10, 10);
+        let mut given: Vec<_> = (0..MOST as i64)
+            .map(|at| (3 * (at % 4), 3 * (at / 4), 2, 2))
+            .collect();
+        given.push(far);
+        let kept = sent(&areas_of(&changes(&given)));
+        assert_eq!(kept.len(), MOST, "{kept:?}");
+        assert!(kept.contains(&far), "{kept:?}");
+        assert!(
+            kept.iter().all(|area| area.2 < 50 && area.3 < 50),
+            "{kept:?}"
+        );
+        // As the drawings give them, past their room, the same rule.
+        let mut drawn = Changed::none();
+        for at in 0..CHANGED_ROOM as i64 {
+            drawn.add(Rect::new(3 * (at % 8), 3 * (at / 8), 2, 2));
+        }
+        drawn.add(Rect::new(1_000, 500, 10, 10));
+        assert_eq!(drawn.areas().len(), CHANGED_ROOM);
+        assert!(
+            drawn.areas().contains(&Rect::new(1_000, 500, 10, 10)),
+            "the far one kept"
+        );
+        assert!(drawn.areas().iter().all(|area| area.w < 100), "none across");
+    }
+
+    /// The fault: a rectangle joined to another came to share pixels with a third, counted and
+    /// sent twice. After a join, no two rectangles share a pixel.
+    #[test]
+    fn after_a_join_no_two_rectangles_share_a_pixel() {
+        let (a, b) = ((0, 0, 10, 10), (8, 11, 10, 10));
+        let mut given = vec![a, b];
+        given.extend((0..MOST as i64 - 2).map(|at| (30 + 5 * at, 60, 1, 1)));
+        // Under the first, by the side of the second: joined to the first, the join reaches the
+        // second.
+        given.push((0, 12, 6, 1));
+        let kept = sent(&areas_of(&changes(&given)));
+        assert!(kept.len() <= MOST, "{kept:?}");
+        assert!(apart(&kept), "{kept:?}");
+    }
+
+    /// The fault: rectangles that share pixels counted those pixels twice, and the image was sent
+    /// whole while their union was smaller than it. They are joined first; the whole image is sent
+    /// only when what is sent covers it.
+    #[test]
+    fn the_whole_image_is_sent_only_when_the_changes_cover_it() {
+        // Two that share half of their pixels: 9 600 counted, 7 200 in their union, of 8 000.
+        let two = areas_of(&changes(&[(0, 0, 60, 80), (30, 0, 60, 80)]));
+        assert!(!two.whole, "{:?}", sent(&two));
+        assert_eq!(sent(&two), [(0, 0, 90, 80)]);
+        let all = areas_of(&changes(&[(0, 0, 60, 80), (30, 0, 70, 80)]));
+        assert!(all.whole, "their union is the image");
+    }
+
+    /// What an image sends is worked out with no allocation, its rectangles joined over the images
+    /// not known applied: in the steady state of the editor, nothing is allocated per image.
+    #[test]
+    fn what_an_image_sends_is_worked_out_without_allocating() {
+        let mut ledger = Ledger::new(MOST);
+        let (first, _) = hand(&mut ledger, &Changed::none());
+        ledger.applied(first);
+        let changed = changes(&[(0, 0, 10, 10), (20, 20, 5, 5), (90, 70, 20, 20)]);
+        let mut sent = Areas::none(MOST);
+        let counted = allocation_counter::measure(|| {
+            for _ in 0..100 {
+                let number = ledger.hand(&changed, IMAGE, &mut sent);
+                assert!(sent.bytes(IMAGE) > 0);
+                ledger.applied(number.saturating_sub(1));
+            }
+        });
+        assert_eq!(counted.count_total, 0, "{counted:?}");
     }
 }

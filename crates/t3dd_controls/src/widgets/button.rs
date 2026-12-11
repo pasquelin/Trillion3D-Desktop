@@ -81,6 +81,11 @@ impl ButtonState {
         self.pointer.hover() && !self.disabled
     }
 
+    /// Whether the main button went down on it and is not up yet.
+    pub fn pressed(&self) -> bool {
+        self.pointer.is_down()
+    }
+
     /// Whether the pointer is over it, played or not (a control greyed still says why in its
     /// tooltip).
     pub fn over(&self) -> bool {

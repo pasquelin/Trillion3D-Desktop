@@ -211,7 +211,7 @@ pub use table::{Cells, Column, ColumnHead, Order, Table, TableIntent};
 pub use tabs::{NavIntent, NavList, NavPage, Tab, TabIntent, TabStrip};
 pub use tick::{Checkbox, Toggle};
 pub use tile::{TileCard, TileIntent, TileLay, TileSpec, Tiles};
-pub use toolbar::{Lay, Tool, ToolIntent, ToolItem, ToolList, Toolbar};
+pub use toolbar::{Lay, Tool, ToolIntent, ToolItem, ToolList, Toolbar, ToolbarFace};
 pub use tooltip::{Placement, Tip, Tooltip};
 pub use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec};
 pub use vector::{VectorField, VectorIntent};
@@ -250,16 +250,16 @@ impl Rect {
         self.contains_exact((f64::from(x), f64::from(y)))
     }
 
-    /// Its right edge.
+    /// Its right edge, outside it, saturated at the end of the numbers.
     #[inline]
     pub const fn right(&self) -> i64 {
-        self.x + self.w
+        self.x.saturating_add(self.w)
     }
 
-    /// Its bottom edge.
+    /// Its bottom edge, outside it, saturated at the end of the numbers.
     #[inline]
     pub const fn bottom(&self) -> i64 {
-        self.y + self.h
+        self.y.saturating_add(self.h)
     }
 
     /// Whether the point `x`, `y` (in pixels, in double, as the window gives the pointer) is
@@ -408,6 +408,33 @@ impl Rect {
     #[inline]
     pub const fn square_at_end(&self, side: i64) -> Self {
         Self::new(self.right() - side, self.centred_y(side), side, side)
+    }
+
+    /// The rectangle that bounds it and `other`, saturated at the ends of the numbers.
+    #[inline]
+    pub fn bounding(&self, other: &Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        let (right, bottom) = (
+            self.right().max(other.right()),
+            self.bottom().max(other.bottom()),
+        );
+        Self::new(x, y, right.saturating_sub(x), bottom.saturating_sub(y))
+    }
+
+    /// Its pixels, saturated; none for a rectangle with no width or no height.
+    #[inline]
+    pub fn pixels(&self) -> u64 {
+        self.w
+            .max(0)
+            .unsigned_abs()
+            .saturating_mul(self.h.max(0).unsigned_abs())
+    }
+
+    /// Its corner, its width and its height, as the canvas takes a rectangle (it lies below the
+    /// controls).
+    #[inline]
+    pub const fn numbers(&self) -> (i64, i64, i64, i64) {
+        (self.x, self.y, self.w, self.h)
     }
 
     /// The part of it inside `bounds`, if it has one.

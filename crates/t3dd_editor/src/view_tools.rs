@@ -848,6 +848,11 @@ impl ViewTools {
         self.bars[bar.index()].menus_mut()
     }
 
+    /// What is seen of the bar `bar`: its item open, lit, pressed ([`Toolbar::face`]).
+    pub(crate) fn face(&self, bar: Bar) -> t3dd_controls::widgets::ToolbarFace {
+        self.bars[bar.index()].face()
+    }
+
     /// The frame of the bar `bar` where it was last drawn, if it was.
     pub(crate) fn frame(&self, bar: Bar) -> Option<Rect> {
         self.frames[bar.index()]
@@ -1884,6 +1889,51 @@ mod tests {
         };
         assert_eq!(geometry.label, "Géométrie");
         assert_eq!(views[0], line("Rayons X", Some(false), true));
+    }
+
+    /// The fault: the editor told whether the bars changed from what it guessed of them (the item
+    /// under the pointer, the lists asked), and missed a list opened by the hover of another item
+    /// while one was open. What is seen is read from the bar itself: a move along the same item
+    /// changes nothing of it; a move to another item, its list open, changes it.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_face_of_a_bar_says_a_move_to_another_item_and_not_one_along_the_same() {
+        use crate::test_kit::text;
+        use t3dd_controls::widgets::Mods;
+        use t3dd_controls::widgets::test_kit::click;
+        let (text, look) = (text(1.0), crate::test_kit::look(1.0));
+        let setup = (&text, &look);
+        let mut tools = bars();
+        let bare = (BARE, Language::French);
+        let Some(button) = tools.item_rect(Bar::Column, setup, bare, views(false)) else {
+            panic!("the menu of the views is laid");
+        };
+        for event in click(button.middle()) {
+            tools.event(Bar::Column, event, setup, bare);
+        }
+        tools.event(
+            Bar::Column,
+            Event::Move(button.middle(), Mods::NONE),
+            setup,
+            bare,
+        );
+        let open = tools.face(Bar::Column);
+        assert_eq!(open.open, Some(views(false)), "the list of the views open");
+        // Along the same item: the same face.
+        let along = (button.x as f32 + 2.0, button.y as f32 + 2.0);
+        tools.event(Bar::Column, Event::Move(along, Mods::NONE), setup, bare);
+        assert_eq!(tools.face(Bar::Column), open);
+        // To another item: another face.
+        let other = (0..views(false))
+            .find_map(|index| tools.item_rect(Bar::Column, setup, bare, index))
+            .unwrap_or(button);
+        let (x, y) = other.middle();
+        tools.event(Bar::Column, Event::Move((x, y), Mods::NONE), setup, bare);
+        assert_ne!(
+            tools.face(Bar::Column),
+            open,
+            "another item under the pointer"
+        );
     }
 
     // It reads an aid of the tests of the controls, held only with the debug assertions.

@@ -8,10 +8,10 @@
 //!
 //! 1. reads its arguments and the settings of the machine side, and checks the measure as the
 //!    measure checks itself (its workspace, its crate, its build directory, its seed); refuses
-//!    (2) what it does not understand, and a variable of the machine side set in the
-//!    environment (the series reads its settings from its arguments and the project file of
-//!    the repository alone), before any lock, any wait and any
-//!    file written;
+//!    (2) what it does not understand, before any lock, any wait and any file written. A
+//!    variable of the machine side set in the environment is refused before, by the command and
+//!    its dry run alike (`crate::settings::refuse_machine_variables`): the series reads its
+//!    settings from its arguments and the project file of the repository alone;
 //! 2. refuses (3) a file of the series that exists already, and a folder of results git sees
 //!    (neither ignored nor outside the repository): a measure copies the tree as git sees it,
 //!    and a result there would be copied into the next one;
@@ -33,7 +33,6 @@
 //! stopped by a signal gives no status of its own: the system's, and the lock of the machine
 //! is released by the system.
 
-use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -45,7 +44,7 @@ use bench_runner::{About, MachineSettings, Reason, Session, Stop, Written, refus
 use super::{Options, Progress, ProgressEvent};
 use crate::document;
 use crate::error::{Error, Result};
-use crate::process;
+use crate::process::{self, Surroundings};
 
 /// The bench the series is: its folder under `bench/`, and its name in a result.
 const BENCH: &str = "temps-de-build";
@@ -147,19 +146,6 @@ impl SeriesOptions {
     }
 }
 
-/// Where a series takes the machine, and what runs its builds.
-pub struct Seat<'a> {
-    /// The lock of the machine: `bench_runner::machine_lock()`, but for a test, which must never
-    /// hold the machine.
-    pub lock: &'a Path,
-    /// The Cargo that runs the measured builds.
-    pub cargo: &'a OsStr,
-    /// Whether a variable is set in the environment of the series: the process's. A test gives
-    /// an empty one, so that a `T3DD_BENCH_*` variable exported on its machine does not make
-    /// the series refuse.
-    pub is_set: &'a dyn Fn(&str) -> bool,
-}
-
 /// The files of a series.
 struct Files {
     folder: PathBuf,
@@ -183,17 +169,16 @@ impl Files {
 }
 
 /// Runs the series `series` of the workspace that holds `start`, in the repository whose root
-/// is `root`, read once by the caller, on the seat `seat`; gives the file of its result. What
-/// it says goes to `progress`, and into its log.
+/// is `root`, read once by the caller, with the Cargo and the lock of the machine of `around`;
+/// gives the file of its result. What it says goes to `progress`, and into its log.
 pub fn run(
     series: &SeriesOptions,
     start: &Path,
     root: &Path,
-    seat: &Seat,
+    around: &Surroundings,
     progress: &mut Progress<'_>,
 ) -> Result<PathBuf> {
     // 1. The settings and the measure, before any lock: nothing held, nothing written.
-    refuse_bench_variables(seat.is_set)?;
     let settings = series.machine_settings()?;
     let machine_written = settings.written();
     // A refusal of the options exits with status 2 (`Error::exit_status`).
@@ -249,7 +234,7 @@ pub fn run(
     }
 
     // 3 and 4. The machine, alone and quiet.
-    let session = Session::open(root, series.trial, settings, &[], seat.lock)?;
+    let session = Session::open(root, series.trial, settings, &[], &around.machine_lock)?;
     announce(progress, "the machine is held; waiting for it to be quiet")?;
     let settled =
         session.settle_watched(&mut |look| (progress.events)(ProgressEvent::Waiting(look)))?;
@@ -267,7 +252,12 @@ pub fn run(
             lines: &mut both,
             events: &mut *progress.events,
         };
-        super::run_planned(planned, &series.measure, seat.cargo, &mut measure_progress)
+        super::run_planned(
+            planned,
+            &series.measure,
+            &around.cargo,
+            &mut measure_progress,
+        )
     };
     let run_seconds = measured.elapsed().as_secs_f64();
     let journal = bench_runner::hide_personal(&String::from_utf8_lossy(&journal));
@@ -344,32 +334,8 @@ pub fn shown_result(written: &Path, root: &Path) -> String {
         .find_map(|root| written.strip_prefix(root).ok());
     match inside {
         Some(relative) => relative.display().to_string(),
-        // The home as the system gives it too, where no variable names it (Windows).
-        None => crate::provenance::without_home(
-            &bench_runner::hide_personal(&written.display().to_string()),
-            std::env::home_dir().as_deref(),
-        ),
+        None => crate::provenance::hidden_personal(&written.display().to_string()),
     }
-}
-
-/// Refuses (2) a variable of the machine side that a series reads, set in the environment
-/// (`is_set` says whether one is): a series reads its settings from its arguments and the
-/// project file of the repository alone (`crate::settings`), and a
-/// variable would be taken for one. The message names the argument that replaces it. The
-/// variables of [`NOT_READ_BY_A_SERIES`], which a series does not read, are left alone.
-fn refuse_bench_variables(is_set: &dyn Fn(&str) -> bool) -> Result<()> {
-    let set: Vec<String> = series_machine_settings()
-        .filter(|setting| is_set(setting.variable))
-        .map(|setting| format!("{} (give the argument {})", setting.variable, setting.key))
-        .collect();
-    if set.is_empty() {
-        return Ok(());
-    }
-    Err(Error::Usage(format!(
-        "a series reads the settings of the machine from its arguments, not from the \
-         environment; unset {}",
-        set.join(", ")
-    )))
 }
 
 /// The folder the folder of the files of `series` is relative to: the folder of the call
@@ -539,8 +505,15 @@ mod variables {
 
     #[test]
     fn a_variable_of_the_machine_side_is_refused_with_its_option() {
-        assert!(refuse_bench_variables(&|_| false).is_ok());
-        let refused = refuse_bench_variables(&|name| {
+        let refuse = |is_set: &dyn Fn(&str) -> bool| {
+            crate::settings::refuse_machine_variables(
+                series_machine_settings(),
+                SERIES_COMMAND,
+                is_set,
+            )
+        };
+        assert!(refuse(&|_| false).is_ok());
+        let refused = refuse(&|name| {
             name == bench_runner::POLL.variable || name == bench_runner::COOLDOWN.variable
         });
         let Err(Error::Usage(message)) = refused else {
@@ -556,7 +529,7 @@ mod variables {
             "{message}"
         );
         for left_alone in NOT_READ_BY_A_SERIES {
-            assert!(refuse_bench_variables(&|name| name == left_alone.variable).is_ok());
+            assert!(refuse(&|name| name == left_alone.variable).is_ok());
         }
     }
 }
@@ -568,7 +541,6 @@ mod tests {
     //! never holds the machine), and each exit status provoked once.
 
     use std::fs::{File, OpenOptions};
-    use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
     use crate::build_time::Measure;
@@ -583,16 +555,15 @@ mod tests {
     fn recording_cargo(folder: &TemporaryDirectory) -> Result<PathBuf> {
         let real = process::cargo_program();
         let record = folder.path().join(RECORD);
-        let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
-            record.display(),
-            real.to_string_lossy()
-        );
-        folder.write("cargo", &script)?;
-        let cargo = folder.path().join("cargo");
-        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755))
-            .map_err(Error::io("make executable", &cargo))?;
-        Ok(cargo)
+        crate::test_support::executable_script(
+            folder,
+            "cargo",
+            &format!(
+                "printf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+                record.display(),
+                real.to_string_lossy()
+            ),
+        )
     }
 
     /// A series named `name` of the measure `measure`, its files in `results`: no wait, a
@@ -613,34 +584,25 @@ mod tests {
         })
     }
 
-    /// The lock of the machine of a test, in its folder `tools`.
-    fn machine_lock(tools: &TemporaryDirectory) -> PathBuf {
-        tools.path().join("machine.flock")
-    }
-
-    /// Runs `series` of the workspace `workspace` on the seat of the test.
+    /// Runs `series` of the workspace `workspace` in the surroundings of the test.
     fn run_in(
         series: &SeriesOptions,
         workspace: &TemporaryDirectory,
         tools: &TemporaryDirectory,
         cargo: &Path,
     ) -> Result<PathBuf> {
-        let lock = machine_lock(tools);
-        // An empty environment: a `T3DD_BENCH_*` variable exported on the machine of the test
-        // does not make the series refuse.
-        let seat = Seat {
-            lock: &lock,
-            cargo: cargo.as_os_str(),
-            is_set: &|_| false,
-        };
-        run_on(series, workspace, &seat)
+        run_on(
+            series,
+            workspace,
+            &crate::test_support::surroundings(tools, cargo, |_| false),
+        )
     }
 
-    /// Runs `series` of the workspace `workspace` on the seat `seat`.
+    /// Runs `series` of the workspace `workspace` in the surroundings `around`.
     fn run_on(
         series: &SeriesOptions,
         workspace: &TemporaryDirectory,
-        seat: &Seat,
+        around: &Surroundings,
     ) -> Result<PathBuf> {
         let mut lines = io::sink();
         let mut events = |_: ProgressEvent| {};
@@ -649,7 +611,7 @@ mod tests {
             events: &mut events,
         };
         let root = process::repository_root(workspace.path())?;
-        run(series, workspace.path(), &root, seat, &mut progress)
+        run(series, workspace.path(), &root, around, &mut progress)
     }
 
     /// Holds the lock of the machine at `lock`, as another run would.
@@ -765,7 +727,7 @@ mod tests {
 
         // 3: the lock of the machine held by another run.
         let results = TemporaryDirectory::create("series-refused-results")?;
-        let lock = machine_lock(&tools);
+        let lock = crate::test_support::machine_lock(&tools);
         let held = hold(&lock)?;
         let asked = series("s", Measure::NoChange, results.path())?;
         let locked = run_in(&asked, &workspace, &tools, &cargo);
@@ -787,18 +749,6 @@ mod tests {
             .push(("T3DD_BENCH_POLL_SECONDS", "0".to_owned()));
         let usage = run_in(&wrong, &workspace, &tools, &cargo);
         assert_eq!(status(&usage), EXIT_USAGE, "{usage:?}");
-
-        // 2: a variable of the machine side in the environment the seat gives.
-        let exported = Seat {
-            lock: &lock,
-            cargo: cargo.as_os_str(),
-            is_set: &|name| name == bench_runner::POLL.variable,
-        };
-        let from_environment = run_on(&asked, &workspace, &exported);
-        assert!(
-            matches!(&from_environment, Err(Error::Usage(message)) if message.contains("argument poll_seconds")),
-            "{from_environment:?}"
-        );
 
         // 2: what the measure refuses from its options, refused before the lock, which
         // another run holds here: no wait, and no build directory made.

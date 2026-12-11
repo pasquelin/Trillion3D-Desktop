@@ -43,7 +43,7 @@ use crate::opening::{self, Opening};
 use crate::panels::{self, Folds, Project, PropertyTexts, TreeRows};
 use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
-use crate::presenter::{self, Gpu, Presenter, ScreenOf, screen_period_ms};
+use crate::presenter::{self, Changed, Gpu, Presenter, ScreenOf, screen_period_ms};
 use crate::readout::{self, Readout};
 use crate::sample_data::PageId;
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
@@ -459,10 +459,14 @@ struct PanelsShown {
     moving: bool,
     tree: usize,
     files: (Option<u32>, bool),
-    filters: usize,
+    /// The words of each search set so far, by its place (`Editor::filters_set`).
+    filters: [u64; crate::session::SEARCH_COUNT],
     /// The levels and the subjects the log keeps.
     log_filter: (u32, u32),
     world: (u64, bool),
+    /// The edits of the world and its renames so far (`Swarm::changes`, `Swarm::renames`): what
+    /// the tree and the properties show of every entity, chosen or not.
+    edits: (u64, u64),
     /// Whether a world is being made: a task the status bar shows.
     making: bool,
     /// The steps to undo and to redo, and whether an older one was forgotten (the first row of
@@ -471,6 +475,137 @@ struct PanelsShown {
     fullscreen: bool,
     /// The parts of the scene on, which the properties show.
     parts: u32,
+}
+
+/// What changed between two [`PanelsShown`] asks painted again: the whole layer (the panels
+/// open, the full screen), or only the panels and the parts of the frame that show what
+/// changed, and the bars over the view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct ShownChange {
+    whole: bool,
+    panels: [bool; crate::session::PANEL_COUNT],
+    frame: StaleParts,
+    overlays: bool,
+}
+
+impl ShownChange {
+    /// What changed from `before` to `after`, field by field: each panel and each part of the
+    /// frame marked by what it shows (the choice: the properties, the tree and the count of the
+    /// status bar; the history: its panel, the mark of a scene not saved on the tab and in the
+    /// header; a search: its panel; a world being made: what it greys).
+    fn of(before: &PanelsShown, after: &PanelsShown) -> Self {
+        // Every field named, none left out: a field added to what the panels show does not build
+        // until it says what it paints again.
+        let PanelsShown {
+            chosen,
+            panels,
+            moving,
+            tree,
+            files,
+            filters,
+            log_filter,
+            world,
+            edits,
+            making,
+            history,
+            fullscreen,
+            parts,
+        } = after;
+        let mut change = Self::default();
+        if before.panels != *panels || before.fullscreen != *fullscreen {
+            change.whole = true;
+            return change;
+        }
+        let mut mark = |panel: PanelId| change.panels[panel.index()] = true;
+        if before.chosen != *chosen {
+            mark(PanelId::Properties);
+            mark(PanelId::SceneTree);
+            change.frame.mark(Part::Status);
+            change.overlays = true;
+        }
+        if before.tree != *tree {
+            mark(PanelId::SceneTree);
+        }
+        if before.files != *files {
+            mark(PanelId::Files);
+        }
+        for ((was, is), panel) in before.filters.iter().zip(filters).zip(crate::ui::SEARCHES) {
+            if was != is {
+                mark(panel);
+            }
+        }
+        if before.log_filter != *log_filter {
+            mark(PanelId::Log);
+        }
+        if before.parts != *parts {
+            mark(PanelId::Properties);
+        }
+        if before.history != *history {
+            mark(PanelId::History);
+            change.frame.mark(Part::Document);
+            change.frame.mark(Part::Header);
+        }
+        if before.world != *world {
+            // The properties show the counts of the world while nothing is chosen.
+            mark(PanelId::SceneTree);
+            mark(PanelId::Properties);
+            change.frame.mark(Part::Status);
+            change.overlays = true;
+        }
+        if before.edits != *edits {
+            // A name, an eye, a colour of any entity: the rows of the tree and the properties.
+            mark(PanelId::SceneTree);
+            mark(PanelId::Properties);
+        }
+        if before.making != *making {
+            for panel in [
+                PanelId::History,
+                PanelId::Palette,
+                PanelId::SceneTree,
+                PanelId::Properties,
+            ] {
+                mark(panel);
+            }
+            change.frame.mark(Part::Status);
+            change.overlays = true;
+        }
+        if before.moving != *moving {
+            change.overlays = true;
+        }
+        change
+    }
+}
+
+/// What the panels of `session` show, compared before and after a boundary.
+///
+/// Cost: one read of the entity chosen and a few copies. No allocation.
+fn shown_of(session: &mut Session) -> PanelsShown {
+    let editor = &session.editor;
+    let chosen = editor
+        .chosen
+        .and_then(|entity| session.swarm.read(entity))
+        .map(|values| {
+            (
+                values.position.at.to_array(),
+                values.tint,
+                values.visibility.shown,
+            )
+        });
+    PanelsShown {
+        chosen: (editor.chosen, chosen),
+        panels: editor.panels,
+        moving: editor.moving,
+        tree: editor.tree_first,
+        files: (editor.folder, editor.descending),
+        filters: editor.filters_set,
+        log_filter: (editor.log_levels, editor.log_topics),
+        world: (session.swarm.entities(), session.swarm.paused()),
+        edits: (session.swarm.changes(), session.swarm.renames()),
+        making: editor.making.is_some(),
+        history: (editor.history.depths(), editor.history.trimmed()),
+        fullscreen: editor.fullscreen,
+        parts: editor.parts,
+    }
 }
 
 /// A world being made on a thread of its own: its boxes, the handles of the entities it
@@ -558,6 +693,172 @@ impl ViewKept {
     }
 }
 
+/// A part of the layer painted again alone, when only what it shows changed: the header (with
+/// the band kept free over it), the two rails, the status bar, the document (its band of tabs and
+/// the room of the view), or the zone of a panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Header,
+    Rails,
+    Status,
+    Document,
+    Zone(PanelZone),
+}
+
+impl Part {
+    /// Fixed (structure): the parts of the layer: four, and the zones of the panels.
+    const COUNT: usize = Self::FRAME.len() + crate::session::ZONE_COUNT;
+
+    /// Fixed (structure): the parts of the frame, before the zones of the panels, in their order.
+    const FRAME: [Self; 4] = [Self::Header, Self::Rails, Self::Status, Self::Document];
+
+    /// Its place among [`Self::COUNT`]: the parts of the frame first, then the zones.
+    fn rank(self) -> usize {
+        match self {
+            Self::Zone(zone) => {
+                Self::FRAME.len()
+                    + PanelZone::ALL
+                        .iter()
+                        .position(|one| *one == zone)
+                        .unwrap_or_default()
+            }
+            frame => Self::FRAME
+                .iter()
+                .position(|one| *one == frame)
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The part of rank `rank`.
+    fn of_rank(rank: usize) -> Option<Self> {
+        Self::FRAME.get(rank).copied().or_else(|| {
+            PanelZone::ALL
+                .get(rank.checked_sub(Self::FRAME.len())?)
+                .copied()
+                .map(Self::Zone)
+        })
+    }
+
+    /// Where it lies in the layer of `zones`, `width` pixels wide, the scene shown or not
+    /// (`scene`): one rectangle, or two for the rails; the document, its band of tabs, and the
+    /// room of the view only while the scene is not shown in it (the view lies over it then, never
+    /// painted nor sent with the band); none for a zone no panel is shown in.
+    fn rects(self, zones: &Zones, width: u32, scene: bool) -> [Option<Rect>; PART_ROOMS] {
+        match self {
+            // The band kept free over the header, painted with it.
+            Self::Header => [
+                Some(Rect::new(
+                    0,
+                    0,
+                    i64::from(width),
+                    zones.header.y + zones.header.h,
+                )),
+                None,
+            ],
+            Self::Rails => [Some(zones.left_rail), Some(zones.right_rail)],
+            Self::Status => [Some(zones.status), None],
+            // The band of tabs alone: the room of the view is the document's only while the scene
+            // is not shown in it.
+            Self::Document => [
+                Some(crate::documents::tabs_band(zones.document, zones.view)),
+                (!scene).then_some(zones.view),
+            ],
+            Self::Zone(zone) => [zones.of(zone), None],
+        }
+    }
+}
+
+/// Fixed (structure): the rectangles a part of the layer lies in, at most: two, the rails (and the
+/// band of tabs with the room of the view, the scene not shown).
+const PART_ROOMS: usize = 2;
+
+/// The parts of the layer to paint again alone, one bit each by their rank.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct StaleParts(u32);
+
+impl StaleParts {
+    /// `part` is to be painted again.
+    fn mark(&mut self, part: Part) {
+        self.0 |= 1 << part.rank();
+    }
+
+    /// Whether no part is.
+    fn none(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Whether `part` is.
+    fn has(self, part: Part) -> bool {
+        self.0 & (1 << part.rank()) != 0
+    }
+
+    /// The parts to paint again, in their order.
+    fn parts(self) -> impl Iterator<Item = Part> {
+        (0..Part::COUNT)
+            .filter(move |rank| self.0 & (1 << rank) != 0)
+            .filter_map(Part::of_rank)
+    }
+}
+
+/// What the bars of tools and the mark of the axes over the view hang on, besides what draws the
+/// view again: what the editor holds, the language, the density. The same, and nothing told them
+/// to change, they are left as the image holds them.
+type OverlayKey = (view_tools::Held, Language, f64);
+
+/// What each bar of tools over the view shows of itself ([`widgets::Toolbar::face`]: its item
+/// open, lit, pressed). A move of the pointer that changes none of it draws the bars, and the view
+/// under them, not again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BarsLit([widgets::ToolbarFace; view_tools::Bar::ALL.len()]);
+
+impl BarsLit {
+    /// What the bars of `running` show of the pointer now, read from the bars themselves.
+    fn of(running: &Running) -> Self {
+        Self(view_tools::Bar::ALL.map(|bar| running.tools.face(bar)))
+    }
+}
+
+/// The moves of the pointer of a continuous gesture (the camera turned, an entity moved along an
+/// axis) since the last image: only the last point is kept, played as one call when the image is
+/// composed, at the release and when the application is left, never one call per move
+/// (docs/design/editeur.md §6, pas 1).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct GestureMoves {
+    to: Option<(f64, f64)>,
+}
+
+impl GestureMoves {
+    /// The pointer of the gesture moved to `at`; `played`, the point played last, if known:
+    /// whether an image is asked for it (a pointer back where it was played last asks none, the
+    /// move waiting undone).
+    fn moved(&mut self, at: (f64, f64), played: Option<(f64, f64)>) -> bool {
+        self.to = Some(at);
+        played != Some(at)
+    }
+
+    /// The point to play now, if the pointer moved since the last one played.
+    fn take(&mut self) -> Option<(f64, f64)> {
+        self.to.take()
+    }
+
+    /// A gesture of its own begins: no move of one before is played for it.
+    fn start(&mut self) {
+        self.to = None;
+    }
+}
+
+/// The rectangles an image sent, as the journal writes them: the whole image, or their count.
+struct SentAreas(Option<usize>);
+
+impl core::fmt::Display for SentAreas {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.0 {
+            None => write!(f, "the whole image"),
+            Some(count) => write!(f, "{count} rectangles"),
+        }
+    }
+}
+
 /// The open window and what draws into it. The presenter is first, so that the surface ends
 /// before the window it is attached to.
 struct Running {
@@ -569,7 +870,23 @@ struct Running {
     /// The layer the images are copied from: the frame and the panels, painted again when what
     /// they show changed.
     layer: Canvas,
+    /// Whether the layer is to be painted again whole; else the parts of it to paint again alone.
     layer_stale: bool,
+    stale_parts: StaleParts,
+    /// Whether the bars of tools and the mark of the axes over the view are to be drawn again
+    /// (something told the bars), and what they were drawn for last.
+    overlays_stale: bool,
+    overlays_key: Option<OverlayKey>,
+    /// The last point the pointer of the gesture under way (the camera turned, an entity moved
+    /// along an axis) moved to since the last image: played as one call when the image is
+    /// composed, never one call per move (docs/design/editeur.md §6, pas 1).
+    gesture_to: GestureMoves,
+    /// What the image composed changes of the one before, with what the images composed and not
+    /// handed over changed (sent with the next one); emptied once an image is handed over. Kept
+    /// from one image to the next, written in place: its room is never copied.
+    changed: Changed,
+    /// The parts of the layer the image composed painted again, written in place as `changed`.
+    painted: Changed,
     /// The image composed: the layer, then the view and its bars drawn over it.
     frame: Canvas,
     /// What the image composed holds from one image to the next: the layer everywhere but under
@@ -1137,11 +1454,57 @@ impl Running {
         if gesture.flies(button) {
             self.flight.hold(button);
         }
+        // A gesture of its own: no move of one before is played for it.
+        self.gesture_to.start();
         self.drag = Some(Drag::Camera(button, gesture, at));
     }
 
-    /// `button` went up: the gesture of the camera it held ends, the flight it held too.
+    /// Plays the moves of the pointer of the gesture under way since the last image, if it moved:
+    /// one call, to its last point (the camera turned by the whole way, or the entity placed
+    /// there), never one call per move (docs/design/editeur.md §6). At each image, before its
+    /// boundary, and before the gesture ends.
+    fn play_gesture_moves(&mut self) {
+        let Some(at) = self.gesture_to.take() else {
+            return;
+        };
+        match self.drag {
+            Some(Drag::Camera(button, gesture, from)) => {
+                if at == from {
+                    return;
+                }
+                self.drag = Some(Drag::Camera(button, gesture, at));
+                let sizes = (self.scale(), self.zones.view.h as f64);
+                let moved = (at.0 - from.0, at.1 - from.1);
+                let rules = self.session.settings.followed().navigation.now();
+                let camera = &self.session.editor.camera;
+                let most = self.travel_most();
+                let action = gesture
+                    .action(moved, sizes, camera, rules)
+                    .within_travel(most);
+                self.camera_moved = true;
+                self.call_step(action, Source::Mouse);
+            }
+            Some(Drag::Axis {
+                entity,
+                axis,
+                from,
+                grab,
+            }) => {
+                // A held axis does not follow its handle.
+                if !self.axis_held(entity, axis)
+                    && let Some(point) = self.axis_point((axis, from, grab), at)
+                {
+                    self.call_step(Action::Place(entity, point), Source::Mouse);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `button` went up: the gesture of the camera it held ends, the flight it held too; the last
+    /// moves of the pointer played first.
     fn end_camera(&mut self, button: ViewButton) {
+        self.play_gesture_moves();
         self.flight.let_go(button);
         if matches!(self.drag, Some(Drag::Camera(held, ..)) if held == button) {
             self.drag = None;
@@ -1762,12 +2125,10 @@ impl Running {
             .following(|panel| editor.open(panel), editor.maximized());
         // Its count of lines changed by a command: the log keeps the newest that fit.
         self.log.follow(self.session.settings.editor());
-        // A turn of the camera changes the view alone: the panels are painted again only when
-        // what they show changed.
-        let log_shown = self.session.editor.open(PanelId::Log);
-        if self.shown_by_panels() != before || (log_shown && self.log.version != self.log_painted) {
-            self.layer_stale = true;
-        }
+        // A turn of the camera changes the view alone. Only what shows what changed is painted
+        // again: the layer whole only for the panels open or the full screen.
+        let after = self.shown_by_panels();
+        self.repaint_shown(&ShownChange::of(&before, &after));
         let editor = &mut self.session.editor;
         if editor.closing {
             event_loop.exit();
@@ -1997,6 +2358,7 @@ impl Running {
         self.kept_versions = versions;
         let depth = usize::try_from(followed.history.now().depth).unwrap_or(usize::MAX);
         let assumed = crate::presenter::period_at(followed.present.now().assumed_rate_hz);
+        let changed_most = followed.present.now().changed_rects_most;
         if self.session.editor.history.set_depth(depth) {
             self.layer_stale = true;
             self.woken = true;
@@ -2005,6 +2367,8 @@ impl Running {
             self.events
                 .fact(format_args!("the rate of the steps: {message}"));
         }
+        // The presenters made from now on take the rectangles they send at most as written now.
+        self.gpu.set_changed_most(changed_most);
         if assumed.to_bits() == self.gpu.assumed_period_ms.to_bits() {
             return;
         }
@@ -2048,6 +2412,7 @@ impl Running {
         self.view_kept.forget();
         self.take_speeds();
         self.tools.relay();
+        self.overlays_stale = true;
         if let Some(picker) = self.picker.as_mut() {
             picker.pane.stale = true;
         }
@@ -2072,6 +2437,7 @@ impl Running {
     fn take_speeds(&mut self) {
         let speeds =
             crate::view_tools::Speeds::of(self.session.settings.followed().navigation.now());
+        self.overlays_stale = true;
         if let Some(start) = self.tools.follow_speeds(speeds) {
             self.session.editor.camera.set_speed(start as f32);
         }
@@ -2780,6 +3146,7 @@ impl Running {
                 let ask = self
                     .tools
                     .event_surface(bar, (level, event), &look, (state, size));
+                self.overlays_stale = true;
                 self.play_tools(ask);
             }
             Some(Owner::Project) => {
@@ -3495,8 +3862,7 @@ impl Running {
         // Drawn again only when what it shows changed: a pointer moving over it at rest repaints
         // nothing.
         if changed {
-            self.layer_stale = true;
-            self.woken = true;
+            self.stale_hit(Hit::Bar(place));
         }
     }
 
@@ -3547,8 +3913,7 @@ impl Running {
         self.take_log_bar(intent);
         // Drawn again only when what it shows changed.
         if changed {
-            self.layer_stale = true;
-            self.woken = true;
+            self.stale_hit(Hit::LogBar);
         }
     }
 
@@ -3604,6 +3969,7 @@ impl Running {
         let was_asked = self.tools.asked(bar);
         let ask = self.tools.event(bar, event, setup, state);
         let asked = self.tools.asked(bar);
+        self.overlays_stale = true;
         self.play_tools(ask);
         if !asked && matches!(event, widgets::Event::Up(..)) {
             self.focus = None;
@@ -3634,7 +4000,15 @@ impl Running {
         let wanted = |owner: Owner| only.is_none_or(|only| only == owner);
         for bar in view_tools::Bar::ALL {
             if wanted(Owner::Tools(bar)) {
-                self.tools.menus_mut(bar).for_each(&mut *visit);
+                // A bar over the view shows of its menus only whether each is open: drawn again
+                // only when a visit opened or closed one, never for a visit that reads them.
+                let mut opened_or_closed = false;
+                self.tools.menus_mut(bar).for_each(|menu| {
+                    let open = menu.is_open();
+                    visit(menu);
+                    opened_or_closed |= menu.is_open() != open;
+                });
+                self.overlays_stale |= opened_or_closed;
             }
         }
         if wanted(Owner::LogBar) {
@@ -3704,6 +4078,8 @@ impl Running {
     /// editeur.md`, « Fermeture »): what a control opened over the content closes, as the menus
     /// of the application do; what was typed in a field stays.
     fn leave(&mut self) {
+        // The moves of a gesture not yet played are played before it ends.
+        self.play_gesture_moves();
         // A drag under way ends there, the button's release may never come: a handle lets go
         // where it is, an axis dragged puts its entity back, a control held is let go.
         match self.drag.take() {
@@ -4053,6 +4429,10 @@ impl Running {
         };
         let result = paint_panel(&mut paint, rect, panel, &mut sources);
         pane.present(&mut self.gpu)?;
+        // The log painted in its own window is painted: the loop does not ask it again.
+        if panel == PanelId::Log {
+            self.log_painted = self.log.version;
+        }
         result
     }
 
@@ -4401,31 +4781,7 @@ impl Running {
     /// the choice, the panels, the tool, the tree, the files, the searches, the world, the
     /// history, the pause, the full screen.
     fn shown_by_panels(&mut self) -> PanelsShown {
-        let editor = &self.session.editor;
-        let chosen = editor
-            .chosen
-            .and_then(|entity| self.session.swarm.read(entity))
-            .map(|values| {
-                (
-                    values.position.at.to_array(),
-                    values.tint,
-                    values.visibility.shown,
-                )
-            });
-        PanelsShown {
-            chosen: (editor.chosen, chosen),
-            panels: editor.panels,
-            moving: editor.moving,
-            tree: editor.tree_first,
-            files: (editor.folder, editor.descending),
-            filters: editor.filters.iter().map(String::len).sum(),
-            log_filter: (editor.log_levels, editor.log_topics),
-            world: (self.session.swarm.entities(), self.session.swarm.paused()),
-            making: self.session.editor.making.is_some(),
-            history: (editor.history.depths(), editor.history.trimmed()),
-            fullscreen: editor.fullscreen,
-            parts: editor.parts,
-        }
+        shown_of(&mut self.session)
     }
 
     /// Starts making a world of the entities that do not move and `boxes` boxes in its swarm, on
@@ -4551,6 +4907,8 @@ impl Running {
         let camera = self.session.editor.camera;
         let ray = space::ray_through(&camera, view, at);
         let grab = space::along_axis(&ray, from, space::AXIS_DIRECTIONS[axis])?;
+        // A gesture of its own: no move of one before is played for it.
+        self.gesture_to.start();
         Some(Drag::Axis {
             entity,
             axis,
@@ -4698,8 +5056,7 @@ impl Running {
             );
         }
         if self.inputs.tree != before || intent != widgets::TreeIntent::None {
-            self.layer_stale = true;
-            self.woken = true;
+            self.stale_panel(PanelId::SceneTree);
         }
         match intent {
             // The root stands for the scene: its chevron folds it, a press on it chooses nothing.
@@ -4882,8 +5239,7 @@ impl Running {
         }
         let used = panels::browser_took(self.inputs.folders != before, intent);
         if used {
-            self.layer_stale = true;
-            self.woken = true;
+            self.stale_panel(PanelId::Files);
         }
         used
     }
@@ -4918,8 +5274,7 @@ impl Running {
         }
         let used = panels::browser_took(self.inputs.files_list != before, intent);
         if used {
-            self.layer_stale = true;
-            self.woken = true;
+            self.stale_panel(PanelId::Files);
         }
         used
     }
@@ -4937,11 +5292,11 @@ impl Running {
             .inputs
             .crumbs
             .event(event, (&self.text, &self.inputs.look), rect, &items);
+        let chosen_last = intent == Intent::Chosen(items.len() - 1);
         if self.inputs.crumbs != before {
-            self.layer_stale = true;
-            self.woken = true;
+            self.stale_panel(PanelId::Files);
         }
-        if intent == Intent::Chosen(items.len() - 1) {
+        if chosen_last {
             if let Some(bar) = self.inputs.bars.get_mut(usize::from(panels::BAR_FILES)) {
                 bar.clear_query();
             }
@@ -5025,15 +5380,12 @@ impl Running {
                     self.naming = self.session.editor.chosen;
                 }
                 let intent = field.event(event, rect, &self.inputs.look, &self.text);
-                self.layer_stale = true;
-                self.woken = true;
                 // The name kept names again the entity it was typed for, by its command: one step
                 // of undo; an empty name is refused, and the field shows the name the entity keeps.
-                if intent == Intent::Submitted
-                    && field.changed()
-                    && let Some(entity) = self.naming
-                {
-                    let name = field.text().to_owned();
+                let kept = (intent == Intent::Submitted && field.changed())
+                    .then(|| field.text().to_owned());
+                self.stale_hit(focus);
+                if let (Some(name), Some(entity)) = (kept, self.naming) {
                     self.name_entity(entity, name);
                 }
                 return true;
@@ -5045,8 +5397,7 @@ impl Running {
                     return false;
                 };
                 let intent = field.event_field(event, rect, &self.inputs.look, &self.text);
-                self.layer_stale = true;
-                self.woken = true;
+                self.stale_hit(focus);
                 // Its value typed while its picker is open: the picker shows it.
                 if let Some(picker) = self.picker.as_mut()
                     && intent != widgets::ColorIntent::None
@@ -5107,8 +5458,7 @@ impl Running {
                 );
                 let used = self.inputs.files_tiles != before || intent != widgets::TileIntent::None;
                 if used {
-                    self.layer_stale = true;
-                    self.woken = true;
+                    self.stale_hit(focus);
                 }
                 return used;
             }
@@ -5119,8 +5469,7 @@ impl Running {
                     (place, self.language),
                     (event, rect),
                 );
-                self.layer_stale = true;
-                self.woken = true;
+                self.stale_hit(focus);
                 return true;
             }
             Hit::List(place) => {
@@ -5186,8 +5535,7 @@ impl Running {
                 let changed =
                     panels::library_column_event(&mut self.inputs, (place, rect), event, language);
                 if changed {
-                    self.layer_stale = true;
-                    self.woken = true;
+                    self.stale_hit(focus);
                 }
                 return changed || event.is_pointer();
             }
@@ -5196,8 +5544,7 @@ impl Running {
             }
             _ => return false,
         };
-        self.layer_stale = true;
-        self.woken = true;
+        self.stale_hit(focus);
         if let (Hit::Search(index), Intent::Edited | Intent::Reverted) = (focus, intent) {
             let words = self
                 .inputs
@@ -5315,8 +5662,7 @@ impl Running {
             return false;
         };
         if redrawn {
-            self.layer_stale = true;
-            self.woken = true;
+            self.stale_hit(Hit::Vector(place));
         }
         let live = self.inputs.vector_live(place);
         let Some(entity) = self.session.editor.chosen.filter(|_| live) else {
@@ -5491,8 +5837,11 @@ impl Running {
     fn hover(&mut self) {
         let under = self.cursor.and_then(|at| self.ui.at(at));
         if under != self.ui.hovered {
-            self.ui.hovered = under;
-            self.layer_stale = true;
+            // Only what shows the piece left and the piece under the pointer is drawn again.
+            let left = std::mem::replace(&mut self.ui.hovered, under);
+            for hit in [left, under].into_iter().flatten() {
+                self.stale_hit(hit);
+            }
             self.woken = true;
         }
         self.follow_pointer();
@@ -5559,6 +5908,7 @@ impl Running {
             let state = (view_tools::Held::of(&self.session.editor), self.language);
             let setup = (&self.text, &self.inputs.look);
             let _ = self.tools.event(bar, lost, setup, state);
+            self.overlays_stale = true;
             self.tool_tip = None;
         }
         self.light_axis(None);
@@ -5852,39 +6202,202 @@ impl Running {
     }
 
     /// Takes the layer into the image composed, but the rectangle `hole` the view lays its own
-    /// pixels on: whole once the layer was `repainted`, the hole moved or the image changed size;
-    /// else only under the readout (in the header and the status bar), the one thing drawn over
-    /// the layer outside the view, which the image keeps from one image to the next, and only once
-    /// its words changed. Cost: a copy of the window once, then of two bands when the words of the
-    /// readout changed, else none.
-    fn take_layer(&mut self, repainted: bool, hole: Option<Rect>) {
+    /// pixels on: whole once the layer was painted whole (`painted`), the hole moved or the image
+    /// changed size; else only the parts of it painted again alone, and the bands of the readout
+    /// (in the header and the status bar), the one thing drawn over the layer outside the view,
+    /// which the image keeps from one image to the next, once its words changed. What it writes is
+    /// added to `self.changed`, in place. Whether the image held the hole, and what the view laid
+    /// in it, already.
+    ///
+    /// Cost: a copy of the window once, then of the parts painted again and of two bands when the
+    /// words of the readout changed, else none. No allocation.
+    fn take_layer(&mut self, hole: Option<Rect>) -> bool {
+        let _zone = t3dd_profiling::cpu_zone!("editor.image.layer_taken");
         let size = (self.layer.width(), self.layer.height());
-        let holds = !repainted
-            && self.frame_holds == Some(hole)
-            && (self.frame.width(), self.frame.height()) == size;
-        let area = hole.map(|view| (view.x, view.y, view.w, view.h));
-        if !holds {
+        let held =
+            self.frame_holds == Some(hole) && (self.frame.width(), self.frame.height()) == size;
+        let area = hole.map(|view| view.numbers());
+        let width = i64::from(size.0);
+        if !held || self.painted.is_whole() {
             self.frame
-                .copy_rows_around(&self.layer, (0, i64::from(size.1)), area);
+                .copy_around(&self.layer, (0, 0, width, i64::from(size.1)), area);
             // Its words written again over the whole layer taken.
             self.readout.changed = true;
-        } else if self.readout.changed {
-            // Only the bands of the readout whose words changed; else the image keeps them.
-            for at in [self.readout.place, self.readout.status_place] {
-                self.frame
-                    .copy_rows_around(&self.layer, (at.y, at.y + at.height), area);
+            self.changed.set_whole();
+        } else {
+            let readout = [self.readout.place, self.readout.status_place];
+            for part in self.painted.areas() {
+                self.frame.copy_around(&self.layer, part.numbers(), area);
+                self.changed.add(*part);
+                // A part under the readout took its words away: they are written again.
+                if readout
+                    .iter()
+                    .any(|at| at.y < part.bottom() && part.y < at.y + at.height)
+                {
+                    self.readout.changed = true;
+                }
+            }
+            if self.readout.changed {
+                // Only the bands of the readout whose words changed; else the image keeps them.
+                for at in readout {
+                    let band = Rect::new(0, at.y, width, at.height);
+                    self.frame.copy_around(&self.layer, band.numbers(), area);
+                    self.changed.add(band);
+                }
             }
         }
         self.frame_holds = Some(hole);
+        held
     }
 
-    /// Paints the layer again, whole: the frame, the rails, the panels, the band of tabs.
+    /// Marks to paint again what `change` names: the layer whole, or each panel open that shows
+    /// what changed (in its zone or its window of its own), the parts of the frame and the bars
+    /// over the view.
+    fn repaint_shown(&mut self, change: &ShownChange) {
+        if change.whole {
+            self.layer_stale = true;
+            return;
+        }
+        for panel in PanelId::ALL {
+            if change.panels[panel.index()] && self.session.editor.open(panel) {
+                self.stale_panel(panel);
+            }
+        }
+        for part in change.frame.parts() {
+            self.stale_parts.mark(part);
+        }
+        self.overlays_stale |= change.overlays;
+    }
+
+    /// While an event of a panel in a window of its own is given, its window is to be drawn
+    /// again: true. False in the main window.
+    fn mark_apart(&mut self) -> bool {
+        let Some(panel) = self.apart else {
+            return false;
+        };
+        if let Some(detached) = self.detached.iter_mut().find(|one| one.panel == panel) {
+            detached.pane.stale = true;
+        }
+        self.woken = true;
+        true
+    }
+
+    /// What shows `hit` is to be drawn again, and that alone: the part of the layer it lies in;
+    /// the readout, or the bars over the view, which are drawn over the layer; the whole layer
+    /// when it lies in no part (a handle between the zones). Nothing for a piece no longer drawn.
+    fn stale_hit(&mut self, hit: Hit) {
+        if self.mark_apart() {
+            return;
+        }
+        self.woken = true;
+        if hit == Hit::Readout {
+            self.readout.changed = true;
+            return;
+        }
+        let Some(rect) = self.ui.rect_of(hit) else {
+            return;
+        };
+        if let Some(part) = self.part_holding(rect) {
+            self.stale_parts.mark(part);
+        } else if self.inputs.documents.scene_shown() && rect.within(&self.zones.view) {
+            self.overlays_stale = true;
+        } else {
+            self.layer_stale = true;
+        }
+    }
+
+    /// The panel `panel` is to be drawn again, and that alone: the zone it is shown in, or its
+    /// window of its own; the whole layer when it is shown nowhere the editor knows.
+    fn stale_panel(&mut self, panel: PanelId) {
+        if self.mark_apart() {
+            return;
+        }
+        let editor = &self.session.editor;
+        let zone = editor.layout.zone(panel);
+        if editor.open_in(zone) == Some(panel) && self.zones.of(zone).is_some() {
+            self.stale_parts.mark(Part::Zone(zone));
+            self.woken = true;
+        } else if let Some(detached) = self.detached.iter_mut().find(|one| one.panel == panel) {
+            detached.pane.stale = true;
+            self.woken = true;
+        }
+        // Open but shown nowhere (its zone without room): nothing of it is seen, nothing painted.
+    }
+
+    /// The log, shown in the main window or in its own, painted again when a line was written in it
+    /// since it was painted last (a call refused at once writes its line with no boundary): its
+    /// zone alone ([`Self::stale_panel`]). At each image, before the layer is painted.
+    fn follow_log(&mut self) {
+        if log_to_paint(
+            self.session.editor.open(PanelId::Log),
+            self.log.version,
+            self.log_painted,
+        ) {
+            self.stale_panel(PanelId::Log);
+        }
+    }
+
+    /// The part of the layer that holds the whole of `rect`, if one does; the document only while
+    /// the scene is not shown in it (the view then lies over its room).
+    fn part_holding(&self, rect: Rect) -> Option<Part> {
+        let width = self.layer.width();
+        let scene = self.inputs.documents.scene_shown();
+        (0..Part::COUNT).filter_map(Part::of_rank).find(|part| {
+            part.rects(&self.zones, width, scene)
+                .into_iter()
+                .flatten()
+                .any(|room| rect.within(&room))
+        })
+    }
+
+    /// The layer just painted by parts, against the same layer painted whole: an error naming the
+    /// first pixel that differs. The layer painted whole is kept. For the self-test only: it paints
+    /// the layer twice, and allocates a layer more.
+    fn parts_paint_as_whole(&mut self) -> Result<(), String> {
+        let by_parts = std::mem::take(&mut self.layer);
+        // What the parts painted is what the image takes: the second painting does not change it.
+        let painted = self.painted;
+        self.layer_stale = true;
+        self.paint_layer()?;
+        self.painted = painted;
+        let width = by_parts.width().max(1) as usize;
+        match by_parts
+            .pixels()
+            .iter()
+            .zip(self.layer.pixels())
+            .position(|(part, whole)| part != whole)
+        {
+            None if by_parts.pixels().len() == self.layer.pixels().len() => Ok(()),
+            at => Err(format!(
+                "self-test: the layer painted by parts differs from the layer painted whole, at \
+                 pixel {:?}",
+                at.map(|at| (at % width, at / width))
+            )),
+        }
+    }
+
+    /// Paints the layer again: whole (the frame, the rails, the panels, the band of tabs), or only
+    /// the parts of it stale, each on its own ground, its pieces noted again, and the handles
+    /// between the zones that lie over them; a panel carried over the rails paints it whole. What
+    /// it painted is in `painted`.
     fn paint_layer(&mut self) -> Result<(), String> {
+        let _zone = t3dd_profiling::cpu_zone!("editor.image.layer");
         let (width, height) = (
             self.presenter.extent().width,
             self.presenter.extent().height,
         );
-        self.ui.begin_under();
+        let carried = match self.drag {
+            Some(Drag::Rail(panel, held)) if held.carried => Some(shell::Carried {
+                panel,
+                aim: held.aim,
+            }),
+            _ => None,
+        };
+        let whole = self.layer_stale
+            || carried.is_some()
+            || (self.layer.width(), self.layer.height()) != (width, height);
+        let parts = std::mem::take(&mut self.stale_parts);
+        self.painted.clear();
         let scale = self.scale();
         self.inputs.look = self.chart();
         let zones = self.zones;
@@ -5899,8 +6412,24 @@ impl Running {
                 scene_tip: String::new(),
             },
         );
-        // Sized and grounded whole at once: a larger size is written once, never cleared first.
-        widgets::Ground::window_sized(&mut self.layer, &self.inputs.look, (width, height));
+        // Each part painted again, and where: its rooms, which take their ground again.
+        let scene = self.inputs.documents.scene_shown();
+        let paints = |part: Part| whole || parts.has(part);
+        let rooms = |part: Part| part.rects(&zones, width, scene);
+        if whole {
+            self.ui.begin_under();
+            // Sized and grounded whole at once: a larger size is written once, never cleared first.
+            widgets::Ground::window_sized(&mut self.layer, &self.inputs.look, (width, height));
+            self.painted.set_whole();
+        } else {
+            for part in parts.parts() {
+                for room in rooms(part).into_iter().flatten() {
+                    self.ui.begin_under_within(room);
+                    widgets::Ground::window(&mut self.layer, &self.inputs.look, room);
+                    self.painted.add(room);
+                }
+            }
+        }
         let state = FrameState {
             editor: &self.session.editor,
             project: &self.project.name,
@@ -5915,41 +6444,63 @@ impl Running {
             ui: &mut self.ui,
             inputs: &mut self.inputs,
         };
-        self.readout.place = shell::header(&mut paint, zones.header, &state);
-        // In full screen, the band kept free over the header, black or of its ground.
-        if zones.header.y > 0 {
-            let fill = match self.system_buttons.settings().band_fill {
-                system_buttons::BandFill::Black => theme::chart().menu_band,
-                system_buttons::BandFill::Header => paint.inputs.look.chassis,
-            };
-            widgets::Ground::flat(
-                paint.canvas,
-                Rect::new(0, 0, i64::from(width), zones.header.y),
-                fill,
-            );
+        // The pieces each part notes are cut to its rooms: a part painted again alone forgets
+        // all of its own, and the list of the pieces never grows.
+        if paints(Part::Header) {
+            self.readout.place = paint.within_rooms(&rooms(Part::Header), |paint| {
+                shell::header(paint, zones.header, &state)
+            });
+            // In full screen, the band kept free over the header, black or of its ground.
+            if zones.header.y > 0 {
+                let fill = match self.system_buttons.settings().band_fill {
+                    system_buttons::BandFill::Black => theme::chart().menu_band,
+                    system_buttons::BandFill::Header => paint.inputs.look.chassis,
+                };
+                widgets::Ground::flat(
+                    paint.canvas,
+                    widgets::Rect::new(0, 0, i64::from(width), zones.header.y),
+                    fill,
+                );
+            }
         }
-        let carried = match self.drag {
-            Some(Drag::Rail(panel, held)) if held.carried => Some(shell::Carried {
-                panel,
-                aim: held.aim,
-            }),
-            _ => None,
-        };
-        shell::rails(
-            &mut paint,
-            (zones.left_rail, zones.right_rail),
-            &self.session.editor,
-            carried,
-        );
-        self.readout.status_place = shell::status(&mut paint, zones.status, &state);
-        crate::documents::paint(
-            &mut paint,
-            (zones.document, zones.view),
-            state.editor.history.unsaved(),
-        );
+        if paints(Part::Rails) {
+            paint.within_rooms(&rooms(Part::Rails), |paint| {
+                shell::rails(
+                    paint,
+                    (zones.left_rail, zones.right_rail),
+                    &self.session.editor,
+                    carried,
+                );
+            });
+        }
+        if paints(Part::Status) {
+            self.readout.status_place = paint.within_rooms(&rooms(Part::Status), |paint| {
+                shell::status(paint, zones.status, &state)
+            });
+        }
+        if paints(Part::Document) {
+            paint.within_rooms(&rooms(Part::Document), |paint| {
+                crate::documents::paint(
+                    paint,
+                    (zones.document, zones.view),
+                    state.editor.history.unsaved(),
+                );
+            });
+        }
         // Each zone shown draws the panel open in it, wherever the layout put it.
         let editor = &self.session.editor;
-        let shown = PanelZone::ALL.map(|zone| Some((zones.of(zone)?, editor.open_in(zone)?)));
+        let shown = PanelZone::ALL.map(|zone| {
+            if !paints(Part::Zone(zone)) {
+                return None;
+            }
+            Some((zone, zones.of(zone)?, editor.open_in(zone)?))
+        });
+        // The log is painted with the layer whole, or with its zone.
+        let log_painted = whole
+            || shown
+                .iter()
+                .flatten()
+                .any(|(_, _, panel)| *panel == PanelId::Log);
         let mut items = texts.items;
         let mut result = Ok(());
         let mut sources = PanelSources {
@@ -5963,15 +6514,31 @@ impl Running {
             items: &mut items,
             view: (zones.view.w, zones.view.h),
         };
-        for (rect, panel) in shown.into_iter().flatten() {
-            result = result.and(paint_panel(&mut paint, rect, panel, &mut sources));
+        for (zone, rect, panel) in shown.into_iter().flatten() {
+            let _zone = t3dd_profiling::cpu_zone!("editor.image.panel");
+            let drawn = paint.within_rooms(&rooms(Part::Zone(zone)), |paint| {
+                paint_panel(paint, rect, panel, &mut sources)
+            });
+            result = result.and(drawn);
         }
-        // The handles a drag moves, in the gutters between the zones.
+        // The handles a drag moves, in the gutters between the zones: each one a part painted
+        // again lies under, drawn again over it.
         let look = paint.inputs.look;
         for (edge, handle) in Edge::ALL.into_iter().zip(handles) {
             if let Some((rect, _, _)) = handle {
-                paint.note(rect, Hit::Edge(edge));
-                self.sashes[edge.rank()].draw(paint.canvas, &look, rect);
+                let place = Rect::new(rect.x, rect.y, rect.w, rect.h);
+                let under = whole
+                    || self
+                        .painted
+                        .areas()
+                        .iter()
+                        .any(|area| area.overlaps(&place));
+                if under {
+                    paint.ui.begin_under_within(place);
+                    paint.note(place, Hit::Edge(edge));
+                    self.sashes[edge.rank()].draw(paint.canvas, &look, rect);
+                    self.painted.add(place);
+                }
             }
         }
         // The zone where the panel carried would open, veiled; the icon carried, over
@@ -5983,14 +6550,26 @@ impl Running {
             shell::carried_icon(&mut paint, carried.panel, at);
         }
         self.texts = Texts { items, ..texts };
-        // The panels in windows of their own show what the layer shows: drawn again with it.
-        for detached in &mut self.detached {
-            detached.pane.stale = true;
+        if whole {
+            // The panels in windows of their own show what the layer shows: drawn again with it;
+            // and the bars over the view, in the look it may have changed.
+            for detached in &mut self.detached {
+                detached.pane.stale = true;
+            }
+            self.overlays_stale = true;
         }
         self.layer_stale = false;
-        self.log_painted = self.log.version;
+        if log_painted {
+            self.log_painted = self.log.version;
+        }
         result
     }
+}
+
+/// Whether the log, open (`shown`), is to be painted again: a line was written in it (its
+/// `version`) since the one it was painted at (`painted`).
+fn log_to_paint(shown: bool, version: u64, painted: u64) -> bool {
+    shown && version != painted
 }
 
 /// What the panels show, read and kept as they are drawn, wherever they are: in a zone of the
@@ -6112,6 +6691,8 @@ struct App {
     stats: Stats,
     /// What the self-test and `--spin` check at their end of the images they asked.
     cadence: Cadence,
+    /// The steps `--sweep` made.
+    sweep_steps: u64,
     deadline: Option<Instant>,
     failure: Option<String>,
     finished: bool,
@@ -6136,6 +6717,7 @@ impl App {
             running: None,
             stats: Stats::default(),
             cadence: Cadence::default(),
+            sweep_steps: 0,
             deadline: None,
             failure: None,
             finished: false,
@@ -6243,9 +6825,19 @@ impl App {
         let mut gpu = Gpu::open(
             &adapter,
             self.proxy.clone(),
-            (images, assumed, present.late_busy_retries),
+            (
+                images,
+                assumed,
+                present.late_busy_retries,
+                usize::try_from(present.changed_rects_most).unwrap_or(usize::MAX),
+            ),
             ends,
         )?;
+        // The journal of the images: the times the screen showed the images of the main window,
+        // kept while the journal is open.
+        if self.events.on() {
+            gpu.keep_times = KEPT_TIMES;
+        }
         let presenter = Presenter::new(
             &mut gpu,
             &window,
@@ -6347,6 +6939,12 @@ impl App {
             adapter_name: adapter.name,
             layer: made.layer,
             layer_stale: true,
+            stale_parts: StaleParts::default(),
+            overlays_stale: true,
+            overlays_key: None,
+            gesture_to: GestureMoves::default(),
+            changed: Changed::none(),
+            painted: Changed::none(),
             frame: made.frame,
             frame_holds: None,
             text: made.text,
@@ -6484,6 +7082,8 @@ impl App {
         // An image asked only to write the readout again is not one the readout counts.
         let counted = !std::mem::take(&mut running.readout.refresh);
         let began = Instant::now();
+        // The moves of a gesture since the last image, played as one call (§6).
+        running.play_gesture_moves();
         running.boundary(event_loop);
         running.take_made_world()?;
         let on_screen = running.showing();
@@ -6542,16 +7142,26 @@ impl App {
         if running.write_texts(now) {
             running.follow_screens()?;
         }
-        let repainted = running.layer_stale;
-        if repainted {
+        // What this image changes of the one before: only those rectangles go to the GPU.
+        // With what the images composed but not handed over changed (the window covered, or no
+        // region free): the image holds it, the GPU not yet.
+        running.follow_log();
+        if running.layer_stale || !running.stale_parts.none() {
             running.paint_layer()?;
+            // The self-test holds every layer painted by parts to the same layer painted whole.
+            if self.self_test.is_some() && !running.painted.is_whole() {
+                running.parts_paint_as_whole()?;
+            }
+        } else {
+            running.painted.clear();
         }
         let painted = Instant::now();
-        running.take_layer(repainted, scene.then_some(view));
+        let view_held = running.take_layer(scene.then_some(view));
         // The readout is written over the image, the header and the status bar painted without
         // it: a new figure costs two lines of text, never the layer painted again; none while its
         // figures stay, the image keeping them.
         if std::mem::take(&mut running.readout.changed) {
+            let _zone = t3dd_profiling::cpu_zone!("editor.image.readout");
             let look = &running.inputs.look;
             let ink = running.readout.ink(look);
             running.readout.button = shell::draw_readout(
@@ -6575,6 +7185,7 @@ impl App {
         let space = &mut running.space;
         // The world steps whatever the document shown; the view draws it only under the scene.
         if moving || draws_view {
+            let _zone = t3dd_profiling::cpu_zone!("editor.image.view");
             running.session.swarm.step_and_draw(|swarm| {
                 if draws_view {
                     space.draw(frame, view, scale, swarm, &shot)
@@ -6583,16 +7194,35 @@ impl App {
                 }
             })?;
         }
-        // The view drawn laid itself into the image; else the last one drawn is laid again.
-        if scene && !draws_view {
+        // The bars over the view and the mark of the axes: drawn again with the view, or when
+        // what they show changed; else the image holds them over the view it holds, untouched.
+        let overlay_key = (
+            view_tools::Held::of(&running.session.editor),
+            running.language,
+            scale,
+        );
+        let overlays = scene
+            && (draws_view
+                || !view_held
+                || running.overlays_stale
+                || running.overlays_key != Some(overlay_key));
+        // The view drawn laid itself into the image; else the last one drawn is laid again under
+        // the bars drawn again.
+        if overlays && !draws_view {
+            let _zone = t3dd_profiling::cpu_zone!("editor.image.view_laid");
             running.space.lay_kept(&mut running.frame);
+        }
+        if scene && (draws_view || overlays) {
+            running.changed.add(view);
         }
         let viewed = Instant::now();
         running.ui.begin_over();
         // Its bubble says where the time of an image goes.
         running.ui.note_over(running.readout.rect(), Hit::Readout);
         // The bars of tools over the view, each the component of a bar; what they hold, here.
-        if scene {
+        if overlays {
+            running.overlays_stale = false;
+            running.overlays_key = Some(overlay_key);
             widgets::AxisMark::draw(
                 &mut running.frame,
                 (&running.text, &running.inputs.look),
@@ -6611,6 +7241,8 @@ impl App {
                 (running.zones.view, inset),
                 state,
             );
+        }
+        if scene {
             for bar in view_tools::Bar::ALL {
                 if let Some(frame) = running.tools.frame(bar) {
                     running.ui.note_over(frame, Hit::Tools(bar));
@@ -6627,20 +7259,33 @@ impl App {
         // A window covered is given no image by the system: the image composed is not presented.
         // Handed over to the thread of presentation, never waiting for the screen.
         let shown = if on_screen {
-            Some(
-                running
-                    .presenter
-                    .present(&mut running.gpu, running.frame.bytes())?,
-            )
+            Some(running.presenter.present_changed(
+                &mut running.gpu,
+                &running.frame,
+                &running.changed,
+            )?)
         } else {
             None
         };
         let presented = Instant::now();
         self.stats.took(presented - began);
-        running.events.fact(format_args!(
-            "main: image by {cause}, {:.1} ms, {shown:?}",
-            millis(presented - began)
-        ));
+        if shown == Some(true) {
+            // Sent: the next image starts from nothing changed.
+            running.changed.clear();
+            let sent = running.presenter.sent();
+            running.events.fact(format_args!(
+                "main: image by {cause}, {:.1} ms, handed over at {:.6} s, {} bytes sent in {}",
+                millis(presented - began),
+                sent.last_handed_at,
+                sent.last_bytes,
+                SentAreas(sent.last_areas),
+            ));
+        } else {
+            running.events.fact(format_args!(
+                "main: image by {cause}, {:.1} ms, {shown:?}",
+                millis(presented - began)
+            ));
+        }
         // An image refused (no region of the ring free) is composed again once one is.
         if shown == Some(false) {
             running.woken = true;
@@ -6950,7 +7595,7 @@ impl App {
         // The clock first: a menu the pointer leaves closes from now.
         running.clock_menus();
         match (running.drag, cursor) {
-            (Some(Drag::Camera(button, gesture, from)), Some(at)) => {
+            (Some(Drag::Camera(_, gesture, from)), Some(at)) => {
                 // A walk waits for the pointer to leave the reach of a click: a hand that shakes
                 // on a click still chooses; its first step covers the whole way from the press.
                 if gesture.waits_for_a_drag()
@@ -6961,36 +7606,17 @@ impl App {
                 {
                     return;
                 }
-                running.drag = Some(Drag::Camera(button, gesture, at));
-                if at == from {
-                    return;
+                // Played once per image, to the last point ([`Running::play_gesture_moves`]): a
+                // pointer back where it was played last is a move all the same, which undoes the
+                // one waiting; it asks an image only away from the point played last.
+                if running.gesture_to.moved(at, Some(from)) {
+                    running.woken = true;
                 }
-                let sizes = (running.scale(), running.zones.view.h as f64);
-                let moved = (at.0 - from.0, at.1 - from.1);
-                let rules = running.session.settings.followed().navigation.now();
-                let camera = &running.session.editor.camera;
-                let most = running.travel_most();
-                let action = gesture
-                    .action(moved, sizes, camera, rules)
-                    .within_travel(most);
-                running.camera_moved = true;
-                running.call_step(action, Source::Mouse);
             }
-            (
-                Some(Drag::Axis {
-                    entity,
-                    axis,
-                    from,
-                    grab,
-                }),
-                Some(at),
-            ) => {
-                // A held axis does not follow its handle.
-                if !running.axis_held(entity, axis)
-                    && let Some(point) = running.axis_point((axis, from, grab), at)
-                {
-                    running.call_step(Action::Place(entity, point), Source::Mouse);
-                }
+            (Some(Drag::Axis { .. }), Some(at)) => {
+                // No point played to come back to: each move asks an image.
+                running.gesture_to.moved(at, None);
+                running.woken = true;
             }
             (Some(Drag::Rail { .. }), Some(at)) => running.carry_rail(at),
             (Some(Drag::Edge(edge)), Some(at)) => {
@@ -7104,6 +7730,10 @@ impl App {
                     _ => None,
                 };
                 let point = (at.0 as f32, at.1 as f32);
+                // What the bars show of the pointer before the move: drawn again only if it
+                // changes; read only when the move is told to a bar, none changing else.
+                let lit_before =
+                    (running.over_tools.is_some() || tools.is_some()).then(|| BarsLit::of(running));
                 let heard = view_tools::Bar::ALL
                     .into_iter()
                     .filter(|bar| [running.over_tools, tools].contains(&Some(*bar)));
@@ -7118,7 +7748,6 @@ impl App {
                         running
                             .tools
                             .event(bar, widgets::Event::Move(point, mods), setup, state);
-                    running.woken = true;
                 }
                 running.over_tools = tools;
                 // The handle of the entity chosen under the pointer is lit.
@@ -7133,6 +7762,11 @@ impl App {
                     let (index, rect) = running.tools.tip(bar, setup, state)?;
                     Some((bar, index, rect))
                 });
+                // A pointer moved along an item, the same item lit, draws nothing again.
+                if lit_before.is_some_and(|before| BarsLit::of(running) != before) {
+                    running.overlays_stale = true;
+                    running.woken = true;
+                }
                 running.hover();
             }
             _ => running.hover(),
@@ -7173,8 +7807,7 @@ impl App {
                 _ => &mut running.properties.scroll,
             };
             if scroll.by(step) {
-                running.layer_stale = true;
-                running.woken = true;
+                running.stale_panel(under.unwrap_or(PanelId::Properties));
             }
         } else if running.ui.at(cursor) == Some(Hit::Shelves) {
             let down = -lines * running.inputs.look.control as f32;
@@ -7335,6 +7968,9 @@ impl App {
                         running.scrolled();
                     }
                 }
+                // The moves of the gesture not yet played are played first: the camera turned by
+                // them is a camera moved, whose release chooses nothing.
+                running.play_gesture_moves();
                 // A gesture of the camera another button holds goes on.
                 let drag = match running.drag {
                     Some(Drag::Camera(button, ..)) if button != ViewButton::Left => None,
@@ -9086,6 +9722,46 @@ impl App {
         Ok(())
     }
 
+    /// One step of `--sweep`: the pointer over the next of the first two rows of the tree of the
+    /// scene, or a letter typed in its search then taken away (the search clicked first).
+    fn sweep_step(&mut self, sweep: args::Sweep) -> Result<(), String> {
+        self.sweep_steps += 1;
+        let step = self.sweep_steps;
+        let running = self.running.as_mut().ok_or("no window")?;
+        match sweep {
+            args::Sweep::Hover => {
+                let rank = usize::from(step.is_multiple_of(SWEEP_TURN));
+                let (point, _) = running
+                    .tree_row(rank)
+                    .ok_or("--sweep hover: the tree of the scene shows fewer than two rows")?;
+                self.cursor_moved(Some(point));
+            }
+            args::Sweep::Type => {
+                let search = crate::ui::search_of(PanelId::SceneTree)
+                    .map(Hit::Search)
+                    .ok_or("--sweep type: the tree of the scene has no search")?;
+                if running.focus != Some(search) {
+                    let point = running
+                        .ui
+                        .rect_of(search)
+                        .map(|rect| rect.centre())
+                        .ok_or("--sweep type: the search of the tree is not drawn")?;
+                    self.cursor_moved(Some(point));
+                    self.left_button(ElementState::Pressed);
+                    self.left_button(ElementState::Released);
+                } else if step.is_multiple_of(SWEEP_TURN) {
+                    running.give_focused(widgets::Event::Text("a"));
+                } else {
+                    running.give_focused(widgets::Event::Key(
+                        widgets::Key::Backspace,
+                        widgets::Mods::default(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Moves the mouse to `point`, presses and releases there, and tells the self-test that the
     /// entity seen there is `entity`.
     fn click_entity_at(&mut self, point: (f64, f64), entity: EntityHandle) {
@@ -9160,7 +9836,6 @@ impl App {
             let words = running.session.shortcuts.written();
             keep_file(&path, &words, "the shortcuts", &mut running.events);
         }
-        running.events.close();
         if self.self_test.is_some() && !self.self_test_passed && self.failure.is_none() {
             let message = "self-test: ended before its last step".to_owned();
             eprintln!("t3dd-editor: {message}");
@@ -9168,7 +9843,7 @@ impl App {
         }
         // A measured run fails when the images it asked were not presented, or the loop turned
         // empty: a check that passes while the window shows nothing measures nothing.
-        if (self.self_test.is_some() || self.options.spin.is_some())
+        if (self.self_test.is_some() || self.options.spin.is_some() || self.options.sweep.is_some())
             && let Some(message) = self.cadence.failure(
                 running.presenter.times().presented,
                 running.period_ms,
@@ -9298,13 +9973,54 @@ impl App {
         }
         // The main window's last, then the device; the window itself after its surface.
         let Running {
-            presenter, mut gpu, ..
+            presenter,
+            mut gpu,
+            mut events,
+            ..
         } = running;
-        if let Err(message) = presenter.close(&mut gpu) {
-            eprintln!("t3dd-editor: {message}");
+        let sent = presenter.sent();
+        match presenter.close_keeping_times(&mut gpu) {
+            Ok(kept) => write_kept_times(&mut events, &kept, sent),
+            Err(message) => eprintln!("t3dd-editor: {message}"),
         }
+        events.close();
         drop(gpu);
     }
+}
+
+/// Fixed (structure): the steps of `--sweep` come back every two: a row of the tree and the next,
+/// a letter typed then taken away.
+const SWEEP_TURN: u64 = 2;
+
+/// Fixed (structure): the times of presentation the main window keeps for the journal of the
+/// images, room reserved at its opening while the journal is open: ten minutes of images at 120 a
+/// second; past them, the times are counted lost. Not a setting: the journal is a tool of the
+/// measures, and `--spin` runs for seconds.
+const KEPT_TIMES: usize = 72_000;
+
+/// Writes the journal of the images of the main window into `events`, at its end: what it sent to
+/// the GPU, then each time the screen showed one of its images (seconds of the clock of the
+/// display, « shown », or « not shown » when a later image showed first or the time is estimated),
+/// and the times lost past the room kept.
+fn write_kept_times(events: &mut EventsLog, kept: &presenter::KeptTimes, sent: presenter::Sent) {
+    events.fact_at_closing(format_args!(
+        "images: {} handed over, {} bytes sent to the GPU in all",
+        sent.images, sent.bytes
+    ));
+    for (seconds, shown) in &kept.times {
+        // An image not shown: a later one showed first, or its time is estimated.
+        if *shown {
+            events.fact_at_closing(format_args!("screen: image shown at {seconds:.6} s"));
+        } else {
+            events.fact_at_closing(format_args!("screen: image not shown at {seconds:.6} s"));
+        }
+    }
+    events.fact_at_closing(format_args!(
+        "screen: {} times kept, {} lost past the room kept, {} lost by the surface",
+        kept.times.len(),
+        kept.lost,
+        kept.surface_lost
+    ));
 }
 
 /// What the tooltip of the pointer is read from: the window of settings and whether the pointer
@@ -10167,6 +10883,17 @@ impl ApplicationHandler<Wake> for App {
             running.call_step(Action::Camera(spin as f32, 0.0, 0.0), Source::Mouse);
             self.cadence
                 .spinning(now, running.presenter.times().presented);
+        }
+        // `--sweep`: a little of the interface changes at every image, at the same pace.
+        if let (Some(sweep), Some(running)) = (self.options.sweep, self.running.as_mut())
+            && running.showing()
+            && running.presenter.ready(&running.gpu, true)
+        {
+            let presented = running.presenter.times().presented;
+            self.cadence.spinning(now, presented);
+            if let Err(message) = self.sweep_step(sweep) {
+                self.fail(event_loop, message);
+            }
         }
         let testing = self.self_test.is_some();
         // The application passed to the background: what is open over the content closes. Not
@@ -12226,6 +12953,299 @@ mod tests {
             };
             assert!(crate::presenter::layer(kind.opaque()).opaque, "{kind:?}");
         }
+    }
+
+    /// The fault: a line written in the log with no boundary (a call refused at once) was taken
+    /// as painted by the next layer painted by parts for something else, and never shown. The
+    /// log is painted again while its version is not the one painted.
+    #[test]
+    fn a_line_of_the_log_written_without_a_boundary_is_painted_at_the_next_image() {
+        let (painted, written) = (3, 4);
+        assert!(log_to_paint(true, written, painted), "the refusal's line");
+        assert!(!log_to_paint(true, written, written), "painted");
+        assert!(
+            !log_to_paint(false, written, painted),
+            "closed: nothing to paint"
+        );
+    }
+
+    /// What a hover over a panel costs, once warmed: the piece lit, the part found and marked, the
+    /// zone of the panel painted again alone (its pieces noted again and cut to it), taken into the
+    /// image, the change added, and what the bars over the view show read; no allocation. The
+    /// window is not made in a test, and `hover`, `paint_layer`, `take_layer`, `stale_hit` and
+    /// `BarsLit::of` are methods of `Running`, which holds it (its window, its surface, its
+    /// presenter on the device): the test plays their steps on the same pieces, the ones they call,
+    /// and holds them to it in a debug build as in a release one.
+    #[test]
+    fn a_hover_painted_again_by_parts_allocates_nothing() {
+        let scale = 2.0;
+        let editor = crate::session::Editor::new(crate::history::DEPTH);
+        let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
+        let zones = editor::arrange(size, scale, &editor, crate::editor::Sizes::opening());
+        let Some(zone) = zones.left else {
+            panic!("the palette has its zone at the opening");
+        };
+        let text = crate::test_kit::text(scale);
+        let canvas = || {
+            let mut canvas = Canvas::with_capacity(pixel_count(size.0, size.1));
+            canvas.resize(size.0, size.1);
+            canvas
+        };
+        let (mut layer, mut frame) = (canvas(), canvas());
+        let mut ui = Ui::new();
+        let mut inputs = Inputs::new();
+        inputs.look = crate::test_kit::look(scale);
+        let tools = view_tools::ViewTools::new(view_tools::Speeds::of(
+            &crate::settings::NavigationSettings::default(),
+        ));
+        let mut changed = Changed::none();
+        let mut stale = StaleParts::default();
+        let mut hover = |ui: &mut Ui, inputs: &mut Inputs, layer: &mut Canvas, lit: bool| {
+            // The piece under the pointer, and the part that holds it.
+            ui.hovered = lit.then_some(Hit::Shelves);
+            if let Some(part) = (0..Part::COUNT)
+                .filter_map(Part::of_rank)
+                .find(|part| part.rects(&zones, size.0, true).contains(&Some(zone)))
+            {
+                stale.mark(part);
+            }
+            // The zone painted again alone, its pieces noted again and cut to it.
+            ui.begin_under_within(zone);
+            widgets::Ground::window(layer, &inputs.look, zone);
+            let from = ui.pieces_noted();
+            let mut paint = Paint {
+                canvas: layer,
+                text: &text,
+                scale,
+                language: Language::French,
+                ui,
+                inputs,
+            };
+            panels::palette(&mut paint, zone, &editor);
+            ui.keep_within(from, &[Some(zone), None]);
+            // Taken into the image, and sent.
+            frame.copy_around(layer, zone.numbers(), None);
+            changed.clear();
+            changed.add(zone);
+            let _ = view_tools::Bar::ALL.map(|bar| tools.face(bar));
+        };
+        // Warmed: the text, the icons and the room of the pieces made once.
+        for lit in [true, false, true] {
+            hover(&mut ui, &mut inputs, &mut layer, lit);
+        }
+        let counted = allocation_counter::measure(|| {
+            for lit in [false, true, false, true] {
+                hover(&mut ui, &mut inputs, &mut layer, lit);
+            }
+        });
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+    }
+
+    /// The fault: a continuous gesture called a command at every move of the pointer, several
+    /// within one image. The moves of an image are played as one, to the last point; a pointer
+    /// back where it was played last asks no image; a gesture of its own takes no point of the one
+    /// before. (The release and `leave` play the point waiting before the gesture ends: they call
+    /// `play_gesture_moves` first, on the window, which a test does not make.)
+    #[test]
+    fn the_moves_of_a_gesture_within_an_image_play_as_one_call() {
+        let mut moves = GestureMoves::default();
+        let played = (0.0, 0.0);
+        for step in 1..=5 {
+            assert!(
+                moves.moved((f64::from(step), 1.0), Some(played)),
+                "an image asked"
+            );
+        }
+        assert_eq!(
+            moves.take(),
+            Some((5.0, 1.0)),
+            "one call, to the last point"
+        );
+        assert_eq!(moves.take(), None, "nothing more until the pointer moves");
+        // Back where it was played: no image asked, the point kept to undo the one waiting.
+        assert!(!moves.moved(played, Some(played)));
+        assert_eq!(moves.take(), Some(played));
+        // A gesture of its own: the point of the one before is not played for it.
+        moves.moved((9.0, 9.0), None);
+        moves.start();
+        assert_eq!(moves.take(), None);
+    }
+
+    /// The fault: a command that changed one panel (an entity chosen) painted the whole layer
+    /// again. Only the panels and the parts of the frame that show what changed are marked; the
+    /// layer whole only for the panels open or the full screen.
+    #[test]
+    fn a_command_that_changes_one_panel_paints_only_what_shows_it() {
+        let before = PanelsShown {
+            chosen: (None, None),
+            panels: [true; crate::session::PANEL_COUNT],
+            moving: false,
+            tree: 0,
+            files: (None, false),
+            filters: [0; crate::session::SEARCH_COUNT],
+            log_filter: (0, 0),
+            world: (5, false),
+            edits: (0, 0),
+            making: false,
+            history: ((0, 0), false),
+            fullscreen: false,
+            parts: 0,
+        };
+        let marked = |panels: &[PanelId]| {
+            let mut mask = [false; crate::session::PANEL_COUNT];
+            for panel in panels {
+                mask[panel.index()] = true;
+            }
+            mask
+        };
+        // A row of the tree clicked: the properties and the tree, the count of the status bar.
+        let chosen = PanelsShown {
+            chosen: (None, Some(([1.0, 2.0, 3.0], swarm::Tint::default(), true))),
+            ..before
+        };
+        let change = ShownChange::of(&before, &chosen);
+        assert!(!change.whole, "{change:?}");
+        assert_eq!(
+            change.panels,
+            marked(&[PanelId::Properties, PanelId::SceneTree])
+        );
+        assert_eq!(change.frame.parts().collect::<Vec<_>>(), [Part::Status]);
+        // A level of the log: its panel alone.
+        let logged = PanelsShown {
+            log_filter: (1, 0),
+            ..before
+        };
+        let change = ShownChange::of(&before, &logged);
+        assert!(!change.whole && change.frame.none());
+        assert_eq!(change.panels, marked(&[PanelId::Log]));
+        // An edit undone: the history, the tab and the header that mark the scene not saved.
+        let undone = PanelsShown {
+            history: ((1, 0), false),
+            ..before
+        };
+        let change = ShownChange::of(&before, &undone);
+        assert_eq!(change.panels, marked(&[PanelId::History]));
+        assert_eq!(
+            change.frame.parts().collect::<Vec<_>>(),
+            [Part::Header, Part::Document]
+        );
+        // A world of another count: the tree, the properties (its counts while nothing is
+        // chosen), the status bar.
+        let grown = PanelsShown {
+            world: (6, false),
+            ..before
+        };
+        let change = ShownChange::of(&before, &grown);
+        assert_eq!(
+            change.panels,
+            marked(&[PanelId::Properties, PanelId::SceneTree])
+        );
+        // A panel opened: the whole layer.
+        let mut opened = before;
+        opened.panels[0] = false;
+        assert!(ShownChange::of(&before, &opened).whole);
+        assert_eq!(ShownChange::of(&before, &before), ShownChange::default());
+    }
+
+    /// The fault: a rename of the entity chosen, an eye changed on another, and a search of the
+    /// same length typed again changed none of what the panels were compared by, and the tree
+    /// and the properties stayed as they were. Played by their commands on a session, each marks
+    /// what shows it.
+    #[test]
+    fn a_rename_an_eye_and_a_search_of_the_same_length_mark_their_panels() {
+        let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
+        let mut play = |session: &mut Session, name: &str, args: Box<dyn t3dd_reflect::Reflect>| {
+            assert!(host.call(name, args).is_none(), "{name} taken");
+            host.boundary(session);
+            while host.answer().is_some() {}
+        };
+        let mut entities = Vec::new();
+        let walked = session.swarm.visit(|entity, _| entities.push(entity));
+        let (Ok(()), &[chosen, other, ..]) = (walked, &entities[..]) else {
+            panic!("two entities in the world");
+        };
+        let (name, args) = Action::Choose(chosen).request(false);
+        play(&mut session, name, args);
+        let tree_and_properties = |before: &PanelsShown, after: &PanelsShown| {
+            let change = ShownChange::of(before, after);
+            !change.whole
+                && change.panels[PanelId::SceneTree.index()]
+                && change.panels[PanelId::Properties.index()]
+        };
+        // The entity chosen renamed.
+        let before = shown_of(&mut session);
+        let named = command::NameArgs {
+            entity: command::entity_args(chosen),
+            name: "Lamp".to_owned(),
+        };
+        play(&mut session, "preview.entity_name.set", Box::new(named));
+        assert!(
+            tree_and_properties(&before, &shown_of(&mut session)),
+            "a rename"
+        );
+        // An eye changed on an entity not chosen.
+        let before = shown_of(&mut session);
+        let (name, args) = Action::Show(other, false).request(false);
+        play(&mut session, name, args);
+        assert!(
+            tree_and_properties(&before, &shown_of(&mut session)),
+            "an eye"
+        );
+        // A search typed, then other words of the same length.
+        let Some(place) = crate::ui::search_of(PanelId::SceneTree) else {
+            panic!("the tree has its search");
+        };
+        for words in ["light", "shade"] {
+            let before = shown_of(&mut session);
+            let args = command::FilterArgs {
+                panel: u32::from(place),
+                words: words.to_owned(),
+            };
+            play(&mut session, "preview.filter.set", Box::new(args));
+            let change = ShownChange::of(&before, &shown_of(&mut session));
+            assert!(change.panels[PanelId::SceneTree.index()], "{words}");
+        }
+    }
+
+    /// Each part of the layer is marked alone, and found by its rank; the parts marked come in
+    /// their order; a zone of a panel lies where its zone lies.
+    #[test]
+    fn a_part_of_the_layer_is_marked_alone_and_lies_where_its_zone_lies() {
+        let mut stale = StaleParts::default();
+        assert!(stale.none());
+        let zone = Part::Zone(PanelZone::RightTop);
+        stale.mark(zone);
+        stale.mark(Part::Header);
+        assert!(stale.has(zone) && stale.has(Part::Header) && !stale.has(Part::Status));
+        assert_eq!(stale.parts().collect::<Vec<_>>(), [Part::Header, zone]);
+        for rank in 0..Part::COUNT {
+            assert_eq!(Part::of_rank(rank).map(Part::rank), Some(rank));
+        }
+        assert_eq!(Part::of_rank(Part::COUNT), None);
+        let editor = crate::session::Editor::new(crate::history::DEPTH);
+        let zones =
+            crate::editor::arrange((1600, 1000), 1.0, &editor, crate::editor::Sizes::opening());
+        assert_eq!(zone.rects(&zones, 1600, true), [zones.right_top, None]);
+        // The fault: the room of the view was a room of the document, painted and sent with the
+        // band of tabs while the scene showed over it. The band alone, which never covers the
+        // view; the room of the view besides only while the scene is not shown.
+        let [Some(band), None] = Part::Document.rects(&zones, 1600, true) else {
+            panic!("under the scene, the document is its band of tabs alone");
+        };
+        assert!(
+            !band.overlaps(&zones.view),
+            "{band:?} over {:?}",
+            zones.view
+        );
+        assert!(band.within(&zones.document) && band.bottom() == zones.view.y);
+        assert_eq!(
+            Part::Document.rects(&zones, 1600, false),
+            [Some(band), Some(zones.view)]
+        );
+        let [Some(header), None] = Part::Header.rects(&zones, 1600, true) else {
+            panic!("the header lies in one rectangle");
+        };
+        assert!(zones.header.within(&header), "with the band over it");
     }
 
     #[test]

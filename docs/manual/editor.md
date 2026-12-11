@@ -259,7 +259,22 @@ Cmd+Q. Every image is checked. Its mouse and keys are the ones it plays: those o
 machine are ignored meanwhile. When another window covers the preview, the system gives it no image
 and the test fails for that reason, which it says.
 
-The self-test and a run with `--spin` also fail, with a clear line and an exit code that is not zero,
+`--sweep hover|type` measures images of the interface alone, as `--spin` measures images of the
+view: at every image the screen allows, the pointer goes from the first row of the tree of the scene
+to the second and back (`hover`), or a letter is typed in the search of the tree and taken away
+(`type`). `--spin` and `--sweep` measure one thing each: the editor refuses them together.
+`--images-in-flight <n>` sets `editor.present.images_in_flight` for the session (1 to 4).
+`editor.present.changed_rects_most` (16 by default, 1 to 64) bounds the rectangles an image sends
+to the GPU: past it, the pair whose union adds the fewest pixels is joined; a window takes the
+value in force when it opens.
+With `--events-log`, each image handed over says the bytes it sent to the GPU and in how many
+rectangles (only what changed is sent; the whole image at the opening and after a change of size),
+and, at the end, the journal of the images writes each time the screen showed an image of the main
+window: the matter of the cadence measures (`bench/editeur-interface-locale`). The journal keeps its
+lines in rooms reserved when it opens: when the disk falls behind, a line is lost rather than waited
+for, and the next line says how many were.
+
+The self-test and a run with `--spin` or `--sweep` also fail, with a clear line and an exit code that is not zero,
 when the images they ask are not presented: fewer than a share of those composed on the screen
 (`--least-presented`, 0.5 by default), or, with `--spin`, fewer than that share of the images the
 rate of the screen allows over the run; or when the loop turns by its time again and again without

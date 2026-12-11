@@ -251,6 +251,34 @@ impl Ui {
         self.under.clear();
     }
 
+    /// A part of the layer is painted again alone: the pieces that lie within `area` are noted
+    /// again, the others kept. Cost: one pass over the pieces of the layer. No allocation.
+    pub(crate) fn begin_under_within(&mut self, area: Rect) {
+        self.under.retain(|(rect, _)| !rect.within(&area));
+    }
+
+    /// How many pieces of the layer are noted: where the pieces a part notes next begin.
+    pub(crate) fn pieces_noted(&self) -> usize {
+        self.under.len()
+    }
+
+    /// The pieces of the layer noted since `from`, each cut to the first of `rooms` it overlaps;
+    /// one that overlaps none let go: every piece a part notes lies within its rooms, so that
+    /// [`Self::begin_under_within`] forgets all of them when it is painted again alone.
+    /// Cost: one pass over those pieces. No allocation.
+    pub(crate) fn keep_within(&mut self, from: usize, rooms: &[Option<Rect>]) {
+        let mut kept = from;
+        for at in from..self.under.len() {
+            let (rect, hit) = self.under[at];
+            let cut = rooms.iter().flatten().find_map(|room| rect.cut_to(*room));
+            if let Some(cut) = cut {
+                self.under[kept] = (cut, hit);
+                kept += 1;
+            }
+        }
+        self.under.truncate(kept);
+    }
+
     /// The pieces over the view are drawn again.
     pub(crate) fn begin_over(&mut self) {
         self.over.clear();
@@ -656,6 +684,19 @@ pub(crate) struct Tool {
 }
 
 impl Paint<'_> {
+    /// Draws with `draw` a part of the layer lying in `rooms`, the pieces it notes cut to them
+    /// ([`Ui::keep_within`]): a part painted again alone forgets all of its own.
+    pub(crate) fn within_rooms<R>(
+        &mut self,
+        rooms: &[Option<Rect>],
+        draw: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let from = self.ui.pieces_noted();
+        let drawn = draw(self);
+        self.ui.keep_within(from, rooms);
+        drawn
+    }
+
     /// The pixels of `points` points.
     pub(crate) fn p(&self, points: f64) -> i64 {
         theme::px(points, self.scale)
@@ -1128,5 +1169,39 @@ mod tests {
         );
         inputs.start_typing(Hit::Colour(0), false, &spec);
         assert!(inputs.typing(Hit::Colour(0)));
+    }
+
+    /// The fault: a piece a part noted past its rooms was never forgotten when the part was
+    /// painted again alone, and the list of the pieces grew at each painting. Each piece is cut to
+    /// the rooms of its part; one outside them is let go; the list keeps its length.
+    #[test]
+    fn a_part_painted_again_alone_keeps_the_length_of_the_pieces() {
+        let mut ui = Ui::new();
+        let room = Rect::new(0, 0, 100, 50);
+        let elsewhere = Rect::new(200, 0, 20, 20);
+        ui.note(elsewhere, Hit::Readout);
+        let paint = |ui: &mut Ui| {
+            ui.begin_under_within(room);
+            let from = ui.pieces_noted();
+            ui.note(Rect::new(10, 10, 20, 20), Hit::Tree);
+            // Past the room by half, and wholly out of it.
+            ui.note(Rect::new(90, 40, 20, 20), Hit::FileList);
+            ui.note(Rect::new(300, 300, 5, 5), Hit::Crumbs);
+            ui.keep_within(from, &[Some(room), None]);
+        };
+        paint(&mut ui);
+        let length = ui.pieces_noted();
+        for _ in 0..10 {
+            paint(&mut ui);
+        }
+        assert_eq!(ui.pieces_noted(), length, "the list never grows");
+        assert_eq!(length, 3);
+        assert_eq!(ui.rect_of(Hit::FileList), Some(Rect::new(90, 40, 10, 10)));
+        assert_eq!(ui.rect_of(Hit::Crumbs), None);
+        assert_eq!(
+            ui.rect_of(Hit::Readout),
+            Some(elsewhere),
+            "another part's kept"
+        );
     }
 }

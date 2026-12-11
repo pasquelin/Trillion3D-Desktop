@@ -199,6 +199,8 @@ impl Band {
     /// Draws the band `band` of `split`: its ground, then each mark of `sketch` that reaches it,
     /// in their order. Its buffers made to hold it first: they allocate only past their storage.
     fn draw(&mut self, sketch: &Sketch, split: Split, band: usize) {
+        // A zone of the profiler per band, on the thread that draws it (docs/design/editeur.md §5).
+        let _zone = t3dd_profiling::cpu_zone!("editor.view.band");
         let pixels = split.pixels();
         if self.pixels.len() < pixels {
             self.pixels.resize(pixels, Pixel::default());

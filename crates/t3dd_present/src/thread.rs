@@ -22,6 +22,7 @@ use t3dd_gpu::{
 };
 use t3dd_module::{ServiceRequester, TopicEmitter};
 use t3dd_platform::{DisplayInfo, HdrCaps, WindowClient, WindowNotice};
+use t3dd_tasks::DedicatedClass;
 
 use crate::counters::{LostReason, OutputCounters};
 use crate::handoff::{CaseTake, DisplayCard, Handoff, SurfaceThread, WindowEntry};
@@ -118,8 +119,6 @@ pub struct PresentThreadParts {
     pub handoff: Arc<Handoff>,
     /// What wakes the loop of the windows after a loan.
     pub client: WindowClient,
-    /// The period of the display, which bounds its acquisitions.
-    pub period: NanoDuration,
     /// The account of the memory of its output.
     pub account: MemoryAccount,
     /// The name of its output.
@@ -136,10 +135,11 @@ pub struct PresentThreadParts {
 
 impl PresentThreadParts {
     /// The bound of one acquisition: `present.acquire_timeout_periods` periods of the display, at
-    /// least one, read at each use.
+    /// least one, both read at each use.
     pub(crate) fn acquire_bound(&self) -> NanoDuration {
         NanoDuration(
-            self.period
+            self.shared
+                .period()
                 .0
                 .saturating_mul(u64::from(self.shared.acquire_periods())),
         )
@@ -194,8 +194,13 @@ impl Drop for SurfaceGuard {
 }
 
 /// Runs the thread of presentation until it is asked to stop (`stop`), its window closes, or an
-/// error ends it.
-pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
+/// error ends it; `pose_class` poses a class of `present.thread_class` on this thread, at a turn
+/// without an image waiting, when the one asked is not the one it holds (amendment 28).
+pub fn run(
+    parts: &PresentThreadParts,
+    stop: &dyn Fn() -> bool,
+    pose_class: &dyn Fn(DedicatedClass),
+) -> ThreadEnd {
     let shared = &parts.shared;
     shared.set_thread(thread::current());
     parts.entry.presented_by(thread::current());
@@ -220,6 +225,17 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
     // compares with. The list of the displays is kept here across its reads.
     let mut reference: Option<Capabilities> = None;
     let mut displays: Vec<DisplayInfo> = Vec::new();
+    // The version of the list of the displays last looked at, and whether the range of the
+    // display of the window waits to be read: one load a turn; another version, or another
+    // display given the window (`WindowEntry::take_other_display`), makes it wait, and its read
+    // reads the capabilities when that range changed (§3.13, the profile read again at each
+    // change of display or of headroom). A read the card refused, or a device away, is tried
+    // again only after `rest_bound` (`retry_at`), or at the next move of the version or of the
+    // display: never at each image.
+    let mut watch = RangeWatch::new(parts.client.displays().version());
+    // What a read of the capabilities is written into, kept from one read to the next: its
+    // lists grow to the formats and modes of the surface once, then are written in place.
+    let mut scratch = Capabilities::of(&[], &[], None);
     // Whether the surface to come is made again (its capabilities compared), not lent back.
     let mut remade = false;
     // The mode `present.mode` named when it was last set on the surface: set again when the
@@ -294,13 +310,48 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
             }
         }
         if let Some(surface) = guard.surface.as_mut() {
-            if shared.take_reread()
+            // Asked by `present.output.reread`, or the list of the displays written again since
+            // the last look (a display, a cadence, a headroom), or another display given the
+            // window: read at the same point, off the image, before the images waiting.
+            let asked = shared.take_reread();
+            let range_now = watch.due(parts.client.displays().version(), &parts.entry);
+            if (asked || range_now)
                 && let Some(reference) = reference.as_mut()
             {
-                match reread(parts, surface, reference, &mut displays) {
-                    // Configured again: its mode set again among the modes read.
-                    Ok(true) => mode_set = None,
-                    Ok(false) => {}
+                let range = hdr_of(parts, &mut displays);
+                // The displays alone moved and the range of the window's own display is the one
+                // held (another display changed): nothing more is read.
+                let needed = asked || range.differs_from(reference);
+                let read = if needed {
+                    reread(parts, surface, reference, &mut scratch, range.caps())
+                } else {
+                    Ok(ReadEnd::Same)
+                };
+                match read {
+                    // Not reachable, or the system refused to say what the surface carries: the
+                    // command fails on a refusal and asks again when the device is away; a read
+                    // of the displays alone waits `rest_bound`, never a failure of the output.
+                    Ok(ReadEnd::DeviceAway | ReadEnd::Refused(_)) if range_now && !asked => {
+                        watch.wait(parts.rest_bound());
+                    }
+                    Ok(ReadEnd::Refused(code)) if asked => break ThreadEnd::Failed(code),
+                    Ok(ReadEnd::DeviceAway | ReadEnd::Refused(_)) => {
+                        shared.rearm_reread();
+                    }
+                    Ok(end) => {
+                        // Configured again: its mode set again among the modes read.
+                        if end == ReadEnd::Configured {
+                            mode_set = None;
+                        }
+                        // The range read (or the window on no display of the list): nothing
+                        // waits. A window written by the loop, or a list read stale, waits for a
+                        // next turn.
+                        if range != RangeRead::NotNow {
+                            watch.read();
+                        }
+                    }
+                    // A format no longer carried, a configuration or an output refused: a
+                    // failure of the output, whatever asked the read.
                     Err(code) => break ThreadEnd::Failed(code),
                 }
             }
@@ -347,6 +398,7 @@ pub fn run(parts: &PresentThreadParts, stop: &dyn Fn() -> bool) -> ThreadEnd {
         if remake_due(parts, &mut guard, &mut size, &mut remade) {
             continue;
         }
+        class_due(parts, pose_class);
         thread::park_timeout(parts.rest_bound());
     };
     ending.end = end;
@@ -378,6 +430,23 @@ fn remake_due(
         return true;
     }
     false
+}
+
+/// Poses on this thread, by `pose_class`, the class of `present.thread_class` the module asks
+/// (`Handoff::thread_class`) when it is not the one the thread holds, at a point without an image
+/// waiting, the safe point: the thread goes on, its surface, its output and its stage kept, no
+/// image lost (amendment 28). Then writes the class it holds, and asks the service of the module
+/// when a value waits for the threads. One load and a comparison otherwise.
+fn class_due(parts: &PresentThreadParts, pose_class: &dyn Fn(DedicatedClass)) {
+    let asked = parts.handoff.thread_class_rank();
+    if asked == parts.shared.class_posed_rank() || parts.shared.in_flight.waiting() != 0 {
+        return;
+    }
+    pose_class(crate::settings::class_of_rank(asked));
+    parts.shared.set_class_posed(asked);
+    parts
+        .handoff
+        .class_posed_with(asked, parts.service.as_ref());
 }
 
 /// Whether a thread that presents asks the displays read again now: every `poll_ms` (0, never),
@@ -533,6 +602,9 @@ fn make_here(
         .handoff
         .make_window_surface(&device, view.size_px, || Some(hold.clone()));
     drop(hold);
+    // The surface holds the window now, the hold taken let go: the holders the line wrote while
+    // it was made are written again at its next batch.
+    parts.entry.holders_changed();
     let Some((surface, images)) = made else {
         loan.end_home(None);
         return Err(crate::codes::SURFACE_REFUSED);
@@ -595,7 +667,12 @@ fn settle(
     // again is compared with the reference kept, a change said and counted. A surface back from
     // a resize of its layer is the same surface: nothing read.
     if reference.is_none() || core::mem::take(remade) {
-        let made = Capabilities::read(surface, hdr_of(parts, displays));
+        let range = hdr_of(parts, displays);
+        // Not read now (a new window the loop writes): read at a next turn.
+        if range == RangeRead::NotNow {
+            parts.entry.note_other_display();
+        }
+        let mut made = Capabilities::read(surface, range.caps());
         made.note(shared);
         match reference.as_mut() {
             None => *reference = Some(made),
@@ -605,11 +682,9 @@ fn settle(
                     kept.hdr = made.hdr;
                 }
                 if kept.differs(&made) {
-                    kept.take(made);
-                    shared.count_change();
-                    if let Some(emitter) = &parts.hdr_changed {
-                        let _ = emitter.emit(kept.event_words(shared.window()));
-                    }
+                    kept.take_from(&mut made);
+                    shared.count_reread(true);
+                    say_hdr_changed(parts, kept);
                 }
             }
         }
@@ -651,10 +726,27 @@ impl Capabilities {
         Self::of(surface.formats(), surface.present_modes(), hdr)
     }
 
-    /// Takes what `now` announces; a range not read keeps the one before.
-    fn take(&mut self, now: Self) {
-        let hdr = now.hdr.or(self.hdr);
-        *self = Self { hdr, ..now };
+    /// Writes what `surface` announces into its lists, kept: no allocation once they hold as many
+    /// formats and modes as the surface; the range of its display `hdr` when read.
+    fn read_from(&mut self, surface: &GpuSurface, hdr: Option<HdrCaps>) {
+        self.formats.clear();
+        self.formats.extend_from_slice(surface.formats());
+        self.modes.clear();
+        self.modes.extend_from_slice(surface.present_modes());
+        self.hdr = hdr;
+    }
+
+    /// Takes what `now` announces by exchanging their lists, `now` left with the lists before to
+    /// write into next; a range not read keeps the one before.
+    fn take_from(&mut self, now: &mut Self) {
+        core::mem::swap(&mut self.formats, &mut now.formats);
+        core::mem::swap(&mut self.modes, &mut now.modes);
+        self.hdr = now.hdr.or(self.hdr);
+    }
+
+    /// Whether `other` announces the same formats and modes, compared as sets, their order aside.
+    fn same_set(&self, other: &Self) -> bool {
+        same_members(&self.formats, &other.formats) && same_members(&self.modes, &other.modes)
     }
 
     /// Whether a space past the standard range is announced.
@@ -670,9 +762,13 @@ impl Capabilities {
     /// Whether `other` announces something else: the formats and the modes compared as sets,
     /// their order aside; the range of the display by its values.
     pub(crate) fn differs(&self, other: &Self) -> bool {
-        !same_members(&self.formats, &other.formats)
-            || !same_members(&self.modes, &other.modes)
-            || matches!((self.hdr, other.hdr), (Some(one), Some(other)) if one != other)
+        !self.same_set(other) || self.range_differs(other)
+    }
+
+    /// Whether both say the range of the display and `other` says another, compared by its bits
+    /// (`HdrCaps::same_as`): a range not read is never a change.
+    fn range_differs(&self, other: &Self) -> bool {
+        matches!((self.hdr, other.hdr), (Some(one), Some(other)) if !one.same_as(&other))
     }
 
     /// Writes what it counts for `present.status`.
@@ -705,84 +801,206 @@ fn same_members<T: PartialEq>(a: &[T], b: &[T]) -> bool {
     a.iter().all(|one| b.contains(one)) && b.iter().all(|one| a.contains(one))
 }
 
+/// What the thread of presentation watches of the display of its window: the version of the list
+/// of the displays it last looked at, whether a read of the range of its display waits, and the
+/// instant before which a refused read is not tried again.
+#[derive(Debug)]
+pub(crate) struct RangeWatch {
+    seen: u64,
+    due: bool,
+    retry_at: Option<Instant>,
+}
+
+impl RangeWatch {
+    /// A watch that has seen the version `version`, nothing waiting.
+    pub(crate) fn new(version: u64) -> Self {
+        Self {
+            seen: version,
+            due: false,
+            retry_at: None,
+        }
+    }
+
+    /// Whether the range is to be read now, the list at `version`: another version, or another
+    /// display given the window by `entry`, makes a read wait, the two looked at together (one
+    /// read for both, the flag never left for a next turn); a read refused waits its delay, which
+    /// only another change shortens. One load at rest, and the flag exchanged only when a plain
+    /// load sees it raised.
+    pub(crate) fn due(&mut self, version: u64, entry: &crate::handoff::WindowEntry) -> bool {
+        let moved = version != self.seen;
+        let other = entry.take_other_display();
+        if moved | other {
+            self.seen = version;
+            self.due = true;
+            self.retry_at = None;
+        }
+        self.due && self.retry_at.is_none_or(|at| Instant::now() >= at)
+    }
+
+    /// The range read: nothing waits.
+    pub(crate) fn read(&mut self) {
+        self.due = false;
+    }
+
+    /// The read refused: tried again after `rest`, or at the next change.
+    pub(crate) fn wait(&mut self, rest: Duration) {
+        self.retry_at = Some(Instant::now() + rest);
+    }
+}
+
+/// How the high dynamic range of the display of a window was read.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum RangeRead {
+    /// The range of the display the system gives the window.
+    Read(HdrCaps),
+    /// The window is on no display of the list, or gone: nothing to follow until it moves.
+    NoDisplay,
+    /// Not read now (the window written by the loop as it was read, the list read stale): read
+    /// again at a next turn.
+    NotNow,
+}
+
+impl RangeRead {
+    /// Whether the range read differs from the one `reference` holds, by its bits, or `reference`
+    /// holds none: what makes the capabilities read again.
+    pub(crate) fn differs_from(self, reference: &Capabilities) -> bool {
+        matches!(self, Self::Read(now) if reference.hdr.is_none_or(|kept| !now.same_as(&kept)))
+    }
+
+    /// The range read, when one was.
+    pub(crate) fn caps(self) -> Option<HdrCaps> {
+        match self {
+            Self::Read(hdr) => Some(hdr),
+            Self::NoDisplay | Self::NotNow => None,
+        }
+    }
+}
+
 /// The high dynamic range of the display of the window of `parts`, as the module `window` reads
-/// it, through `displays`, kept by the thread; `None` when it is not read now (the window busy or
-/// on no display of the list, the list read stale): the caller keeps what it had.
-fn hdr_of(parts: &PresentThreadParts, displays: &mut Vec<DisplayInfo>) -> Option<HdrCaps> {
-    let on = parts
-        .client
-        .window(parts.shared.window())
-        .ok()
-        .and_then(|view| view.on_display)?;
+/// it, through `displays`, kept by the thread: the display of the window read alone, without its
+/// title, and the list into `displays`, which allocates nothing once it holds the displays.
+pub(crate) fn hdr_of(parts: &PresentThreadParts, displays: &mut Vec<DisplayInfo>) -> RangeRead {
+    let on = match parts.client.window_display(parts.shared.window()) {
+        Ok(on) => on,
+        Err(error) if error.code() == t3dd_platform::codes::BUSY => return RangeRead::NotNow,
+        Err(_) => return RangeRead::NoDisplay,
+    };
+    let Some(on) = on else {
+        return RangeRead::NoDisplay;
+    };
     if parts.client.displays().read(displays) {
-        return None;
+        return RangeRead::NotNow;
     }
     displays
         .iter()
         .find(|display| display.key == on)
-        .map(|display| display.hdr)
+        .map_or(RangeRead::NoDisplay, |display| RangeRead::Read(display.hdr))
 }
 
-/// Reads the capabilities of `surface` again (`present.output.reread`), off the image: asks the
-/// system again what the surface carries (`GpuSurface::reread_capabilities`), then compares it
-/// with `reference`, what it announced as it was made. Changed, the surface is configured again
-/// with the first format of the standard range it still carries (`SDR_PREFERENCE`), its output
-/// made again in that format when it changes, its mode set again at the next turn,
-/// `present.hdr_changed` is said, and what was read becomes the reference.
-///
-/// Whether the surface was configured again.
+/// What a read of the capabilities did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ReadEnd {
+    /// Nothing changed.
+    Same,
+    /// Only the range of the display changed (its brightness, or another display of the same
+    /// formats): taken and said, the surface kept as it is.
+    RangeChanged,
+    /// The formats or the modes changed: the surface configured again.
+    Configured,
+    /// The device not reachable now: nothing read.
+    DeviceAway,
+    /// The system refused to say what the surface carries (its code): nothing read.
+    Refused(t3dd_base::ErrorCode),
+}
+
+/// Reads the capabilities of `surface` again, off the image: asks the system again what the
+/// surface carries (`GpuSurface::reread_capabilities`), written into `scratch`, kept by the
+/// thread, then compares it with `reference`, what it announced as it was made. Only the range
+/// of the display changed (`hdr`, compared by its bits): the reference takes it, the change is
+/// counted and `present.hdr_changed` said, the surface kept as it is. The formats or the modes
+/// changed: the surface is configured again with the first format of the standard range it still
+/// carries (`SDR_PREFERENCE`), its output made again in that format when it changes, its mode set
+/// again at the next turn, `present.hdr_changed` said, and what was read becomes the reference.
 ///
 /// # Errors
 ///
-/// What the card refused, the read or the configuration; `present.format_not_carried` when the
-/// surface carries no format of the standard range: the output fails, and starts again by
-/// `present.output.failure_policy`.
-fn reread(
+/// What the card refused of the configuration or of the output; `present.format_not_carried`
+/// when the surface carries no format of the standard range. A refused read is no error
+/// (`ReadEnd::Refused`): the caller decides what it costs.
+pub(crate) fn reread(
     parts: &PresentThreadParts,
     surface: &mut GpuSurface,
     reference: &mut Capabilities,
-    displays: &mut Vec<DisplayInfo>,
-) -> Result<bool, t3dd_base::ErrorCode> {
-    // The device not reachable now: the read asked again without a wake, made at the next
-    // natural turn (a wake for it would turn the thread without end); a device gone builds the
-    // output again, its read with it.
+    scratch: &mut Capabilities,
+    hdr: Option<HdrCaps>,
+) -> Result<ReadEnd, t3dd_base::ErrorCode> {
     let Some(device) = parts.access.enter() else {
-        parts.shared.rearm_reread();
-        return Ok(false);
+        return Ok(ReadEnd::DeviceAway);
     };
-    surface
-        .reread_capabilities(&device)
-        .map_err(|error| error.code())?;
+    #[cfg(test)]
+    parts
+        .shared
+        .read_attempts
+        .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let fault = parts.shared.read_fault();
+    #[cfg(test)]
+    if fault == crate::stage::ReadFault::Refused {
+        return Ok(ReadEnd::Refused(t3dd_gpu::codes::DEVICE_UNWATCHED));
+    }
+    if let Err(error) = surface.reread_capabilities(&device) {
+        return Ok(ReadEnd::Refused(error.code()));
+    }
     // A display not read now keeps the range of the reference: never a change made up.
-    let now = Capabilities::read(surface, hdr_of(parts, displays));
-    now.note(&parts.shared);
+    scratch.read_from(surface, hdr);
+    #[cfg(test)]
+    if fault == crate::stage::ReadFault::NoStandardFormat {
+        scratch.formats.clear();
+    }
+    scratch.note(&parts.shared);
     // A range never read before is filled by the first read that succeeds: never a change.
     if reference.hdr.is_none() {
-        reference.hdr = now.hdr;
+        reference.hdr = scratch.hdr;
     }
-    let changed = now.differs(reference);
-    parts.shared.count_reread(changed);
-    if !changed {
-        return Ok(false);
+    let same_set = reference.same_set(scratch);
+    let range_moved = scratch.range_differs(reference);
+    parts.shared.count_reread(!same_set || range_moved);
+    if same_set {
+        if !range_moved {
+            return Ok(ReadEnd::Same);
+        }
+        reference.hdr = scratch.hdr;
+        say_hdr_changed(parts, reference);
+        return Ok(ReadEnd::RangeChanged);
     }
-    let format = sdr_format_of(surface.formats()).ok_or(crate::codes::FORMAT_NOT_CARRIED)?;
+    let format = sdr_format_of(&scratch.formats).ok_or(crate::codes::FORMAT_NOT_CARRIED)?;
     let extent = surface.extent();
     // The mode left to the realization here, set again at the next turn among the modes read.
     let desc = SurfaceDesc {
         images: None,
         ..parts.handoff.surface_desc(extent, format)
     };
+    #[cfg(test)]
+    parts
+        .shared
+        .configures
+        .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     surface
         .configure(&device, &desc)
         .map_err(|error| error.code())?;
     if parts.shared.output_format() != Some(format.format) {
         make_output(parts, &device, extent, format.format).map_err(|error| error.code())?;
     }
-    reference.take(now);
+    reference.take_from(scratch);
+    say_hdr_changed(parts, reference);
+    Ok(ReadEnd::Configured)
+}
+
+/// Says `present.hdr_changed` for the window of `parts`, with what `now` announces.
+fn say_hdr_changed(parts: &PresentThreadParts, now: &Capabilities) {
     if let Some(emitter) = &parts.hdr_changed {
-        let _ = emitter.emit(reference.event_words(parts.shared.window()));
+        let _ = emitter.emit(now.event_words(parts.shared.window()));
     }
-    Ok(true)
 }
 
 /// Makes the output of `extent` in `format`, the format of the surface it is copied into, the one

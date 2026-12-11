@@ -3,9 +3,11 @@
 
 use std::env;
 use std::ffi::{OsStr, OsString};
-use std::io::{BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
 
 use crate::error::{Error, FailureOutput, Result};
 
@@ -33,26 +35,212 @@ pub fn say(progress: &mut dyn Write, line: &str) -> Result<()> {
     writeln!(progress, "{line}").map_err(Error::io("write", "the progress stream"))
 }
 
+/// A stream of a child process that [`run_stream`] reads as it comes: its standard output, or
+/// its error stream.
+trait ChildStream: Read + Sized {
+    /// What the stream is, in a message: "output", "error stream".
+    const NAME: &'static str;
+
+    /// Makes `command` write the stream to a pipe.
+    fn pipe(command: &mut Command);
+
+    /// The piped stream of `child`, when it has one.
+    fn taken_from(child: &mut Child) -> Option<Self>;
+}
+
+impl ChildStream for ChildStdout {
+    const NAME: &'static str = "output";
+
+    fn pipe(command: &mut Command) {
+        command.stdout(Stdio::piped());
+    }
+
+    fn taken_from(child: &mut Child) -> Option<Self> {
+        child.stdout.take()
+    }
+}
+
+impl ChildStream for ChildStderr {
+    const NAME: &'static str = "error stream";
+
+    fn pipe(command: &mut Command) {
+        command.stderr(Stdio::piped());
+    }
+
+    fn taken_from(child: &mut Child) -> Option<Self> {
+        child.stderr.take()
+    }
+}
+
 /// Runs `command` to its end, its standard input closed and its standard output given to `read`
-/// as it comes: what `read` gave, and the status the command ended with. When the output cannot
-/// be read, the command is stopped and waited for before the error: it never runs on behind the
-/// tool, holding the lock of a build directory.
+/// as it comes, to its very end: what `read` gave, and the status the command ended with
+/// ([`run_stream`]).
 pub fn run_reading<T>(
     command: &mut Command,
     read: impl FnOnce(BufReader<ChildStdout>) -> Result<T>,
 ) -> Result<(T, ExitStatus)> {
+    run_stream(command, |stream: ChildStdout, _| {
+        read(BufReader::new(stream))
+    })
+}
+
+/// How the error stream of a command is read once the command may have ended
+/// ([`run_reading_errors`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndOfReading {
+    /// How often the command is looked at while its stream says nothing: a short step, never
+    /// nothing, which bounds how late its end is seen.
+    pub look_every: Duration,
+    /// How long the stream is still read once the command was seen ended; nothing: what the
+    /// thread passed on already is given, then the reading ends.
+    pub after_end: Duration,
+}
+
+/// Runs `command` to its end, its standard input closed and its error stream given to `read` as
+/// it comes: what `read` gave, and the status the command ended with ([`run_stream`]). The end of
+/// the command decides: a thread reads the pipe; the command is looked at every
+/// `end.look_every` while the stream says nothing; once it was seen ended, the stream is still
+/// read for `end.after_end`, then what the thread passed on already is given, and the reading
+/// ends. A program the command left running, which holds the stream, never holds the caller;
+/// the thread still held by such a program is left to it. A thread the system does not give
+/// fails the call.
+pub fn run_reading_errors<T>(
+    command: &mut Command,
+    end: EndOfReading,
+    read: impl FnOnce(StreamReader<'_>) -> Result<T>,
+) -> Result<(T, ExitStatus)> {
+    run_stream(command, |stream: ChildStderr, child| {
+        let (sender, pieces) = mpsc::channel();
+        std::thread::Builder::new()
+            .spawn(move || pass_pieces(stream, &sender))
+            .map_err(|error| Error::Failed {
+                message: format!("the system gives no thread to read the error stream: {error}"),
+            })?;
+        read(StreamReader {
+            pieces,
+            piece: Vec::new(),
+            given: 0,
+            child,
+            end,
+            ended_at: None,
+            closed_at: None,
+        })
+    })
+}
+
+/// A stream of a child process read by a thread of its own, which passes what it reads on, so
+/// that the end of the child, not only the end of the stream, ends the reading
+/// ([`run_reading_errors`]).
+pub struct StreamReader<'c> {
+    /// What the thread read, piece by piece, each with the instant it was read; disconnected at
+    /// the end of the stream.
+    pieces: Receiver<(Instant, Vec<u8>)>,
+    /// The piece being read, and how much of it was given already.
+    piece: Vec<u8>,
+    given: usize,
+    /// The child: looked at, never waited for here.
+    child: &'c mut Child,
+    /// How the child is looked at, and how long the stream is read once it ended.
+    end: EndOfReading,
+    /// When the child was seen ended.
+    ended_at: Option<Instant>,
+    /// When the reading closed, `after_end` after the end: what the thread read until then is
+    /// still given, nothing read after.
+    closed_at: Option<Instant>,
+}
+
+impl StreamReader<'_> {
+    /// The next piece, or `None` at the end of the stream, or once the child was seen ended
+    /// `after_end` ago and every piece the thread passed on was given.
+    fn next_piece(&mut self) -> io::Result<Option<Vec<u8>>> {
+        if let Some(closed) = self.closed_at {
+            // What the thread read before the close, and nothing after: a program that still
+            // writes never holds the reading.
+            return Ok(self
+                .pieces
+                .try_recv()
+                .ok()
+                .filter(|(read_at, _)| *read_at <= closed)
+                .map(|(_, piece)| piece));
+        }
+        loop {
+            if self.ended_at.is_none() && self.child.try_wait()?.is_some() {
+                self.ended_at = Some(Instant::now());
+            }
+            let wait = match self.ended_at {
+                Some(at) => match self.end.after_end.checked_sub(at.elapsed()) {
+                    Some(left) if !left.is_zero() => left,
+                    // Ended long enough: what still holds the stream is not the child. What
+                    // the thread read already is given first, then the reading ends.
+                    _ => {
+                        self.closed_at = Some(Instant::now());
+                        return self.next_piece();
+                    }
+                },
+                // Not seen ended yet: looked at again after a short step, while the stream says
+                // nothing.
+                None => self.end.look_every,
+            };
+            match self.pieces.recv_timeout(wait) {
+                Ok((_, piece)) => return Ok(Some(piece)),
+                Err(RecvTimeoutError::Disconnected) => return Ok(None),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+}
+
+impl Read for StreamReader<'_> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let count = {
+            let left = self.fill_buf()?;
+            let count = left.len().min(into.len());
+            into[..count].copy_from_slice(&left[..count]);
+            count
+        };
+        self.consume(count);
+        Ok(count)
+    }
+}
+
+impl BufRead for StreamReader<'_> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        while self.given == self.piece.len() {
+            match self.next_piece()? {
+                Some(piece) => {
+                    self.piece = piece;
+                    self.given = 0;
+                }
+                None => return Ok(&[]),
+            }
+        }
+        Ok(&self.piece[self.given..])
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.given = (self.given + amount).min(self.piece.len());
+    }
+}
+
+/// Runs `command` to its end, its standard input closed and its stream `S` given to `read` as it
+/// comes, with the child: what `read` gave, and the status the command ended with. When the
+/// stream cannot be read, the command is stopped and waited for before the error: it never runs
+/// on behind the tool, holding the lock of a build directory or of the machine.
+fn run_stream<S: ChildStream, T>(
+    command: &mut Command,
+    read: impl FnOnce(S, &mut Child) -> Result<T>,
+) -> Result<(T, ExitStatus)> {
+    S::pipe(command);
     let mut child = command
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
         .spawn()
         .map_err(spawn_error(command))?;
-    let read = child
-        .stdout
-        .take()
-        .ok_or_else(|| Error::Failed {
-            message: format!("{} gave no output to read", describe(command)),
-        })
-        .and_then(|output| read(BufReader::new(output)));
+    let read = match S::taken_from(&mut child) {
+        Some(stream) => read(stream, &mut child),
+        None => Err(Error::Failed {
+            message: format!("{} gave no {} to read", describe(command), S::NAME),
+        }),
+    };
     let read = match read {
         Ok(read) => read,
         Err(error) => {
@@ -66,6 +254,49 @@ pub fn run_reading<T>(
         .wait()
         .map_err(Error::io("wait for", describe(command)))?;
     Ok((read, status))
+}
+
+/// Reads `stream` to its end, each piece the system gives passed to `sender`; stops early when
+/// no one reads any more. A read the system interrupts is read again; any other error of the
+/// stream ends it as its end would.
+fn pass_pieces(stream: impl Read, sender: &Sender<(Instant, Vec<u8>)>) {
+    let mut stream = BufReader::new(stream);
+    loop {
+        let piece = match stream.fill_buf() {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Ok([]) | Err(_) => return,
+            Ok(piece) => piece.to_vec(),
+        };
+        stream.consume(piece.len());
+        if sender.send((Instant::now(), piece)).is_err() {
+            return;
+        }
+    }
+}
+
+/// What the commands that run on the machine of a bench read of it: whether a variable is set
+/// in the environment, the Cargo that builds, the lock of the machine. Those of the process, but
+/// for a test, which replaces them so that neither the environment nor the lock of its machine
+/// is read.
+#[derive(Clone, Debug)]
+pub struct Surroundings {
+    /// Whether a variable is set in the environment.
+    pub is_set: bench_runner::VariableTest,
+    /// The Cargo that builds and runs a bench.
+    pub cargo: OsString,
+    /// The lock of the machine (`bench_runner::machine_lock()`).
+    pub machine_lock: PathBuf,
+}
+
+impl Surroundings {
+    /// Those of the process.
+    pub fn of_the_process() -> Self {
+        Self {
+            is_set: crate::settings::set_in_environment,
+            cargo: cargo_program(),
+            machine_lock: bench_runner::machine_lock(),
+        }
+    }
 }
 
 /// The Cargo which started the tool, or the one found on the path.

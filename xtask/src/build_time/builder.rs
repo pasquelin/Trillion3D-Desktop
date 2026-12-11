@@ -722,13 +722,14 @@ mod tests {
         let child_file = directory.path().join("child");
         let options = crate::build_time::fixture::options(crate::build_time::Measure::Cold)?;
         let outcome = builder_in(&directory, &options, |builder| {
-            // A stand-in for Cargo: says its group, starts a long child, says its number, and
-            // waits for it.
+            // A stand-in for Cargo: says its group, starts a child far longer than the limit,
+            // says its number, and waits for it. Not left behind for long if a defect leaves it
+            // running.
             let mut command = Command::new("sh");
             command
                 .arg("-c")
                 .arg(
-                    "ps -o pgid= -p $$ > \"$1\"; sleep 600 & echo $! > \"$2.part\"; \
+                    "ps -o pgid= -p $$ > \"$1\"; sleep 30 & echo $! > \"$2.part\"; \
                      mv \"$2.part\" \"$2\"; wait",
                 )
                 .arg("stand-in")

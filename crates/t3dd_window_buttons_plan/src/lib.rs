@@ -1,5 +1,5 @@
 //! The readings, writings and plans of the three buttons of the system in the header of a window
-//! (`docs/design/presentation.md` 15.3, 16.16, 16.17 and amendment 29; `docs/design/gpu.md` amendment
+//! (`docs/design/presentation.md` 15.3, 16.16, 16.17 and amendment 31; `docs/design/gpu.md` amendment
 //! 53): written
 //! once, for the boundary that reads and writes them (`t3dd_metal_bridge`, F35 and F36) and for
 //! the platform whose pure machines decide (`t3dd_platform`). Data and three traits, nothing

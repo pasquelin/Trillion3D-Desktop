@@ -595,14 +595,15 @@ impl TestPatternRunning {
         match self.window {
             WindowAsk::Done => {}
             WindowAsk::Posed => {
-                client.windows(&mut self.views);
-                if !self.views.is_empty() {
+                // A window the loop was writing as it was read is a window asked or open too.
+                let skipped = client.windows(&mut self.views);
+                if !self.views.is_empty() || skipped > 0 {
                     self.window = WindowAsk::Done;
                 } else if self.commands.global_work() {
                     // Not applied yet: looked at again at the next lot, a cause that passes.
                     self.opener.request_service();
                 } else {
-                    // Applied, and no window asked nor open: refused at its boundary.
+                    // Applied, and no window asked nor open, none skipped: refused at its boundary.
                     self.window = WindowAsk::Done;
                     t3dd_journal::journal!(
                         warn,
