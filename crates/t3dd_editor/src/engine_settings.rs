@@ -283,9 +283,12 @@ macro_rules! followed {
     };
 }
 
+/// Fixed (structure): the count of the sets the editor follows, the editor's own and the controls'.
+const FOLLOWED_SETS: usize = 25;
+
 /// Fixed (structure): every set the editor follows, the editor's own and the controls', in the order
 /// of [`FollowedSets`]: what it passes to the host and what the host follows for it.
-pub(crate) static FOLLOWED: [(&SettingSetDecl, &TypeDesc, Copier); 25] = {
+pub(crate) static FOLLOWED: [(&SettingSetDecl, &TypeDesc, Copier); FOLLOWED_SETS] = {
     use crate::settings as own;
     [
         followed!(own::EditorSettings),
@@ -1293,7 +1296,7 @@ impl FollowedSets {
     }
 
     /// Every set, by its rank in [`FOLLOWED`].
-    fn every(&mut self) -> [&mut dyn Follow; 25] {
+    fn every(&mut self) -> [&mut dyn Follow; FOLLOWED_SETS] {
         [
             &mut self.editor,
             &mut self.history,
@@ -1325,7 +1328,7 @@ impl FollowedSets {
 
     /// What the field `field` of the set of rank `rank` holds now.
     fn read(&self, rank: usize, field: t3dd_settings::FieldIndex) -> Option<SettingValue> {
-        let read: [&dyn Follow; 25] = [
+        let read: [&dyn Follow; FOLLOWED_SETS] = [
             &self.editor,
             &self.history,
             &self.readout,
@@ -1538,6 +1541,69 @@ mod tests {
                 assert!(!text.contains(&named), "{} names {named}", file.display());
             }
         }
+    }
+
+    /// A write the host refuses is said, with its setting and why, for the log of the window.
+    /// Fault caught: a refusal of the host the window drops in silence.
+    #[test]
+    fn a_write_the_host_refuses_is_said() {
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        // A text past the length the host takes: the window does not bound it, the host does.
+        let name = "controls.text.mono_family";
+        let long = "x".repeat(TOO_LONG);
+        assert_eq!(settings.set(name, &long), Ok(()));
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        let refused: Vec<(Box<str>, Box<str>)> = settings.take_refused().collect();
+        assert!(
+            refused
+                .iter()
+                .any(|(setting, why)| &**setting == name && !why.is_empty()),
+            "{refused:?}"
+        );
+    }
+
+    /// Fixed (structure): a text longer than the host takes (`setting.max_text_bytes`).
+    const TOO_LONG: usize = 1 << 20;
+
+    /// A setting the session does not admit but the file of the player does is written there by
+    /// the window, never greyed. Fault caught: a setting of the person the window can no longer set.
+    #[test]
+    fn a_setting_of_the_player_alone_is_written_in_its_file() {
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        let found = (0..settings.lines.len())
+            .filter_map(|rank| u32::try_from(rank).ok())
+            .map(SettingKey)
+            .find(|key| {
+                settings.line(*key).is_some_and(|line| {
+                    line.writes == Writes::User && line.kind == LineKind::Bool && line.applied
+                })
+            });
+        let Some(key) = found else {
+            panic!("a switch the file of the player alone sets");
+        };
+        assert_eq!(settings.greyed(key), None, "set by the window");
+        let name = settings.line_name(key.0).to_owned();
+        let Some(SettingValue::Bool(now)) = settings.value(key).cloned() else {
+            panic!("{name} holds a switch");
+        };
+        assert_eq!(settings.set(&name, &(!now).to_string()), Ok(()));
+        assert!(holds(
+            &mut settings,
+            &mut link,
+            &name,
+            &SettingValue::Bool(!now)
+        ));
+        assert_eq!(settings.reset(&name), Ok(()));
+        assert!(holds(
+            &mut settings,
+            &mut link,
+            &name,
+            &SettingValue::Bool(now)
+        ));
     }
 
     /// The value the file of the project gives is the one the window shows: the host read the

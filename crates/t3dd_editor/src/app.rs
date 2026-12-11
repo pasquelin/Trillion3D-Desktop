@@ -6973,24 +6973,23 @@ impl App {
         // One project for the editor and for its host: the one the command line gives, else
         // `editor.project.path` as the host read it, else the sample. A host started on another
         // one is started again on it (amendment 1 point 6).
-        let (settings, host_link, host_end) =
-            if self.options.project != self.options.launch_project() {
-                drop((host_link, host_end));
-                let wake = crate::engine_host::HostWake::new();
-                let proxy = self.proxy.clone();
-                wake.aim(Box::new(move || {
-                    let _ = proxy.send_event(Wake::EngineHost);
-                }));
-                let more = self
-                    .person
-                    .as_ref()
-                    .map(SelfTestFolders::facts)
-                    .unwrap_or_default();
-                let start = begin_host(&self.options, &self.options.project, &more, wake);
-                join_host(start, &self.options)
-            } else {
-                (settings, host_link, host_end)
-            };
+        let (settings, host_link, host_end) = if self.options.host_project_differs() {
+            drop((host_link, host_end));
+            let wake = crate::engine_host::HostWake::new();
+            let proxy = self.proxy.clone();
+            wake.aim(Box::new(move || {
+                let _ = proxy.send_event(Wake::EngineHost);
+            }));
+            let more = self
+                .person
+                .as_ref()
+                .map(SelfTestFolders::facts)
+                .unwrap_or_default();
+            let start = begin_host(&self.options, &self.options.project, &more, wake);
+            join_host(start, &self.options)
+        } else {
+            (settings, host_link, host_end)
+        };
         let language = self.options.language.unwrap_or_else(Language::of_system);
         window.set_title(TITLE.text(language));
         let _resized = window.request_inner_size(LogicalSize::new(

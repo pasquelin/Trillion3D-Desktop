@@ -309,6 +309,12 @@ impl Options {
             .unwrap_or(crate::settings::EngineHostSettings::START_WAIT_MS_DEFAULT)
     }
 
+    /// Whether the project of the editor is not the one its host was started on: the host is then
+    /// started again on it, one project for both (amendment 1 point 6).
+    pub(crate) fn host_project_differs(&self) -> bool {
+        self.project != self.launch_project()
+    }
+
     /// How long the editor waits for the host of the engine ([`Self::host_wait_ms`]).
     pub(crate) fn host_wait(&self) -> std::time::Duration {
         std::time::Duration::from_millis(u64::from(self.host_wait_ms()))
@@ -928,5 +934,63 @@ mod tests {
         assert!(parse(words("--seconds nan")).is_err());
         assert!(parse(words("--frobnicate")).is_err());
         assert!(matches!(parse(words("--help")), Ok(Parsed::Help)));
+    }
+
+    /// Without a host of the engine (its project is no folder), what the command line gives holds
+    /// all the same: the size, the language, the history, the zoom. Fault caught: an editor
+    /// without a host that forgets its command line.
+    #[test]
+    fn without_a_host_the_command_line_holds() {
+        let mut turn = crate::test_kit::host_turn();
+        let folder = turn.alone();
+        let missing = folder.project().join("no-such-folder");
+        let mut arguments = vec![OsString::from("--project"), missing.into_os_string()];
+        arguments.extend(words(
+            "--width 900 --height 700 --language fr --history 9 --zoom 1.5",
+        ));
+        let options = match parse(arguments) {
+            Ok(Parsed::Run(options)) => options,
+            other => panic!("the arguments are read: {other:?}"),
+        };
+        let mut options = *options;
+        let (settings, link) = crate::app::open_settings(&options, &folder.facts());
+        assert!(link.is_none() && settings.absent().is_some(), "no host");
+        assert_eq!(settings.followed().history.now().depth, 9);
+        options.adopt(&settings);
+        assert_eq!(
+            (options.width_points, options.height_points),
+            (900.0, 700.0)
+        );
+        assert_eq!(options.language, Language::from_code("fr"));
+        assert_eq!(options.zoom, 1.5);
+    }
+
+    /// One project for the editor and for its host: the one the command line gives, else
+    /// `editor.project.path`, else the sample; a host started on another one is started again
+    /// on it. Fault caught: an editor that shows one project while its host reads another.
+    #[test]
+    fn the_editor_and_its_host_open_one_project() {
+        let Ok(Parsed::Run(options)) = parse(words("")) else {
+            panic!("no argument");
+        };
+        let mut options = *options;
+        let elsewhere = "/a/project/elsewhere";
+        let settings = crate::engine_settings::EngineSettings::without_host_given(
+            String::new(),
+            &[("editor.project.path", elsewhere.to_owned())],
+        );
+        options.adopt(&settings);
+        assert_eq!(options.project, PathBuf::from(elsewhere));
+        assert!(
+            options.host_project_differs(),
+            "the host starts again on it"
+        );
+        let Ok(Parsed::Run(given)) = parse(words("--project /given")) else {
+            panic!("--project is read");
+        };
+        let mut given = *given;
+        given.adopt(&settings);
+        assert_eq!(given.project, PathBuf::from("/given"));
+        assert!(!given.host_project_differs(), "the command line wins");
     }
 }

@@ -6,8 +6,8 @@
 //! at once.
 //!
 //! A line sets a setting of the engine where the engine declares one (`engine_settings.rs`: read
-//! here, written by the commands `preview.setting.set` and `preview.setting.clear`), else a line of
-//! example (`sample_data.rs`, through the same commands). Every control is a component of
+//! from the host of the engine, written by its commands `setting.*`), else a line of example
+//! (`sample_data.rs`, written by `preview.sample.set` and `preview.sample.clear`). Every control is a component of
 //! `widgets`: the frame of the window, the search, the list of pages, the head of a section, the
 //! line of a setting, the switch, the list, the number, the slider, the field of text, the field of
 //! a color, the button, the bar of scrolling, the empty state, the keys.
@@ -4103,17 +4103,6 @@ mod tests {
         assert_eq!(config.rows[greyed].reset_differs(), Some(true));
     }
 
-    /// What it holds: (1) each setting of the registry the editor opens has one line in the
-    /// window, and one only, by its name: its own, or the line of example that writes or shows it
-    /// (a line in double that hides one missing fails, named); (2) each line of example that
-    /// names a setting (the size of the text, `sample_data::MIRRORED`) names one of the registry,
-    /// and each entry of `MIRRORED` a line of example: a setting renamed in the engine fails it;
-    /// (3) a line of its own is on a page `named_page` names for its domain (a setting of the
-    /// editor's own: the page its category names): the window places it by the same function,
-    /// so this holds only that no domain falls to the page of the debug unchosen, never which
-    /// page is the right one; (4) that is held by some domains on the page written here, so that
-    /// a domain put on a wrong page of `PAGES` fails. The sets inscribed are held by the guard of the sources, the settings
-    /// with keys by the test of `engine_settings`.
     /// A host of the engine that cannot start leaves the editor open on the declared defaults of
     /// its settings, and the window of settings says it, and why, at the head of its first page.
     /// Fault caught: an editor that falls with its host, or a window empty in silence.
@@ -4154,6 +4143,17 @@ mod tests {
         );
     }
 
+    /// What it holds: (1) each setting of the registry the editor opens has one line in the
+    /// window, and one only, by its name: its own, or the line of example that writes or shows it
+    /// (a line in double that hides one missing fails, named); (2) each line of example that
+    /// names a setting (the size of the text, `sample_data::MIRRORED`) names one of the registry,
+    /// and each entry of `MIRRORED` a line of example: a setting renamed in the engine fails it;
+    /// (3) a line of its own is on a page `named_page` names for its domain (a setting of the
+    /// editor's own: the page its category names): the window places it by the same function,
+    /// so this holds only that no domain falls to the page of the debug unchosen, never which
+    /// page is the right one; (4) that is held by some domains on the page written here, so that
+    /// a domain put on a wrong page of `PAGES` fails. The sets inscribed are held by the guard of the sources, the settings
+    /// with keys by the test of `engine_settings`.
     #[test]
     fn every_setting_of_the_registry_has_one_line_on_the_page_that_names_its_domain() {
         let mut turn = crate::test_kit::host_turn();
