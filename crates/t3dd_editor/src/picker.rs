@@ -15,9 +15,10 @@ use winit::window::{Window, WindowLevel};
 
 use crate::panes::{Pane, PaneKind, Place};
 use crate::presenter::Gpu;
+use crate::ui::Rect;
 use t3dd_controls::canvas::{Canvas, pixel_count};
 use t3dd_controls::text::Text;
-use t3dd_controls::widgets::{ColorField, Event, Look, Rect, WindowButton, WindowHead};
+use t3dd_controls::widgets::{ColorField, Event, Look, WindowButton, WindowHead};
 
 /// Whose field of a colour a picker sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

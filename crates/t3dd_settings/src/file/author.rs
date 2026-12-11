@@ -1044,17 +1044,12 @@ fn section_table<'d>(
             Some(Item::Table(inner)) => at = inner,
             Some(_) => {
                 let section = path[..=rank].join(".");
-                return Err(SettingsFileError::Invalid(FileError {
-                    code: codes::FILE_INVALID,
-                    at: Default::default(),
-                    message: format!(
+                return Err(SettingsFileError::Invalid(FileError::unplaced(
+                    codes::FILE_INVALID,
+                    format!(
                         "the section `{section}` is written inline (`{part} = {{ … }}`): write it as a table [{section}] to edit it"
-                    )
-                    .into_boxed_str(),
-                    key: None,
-                    element: None,
-                    further: Vec::new(),
-                }));
+                    ),
+                )));
             }
         }
     }

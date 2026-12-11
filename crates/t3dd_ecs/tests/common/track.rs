@@ -2,7 +2,7 @@
 //! and a step of it played by hand.
 
 use t3dd_base::{Rate, RateAnchor, TickIndex};
-use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+use t3dd_ecs::change::{NodeSet, VersionRange};
 use t3dd_ecs::{EcsError, StepTime, World};
 
 /// The rate of the track of the tests: that of the step of the facts of their machine
@@ -33,11 +33,7 @@ pub fn next(world: &World) -> StepTime {
 /// Opens the step `time` of the track of `world`, of one version past its boundary, no node in
 /// it; the versions of the step.
 pub fn open_only(world: &mut World, time: StepTime) -> Result<VersionRange, EcsError> {
-    let start = world.version().0 + 1;
-    let step = VersionRange {
-        start: WorldVersion(start),
-        end: WorldVersion(start + 1),
-    };
+    let step = VersionRange::after(world.version(), 1);
     world.open_step(step, time)?;
     Ok(step)
 }

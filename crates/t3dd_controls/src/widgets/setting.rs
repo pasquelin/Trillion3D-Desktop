@@ -7,7 +7,7 @@
 
 use super::{Look, Rect};
 use crate::canvas::Canvas;
-use crate::numbers::{HALVES, HALVES_F32, PERMILLE, TWICE};
+use crate::numbers::{PERMILLE, TWICE, centred_in};
 use crate::text::{Cut, Text};
 
 /// Where the parts of a line of setting lie.
@@ -43,25 +43,20 @@ impl SettingLine {
     /// control, the control, the button of the default at the end; under it, a gap below, the
     /// words that explain, across the line (no wider than a legend).
     pub fn at(text: &Text, look: &Look, row: Rect) -> Self {
-        let inner = Rect::new(
-            row.x,
-            row.y + look.setting_padding,
-            row.w,
-            row.h - TWICE * look.setting_padding,
-        );
+        let inner = row.inset_y(look.setting_padding);
         let head = look.control.max(text.line_height(look.setting_style));
         let name = inner.w * look.setting_share / PERMILLE;
         let side = look.window_button;
         let reset = Rect::new(
             inner.right() - side,
-            inner.y + (head - side) / HALVES,
+            centred_in(inner.y, head, side),
             side,
             side,
         );
         let control_x = inner.x + name + look.gap;
         let line = text.line_height(look.setting_style);
         Self {
-            label: Rect::new(inner.x, inner.y + (head - line) / HALVES, name, line),
+            label: Rect::new(inner.x, centred_in(inner.y, head, line), name, line),
             help: Rect::new(
                 inner.x,
                 inner.y + head + look.gap,
@@ -70,7 +65,7 @@ impl SettingLine {
             ),
             control: Rect::new(
                 control_x,
-                inner.y + (head - look.control) / HALVES,
+                centred_in(inner.y, head, look.control),
                 (reset.x - look.gap - control_x).max(0),
                 look.control,
             ),
@@ -113,11 +108,8 @@ impl SettingLine {
     ) {
         let mark = look.modified_mark;
         if modified {
-            let center = (
-                (self.label.x + mark / HALVES) as f32,
-                (self.label.y + self.label.h / HALVES) as f32,
-            );
-            super::paint::disc(canvas, center, mark as f32 / HALVES_F32, look.accent);
+            let at = (self.label.x, self.label.middle().1);
+            super::name::draw_mark(canvas, look, at, look.accent);
         }
         let x = self.label.x + mark + look.label_glyph_gap;
         text.draw_within(

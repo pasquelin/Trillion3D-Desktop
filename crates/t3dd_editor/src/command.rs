@@ -1348,13 +1348,13 @@ pub mod preview {
             return Ok(NoResult::default());
         };
         if u64::from(args.zone) == super::DETACHED {
-            let frame = crate::layout::Frame {
-                x: f64::from(args.x),
-                y: f64::from(args.y),
+            let frame = t3dd_math::Rect {
+                left: f64::from(args.x),
+                top: f64::from(args.y),
                 width: f64::from(args.width),
                 height: f64::from(args.height),
             };
-            let finite = [frame.x, frame.y, frame.width, frame.height]
+            let finite = [frame.left, frame.top, frame.width, frame.height]
                 .iter()
                 .all(|value| value.is_finite());
             if !finite || frame.width <= 0.0 || frame.height <= 0.0 {
@@ -2067,7 +2067,7 @@ pub(crate) enum Action {
     /// A panel shown: back on its rail, open.
     PanelShow(PanelId),
     /// A panel moved to a window of its own, at that place and size on the screens, in points.
-    PanelDetach(PanelId, crate::layout::Frame),
+    PanelDetach(PanelId, t3dd_math::Rect),
     /// Every panel back where it lay at the opening.
     ResetLayout,
     /// Every panel of the main window hidden for the view, or given back.
@@ -2242,8 +2242,8 @@ impl Action {
                     panel: number(panel.index()),
                     zone: t3dd_base::noise::saturated_u32_of(DETACHED),
                     rank: 0,
-                    x: frame.x as f32,
-                    y: frame.y as f32,
+                    x: frame.left as f32,
+                    y: frame.top as f32,
                     width: frame.width as f32,
                     height: frame.height as f32,
                 }),
@@ -4220,9 +4220,9 @@ mod tests {
     /// One action of each kind [`kind_rank`] ranks, on an entity that is not there.
     fn one_of_each_action() -> Vec<Action> {
         let entity = EntityHandle::DANGLING;
-        let frame = crate::layout::Frame {
-            x: 0.0,
-            y: 0.0,
+        let frame = t3dd_math::Rect {
+            left: 0.0,
+            top: 0.0,
             width: 1.0,
             height: 1.0,
         };
@@ -4693,9 +4693,9 @@ mod tests {
             editor.layout.zone(PanelId::Palette),
             PanelZone::ALL[ZONE_COUNT - 1]
         );
-        let frame = crate::layout::Frame {
-            x: 10.0,
-            y: 20.0,
+        let frame = t3dd_math::Rect {
+            left: 10.0,
+            top: 20.0,
             width: 300.0,
             height: 400.0,
         };
@@ -5497,9 +5497,9 @@ mod tests {
         assert_eq!(session.editor.panels, crate::session::OPENING_PANELS);
         // Moved to a window of its own: open there, out of its zone (the panel next in turn may
         // open there), its icon where it stood; moved again, its window follows.
-        let frame = crate::layout::Frame {
-            x: 120.0,
-            y: 90.0,
+        let frame = t3dd_math::Rect {
+            left: 120.0,
+            top: 90.0,
             width: 320.0,
             height: 480.0,
         };
@@ -5517,7 +5517,10 @@ mod tests {
         );
         play(Action::Panel(PanelId::Quality, true), &mut session);
         assert!(session.editor.open(PanelId::Properties), "its window stays");
-        let moved = crate::layout::Frame { x: 400.0, ..frame };
+        let moved = t3dd_math::Rect {
+            left: 400.0,
+            ..frame
+        };
         play(
             Action::PanelDetach(PanelId::Properties, moved),
             &mut session,
@@ -5564,9 +5567,9 @@ mod tests {
             assert!(host.call(name, args).is_none(), "{name} taken");
             assert_eq!(host.boundary(session), 1, "{name} applied");
         };
-        let frame = crate::layout::Frame {
-            x: 40.0,
-            y: 60.0,
+        let frame = t3dd_math::Rect {
+            left: 40.0,
+            top: 60.0,
             width: 300.0,
             height: 400.0,
         };

@@ -33,11 +33,7 @@ type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 /// The versions of a step of `nodes` nodes after the boundary of `world`.
 fn next_step(world: &World, nodes: u64) -> VersionRange {
-    let start = world.version().0 + 1;
-    VersionRange {
-        start: WorldVersion(start),
-        end: WorldVersion(start + nodes),
-    }
+    VersionRange::after(world.version(), nodes)
 }
 
 /// The step the nearest deadline of the graph of the tests is at.

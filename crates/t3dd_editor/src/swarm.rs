@@ -708,11 +708,7 @@ impl Swarm {
     /// box; what has none stays.
     fn step(&mut self) -> Result<(), String> {
         let failed = |error: EcsError| format!("a step of the world: {error:?}");
-        let start = self.world.version().0 + 1;
-        let step = VersionRange {
-            start: WorldVersion(start),
-            end: WorldVersion(start + 1),
-        };
+        let step = VersionRange::after(self.world.version(), 1);
         let time = StepTime {
             tick: TickIndex(self.steps),
             anchor: self.anchor,

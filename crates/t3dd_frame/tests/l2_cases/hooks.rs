@@ -245,11 +245,7 @@ fn run_end_hook_called_on_worker_before_deposit() {
             let lot = lot(input);
             let time = first_step_time(lot);
             let world = &mut lot.world;
-            let start = world.version().0 + 1;
-            let step = t3dd_ecs::change::VersionRange {
-                start: t3dd_ecs::change::WorldVersion(start),
-                end: t3dd_ecs::change::WorldVersion(start + 1),
-            };
+            let step = t3dd_ecs::change::VersionRange::after(world.version(), 1);
             if world.open_step(step, time).is_err() {
                 return Ok(ExclusiveOutcome::Finish);
             }

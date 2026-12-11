@@ -26,7 +26,7 @@ mod track;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use t3dd_ecs::change::{VersionRange, WorldVersion};
+use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::deferred::SystemId;
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::test_support::types_of;
@@ -1074,10 +1074,7 @@ fn a_raw_write_beside_a_type_replace_recorded_is_kept() -> Outcome {
 /// 12.
 fn in_a_node(world: &mut World) -> Result<(), EcsError> {
     world.open_step(
-        VersionRange {
-            start: WorldVersion(10),
-            end: WorldVersion(14),
-        },
+        t3dd_ecs::test_support::step_versions(10, 4),
         crate::track::next(world),
     )?;
     world.enter_node(WorldVersion(12))

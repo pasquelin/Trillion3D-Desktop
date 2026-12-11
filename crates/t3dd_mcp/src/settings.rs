@@ -41,29 +41,10 @@ pub enum GrantedScope {
 }
 
 impl GrantedScope {
-    /// The scope of the class `effect`.
-    pub const fn of(effect: Effect) -> Self {
-        match effect {
-            Effect::Observe => Self::Observe,
-            Effect::Control => Self::Control,
-            Effect::Edit => Self::Edit,
-            Effect::Persist => Self::Persist,
-            Effect::Destroy => Self::Destroy,
-            Effect::External => Self::External,
-        }
-    }
-
-    /// The class of effect of the scope; `None` for `admin`.
+    /// The class of effect of the scope, by its rank, [`Effect::ALL`] being the one list of the
+    /// classes (checked at compile time below); `None` for `admin`.
     pub const fn effect(self) -> Option<Effect> {
-        match self {
-            Self::Observe => Some(Effect::Observe),
-            Self::Control => Some(Effect::Control),
-            Self::Edit => Some(Effect::Edit),
-            Self::Persist => Some(Effect::Persist),
-            Self::Destroy => Some(Effect::Destroy),
-            Self::External => Some(Effect::External),
-            Self::Admin => None,
-        }
+        Effect::of_rank(self as usize)
     }
 }
 
@@ -86,30 +67,37 @@ pub enum ConfirmedClass {
 }
 
 impl ConfirmedClass {
-    /// The class `effect`.
-    pub const fn of(effect: Effect) -> Self {
-        match effect {
-            Effect::Observe => Self::Observe,
-            Effect::Control => Self::Control,
-            Effect::Edit => Self::Edit,
-            Effect::Persist => Self::Persist,
-            Effect::Destroy => Self::Destroy,
-            Effect::External => Self::External,
-        }
-    }
-
-    /// The class of effect.
+    /// The class of effect: the class of its rank, [`Effect::ALL`] being the one list of the
+    /// classes (checked at compile time below).
     pub const fn effect(self) -> Effect {
-        match self {
-            Self::Observe => Effect::Observe,
-            Self::Control => Effect::Control,
-            Self::Edit => Effect::Edit,
-            Self::Persist => Effect::Persist,
-            Self::Destroy => Effect::Destroy,
-            Self::External => Effect::External,
-        }
+        let Some(effect) = Effect::of_rank(self as usize) else {
+            panic!("each confirmed class is a class of effect, checked below")
+        };
+        effect
     }
 }
+
+// The choices of the two lists are the classes of effect, rank by rank, then `admin`: the class
+// of a choice is read by its rank in `Effect::ALL`, the one list of them.
+const _: () = assert!(
+    Effect::choices_are(GrantedScope::TYPE_DESC.variants, &["admin"])
+        && Effect::choices_are(ConfirmedClass::TYPE_DESC.variants, &[])
+);
+
+// A choice is read by its rank (`from_rank`, the order its variants are written) and gives its
+// class by its discriminant (`effect`): the two are the same for every variant.
+const _: () = {
+    let mut rank = 0;
+    while let Some(scope) = GrantedScope::from_rank(rank) {
+        assert!(scope as usize == rank);
+        rank += 1;
+    }
+    let mut rank = 0;
+    while let Some(class) = ConfirmedClass::from_rank(rank) {
+        assert!(class as usize == rank);
+        rank += 1;
+    }
+};
 
 /// Which tools `tools/list` gives (`mcp.exposure`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SettingChoice, Reflect)]
@@ -595,10 +583,14 @@ impl McpSettings {
         let scopes = each_once(
             granted
                 .iter()
-                .map(|effect| GrantedScope::of(*effect))
+                .filter_map(|effect| GrantedScope::from_rank(*effect as usize))
                 .chain(admin.then_some(GrantedScope::Admin)),
         );
-        let classes = each_once(confirmed.iter().map(|effect| ConfirmedClass::of(*effect)));
+        let classes = each_once(
+            confirmed
+                .iter()
+                .filter_map(|effect| ConfirmedClass::from_rank(*effect as usize)),
+        );
         self.grants = SettingList::of(&scopes);
         self.confirm_classes = SettingList::of(&classes);
         self
@@ -990,13 +982,17 @@ mod tests {
             _ => None,
         };
         for effect in Effect::ALL {
-            let scope = GrantedScope::of(effect);
+            let Some(scope) = GrantedScope::from_rank(effect as usize) else {
+                panic!("no scope of {effect:?}");
+            };
             assert_eq!(scope.effect(), Some(effect));
             assert_eq!(
                 choice_name(scope.to_value(), GrantedScope::TYPE_DESC.variants),
                 Some(effect.as_str())
             );
-            let class = ConfirmedClass::of(effect);
+            let Some(class) = ConfirmedClass::from_rank(effect as usize) else {
+                panic!("no class of {effect:?}");
+            };
             assert_eq!(class.effect(), effect);
             assert_eq!(
                 choice_name(class.to_value(), ConfirmedClass::TYPE_DESC.variants),
@@ -1011,12 +1007,6 @@ mod tests {
             ),
             Some("admin")
         );
-        // Every choice is a class of effect, `admin` the one more.
-        assert_eq!(
-            GrantedScope::TYPE_DESC.variants.len(),
-            Effect::ALL.len() + 1
-        );
-        assert_eq!(ConfirmedClass::TYPE_DESC.variants.len(), Effect::ALL.len());
     }
 
     #[test]

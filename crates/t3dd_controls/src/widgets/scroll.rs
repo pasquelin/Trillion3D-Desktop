@@ -13,7 +13,7 @@
 use super::pointer::Pointer;
 use super::{Event, Intent, Look, Rect, paint};
 use crate::canvas::Canvas;
-use crate::numbers::{HALVES, HALVES_F32, TWICE};
+use crate::numbers::{HALF, HALVES};
 
 /// When the bars of scrolling show: the setting of the computer, read by the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,12 +81,9 @@ impl ScrollBar {
     fn thumb(look: &Look, view: Rect, content: f64, offset: f64) -> Option<Thumb> {
         let shown = view.h as f64;
         let (_, width, least) = look.scroll_thumb;
-        let track = Rect::new(
-            view.right() - look.scroll_inset - width,
-            view.y + look.scroll_inset,
-            width,
-            view.h - TWICE * look.scroll_inset,
-        );
+        let track = view
+            .inset_y(look.scroll_inset)
+            .span_x(view.right() - look.scroll_inset - width, width);
         // A view lower than the spaces at the ends of its track has no room for a thumb.
         if content <= shown || track.h <= 0 {
             return None;
@@ -183,10 +180,10 @@ impl ScrollBar {
                     scrolled(offset + toward)
                 } else {
                     // The thumb comes under the pointer, centered on it, and is dragged from there.
-                    self.grab = Some(thumb.length / HALVES_F32);
+                    self.grab = Some(thumb.length * HALF);
                     scrolled(Self::offset_at(
                         &thumb,
-                        point.1 - thumb.length / HALVES_F32,
+                        point.1 - thumb.length * HALF,
                         content,
                         view,
                     ))

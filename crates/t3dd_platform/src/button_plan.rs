@@ -3,7 +3,8 @@
 //!
 //! The boundary with the system reads, writes and reads back; it computes nothing. Everything
 //! decided about the place of the buttons is decided here, by small pure machines the caller hands
-//! to the boundary through a copy of their fields: [`ButtonsOnRow`] places the buttons in a row,
+//! to the boundary as its plans (the traits and the types of `t3dd_window_buttons_plan`, which the
+//! boundary reads and writes too): [`ButtonsOnRow`] places the buttons in a row,
 //! [`PlaceBack`] puts a place kept back, [`HeadOnRow`] holds the head of a window in full screen
 //! (the three buttons made for it on the row, the detached title bar hidden). Each takes what the
 //! boundary read and gives what it must write, step by step, during one call of the boundary. They
@@ -11,34 +12,16 @@
 //! on every target, so their tests run everywhere. [`button_group`] gives the rectangle of the
 //! three buttons.
 //!
-//! A rectangle is `[left, top, width, height]`, in points from the window's top-left corner, `top`
-//! going down.
+//! A rectangle is a [`Rect`], in points from the window's top-left corner, `top` going down.
+
+use t3dd_math::{HALF_WIDE, PAIR_PARTS, Rect};
+use t3dd_window_buttons_plan::{
+    BAR_PARTS, BUTTONS, CLOSE, CONTENT_PART, DetachedBarReading, DetachedBarValues, HeadDecision,
+    HeadPlan, HeadReadBack, HeadReading, HeadWriting, HeldBarReading, MINIMIZE, PlaceKept,
+    TitleBarDecision, TitleBarPlan, TitleBarReading, TitleBarWriting, WINDOW_PART, ZOOM,
+};
 
 use crate::menu_band::finite_above_zero;
-
-/// Fixed (format): the parts of a rectangle, in this order: left, top, width, height.
-const RECT_PARTS: usize = 4;
-
-/// Fixed (format): the parts of a point (left, top) or of a size (width, height).
-const PAIR_PARTS: usize = 2;
-
-/// A rectangle: `[left, top, width, height]`, points from the window's top-left corner.
-pub type RectPt = [f64; RECT_PARTS];
-
-/// Fixed (structure): the standard buttons of a window, in this order: close, minimize, zoom.
-const BUTTONS: usize = 3;
-
-/// Fixed (structure): the rank of close among the three buttons.
-const CLOSE: usize = 0;
-
-/// Fixed (structure): the rank of minimize among the three buttons.
-const MINIMIZE: usize = 1;
-
-/// Fixed (structure): the rank of zoom among the three buttons.
-const ZOOM: usize = 2;
-
-/// Fixed (math): half of a length; a button is centred in its row by half the room left.
-const HALF: f64 = 0.5;
 
 /// The row of a header the buttons are placed in: points, from the window's top-left corner. The
 /// tolerance, read from its setting by the caller, is passed beside it.
@@ -53,98 +36,19 @@ pub struct SystemButtonsRow {
     pub left_pt: f64,
 }
 
-/// What the boundary read of a title bar, copied by the caller; nothing in it is decided.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TitleBarReading {
-    /// The width and the height of the window.
-    pub window_pt: [f64; PAIR_PARTS],
-    /// The frame of the container of the title bar, brought to the window.
-    pub container_pt: RectPt,
-    /// The frame of the container as it is in its parent (the frame of the window).
-    pub container_in_frame_pt: RectPt,
-    /// The frames of close, minimize and zoom, brought to the window.
-    pub buttons_pt: [RectPt; BUTTONS],
-}
-
-/// What the boundary writes: the frame of the container, then the origin (left, top) of each
-/// button; the size of a button is never written.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TitleBarWriting {
-    /// The frame of the container.
-    pub container_pt: RectPt,
-    /// The origin of close, minimize and zoom: left, top.
-    pub origins_pt: [[f64; PAIR_PARTS]; BUTTONS],
-}
-
-/// A place of the buttons, as read before a call wrote: the height of the container, the side the
-/// buttons start from, and each button's offsets from the container's top and from its starting
-/// side. The boundary keeps it with the container, without reading it, and hands it back to
-/// [`PlaceBack`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PlaceKept {
-    /// The height of the container.
-    pub height_pt: f64,
-    /// The buttons start from the right edge (a language written from right to left).
-    pub from_right: bool,
-    /// Each button's offsets: down from the container's top, across from its starting side to the
-    /// button's near edge.
-    pub offsets_pt: [[f64; PAIR_PARTS]; BUTTONS],
-}
-
-/// What a machine decides on the first reading of a call.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum TitleBarDecision {
-    /// The row cannot hold the buttons (lower than one of them), or no place was given back:
-    /// refused, nothing written.
-    Refused,
-    /// The title bar is not of the form expected: nothing written.
-    OtherForm,
-    /// Already at the target, to the tolerance: nothing written.
-    Keep,
-    /// Write `write`; `before` is the place read, kept for a later putting back.
-    Write {
-        /// What to write.
-        write: TitleBarWriting,
-        /// The place read before the write.
-        before: PlaceKept,
-    },
-}
-
-/// A rectangle, from the window's top-left corner, `top` going down.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Rect {
-    left: f64,
-    top: f64,
-    width: f64,
-    height: f64,
-}
-
-impl Rect {
-    fn of([left, top, width, height]: RectPt) -> Self {
-        Rect {
-            left,
-            top,
-            width,
-            height,
-        }
+impl SystemButtonsRow {
+    /// The bottom of the row, from the top of the window.
+    #[inline]
+    fn bottom_pt(&self) -> f64 {
+        self.top_pt + self.height_pt
     }
 
-    fn right(&self) -> f64 {
-        self.left + self.width
-    }
-
-    fn parts(&self) -> RectPt {
-        [self.left, self.top, self.width, self.height]
+    /// The top of a button `height_pt` high centred in the row: half the room left above it.
+    #[inline]
+    fn centred_top(&self, height_pt: f64) -> f64 {
+        self.top_pt + (self.height_pt - height_pt) * HALF_WIDE
     }
 }
-
-/// Fixed (structure): an empty rectangle, the state of a machine before its first reading.
-const NO_RECT: Rect = Rect {
-    left: 0.0,
-    top: 0.0,
-    width: 0.0,
-    height: 0.0,
-};
 
 /// Fixed (structure): an empty place, the state of a machine before its first reading.
 const NO_PLACE: PlaceKept = PlaceKept {
@@ -165,7 +69,7 @@ fn row_holds(row: &SystemButtonsRow, tolerance_pt: f64) -> bool {
         .iter()
         .all(|value| value.is_finite() && *value >= 0.0)
         && row.height_pt > 0.0
-        && (row.top_pt + row.height_pt).is_finite()
+        && row.bottom_pt().is_finite()
         && finite_above_zero(tolerance_pt)
 }
 
@@ -179,11 +83,6 @@ fn same_edges(bar: &Rect, edges: &Rect, tolerance: f64) -> bool {
     near(bar.left, edges.left, tolerance)
         && near(bar.top, edges.top, tolerance)
         && near(bar.width, edges.width, tolerance)
-}
-
-/// Whether two rectangles are the same, to the tolerance.
-fn same_rect(a: &Rect, b: &Rect, tolerance: f64) -> bool {
-    same_edges(a, b, tolerance) && near(a.height, b.height, tolerance)
 }
 
 /// Whether the buttons start from the right edge: close right of zoom.
@@ -226,15 +125,13 @@ fn target_place(
         row.left_pt - bar.left
     };
     let mut target = read;
-    target.height_pt = bar
-        .height
-        .max((row.top_pt + row.height_pt).min(window_height));
+    target.height_pt = bar.height.max(row.bottom_pt().min(window_height));
     for (offset, (button, was)) in target
         .offsets_pt
         .iter_mut()
         .zip(buttons.iter().zip(read.offsets_pt))
     {
-        offset[0] = row.top_pt + (row.height_pt - button.height) * HALF - bar.top;
+        offset[0] = row.centred_top(button.height) - bar.top;
         offset[1] = first + (was[1] - read.offsets_pt[CLOSE][1]);
     }
     target
@@ -279,30 +176,9 @@ fn writing_of(edges: &Rect, buttons: &[Rect; BUTTONS], place: &PlaceKept) -> Tit
         container_pt: Rect {
             height: place.height_pt,
             ..*edges
-        }
-        .parts(),
+        },
         origins_pt,
     }
-}
-
-/// Whether every value of a writing is finite.
-fn writing_finite(write: &TitleBarWriting) -> bool {
-    write.container_pt.iter().all(|value| value.is_finite())
-        && write
-            .origins_pt
-            .iter()
-            .flatten()
-            .all(|value| value.is_finite())
-}
-
-/// Whether every value of a place is finite.
-fn place_finite(place: &PlaceKept) -> bool {
-    place.height_pt.is_finite()
-        && place
-            .offsets_pt
-            .iter()
-            .flatten()
-            .all(|value| value.is_finite())
 }
 
 /// The part the two machines share once the target is known: the read back judged against it,
@@ -324,10 +200,10 @@ impl Moving {
     const fn new(tolerance_pt: f64) -> Self {
         Moving {
             tolerance_pt,
-            first: NO_RECT,
+            first: Rect::ZERO,
             target: NO_PLACE,
             before: NO_PLACE,
-            now: NO_RECT,
+            now: Rect::ZERO,
         }
     }
 
@@ -348,7 +224,7 @@ impl Moving {
             return TitleBarDecision::Keep;
         }
         let write = writing_of(&bar, buttons, &target);
-        if writing_finite(&write) && place_finite(&before) {
+        if write.is_finite() && before.is_finite() {
             TitleBarDecision::Write { write, before }
         } else {
             TitleBarDecision::OtherForm
@@ -357,8 +233,8 @@ impl Moving {
 
     fn holds(&self, back: &TitleBarReading) -> bool {
         at_place(
-            &Rect::of(back.container_pt),
-            &back.buttons_pt.map(Rect::of),
+            &back.container_pt,
+            &back.buttons_pt,
             &self.first,
             &self.target,
             self.tolerance_pt,
@@ -366,14 +242,14 @@ impl Moving {
     }
 
     fn put_back(&mut self, now: &TitleBarReading) -> TitleBarWriting {
-        self.now = Rect::of(now.container_pt);
-        writing_of(&self.now, &now.buttons_pt.map(Rect::of), &self.before)
+        self.now = now.container_pt;
+        writing_of(&self.now, &now.buttons_pt, &self.before)
     }
 
     fn as_before(&self, back: &TitleBarReading) -> bool {
         at_place(
-            &Rect::of(back.container_pt),
-            &back.buttons_pt.map(Rect::of),
+            &back.container_pt,
+            &back.buttons_pt,
             &self.now,
             &self.before,
             self.tolerance_pt,
@@ -384,11 +260,8 @@ impl Moving {
 /// The form a title bar must have to be written: the frame of its container the same in the
 /// window as in its parent (the frame of the window drawn at the window's origin, unflipped).
 fn form_holds(read: &TitleBarReading, tolerance_pt: f64) -> bool {
-    same_rect(
-        &Rect::of(read.container_pt),
-        &Rect::of(read.container_in_frame_pt),
-        tolerance_pt,
-    )
+    read.container_pt
+        .near(&read.container_in_frame_pt, tolerance_pt)
 }
 
 /// The placement of the buttons in a row (`docs/design/presentation.md` 15.3): the container grown
@@ -410,26 +283,27 @@ impl ButtonsOnRow {
             moving: Moving::new(tolerance_pt),
         }
     }
+}
 
+impl TitleBarPlan for ButtonsOnRow {
     /// The row and the tolerance judged alone, before anything is read: every value of the row
     /// finite and not negative, of some height, its bottom finite; the tolerance finite and above
     /// zero.
-    #[must_use]
-    pub fn judge_alone(&mut self) -> bool {
+    fn judge_alone(&mut self) -> bool {
         row_holds(&self.row, self.moving.tolerance_pt)
     }
 
     /// The first reading: a container whose frame differs in its parent and in the window, or
     /// whose top is not the window's, is of another form; a row lower than a button is refused;
-    /// already at the target, nothing to write; else the writing and the place read.
-    #[must_use]
-    pub fn first(&mut self, read: &TitleBarReading) -> TitleBarDecision {
+    /// already at the target, nothing to write; else the writing and the place read. A placement
+    /// on a row puts back no place kept: `kept` is given to a putting back alone.
+    fn first(&mut self, read: &TitleBarReading, _kept: Option<&PlaceKept>) -> TitleBarDecision {
         let tolerance = self.moving.tolerance_pt;
-        let bar = Rect::of(read.container_pt);
+        let bar = read.container_pt;
         if !form_holds(read, tolerance) || !near(bar.top, 0.0, tolerance) {
             return TitleBarDecision::OtherForm;
         }
-        let buttons = read.buttons_pt.map(Rect::of);
+        let buttons = read.buttons_pt;
         if lower_than_a_button(&self.row, &buttons) {
             return TitleBarDecision::Refused;
         }
@@ -439,22 +313,19 @@ impl ButtonsOnRow {
     }
 
     /// Whether the frames read back are at the target, the container's edges those read first.
-    #[must_use]
-    pub fn holds(&mut self, back: &TitleBarReading) -> bool {
+    fn holds(&mut self, back: &TitleBarReading) -> bool {
         self.moving.holds(back)
     }
 
     /// Rule R: the place read first, into the container as it is `now` (its left, top and width
     /// read again), the size of a button never written.
-    #[must_use]
-    pub fn put_back(&mut self, now: &TitleBarReading) -> TitleBarWriting {
+    fn put_back(&mut self, now: &TitleBarReading) -> TitleBarWriting {
         self.moving.put_back(now)
     }
 
     /// Whether the frames read back after rule R are those of before the call: at the place read
     /// first, the container's edges those read first.
-    #[must_use]
-    pub fn as_before(&mut self, back: &TitleBarReading) -> bool {
+    fn as_before(&mut self, back: &TitleBarReading) -> bool {
         self.moving.as_before(back)
     }
 }
@@ -474,10 +345,11 @@ impl PlaceBack {
             moving: Moving::new(tolerance_pt),
         }
     }
+}
 
+impl TitleBarPlan for PlaceBack {
     /// The tolerance judged alone, before anything is read: finite and above zero.
-    #[must_use]
-    pub fn judge_alone(&mut self) -> bool {
+    fn judge_alone(&mut self) -> bool {
         finite_above_zero(self.moving.tolerance_pt)
     }
 
@@ -485,130 +357,34 @@ impl PlaceBack {
     /// parent and in the window is of another form; no place, or one not finite, is refused;
     /// already at it, nothing to write; else the writing of `kept` into the container as read,
     /// and the place read.
-    #[must_use]
-    pub fn first(&mut self, read: &TitleBarReading, kept: Option<&PlaceKept>) -> TitleBarDecision {
+    fn first(&mut self, read: &TitleBarReading, kept: Option<&PlaceKept>) -> TitleBarDecision {
         if !form_holds(read, self.moving.tolerance_pt) {
             return TitleBarDecision::OtherForm;
         }
-        let Some(kept) = kept.filter(|kept| place_finite(kept)) else {
+        let Some(kept) = kept.filter(|kept| kept.is_finite()) else {
             return TitleBarDecision::Refused;
         };
-        let bar = Rect::of(read.container_pt);
-        let buttons = read.buttons_pt.map(Rect::of);
+        let bar = read.container_pt;
+        let buttons = read.buttons_pt;
         let before = read_place(&bar, &buttons, kept.from_right);
         self.moving.decide(bar, &buttons, *kept, before)
     }
 
     /// Whether the frames read back are at the place given back, the container's edges those read
     /// first.
-    #[must_use]
-    pub fn holds(&mut self, back: &TitleBarReading) -> bool {
+    fn holds(&mut self, back: &TitleBarReading) -> bool {
         self.moving.holds(back)
     }
 
     /// Rule R: the place read first, into the container as it is `now`.
-    #[must_use]
-    pub fn put_back(&mut self, now: &TitleBarReading) -> TitleBarWriting {
+    fn put_back(&mut self, now: &TitleBarReading) -> TitleBarWriting {
         self.moving.put_back(now)
     }
 
     /// Whether the frames read back after rule R are those of before the call.
-    #[must_use]
-    pub fn as_before(&mut self, back: &TitleBarReading) -> bool {
+    fn as_before(&mut self, back: &TitleBarReading) -> bool {
         self.moving.as_before(back)
     }
-}
-
-/// The two values of the detached title bar of a window in full screen that a call writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DetachedBarValues {
-    /// Its content view is hidden.
-    pub hidden: bool,
-    /// Its window ignores the mouse.
-    pub ignores_mouse: bool,
-}
-
-impl DetachedBarValues {
-    /// A bar hidden, ignoring the mouse: as a call leaves it.
-    pub const HIDDEN: DetachedBarValues = DetachedBarValues {
-        hidden: true,
-        ignores_mouse: true,
-    };
-}
-
-/// The detached title bar, as the boundary found it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DetachedBarReading {
-    /// Found by the guard of the boundary: a bar to hide, its two values as read.
-    Guarded(DetachedBarValues),
-    /// The guard does not hold: nothing is ever written on the bar.
-    NotFound,
-    /// The close button of the window is still in the window itself: no detached bar.
-    InWindow,
-}
-
-/// The detached bar the head of the window already holds, compared part by part, by their
-/// references, to the bar found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HeldBarReading {
-    /// The head holds no bar.
-    None,
-    /// The head holds a bar.
-    Held {
-        /// Its window is the window of the bar found.
-        same_window: bool,
-        /// Its content view is the content view of the bar found.
-        same_content: bool,
-        /// Its values from before the head hid it.
-        kept: DetachedBarValues,
-    },
-}
-
-/// What the boundary read of the head of a window in full screen, copied by the caller; nothing in
-/// it is decided. Rectangles are `[left, top, width, height]`, points from the window's top-left
-/// corner, except those of the window's own buttons.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct HeadReading {
-    /// The width and the height of the window.
-    pub window_pt: [f64; PAIR_PARTS],
-    /// The frames of the window's own close, minimize and zoom, in their common parent: what
-    /// counts of them is their gaps along the row and their heights.
-    pub system_buttons_pt: [RectPt; BUTTONS],
-    /// The frames of the buttons of the head: those it holds, or those the boundary just made,
-    /// in no view yet.
-    pub buttons_pt: [RectPt; BUTTONS],
-    /// The buttons were just made by the boundary, for this call.
-    pub made: bool,
-    /// Minimize is enabled (read on buttons just made).
-    pub minimise_enabled: bool,
-    /// A button the head holds is not hit at the centre of its frame read: a view lies above it.
-    pub covered: [bool; BUTTONS],
-    /// The detached bar found.
-    pub bar: DetachedBarReading,
-    /// The bar the head holds, compared to the one found.
-    pub held_bar: HeldBarReading,
-}
-
-/// What the boundary writes for the head, in this order: the buttons just made put above
-/// everything (always, for buttons just made), minimize greyed, the origins given, the buttons
-/// held put above again, the bar found hidden; once the call holds, the parts of the bar held
-/// given back, and the bar found kept.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct HeadWriting {
-    /// The origin (left, top) to write for each button off its target; `None`: not written.
-    pub origins_pt: [Option<[f64; PAIR_PARTS]>; BUTTONS],
-    /// Each button the head holds to put above the other views again.
-    pub raise: [bool; BUTTONS],
-    /// Grey minimize.
-    pub grey_minimise: bool,
-    /// Hide the bar found.
-    pub hide_bar: bool,
-    /// The values from before the head keeps for the bar found, once the call holds; `None`: the
-    /// head keeps the bar it holds.
-    pub keep_bar: Option<DetachedBarValues>,
-    /// The parts of the bar held to give back their values, once the call holds: its content
-    /// view, then its window.
-    pub give_back_held: [bool; PAIR_PARTS],
 }
 
 /// Fixed (structure): a writing with nothing in it, from which a decision is built.
@@ -618,51 +394,8 @@ const NO_HEAD_WRITING: HeadWriting = HeadWriting {
     grey_minimise: false,
     hide_bar: false,
     keep_bar: None,
-    give_back_held: [false; PAIR_PARTS],
+    give_back_held: [false; BAR_PARTS],
 };
-
-/// Fixed (format): the rank of the content view among the two parts of a bar in
-/// [`HeadWriting::give_back_held`].
-const CONTENT_PART: usize = 0;
-
-/// Fixed (format): the rank of the window among the two parts of a bar in
-/// [`HeadWriting::give_back_held`].
-const WINDOW_PART: usize = 1;
-
-/// What [`HeadOnRow`] decides on the first reading of a call.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum HeadDecision {
-    /// The row cannot hold the buttons (lower than one of the window's own), or a value to write
-    /// would not be finite: refused, nothing written.
-    Refused,
-    /// The gap the system puts between the window's own buttons is not read, or is not
-    /// positive: not held, nothing written.
-    NoSystemGap,
-    /// Nothing to write: the buttons at their targets, the bar as it must be.
-    Keep,
-    /// Write this.
-    Write(HeadWriting),
-}
-
-/// What the boundary read back once it wrote: the frames of the head's buttons, and whether each
-/// is not hit at the centre of its frame read back.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct HeadReadBack {
-    /// The frames of the buttons of the head, read back.
-    pub buttons_pt: [RectPt; BUTTONS],
-    /// A button not hit at the centre of its frame read back.
-    pub covered: [bool; BUTTONS],
-}
-
-/// Whether every origin a head writing gives is finite.
-fn origins_finite(write: &HeadWriting) -> bool {
-    write
-        .origins_pt
-        .iter()
-        .flatten()
-        .flatten()
-        .all(|value| value.is_finite())
-}
 
 /// A length read that is not finite counts as zero: the plan never gives a value to write that is
 /// not finite because of one.
@@ -727,14 +460,15 @@ impl HeadOnRow {
         HeadOnRow {
             row,
             tolerance_pt,
-            targets: [NO_RECT; BUTTONS],
+            targets: [Rect::ZERO; BUTTONS],
         }
     }
+}
 
+impl HeadPlan for HeadOnRow {
     /// The row and the tolerance judged alone, before anything is read: the same judgement as
     /// [`ButtonsOnRow::judge_alone`].
-    #[must_use]
-    pub fn judge_alone(&mut self) -> bool {
+    fn judge_alone(&mut self) -> bool {
         row_holds(&self.row, self.tolerance_pt)
     }
 
@@ -747,9 +481,8 @@ impl HeadOnRow {
     /// and the parts of the bar held it does not share given back, unless it is the bar held.
     /// Nothing to write: [`HeadDecision::Keep`]; buttons just made are always written (put into
     /// their view). A value to write not finite (finite reads whose sum overflows) is refused.
-    #[must_use]
-    pub fn first(&mut self, read: &HeadReading) -> HeadDecision {
-        let system = read.system_buttons_pt.map(Rect::of);
+    fn first(&mut self, read: &HeadReading) -> HeadDecision {
+        let system = read.system_buttons_pt;
         if lower_than_a_button(&self.row, &system) {
             return HeadDecision::Refused;
         }
@@ -764,7 +497,7 @@ impl HeadOnRow {
         }
         let window_width = length_or_zero(read.window_pt[0]);
         let mut write = NO_HEAD_WRITING;
-        for (index, frame) in read.buttons_pt.map(Rect::of).iter().enumerate() {
+        for (index, frame) in read.buttons_pt.iter().enumerate() {
             let width = length_or_zero(frame.width);
             let height = length_or_zero(frame.height);
             let target = Rect {
@@ -773,12 +506,12 @@ impl HeadOnRow {
                 } else {
                     self.row.left_pt + offsets[index]
                 },
-                top: self.row.top_pt + (self.row.height_pt - height) * HALF,
+                top: self.row.centred_top(height),
                 width,
                 height,
             };
             self.targets[index] = target;
-            if !same_rect(frame, &target, self.tolerance_pt) {
+            if !frame.near(&target, self.tolerance_pt) {
                 write.origins_pt[index] = Some([target.left, target.top]);
             }
             write.raise[index] = !read.made && read.covered[index];
@@ -800,7 +533,7 @@ impl HeadOnRow {
                 }
             }
         }
-        if !origins_finite(&write) {
+        if !write.is_finite() {
             return HeadDecision::Refused;
         }
         if !read.made && write == NO_HEAD_WRITING {
@@ -812,12 +545,11 @@ impl HeadOnRow {
 
     /// Whether the frames read back are at their targets, to the tolerance, and each button is hit
     /// at its centre.
-    #[must_use]
-    pub fn holds(&mut self, back: &HeadReadBack) -> bool {
+    fn holds(&mut self, back: &HeadReadBack) -> bool {
         back.buttons_pt
             .iter()
             .zip(&self.targets)
-            .all(|(frame, target)| same_rect(&Rect::of(*frame), target, self.tolerance_pt))
+            .all(|(frame, target)| frame.near(target, self.tolerance_pt))
             && !back.covered.iter().any(|covered| *covered)
     }
 }
@@ -825,8 +557,7 @@ impl HeadOnRow {
 /// The rectangle of the three buttons: from the leftmost left and the highest top to the rightmost
 /// right and the lowest bottom.
 #[must_use]
-pub fn button_group(buttons: &[RectPt; BUTTONS]) -> RectPt {
-    let buttons = buttons.map(Rect::of);
+pub fn button_group(buttons: &[Rect; BUTTONS]) -> Rect {
     let left = buttons.iter().map(|b| b.left).fold(f64::INFINITY, f64::min);
     let top = buttons.iter().map(|b| b.top).fold(f64::INFINITY, f64::min);
     let right = buttons
@@ -835,9 +566,14 @@ pub fn button_group(buttons: &[RectPt; BUTTONS]) -> RectPt {
         .fold(f64::NEG_INFINITY, f64::max);
     let bottom = buttons
         .iter()
-        .map(|b| b.top + b.height)
+        .map(Rect::bottom)
         .fold(f64::NEG_INFINITY, f64::max);
-    [left, top, right - left, bottom - top]
+    Rect {
+        left,
+        top,
+        width: right - left,
+        height: bottom - top,
+    }
 }
 
 #[cfg(test)]
@@ -859,7 +595,7 @@ mod tests {
     };
 
     /// The container of the title bar as the system lays it out: across the window, 28 high.
-    const SYSTEM_BAR: RectPt = [0.0, 0.0, 800.0, 28.0];
+    const SYSTEM_BAR: Rect = Rect::of([0.0, 0.0, 800.0, 28.0]);
 
     /// The size of a button: width, height.
     const BUTTON: [f64; 2] = [14.0, 16.0];
@@ -872,24 +608,21 @@ mod tests {
     const SYSTEM_TOP: f64 = 6.0;
 
     /// The buttons laid out by the system in `bar`, from the right if `from_right`.
-    fn system_buttons(bar: RectPt, from_right: bool) -> [RectPt; BUTTONS] {
-        let bar = Rect::of(bar);
-        SYSTEM_ACROSS.map(|across| {
-            [
-                if from_right {
-                    bar.right() - across - BUTTON[0]
-                } else {
-                    bar.left + across
-                },
-                bar.top + SYSTEM_TOP,
-                BUTTON[0],
-                BUTTON[1],
-            ]
+    fn system_buttons(bar: Rect, from_right: bool) -> [Rect; BUTTONS] {
+        SYSTEM_ACROSS.map(|across| Rect {
+            left: if from_right {
+                bar.right() - across - BUTTON[0]
+            } else {
+                bar.left + across
+            },
+            top: bar.top + SYSTEM_TOP,
+            width: BUTTON[0],
+            height: BUTTON[1],
         })
     }
 
     /// A reading of the system's title bar, the container `bar`, from the right if `from_right`.
-    fn reading(bar: RectPt, from_right: bool) -> TitleBarReading {
+    fn reading(bar: Rect, from_right: bool) -> TitleBarReading {
         TitleBarReading {
             window_pt: WINDOW,
             container_pt: bar,
@@ -901,9 +634,9 @@ mod tests {
     /// The reading after `write`, the buttons keeping the size read in `read`.
     fn after(read: &TitleBarReading, write: &TitleBarWriting) -> TitleBarReading {
         let mut buttons_pt = read.buttons_pt;
-        for (button, origin) in buttons_pt.iter_mut().zip(write.origins_pt) {
-            button[0] = origin[0];
-            button[1] = origin[1];
+        for (button, [left, top]) in buttons_pt.iter_mut().zip(write.origins_pt) {
+            button.left = left;
+            button.top = top;
         }
         TitleBarReading {
             container_pt: write.container_pt,
@@ -939,22 +672,18 @@ mod tests {
             let read = reading(SYSTEM_BAR, from_right);
             let mut plan = ButtonsOnRow::new(ROW, TOLERANCE);
             assert!(plan.judge_alone());
-            let (write, before) = written(plan.first(&read));
+            let (write, before) = written(plan.first(&read, None));
             assert_eq!(
                 before,
-                read_place(
-                    &Rect::of(SYSTEM_BAR),
-                    &read.buttons_pt.map(Rect::of),
-                    from_right
-                )
+                read_place(&SYSTEM_BAR, &read.buttons_pt, from_right)
             );
             assert_eq!(
                 write.container_pt,
-                [0.0, 0.0, 800.0, ROW.top_pt + ROW.height_pt]
+                Rect::of([0.0, 0.0, 800.0, ROW.bottom_pt()])
             );
-            let centre = ROW.top_pt + ROW.height_pt * HALF;
+            let centre = ROW.top_pt + ROW.height_pt * HALF_WIDE;
             for (index, origin) in write.origins_pt.iter().enumerate() {
-                assert_near(origin[1] + BUTTON[1] * HALF, centre, "centred");
+                assert_near(origin[1] + BUTTON[1] * HALF_WIDE, centre, "centred");
                 let across = if from_right {
                     WINDOW[0] - (origin[0] + BUTTON[0])
                 } else {
@@ -969,7 +698,7 @@ mod tests {
             let back = after(&read, &write);
             assert!(plan.holds(&back), "{from_right}: the target read back");
             let mut off = back;
-            off.buttons_pt[1][1] += 2.0 * TOLERANCE;
+            off.buttons_pt[1].top += 2.0 * TOLERANCE;
             assert!(
                 !plan.holds(&off),
                 "{from_right}: a button off the target held"
@@ -977,9 +706,9 @@ mod tests {
 
             // Already at the target, a button a little low within the tolerance: nothing to write.
             let mut near_target = back;
-            near_target.buttons_pt[2][1] += TOLERANCE * HALF;
+            near_target.buttons_pt[2].top += TOLERANCE * HALF_WIDE;
             let mut plan = ButtonsOnRow::new(ROW, TOLERANCE);
-            assert_eq!(plan.first(&near_target), TitleBarDecision::Keep);
+            assert_eq!(plan.first(&near_target, None), TitleBarDecision::Keep);
         }
 
         // A row whose bottom passes the window's: the container grows to the window, no further.
@@ -988,36 +717,36 @@ mod tests {
             ..ROW
         };
         let mut plan = ButtonsOnRow::new(low, TOLERANCE);
-        let (write, _) = written(plan.first(&reading(SYSTEM_BAR, false)));
+        let (write, _) = written(plan.first(&reading(SYSTEM_BAR, false), None));
         assert_near(
-            write.container_pt[3],
+            write.container_pt.height,
             WINDOW[1],
             "the container bounded by the window",
         );
 
         // A container 2 points below the window's top: of another form, nothing to write.
-        let lower = [0.0, 2.0, 800.0, 28.0];
+        let lower = Rect::of([0.0, 2.0, 800.0, 28.0]);
         let mut plan = ButtonsOnRow::new(ROW, TOLERANCE);
         assert_eq!(
-            plan.first(&reading(lower, false)),
+            plan.first(&reading(lower, false), None),
             TitleBarDecision::OtherForm
         );
 
         // A container whose frame in its parent is not the one in the window: of another form.
         let mut moved = reading(SYSTEM_BAR, false);
-        moved.container_in_frame_pt[1] += 2.0 * TOLERANCE;
+        moved.container_in_frame_pt.top += 2.0 * TOLERANCE;
         let mut plan = ButtonsOnRow::new(ROW, TOLERANCE);
-        assert_eq!(plan.first(&moved), TitleBarDecision::OtherForm);
+        assert_eq!(plan.first(&moved, None), TitleBarDecision::OtherForm);
 
         // A row lower than one button is refused; one as high as the highest is not.
         let mut taller = reading(SYSTEM_BAR, false);
-        taller.buttons_pt[2][3] = BUTTON[1] + 2.0;
+        taller.buttons_pt[2].height = BUTTON[1] + 2.0;
         let short = SystemButtonsRow {
             height_pt: BUTTON[1] + 1.0,
             ..ROW
         };
         assert_eq!(
-            ButtonsOnRow::new(short, TOLERANCE).first(&taller),
+            ButtonsOnRow::new(short, TOLERANCE).first(&taller, None),
             TitleBarDecision::Refused
         );
         let enough = SystemButtonsRow {
@@ -1025,7 +754,7 @@ mod tests {
             ..ROW
         };
         assert_ne!(
-            ButtonsOnRow::new(enough, TOLERANCE).first(&taller),
+            ButtonsOnRow::new(enough, TOLERANCE).first(&taller, None),
             TitleBarDecision::Refused
         );
     }
@@ -1042,7 +771,7 @@ mod tests {
         for from_right in [false, true] {
             let read = reading(SYSTEM_BAR, from_right);
             let mut plan = ButtonsOnRow::new(ROW, TOLERANCE);
-            let (_, before) = written(plan.first(&read));
+            let (_, before) = written(plan.first(&read, None));
 
             // Nothing moved by the write: the reading of now is the first one.
             let put = plan.put_back(&read);
@@ -1059,14 +788,14 @@ mod tests {
             // `system_buttons_relaid_by_appkit_says_so`: AppKit moved a button during the putting
             // back, the edges of the container untouched: not as before.
             let mut relaid = back;
-            relaid.buttons_pt[MINIMIZE][0] += 2.0 * TOLERANCE;
+            relaid.buttons_pt[MINIMIZE].left += 2.0 * TOLERANCE;
             assert!(
                 !plan.as_before(&relaid),
                 "{from_right}: a button moved by AppKit said as before"
             );
 
             // AppKit laid the bar out meanwhile, wider, lower and further right.
-            let resized = [3.0, 2.0, 1000.0, 46.0];
+            let resized = Rect::of([3.0, 2.0, 1000.0, 46.0]);
             let now = TitleBarReading {
                 container_pt: resized,
                 container_in_frame_pt: resized,
@@ -1076,14 +805,15 @@ mod tests {
             let put = plan.put_back(&now);
             assert_eq!(
                 put.container_pt,
-                [3.0, 2.0, 1000.0, SYSTEM_BAR[3]],
+                Rect::of([3.0, 2.0, 1000.0, SYSTEM_BAR.height]),
                 "{from_right}: the edges of now"
             );
-            let wanted = system_buttons([3.0, 2.0, 1000.0, SYSTEM_BAR[3]], from_right);
+            let wanted =
+                system_buttons(Rect::of([3.0, 2.0, 1000.0, SYSTEM_BAR.height]), from_right);
             for (origin, button) in put.origins_pt.iter().zip(wanted) {
                 assert_eq!(
                     *origin,
-                    [button[0], button[1]],
+                    [button.left, button.top],
                     "{from_right}: a button off its place"
                 );
             }
@@ -1097,11 +827,14 @@ mod tests {
             let mut back_plan = PlaceBack::new(TOLERANCE);
             assert!(back_plan.judge_alone());
             let (write, _) = written(back_plan.first(&now, Some(&before)));
-            assert_eq!(write.container_pt, [3.0, 2.0, 1000.0, SYSTEM_BAR[3]]);
+            assert_eq!(
+                write.container_pt,
+                Rect::of([3.0, 2.0, 1000.0, SYSTEM_BAR.height])
+            );
             for (origin, button) in write.origins_pt.iter().zip(wanted) {
                 assert_eq!(
                     *origin,
-                    [button[0], button[1]],
+                    [button.left, button.top],
                     "{from_right}: a button put back off"
                 );
             }
@@ -1188,13 +921,14 @@ mod tests {
         }
     }
 
-    /// Every value of a writing.
-    fn values(write: &TitleBarWriting) -> impl Iterator<Item = f64> + '_ {
-        write
-            .container_pt
-            .iter()
-            .chain(write.origins_pt.iter().flatten())
-            .copied()
+    /// The part of rank `rank` of `rect`, in the order of its parts: left, top, width, height.
+    fn part_mut(rect: &mut Rect, rank: usize) -> &mut f64 {
+        match rank {
+            0 => &mut rect.left,
+            1 => &mut rect.top,
+            2 => &mut rect.width,
+            _ => &mut rect.height,
+        }
     }
 
     /// A NaN, an infinity, a zero or a large value in each field read, one at a time: no machine
@@ -1218,18 +952,18 @@ mod tests {
                 let mut read = base;
                 let slot = match field {
                     0..2 => &mut read.window_pt[field],
-                    2..6 => &mut read.container_pt[field - 2],
-                    6..10 => &mut read.container_in_frame_pt[field - 6],
-                    _ => &mut read.buttons_pt[(field - 10) / 4][(field - 10) % 4],
+                    2..6 => part_mut(&mut read.container_pt, field - 2),
+                    6..10 => part_mut(&mut read.container_in_frame_pt, field - 6),
+                    _ => part_mut(&mut read.buttons_pt[(field - 10) / 4], (field - 10) % 4),
                 };
                 *slot = value;
                 let mut on_row = ButtonsOnRow::new(ROW, TOLERANCE);
                 let mut back = PlaceBack::new(TOLERANCE);
-                let kept = read_place(&Rect::of(SYSTEM_BAR), &base.buttons_pt.map(Rect::of), false);
-                for decision in [on_row.first(&read), back.first(&read, Some(&kept))] {
+                let kept = read_place(&SYSTEM_BAR, &base.buttons_pt, false);
+                for decision in [on_row.first(&read, None), back.first(&read, Some(&kept))] {
                     if let TitleBarDecision::Write { write, before } = decision {
                         assert!(
-                            values(&write).all(f64::is_finite) && place_finite(&before),
+                            write.is_finite() && before.is_finite(),
                             "field {field} at {value}: {write:?}, {before:?}"
                         );
                     }
@@ -1239,7 +973,7 @@ mod tests {
                 let put = [on_row.put_back(&read), back.put_back(&read)];
                 if value.is_finite() && value.abs() < WINDOW[0] {
                     assert!(
-                        put.iter().all(|put| values(put).all(f64::is_finite)),
+                        put.iter().all(TitleBarWriting::is_finite),
                         "field {field} at {value}: {put:?}"
                     );
                 }
@@ -1255,20 +989,18 @@ mod tests {
                 let mut read = base;
                 let slot = match field {
                     0..2 => &mut read.window_pt[field],
-                    2..14 => &mut read.system_buttons_pt[(field - 2) / 4][(field - 2) % 4],
-                    _ => &mut read.buttons_pt[(field - 14) / 4][(field - 14) % 4],
+                    2..14 => part_mut(
+                        &mut read.system_buttons_pt[(field - 2) / 4],
+                        (field - 2) % 4,
+                    ),
+                    _ => part_mut(&mut read.buttons_pt[(field - 14) / 4], (field - 14) % 4),
                 };
                 *slot = value;
                 let mut plan = HeadOnRow::new(ROW, TOLERANCE);
                 let decision = plan.first(&read);
                 if let HeadDecision::Write(write) = decision {
                     assert!(
-                        write
-                            .origins_pt
-                            .iter()
-                            .flatten()
-                            .flatten()
-                            .all(|v| v.is_finite()),
+                        write.is_finite(),
                         "head, field {field} at {value}: {write:?}"
                     );
                 }
@@ -1290,7 +1022,7 @@ mod tests {
         // negative width, from the right; refused, nothing to write.
         let mut read = head_reading(true);
         read.window_pt[0] = f64::MAX;
-        read.buttons_pt[CLOSE][2] = -f64::MAX;
+        read.buttons_pt[CLOSE].width = -f64::MAX;
         assert_eq!(
             HeadOnRow::new(ROW, TOLERANCE).first(&read),
             HeadDecision::Refused
@@ -1310,18 +1042,16 @@ mod tests {
     };
 
     /// The window's own buttons in their parent, from the right if `from_right`.
-    fn head_system_buttons(from_right: bool) -> [RectPt; BUTTONS] {
-        SYSTEM_ACROSS.map(|across| {
-            [
-                if from_right {
-                    PARENT_WIDTH - across - BUTTON[0]
-                } else {
-                    across
-                },
-                SYSTEM_TOP,
-                BUTTON[0],
-                BUTTON[1],
-            ]
+    fn head_system_buttons(from_right: bool) -> [Rect; BUTTONS] {
+        SYSTEM_ACROSS.map(|across| Rect {
+            left: if from_right {
+                PARENT_WIDTH - across - BUTTON[0]
+            } else {
+                across
+            },
+            top: SYSTEM_TOP,
+            width: BUTTON[0],
+            height: BUTTON[1],
         })
     }
 
@@ -1331,7 +1061,7 @@ mod tests {
         HeadReading {
             window_pt: HEAD_WINDOW,
             system_buttons_pt: head_system_buttons(from_right),
-            buttons_pt: [[0.0, 0.0, BUTTON[0], BUTTON[1]]; BUTTONS],
+            buttons_pt: [Rect::of([0.0, 0.0, BUTTON[0], BUTTON[1]]); BUTTONS],
             made: true,
             minimise_enabled: true,
             covered: [false; BUTTONS],
@@ -1358,8 +1088,8 @@ mod tests {
         let mut buttons_pt = read.buttons_pt;
         for (button, origin) in buttons_pt.iter_mut().zip(write.origins_pt) {
             if let Some([left, top]) = origin {
-                button[0] = left;
-                button[1] = top;
+                button.left = left;
+                button.top = top;
             }
         }
         HeadReading {
@@ -1384,7 +1114,7 @@ mod tests {
     /// button not covered put above.
     #[test]
     fn head_plan_in_order() {
-        let centre = ROW.top_pt + ROW.height_pt * HALF;
+        let centre = ROW.top_pt + ROW.height_pt * HALF_WIDE;
         for from_right in [false, true] {
             let read = head_reading(from_right);
             let mut plan = HeadOnRow::new(ROW, TOLERANCE);
@@ -1394,7 +1124,7 @@ mod tests {
                 let Some([left, top]) = origin else {
                     panic!("{from_right}: button {index} not written");
                 };
-                assert_near(top + BUTTON[1] * HALF, centre, "centred");
+                assert_near(top + BUTTON[1] * HALF_WIDE, centre, "centred");
                 let across = if from_right {
                     HEAD_WINDOW[0] - (left + BUTTON[0])
                 } else {
@@ -1419,7 +1149,7 @@ mod tests {
             back.covered[ZOOM] = true;
             assert!(!plan.holds(&back), "{from_right}: a button covered held");
             back.covered[ZOOM] = false;
-            back.buttons_pt[MINIMIZE][1] += 2.0 * TOLERANCE;
+            back.buttons_pt[MINIMIZE].top += 2.0 * TOLERANCE;
             assert!(!plan.holds(&back), "{from_right}: a button off held");
         }
 
@@ -1433,7 +1163,7 @@ mod tests {
 
         // A row lower than one of the window's own buttons: refused; as high as it: not.
         let mut taller = head_reading(false);
-        taller.system_buttons_pt[ZOOM][3] = BUTTON[1] + 2.0;
+        taller.system_buttons_pt[ZOOM].height = BUTTON[1] + 2.0;
         let short = SystemButtonsRow {
             height_pt: BUTTON[1] + 1.0,
             ..ROW
@@ -1590,7 +1320,8 @@ mod tests {
             [10.0, 8.0, 14.0, 16.0],
             [40.0, 6.0, 14.0, 16.0],
             [25.0, 9.0, 14.0, 20.0],
-        ];
-        assert_eq!(button_group(&buttons), [10.0, 6.0, 44.0, 23.0]);
+        ]
+        .map(Rect::of);
+        assert_eq!(button_group(&buttons), Rect::of([10.0, 6.0, 44.0, 23.0]));
     }
 }

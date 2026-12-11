@@ -183,14 +183,9 @@ pub(crate) fn parse_player_file_keeping(
         Ok(()) => {}
         // A file of a newer engine stays known as such, whatever its size.
         Err(Oversize::TooNew) => {
-            parsed.errors.push(FileError {
-                code: codes::FILE_VERSION_TOO_NEW,
-                at: FilePosition { line: 1, column: 1 },
-                message: Box::from(TOO_NEW),
-                key: None,
-                element: None,
-                further: Vec::new(),
-            });
+            parsed
+                .errors
+                .push(FileError::at_start(codes::FILE_VERSION_TOO_NEW, TOO_NEW));
             kept.too_new = true;
             return (parsed, kept);
         }

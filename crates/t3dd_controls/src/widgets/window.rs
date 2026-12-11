@@ -130,7 +130,7 @@ impl WindowHead {
         Some(ToolButton::rect(
             look,
             ToolHost::Header,
-            (x, (look.title_bar - side) / HALVES),
+            (x, crate::numbers::centred_in(0, look.title_bar, side)),
         ))
     }
 
@@ -209,7 +209,7 @@ impl WindowHead {
             let room = look.window_title_room.max(drawn);
             let fitted = text.fit_cut(Style::Title, title, (width - TWICE * room).max(0), Cut::End);
             let at = (
-                (width - fitted.width()) / HALVES,
+                crate::numbers::centred_in(0, width, fitted.width()),
                 text.centred(Style::Title, 0, height),
             );
             text.draw_fitted(canvas, at, Style::Title, look.text, fitted);
