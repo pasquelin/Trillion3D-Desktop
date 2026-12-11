@@ -2027,7 +2027,8 @@ impl Registry {
     }
 
     /// Wakes the service as it is, when the host set a waker: for what no mark of a track
-    /// gathers (a track never opened).
+    /// gathers (a track never opened), and for the first event emitted out of the sorter's
+    /// thread since its last pass (`raise_pending`, whose mark gathers the others).
     pub(crate) fn wake_service_now(&self) {
         if let Some(waker) = self.service_waker.get() {
             waker.wake();

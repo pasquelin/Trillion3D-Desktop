@@ -185,8 +185,8 @@ The host numbers the events of its topics itself, at the end of each lot of its 
 emitted during a lot (`setting.changed` after a write, the topics of the scheduler) is readable
 when that lot ends, whoever made the change — an agent, a file read again, a person. An event
 emitted between two lots, by a job that tells its progress or by a request for a confirmation,
-wakes the loop at rest, whose next lot numbers it. To follow a
-topic, subscribe to it, then read it:
+wakes the loop at rest, whose next lot numbers it. To follow a topic, subscribe to it, then read
+it:
 
 ```json
 {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
@@ -195,10 +195,11 @@ topic, subscribe to it, then read it:
  "params": {"name": "event.read", "arguments": {"topics": ["setting.changed"], "after": 0, "wait_ms": 10000}}}
 ```
 
-A read with `wait_ms` is answered as soon as an event of its topics is numbered — at the end of
-the lot that emitted it, or of the lot an event from elsewhere wakes —, not at its deadline. A topic nobody reads keeps nothing: its events are kept from the first subscription
-on. The events told by the stop itself (`engine.stopped_on_panic`, read at its last look) are
-numbered too, before the host lets its registry go.
+A read with `wait_ms` is answered as soon as an event of its topics is numbered — at the end of the
+lot that emitted it, or of the lot an event from elsewhere wakes —, not at its deadline. A topic
+nobody reads keeps nothing: its events are kept from the first subscription on. The events told by
+the stop itself (`engine.stopped_on_panic`, read at its last look) are numbered too, before the host
+lets its registry go.
 
 ## What it costs
 

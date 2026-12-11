@@ -132,9 +132,10 @@ pub(crate) struct EventHub {
     /// emitter that finds it lowered, lowered by the sorter at the start of its pass. A pass
     /// that finds it lowered reads nothing else (docs/design/core.md, amendment 65).
     pending: AtomicBool,
-    /// The thread the sorter sorts on, known at its first pass: an emitter on another thread
-    /// that raises `pending` wakes the service, which sorts at its next lot; one on that thread
-    /// (an emitter of the lot itself) does not, the pass of the lot coming after it.
+    /// The thread the sorter sorts on, known at its first pass that finds `pending` raised, so
+    /// that a pass with nothing to sort reads `pending` alone: an emitter on another thread that
+    /// raises `pending` wakes the service, which sorts at its next lot; one on that thread (an
+    /// emitter of the lot itself) does not, the pass of the lot coming after it.
     sorting_thread: OnceLock<std::thread::ThreadId>,
     /// The subscriptions: their source, their topics, where each read last. Touched by the
     /// immediate commands `event.*` and the end of a source, never by a frame.
@@ -965,23 +966,23 @@ impl Registry {
     /// frame. A pass where nothing was emitted since the last one reads one atomic, the mark
     /// « something waits » (`raise_pending`), and returns: it writes nothing, allocates nothing
     /// and wakes no one. Otherwise it lowers the mark, then looks at every topic that has a
-    /// queue (docs/design/core.md, amendment 65). Once the pass is numbered, the endpoint is woken when a
-    /// topic the pass numbered a record of has a wait of events on it (§5: the sorter and the
-    /// end of a job wake it alike), so that the wait answers at the event, not at its deadline,
-    /// or a live reader, a subscription (docs/design/commandes.md, amendment 71 point 2), so that
-    /// an endpoint that reads its subscriptions without a wait reads them now: at most two
-    /// atomic reads per topic the pass numbered, none for a topic it did not, none once the
-    /// wake is decided; no wake when no one reads them.
+    /// queue (docs/design/core.md, amendment 65). Once the pass is numbered, the endpoint is
+    /// woken when a topic the pass numbered a record of has a wait of events on it (§5: the
+    /// sorter and the end of a job wake it alike), so that the wait answers at the event, not
+    /// at its deadline, or a live reader, a subscription (docs/design/commandes.md, amendment 71
+    /// point 2), so that an endpoint that reads its subscriptions without a wait reads them now:
+    /// at most two atomic reads per topic the pass numbered, none for a topic it did not, none
+    /// once the wake is decided; no wake when no one reads them.
     pub fn sort_events(&self, sorter: &mut EventSorter) -> u64 {
-        let _known = self
-            .events
-            .sorting_thread
-            .get_or_init(|| std::thread::current().id());
         // Nothing emitted since the last pass: one read, nothing else.
         let pending = &self.events.pending;
         if !pending.load(Ordering::SeqCst) || !pending.swap(false, Ordering::SeqCst) {
             return 0;
         }
+        let _known = self
+            .events
+            .sorting_thread
+            .get_or_init(|| std::thread::current().id());
         let mut sorted = 0;
         let mut any_numbered = false;
         for (rank, state) in self.events.topics.iter().enumerate() {

@@ -629,9 +629,9 @@ impl ServiceOnlyLoop {
     }
 
     /// Whether work waits that a lot would serve now: a wake, the registry's global work, a
-    /// due past, facts to push, a rereading ended, events to sort. Records of the journal are no lot's work:
-    /// their drain is posted where the loop decides to sleep (`post_drain_at_rest`), and the
-    /// due of a drain tried again is no due of a lot.
+    /// due past, facts to push, a rereading ended, events to sort. Records of the journal are
+    /// no lot's work: their drain is posted where the loop decides to sleep
+    /// (`post_drain_at_rest`), and the due of a drain tried again is no due of a lot.
     fn has_work(&self) -> bool {
         self.waker.take()
             || self.commands.global_work()
