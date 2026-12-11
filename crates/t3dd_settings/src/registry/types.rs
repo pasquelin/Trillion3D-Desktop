@@ -467,6 +467,20 @@ pub struct ProvenanceRow {
     pub derived_reads: &'static [&'static str],
     /// Whether the module of the setting is on.
     pub module_on: bool,
+    /// The other settings of its set that outweigh it, or that it outweighs.
+    pub outweighing: Outweighing,
+}
+
+/// What another setting of the same set does to the value of a setting (REG-14,
+/// `docs/design/reglages.md`, amendment 45): the one whose value outweighs it — a floor that
+/// lifts it, a ceiling that lowers it —, and those whose value it outweighs, each with its value
+/// in the set. Empty for a set that declares no rule, and then nothing is allocated.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Outweighing {
+    /// The setting whose value acts in place of this one, and that value.
+    pub by: Option<(SettingKey, SettingValue)>,
+    /// The settings whose value this one acts in place of, each with its value.
+    pub over: Vec<(SettingKey, SettingValue)>,
 }
 
 /// The provenance of a setting: one row for a global setting, one per live world, output or

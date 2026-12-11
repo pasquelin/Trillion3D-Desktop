@@ -17,7 +17,7 @@ use t3dd_settings::commands::forms::{
     SearchResult, SelectorRow, SetArgs, SettingRow, SettingState, Written,
 };
 
-use crate::host::{Host, Outcome, Start, queued};
+use crate::host::{Host, Outcome, Start, queued, value};
 
 /// The project file the surface starts from.
 const PROJECT: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n";
@@ -428,6 +428,8 @@ const TEXT_MARKS: &[(&str, &str, bool)] = &[
     ("setting.state", "derived_reads", false),
     ("setting.state", "limit", true),
     ("setting.state", "name", false),
+    ("setting.state", "outweighed_by", true),
+    ("setting.state", "outweighs", true),
     ("setting.state", "position", true),
     ("setting.state", "running", true),
     ("setting.state", "target", true),
@@ -745,6 +747,256 @@ fn setting_order_kept_among_global_commands() -> Outcome {
             .codes()
             .contains(&codes::warnings::MODULE_OFF),
         "{after:?}"
+    );
+    Ok(())
+}
+
+/// The warnings of an answer, as the two of `docs/design/reglages.md`, amendment 45:
+/// `setting.masked`, `setting.outweighs`.
+pub fn outweighing_warned(envelope: &t3dd_command::Envelope) -> (bool, bool) {
+    let codes = envelope.warnings.codes();
+    (
+        codes.contains(&codes::warnings::MASKED),
+        codes.contains(&codes::warnings::OUTWEIGHS),
+    )
+}
+
+/// The lines of the plan a dry run answers; none without a plan.
+pub fn plan_changes(envelope: &t3dd_command::Envelope) -> Vec<String> {
+    envelope
+        .result_as::<t3dd_command::Plan>()
+        .map(|plan| plan.changes.clone())
+        .unwrap_or_default()
+}
+
+/// A value another setting of its set acts in place of is never without effect in silence
+/// (REG-14, `docs/design/reglages.md`, amendment 45): written under its floor, it answers
+/// `setting.masked` and names the floor and its value, in `masked_by` and in its state, which
+/// `setting.get` gives too; written at the floor or above, nothing; the floor written above it
+/// answers `setting.outweighs` and names it. Fault seen failing: the write answered `done`
+/// without a warning, as the floor of the class of service did.
+#[test]
+fn a_value_under_its_floor_names_the_floor() -> Outcome {
+    let mut host = Host::new(Start {
+        floored: true,
+        ..Start::default()
+    });
+    let mut write = |name: &str, value: &str| {
+        let envelope = host.run(
+            "setting.set",
+            &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+        );
+        assert_eq!(envelope.status, Status::Done, "{envelope:?}");
+        let warned = outweighing_warned(&envelope);
+        let written = envelope.result_as::<Written>().cloned();
+        (warned, written)
+    };
+    let (warned, written) = write("floor.wanted", "1");
+    let written = written.ok_or("the state read back")?;
+    assert_eq!(warned, (true, false), "{written:?}");
+    assert_eq!(written.masked_by.as_deref(), Some("floor.least: 2"));
+    assert_eq!(written.state.value, "1");
+    assert_eq!(
+        written.state.outweighed_by.as_deref(),
+        Some("floor.least: 2")
+    );
+    assert!(written.version.is_some(), "the value itself changed");
+    let (warned, written) = write("floor.wanted", "3");
+    let written = written.ok_or("the state read back")?;
+    assert_eq!(warned, (false, false), "{written:?}");
+    assert_eq!(written.masked_by, None);
+    assert_eq!(written.state.outweighed_by, None);
+    let (warned, written) = write("floor.least", "5");
+    let written = written.ok_or("the state read back")?;
+    assert_eq!(warned, (false, true), "{written:?}");
+    assert_eq!(written.masked_by, None);
+    assert_eq!(written.state.outweighs, ["floor.wanted: 3"]);
+    let get = host.run("setting.get", r#"{"names":["floor.wanted"]}"#);
+    let states = get.result_as::<GetResult>().ok_or("states")?;
+    assert_eq!(
+        states.states[0].outweighed_by.as_deref(),
+        Some("floor.least: 5")
+    );
+    Ok(())
+}
+
+/// The dry run of a write says in its plan what another setting of its set would do to the
+/// value (`docs/design/reglages.md`, amendment 45): outweighed by the floor under it; the floor
+/// written over the value, outweighing it; a value masked by the session, only that. Nothing
+/// posed. Fault seen failing: the plan without the line.
+#[test]
+fn the_plan_of_a_write_says_what_outweighs_it() -> Outcome {
+    let mut host = Host::new(Start {
+        floored: true,
+        ..Start::default()
+    });
+    let changes = |host: &mut Host, name: &str, value: &str, source: &str| {
+        plan_changes(&host.run_dry(
+            &format!("setting.{source}set"),
+            &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+        ))
+    };
+    let wanted = changes(&mut host, "floor.wanted", "1", "");
+    assert!(
+        wanted
+            .iter()
+            .any(|line| line == "outweighed by floor.least: 2"),
+        "{wanted:?}"
+    );
+    let least = changes(&mut host, "floor.least", "5", "user.");
+    assert!(
+        least.iter().any(|line| line == "outweighs floor.wanted: 4"),
+        "{least:?}"
+    );
+    assert_eq!(value(&mut host, "floor.least")?, "2", "nothing posed");
+    let set = host.run("setting.set", r#"{"name":"floor.least","value":"1"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let masked = changes(&mut host, "floor.least", "5", "user.");
+    assert!(
+        masked.iter().all(|line| !line.starts_with("outweighs")),
+        "{masked:?}"
+    );
+    Ok(())
+}
+
+/// A clear says what the value that shows again does (`docs/design/reglages.md`, amendment 45):
+/// the floor of the session cleared brings back the default floor over a value under it,
+/// `setting.outweighs`; that value cleared then brings back its default, above the floor,
+/// nothing. Fault seen failing: the clear answered without a warning.
+#[test]
+fn a_clear_says_what_shows_again() -> Outcome {
+    let mut host = Host::new(Start {
+        floored: true,
+        ..Start::default()
+    });
+    for (name, value) in [("floor.least", "1"), ("floor.wanted", "1")] {
+        let set = host.run(
+            "setting.set",
+            &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+        );
+        assert_eq!(set.status, Status::Done, "{set:?}");
+    }
+    let cleared = host.run("setting.clear", r#"{"names":["floor.least"]}"#);
+    assert_eq!(cleared.status, Status::Done, "{cleared:?}");
+    assert_eq!(outweighing_warned(&cleared), (false, true), "{cleared:?}");
+    let cleared = host.run("setting.clear", r#"{"names":["floor.wanted"]}"#);
+    assert_eq!(cleared.status, Status::Done, "{cleared:?}");
+    assert_eq!(outweighing_warned(&cleared), (false, false), "{cleared:?}");
+    Ok(())
+}
+
+/// A save of the session to the user source says what the values saved do, as any write
+/// (`docs/design/reglages.md`, amendment 45, point 15 (d)): a value under its floor,
+/// `setting.masked`; a floor saved over the value, `setting.outweighs`; a value the session
+/// keeps over the one saved, `setting.masked`. Fault seen failing: the save said nothing.
+#[test]
+fn a_save_to_the_user_says_what_its_values_do() -> Outcome {
+    let mut host = Host::new(Start {
+        floored: true,
+        user_place: true,
+        ..Start::default()
+    });
+    let mut run = |name: &str, args: &str| {
+        let answer = host.run(name, args);
+        assert_eq!(answer.status, Status::Done, "{name} {args}: {answer:?}");
+        outweighing_warned(&answer)
+    };
+    run("setting.set", r#"{"name":"floor.wanted","value":"1"}"#);
+    assert_eq!(
+        run("setting.save", r#"{"names":["floor.wanted"],"to":"user"}"#),
+        (true, false)
+    );
+    run("setting.set", r#"{"name":"floor.least","value":"3"}"#);
+    assert_eq!(
+        run("setting.save", r#"{"names":["floor.least"],"to":"user"}"#),
+        (false, true)
+    );
+    run("setting.set", r#"{"name":"floor.wanted","value":"9"}"#);
+    assert_eq!(
+        run(
+            "setting.save",
+            r#"{"names":["floor.wanted"],"to":"user","keep_in_session":true}"#
+        ),
+        (true, false)
+    );
+    Ok(())
+}
+
+/// A clear says what it removed, and only that (`docs/design/reglages.md`, amendment 45,
+/// point 15 (c), review round 2): a clear by a prefix, or of every entry, reads back each setting it
+/// removed; a clear of a value the source does not hold says nothing of the value it did not
+/// touch; a clear under a stronger source says nothing of the value of that source. Faults seen
+/// failing: the prefix said nothing; the value not held said `setting.outweighs`; the value of the
+/// session said `setting.outweighs` for a clear of the user source.
+#[test]
+fn a_clear_names_once() -> Outcome {
+    // A name given twice beside a prefix that reaches it reads back once, in the order of the
+    // names, then the keys the prefix alone reaches (`docs/design/reglages.md`, amendment 45,
+    // point 16 (e)). Fault seen failing: the name read back twice.
+    let mut host = Host::new(Start {
+        floored: true,
+        ..Start::default()
+    });
+    for (name, value) in [("floor.least", "1"), ("floor.wanted", "1")] {
+        let set = host.run(
+            "setting.set",
+            &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+        );
+        assert_eq!(set.status, Status::Done, "{set:?}");
+    }
+    let cleared = host.run(
+        "setting.clear",
+        r#"{"names":["floor.wanted","floor.wanted"],"prefix":"floor."}"#,
+    );
+    assert_eq!(cleared.status, Status::Done, "{cleared:?}");
+    let names: Vec<String> = cleared
+        .result_as::<t3dd_settings::commands::forms::Cleared>()
+        .ok_or("the states")?
+        .states
+        .iter()
+        .map(|state| state.name.clone())
+        .collect();
+    assert_eq!(names, ["floor.wanted", "floor.least"]);
+    Ok(())
+}
+
+#[test]
+fn a_clear_says_what_it_removed_alone() -> Outcome {
+    let mut host = Host::new(Start {
+        floored: true,
+        user_place: true,
+        ..Start::default()
+    });
+    let mut run = |name: &str, args: &str| {
+        let answer = host.run(name, args);
+        assert_eq!(answer.status, Status::Done, "{name} {args}: {answer:?}");
+        outweighing_warned(&answer)
+    };
+    run("setting.set", r#"{"name":"floor.least","value":"1"}"#);
+    run("setting.set", r#"{"name":"floor.wanted","value":"1"}"#);
+    // By a prefix: the default floor comes back over the value of the session.
+    assert_eq!(
+        run("setting.clear", r#"{"prefix":"floor.least"}"#),
+        (false, true)
+    );
+    run("setting.set", r#"{"name":"floor.least","value":"1"}"#);
+    assert_eq!(run("setting.clear", r#"{"all":true}"#), (false, false));
+    run("setting.set", r#"{"name":"floor.wanted","value":"1"}"#);
+    // The user source holds nothing of the floor: its clear touches nothing.
+    let untouched = host.run("setting.user.clear", r#"{"names":["floor.least"]}"#);
+    assert_eq!(untouched.status, Status::Unchanged, "{untouched:?}");
+    assert_eq!(outweighing_warned(&untouched), (false, false));
+    // The session holds a floor over the one of the user cleared: nothing said of it.
+    let mut run = |name: &str, args: &str| {
+        let answer = host.run(name, args);
+        assert_eq!(answer.status, Status::Done, "{name} {args}: {answer:?}");
+        outweighing_warned(&answer)
+    };
+    run("setting.user.set", r#"{"name":"floor.least","value":"1"}"#);
+    run("setting.set", r#"{"name":"floor.least","value":"5"}"#);
+    assert_eq!(
+        run("setting.user.clear", r#"{"names":["floor.least"]}"#),
+        (false, false)
     );
     Ok(())
 }
