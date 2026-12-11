@@ -798,8 +798,15 @@ fn a_call_to_a_track_being_removed_is_answered() {
         ));
         rig.settle_with(&mut facade, start.saturating_add(NanoDuration(STEP_120)));
         assert_eq!(facade.removed, vec![track]);
-        let answer = core::iter::from_fn(|| registry.take_outbound())
-            .find(|answer| answer.invocation == invocation);
+        // Answered with its world, by a worker of the background, off the cycle of the conductor.
+        let mut answer = None;
+        wait_for("the answer of the call", || {
+            answer = answer.take().or_else(|| {
+                core::iter::from_fn(|| registry.take_outbound())
+                    .find(|answer| answer.invocation == invocation)
+            });
+            answer.is_some()
+        });
         assert!(
             answer.as_ref().is_some_and(|answer| answer
                 .error

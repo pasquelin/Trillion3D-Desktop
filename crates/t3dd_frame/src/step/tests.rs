@@ -1098,3 +1098,48 @@ fn a_change_at_the_same_version_is_seen() -> Outcome {
     );
     Ok(())
 }
+
+/// A boundary its world refuses to open — the deadline of its reads not declared — leaves no
+/// table open at the registry: a call to its track is refused at the gate, never left in a queue
+/// no boundary reads (`docs/design/frame.md` amendment 45).
+#[test]
+fn a_boundary_its_world_refuses_leaves_no_table_open() -> Outcome {
+    static WITHOUT_DEADLINE: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {
+        module: FRAME_MODULE.0,
+        resources: &[
+            <SimClock as t3dd_ecs::Resource>::DECL,
+            <crate::family::FamilySteps as t3dd_ecs::Resource>::DECL,
+            <BoundaryCommands as t3dd_ecs::Resource>::DECL,
+        ],
+        events: &[],
+    };
+    let mut types = TypeRegistry::new();
+    types.declare(&TEST_TYPES);
+    types.declare_resources(&WITHOUT_DEADLINE);
+    let types = types.freeze()?;
+    let mut lot = step_lot(World::new(&types, &facts::test_rules())?);
+    let registry = Arc::new(tally::tally_commands());
+    lot.world.insert_resource(BoundaryCommands {
+        registry: Arc::clone(&registry),
+        reader: tally::TALLY_READER,
+    })?;
+    let track = lot.track();
+    assert!(
+        lot.boundary
+            .open(track, &mut lot.world, Rate::whole(120))
+            .is_err()
+    );
+    let ticket = registry.call(
+        &mut CallSource::interface(9),
+        CallRequest::json("tally.digit.add", r#"{"digit": 1}"#).on(track),
+    );
+    let CallTicket::Ready(refused) = ticket else {
+        panic!("refused at the gate: no table open");
+    };
+    assert_eq!(
+        refused.error.as_ref().map(t3dd_command::CommandError::code),
+        Some(t3dd_command::codes::NOT_FOUND),
+        "{refused:?}"
+    );
+    Ok(())
+}

@@ -222,12 +222,18 @@ impl TrackBoundary {
         let commands = registry
             .open_track(track, &play_limits)
             .map_err(|error| error.0)?;
-        world
+        if let Err(error) = world
             .insert_resource(BoundaryReads::new(&commands))
             .and_then(|()| world.insert_resource(BoundaryDeadline::default()))
-            .map_err(|error| {
-                errors::of_code(error.code(), "the table of the reads of the boundary")
-            })?;
+        {
+            // The table opened at the registry closes with the refusal: no call waits for a
+            // boundary that will never read it.
+            registry.close_track_for_good(commands, None);
+            return Err(errors::of_code(
+                error.code(),
+                "the table of the reads of the boundary",
+            ));
+        }
         self.reads_left = None;
         self.open = Some(OpenBoundary {
             commands,
@@ -273,13 +279,27 @@ impl TrackBoundary {
         open.commands.dated() > 0 || self.reads_left.is_some_and(|keys| keys.waiting(world) > 0)
     }
 
+    /// Refuses every call to `track` from now on, its removal under way (`Registry::close_track`):
+    /// a few atomic writes, nothing answered nor allocated, so that the thread of the conductor
+    /// may do it; the calls it holds are answered later, off it (`close_for_good`). Nothing for
+    /// a track whose graph of steps plays no command.
+    pub(crate) fn refuse_calls(&self, track: TrackId) {
+        if let Some(open) = self.open.as_ref() {
+            open.registry.close_track(track);
+        }
+    }
+
     /// Closes the table of the commands of the track for good, its track removed
-    /// (`docs/design/frame.md` amendment 45): every call it holds, and every call still in its
-    /// inbound queue, answers that no track is open (`Registry::close_track_for_good`). Nothing
-    /// for a track whose graph of steps plays no command. Off the frame.
-    pub(crate) fn close_for_good(&mut self) {
+    /// (`docs/design/frame.md` amendment 45): every call it holds, every call still in its
+    /// inbound queue and every read of `world` still pending answers that no track is open, the
+    /// reads finished go out (`Registry::close_track_for_good`). Nothing for a track whose graph
+    /// of steps plays no command. Off the frame and off the thread of the conductor: it
+    /// allocates a message per call answered.
+    pub(crate) fn close_for_good(&mut self, world: &World) {
         if let Some(open) = self.open.take() {
-            open.registry.close_track_for_good(open.commands);
+            let reads = world.resource::<BoundaryReads>().ok();
+            open.registry
+                .close_track_for_good(open.commands, reads.as_deref());
         }
     }
 

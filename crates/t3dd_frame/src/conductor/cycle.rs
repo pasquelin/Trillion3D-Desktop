@@ -101,6 +101,34 @@ enum Blocked {
     Slot,
 }
 
+/// Fixed (structure): the graphs of a track removed kept in places of their own — its graph of
+/// steps, its graph of service, and the graph of steps kept for a mode, last.
+const DEPARTED_GRAPHS: usize = 3;
+
+/// What a track removed leaves, let go where it is dropped — on a worker of the background, or
+/// on the conductor when the background refuses it (`frame.md` amendment 45): the calls its
+/// table of commands holds and the reads of its world are answered first (`close_for_good`),
+/// then its graphs bound to its world are dropped, then its entry, its world and its rings.
+struct Departed {
+    graphs: [Option<BoundGraph>; DEPARTED_GRAPHS],
+    more: Vec<BoundGraph>,
+    entry: Option<TrackEntry>,
+}
+
+impl Drop for Departed {
+    fn drop(&mut self) {
+        let Some(mut entry) = self.entry.take() else {
+            return;
+        };
+        if let Some(lot) = track_lot(&mut entry.carrier) {
+            lot.boundary.close_for_good(&lot.world);
+        }
+        self.graphs = Default::default();
+        self.more.clear();
+        drop(entry);
+    }
+}
+
 /// What the conductor keeps of a track beside its `SimTrack`.
 struct TrackEntry {
     carrier: Option<Box<dyn RunInput>>,
@@ -3896,8 +3924,9 @@ impl FrameConductor {
             self.costs_owed = self.costs_owed.saturating_sub(1);
         }
         if let Some(lot) = track_lot(&mut entry.carrier) {
-            // Its calls are refused from now on, and every call it holds is answered.
-            lot.boundary.close_for_good();
+            // Its calls are refused from now on; those it holds are answered with its world, off
+            // this thread (`Departed`).
+            lot.boundary.refuse_calls(track);
             // Its list of returns goes as a stage's does (`detach_stage`): what it holds to the
             // next lot of service, and a spare one less.
             count_change(&mut self.returns_over_half, lot.returns.over_half(), false);
@@ -3910,13 +3939,21 @@ impl FrameConductor {
         self.drop_a_spare();
         // Its graphs leave their slots, which go back to the scheduler at once, unless the
         // scheduler says a slot busy an instant (a worker that ended its last run may still hold
-        // it): that slot is given back at a later cycle (`graphs_to_release`). One place per
-        // slot, and one for the graph of steps kept for a mode.
-        let mut graphs = Vec::with_capacity(entry.slots.all().count().saturating_add(1));
-        for slot in entry.slots.all() {
+        // it): that slot is given back at a later cycle (`graphs_to_release`). The graph of steps
+        // and of service, and the one kept for a mode, in places of their own; the other graphs,
+        // rare, in a list made only when there are some.
+        let mut departed = Departed {
+            graphs: Default::default(),
+            more: Vec::new(),
+            entry: None,
+        };
+        for (rank, slot) in entry.slots.all().enumerate() {
             match scheduler.clear_graph(slot) {
                 Ok(graph) => {
-                    graphs.extend(graph);
+                    match departed.graphs.get_mut(rank) {
+                        Some(place) => *place = graph,
+                        None => departed.more.extend(graph),
+                    }
                     if scheduler.release_graph_slot(slot).is_err() {
                         self.graphs_to_release.push(slot);
                     }
@@ -3924,7 +3961,9 @@ impl FrameConductor {
                 Err(_) => self.graphs_to_release.push(slot),
             }
         }
-        graphs.extend(entry.step_kept.take());
+        if let Some(place) = departed.graphs.last_mut() {
+            *place = entry.step_kept.take();
+        }
         // Its group, if any, is dissolved; the tracks awake are counted again this cycle.
         let _gone = self.tracks.remove(track);
         self.removed.push(track);
@@ -3932,19 +3971,17 @@ impl FrameConductor {
         self.lockstep_recount = true;
         self.period_stale = true;
         self.rest.recount();
-        // A tuple drops its parts in order: the graphs bound to the world first, then the entry,
-        // its world and its rings.
-        let departed = (graphs, entry);
+        departed.entry = Some(entry);
         if let Err(refused) = scheduler.spawn_boxed(
             Band::Service,
             TaskTraits::default(),
             Box::new(move |_context| drop(departed)),
         ) {
-            // The world fell with the task refused, here: said, never hidden.
+            // The world fell with the task refused, here, its calls answered: said, never hidden.
             t3dd_journal::journal!(
                 warn,
                 "frame",
-                "the world of the track {} removed was let go on the conductor: the background refused it ({})",
+                "the world of the track {} removed was let go, and its calls answered, on the conductor: the background refused it ({})",
                 track,
                 refused.code().as_str()
             );
@@ -5303,7 +5340,13 @@ impl FrameConductor {
         };
         let costs = self.costs;
         let measure = self.costs_measure;
+        // `at_home` found its entry and its input above; were either gone, what the facade lent
+        // goes back to it, and the main state to the conductor: never dropped.
         let Some(entry) = entry_in(&mut self.entries, track) else {
+            if let Some(load) = main {
+                self.main_load = Some(load);
+            }
+            services.give_back(bundle);
             return;
         };
         // The measure in force, costs or none, not taken yet by the world.
@@ -5322,6 +5365,10 @@ impl FrameConductor {
         }
         let slot = entry.slots.service;
         let Some(mut carrier) = entry.carrier.take() else {
+            if let Some(load) = main {
+                self.main_load = Some(load);
+            }
+            services.give_back(bundle);
             return;
         };
         let mut plan = None;
