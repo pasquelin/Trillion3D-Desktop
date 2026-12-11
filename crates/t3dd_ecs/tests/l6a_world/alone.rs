@@ -14,8 +14,8 @@ use crate::runner::{Machine, Runner};
 use crate::support::{
     ADVANCE, CRUMBLE, FALTER, FALTER_ALONE_FAILS, FALTER_IN_GRAPH, FALTER_IN_GRAPH_FAILS, HEAR,
     HEAR_ALONE_FAILS, HEAR_BEHIND, HEAR_BEHIND_FAILS, HEAR_IN_GRAPH, HEAR_IN_GRAPH_FAILS,
-    HEAR_LATE, HEAR_LATE_FAILS, HEAR_RELOADED, HEAR_RELOADED_FAILS, HERALD, LISTEN, MIRROR,
-    Outcome, SPAWN, STEER, WRAP, Wrapped, flock, healths, heard, lose_one_then_fail, populate,
+    HEAR_LATE, HEAR_LATE_FAILS, HEAR_RELOADED, HEAR_RELOADED_FAILS, HERALD, Health, LISTEN, MIRROR,
+    Outcome, SPAWN, STEER, WRAP, Wrapped, flock, heard, lose_one_then_fail, populate, rows_of,
     wrapped,
 };
 
@@ -53,7 +53,7 @@ fn failed_run_alone_drops_only_its_own_changes() -> Outcome {
         Some(EcsError::Full)
     );
     world.write_queued_now()?;
-    assert_eq!(healths(&mut world)?, 1);
+    assert_eq!(rows_of::<Health>(&mut world)?, 1);
     Ok(())
 }
 
@@ -65,7 +65,7 @@ fn refused_run_alone_keeps_the_changes_before() -> Outcome {
     // plan, and the changes of the first run stay.
     assert_eq!(world.run_system_alone(&SPAWN).err(), Some(EcsError::Busy));
     world.write_queued_now()?;
-    assert_eq!(healths(&mut world)?, 1);
+    assert_eq!(rows_of::<Health>(&mut world)?, 1);
     Ok(())
 }
 
@@ -82,7 +82,7 @@ fn system_alone_never_shares_the_writer_of_a_graph() -> Outcome {
     machine.play(1)?;
     let world = machine.world()?;
     world.write_queued_now()?;
-    assert_eq!(healths(world)?, 1);
+    assert_eq!(rows_of::<Health>(world)?, 1);
     machine.release()?;
     Ok(())
 }
@@ -93,13 +93,13 @@ fn failed_run_alone_runs_again() -> Outcome {
     FALTER_ALONE_FAILS.store(true, Ordering::Release);
     // A system woken on change fails: its creation dropped, the state of its node taken back.
     assert_eq!(world.run(&FALTER).err(), Some(EcsError::Full));
-    assert_eq!(healths(&mut world)?, 0);
+    assert_eq!(rows_of::<Health>(&mut world)?, 0);
     // Nothing changed since: it runs again all the same, and its creation is made.
     world.run(&FALTER)?;
-    assert_eq!(healths(&mut world)?, 1);
+    assert_eq!(rows_of::<Health>(&mut world)?, 1);
     // Once it ran, nothing changed: it does not run.
     world.run(&FALTER)?;
-    assert_eq!(healths(&mut world)?, 1);
+    assert_eq!(rows_of::<Health>(&mut world)?, 1);
     Ok(())
 }
 
@@ -117,10 +117,10 @@ fn refused_run_keeps_the_run_before() -> Outcome {
         Some(EcsError::Busy)
     );
     world.write_queued_now()?;
-    assert_eq!(healths(&mut world)?, 2);
+    assert_eq!(rows_of::<Health>(&mut world)?, 2);
     // No speed added since: nothing is made twice.
     world.run(&MIRROR)?;
-    assert_eq!(healths(&mut world)?, 2);
+    assert_eq!(rows_of::<Health>(&mut world)?, 2);
     Ok(())
 }
 
@@ -224,10 +224,10 @@ fn abandoned_step_runs_its_systems_again() -> Outcome {
     // The step fails: abandoned, as the end of a failed lot does.
     machine.play_failing(1, codes::FULL)?;
     machine.world()?.abandon_step();
-    assert_eq!(healths(machine.world()?)?, 0);
+    assert_eq!(rows_of::<Health>(machine.world()?)?, 0);
     // Nothing changed since: the system runs again in the next step, and its creation is made.
     machine.play(1)?;
-    assert_eq!(healths(machine.world()?)?, 1);
+    assert_eq!(rows_of::<Health>(machine.world()?)?, 1);
     machine.release()?;
     Ok(())
 }

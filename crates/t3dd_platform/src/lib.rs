@@ -34,6 +34,13 @@ pub mod menu_band;
 pub mod module;
 pub mod pump;
 pub mod settings;
+// The harness of a test of a window on the main thread, for the programs of tests of other crates,
+// under the two barriers of the rule of the test aids, where winit has a path.
+#[cfg(all(
+    any(test, all(feature = "test-support", debug_assertions)),
+    not(any(target_os = "tvos", target_os = "visionos"))
+))]
+pub mod test_support;
 pub(crate) mod translate;
 pub(crate) mod window;
 #[cfg(not(any(target_os = "tvos", target_os = "visionos")))]

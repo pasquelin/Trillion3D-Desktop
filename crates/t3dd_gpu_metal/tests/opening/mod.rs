@@ -13,9 +13,9 @@ use core::time::Duration;
 use std::process::Command;
 use std::time::Instant;
 
+use t3dd_gpu::conformance::auto_adapter;
 use t3dd_gpu::{
-    AdapterChoice, AdapterId, BackendOptions, DeviceOptions, GpuError, GpuHandleSettings,
-    GpuSystem, GpuTableSettings,
+    AdapterId, DeviceOptions, GpuError, GpuHandleSettings, GpuSystem, GpuTableSettings,
 };
 
 /// The openings of each series (the median of twenty, `docs/design/gpu.md` amendment 26 line 4).
@@ -97,13 +97,10 @@ impl Series {
 /// The system of Metal and the adapter `auto` chooses; `None` on a machine without an adapter
 /// at the floor, and only then: any other refusal fails the test.
 pub fn metal_system() -> Option<(GpuSystem, AdapterId)> {
-    let system = (t3dd_gpu_metal::REALIZATION.make)(&BackendOptions::default())
-        .and_then(|backend| GpuSystem::new(backend, None))
-        .unwrap_or_else(|error| panic!("the adapters of Metal are listed: {error:?}"));
-    match system.choose(AdapterChoice::Auto, false, None) {
-        Ok(adapter) => Some((system, adapter)),
+    match auto_adapter(&t3dd_gpu_metal::REALIZATION) {
+        Ok(chosen) => Some(chosen),
         Err(GpuError::NoUsableAdapter { .. }) => None,
-        Err(error) => panic!("an adapter is chosen: {error:?}"),
+        Err(error) => panic!("the adapters of Metal are listed and one is chosen: {error:?}"),
     }
 }
 
