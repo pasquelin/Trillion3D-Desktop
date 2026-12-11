@@ -296,15 +296,9 @@ fn arrange_open(
         (true, true) => {
             let (least, most) = chart.split_range;
             let first = ((whole.h - gutter) as f64 * split.clamp(least, most)) as i64;
-            (
-                Some(Rect::new(whole.x, whole.y, whole.w, first)),
-                Some(Rect::new(
-                    whole.x,
-                    whole.y + first + gutter,
-                    whole.w,
-                    whole.h - first - gutter,
-                )),
-            )
+            let (top, rest) = whole.split_top(first);
+            let (_, bottom) = rest.split_top(gutter);
+            (Some(top), Some(bottom))
         }
         (true, false) => (Some(whole), None),
         _ => (None, Some(whole)),

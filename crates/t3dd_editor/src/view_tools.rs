@@ -18,12 +18,13 @@ use crate::command::Action;
 use crate::labels::{ENGINE_VIEW_COUNT, ENGINE_VIEW_FAMILY_COUNT, Label, Language};
 use crate::session::Editor;
 use crate::theme;
+use crate::ui::Rect;
 use t3dd_controls::canvas::Canvas;
 use t3dd_controls::icons::Icon;
 use t3dd_controls::text::Text;
 use t3dd_controls::widgets::{
-    Event, Lay, Level, Look, MenuButton, MenuEntry, MenuItem, Rect, Surface, Tool, ToolHost,
-    ToolIntent, ToolItem, ToolList, Toolbar, write_number,
+    Event, Lay, Level, Look, MenuButton, MenuEntry, MenuItem, Surface, Tool, ToolHost, ToolIntent,
+    ToolItem, ToolList, Toolbar, write_number,
 };
 
 /// The two bars: the column of tools, and the bar beside it.
@@ -1927,8 +1928,8 @@ mod tests {
     fn a_family_of_the_views_opens_its_submenu_at_the_right_of_its_line_and_a_view_greyed_is_not_chosen()
      {
         use crate::test_kit::text;
+        use t3dd_controls::widgets::Mods;
         use t3dd_controls::widgets::test_kit::click;
-        use t3dd_controls::widgets::{Mods, Rect};
         let (text, look) = (text(1.0), crate::test_kit::look(1.0));
         let (setup, state) = ((&text, &look), (BARE, Language::French));
         let work = Rect::new(0, 0, 4000, 4000);

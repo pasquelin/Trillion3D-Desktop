@@ -466,7 +466,7 @@ pub(crate) fn project_action(line: usize) -> Option<Action> {
 pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) -> ReadoutPlace {
     paint.ground(rect);
     let look = paint.inputs.look;
-    let row = Rect::new(rect.x, rect.y, rect.w, WindowHead::MAIN.height(&look));
+    let (row, _) = rect.split_top(WindowHead::MAIN.height(&look));
     // The head of the main window, without a title: in the editor of the style its start holds
     // the menus alone, which are the system's here (its bar of menus); the buttons of the window
     // are the system's, at its start.
@@ -1190,8 +1190,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
         // Its face at the measure of the status bar (§4.13): its words in its small text, muted,
         // its bar, its share.
         let width = t3dd_controls::widgets::status_task_width(paint.text, &look, words);
-        let face =
-            t3dd_controls::widgets::Rect::new(chevron_x - glyph_gap - width, line.y, width, line.h);
+        let face = Rect::new(chevron_x - glyph_gap - width, line.y, width, line.h);
         t3dd_controls::widgets::draw_status_task(
             paint.canvas,
             (paint.text, &look),
@@ -1799,7 +1798,7 @@ mod tests {
         let look = crate::test_kit::look(2.0);
         let lines = &project_lines(Language::French, "sample-project");
         let mut menu = t3dd_controls::widgets::Menu::default();
-        menu.open_under(t3dd_controls::widgets::Rect::new(0, 0, 200, 40), None);
+        menu.open_under(Rect::new(0, 0, 200, 40), None);
         let size = (400, 600);
         for (index, line) in lines.iter().enumerate() {
             let row = menu.line_rect(
@@ -1807,7 +1806,7 @@ mod tests {
                 &t3dd_controls::widgets::Entries(lines),
                 (size, index),
             );
-            let middle = row.map(t3dd_controls::widgets::Rect::middle);
+            let middle = row.map(Rect::middle);
             let found = middle.and_then(|point| {
                 menu.line_at(
                     &look,

@@ -1587,10 +1587,7 @@ pub(crate) fn give_form(
     inputs: &mut crate::ui::Inputs,
     text: &t3dd_controls::text::Text,
     (place, language): (u8, Language),
-    (event, rect): (
-        t3dd_controls::widgets::Event<'_>,
-        t3dd_controls::widgets::Rect,
-    ),
+    (event, rect): (t3dd_controls::widgets::Event<'_>, Rect),
 ) {
     let (fields, count, offset) = form_laid(inputs, place, language);
     let crate::ui::Inputs { forms, look, .. } = inputs;
@@ -1605,8 +1602,8 @@ pub(crate) fn form_control(
     inputs: &crate::ui::Inputs,
     text: &t3dd_controls::text::Text,
     (place, language): (u8, Language),
-    (rect, index): (t3dd_controls::widgets::Rect, usize),
-) -> Option<t3dd_controls::widgets::Rect> {
+    (rect, index): (Rect, usize),
+) -> Option<Rect> {
     let (fields, count, offset) = form_laid(inputs, place, language);
     inputs.forms.get(usize::from(place))?.control_of(
         (text, &inputs.look),
@@ -1654,7 +1651,7 @@ fn form(paint: &mut Paint<'_>, (block, offset): (Rect, i64), place: u8, fields: 
         paint.note(block, Hit::Form(place));
         return;
     }
-    let mut seen = [(0, t3dd_controls::widgets::Rect::default()); FORM_FIELDS_MOST];
+    let mut seen = [(0, Rect::default()); FORM_FIELDS_MOST];
     let count = form.lines_seen((paint.text, &look), (block, offset), fields, &mut seen);
     let rows = form_rows(place);
     for (index, line) in &seen[..count] {
@@ -1823,8 +1820,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
     let look = paint.inputs.look;
     // The foot keeps the button in view under the sections (§3.1, rule 7).
     let foot_height = control + crate::numbers::TWICE * inset;
-    let foot = Rect::new(body.x, body.bottom() - foot_height, body.w, foot_height);
-    let area = Rect::new(body.x, body.y, body.w, foot.y - body.y);
+    let (area, foot) = body.split_top(body.h - foot_height);
     let mut lines = Lines::new(paint, (panel, area), 0, "");
     for (section, title) in (0..).zip(GENERATION_SECTIONS) {
         let open = folds.open(panel, section);
@@ -2172,7 +2168,7 @@ fn recent_in_front(view: &LibraryView, recent: usize) -> bool {
 /// the library shows.
 pub(crate) fn library_column_event(
     inputs: &mut crate::ui::Inputs,
-    (place, rect): (LibraryPlace, t3dd_controls::widgets::Rect),
+    (place, rect): (LibraryPlace, Rect),
     event: t3dd_controls::widgets::Event<'_>,
     language: Language,
 ) -> bool {
@@ -2219,7 +2215,7 @@ pub(crate) fn library_tile_count(
 /// the one in front, which the caller tells the session.
 pub(crate) fn library_tiles_event(
     inputs: &mut crate::ui::Inputs,
-    (place, (rect, side)): (LibraryPlace, (t3dd_controls::widgets::Rect, i64)),
+    (place, (rect, side)): (LibraryPlace, (Rect, i64)),
     (event, text): (
         t3dd_controls::widgets::Event<'_>,
         &t3dd_controls::text::Text,
@@ -2785,7 +2781,7 @@ fn read_tree(
     session: &mut Session,
     rows: &mut TreeRows,
     (look, tree): (&Look, &ScrolledTree),
-    list: t3dd_controls::widgets::Rect,
+    list: Rect,
 ) -> Result<(), String> {
     if !scene_open(&session.editor) {
         // Folded: its root alone, no entity read.
@@ -2922,7 +2918,7 @@ pub(crate) fn tree(
     match refused {
         Some(why) => {
             let ui = &mut *paint.ui;
-            let mut tell = |eye: t3dd_controls::widgets::Rect| {
+            let mut tell = |eye: Rect| {
                 ui.note(eye, Hit::Refused(why));
             };
             let source: (_, &dyn t3dd_controls::widgets::Branches) = (list, &branches);
@@ -3315,7 +3311,7 @@ pub(crate) fn vector_line(
     block: Rect,
 ) -> t3dd_controls::widgets::PropertyLine {
     let reach = t3dd_controls::widgets::PropertyLine::bleed(look);
-    let row = t3dd_controls::widgets::Rect::new(block.x, block.y, block.w - reach, look.control);
+    let row = Rect::new(block.x, block.y, block.w - reach, look.control);
     t3dd_controls::widgets::PropertyLine::at(look, row)
 }
 
@@ -4491,7 +4487,7 @@ pub(crate) fn files(
     let foot = paint.p(theme::chart().control);
     let edge = paint.edge();
     let (rule, foot_rect) = browser_foot(body, (foot, edge));
-    let area = Rect::new(body.x, body.y, body.w, rule.y - body.y);
+    let (area, _) = body.split_top(rule.y - body.y);
     let folders = Rect::new(
         area.x + inset,
         area.y,
@@ -4798,8 +4794,9 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn the_thing_that_places_waits_greyed_while_a_world_is_being_made_and_says_why() {
+        use crate::ui::Rect;
         use t3dd_controls::widgets::{
-            Event, Key, Mods, Rect, ShelfIntent, ShelfPart, Shelves, WALKS, test_kit,
+            Event, Key, Mods, ShelfIntent, ShelfPart, Shelves, WALKS, test_kit,
         };
         let (look, text) = (crate::test_kit::look(1.0), crate::test_kit::text(1.0));
         let rect = Rect::new(0, 0, 400, 4000);
@@ -5290,7 +5287,7 @@ mod tests {
             open: [true; crate::session::FOLDER_BRANCHES],
         };
         let look = crate::test_kit::look(2.0);
-        let rect = t3dd_controls::widgets::Rect::new(0, 0, 400, 600);
+        let rect = Rect::new(0, 0, 400, 600);
         let mut tree = ScrolledTree::default();
         let mut used = |event| {
             let before = tree;
@@ -5868,7 +5865,7 @@ mod tests {
         let (_host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
         let look = crate::test_kit::look(1.0);
         // Ten rows in view.
-        let list = t3dd_controls::widgets::Rect::new(0, 0, 444, 10 * look.control);
+        let list = Rect::new(0, 0, 444, 10 * look.control);
         let mut tree = ScrolledTree::default();
         let mut rows = TreeRows::new();
         let read = |session: &mut Session, rows: &mut TreeRows, tree: &ScrolledTree| {
@@ -5994,8 +5991,7 @@ mod tests {
         assert_eq!(line, PropertyLine::at(&look, row));
         let (link, reset) = (line.action(&look, 0), line.action(&look, 1));
         let spec = position_spec(theme::POSITION_DECIMALS);
-        let over = |field: &t3dd_controls::widgets::VectorField,
-                    rect: t3dd_controls::widgets::Rect| {
+        let over = |field: &t3dd_controls::widgets::VectorField, rect: Rect| {
             field.cursor_line(&look, (&line, &spec), rect.middle())
         };
         for place in [VECTOR_POSITION, VECTOR_ROTATION, VECTOR_SCALE] {
@@ -6667,7 +6663,7 @@ mod tests {
             shown: None,
             greyed: false,
         };
-        let line = t3dd_controls::widgets::Rect::new(0, 0, 400, 40);
+        let line = Rect::new(0, 0, 400, 40);
         let name = t3dd_controls::widgets::TreeRow::name_rect(&look, line, &spec);
         assert_eq!(name.x, look.row_padding, "no room kept for a glyph");
         let glyphed = TreeSpec {

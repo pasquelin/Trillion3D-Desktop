@@ -27,6 +27,7 @@ use crate::engine_settings::EngineSettings;
 use crate::labels::{Label, Language};
 use crate::sample_data::{self, Choice, Kind, PageId, RENDER_GROUPS, Samples, Value};
 use crate::session::Session;
+use crate::ui::Rect;
 use t3dd_controls::canvas::{Canvas, Pixel};
 use t3dd_controls::icons::Icon;
 use t3dd_controls::text::{Style, Text};
@@ -34,8 +35,8 @@ use t3dd_controls::widgets::WindowHead;
 use t3dd_controls::widgets::{
     self, AlertLine, Button, ButtonKind, ButtonState, CaptureIntent, Chip, ColorField, ColorIntent,
     Cursor, DialogWords, EmptyState, Event, FieldKind, Intent, Key, KeyCapture, Look, Mods,
-    NavIntent, NavList, NavPage, NumberField, NumberSpec, Rect, ResetButton, ScrollBar,
-    SectionHead, SectionSpec, Select, SettingLine, Slider, SliderSpec, TextField, Toggle,
+    NavIntent, NavList, NavPage, NumberField, NumberSpec, ResetButton, ScrollBar, SectionHead,
+    SectionSpec, Select, SettingLine, Slider, SliderSpec, TextField, Toggle,
 };
 
 /// The value of the frame that says where the values of the window go: the whole project, or the

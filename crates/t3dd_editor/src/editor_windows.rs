@@ -28,14 +28,15 @@ use crate::sample_data::{
 };
 use crate::session::WindowKind;
 use crate::theme;
+use crate::ui::Rect;
 use t3dd_controls::canvas::{Canvas, Pixel};
 use t3dd_controls::icons::Icon;
 use t3dd_controls::text::Text;
 use t3dd_controls::widgets::{
     self, AboutCard, AboutWords, Button, ButtonKind, ButtonState, Cells, Column, Cursor,
     EmptyState, Event, FieldFace, FieldKind, FileNameField, FolderColumns, FolderTree, Intent, Key,
-    Look, NavList, Order, RadioList, Rect, Round, ScrollBar, Table, TableIntent, TextField,
-    TileIntent, TileLay, TileSpec, Tiles, Toggle, WindowHead,
+    Look, NavList, Order, RadioList, Round, ScrollBar, Table, TableIntent, TextField, TileIntent,
+    TileLay, TileSpec, Tiles, Toggle, WindowHead,
 };
 
 /// Fixed (structure): the first room of the words of a search and of a name, in bytes: it grows
@@ -1098,15 +1099,11 @@ impl EditorWindow {
     fn layout(&self, text: &Text, look: &Look) -> Layout {
         let language = self.language;
         let bounds = self.pane.bounds();
-        let head = Rect::new(0, 0, bounds.w, WindowHead::WINDOW.height(look));
+        let (head, rest) =
+            Rect::new(0, 0, bounds.w, bounds.h).split_top(WindowHead::WINDOW.height(look));
         // The same margin on every side of what it holds, under the bar of its title.
         let pad = look.dialog_padding;
-        let body = Rect::new(
-            pad,
-            head.bottom() + pad,
-            (bounds.w - crate::numbers::TWICE * pad).max(0),
-            (bounds.h - head.h - crate::numbers::TWICE * pad).max(0),
-        );
+        let body = rest.inset(pad);
         let mut layout = Layout {
             head,
             body,

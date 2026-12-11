@@ -339,7 +339,7 @@ impl Pane {
     }
 
     /// The whole of its content, in pixels.
-    pub(crate) fn bounds(&self) -> widgets::Rect {
+    pub(crate) fn bounds(&self) -> crate::ui::Rect {
         crate::surfaces::content_rect(&self.window)
     }
 
