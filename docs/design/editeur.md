@@ -1850,7 +1850,7 @@ L'auto-essai final (`--self-test`, tête du lot) **passe** : 327 étapes. Sa pre
 - *La ligne de commande* refuse `--spin` et `--sweep` ensemble.
 - *Les bancs* : le tour de la caméra et les deux nombres d'images en vol deviennent des réglages du banc ; T-LAT-2 se lit en proportion des images présentées ; un banc échoue s'il n'a, après la mise en route, aucune image ou moins de deux heures montrées, ou si le journal a perdu des lignes ou des heures ; il lit les sorties de l'éditeur pendant qu'il tourne et regarde d'abord son état de sortie ; il lit le temps de `ps` sous ses deux formes (BSD et POSIX).
 
-### Amendement 12 — L1 d'`editeur-reglages.md` juste après le pas 1 : la file accordée (2026-12-11, BROUILLON)
+### Amendement 12 — L1 d'`editeur-reglages.md` juste après le pas 1 : la file accordée (2026-12-11, validé le 2026-12-11 par l'agent qui conduit, DEC-233)
 
 | | |
 |---|---|

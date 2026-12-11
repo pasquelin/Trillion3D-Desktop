@@ -933,7 +933,7 @@ pendant un geste n'alloue plus rien dès le pas 1b (M3, §6) ; la colonne « Des
 registre de commandes unique (demande C, accordée) ; `editor.settings.open` reçoit tous ses arguments au
 pas 2 d'`editeur.md`. Aucune promesse n'est retirée (DEC-264) ; le bloc « Validation » reste vide.
 
-### Amendement 1 — ce que le départ de L1 a trouvé : deux trous de la façade, une dépendance, des précisions (2026-12-11, BROUILLON)
+### Amendement 1 — ce que le départ de L1 a trouvé : deux trous de la façade, une dépendance, des précisions (2026-12-11, validé le 2026-12-11 par l'agent qui conduit, DEC-233)
 
 **Statut : validé par l'agent qui conduit le 2026-12-11 (DEC-233), après la conformité de l'amendement 1 d'`editeur-reglages.md` et sa reprise** : aucune promesse n'est retirée
 (DEC-264), aucun `unsafe`, un réglage neuf (`editor.engine_host.start_wait_ms`, point 5). Écrit par
