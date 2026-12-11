@@ -100,9 +100,7 @@ pub fn settings_file_format(
                 Err(ArgumentError {
                     code: codes::AUTHOR_FILES_ABSENT,
                     argument,
-                    message: Box::from(
-                        "this build reads no author file (setting.author_files = false); the player file is the only settings file",
-                    ),
+                    message: Box::from(codes::AUTHOR_FILES_ABSENT_TEXT),
                 })
             }
         }

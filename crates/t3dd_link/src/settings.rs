@@ -120,14 +120,6 @@ pub enum LinkClass {
     External,
 }
 
-impl LinkClass {
-    /// The class of effect: the class of its rank, [`Effect::ALL`] being the one list of the
-    /// classes (checked at compile time below).
-    pub const fn effect(self) -> Effect {
-        Effect::ALL[self as usize]
-    }
-}
-
 /// The choice of rank `rank` of `link.grants` or `link.terminal_grants` added to `grants`: the
 /// class of effect of that rank, then `admin`, then `approve` (the terminal's alone).
 const fn add_rank(grants: Grants, rank: usize) -> Grants {
@@ -207,30 +199,27 @@ impl ScopeWord {
     /// a terminal.
     pub(crate) fn grants(self, terminal: bool) -> Grants {
         let mut grants = Grants::NONE;
-        for rank in self.ranks(CONFIRM_CLASSES_AT) {
-            if let Some(class) = LinkClass::from_rank(rank) {
-                grants = grants.under_confirmation(class.effect());
-            }
+        // The choices of `link.confirm_classes` are the classes of effect, rank by rank.
+        for effect in self
+            .ranks(CONFIRM_CLASSES_AT, LINK_CLASS_CHOICES)
+            .filter_map(Effect::of_rank)
+        {
+            grants = grants.under_confirmation(effect);
         }
-        if terminal {
-            for rank in self.ranks(TERMINAL_GRANTS_AT) {
-                if TerminalScope::from_rank(rank).is_some() {
-                    grants = add_rank(grants, rank);
-                }
-            }
+        let (first, count) = if terminal {
+            (TERMINAL_GRANTS_AT, TERMINAL_SCOPE_CHOICES)
         } else {
-            for rank in self.ranks(GRANTS_AT) {
-                if LinkScope::from_rank(rank).is_some() {
-                    grants = add_rank(grants, rank);
-                }
-            }
+            (GRANTS_AT, LINK_SCOPE_CHOICES)
+        };
+        for rank in self.ranks(first, count) {
+            grants = add_rank(grants, rank);
         }
         grants
     }
 
-    /// The ranks set in the list whose first bit is `first`.
-    fn ranks(self, first: u32) -> impl Iterator<Item = usize> {
-        (0..LIST_BITS)
+    /// The ranks set among the first `count` bits of the list whose first bit is `first`.
+    fn ranks(self, first: u32, count: u32) -> impl Iterator<Item = usize> {
+        (0..count)
             .filter(move |rank| (self.0 >> (first + rank)) & 1 == 1)
             .filter_map(|rank| usize::try_from(rank).ok())
     }

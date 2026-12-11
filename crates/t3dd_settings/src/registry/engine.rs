@@ -31,8 +31,8 @@ use crate::registry::{
     release_into, running_of, sorted_get, write_at,
 };
 use crate::source::{
-    ConditionTest, EntryValue, FileError, FileLayer, PreparedSource, SourceEntry, SourceSnapshot,
-    ValueOrigin,
+    ConditionTest, EntryValue, FileError, FileLayer, FilePosition, PreparedSource, SourceEntry,
+    SourceSnapshot, ValueOrigin,
 };
 use crate::value::SettingValue;
 
@@ -1087,7 +1087,7 @@ impl SettingsRegistry {
                 } else {
                     self.strength(position)
                 },
-                written: Reverse(written_at(origin)),
+                written: Reverse(origin.place()),
             };
             if best.as_ref().is_none_or(|(_, _, _, held)| rank < *held) {
                 best = Some((key, at_ctx, line, rank));
@@ -1125,9 +1125,10 @@ impl SettingsRegistry {
         }
         let (entry, path, file) = self.take_line(key, at_ctx, line, restore)?;
         // A place only for a line of a file, the file it names.
-        let at = match entry.origin {
-            ValueOrigin::File(at) if !path.is_empty() => at,
-            _ => Default::default(),
+        let at = if path.is_empty() {
+            FilePosition::default()
+        } else {
+            entry.origin.place()
         };
         self.judging.errors.push((
             path,
@@ -1291,19 +1292,19 @@ impl SettingsRegistry {
         }
         self.judging.errors.push((
             Box::default(),
-            FileError {
-                key: Some(key),
-                ..FileError::unplaced(
-                    codes::INVALID_COMBINATION,
-                    format!(
-                        "{type_name}: its check refuses the values imposed by its authority in {}: {}; \
-                         they leave: {}",
-                        self.context_text(ctx),
-                        error.reason,
-                        said
-                    ),
+            FileError::of_entry(
+                codes::INVALID_COMBINATION,
+                FilePosition::default(),
+                format!(
+                    "{type_name}: its check refuses the values imposed by its authority in {}: {}; \
+                     they leave: {}",
+                    self.context_text(ctx),
+                    error.reason,
+                    said
                 )
-            },
+                .into_boxed_str(),
+                Some(key),
+            ),
         ));
         Some(Removed {
             key,
@@ -5185,8 +5186,8 @@ struct LineRank {
     foreign: bool,
     /// The strength of its position, the strongest the least.
     strength: (u8, u16),
-    /// Where it was written, the last the least.
-    written: Reverse<(u32, u32)>,
+    /// Where it was written, the last the least; a line of no file (no place) first.
+    written: Reverse<FilePosition>,
 }
 
 /// The judgment of the sets with a check and its lists, kept by the registry from one pass to
@@ -5262,14 +5263,6 @@ impl JudgeScratch {
         if self.noted.insert((set, ctx)) {
             self.pending.push((set, ctx));
         }
-    }
-}
-
-/// Where a line was written, to order the lines of a source: a line of no file first.
-fn written_at(origin: ValueOrigin) -> (u32, u32) {
-    match origin {
-        ValueOrigin::File(at) => (at.line, at.column),
-        _ => (0, 0),
     }
 }
 

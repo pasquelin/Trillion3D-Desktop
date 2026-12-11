@@ -79,10 +79,9 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
                     #value: &#s::SettingValue,
                 ) -> ::core::result::Result<Self, #s::KindMismatch> {
                     match #value {
-                        #s::SettingValue::Choice(#rank) => match *#rank {
-                            #(#ranks => ::core::result::Result::Ok(Self::#variants),)*
-                            _ => #mismatch,
-                        },
+                        #s::SettingValue::Choice(#rank) => {
+                            Self::from_rank(usize::from(*#rank)).ok_or(#s::KindMismatch)
+                        }
                         _ => #mismatch,
                     }
                 }

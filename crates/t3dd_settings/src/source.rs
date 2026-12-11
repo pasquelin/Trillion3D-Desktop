@@ -201,14 +201,12 @@ impl FileError {
     /// An error of the whole file, at its start (line 1, column 1): no entry, no item, no
     /// further fault.
     pub(crate) fn at_start(code: ErrorCode, message: impl Into<Box<str>>) -> Self {
-        Self {
+        Self::of_entry(
             code,
-            at: FilePosition { line: 1, column: 1 },
-            message: message.into(),
-            key: None,
-            element: None,
-            further: Vec::new(),
-        }
+            FilePosition { line: 1, column: 1 },
+            message.into(),
+            None,
+        )
     }
 
     /// An error at no place of a text: line 0, column 0 ([`FilePosition::default`]), which no text
@@ -216,14 +214,7 @@ impl FileError {
     /// for its name, a combination of values, a shape not compiled. No entry, no item, no further
     /// fault.
     pub(crate) fn unplaced(code: ErrorCode, message: impl Into<Box<str>>) -> Self {
-        Self {
-            code,
-            at: FilePosition::default(),
-            message: message.into(),
-            key: None,
-            element: None,
-            further: Vec::new(),
-        }
+        Self::of_entry(code, FilePosition::default(), message.into(), None)
     }
 
     /// An error at a place of a file, of `code` at `at`: of the entry of `key` when it is one's;

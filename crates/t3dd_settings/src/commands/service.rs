@@ -1142,14 +1142,12 @@ mod tests {
     fn refusal(message: &str) -> (Box<str>, FileError) {
         (
             Box::from("settings/user.toml"),
-            FileError {
-                code: crate::codes::OUT_OF_RANGE,
-                at: FilePosition { line: 3, column: 1 },
-                message: Box::from(message),
-                key: None,
-                element: None,
-                further: Vec::new(),
-            },
+            FileError::of_entry(
+                crate::codes::OUT_OF_RANGE,
+                FilePosition { line: 3, column: 1 },
+                Box::from(message),
+                None,
+            ),
         )
     }
 

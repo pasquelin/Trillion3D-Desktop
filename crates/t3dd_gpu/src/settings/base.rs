@@ -454,15 +454,13 @@ pub(crate) fn force_key(
 
 #[cfg(test)]
 mod tests {
-    use t3dd_settings::choice_value;
-
     use super::*;
 
     #[test]
     fn each_refusal_lists_what_its_row_takes() {
         let variants = <PathForceChoice as Reflected>::TYPE_DESC.variants;
         let values: Vec<PathForceChoice> = (0..variants.len())
-            .filter_map(|rank| PathForceChoice::from_value(&choice_value(rank)).ok())
+            .filter_map(PathForceChoice::from_rank)
             .collect();
         assert_eq!(values.len(), variants.len());
         for technique in path_force_keys() {

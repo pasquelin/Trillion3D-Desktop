@@ -535,7 +535,7 @@ fn new_text(
                 // Never reached: the preparation refuses a file of the author first.
                 #[cfg(not(feature = "author-files"))]
                 SettingsFileFormat::Toml => {
-                    return Err(crate::commands::work::author_files_absent());
+                    return Err(crate::commands::work::author_files_refused());
                 }
             };
             *report = migrated;

@@ -18,7 +18,8 @@ use t3dd_command::{
 use crate::address::Address;
 use crate::codes;
 use crate::commands::answer::{
-    ValueTexts, catalog, failure, no_service, position_text, read_value, settings_file_error,
+    ValueTexts, argument_failure, catalog, failure, no_service, position_text, read_value,
+    settings_file_error,
 };
 use crate::commands::edit::{AuthorWork, FileChange, FileWork, project_path_fits, storage_path};
 use crate::commands::forms::{
@@ -77,8 +78,7 @@ pub(crate) fn parse_file(
         path: path.to_text().into_boxed_str(),
         content,
     };
-    let format = file_format(&path.relative, layer)
-        .map_err(|error| failure(error.code, String::from(error.message)))?;
+    let format = file_format(&path.relative, layer).map_err(argument_failure)?;
     Ok(match format {
         SettingsFileFormat::Json => parse_player_file(text, origin, index, own, limits).0,
         #[cfg(feature = "author-files")]
@@ -235,14 +235,8 @@ fn read_existing(
     path: &StoragePath,
     limits: &FileLimits,
 ) -> Result<crate::file::SettingsText, CommandError> {
-    read_settings_text(&mut ctx.files(), path, limits)
-        .map_err(|error| settings_file_error(&error))?
-        .ok_or_else(|| {
-            failure(
-                t3dd_command::codes::NOT_FOUND,
-                format!("{}: no such file", path.to_text()),
-            )
-        })
+    crate::commands::work::read_existing(&mut ctx.files(), path, limits)
+        .map_err(|error| settings_file_error(&error))
 }
 
 // ----- setting.export ----------------------------------------------------------------------
@@ -486,8 +480,7 @@ pub(crate) fn import_run(
     // A dry run answers its plan: the file read (an unreadable one, or one of no known
     // format, refuses the call), nothing prepared, nothing counted.
     if ctx.dry_run() {
-        file_format(&path.relative, FileLayer::Session)
-            .map_err(|error| failure(error.code, String::from(error.message)))?;
+        file_format(&path.relative, FileLayer::Session).map_err(argument_failure)?;
         return Ok(JobStep::Done);
     }
     let import = ctx
@@ -944,10 +937,9 @@ pub(crate) fn check_run(
     let text = match read_settings_text(&mut ctx.files(), &path, &limits) {
         Ok(Some(text)) => text,
         Ok(None) => {
-            return Err(failure(
-                t3dd_command::codes::NOT_FOUND,
-                format!("{file}: no such file"),
-            ));
+            return Err(settings_file_error(&crate::commands::work::no_such_file(
+                &path,
+            )));
         }
         // The storage answers later: the step runs again once it has.
         Err(SettingsFileError::Storage(error)) if error.waiting => {

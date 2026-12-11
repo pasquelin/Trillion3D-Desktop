@@ -81,6 +81,21 @@ const _: () = assert!(
         && Effect::choices_are(ConfirmedClass::TYPE_DESC.variants, &[])
 );
 
+// A choice is read by its rank (`from_rank`, the order its variants are written) and gives its
+// class by its discriminant (`effect`): the two are the same for every variant.
+const _: () = {
+    let mut rank = 0;
+    while let Some(scope) = GrantedScope::from_rank(rank) {
+        assert!(scope as usize == rank);
+        rank += 1;
+    }
+    let mut rank = 0;
+    while let Some(class) = ConfirmedClass::from_rank(rank) {
+        assert!(class as usize == rank);
+        rank += 1;
+    }
+};
+
 /// Which tools `tools/list` gives (`mcp.exposure`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SettingChoice, Reflect)]
 #[reflect(name = "mcp.exposure_choice")]

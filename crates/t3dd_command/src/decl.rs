@@ -102,6 +102,16 @@ impl Effect {
     }
 }
 
+// The rank of a class in `Effect::ALL` is its discriminant: what `bit`, and each choice read by
+// rank (`effect as usize`), rely on.
+const _: () = {
+    let mut rank = 0;
+    while rank < Effect::ALL.len() {
+        assert!(Effect::ALL[rank] as usize == rank);
+        rank += 1;
+    }
+};
+
 /// When a command is applied.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum Phase {
