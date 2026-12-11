@@ -729,7 +729,9 @@ fn braces(line: &str) -> i64 {
 }
 
 /// Each code the foundation declares, read in its sources, is in the table of the host: no list
-/// forgotten, `link.interrupted` included.
+/// forgotten. `link.interrupted`, written by the commands, belongs to the module `link`, which
+/// gives it with its own codes (`LINK_CODES`): absent from a host without that module, one owner
+/// at a time.
 #[test]
 fn the_code_table_holds_every_code_of_the_foundation() {
     let _alone = alone();
@@ -739,7 +741,15 @@ fn the_code_table_holds_every_code_of_the_foundation() {
     let host = project.launch(&[], &[]);
     let (table, _version) = error_list(host.commands());
     drop(host);
+    let of_the_link = t3dd_command::codes::LINK_CODES.codes;
     for code in &declared {
+        if of_the_link.iter().any(|owned| owned.as_str() == code) {
+            assert!(
+                !table.iter().any(|(held, _, _)| held == code),
+                "{code} belongs to the module link, absent here"
+            );
+            continue;
+        }
         assert!(
             table.iter().any(|(held, _, _)| held == code),
             "{code} is declared and absent from the table"
@@ -1364,7 +1374,9 @@ fn asked_asleep(
     asked(registry, name, args)
 }
 
-/// Calls `name` with `args` on `registry` as a person: the invocation of the call taken.
+/// Calls `name` with `args` on `registry` as a person: the invocation of the call taken. A
+/// command whose end is an event (`module.enable`, `module.disable`) answers `pending` at once,
+/// nobody waiting: its end is read by the command that answer names (`ended_by_outcome`).
 fn asked(
     registry: &Registry,
     name: &str,
@@ -1372,11 +1384,39 @@ fn asked(
 ) -> Result<t3dd_command::InvocationId, String> {
     match registry.call(&mut interface_person(), CallRequest::json(name, args)) {
         CallTicket::Queued(invocation) => Ok(invocation),
+        CallTicket::Ready(envelope)
+            if envelope.status == t3dd_command::Status::Pending
+                && envelope.after_pending.is_some() =>
+        {
+            Ok(envelope.invocation)
+        }
         CallTicket::Ready(envelope) => Err(format!(
             "{name} answered at once: {}",
             envelope_json(registry, &envelope)
         )),
     }
+}
+
+/// For a command `name` whose end is an event, whether the call `invocation` has its end, read
+/// by the command its `pending` names: `Some(Ok(true))` once done, an error for any other end;
+/// `None` for a command without such an end, answered by the outbound queue.
+fn ended_by_outcome(
+    registry: &Registry,
+    name: &str,
+    invocation: t3dd_command::InvocationId,
+) -> Option<Result<bool, String>> {
+    let reader = registry
+        .decls()
+        .find(|decl| decl.name == name)
+        .and_then(|decl| decl.ending)?
+        .after_pending;
+    let args = format!(r#"{{"invocation":"{}"}}"#, invocation.number());
+    let outcome = answer(registry, reader, &args).unwrap_or_default();
+    Some(match outcome["result"]["status"].as_str() {
+        Some("done") => Ok(true),
+        Some("not_applied" | "waiting") => Ok(false),
+        _ => Err(format!("{name}: {outcome}")),
+    })
 }
 
 /// `call_asleep`, then its final answer taken from the outbound queue, done, its patience spent
@@ -1426,6 +1466,9 @@ fn answered_within(
                 return Err(format!("{name}: {}", envelope_json(registry, &envelope)));
             }
             return Ok(envelope.applied_at_tick);
+        }
+        if ended_by_outcome(registry, name, invocation).transpose()? == Some(true) {
+            return Ok(None);
         }
         if patience.spent(registry) {
             return Err(format!("{name}: not answered within {}", patience.said()));
@@ -1777,6 +1820,7 @@ fn waits_of_a_call(
             }
             answered = true;
         }
+        answered |= ended_by_outcome(registry, name, invocation).transpose()? == Some(true);
         if patience.spent(registry) {
             return Err(format!(
                 "{name}: no answer or no effect within {}",
