@@ -3,10 +3,10 @@
 
 use core::num::NonZeroUsize;
 use core::time::Duration;
-use std::process::ExitCode;
 use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 
+use libtest_mimic::{Completion, Failed};
 use t3dd_base::MonotonicClock;
 use t3dd_base::test_support::until_within;
 use t3dd_module::EngineEnd;
@@ -186,20 +186,17 @@ fn off_in_operation(
     );
 }
 
-/// Runs the two checks when asked: their outcome.
-pub(crate) fn run() -> ExitCode {
+/// Runs the two checks when asked: ignored when not, with the reason; the failure of each check
+/// that fails.
+pub(crate) fn run() -> Result<Completion, Failed> {
     if std::env::var(RUN).as_deref() != Ok("1") {
-        println!(
-            "winit_wait: skipped (they open a window): set {RUN}=1 on a machine with a screen"
-        );
-        return ExitCode::SUCCESS;
+        return Ok(Completion::ignored_with(format!(
+            "they open a window: set {RUN}=1 on a machine with a screen"
+        )));
     }
     let backend = match WinitBackend::new() {
         Ok(backend) => backend,
-        Err(refused) => {
-            println!("winit_wait: the loop of winit is refused: {refused}");
-            return ExitCode::FAILURE;
-        }
+        Err(refused) => return Err(format!("the loop of winit is refused: {refused}").into()),
     };
     let probe = backend.probe();
     let client = test_client(sized(4), sized(16), sized(2), sized(TITLE_BYTES));
@@ -229,8 +226,7 @@ pub(crate) fn run() -> ExitCode {
         &settings,
         clock,
     ) else {
-        println!("winit_wait: the loop of the windows could not be made");
-        return ExitCode::FAILURE;
+        return Err("the loop of the windows could not be made".into());
     };
     pump.write_turns_with(writer.clone());
     let driver_client = client.clone();
@@ -250,16 +246,11 @@ pub(crate) fn run() -> ExitCode {
         .join()
         .unwrap_or_else(|_| vec!["the driver panicked".to_owned()]);
     if let Err(fault) = ran {
-        println!("winit_wait: the loop left on a fault: {fault}");
-        return ExitCode::FAILURE;
+        return Err(format!("the loop left on a fault: {fault}").into());
     }
     if failures.is_empty() {
-        println!("winit_wait: 2 passed");
-        ExitCode::SUCCESS
+        Ok(Completion::Completed)
     } else {
-        for failure in &failures {
-            println!("winit_wait: FAILED: {failure}");
-        }
-        ExitCode::FAILURE
+        Err(failures.join("\n").into())
     }
 }

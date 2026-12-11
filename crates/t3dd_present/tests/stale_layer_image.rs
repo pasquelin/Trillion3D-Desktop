@@ -12,17 +12,16 @@
 //! second replacement (three).
 //!
 //! It opens a window: it runs only when asked, by `T3DD_WINDOW_LOOP_TESTS=1`, on a machine with a
-//! screen and an adapter of Metal at the floor; otherwise it says « skipped » and passes. Off the
-//! systems of Apple, or without the debug assertions (the barrier of the aids of the tests it
-//! runs on), the binary says the test skipped, and passes.
+//! screen and an adapter of Metal at the floor; otherwise it is said ignored, with the reason,
+//! and passes. Off the systems of Apple, or without the debug assertions (the barrier of the aids
+//! of the tests it runs on), the binary says the test ignored, and passes.
 
 /// The name of the one test of the binary.
 const NAME: &str = "stale_layer_image_is_replaced_once";
 
-/// The `main` of the program where its test cannot run.
-#[cfg(not(all(debug_assertions, target_os = "macos")))]
-#[path = "common/fallback.rs"]
-mod fallback;
+use std::process::ExitCode;
+
+use libtest_mimic::{Arguments, Completion, Failed, Trial};
 
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
@@ -36,7 +35,7 @@ mod apple {
         TextureFormat, TextureId, TextureUsage,
     };
     use t3dd_platform::test_support::{
-        WindowTestOutcome, WindowTestResult, check, run_once_on_main,
+        WindowTestOutcome, WindowTestResult, WindowTestRun, check, run_once_on_main,
     };
     use t3dd_present::test_support::{OutputPresenter, SDR_FORMAT};
     use t3dd_tasks::SchedulerConfig;
@@ -184,18 +183,33 @@ mod apple {
         Ok(WindowTestOutcome::Passed(None))
     }
 
-    /// Runs the test; the code of the process.
-    pub(crate) fn run() -> i32 {
-        run_once_on_main(NAME, Some(ASKED_BY), run_on_main)
+    /// Runs the test.
+    pub(crate) fn run() -> WindowTestRun {
+        run_once_on_main(Some(ASKED_BY), run_on_main)
     }
 }
 
-fn main() {
-    #[cfg(all(debug_assertions, target_os = "macos"))]
-    std::process::exit(apple::run());
-    #[cfg(not(all(debug_assertions, target_os = "macos")))]
-    fallback::say_skipped(
-        NAME,
+/// Reads the arguments with `libtest-mimic` and runs the one test of the binary on the main thread
+/// (one thread of tests, the one that calls, whatever `--test-threads` says); the code of the
+/// process.
+fn main() -> ExitCode {
+    let mut arguments = Arguments::from_args();
+    arguments.test_threads = Some(1);
+    libtest_mimic::run(&arguments, vec![Trial::ignorable_test(NAME, ran)]).exit_code()
+}
+
+/// How the test ran, through the harness of a test of a window.
+#[cfg(all(debug_assertions, target_os = "macos"))]
+fn ran() -> Result<Completion, Failed> {
+    apple::run()
+        .map(|skipped| skipped.map_or(Completion::Completed, Completion::ignored_with))
+        .map_err(Failed::from)
+}
+
+/// Where the test cannot run: said ignored, with the reason.
+#[cfg(not(all(debug_assertions, target_os = "macos")))]
+fn ran() -> Result<Completion, Failed> {
+    Ok(Completion::ignored_with(
         "it runs only on the systems of Apple, with the debug assertions",
-    );
+    ))
 }
