@@ -67,6 +67,7 @@ mod fnv;
 mod launch;
 mod load_limit;
 mod noise;
+mod params_reader;
 // The frame of a bench that measures one crate on a head against its reference: two copies, two
 // builds, the launches in turn, the control « A against A », the noise rule and the issues.
 pub mod pair;
@@ -107,6 +108,7 @@ pub use noise::{
     LEAST_NOISE_IQR_PERMILLE, MOST_NOISE_IQR_PERMILLE, noise_gap, noise_gap_of_means, noise_iqrs,
     noise_rule_text, noise_rule_text_with_the_clock, noise_threshold,
 };
+pub use params_reader::ParamsReader;
 pub use profile::{
     PINNED_GAME_RELEASE, PINNED_RELEASE, PINNED_RELEASE_STRIP, back_to_root, cargo_line,
     config_args, named_level_config, pinned_release_stripped, release_build_args,
@@ -2949,72 +2951,18 @@ pub fn build_description() -> Value {
     })
 }
 
-/// The settings of one launch of a measured program, as its bench's command gives them (one
-/// JSON object, `--params`): the command owns every setting and its default; the program only
-/// reads what it is given, and a missing or malformed field is an error, never a default of its
-/// own.
-pub struct ParamsReader<'a>(pub &'a Value);
-
-impl<'a> ParamsReader<'a> {
-    /// The field `key`, read by `read`; `kind` names what it must be, for the error. A reading
-    /// of a type of the program's own goes through it.
-    pub fn field<T>(
-        &self,
-        key: &str,
-        kind: &str,
-        read: impl FnOnce(&'a Value) -> Option<T>,
-    ) -> Result<T, String> {
-        let field = self
-            .0
-            .get(key)
-            .ok_or_else(|| format!("--params lacks '{key}'"))?;
-        read(field).ok_or_else(|| format!("--params: '{key}' is not {kind}"))
-    }
-
-    /// The list `key`, each value read by `read`; `kind` names what each must be, for the error.
-    pub fn list<T>(
-        &self,
-        key: &str,
-        kind: &str,
-        read: impl Fn(&'a Value) -> Option<T>,
-    ) -> Result<Vec<T>, String> {
-        self.field(key, "a list", Value::as_array)?
+/// Whether `described`, what a measured program says of its build (`--describe`), holds every
+/// field of `expected`, at any depth: a field of `expected` that is an object is held when each
+/// of its own fields is; any other, when `described` has the same value there. The check of a
+/// build as its bench asked it, each bench giving its own fields as data (its options, the
+/// extensions of its level, no debug assertions).
+pub fn describes(described: &Value, expected: &Value) -> bool {
+    match expected.as_object() {
+        Some(fields) => fields
             .iter()
-            .map(|v| {
-                read(v).ok_or_else(|| format!("--params: '{key}' holds a value that is not {kind}"))
-            })
-            .collect()
+            .all(|(key, value)| describes(&described[key.as_str()], value)),
+        None => described == expected,
     }
-
-    /// A whole number.
-    pub fn whole(&self, key: &str) -> Result<u64, String> {
-        self.field(key, "a whole number", Value::as_u64)
-    }
-
-    /// A whole number within 32 bits.
-    pub fn whole_u32(&self, key: &str) -> Result<u32, String> {
-        u32::try_from(self.whole(key)?).map_err(|_| format!("--params: '{key}' is past 32 bits"))
-    }
-
-    /// A list of whole numbers.
-    pub fn wholes(&self, key: &str) -> Result<Vec<u64>, String> {
-        self.list(key, "whole", Value::as_u64)
-    }
-
-    /// A text.
-    pub fn text(&self, key: &str) -> Result<String, String> {
-        self.field(key, "text", owned_text)
-    }
-
-    /// A list of texts.
-    pub fn texts(&self, key: &str) -> Result<Vec<String>, String> {
-        self.list(key, "text", owned_text)
-    }
-}
-
-/// The text of a value that is one.
-fn owned_text(value: &Value) -> Option<String> {
-    value.as_str().map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -3079,34 +3027,6 @@ mod tests {
         let arguments: Vec<&OsStr> = command.get_args().collect();
         assert_eq!(arguments, ["--no-optional-locks", "-C", "/w"]);
         assert_eq!(command.get_current_dir(), None);
-    }
-
-    #[test]
-    fn a_missing_or_malformed_param_is_an_error() {
-        let v = json!({ "n": 3, "list": [1, 2], "name": "x", "names": ["a"], "bad": [-1] });
-        let r = ParamsReader(&v);
-        assert_eq!(r.whole("n"), Ok(3));
-        assert_eq!(r.wholes("list"), Ok(vec![1, 2]));
-        assert_eq!(r.text("name"), Ok("x".to_owned()));
-        assert_eq!(r.texts("names"), Ok(vec!["a".to_owned()]));
-        assert_eq!(
-            r.whole("missing"),
-            Err("--params lacks 'missing'".to_owned())
-        );
-        assert_eq!(
-            r.whole("name"),
-            Err("--params: 'name' is not a whole number".to_owned())
-        );
-        assert_eq!(
-            r.wholes("bad"),
-            Err("--params: 'bad' holds a value that is not whole".to_owned())
-        );
-        assert_eq!(
-            r.texts("list"),
-            Err("--params: 'list' holds a value that is not text".to_owned())
-        );
-        assert_eq!(r.texts("n"), Err("--params: 'n' is not a list".to_owned()));
-        assert_eq!(r.text("n"), Err("--params: 'n' is not text".to_owned()));
     }
 
     #[test]
@@ -3183,6 +3103,28 @@ mod tests {
             json!({ "p50": quantile(&[], 0.5), "mean": mean(&[]) }),
             json!({ "p50": null, "mean": null })
         );
+    }
+
+    /// A build is as asked when its description holds every field asked, at any depth.
+    #[test]
+    fn a_description_holds_the_fields_asked() {
+        let described = json!({
+            "target_features": { "bf16": true, "i8mm": false },
+            "simd": true,
+            "debug_assertions": false,
+        });
+        let asked = |expected: Value| describes(&described, &expected);
+        assert!(asked(json!({})));
+        assert!(asked(
+            json!({ "target_features": { "bf16": true }, "debug_assertions": false })
+        ));
+        assert!(!asked(json!({ "target_features": { "i8mm": true } })));
+        assert!(!asked(json!({ "simd": false })));
+        assert!(!asked(json!({ "glam": false })));
+        assert!(!describes(
+            &json!({}),
+            &json!({ "target_features": { "bf16": true } })
+        ));
     }
 
     /// The description names the build this test is: its debug assertions, its architecture,

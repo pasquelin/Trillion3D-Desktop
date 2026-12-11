@@ -1209,13 +1209,16 @@ fn program(root: &Path, variant: &Variant) -> PathBuf {
 /// Whether the build of `variant` is the one asked for, from what it says (`--describe`): its
 /// allocator, the major version of mimalloc, the extensions of `apple-m2`, no debug assertions.
 fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
-    let features = &compiled["target_features"];
     let major = compiled["mimalloc_version"].as_u64().map(|v| v / 10_000);
-    compiled["allocator"] == json!(variant.name)
-        && major == variant.mimalloc_major.map(u64::from)
-        && features["bf16"] == json!(true)
-        && features["i8mm"] == json!(true)
-        && compiled["debug_assertions"] == json!(false)
+    major == variant.mimalloc_major.map(u64::from)
+        && bench_runner::describes(
+            compiled,
+            &json!({
+                "allocator": variant.name,
+                "target_features": { "bf16": true, "i8mm": true },
+                "debug_assertions": false,
+            }),
+        )
 }
 
 /// Whether the cache line of the machine, as a build reads it (`--describe`), fits in the

@@ -26,12 +26,12 @@ mod tally;
 mod timing;
 mod write;
 
+use bench_runner::ParamsReader;
 use data::{Format, Load, Written, edit_file, flat, profiles, user, write as write_text};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
 use tally::{Sink, Tally};
 use timing::{Case, Protocol};
 
@@ -46,38 +46,25 @@ struct Settings {
     edit_keys: usize,
 }
 
-fn whole(settings: &Value, key: &str) -> Result<u64, String> {
-    settings[key]
-        .as_u64()
-        .ok_or_else(|| format!("settings: {key} is not a whole number"))
-}
-
-fn count(settings: &Value, key: &str) -> Result<usize, String> {
-    usize::try_from(whole(settings, key)?).map_err(|e| format!("settings: {key}: {e}"))
-}
+/// Where the settings come from, as an error names it: the argument `<settings>`.
+const SETTINGS: &str = "settings";
 
 fn read_settings(text: &str) -> Result<Settings, String> {
-    let s: Value = serde_json::from_str(text).map_err(|e| format!("settings: {e}"))?;
-    let flat_sizes = s["flat_sizes"]
-        .as_array()
-        .ok_or("settings: flat_sizes is not a list")?
-        .iter()
-        .map(|n| n.as_u64().and_then(|n| usize::try_from(n).ok()))
-        .collect::<Option<Vec<usize>>>()
-        .ok_or("settings: flat_sizes holds something else than whole numbers")?;
+    let settings: Value = serde_json::from_str(text).map_err(|e| format!("{SETTINGS}: {e}"))?;
+    let s = ParamsReader::from_source(&settings, SETTINGS);
     Ok(Settings {
-        seed: whole(&s, "seed")?,
+        seed: s.whole("seed")?,
         protocol: Protocol {
-            samples: count(&s, "samples")?,
-            warmup_samples: count(&s, "warmup_samples")?,
-            sample: Duration::from_millis(whole(&s, "sample_ms")?),
-            order_seed: whole(&s, "order_seed")?,
+            samples: s.count("samples")?,
+            warmup_samples: s.count("warmup_samples")?,
+            sample: s.millis("sample_ms")?,
+            order_seed: s.whole("order_seed")?,
         },
-        flat_sizes,
-        profiles: count(&s, "profiles")?,
-        profile_keys: count(&s, "profile_keys")?,
-        user_keys: count(&s, "user_keys")?,
-        edit_keys: count(&s, "edit_keys")?,
+        flat_sizes: s.counts("flat_sizes")?,
+        profiles: s.count("profiles")?,
+        profile_keys: s.count("profile_keys")?,
+        user_keys: s.count("user_keys")?,
+        edit_keys: s.count("edit_keys")?,
     })
 }
 
@@ -395,6 +382,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn settings() -> Settings {
         Settings {

@@ -47,7 +47,7 @@ mod tests {
     #[test]
     fn a_rate_is_read_whole_and_at_least_one() {
         let params = json!({ "n": 3, "rates": [{ "num": 24000, "den": 1001 }], "bad": [{ "num": 0, "den": 1 }] });
-        let r = ParamsReader(&params);
+        let r = ParamsReader::new(&params);
         assert_eq!(
             r.rates("rates"),
             Ok(vec![Rate {

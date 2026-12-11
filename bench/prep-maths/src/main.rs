@@ -390,12 +390,15 @@ fn program(root: &Path, variant: &Variant) -> PathBuf {
 /// Whether the build of `variant` is the one asked for, from what it says it was compiled for
 /// (`--describe`): the extensions of its level, its options, no debug assertions.
 fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
-    let features = &compiled["target_features"];
     let m2 = variant.expects_m2_features();
-    features["bf16"] == json!(m2)
-        && features["i8mm"] == json!(m2)
-        && compiled["glam_scalar_math"] == json!(!variant.features.is_empty())
-        && compiled["debug_assertions"] == json!(false)
+    bench_runner::describes(
+        compiled,
+        &json!({
+            "target_features": { "bf16": m2, "i8mm": m2 },
+            "glam_scalar_math": !variant.features.is_empty(),
+            "debug_assertions": false,
+        }),
+    )
 }
 
 impl Bench for PrepMaths {

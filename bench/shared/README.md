@@ -33,11 +33,23 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   (`NaN`), que le JSON d'un résultat écrit `null`, à côté du compte de la série (un 0 se lirait
   comme une mesure) ; `mean(valeurs)`, la moyenne, de même `null` d'une série vide (comme la plus
   petite et la plus grande valeur que les résumés des bancs en écrivent) ;
-  `ParamsReader(&json)`, la lecture des réglages qu'une commande donne à son programme mesuré
-  (`--params`), `whole` (un nombre entier), `wholes` (une liste d'entiers), `text` (un texte),
-  `texts` (une liste de textes), et pour un type propre au programme `field` (un champ) et
-  `list` (une liste), un champ absent ou mal formé étant une erreur, jamais un défaut du
-  programme ; `build_description()`, ce pour quoi
+  `ParamsReader::new(&json)` (`src/params_reader.rs`), la lecture des réglages qu'une commande
+  donne à son programme mesuré (`--params`), ou `ParamsReader::from_source(&json, fichier)` pour
+  des réglages lus dans un fichier, que ses erreurs nomment : `whole` (un nombre entier),
+  `whole_u32`, `count` (un compte ou une taille en mémoire), `count_or_null`, `wholes`, `counts`,
+  `number` et `numbers` (des nombres, entiers ou non), `flag` (oui ou non), `millis` (une durée en
+  millisecondes), `text` (un texte), `texts` (une liste de textes), `section` (un objet des
+  réglages, lu de même) et `sections` (une liste d'objets), et pour un type propre au programme
+  `field` (un champ) et `list` (une liste) ; un champ absent ou mal formé est une erreur qui le
+  nomme par son chemin entier (`chunk.min_rows`, `b1_chunks[1].label`), jamais un défaut du
+  programme. Le ménage du 2026-12-11 y a réuni les lecteurs propres de `prep-pistes/timed`,
+  `prep-memoire/kernels`, `prep-reglages-formats/work` et `prep-ecs/loops` ;
+  `describes(décrit, attendu)`, le contrôle d'un build tel que son banc l'a demandé : la
+  description tient chaque champ attendu, à toute profondeur, chaque banc donnant ses règles en
+  données (`prep-maths`, `prep-memoire`, `prep-scene-formats`, `prep-ecs`, `prep-reglages-formats`,
+  `prep-ordonnanceur`) ; `arguments::read_value(nom, texte)`, la seule lecture d'une valeur de la
+  ligne de commande d'un programme mesuré (`Args` et `prep-maths/kernels`) ;
+  `build_description()`, ce pour quoi
   le programme mesuré a été compilé (`--describe` : assertions de débogage, stratégie de panique,
   architecture et quelques extensions de chaque architecture visée), que
   `CpuLevel::check_described` contrôle ; appelée dans le programme mesuré, elle décrit son build,

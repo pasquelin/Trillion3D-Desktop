@@ -510,14 +510,16 @@ fn program(root: &Path, variant: &Variant) -> PathBuf {
 
 /// Whether a build is the one asked for, from what it says it was compiled for.
 fn built_as_asked(variant: &Variant, cpu: &str, compiled: &Value) -> bool {
-    let m2 = cpu == "apple-m2";
-    let level = !m2
-        || (compiled["target_features"]["bf16"] == true
-            && compiled["target_features"]["i8mm"] == true);
-    level
-        && compiled["bevy_multi_threaded"] == json!(variant.features == MULTI_THREADED.features)
-        && compiled["count_allocations"] == json!(variant.features == COUNTING.features)
-        && compiled["debug_assertions"] == json!(false)
+    let mut expected = json!({
+        "bevy_multi_threaded": variant.features == MULTI_THREADED.features,
+        "count_allocations": variant.features == COUNTING.features,
+        "debug_assertions": false,
+    });
+    // The extensions of the level are checked at the level of the measuring machine only.
+    if cpu == "apple-m2" {
+        expected["target_features"] = json!({ "bf16": true, "i8mm": true });
+    }
+    bench_runner::describes(compiled, &expected)
 }
 
 /// `list` in an order drawn from `seed` (Fisher-Yates on the generator every bench shares, as

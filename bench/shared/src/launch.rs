@@ -118,7 +118,7 @@ pub fn printed_launch(
         return Ok(());
     }
     let params = launch.params()?;
-    let result = measure(&launch, &ParamsReader(&params))?;
+    let result = measure(&launch, &ParamsReader::new(&params))?;
     println!("{}", launch_result(build_description(), params, result));
     Ok(())
 }

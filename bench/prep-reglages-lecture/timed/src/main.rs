@@ -63,10 +63,6 @@ struct Asked {
     clock_changes: u64,
 }
 
-fn size(reader: &ParamsReader, key: &str) -> Result<usize, String> {
-    usize::try_from(reader.whole(key)?).map_err(|_| format!("--params: '{key}' is too large"))
-}
-
 impl Asked {
     fn read(reader: &ParamsReader) -> Result<Self, String> {
         let forms = reader
@@ -80,10 +76,10 @@ impl Asked {
             .map(|w| Writer::from_id(w).ok_or(format!("unknown writer '{w}'")))
             .collect::<Result<_, _>>()?;
         Ok(Asked {
-            readers: size(reader, "readers")?.max(1),
+            readers: reader.count("readers")?.max(1),
             forms,
             writers,
-            column_length: size(reader, "column_length")?,
+            column_length: reader.count("column_length")?,
             warmup: reader.whole("warmup_passes")?,
             warmup_limit_ns: reader.whole("warmup_limit_ms")?.saturating_mul(NS_PER_MS),
             passes: reader.whole("passes")?.max(1),
@@ -285,7 +281,7 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let params = launch.params()?;
-    let asked = Asked::read(&ParamsReader(&params))?;
+    let asked = Asked::read(&ParamsReader::new(&params))?;
     let (summary, raw) = measure(&asked)?;
     launch.write(
         "--output",
@@ -330,7 +326,7 @@ mod tests {
             "column_length": 32, "warmup_passes": 1, "warmup_limit_ms": 1000, "passes": 4, "rounds": 2,
             "series_limit_ms": 60_000, "rate_hz": 120, "seed": 1, "clock_changes": 10,
         });
-        let asked = Asked::read(&ParamsReader(&params));
+        let asked = Asked::read(&ParamsReader::new(&params));
         assert!(asked.is_ok());
         let Ok(asked) = asked else { return };
         let measured = measure(&asked);

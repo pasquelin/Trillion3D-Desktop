@@ -5,9 +5,10 @@
 //! and close it, as a frame of the engine would.
 
 use crate::global::{self, Count};
-use crate::harness::{Job, OwnLine, Params, Record, difference_mib, own_lines, split};
+use crate::harness::{Job, OwnLine, Record, difference_mib, own_lines, split};
 use crate::platform::memory;
 use crate::{Timing, with_words};
+use bench_runner::ParamsReader;
 use serde_json::json;
 use std::hint::black_box;
 use std::sync::{Barrier, PoisonError, RwLock};
@@ -63,22 +64,22 @@ const CANDIDATES: [&str; 7] = [
 ];
 
 /// The lengths of the slices of a frame, in bytes: the small ones, then the large one.
-fn slice_lengths(p: &Params) -> Result<Vec<usize>, String> {
-    let small = p.size("b_small_slices")?;
-    let (low, high) = (p.size("b_small_slice_min")?, p.size("b_small_slice_max")?);
+fn slice_lengths(p: &ParamsReader) -> Result<Vec<usize>, String> {
+    let small = p.count("b_small_slices")?;
+    let (low, high) = (p.count("b_small_slice_min")?, p.count("b_small_slice_max")?);
     if low > high {
         return Err("b_small_slice_min is above b_small_slice_max".into());
     }
     let mut slices: Vec<usize> = (0..small)
         .map(|j| low + (high - low) * j / small.saturating_sub(1).max(1))
         .collect();
-    slices.push(p.size("b_large_slice")?);
+    slices.push(p.count("b_large_slice")?);
     Ok(slices)
 }
 
 /// The bytes every slice of part B is copied from, as long as the longest slice: made once per
 /// launch, before any frame, and lent to every case.
-pub fn source(p: &Params) -> Result<Vec<u8>, String> {
+pub fn source(p: &ParamsReader) -> Result<Vec<u8>, String> {
     let longest = slice_lengths(p)?.into_iter().max().unwrap_or(0);
     // Non-zero bytes, so that no page of a copy can stay a page of zeros.
     Ok((0..longest).map(|i| (i % 255 + 1) as u8).collect())
@@ -87,7 +88,7 @@ pub fn source(p: &Params) -> Result<Vec<u8>, String> {
 /// The cases of part B, as one group: every candidate at every count, size and thread count,
 /// their slices copied from `source` ([`source`]).
 pub fn cases<'a>(
-    p: &Params,
+    p: &ParamsReader,
     timing: &'a Timing,
     source: &'a [u8],
     counting: bool,
@@ -102,12 +103,12 @@ pub fn cases<'a>(
         } else {
             "b_frames"
         })?,
-        warmup: p.size("b_warmup_frames")?,
-        per_sample: p.size("b_frames_per_reset_sample")?.max(1),
+        warmup: p.count("b_warmup_frames")?,
+        per_sample: p.count("b_frames_per_reset_sample")?.max(1),
     };
-    let (sizes, thread_counts) = (p.sizes("b_sizes")?, p.sizes("b_threads")?);
+    let (sizes, thread_counts) = (p.counts("b_sizes")?, p.counts("b_threads")?);
     let mut out: Vec<(Record, Job<'a>)> = Vec::new();
-    for &objects in &p.sizes("b_counts")? {
+    for &objects in &p.counts("b_counts")? {
         for &bytes in &sizes {
             for &threads in &thread_counts {
                 for candidate in CANDIDATES {

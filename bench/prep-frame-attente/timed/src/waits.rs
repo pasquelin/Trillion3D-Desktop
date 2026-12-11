@@ -188,7 +188,7 @@ fn params(r: &ParamsReader) -> Result<Params, String> {
         .map(|id| form(&id).map(|f| (id, f)))
         .collect::<Result<Vec<_>, _>>()?;
     let p = Params {
-        load: r.text("load")?,
+        load: r.text("load")?.to_owned(),
         load_threads: r.whole("load_threads")?,
         conductor_classes: r.texts("conductor_classes")?,
         forms,

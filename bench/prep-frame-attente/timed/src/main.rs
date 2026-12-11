@@ -71,7 +71,7 @@ fn run() -> Result<(), String> {
     }
     let part = launch.text("--part")?;
     let params = launch.params()?;
-    let reader = ParamsReader(&params);
+    let reader = ParamsReader::new(&params);
     let (summary, raw) = match part {
         "sleeper" => return sleeper::run(&reader),
         "waits" => waits::run(&reader)?,

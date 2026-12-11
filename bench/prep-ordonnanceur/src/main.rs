@@ -248,9 +248,13 @@ fn probe_program(root: &Path) -> PathBuf {
 
 /// Whether the probe was built as asked: the extensions of the M2, no debug assertions.
 fn built_as_asked(compiled: &Value) -> bool {
-    compiled["target_features"]["bf16"] == json!(true)
-        && compiled["target_features"]["i8mm"] == json!(true)
-        && compiled["debug_assertions"] == json!(false)
+    bench_runner::describes(
+        compiled,
+        &json!({
+            "target_features": { "bf16": true, "i8mm": true },
+            "debug_assertions": false,
+        }),
+    )
 }
 
 /// One launch of the probe: `part` with `args`, under `prefix` (`taskpolicy …`) when given;

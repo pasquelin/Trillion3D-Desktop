@@ -44,7 +44,7 @@ fn main() -> ExitCode {
     bench_runner::program_exit(
         "ordonnanceur-timed",
         bench_runner::printed_launch(&["--params"], &|_, reader| {
-            play(&reader.text("program_part")?, reader)
+            play(reader.text("program_part")?, reader)
         }),
     )
 }
@@ -67,6 +67,6 @@ mod tests {
     #[test]
     fn an_unknown_part_is_refused() {
         let params = json!({});
-        assert!(play("tir", &ParamsReader(&params)).is_err());
+        assert!(play("tir", &ParamsReader::new(&params)).is_err());
     }
 }

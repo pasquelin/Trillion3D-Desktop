@@ -41,7 +41,8 @@ mod part_g;
 mod platform;
 mod pools;
 
-use harness::{Job, Params, Record, interleave};
+use bench_runner::ParamsReader;
+use harness::{Job, Record, interleave};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::path::PathBuf;
@@ -178,7 +179,7 @@ impl Startup {
     /// A6 of this process, under the name of its allocator (the name A5 gives its cases too); in
     /// a process of A5, with its mode, so that each mode's A6 is read apart (the mode
     /// `purge-zero` among them).
-    fn record(&self, clock_step_ns: f64, p: &Params, in_a5: bool) -> Result<Record, String> {
+    fn record(&self, clock_step_ns: f64, p: &ParamsReader, in_a5: bool) -> Result<Record, String> {
         let mut params = json!({
             "first_small_bytes": FIRST_SMALL_BYTES,
             "first_large_bytes": FIRST_LARGE_BYTES,
@@ -279,11 +280,12 @@ fn run(started: Startup) -> Result<(), String> {
     };
     let text = std::fs::read_to_string(&params_path)
         .map_err(|e| format!("{}: {e}", params_path.display()))?;
-    let values = match serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())? {
-        Value::Object(map) => map,
-        _ => return Err("the parameters are not a JSON object".into()),
-    };
-    let p = Params::new(values);
+    let values = serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())?;
+    if !values.is_object() {
+        return Err("the parameters are not a JSON object".into());
+    }
+    let source = params_path.display().to_string();
+    let p = ParamsReader::from_source(&values, &source);
     let allocator = p.text("allocator")?;
     if allocator != global::ALLOCATOR {
         return Err(format!(
@@ -303,15 +305,15 @@ fn run(started: Startup) -> Result<(), String> {
             Value::Object(global::allocator_environment())
         ));
     }
-    let parts = p.names("parts")?;
+    let parts = p.texts("parts")?;
     let has = |name: &str| parts.iter().any(|x| x == name);
     let clock_step_ns = clock_step()?;
     // The cache line of the machine, read once by a launch of B or G alone, before its loads:
     // the line they are checked against is the one published.
     let mut machine_line: Option<Result<u64, String>> = None;
     let timing = Timing {
-        samples: p.size("samples")?,
-        rounds: p.size("rounds")?.max(1),
+        samples: p.count("samples")?,
+        rounds: p.count("rounds")?.max(1),
         sample: p.millis("sample_ms")?,
         warmup: p.millis("warmup_ms")?,
         clock_step_ns,
@@ -377,7 +379,7 @@ fn run(started: Startup) -> Result<(), String> {
     let result = json!({
         "compiled": compiled(clock_step_ns, machine_line.as_ref()),
         "allocator_environment": global::allocator_environment(),
-        "params": p.as_json(),
+        "params": p.value(),
         "cases": records.iter().map(Record::to_json).collect::<Vec<_>>(),
     });
     bench_runner::write_json(&output, &result)

@@ -382,11 +382,14 @@ fn program(root: &Path, variant: &Variant) -> PathBuf {
 
 /// Whether the build of `variant` is the one asked for, from what it says it was compiled for.
 fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
-    let features = &compiled["target_features"];
-    compiled["simd"] == json!(variant.simd)
-        && compiled["debug_assertions"] == json!(false)
-        && features["bf16"] == json!(true)
-        && features["i8mm"] == json!(true)
+    bench_runner::describes(
+        compiled,
+        &json!({
+            "simd": variant.simd,
+            "target_features": { "bf16": true, "i8mm": true },
+            "debug_assertions": false,
+        }),
+    )
 }
 
 /// Whether `cargo tree` shows winnow's `simd` feature on.

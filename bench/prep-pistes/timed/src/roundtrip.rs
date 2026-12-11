@@ -7,7 +7,8 @@
 
 use crate::curves::{CaseKind, Forms, IN, Kind, OUT, Rate, Shape, frame_of_seconds, rescale_floor};
 use crate::evaluate::{FORMS, Form};
-use crate::params::Params;
+use crate::params::TrackParams;
+use bench_runner::ParamsReader;
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -508,7 +509,7 @@ fn case(w: &Forms, frame_rate: Rate, seconds: u64) -> Vec<Value> {
         .collect()
 }
 
-pub fn run(p: &Params) -> Result<Value, String> {
+pub fn run(p: &ParamsReader) -> Result<Value, String> {
     let curves = p.count("curves")?;
     let keys = p.count("keys")?;
     let curve_rates = p.rates("curve_rates")?;

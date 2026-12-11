@@ -473,17 +473,17 @@ mod tests {
             "shapes": ["kept", "plain"], "bands": 64, "parts": 8, "images": 16, "lots": 1,
             "warmup_lots": 0, "wait_limit_ms": 1, "clock_step_changes": 1,
         });
-        let setup = Setup::read(&ParamsReader(&params)).unwrap_or_else(|e| panic!("{e}"));
+        let setup = Setup::read(&ParamsReader::new(&params)).unwrap_or_else(|e| panic!("{e}"));
         // In the order of `Shape::ALL`.
         assert_eq!(setup.shapes, vec![Shape::Plain, Shape::Kept]);
         let mut none = params.clone();
         none["parts"] = json!(0);
-        assert!(Setup::read(&ParamsReader(&none)).is_err());
+        assert!(Setup::read(&ParamsReader::new(&none)).is_err());
         let mut uneven = params.clone();
         uneven["parts"] = json!(7);
-        assert!(Setup::read(&ParamsReader(&uneven)).is_err());
+        assert!(Setup::read(&ParamsReader::new(&uneven)).is_err());
         let mut unknown = params;
         unknown["shapes"] = json!(["tir"]);
-        assert!(Setup::read(&ParamsReader(&unknown)).is_err());
+        assert!(Setup::read(&ParamsReader::new(&unknown)).is_err());
     }
 }

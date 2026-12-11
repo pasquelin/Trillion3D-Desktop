@@ -299,12 +299,11 @@ fn params(r: &ParamsReader) -> Result<Params, String> {
         round_wakes: r.whole("round_wakes")?,
         warmup_wakes: r.whole("warmup_wakes")?,
         settle: Duration::from_micros(r.whole("settle_us")?),
-        channel_capacity: usize::try_from(r.whole("channel_capacity")?)
-            .map_err(|e| e.to_string())?,
-        timeout: Duration::from_millis(r.whole("timeout_ms")?),
+        channel_capacity: r.count("channel_capacity")?,
+        timeout: r.millis("timeout_ms")?,
         clock_pairs: r.whole("clock_pairs")?,
         tick_changes: r.whole("tick_changes")?,
-        kept_percent: usize::try_from(r.whole("kept_percent")?).map_err(|e| e.to_string())?,
+        kept_percent: r.count("kept_percent")?,
         seed: r.whole("seed")?,
     };
     if p.mechanisms.is_empty() || p.wakes == 0 || p.round_wakes == 0 || p.channel_capacity == 0 {
@@ -703,10 +702,10 @@ mod tests {
                     "channel_capacity": 1, "timeout_ms": 1, "clock_pairs": 1, "tick_changes": 1,
                     "kept_percent": kept, "seed": 0 })
         };
-        assert!(params(&ParamsReader(&with(99))).is_ok());
-        assert!(params(&ParamsReader(&with(100))).is_ok());
-        assert!(params(&ParamsReader(&with(0))).is_err());
-        assert!(params(&ParamsReader(&with(101))).is_err());
+        assert!(params(&ParamsReader::new(&with(99))).is_ok());
+        assert!(params(&ParamsReader::new(&with(100))).is_ok());
+        assert!(params(&ParamsReader::new(&with(0))).is_err());
+        assert!(params(&ParamsReader::new(&with(101))).is_err());
     }
 
     /// B1F-store keeps no latency: its series reserves none, as a conductor awake.
@@ -735,6 +734,6 @@ mod tests {
     fn unknown_names_are_refused() {
         assert!(mechanism("B4").is_err());
         let v = json!({ "mechanisms": ["B1"], "waker_states": ["busy"], "conductor_states": ["asleep"] });
-        assert!(params(&ParamsReader(&v)).is_err());
+        assert!(params(&ParamsReader::new(&v)).is_err());
     }
 }

@@ -16,7 +16,7 @@ mod evaluate;
 mod params;
 mod roundtrip;
 
-use params::Params;
+use bench_runner::ParamsReader;
 use serde_json::{Value, json};
 use std::process::ExitCode;
 
@@ -36,7 +36,7 @@ fn run() -> Result<(), String> {
     }
     let part = launch.text("--part")?;
     let params = launch.params()?;
-    let reader = Params(&params);
+    let reader = ParamsReader::new(&params);
     let result = match part {
         "evaluate" => evaluate::run(&reader)?,
         "roundtrip" => roundtrip::run(&reader)?,

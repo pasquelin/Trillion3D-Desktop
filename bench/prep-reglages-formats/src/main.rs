@@ -348,11 +348,15 @@ fn work_program(root: &Path, variant: &Variant) -> PathBuf {
 /// asked, no debug assertions.
 fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
     let has = |option: &str| variant.features.split(',').any(|f| f == option);
-    compiled["target_features"]["bf16"] == json!(true)
-        && compiled["target_features"]["i8mm"] == json!(true)
-        && compiled["kdl_span"] == json!(has("kdl-span"))
-        && compiled["toml_parser_simd"] == json!(has(SIMD))
-        && compiled["debug_assertions"] == json!(false)
+    bench_runner::describes(
+        compiled,
+        &json!({
+            "target_features": { "bf16": true, "i8mm": true },
+            "kdl_span": has("kdl-span"),
+            "toml_parser_simd": has(SIMD),
+            "debug_assertions": false,
+        }),
+    )
 }
 
 /// The crates a build compiled, from Cargo's progress lines.
