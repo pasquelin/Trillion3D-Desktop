@@ -261,7 +261,11 @@ and the test fails for that reason, which it says.
 `--sweep hover|type` measures images of the interface alone, as `--spin` measures images of the
 view: at every image the screen allows, the pointer goes from the first row of the tree of the scene
 to the second and back (`hover`), or a letter is typed in the search of the tree and taken away
-(`type`). `--images-in-flight <n>` sets `editor.present.images_in_flight` for the session (1 to 4).
+(`type`). `--spin` and `--sweep` measure one thing each: the editor refuses them together.
+`--images-in-flight <n>` sets `editor.present.images_in_flight` for the session (1 to 4).
+`editor.present.changed_rects_most` (16 by default, 1 to 64) bounds the rectangles an image sends
+to the GPU: past it, they are sent as the one rectangle that bounds them; a window takes the value
+in force when it opens.
 With `--events-log`, each image handed over says the bytes it sent to the GPU and in how many
 rectangles (only what changed is sent; the whole image at the opening and after a change of size),
 and, at the end, the journal of the images writes each time the screen showed an image of the main

@@ -345,6 +345,12 @@ impl Changed {
         self.whole = true;
     }
 
+    /// Nothing changed, in place: its rectangles are forgotten, not touched.
+    pub(crate) fn clear(&mut self) {
+        self.count = 0;
+        self.whole = false;
+    }
+
     /// The rectangles that changed, as given; none when the whole image did.
     pub(crate) fn areas(&self) -> &[(i64, i64, i64, i64)] {
         if self.whole {
@@ -414,30 +420,38 @@ impl Areas {
         }
     }
 
-    /// The whole image to send.
-    const fn whole() -> Self {
-        let mut whole = Self::none(CHANGED_ROOM);
-        whole.whole = true;
-        whole
+    /// Nothing to send, in place: `most` rectangles at most from now on. Its rectangles are not
+    /// touched, only forgotten.
+    fn clear(&mut self, most: usize) {
+        self.count = 0;
+        self.whole = false;
+        self.most = most.clamp(1, CHANGED_ROOM);
     }
 
-    /// `changed`, cut to an image of `extent`: each rectangle cut, one held by another left out;
-    /// the whole image when the rectangles would send as many pixels as it has (its rows then go in
-    /// one copy).
+    /// The whole image to send, in place.
+    fn set_whole(&mut self) {
+        self.whole = true;
+        self.count = 0;
+    }
+
+    /// Becomes `changed`, cut to an image of `extent`, in place: each rectangle cut, one held by
+    /// another left out; the whole image when the rectangles would send as many pixels as it has
+    /// (its rows then go in one copy).
     ///
-    /// Cost: a comparison of each rectangle with each one kept. No allocation.
-    fn of(changed: &Changed, extent: LayerExtent, most: usize) -> Self {
+    /// Cost: a comparison of each rectangle with each one kept; no copy of the room. No
+    /// allocation.
+    fn cut_from(&mut self, changed: &Changed, extent: LayerExtent, most: usize) {
+        self.clear(most);
         if changed.whole {
-            return Self::whole();
+            self.set_whole();
+            return;
         }
-        let mut cut = Self::none(most);
         for area in changed.areas() {
             if let Some(area) = Area::cut(*area, extent) {
-                cut.keep(area);
+                self.keep(area);
             }
         }
-        cut.whole_if_as_large(extent);
-        cut
+        self.whole_if_as_large(extent);
     }
 
     /// The whole image instead, when its rectangles hold as many pixels as an image of `extent`.
@@ -561,24 +575,26 @@ impl Ledger {
     /// or when more images than the ledger remembers wait to be known applied.
     ///
     /// Cost: a join of the changes of each image not known applied, a few at most. No allocation.
-    fn hand(&mut self, changed: &Changed, extent: LayerExtent) -> (u64, Areas) {
+    fn hand(&mut self, changed: &Changed, extent: LayerExtent, sent: &mut Areas) -> u64 {
         let number = self.next;
         self.next += 1;
-        let own = if self.extent == Some(extent) {
-            Areas::of(changed, extent, self.most)
+        let own = &mut self.changes[number as usize % LEDGER_IMAGES];
+        if self.extent == Some(extent) {
+            own.cut_from(changed, extent, self.most);
         } else {
-            Areas::whole()
-        };
-        self.extent = Some(extent);
-        self.changes[number as usize % LEDGER_IMAGES] = own;
-        if number - self.unknown_from >= LEDGER_IMAGES as u64 {
-            return (number, Areas::whole());
+            own.clear(self.most);
+            own.set_whole();
         }
-        let mut sent = Areas::none(self.most);
+        self.extent = Some(extent);
+        sent.clear(self.most);
+        if number - self.unknown_from >= LEDGER_IMAGES as u64 {
+            sent.set_whole();
+            return number;
+        }
         for before in self.unknown_from..=number {
             sent.join(&self.changes[before as usize % LEDGER_IMAGES], extent);
         }
-        (number, sent)
+        number
     }
 
     /// The image `number` reached the output image: it holds it, or a later one.
@@ -727,6 +743,12 @@ impl Gpu {
             token_wait: Arc::new(TokenWait::new(busy_wait_most)),
             keep_times: 0,
         })
+    }
+
+    /// The rectangles an image sends at most, for the presenters made from now on
+    /// (`editor.present.changed_rects_most`, read at the creation of each presenter).
+    pub(crate) fn set_changed_most(&mut self, most: u32) {
+        self.changed_most = usize::try_from(most).unwrap_or(usize::MAX);
     }
 
     /// The path of Metal the device is opened on.
@@ -1294,7 +1316,9 @@ impl Presenter {
             return Ok(false);
         };
         let extent = self.extent;
-        let (number, sent) = self.ledger.hand(changed, extent);
+        // Worked out where it goes, the room of the rectangles never copied.
+        let number = self.ledger.hand(changed, extent, &mut region.changed);
+        let sent = &region.changed;
         let bytes = sent.bytes(extent);
         region.offset = 0;
         if bytes > 0 {
@@ -1310,17 +1334,17 @@ impl Presenter {
                             refusal.code()
                         )
                     })?;
-            write(&sent, slice.bytes());
+            write(sent, slice.bytes());
             region.offset = slice.offset();
         }
-        region.changed = sent;
+        let last_areas = (!region.changed.whole).then_some(region.changed.count);
         region.number = number;
         region.applied = false;
         self.sent = Sent {
             images: self.sent.images + 1,
             bytes: self.sent.bytes + bytes as u64,
             last_bytes: bytes,
-            last_areas: (!sent.whole).then_some(sent.count),
+            last_areas,
             last_handed_at: CACurrentMediaTime(),
         };
         self.handoff.post(region, extent)?;
@@ -1756,6 +1780,25 @@ mod tests {
         height: 80,
     };
 
+    /// An image handed over to `ledger`, of the size of [`IMAGE`]: its number, and what it sends.
+    fn hand(ledger: &mut Ledger, changed: &Changed) -> (u64, Areas) {
+        hand_at(ledger, changed, IMAGE)
+    }
+
+    /// An image of `extent` handed over to `ledger`: its number, and what it sends.
+    fn hand_at(ledger: &mut Ledger, changed: &Changed, extent: LayerExtent) -> (u64, Areas) {
+        let mut sent = Areas::none(MOST);
+        let number = ledger.hand(changed, extent, &mut sent);
+        (number, sent)
+    }
+
+    /// `changed`, cut to [`IMAGE`].
+    fn areas_of(changed: &Changed) -> Areas {
+        let mut areas = Areas::none(MOST);
+        areas.cut_from(changed, IMAGE, MOST);
+        areas
+    }
+
     /// Changes of the rectangles `areas`.
     fn changes(areas: &[(i64, i64, i64, i64)]) -> Changed {
         let mut changed = Changed::none();
@@ -1776,18 +1819,18 @@ mod tests {
     #[test]
     fn only_the_rectangles_changed_are_sent_once_the_output_image_holds_the_image_before() {
         let mut ledger = Ledger::new(MOST);
-        let (first, whole) = ledger.hand(&changes(&[(1, 2, 3, 4)]), IMAGE);
+        let (first, whole) = hand(&mut ledger, &changes(&[(1, 2, 3, 4)]));
         assert!(whole.whole, "the first image fills the output image");
         assert_eq!(whole.bytes(IMAGE), 100 * 80 * PIXEL_BYTES);
         ledger.applied(first);
-        let (_, sent_now) = ledger.hand(&changes(&[(10, 10, 5, 2)]), IMAGE);
+        let (_, sent_now) = hand(&mut ledger, &changes(&[(10, 10, 5, 2)]));
         assert_eq!(sent(&sent_now), [(10, 10, 5, 2)]);
         assert_eq!(sent_now.bytes(IMAGE), 5 * 2 * PIXEL_BYTES);
         // Nothing changed, nothing sent.
         let mut ledger = Ledger::new(MOST);
-        let (first, _) = ledger.hand(&Changed::none(), IMAGE);
+        let (first, _) = hand(&mut ledger, &Changed::none());
         ledger.applied(first);
-        assert_eq!(ledger.hand(&Changed::none(), IMAGE).1.bytes(IMAGE), 0);
+        assert_eq!(hand(&mut ledger, &Changed::none()).1.bytes(IMAGE), 0);
     }
 
     /// The images handed over and not yet known in the output image (replaced, put off by a busy
@@ -1796,11 +1839,11 @@ mod tests {
     #[test]
     fn the_changes_of_the_images_not_known_applied_are_sent_again() {
         let mut ledger = Ledger::new(MOST);
-        let (first, _) = ledger.hand(&Changed::none(), IMAGE);
+        let (first, _) = hand(&mut ledger, &Changed::none());
         ledger.applied(first);
-        let (_, one) = ledger.hand(&changes(&[(0, 0, 10, 10)]), IMAGE);
+        let (_, one) = hand(&mut ledger, &changes(&[(0, 0, 10, 10)]));
         assert_eq!(sent(&one), [(0, 0, 10, 10)]);
-        let (two, both) = ledger.hand(&changes(&[(90, 70, 20, 20)]), IMAGE);
+        let (two, both) = hand(&mut ledger, &changes(&[(90, 70, 20, 20)]));
         assert_eq!(
             sent(&both),
             [(0, 0, 10, 10), (90, 70, 10, 10)],
@@ -1809,7 +1852,7 @@ mod tests {
         ledger.applied(two);
         // An image known applied late, older than the last: it tells nothing more.
         ledger.applied(first);
-        let (_, three) = ledger.hand(&changes(&[(50, 50, 1, 1)]), IMAGE);
+        let (_, three) = hand(&mut ledger, &changes(&[(50, 50, 1, 1)]));
         assert_eq!(sent(&three), [(50, 50, 1, 1)]);
     }
 
@@ -1818,49 +1861,49 @@ mod tests {
     #[test]
     fn a_new_output_image_or_too_many_images_not_known_applied_send_the_whole_image() {
         let mut ledger = Ledger::new(MOST);
-        let (first, _) = ledger.hand(&Changed::none(), IMAGE);
-        let (second, _) = ledger.hand(&changes(&[(1, 1, 1, 1)]), IMAGE);
+        let (first, _) = hand(&mut ledger, &Changed::none());
+        let (second, _) = hand(&mut ledger, &changes(&[(1, 1, 1, 1)]));
         ledger.forget();
         ledger.applied(first);
         ledger.applied(second);
-        let (_, after) = ledger.hand(&changes(&[(1, 1, 1, 1)]), IMAGE);
+        let (_, after) = hand(&mut ledger, &changes(&[(1, 1, 1, 1)]));
         assert!(after.whole, "made again: whole");
         // Another size: whole.
         let other = LayerExtent {
             width: 50,
             height: 40,
         };
-        assert!(ledger.hand(&changes(&[(1, 1, 1, 1)]), other).1.whole);
+        assert!(
+            hand_at(&mut ledger, &changes(&[(1, 1, 1, 1)]), other)
+                .1
+                .whole
+        );
         // None known applied over more images than remembered: whole.
         let mut ledger = Ledger::new(MOST);
-        let (first, _) = ledger.hand(&Changed::none(), IMAGE);
+        let (first, _) = hand(&mut ledger, &Changed::none());
         ledger.applied(first);
         // As many as it remembers: their rectangles; one more: whole.
         for _ in 0..LEDGER_IMAGES {
-            assert!(!ledger.hand(&changes(&[(1, 1, 1, 1)]), IMAGE).1.whole);
+            assert!(!hand(&mut ledger, &changes(&[(1, 1, 1, 1)])).1.whole);
         }
-        assert!(ledger.hand(&changes(&[(1, 1, 1, 1)]), IMAGE).1.whole);
+        assert!(hand(&mut ledger, &changes(&[(1, 1, 1, 1)])).1.whole);
     }
 
     /// A rectangle held by another is sent once; one that holds others takes their place; past
     /// the bound, they are sent as their bounding rectangle; as many pixels as the image, whole.
     #[test]
     fn a_rectangle_held_by_another_is_sent_once_and_many_become_one() {
-        let held = Areas::of(&changes(&[(0, 0, 10, 10), (2, 2, 3, 3)]), IMAGE, MOST);
+        let held = areas_of(&changes(&[(0, 0, 10, 10), (2, 2, 3, 3)]));
         assert_eq!(sent(&held), [(0, 0, 10, 10)]);
-        let holding = Areas::of(
-            &changes(&[(2, 2, 3, 3), (6, 6, 1, 1), (0, 0, 10, 10)]),
-            IMAGE,
-            MOST,
-        );
+        let holding = areas_of(&changes(&[(2, 2, 3, 3), (6, 6, 1, 1), (0, 0, 10, 10)]));
         assert_eq!(sent(&holding), [(0, 0, 10, 10)]);
         let many: Vec<_> = (0..=MOST as i64).map(|at| (at * 3, at, 1, 1)).collect();
-        let bounded = Areas::of(&changes(&many), IMAGE, MOST);
+        let bounded = areas_of(&changes(&many));
         assert_eq!(
             sent(&bounded),
             [(0, 0, 3 * MOST as i64 + 1, MOST as i64 + 1)]
         );
-        let large = Areas::of(&changes(&[(0, 0, 100, 40), (0, 40, 100, 40)]), IMAGE, MOST);
+        let large = areas_of(&changes(&[(0, 0, 100, 40), (0, 40, 100, 40)]));
         assert!(large.whole, "the rows of the whole image in one copy");
         // Given as more than the drawings hold, the changes become their bounding rectangle too.
         let mut given = Changed::none();
@@ -1875,12 +1918,13 @@ mod tests {
     #[test]
     fn what_an_image_sends_is_worked_out_without_allocating() {
         let mut ledger = Ledger::new(MOST);
-        let (first, _) = ledger.hand(&Changed::none(), IMAGE);
+        let (first, _) = hand(&mut ledger, &Changed::none());
         ledger.applied(first);
         let changed = changes(&[(0, 0, 10, 10), (20, 20, 5, 5), (90, 70, 20, 20)]);
+        let mut sent = Areas::none(MOST);
         let counted = allocation_counter::measure(|| {
             for _ in 0..100 {
-                let (number, sent) = ledger.hand(&changed, IMAGE);
+                let number = ledger.hand(&changed, IMAGE, &mut sent);
                 assert!(sent.bytes(IMAGE) > 0);
                 ledger.applied(number.saturating_sub(1));
             }

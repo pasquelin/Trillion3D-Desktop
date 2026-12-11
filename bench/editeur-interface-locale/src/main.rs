@@ -241,6 +241,14 @@ impl Bench for LocalChange {
                 )?,
             ),
         };
+        // T-LAT-2 compares fewer images in flight with more: the same, or more, compares nothing.
+        let (many, few) = settings.in_flight;
+        if few >= many {
+            return Err(Stop::Usage(format!(
+                "T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_FEW {few} is not fewer than \
+                 T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_MANY {many}"
+            )));
+        }
         self.settings = Some(settings);
         Ok(json!({
             "seconds": settings.seconds,

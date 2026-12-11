@@ -266,6 +266,8 @@ fn send_waiting(open: &mut Open, fact: fmt::Arguments<'_>) {
 fn write_into(open: &mut Open, mut room: Room, fact: fmt::Arguments<'_>) {
     *room = StackText::new();
     let ms = since(open.started);
+    // What this line says was lost, given back to the counts if the line is lost too.
+    let lost_before = open.lost;
     if open.lost > 0 {
         // Cut past its room, the line keeps its start: an error only says so.
         let _ = writeln!(
@@ -291,9 +293,10 @@ fn write_into(open: &mut Open, mut room: Room, fact: fmt::Arguments<'_>) {
     ) = open.out.try_send(Message::Line(room))
     {
         // The way of the lines full, or its thread ended (its disk failed): the line is lost, its
-        // room kept.
+        // room kept, and what it said was lost is counted again for the next line.
         open.spare = Some(room);
-        open.lost += 1;
+        open.lost = lost_before + 1;
+        open.rows_lost.fetch_add(rows, Ordering::Relaxed);
     }
 }
 
@@ -518,6 +521,14 @@ mod tests {
         // The rows of the menu, their way full, counted.
         tap.row_given("1.3");
         assert_eq!(open.rows_lost.load(Ordering::Relaxed), 1);
+        // A line refused again gives back what it said was lost: nothing is forgotten.
+        send(&mut open, format_args!("refused again"));
+        assert_eq!(open.lost, 2, "the line before and this one");
+        assert_eq!(
+            open.rows_lost.load(Ordering::Relaxed),
+            1,
+            "the row said, given back"
+        );
         // The way free again: the room kept writes the next line, which says what was lost.
         assert!(matches!(lines.try_recv(), Ok(Message::Row(..))));
         send(&mut open, format_args!("written"));
@@ -526,7 +537,7 @@ mod tests {
         };
         let text = room.as_str();
         assert!(
-            text.contains("journal: 1 lines lost")
+            text.contains("journal: 2 lines lost")
                 && text.contains("journal: 1 rows of the menu lost")
                 && text.contains("written"),
             "{text}"

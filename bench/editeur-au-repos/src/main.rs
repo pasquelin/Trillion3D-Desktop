@@ -50,6 +50,15 @@ const SIXTY: f64 = 60.0;
 /// Fixed (format): the hours of a day, as `ps` writes the days of a time.
 const HOURS_A_DAY: f64 = 24.0;
 
+/// Fixed (format): the base of the decimals `ps` writes the seconds with.
+#[cfg(any(test, not(target_os = "linux")))]
+const DECIMAL_BASE: f64 = 10.0;
+
+/// Fixed (format): the fields of `/proc/<pid>/stat` between the name of the process and `utime`
+/// (`proc(5)`: the state, field 3, to `cmajflt`, field 13).
+#[cfg(any(test, target_os = "linux"))]
+const PROC_UTIME_AFTER_NAME: usize = 11;
+
 /// Fixed (structure): what is read of the processor time near the end of the rest, before the
 /// editor closes by itself: a second before.
 const READ_BEFORE_END: Duration = Duration::from_secs(1);
@@ -72,17 +81,56 @@ fn main() -> ExitCode {
     bench_runner::main(&mut AtRest::default())
 }
 
-/// The processor time of the process `pid`, in milliseconds, as `ps -o time=` gives it, which
-/// POSIX names and every system that runs the editor has ([`ps_time_ms`]).
-fn cpu_ms(pid: u32) -> Result<f64, Stop> {
-    let text =
-        bench_runner::text("ps", &["-o", "time=", "-p", &pid.to_string()]).map_err(Stop::Failed)?;
-    ps_time_ms(&text).ok_or_else(|| Stop::Failed(format!("ps read a time of {text:?}")))
+/// A reading of the processor time of a process: its milliseconds, and the step it is read to,
+/// in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CpuTime {
+    ms: f64,
+    step_ms: f64,
 }
 
-/// A time `ps` writes, in milliseconds, whatever the system: `[[hh:]mm:]ss[.cc]` (BSD and macOS,
-/// to the hundredth) or `[dd-]hh:mm:ss` (POSIX, procps under Linux, to the second).
-fn ps_time_ms(text: &str) -> Option<f64> {
+/// The processor time of the process `pid`, under Linux: `utime + stime` of `/proc/<pid>/stat`,
+/// in ticks of `CLK_TCK` (`proc(5)`), to the tick.
+#[cfg(target_os = "linux")]
+fn cpu_time(pid: u32) -> Result<CpuTime, Stop> {
+    let path = format!("/proc/{pid}/stat");
+    let stat =
+        std::fs::read_to_string(&path).map_err(|error| Stop::Failed(format!("{path}: {error}")))?;
+    let ticks = proc_stat_ticks(&stat).ok_or_else(|| Stop::Failed(format!("{path}: {stat:?}")))?;
+    let per_second: f64 = bench_runner::text("getconf", &["CLK_TCK"])
+        .map_err(Stop::Failed)?
+        .trim()
+        .parse()
+        .map_err(|_| Stop::Failed("getconf CLK_TCK gave no number".to_owned()))?;
+    Ok(CpuTime {
+        ms: ticks as f64 * MILLI / per_second,
+        step_ms: MILLI / per_second,
+    })
+}
+
+/// The processor time of the process `pid`, elsewhere: as `ps -o time=` gives it ([`ps_time`]).
+#[cfg(not(target_os = "linux"))]
+fn cpu_time(pid: u32) -> Result<CpuTime, Stop> {
+    let text =
+        bench_runner::text("ps", &["-o", "time=", "-p", &pid.to_string()]).map_err(Stop::Failed)?;
+    ps_time(&text).ok_or_else(|| Stop::Failed(format!("ps read a time of {text:?}")))
+}
+
+/// The ticks of processor of a process, `utime + stime`, from its line of `/proc/<pid>/stat`: the
+/// fields 14 and 15, counted past the name between brackets, which may hold spaces.
+#[cfg(any(test, target_os = "linux"))]
+fn proc_stat_ticks(stat: &str) -> Option<u64> {
+    let (_, after_name) = stat.rsplit_once(')')?;
+    let mut fields = after_name.split_whitespace().skip(PROC_UTIME_AFTER_NAME);
+    let utime: u64 = fields.next()?.parse().ok()?;
+    let stime: u64 = fields.next()?.parse().ok()?;
+    Some(utime + stime)
+}
+
+/// A time `ps` writes, whatever the system: `[[hh:]mm:]ss[.cc]` (BSD and macOS, to the hundredth)
+/// or `[dd-]hh:mm:ss` (POSIX, to the second); its step, as fine as its decimals say.
+#[cfg(any(test, not(target_os = "linux")))]
+fn ps_time(text: &str) -> Option<CpuTime> {
     let text = text.trim();
     let (days, clock) = match text.split_once('-') {
         Some((days, clock)) => (days.parse::<f64>().ok()?, clock),
@@ -92,7 +140,27 @@ fn ps_time_ms(text: &str) -> Option<f64> {
     for part in clock.split(':') {
         seconds = seconds * SIXTY + part.parse::<f64>().ok()?;
     }
-    Some((days * HOURS_A_DAY * SIXTY * SIXTY + seconds) * MILLI)
+    let decimals = clock.rsplit_once('.').map_or(0, |(_, digits)| digits.len());
+    let step_ms = MILLI / DECIMAL_BASE.powi(i32::try_from(decimals).ok()?);
+    Some(CpuTime {
+        ms: (days * HOURS_A_DAY * SIXTY * SIXTY + seconds) * MILLI,
+        step_ms,
+    })
+}
+
+/// The processor time of `pid`, refused when it is read coarser than `most_ms`, the bound of C-5
+/// it is held to: a reading coarser than the bound could not tell a program asleep from one that
+/// is not.
+fn cpu_ms(pid: u32, most_ms: u64) -> Result<f64, Stop> {
+    let read = cpu_time(pid)?;
+    if read.step_ms > most_ms as f64 {
+        return Err(Stop::Refused(format!(
+            "the time of the processor is read to {} ms here, coarser than the bound of C-5, {most_ms} \
+             ms (T3DD_EDITEUR_AU_REPOS_CPU_MOST_MS)",
+            read.step_ms
+        )));
+    }
+    Ok(read.ms)
 }
 
 /// What the journal says of the rest, from `from_ms` to `to_ms` since the opening: the images
@@ -175,9 +243,9 @@ impl Bench for AtRest {
         let mut watch = |pid: u32| {
             let started = Instant::now();
             std::thread::sleep(settle);
-            cpu.0 = cpu_ms(pid)?;
+            cpu.0 = cpu_ms(pid, settings.cpu_most_ms)?;
             std::thread::sleep((seconds - READ_BEFORE_END).saturating_sub(started.elapsed()));
-            cpu.1 = cpu_ms(pid)?;
+            cpu.1 = cpu_ms(pid, settings.cpu_most_ms)?;
             Ok(())
         };
         let run = launch(editor, &args, &journal, &mut watch)?;
@@ -230,13 +298,27 @@ mod tests {
     /// The fault: the time `ps` writes was read in the form of macOS alone. Both forms are read.
     #[test]
     fn a_time_of_ps_is_read_in_the_form_of_each_system() {
-        assert_eq!(ps_time_ms("0:01.50"), Some(1_500.0), "BSD and macOS");
-        assert_eq!(ps_time_ms(" 00:00:02\n"), Some(2_000.0), "POSIX, procps");
+        let read = |text| ps_time(text).map(|time| (time.ms, time.step_ms));
+        assert_eq!(read("0:01.50"), Some((1_500.0, 10.0)), "BSD and macOS");
         assert_eq!(
-            ps_time_ms("1-00:00:01"),
-            Some(86_401_000.0),
+            read(" 00:00:02\n"),
+            Some((2_000.0, 1_000.0)),
+            "POSIX, procps"
+        );
+        assert_eq!(
+            read("1-00:00:01"),
+            Some((86_401_000.0, 1_000.0)),
             "a day and more"
         );
-        assert_eq!(ps_time_ms("n/a"), None);
+        assert_eq!(read("n/a"), None);
+    }
+
+    /// Under Linux, the time is read to the tick from `/proc/<pid>/stat`, the name of the process
+    /// read past its brackets, spaces in it or not.
+    #[test]
+    fn the_ticks_of_a_process_are_read_from_its_stat() {
+        let stat = "4242 (t3dd editor) S 1 4242 4242 0 -1 4194560 900 0 0 0 125 37 0 0 20 0 9";
+        assert_eq!(proc_stat_ticks(stat), Some(162));
+        assert_eq!(proc_stat_ticks("4242 (t3dd"), None);
     }
 }

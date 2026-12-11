@@ -310,8 +310,9 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene
         (band.control(), true),
         (&tabs[..count], documents.chosen),
     );
+    // Under the scene, the view lies over its room: nothing of the layer is seen there, nothing is
+    // painted there.
     if documents.scene_shown() {
-        widgets::Ground::flat(paint.canvas, view.control(), theme::chart().viewport);
         return;
     }
     let Some(shown) = documents.shown() else {
