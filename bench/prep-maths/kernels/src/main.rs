@@ -30,7 +30,6 @@ mod exact;
 mod kernel;
 mod model;
 
-use bench_runner::arguments::read_value;
 use bench_runner::{shuffle_by, timing};
 use cases::LOOPS;
 use data::Rng;
@@ -81,12 +80,8 @@ fn params() -> Result<Option<Params>, String> {
     if line.describes() {
         return Ok(None);
     }
-    let get = |name: &str| line.text(name).map(str::to_owned);
-    let timed = get("--timed")?;
-    let mut sizes: Vec<usize> = get("--sizes")?
-        .split(',')
-        .map(|s| read_value("sizes", s))
-        .collect::<Result<_, _>>()?;
+    let timed = line.text("--timed")?;
+    let mut sizes = line.counts("--sizes")?;
     sizes.sort_unstable();
     sizes.dedup();
     if sizes.is_empty()
@@ -99,35 +94,37 @@ fn params() -> Result<Option<Params>, String> {
             2 * WIDEST_GROUP
         ));
     }
-    let samples = read_value("samples", &get("--samples")?)?;
-    let sample_ms: u64 = read_value("sample-ms", &get("--sample-ms")?)?;
-    let warmup_ms: u64 = read_value("warmup-ms", &get("--warmup-ms")?)?;
+    let samples = line.count("--samples")?;
+    let sample_ms = line.whole("--sample-ms")?;
+    let warmup_ms = line.whole("--warmup-ms")?;
     if samples == 0 || sample_ms == 0 || warmup_ms == 0 {
         return Err("--samples, --sample-ms and --warmup-ms must be at least 1".into());
     }
     let loops = match line.given("--loops") {
         None => LOOPS.iter().collect(),
-        Some(list) => chosen_loops(list)?,
+        Some(_) => chosen_loops(&line.texts("--loops")?)?,
     };
     Ok(Some(Params {
-        variant: get("--variant")?,
-        timed: Timed::parse(&timed).ok_or(format!("--timed: unknown '{timed}'"))?,
+        variant: line.text("--variant")?.to_owned(),
+        timed: Timed::parse(timed).ok_or(format!("--timed: unknown '{timed}'"))?,
         sizes,
         samples,
         sample_ms,
         warmup_ms,
-        seed: read_value("seed", &get("--seed")?)?,
-        order_seed: read_value("order-seed", &get("--order-seed")?)?,
-        output: get("--output")?.into(),
+        seed: line.whole("--seed")?,
+        order_seed: line.whole("--order-seed")?,
+        output: line.text("--output")?.into(),
         exactness: line.flag("--exactness"),
         loops,
     }))
 }
 
-/// The loops named in `list`, separated by commas, in the order of [`LOOPS`]: an unknown name is
-/// refused, a name given twice kept once.
-fn chosen_loops(list: &str) -> Result<Vec<&'static model::Loop>, String> {
-    let names: Vec<&str> = list.split(',').map(str::trim).collect();
+/// The loops named in `names`, in the order of [`LOOPS`]: none, or an unknown name, is refused; a
+/// name given twice kept once.
+fn chosen_loops(names: &[&str]) -> Result<Vec<&'static model::Loop>, String> {
+    if names.is_empty() {
+        return Err("--loops: no loop named".to_owned());
+    }
     if let Some(unknown) = names
         .iter()
         .find(|n| !LOOPS.iter().any(|lp| lp.name == **n))
@@ -219,7 +216,7 @@ fn run(p: &Params) -> Result<bool, String> {
                     lp.name
                 ));
             }
-            let mut timings = measure(&mut cases, n, lp.name, p);
+            let mut timings = measure(&mut cases, n, lp.name, p)?;
             if exact_here {
                 for (case, timing) in cases.iter_mut().zip(&timings) {
                     if let (None, Some(kernel)) = (timing, case.kernel.as_deref_mut()) {
@@ -355,29 +352,31 @@ fn compiled() -> Value {
     compiled
 }
 
-/// Passes per sample. The warm-up runs batches of passes, doubling, each batch cut so that it
-/// ends near the end of the warm-up at the pace measured so far: the warm-up lasts its setting
-/// plus at most one pass (the warm-up is at least 1 ms: its end is never at zero). A sample then
-/// runs as many passes as fill its least duration at the warm-up's pace.
-fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration) -> u64 {
-    let start = Instant::now();
-    let (mut done, mut batch) = (0u64, 1u64);
-    loop {
+/// Passes per sample. The warm-up (`timing::warm_up_passes`, its first pass counted) runs batches
+/// of passes, doubling, each batch cut so that it ends near the end of the warm-up at the pace
+/// measured so far: the warm-up lasts its setting plus at most one pass (the warm-up is at least
+/// 1 ms: its end is never at zero). A sample then runs as many passes as fill its least duration
+/// at the warm-up's pace.
+fn calibrate(
+    kernel: &mut dyn kernel::Kernel,
+    warmup: Duration,
+    sample: Duration,
+) -> Result<u64, String> {
+    let mut run = |batch: u64| -> Result<(), String> {
         kernel.run(batch);
-        done += batch;
-        let elapsed = start.elapsed();
-        if elapsed >= warmup {
-            break;
-        }
-        let per_pass = elapsed.as_secs_f64() / done as f64;
-        batch = timing::next_batch(batch, warmup.saturating_sub(elapsed), per_pass);
-    }
-    let per_pass = start.elapsed().as_secs_f64() / done as f64;
-    timing::passes_per_sample(sample, per_pass)
+        Ok(())
+    };
+    let warmed = timing::warm_up_passes(&mut run, warmup, timing::ColdPass::Counted)?;
+    Ok(timing::passes_per_sample(sample, warmed.pace))
 }
 
 /// The samples of the timed cases, indexed by case: `None` for a case not timed here.
-fn measure(cases: &mut [Case], n: usize, name: &str, p: &Params) -> Vec<Option<Value>> {
+fn measure(
+    cases: &mut [Case],
+    n: usize,
+    name: &str,
+    p: &Params,
+) -> Result<Vec<Option<Value>>, String> {
     let (warmup, sample) = (
         Duration::from_millis(p.warmup_ms),
         Duration::from_millis(p.sample_ms),
@@ -393,7 +392,7 @@ fn measure(cases: &mut [Case], n: usize, name: &str, p: &Params) -> Vec<Option<V
     let passes: Vec<u64> = timed
         .iter_mut()
         .map(|(_, kernel)| calibrate(&mut **kernel, warmup, sample))
-        .collect();
+        .collect::<Result<_, _>>()?;
     let mut samples: Vec<Vec<f64>> = timed
         .iter()
         .map(|_| Vec::with_capacity(p.samples))
@@ -423,7 +422,7 @@ fn measure(cases: &mut [Case], n: usize, name: &str, p: &Params) -> Vec<Option<V
             "samples_ns_per_element": s,
         }));
     }
-    timings
+    Ok(timings)
 }
 
 #[cfg(test)]
@@ -432,10 +431,12 @@ mod tests {
 
     #[test]
     fn loops_are_chosen_by_name_in_the_order_of_the_demand() {
-        let names = |list| chosen_loops(list).map(|l| l.iter().map(|lp| lp.name).collect());
-        assert_eq!(names("M4-rotate"), Ok(vec!["M4-rotate"]));
-        assert_eq!(names("M8, M1,M8"), Ok(vec!["M1", "M8"]));
-        assert!(names("M4").is_err());
-        assert!(names("").is_err());
+        let names =
+            |list: &[&str]| chosen_loops(list).map(|l| l.iter().map(|lp| lp.name).collect());
+        assert_eq!(names(&["M4-rotate"]), Ok(vec!["M4-rotate"]));
+        assert_eq!(names(&["M8", "M1", "M8"]), Ok(vec!["M1", "M8"]));
+        assert!(names(&["M4"]).is_err());
+        assert!(names(&[]).is_err());
+        assert!(names(&[""]).is_err());
     }
 }

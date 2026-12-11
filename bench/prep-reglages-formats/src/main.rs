@@ -1118,8 +1118,8 @@ mod tests {
 
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
-        let at_m2 = ["bf16", "i8mm", "neon"];
-        let cpu = test_support::cpu_level("aarch64-apple-darwin", CPU, "aarch64", &at_m2);
+        let at_m2 = test_support::M2_FEATURES;
+        let cpu = test_support::aarch64_level(CPU, &at_m2);
         let compiled = |m2: bool, span: bool, simd: bool, debug: bool| {
             let on: &[&str] = if m2 { &at_m2 } else { &["neon"] };
             let mut described = test_support::described("aarch64", &at_m2, on, debug);

@@ -2,37 +2,40 @@
 //! (`--describe`, or the settings of the launch and the words its bench adds), the one shape of
 //! its result, where the result goes, and the exit status of the process.
 
+use crate::arguments::{WordKind, needed, read_word_value, read_words};
 use crate::params_reader::PARAMS;
-use crate::{AFTER_THE_NAME, EXIT_FAILED, EXIT_USAGE, ParamsReader, build_description};
+use crate::{AFTER_THE_NAME, EXIT_FAILED, EXIT_USAGE, ParamsReader, build_description, list_items};
 use serde_json::{Value, json};
+use std::io::{BufWriter, Write};
 use std::process::ExitCode;
+use std::str::FromStr;
 
 /// The word that asks a measured program only what its build was compiled for.
 const DESCRIBE: &str = "--describe";
 
+/// The value of a word that writes a result on the standard output instead of a file.
+const STANDARD_OUTPUT: &str = "-";
+
 /// The arguments of a timed program in `args`, its command line with the program's name first
 /// (`std::env::args()`), each with its value: `--describe` and each of `flags` have none (an
-/// empty value), each of `valued` takes the word that follows it; any other word is refused.
+/// empty value), each of `valued` takes the word that follows it; any other word is refused, and
+/// a word given twice ([`read_words`], the rule of every timed program).
 fn timed_arguments(
     args: impl IntoIterator<Item = String>,
     valued: &[&str],
     flags: &[&str],
 ) -> Result<Vec<(String, String)>, String> {
-    let mut args = args.into_iter().skip(1);
-    let mut given = Vec::new();
-    while let Some(arg) = args.next() {
-        if arg == DESCRIBE || flags.contains(&arg.as_str()) {
-            given.push((arg, String::new()));
-        } else if valued.contains(&arg.as_str()) {
-            let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
-            given.push((arg, value));
+    read_words(args.into_iter().skip(1), &|word| {
+        if word == DESCRIBE || flags.contains(&word) {
+            Ok(WordKind::Flag)
+        } else if valued.contains(&word) {
+            Ok(WordKind::Valued)
         } else {
-            return Err(format!(
-                "unknown argument '{arg}'; see the head of src/main.rs"
-            ));
+            Err(format!(
+                "unknown argument '{word}'; see the head of src/main.rs"
+            ))
         }
-    }
-    Ok(given)
+    })
 }
 
 /// The command line of one launch of a measured program: `--describe`, which asks only what the
@@ -75,26 +78,111 @@ impl TimedLaunch {
 
     /// The value of `name`, which the launch needs.
     pub fn text(&self, name: &str) -> Result<&str, String> {
-        self.given(name)
-            .ok_or_else(|| format!("{name} is required"))
+        self.given(name).ok_or_else(|| needed(name))
+    }
+
+    /// The value of `name` read as a `T`, as every timed program reads one.
+    fn value<T: FromStr>(&self, name: &str) -> Result<T, String> {
+        read_word_value("", name, self.text(name)?)
+    }
+
+    /// The value of `name`, a whole number.
+    pub fn whole(&self, name: &str) -> Result<u64, String> {
+        self.value(name)
+    }
+
+    /// The value of `name`, a count or a size in memory.
+    pub fn count(&self, name: &str) -> Result<usize, String> {
+        self.value(name)
+    }
+
+    /// The value of `name`, a list of counts separated by commas (none for the empty text or `-`).
+    pub fn counts(&self, name: &str) -> Result<Vec<usize>, String> {
+        list_items(self.text(name)?, true)
+            .map(|item| read_word_value("", name, item))
+            .collect()
+    }
+
+    /// The value of `name`, a list of texts separated by commas, each trimmed (none for the empty
+    /// text or `-`).
+    pub fn texts(&self, name: &str) -> Result<Vec<&str>, String> {
+        Ok(list_items(self.text(name)?, true).collect())
     }
 
     /// The settings of the launch: the JSON object of `--params`, which the bench's command
     /// writes.
     pub fn params(&self) -> Result<Value, String> {
-        serde_json::from_str(self.text(PARAMS)?).map_err(|e| format!("{PARAMS}: {e}"))
+        let params =
+            serde_json::from_str(self.text(PARAMS)?).map_err(|e| format!("{PARAMS}: {e}"))?;
+        settings_object(params, PARAMS)
+    }
+
+    /// The settings of the launch read from the file `name` gives (`--params`), and that file's
+    /// name, which a [`ParamsReader::from_source`] of them names in its errors: refused, the
+    /// file named, when it cannot be read, is no JSON, or is not an object.
+    pub fn params_file(&self, name: &str) -> Result<(Value, String), String> {
+        let source = self.text(name)?.to_owned();
+        let text = std::fs::read_to_string(&source).map_err(|e| format!("{source}: {e}"))?;
+        let params = serde_json::from_str(&text).map_err(|e| format!("{source}: {e}"))?;
+        Ok((settings_object(params, &source)?, source))
     }
 
     /// Writes `value`, one line of JSON, to the file `name` gives, in place of what was there; to
     /// the standard output when `name` gives `-`.
     pub fn write(&self, name: &str, value: &Value) -> Result<(), String> {
-        match self.text(name)? {
-            "-" => {
-                println!("{value}");
-                Ok(())
-            }
-            path => std::fs::write(path, value.to_string()).map_err(|e| format!("{path}: {e}")),
+        written_line(self.text(name)?, value)
+    }
+
+    /// Answers the launch: with `--describe`, what the build was compiled for (`compiled`), on
+    /// the standard output; otherwise the settings read (`--params`), measured by `measure`, and
+    /// the result ([`launch_result`]) written where `output` says (a word of the launch, or the
+    /// standard output for `None`). The one shape of a launch of a measured program; `measure`
+    /// writes what it adds itself ([`TimedLaunch::write`]).
+    pub fn answer(
+        &self,
+        compiled: &dyn Fn() -> Value,
+        output: Option<&str>,
+        measure: &dyn Fn(&ParamsReader) -> Result<Value, String>,
+    ) -> Result<(), String> {
+        if self.describes() {
+            return written_line(STANDARD_OUTPUT, &compiled());
         }
+        let params = self.params()?;
+        let result = measure(&ParamsReader::new(&params))?;
+        let target = match output {
+            Some(word) => self.text(word)?,
+            None => STANDARD_OUTPUT,
+        };
+        written_line(target, &launch_result(compiled(), params, result))
+    }
+}
+
+/// `params`, the settings of a launch read from `source`, when they are an object: a list or a
+/// number would be read as settings that lack every field.
+fn settings_object(params: Value, source: &str) -> Result<Value, String> {
+    if params.is_object() {
+        Ok(params)
+    } else {
+        Err(format!("{source}: the settings are not a JSON object"))
+    }
+}
+
+/// Writes `value`, one line of JSON, to the file `target`, or to the standard output for `-`:
+/// streamed through a buffer, never built whole as a text first (a raw result is large); an
+/// output closed under the program is an error, not a panic.
+fn written_line(target: &str, value: &Value) -> Result<(), String> {
+    let write = |out: &mut dyn Write| -> std::io::Result<()> {
+        let mut out = BufWriter::new(out);
+        serde_json::to_writer(&mut out, value)?;
+        writeln!(out)?;
+        out.flush()
+    };
+    if target == STANDARD_OUTPUT {
+        write(&mut std::io::stdout().lock()).map_err(|e| format!("the standard output: {e}"))
+    } else {
+        std::fs::File::create(target)
+            .and_then(|mut file| write(&mut file))
+            .map_err(|e| format!("{target}: {e}"))
     }
 }
 
@@ -104,24 +192,16 @@ pub fn launch_result(compiled: Value, params: Value, result: Value) -> Value {
     json!({ "compiled": compiled, "params": params, "result": result })
 }
 
-/// One launch of a measured program that prints its result: with `--describe`, prints what the
-/// build was compiled for ([`build_description`]); otherwise reads the settings (`--params`),
-/// lets `measure` measure with them, and prints the result ([`launch_result`]), one line of
-/// JSON. `valued` declares `--params` and the other words the launch takes, which `measure`
-/// reads.
+/// One launch of a measured program that prints its result: [`TimedLaunch::answer`], with the
+/// description every measured program gives ([`build_description`]) and the result on the
+/// standard output. `valued` declares `--params` and the other words the launch takes, which
+/// `measure` reads.
 pub fn printed_launch(
     valued: &[&str],
     measure: &dyn Fn(&TimedLaunch, &ParamsReader) -> Result<Value, String>,
 ) -> Result<(), String> {
     let launch = TimedLaunch::read(valued)?;
-    if launch.describes() {
-        println!("{}", build_description());
-        return Ok(());
-    }
-    let params = launch.params()?;
-    let result = measure(&launch, &ParamsReader::new(&params))?;
-    println!("{}", launch_result(build_description(), params, result));
-    Ok(())
+    launch.answer(&build_description, None, &|reader| measure(&launch, reader))
 }
 
 /// The exit status of the measured program `program` that ends on `outcome`: success, or its
@@ -213,6 +293,19 @@ mod tests {
             ),
             Err("--params needs a value".to_owned())
         );
+        // A word given twice, valued or a flag: refused, as every timed program refuses it.
+        assert_eq!(
+            timed_arguments(
+                owned(&["timed", "--part", "x", "--part", "y"]),
+                &valued,
+                &flags
+            ),
+            Err("--part given twice".to_owned())
+        );
+        assert_eq!(
+            timed_arguments(owned(&["timed", "--exact", "--exact"]), &valued, &flags),
+            Err("--exact given twice".to_owned())
+        );
     }
 
     #[test]
@@ -230,7 +323,7 @@ mod tests {
         assert_eq!(launch.given("--output"), None);
         assert_eq!(
             launch.text("--output"),
-            Err("--output is required".to_owned())
+            Err("--output is needed".to_owned())
         );
         assert!(given(&["timed", "--describe"]).is_ok_and(|launch| launch.describes()));
         assert!(given(&["timed", "--exact"]).is_ok_and(|launch| launch.flag("--exact")));
@@ -238,6 +331,62 @@ mod tests {
         assert!(
             broken.is_ok_and(|launch| launch.params().is_err_and(|e| e.starts_with("--params: ")))
         );
+        // Settings that are not an object are refused, not read as settings that lack all.
+        let listed = given(&["timed", "--params", "[1]"]);
+        assert!(listed.is_ok_and(|launch| {
+            launch.params() == Err("--params: the settings are not a JSON object".to_owned())
+        }));
+    }
+
+    /// The values of the words of a launch are read as every timed program reads one: numbers,
+    /// lists cut as every list of the benches, the word named in a refusal.
+    #[test]
+    fn the_values_of_a_launch_are_read_one_way() {
+        let given = |words: &[&str]| {
+            timed_arguments(owned(words), &["--n", "--sizes", "--names"], &[])
+                .map(|given| TimedLaunch { given })
+        };
+        let Ok(launch) = given(&["timed", "--n", " 7", "--sizes", "64, 128", "--names", "a,b"])
+        else {
+            panic!("the words are declared");
+        };
+        assert_eq!(launch.whole("--n"), Ok(7));
+        assert_eq!(launch.count("--n"), Ok(7));
+        assert_eq!(launch.counts("--sizes"), Ok(vec![64, 128]));
+        assert_eq!(launch.texts("--names"), Ok(vec!["a", "b"]));
+        assert_eq!(
+            launch.whole("--names"),
+            Err("--names: cannot read 'a,b'".to_owned())
+        );
+        assert_eq!(
+            launch.counts("--names"),
+            Err("--names: cannot read 'a'".to_owned())
+        );
+        let empty = given(&["timed", "--sizes", "-"]);
+        assert!(empty.is_ok_and(|launch| launch.counts("--sizes") == Ok(Vec::new())));
+    }
+
+    /// Settings read from a file name it in their errors, and are refused when not an object.
+    #[test]
+    fn settings_read_from_a_file_name_it() {
+        let folder = std::env::temp_dir().join(format!("t3dd-launch-{}", std::process::id()));
+        assert!(std::fs::create_dir_all(&folder).is_ok());
+        let file = folder.join("p.json");
+        let path = file.display().to_string();
+        let launch = |text: &str| {
+            assert!(std::fs::write(&file, text).is_ok());
+            TimedLaunch {
+                given: vec![("--params".to_owned(), path.clone())],
+            }
+            .params_file("--params")
+        };
+        assert_eq!(launch(r#"{"a":1}"#), Ok((json!({ "a": 1 }), path.clone())));
+        assert_eq!(
+            launch("[]"),
+            Err(format!("{path}: the settings are not a JSON object"))
+        );
+        assert!(launch("{").is_err_and(|e| e.starts_with(&format!("{path}: "))));
+        assert!(std::fs::remove_dir_all(&folder).is_ok());
     }
 
     #[test]

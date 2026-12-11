@@ -304,7 +304,7 @@ affines de glam.
   l'exactitude : glam sans SIMD a ainsi la sienne. `T3DD_PREP_MATHS_VARIANTS` choisit les
   variantes (toutes par défaut ; un nom inconnu est refusé).
 - **Niveau de CPU.** Choisi comme `.cargo/config.toml` le dit : `--config
-  'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=…"]'` et un dossier de build par
+  'target."<hôte>".rustflags=["-C","target-cpu=…"]'` (l'hôte lu sur la machine par le compilateur, `aarch64-apple-darwin` sur celle de la mesure, jamais écrit dans le banc ; un niveau que le compilateur ne connaît pas est refusé, `CpuLevel::named`) et un dossier de build par
   niveau, jamais `RUSTFLAGS`. `.cargo/config.toml` et `rust-toolchain.toml` de la racine
   s'appliquent : Cargo et rustup les lisent depuis le dossier courant en remontant, et la
   commande lance chaque build depuis `kernels/`. **Vérifié par un essai** (`cargo build -v`

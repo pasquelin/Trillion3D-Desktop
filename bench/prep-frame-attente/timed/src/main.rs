@@ -65,25 +65,21 @@ fn compiled() -> Value {
 
 fn run() -> Result<(), String> {
     let launch = bench_runner::TimedLaunch::read(&["--part", "--params", "--output", "--raw"])?;
-    if launch.describes() {
-        println!("{}", compiled());
-        return Ok(());
+    // The sleeper answers on the standard input and output, as its bench speaks to it: no result
+    // to write.
+    if !launch.describes() && launch.text("--part")? == "sleeper" {
+        return sleeper::run(&ParamsReader::new(&launch.params()?));
     }
-    let part = launch.text("--part")?;
-    let params = launch.params()?;
-    let reader = ParamsReader::new(&params);
-    let (summary, raw) = match part {
-        "sleeper" => return sleeper::run(&reader),
-        "waits" => waits::run(&reader)?,
-        "wakes" => wake::run(&reader)?,
-        "memory" => memory::run(&reader)?,
-        _ => return Err(format!("unknown part '{part}'")),
-    };
-    launch.write(
-        "--output",
-        &bench_runner::launch_result(compiled(), params, summary),
-    )?;
-    launch.write("--raw", &raw)
+    launch.answer(&compiled, Some("--output"), &|reader| {
+        let (summary, raw) = match launch.text("--part")? {
+            "waits" => waits::run(reader)?,
+            "wakes" => wake::run(reader)?,
+            "memory" => memory::run(reader)?,
+            part => return Err(format!("unknown part '{part}'")),
+        };
+        launch.write("--raw", &raw)?;
+        Ok(summary)
+    })
 }
 
 fn main() -> ExitCode {

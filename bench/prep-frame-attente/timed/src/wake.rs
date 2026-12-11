@@ -298,7 +298,7 @@ fn params(r: &ParamsReader) -> Result<Params, String> {
         wakes: r.whole("wakes")?,
         round_wakes: r.whole("round_wakes")?,
         warmup_wakes: r.whole("warmup_wakes")?,
-        settle: Duration::from_micros(r.whole("settle_us")?),
+        settle: r.micros("settle_us")?,
         channel_capacity: r.count("channel_capacity")?,
         timeout: r.millis("timeout_ms")?,
         clock_pairs: r.whole("clock_pairs")?,

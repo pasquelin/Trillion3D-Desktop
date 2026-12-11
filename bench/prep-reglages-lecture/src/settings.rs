@@ -227,26 +227,16 @@ pub struct Settings {
     pub clock_changes: u64,
 }
 
+/// The setting of the counts of readers.
+const READERS: &str = "T3DD_PREP_REGLAGES_LECTURE_READERS";
+
 /// The counts of readers: `auto` (by default) or whole numbers of one at least, sorted, each
 /// once.
 fn readers_in(text: Option<&str>, fastest: u64) -> Result<(Vec<u64>, String), Stop> {
     match text {
         None | Some(AUTO) => Ok((auto_readers(fastest), AUTO.to_owned())),
         Some(list) => {
-            let mut counts = Vec::new();
-            for item in list.split(',').map(str::trim) {
-                match item.parse::<u64>() {
-                    Ok(n) if n >= 1 => counts.push(n),
-                    _ => {
-                        return Err(Stop::Usage(format!(
-                            "T3DD_PREP_REGLAGES_LECTURE_READERS must be '{AUTO}' or whole \
-                             numbers of one at least separated by commas, not '{list}'"
-                        )));
-                    }
-                }
-            }
-            counts.sort_unstable();
-            counts.dedup();
+            let counts = bench_runner::sorted_wholes_from(READERS, list, 1)?;
             Ok((counts, "set".to_owned()))
         }
     }
@@ -271,10 +261,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         &WRITERS,
     )?;
     let topology = topology();
-    let (readers, readers_from) = readers_in(
-        setting_text("T3DD_PREP_REGLAGES_LECTURE_READERS")?.as_deref(),
-        topology.fastest,
-    )?;
+    let (readers, readers_from) = readers_in(setting_text(READERS)?.as_deref(), topology.fastest)?;
     let least_passes = if trial { 1 } else { LEAST_PASSES };
     let passes = whole_setting(
         "T3DD_PREP_REGLAGES_LECTURE_PASSES",

@@ -129,7 +129,7 @@ impl Setup {
             images: params.whole("images")?,
             lots: params.whole("lots")?,
             warmup_lots: params.whole("warmup_lots")?,
-            wait_limit: NanoDuration(params.whole("wait_limit_ms")?.saturating_mul(NS_PER_MS)),
+            wait_limit: NanoDuration(params.millis_as_nanos("wait_limit_ms")?),
             clock_step_changes: params.whole("clock_step_changes")?,
         };
         if setup.shapes.is_empty() || setup.bands == 0 || setup.parts == 0 || setup.images == 0 {
@@ -145,9 +145,6 @@ impl Setup {
         Ok(setup)
     }
 }
-
-/// Fixed (math): the nanoseconds of a millisecond.
-const NS_PER_MS: u64 = 1_000_000;
 
 /// The lots of a shape: their values, and the lot refused, when one was; what it sums of the
 /// images of a lot (`LotSums`), the lots themselves played by `timed_gpu::play_lots`.

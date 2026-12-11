@@ -322,7 +322,7 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
 - **Build du programme mesuré.** Profil `release` du moteur redit dans `work/Cargo.toml`, ses
   clés redites à chaque build par `--config` (toutes, `strip = "symbols"` compris : F6 lit
   une taille, que `strip` change), comme `prep-maths` ; niveau
-  `apple-m2` par `--config 'target.aarch64-apple-darwin.rustflags=[…"target-cpu=apple-m2"]'`,
+  `apple-m2` par `--config 'target."<hôte>".rustflags=[…"target-cpu=apple-m2"]'` (l'hôte lu sur la machine par le compilateur, `aarch64-apple-darwin` sur celle de la mesure, jamais écrit dans le banc ; un niveau que le compilateur ne connaît pas est refusé, `CpuLevel::named`),
   jamais `RUSTFLAGS`. Sans instrumentation (DEC-094). **Trois builds**, chacun dans son dossier
   (`target/bench/prep-reglages-formats-work/<build>`), tous avec `--no-default-features` :
   `base` (`simd`), `kdl-span` (`simd`, `kdl-span` : l'option `span` de `kdl` change ses types

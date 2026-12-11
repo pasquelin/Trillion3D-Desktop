@@ -131,22 +131,10 @@ pub struct Settings {
     pub frame_workers_from: String,
 }
 
-/// The names of a list setting, each one of `known`, none twice; the default when unset.
+/// The names of a list setting, each one of `known`, none twice, in the order given; the default
+/// when unset.
 fn names(name: &str, default: &[&str], known: &[&str]) -> Result<Vec<String>, Stop> {
-    let text = setting_text(name)?.unwrap_or_else(|| default.join(","));
-    let mut out: Vec<String> = Vec::new();
-    for item in text.split(',').map(str::trim) {
-        if !known.contains(&item) {
-            return Err(Stop::Usage(format!(
-                "{name}: unknown '{item}'; known: {}",
-                known.join(", ")
-            )));
-        }
-        if !out.iter().any(|o| o == item) {
-            out.push(item.to_owned());
-        }
-    }
-    Ok(out)
+    bench_runner::names_given_in(&setting_text, name, default, known)
 }
 
 /// A count that is `auto` by default: read on the machine.

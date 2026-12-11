@@ -5,6 +5,9 @@
 use serde_json::Value;
 use std::time::Duration;
 
+/// Fixed (math): the nanoseconds of a millisecond.
+const NANOS_PER_MILLI: u64 = 1_000_000;
+
 /// Where the settings of a launch come from when its command line gives them as text.
 pub(crate) const PARAMS: &str = "--params";
 
@@ -67,7 +70,8 @@ impl<'a> ParamsReader<'a> {
         read(field).ok_or_else(|| format!("{}: '{}' is not {kind}", self.source, self.named(key)))
     }
 
-    /// The list `key`, each value read by `read`; `kind` names what each must be, for the error.
+    /// The list `key`, each value read by `read`; `kind` names what each must be, for the error,
+    /// which names the value by its path and its rank (`sizes[2]`).
     pub fn list<T>(
         &self,
         key: &str,
@@ -76,10 +80,11 @@ impl<'a> ParamsReader<'a> {
     ) -> Result<Vec<T>, String> {
         self.field(key, "a list", Value::as_array)?
             .iter()
-            .map(|v| {
+            .enumerate()
+            .map(|(rank, v)| {
                 read(v).ok_or_else(|| {
                     format!(
-                        "{}: '{}' holds a value that is not {kind}",
+                        "{}: '{}[{rank}]' is not {kind}",
                         self.source,
                         self.named(key)
                     )
@@ -173,6 +178,17 @@ impl<'a> ParamsReader<'a> {
         self.whole(key).map(Duration::from_millis)
     }
 
+    /// A duration given in whole milliseconds, in nanoseconds: a clock of the program's own counts
+    /// them; past what 64 bits hold, the most they hold.
+    pub fn millis_as_nanos(&self, key: &str) -> Result<u64, String> {
+        self.whole(key).map(|ms| ms.saturating_mul(NANOS_PER_MILLI))
+    }
+
+    /// A duration, in whole microseconds.
+    pub fn micros(&self, key: &str) -> Result<Duration, String> {
+        self.whole(key).map(Duration::from_micros)
+    }
+
     /// A text.
     pub fn text(&self, key: &str) -> Result<&'a str, String> {
         self.field(key, "text", Value::as_str)
@@ -206,6 +222,10 @@ mod tests {
         assert_eq!(r.text("name"), Ok("x"));
         assert_eq!(r.texts("names"), Ok(vec!["a".to_owned()]));
         assert_eq!(r.millis("n"), Ok(Duration::from_millis(3)));
+        assert_eq!(r.millis_as_nanos("n"), Ok(3_000_000));
+        assert_eq!(r.micros("n"), Ok(Duration::from_micros(3)));
+        let past = json!({ "ms": u64::MAX });
+        assert_eq!(ParamsReader::new(&past).millis_as_nanos("ms"), Ok(u64::MAX));
         assert_eq!(
             r.whole("missing"),
             Err("--params lacks 'missing'".to_owned())
@@ -216,11 +236,11 @@ mod tests {
         );
         assert_eq!(
             r.wholes("bad"),
-            Err("--params: 'bad' holds a value that is not whole".to_owned())
+            Err("--params: 'bad[0]' is not whole".to_owned())
         );
         assert_eq!(
             r.texts("list"),
-            Err("--params: 'list' holds a value that is not text".to_owned())
+            Err("--params: 'list[0]' is not text".to_owned())
         );
         assert_eq!(r.texts("n"), Err("--params: 'n' is not a list".to_owned()));
         assert_eq!(r.text("n"), Err("--params: 'n' is not text".to_owned()));
@@ -269,5 +289,11 @@ mod tests {
                 .is_err_and(|e| e == "p.json: 'chunk' is not a list")
         );
         assert_eq!(r.value(), &v);
+        // A value of a list that is not what it must be is named by its rank, under its path.
+        let sizes = json!({ "chunk": { "sizes": [64, "x"] } });
+        let r = ParamsReader::from_source(&sizes, "p.json");
+        assert!(r.section("chunk").is_ok_and(|c| {
+            c.wholes("sizes") == Err("p.json: 'chunk.sizes[1]' is not whole".to_owned())
+        }));
     }
 }

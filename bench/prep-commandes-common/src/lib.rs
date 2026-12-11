@@ -710,9 +710,7 @@ fn numbers_from(name: &str, text: &str, least: u64, empty: EmptyList) -> Result<
     if let Some(values) = empty_list(name, text, empty) {
         return values;
     }
-    let mut values = bench_runner::wholes_from(name, text, least)?;
-    values.sort_unstable();
-    Ok(values)
+    bench_runner::sorted_wholes_from(name, text, least)
 }
 
 /// A choice among `allowed`.
@@ -805,12 +803,13 @@ mod tests {
             "aarch64-apple-darwin",
             "apple-m2",
             "aarch64",
-            &["bf16", "i8mm", "neon"],
+            &test_support::M2_FEATURES,
         )
     }
 
     /// The extensions the probe describes: those of the description every measured program
-    /// gives (`bench_runner::build_description`), on which the probe builds its own.
+    /// gives (`bench_runner::build_description`), on which the probe builds its own; the probe's
+    /// test `the_probe_keeps_the_common_description_and_adds_its_own_fields` holds them equal.
     fn probe_features() -> Vec<String> {
         let described = bench_runner::build_description();
         let listed: Vec<String> = described["target_features"]
@@ -864,7 +863,7 @@ mod tests {
     /// allocations counted as asked.
     #[test]
     fn a_build_is_checked_by_the_common_check_then_its_own() {
-        let m2_build = ["neon", "bf16", "i8mm"];
+        let m2_build = test_support::M2_FEATURES;
         let at = m2().cpu;
         let not_counting = described("aarch64", &m2_build, false, false);
         let counting = described("aarch64", &m2_build, false, true);

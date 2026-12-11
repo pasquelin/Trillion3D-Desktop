@@ -317,7 +317,7 @@ ses budgets (`result.results.reading_aid`), et chaque comparaison avec son verdi
   chaque build par `--config`, comme `prep-maths` (toutes sauf `strip`, qui ne change aucune
   instruction mesurée ; un test vérifie que les clés redites sont celles de `work/Cargo.toml`) ;
   niveau de CPU `apple-m2` par `--config
-  'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]'`, jamais `RUSTFLAGS`.
+  'target."<hôte>".rustflags=["-C","target-cpu=apple-m2"]'` (l'hôte lu sur la machine par le compilateur, `aarch64-apple-darwin` sur celle de la mesure, jamais écrit dans le banc ; un niveau que le compilateur ne connaît pas est refusé, `CpuLevel::named`), jamais `RUSTFLAGS`.
   Sans instrumentation (DEC-094). Les variables qui changeraient un build (`RUSTFLAGS`,
   `CARGO_PROFILE_*`…) sont refusées ; celles qui le situent sont relevées (mêmes listes que
   `prep-maths`, vérifiées par un test). Ce que cela ne couvre pas : un fichier de

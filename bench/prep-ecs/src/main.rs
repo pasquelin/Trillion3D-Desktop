@@ -82,8 +82,9 @@ mod derive;
 mod stats;
 
 use bench_runner::{
-    Bench, CheckedBuild, Context, CpuLevel, SplitMix64, Stop, named_level, pinned_release_stripped,
-    recorded_versions, setting_text, sorted_wholes_setting, text_in, whole_setting,
+    Bench, CheckedBuild, Context, CpuLevel, SplitMix64, Stop, bounded_real_setting, named_level,
+    pinned_release_stripped, recorded_versions, setting_text, sorted_wholes_setting, text_in,
+    whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -143,31 +144,12 @@ const SEGMENT_BLOCKS_MOST: u64 = 1024;
 /// the 10 % and 25 % of the first round; a bound on the setting, not a rule.
 const Q_ECS1_MARGIN_MOST: f64 = 10.0;
 
-/// A list setting of numbers in their order, each in `[low, high]`.
-fn reals_in_order(name: &str, default: &str, low: f64, high: f64) -> Result<Vec<f64>, Stop> {
-    let list = bench_runner::reals_setting(name, default)?;
-    if list.iter().any(|x| !(low..=high).contains(x)) {
-        return Err(Stop::Usage(format!(
-            "{name}: every value must be in [{low}, {high}]"
-        )));
-    }
-    Ok(list)
-}
-
 /// A list setting of numbers, each in `[low, high]`, sorted, each value once.
 fn sorted_reals_setting(name: &str, default: &str, low: f64, high: f64) -> Result<Vec<f64>, Stop> {
-    let mut list = reals_in_order(name, default, low, high)?;
+    let mut list = bench_runner::bounded_reals_setting(name, default, low, high)?;
     list.sort_by(f64::total_cmp);
     list.dedup();
     Ok(list)
-}
-
-/// A setting of one number in `[low, high]`; a list is refused.
-fn real_setting(name: &str, default: f64, low: f64, high: f64) -> Result<f64, Stop> {
-    match reals_in_order(name, &default.to_string(), low, high)?[..] {
-        [x] => Ok(x),
-        _ => Err(Stop::Usage(format!("{name}: one value is required"))),
-    }
 }
 
 /// A fact of the machine: the setting when given, otherwise read; how it was found.
@@ -301,7 +283,7 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         )));
     }
 
-    let chunk_fraction = real_setting("T3DD_PREP_ECS_CHUNK_FRACTION", 0.5, 0.001, 64.0)?;
+    let chunk_fraction = bounded_real_setting("T3DD_PREP_ECS_CHUNK_FRACTION", 0.5, 0.001, 64.0)?;
     let chunk_ceiling = whole_setting("T3DD_PREP_ECS_CHUNK_CEILING_BYTES", 1 << 20, 1)?;
     if !chunk_ceiling.is_power_of_two() {
         return Err(Stop::Usage(
@@ -368,7 +350,8 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
             "T3DD_PREP_ECS_A7_THREADS: 1 is required (the speedup is read over one thread)".into(),
         ));
     }
-    let c2_point = reals_in_order("T3DD_PREP_ECS_C2_POINT", "100,-200,300", -1e9, 1e9)?;
+    let c2_point =
+        bench_runner::bounded_reals_setting("T3DD_PREP_ECS_C2_POINT", "100,-200,300", -1e9, 1e9)?;
     if c2_point.len() != 3 {
         return Err(Stop::Usage(
             "T3DD_PREP_ECS_C2_POINT: three coordinates are required".into(),
@@ -390,7 +373,7 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         },
         "b1_chunks": b1.iter().map(|(l, f, t)| json!({ "label": l, "fraction": f, "target_bytes": t })).collect::<Vec<_>>(),
         "b_n": whole_setting("T3DD_PREP_ECS_B_ENTITIES", 1_000_000, 16)?,
-        "a4_fraction": real_setting("T3DD_PREP_ECS_A4_FRACTION", 0.1, 0.0, 1.0)?,
+        "a4_fraction": bounded_real_setting("T3DD_PREP_ECS_A4_FRACTION", 0.1, 0.0, 1.0)?,
         "a5_churn": whole_setting("T3DD_PREP_ECS_A5_CHURN", 100_000, 1)?,
         "a6_n": whole_setting("T3DD_PREP_ECS_A6_ENTITIES", 1_000_000, 16)?,
         "a6_fractions": sorted_reals_setting("T3DD_PREP_ECS_A6_FRACTIONS", "0.01,0", 0.0, 1.0)?,
@@ -400,14 +383,14 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         "b2_fractions": sorted_reals_setting("T3DD_PREP_ECS_B2_FRACTIONS", "0.01,0.1,1", 0.0, 1.0)?,
         "c_sizes": sorted_wholes_setting("T3DD_PREP_ECS_C_SIZES", "65536,1048576", 16)?,
         "c2_point": c2_point,
-        "c2_radius": real_setting("T3DD_PREP_ECS_C2_RADIUS", 800.0, 0.001, 1e9)?,
+        "c2_radius": bounded_real_setting("T3DD_PREP_ECS_C2_RADIUS", 800.0, 0.001, 1e9)?,
         "e_threads": whole_setting("T3DD_PREP_ECS_E_THREADS", fast, 1)?,
         "e_chunks": chunk_list(&e_fractions),
         "e_batches": sorted_wholes_setting("T3DD_PREP_ECS_E_BATCHES", "1,2,4,8,16", 1)?,
         "f_sizes": sorted_wholes_setting("T3DD_PREP_ECS_F_SIZES", "1000000,4000000", 16)?,
         "f_threads": whole_setting("T3DD_PREP_ECS_F_THREADS", fast, 1)?,
         "f_chunks": chunk_list(&f_fractions),
-        "f_exponent": real_setting("T3DD_PREP_ECS_F_EXPONENT", 6.0, 0.0, F_EXPONENT_MOST)?,
+        "f_exponent": bounded_real_setting("T3DD_PREP_ECS_F_EXPONENT", 6.0, 0.0, F_EXPONENT_MOST)?,
     });
     Ok(Params {
         parts,
@@ -431,13 +414,13 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         ),
         q1_margins: margins_admitted(
             stats::Q1Margins {
-                hot: real_setting(
+                hot: bounded_real_setting(
                     "T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN",
                     0.0,
                     0.0,
                     Q_ECS1_MARGIN_MOST,
                 )?,
-                structure: real_setting(
+                structure: bounded_real_setting(
                     "T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN",
                     0.0,
                     0.0,
@@ -968,10 +951,8 @@ mod tests {
 
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
-        let at_m2 = ["bf16", "i8mm", "neon"];
-        let level = |name: &str, on: &[&str]| {
-            test_support::cpu_level("aarch64-apple-darwin", name, "aarch64", on)
-        };
+        let at_m2 = test_support::M2_FEATURES;
+        let level = |name: &str, on: &[&str]| test_support::aarch64_level(name, on);
         let (m2_level, m1_level) = (level("apple-m2", &at_m2), level("apple-m1", &["neon"]));
         let compiled = |m2: bool, mt: bool, count: bool| {
             let on: &[&str] = if m2 { &at_m2 } else { &["neon"] };

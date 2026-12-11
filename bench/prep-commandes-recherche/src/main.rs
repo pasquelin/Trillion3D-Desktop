@@ -47,8 +47,8 @@
 mod catalogue;
 
 use bench_runner::{
-    Bench, Context, Stop, VariantOutput, noise_gap, noise_rule_text_with_the_clock, setting_text,
-    whole_setting,
+    Bench, Context, Stop, VariantOutput, bounded_real_setting, noise_gap,
+    noise_rule_text_with_the_clock, setting_text, whole_setting,
 };
 use catalogue::{Command, Intention};
 use prep_commandes_common::{
@@ -189,23 +189,6 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepCommandesRecherche::default())
 }
 
-/// A real setting, finite, between `lowest` and `highest`.
-fn real_setting(name: &str, default: f64, lowest: f64, highest: f64) -> Result<f64, Stop> {
-    let value = match setting_text(name)? {
-        None => default,
-        Some(text) => text
-            .trim()
-            .parse::<f64>()
-            .map_err(|_| Stop::Usage(format!("{name} must be a number, not '{text}'")))?,
-    };
-    if !(lowest..=highest).contains(&value) {
-        return Err(Stop::Usage(format!(
-            "{name} must be between {lowest} and {highest}, not {value}"
-        )));
-    }
-    Ok(value)
-}
-
 /// A file setting: its text without the spaces around it, `None` when it is unset or empty.
 fn file_setting(name: &str) -> Result<Option<String>, Stop> {
     Ok(setting_text(name)?
@@ -268,8 +251,8 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         )?,
         seed: whole_setting("T3DD_PREP_RECHERCHE_SEED", DEFAULT_SEED, 0)?,
         bm25: Bm25 {
-            k1: real_setting("T3DD_PREP_RECHERCHE_BM25_K1", DEFAULT_K1, 0.0, f64::MAX)?,
-            b: real_setting("T3DD_PREP_RECHERCHE_BM25_B", DEFAULT_B, 0.0, 1.0)?,
+            k1: bounded_real_setting("T3DD_PREP_RECHERCHE_BM25_K1", DEFAULT_K1, 0.0, f64::MAX)?,
+            b: bounded_real_setting("T3DD_PREP_RECHERCHE_BM25_B", DEFAULT_B, 0.0, 1.0)?,
         },
         depth,
         rule_rank,

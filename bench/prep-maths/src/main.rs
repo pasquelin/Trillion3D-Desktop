@@ -42,8 +42,8 @@
 
 use bench_runner::{
     Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, Stop, git, machine_cpu, noise_gap,
-    noise_rule_text, noise_threshold, quantile, recorded_versions, setting_text, text_in,
-    whole_setting,
+    noise_rule_text, noise_threshold, quantile, recorded_versions, setting_text,
+    sorted_wholes_setting, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -265,14 +265,7 @@ fn locate(root: &Path) -> Result<(PathBuf, &'static str), Stop> {
 }
 
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
-    let sizes_text = setting_text("T3DD_PREP_MATHS_SIZES")?.unwrap_or_else(|| DEFAULT_SIZES.into());
-    let mut sizes: Vec<u64> = sizes_text
-        .split(',')
-        .map(|s| s.trim().parse())
-        .collect::<Result<_, _>>()
-        .map_err(|_| Stop::Usage(format!("T3DD_PREP_MATHS_SIZES: cannot read '{sizes_text}'")))?;
-    sizes.sort_unstable();
-    sizes.dedup();
+    let sizes = sorted_wholes_setting("T3DD_PREP_MATHS_SIZES", DEFAULT_SIZES, 0)?;
     if sizes.is_empty()
         || sizes
             .iter()
@@ -973,7 +966,7 @@ mod tests {
 
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
-        let at_m2 = ["bf16", "i8mm", "neon"];
+        let at_m2 = test_support::M2_FEATURES;
         let compiled = |m2: bool, scalar: bool, debug: bool| {
             let on: &[&str] = if m2 { &at_m2 } else { &["neon"] };
             let mut described = test_support::described("aarch64", &at_m2, on, debug);
@@ -987,7 +980,7 @@ mod tests {
             } else {
                 &["neon"]
             };
-            let cpu = test_support::cpu_level("aarch64-apple-darwin", variant.cpu, "aarch64", on);
+            let cpu = test_support::aarch64_level(variant.cpu, on);
             built_as_asked(&cpu, variant, compiled).is_ok()
         };
         let (m2, scalar, m1) = (&VARIANTS[0], &VARIANTS[1], &VARIANTS[2]);
@@ -1046,7 +1039,7 @@ mod tests {
             pinned_profile_mismatch(manifest, "release", &PINNED_RELEASE),
             None
         );
-        let m2 = test_support::cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
+        let m2 = test_support::aarch64_level("apple-m2", &["neon"]);
         let args = build_args(&VARIANTS[0], &m2);
         assert_eq!(
             args.iter().filter(|a| *a == "--config").count(),

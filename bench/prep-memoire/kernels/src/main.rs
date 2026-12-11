@@ -242,8 +242,12 @@ enum Asked {
     /// `--describe`: the sizes of the blocks allocated before the zones are read, and the
     /// pressure reading to try.
     Describe { sizes: Vec<usize>, sysctl: String },
-    /// A launch: its parameters and its output.
-    Launch { params: PathBuf, output: PathBuf },
+    /// A launch: its parameters, read from their file, that file's name, and its output.
+    Launch {
+        params: Value,
+        source: String,
+        output: PathBuf,
+    },
 }
 
 fn arguments() -> Result<Asked, String> {
@@ -255,35 +259,34 @@ fn arguments() -> Result<Asked, String> {
         line.given("--params"),
         line.given("--output"),
     ) {
-        (true, Some(sizes), Some(sysctl), None, None) => Ok(Asked::Describe {
-            sizes: sizes
-                .split(',')
-                .map(|s| bench_runner::arguments::read_value("sizes", s))
-                .collect::<Result<_, _>>()?,
+        (true, Some(_), Some(sysctl), None, None) => Ok(Asked::Describe {
+            sizes: line.counts("--sizes")?,
             sysctl: sysctl.to_owned(),
         }),
-        (false, None, None, Some(p), Some(o)) => Ok(Asked::Launch {
-            params: p.into(),
-            output: o.into(),
-        }),
+        (false, None, None, Some(_), Some(output)) => {
+            let (params, source) = line.params_file("--params")?;
+            Ok(Asked::Launch {
+                params,
+                source,
+                output: output.into(),
+            })
+        }
         _ => Err("--describe --sizes … --sysctl …, or --params … --output …".into()),
     }
 }
 
 fn run(started: Startup) -> Result<(), String> {
-    let (params_path, output) = match arguments()? {
+    let (values, source, output) = match arguments()? {
         Asked::Describe { sizes, sysctl } => {
             println!("{}", describe(&sizes, &sysctl)?);
             return Ok(());
         }
-        Asked::Launch { params, output } => (params, output),
+        Asked::Launch {
+            params,
+            source,
+            output,
+        } => (params, source, output),
     };
-    let source = params_path.display().to_string();
-    let text = std::fs::read_to_string(&params_path).map_err(|e| format!("{source}: {e}"))?;
-    let values: Value = serde_json::from_str(&text).map_err(|e| format!("{source}: {e}"))?;
-    if !values.is_object() {
-        return Err(format!("{source}: the parameters are not a JSON object"));
-    }
     let p = ParamsReader::from_source(&values, &source);
     let allocator = p.text("allocator")?;
     if allocator != global::ALLOCATOR {

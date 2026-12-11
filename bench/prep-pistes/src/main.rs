@@ -28,8 +28,8 @@ mod rules;
 mod settings;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, PINNED_RELEASE, Stop, VariantOutput, failed_on, machine_cpu,
-    output_of, recorded_versions, text_in,
+    Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, Stop, VariantOutput, failed_on,
+    machine_cpu, output_of, recorded_versions, text_in,
 };
 use serde_json::{Map, Value, json};
 use settings::Settings;
@@ -224,28 +224,10 @@ fn wasm_blocked(timed: &Path, s: &Settings) -> Vec<Missing> {
     missing
 }
 
-/// Runs `command`, its output in the raw folder under `name`; the build's log on failure.
-fn run_build(context: &Context, command: &mut Command, name: &str) -> Result<(), Stop> {
-    let output = command
-        .output()
-        .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-    let log = context.raw.join(format!("{name}.log"));
-    let mut text = output.stdout;
-    text.extend(output.stderr);
-    std::fs::write(&log, &text).map_err(failed_on(&log))?;
-    if !output.status.success() {
-        return Err(Stop::Failed(format!(
-            "the build {name} failed; its log: {}",
-            log.display()
-        )));
-    }
-    Ok(())
-}
-
 /// The standard output of `command` (`bench_runner::output_of`), read as JSON.
-fn json_of(command: &mut Command, what: &str) -> Result<Value, Stop> {
+fn printed_json(command: &mut Command, what: &str) -> Result<Value, Stop> {
     let text = output_of(what, command).map_err(Stop::Failed)?;
-    serde_json::from_str(&text).map_err(|e| Stop::Failed(format!("{what}: {e}")))
+    bench_runner::json_of(what, &text)
 }
 
 /// The WebAssembly build `program` under the runner of the settings, its arguments to add.
@@ -313,7 +295,7 @@ impl PrepPistes {
                     "--output",
                     "-",
                 ]);
-                let mut read = json_of(&mut runner, "the part evaluate under the runner")?;
+                let mut read = printed_json(&mut runner, "the part evaluate under the runner")?;
                 let raw = context.raw.join("wasm-evaluate.json");
                 std::fs::write(&raw, read.to_string()).map_err(failed_on(&raw))?;
                 Ok(json!({
@@ -381,15 +363,14 @@ impl Bench for PrepPistes {
             Some(if missing.is_empty() {
                 let target = &s.wasm_target;
                 eprintln!("prep-pistes: building the timed program for {target}");
-                run_build(
-                    context,
-                    Command::new("cargo")
-                        .args(build_args(&cpu, Some(target)))
-                        .current_dir(&timed),
-                    "build-wasm",
+                bench_runner::logged_cargo(
+                    &timed,
+                    &build_args(&cpu, Some(target)),
+                    &context.raw.join("build-wasm.log"),
+                    "the build build-wasm",
                 )?;
                 let wasm = wasm_program(&context.root, target);
-                let compiled = json_of(
+                let compiled = printed_json(
                     under_runner(s, &wasm).arg("--describe"),
                     "the WebAssembly build under the runner",
                 )?;
@@ -413,24 +394,15 @@ impl Bench for PrepPistes {
             "prep-pistes: building the timed program for {} at the CPU level of the machine, {}",
             cpu.host, cpu.level
         );
-        run_build(
-            context,
-            Command::new("cargo")
-                .args(build_args(&cpu, None))
-                .current_dir(&timed),
-            "build",
-        )?;
-        let compiled = json_of(
-            Command::new(program(&context.root)).arg("--describe"),
-            PROGRAM,
-        )?;
-        if let Err(why) = cpu.check_release_described(&compiled) {
-            return Err(Stop::Failed(format!(
-                "the build is not the one asked for (host {}, level {}): {why}; it was compiled \
-                 for {compiled}",
-                cpu.host, cpu.level
-            )));
+        let compiled = CheckedBuild {
+            folder: &timed,
+            args: &build_args(&cpu, None),
+            log: &context.raw.join("build.log"),
+            what: &format!("the build (host {}, level {})", cpu.host, cpu.level),
+            program: &program(&context.root),
+            describe: &["--describe"],
         }
+        .run(&|compiled| cpu.check_release_described(compiled))?;
         self.wasm = wasm;
         self.compiled = compiled;
         self.cpu = Some(cpu);

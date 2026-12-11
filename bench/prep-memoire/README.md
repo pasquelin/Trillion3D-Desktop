@@ -656,7 +656,7 @@ relevé de A5 (il ne se ferait jamais).
   `debug-assertions=false`, `overflow-checks=false`, `incremental=false`) ; un test exige
   chaque clé du manifeste dans ces `--config`, sauf `strip`, écartée comme dans `prep-maths`
   (elle ne change aucune instruction mesurée). Niveau de CPU `apple-m2` par `--config
-  'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]'`, comme
+  'target."<hôte>".rustflags=["-C","target-cpu=apple-m2"]'` (l'hôte lu sur la machine par le compilateur, `aarch64-apple-darwin` sur celle de la mesure, jamais écrit dans le banc ; un niveau que le compilateur ne connaît pas est refusé, `CpuLevel::named`), comme
   `prep-maths`. Sans instrumentation (DEC-094). Ce que ces `--config` ne couvrent pas (un
   fichier de configuration de Cargo hors du dépôt qui ajouterait des `rustflags`, changerait
   `rustc` ou un profil par paquet) est décrit dans la fiche de `prep-maths` et vaut ici. Les

@@ -10,7 +10,7 @@
 //! any build, and written by its variable: a control and its measure compare them all. One
 //! exception: the counts of posters, read only when `retake` is played.
 
-use bench_runner::{Stop, at_most, setting_text, whole_setting, wholes_setting_in};
+use bench_runner::{Stop, at_most, known_names_in, setting_text, whole_setting, wholes_setting_in};
 use serde_json::{Map, Value, json};
 
 /// The part played (bench.ordonnanceur.part).
@@ -399,28 +399,6 @@ pub struct AllParts {
     pub played: PartSettings,
 }
 
-/// The names of `known` a list setting `name` gives, none twice, in the order of `known`; all
-/// when unset.
-pub fn paths(name: &str, known: &[&str], text: Option<String>) -> Result<Vec<String>, Stop> {
-    let Some(text) = text else {
-        return Ok(known.iter().map(|p| (*p).to_owned()).collect());
-    };
-    let mut named = Vec::new();
-    for item in text.split(',').map(str::trim) {
-        if !known.contains(&item) {
-            return Err(Stop::Usage(format!(
-                "{name}: unknown '{item}'; known: {}",
-                known.join(", ")
-            )));
-        }
-        if !named.iter().any(|n| n == item) {
-            named.push(item.to_owned());
-        }
-    }
-    named.sort_by_key(|n| known.iter().position(|p| p == n));
-    Ok(named)
-}
-
 /// N: the fires of a lot of the path `path` of `fire`, at `timers` timers and `rounds` rounds.
 pub fn fires_per_lot(path: &str, timers: u64, rounds: u64) -> u64 {
     if path == ONE_SHOT {
@@ -481,7 +459,7 @@ pub fn read() -> Result<AllParts, Stop> {
         })?,
     };
     // `fire`.
-    let fire_paths = paths(FIRE_PATHS, FIRE, setting_text(FIRE_PATHS)?)?;
+    let fire_paths = known_names_in(&setting_text, FIRE_PATHS, FIRE)?;
     let timers = whole_setting(FIRE_TIMERS, DEFAULT_TIMERS, 1)?;
     if timers > MOST_TIMERS {
         return Err(Stop::Usage(format!(
@@ -493,7 +471,7 @@ pub fn read() -> Result<AllParts, Stop> {
     let tolerance_ns = whole_setting(FIRE_TOLERANCE_NS, DEFAULT_TOLERANCE_NS, 0)?;
     // The others.
     let workers = whole_setting(WORKERS, DEFAULT_WORKERS, 1)?;
-    let bound_paths = paths(BOUND_PATHS, BOUND, setting_text(BOUND_PATHS)?)?;
+    let bound_paths = known_names_in(&setting_text, BOUND_PATHS, BOUND)?;
     let bound_nodes = whole_setting(BOUND_NODES, DEFAULT_BOUND_NODES, 1)?;
     let bound_rounds = whole_setting(BOUND_ROUNDS, DEFAULT_BOUND_ROUNDS, 1)?;
     let bound_posts = whole_setting(BOUND_POSTS, DEFAULT_BOUND_POSTS, 1)?;
@@ -508,7 +486,7 @@ pub fn read() -> Result<AllParts, Stop> {
         )));
     }
     let grain_rounds = whole_setting(GRAIN_ROUNDS, DEFAULT_GRAIN_ROUNDS, 1)?;
-    let steal_paths = paths(STEAL_PATHS, STEAL, setting_text(STEAL_PATHS)?)?;
+    let steal_paths = known_names_in(&setting_text, STEAL_PATHS, STEAL)?;
     let steal_tasks = whole_setting(STEAL_TASKS, DEFAULT_STEAL_TASKS, 1)?;
     let stolen = part == Part::Steal && steal_paths.iter().any(|p| p == BURST_STOLEN);
     if stolen && steal_tasks > MOST_OWN_QUEUE_PLACES {
@@ -879,23 +857,27 @@ mod tests {
 
     #[test]
     fn the_paths_are_read_in_their_order_none_twice() {
+        let paths = |name: &str, known: &[&str], text: Option<&str>| {
+            let text = text.map(str::to_owned);
+            known_names_in(&|_| Ok(text.clone()), name, known)
+        };
         let all: Vec<String> = FIRE.iter().map(|p| (*p).to_owned()).collect();
         assert_eq!(paths(FIRE_PATHS, FIRE, None).ok(), Some(all));
         assert_eq!(
             paths(
                 FIRE_PATHS,
                 FIRE,
-                Some("periodic-derived, one-shot,one-shot".into())
+                Some("periodic-derived, one-shot,one-shot")
             )
             .ok(),
             Some(vec!["one-shot".to_owned(), "periodic-derived".to_owned()])
         );
         assert!(matches!(
-            paths(FIRE_PATHS, FIRE, Some("periodic".into())),
+            paths(FIRE_PATHS, FIRE, Some("periodic")),
             Err(Stop::Usage(_))
         ));
         assert!(matches!(
-            paths(BOUND_PATHS, BOUND, Some("one-shot".into())),
+            paths(BOUND_PATHS, BOUND, Some("one-shot")),
             Err(Stop::Usage(_))
         ));
     }

@@ -855,7 +855,14 @@ pub fn wholes_setting_in(
 
 /// [`wholes_setting_in`], read from the environment, sorted: a list whose order means nothing.
 pub fn sorted_wholes_setting(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
-    let mut values = wholes_setting_in(&setting_text, name, default, least)?;
+    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
+    sorted_wholes_from(name, &text, least)
+}
+
+/// [`wholes_from`], sorted: the reading of a list of whole numbers whose order means nothing, for
+/// a bench that reads its text elsewhere than in the environment.
+pub fn sorted_wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>, Stop> {
+    let mut values = wholes_from(name, text, least)?;
     values.sort_unstable();
     Ok(values)
 }
@@ -884,13 +891,53 @@ pub fn reals_setting(name: &str, default: &str) -> Result<Vec<f64>, Stop> {
     items_from(name, &text).collect()
 }
 
+/// [`reals_setting`], each value from `lowest` to `highest`: the one reading of a list of numbers
+/// bounded on both sides, for every bench.
+pub fn bounded_reals_setting(
+    name: &str,
+    default: &str,
+    lowest: f64,
+    highest: f64,
+) -> Result<Vec<f64>, Stop> {
+    let list = reals_setting(name, default)?;
+    if let Some(past) = list.iter().find(|x| !(lowest..=highest).contains(*x)) {
+        return Err(Stop::Usage(format!(
+            "{name} must hold numbers between {lowest} and {highest}, not {past}"
+        )));
+    }
+    Ok(list)
+}
+
+/// A setting of one number, whole or not, its default when unset, from `lowest` to `highest`
+/// (a number past them, or none, refused): the one reading of such a setting, for every bench.
+pub fn bounded_real_setting(
+    name: &str,
+    default: f64,
+    lowest: f64,
+    highest: f64,
+) -> Result<f64, Stop> {
+    let value = match setting_text(name)? {
+        None => default,
+        Some(text) => text
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| Stop::Usage(format!("{name} must be a number, not '{text}'")))?,
+    };
+    if !(lowest..=highest).contains(&value) {
+        return Err(Stop::Usage(format!(
+            "{name} must be between {lowest} and {highest}, not {value}"
+        )));
+    }
+    Ok(value)
+}
+
 /// The items of `text`, the list setting `name`, [`LIST_SEPARATOR`]-separated, each read as a `T`,
 /// in turn.
 fn items_from<'a, T: std::str::FromStr>(
     name: &'a str,
     text: &'a str,
 ) -> impl Iterator<Item = Result<T, Stop>> + 'a {
-    text.split(LIST_SEPARATOR).map(str::trim).map(move |item| {
+    list_items(text, false).map(move |item| {
         item.parse()
             .map_err(|_| Stop::Usage(format!("{name}: cannot read '{item}' in '{text}'")))
     })
@@ -899,19 +946,38 @@ fn items_from<'a, T: std::str::FromStr>(
 /// The names of the list setting `name` read from `lookup` (every name of `known` when unset),
 /// comma-separated, each one of `known`: kept in the order of `known`, none twice.
 pub fn known_names_in(lookup: Lookup, name: &str, known: &[&str]) -> Result<Vec<String>, Stop> {
-    let text = lookup(name)?.unwrap_or_else(|| known.join(LIST_SEPARATOR));
-    let given: Vec<&str> = text.split(LIST_SEPARATOR).map(str::trim).collect();
-    if let Some(unknown) = given.iter().find(|g| !known.contains(g)) {
-        return Err(Stop::Usage(format!(
-            "{name}: unknown '{unknown}'; known: {}",
-            known.join(", ")
-        )));
-    }
+    let given = names_given_in(lookup, name, known, known)?;
     Ok(known
         .iter()
-        .filter(|k| given.contains(k))
+        .filter(|k| given.iter().any(|g| g == *k))
         .map(|k| (*k).to_owned())
         .collect())
+}
+
+/// The names of the list setting `name` read from `lookup` (those of `default` when unset),
+/// comma-separated, each one of `known` (an unknown name refused, the known ones said): kept in
+/// the order given, none twice. The one check of a list of names of the benches, for a bench
+/// whose order is the one given ([`known_names_in`] for the order of `known`).
+pub fn names_given_in(
+    lookup: Lookup,
+    name: &str,
+    default: &[&str],
+    known: &[&str],
+) -> Result<Vec<String>, Stop> {
+    let text = lookup(name)?.unwrap_or_else(|| default.join(LIST_SEPARATOR));
+    let mut given: Vec<String> = Vec::new();
+    for item in list_items(&text, false) {
+        if !known.contains(&item) {
+            return Err(Stop::Usage(format!(
+                "{name}: unknown '{item}'; known: {}",
+                known.join(", ")
+            )));
+        }
+        if !given.iter().any(|g| g == item) {
+            given.push(item.to_owned());
+        }
+    }
+    Ok(given)
 }
 
 /// [`whole_setting`], read from `lookup`.
@@ -971,13 +1037,22 @@ fn text_of(lookup: Lookup, setting: SettingName) -> Result<String, Stop> {
 /// writes and reads its lists with it too.
 pub const LIST_SEPARATOR: &str = ",";
 
+/// The items of a list written `text`, separated by [`LIST_SEPARATOR`], each trimmed: the one
+/// cutting of a list of the benches, a setting's or a word's of a command line. When
+/// `empty_allowed`, the empty text and [`arguments::EMPTY_LIST`] hold none; otherwise the empty
+/// text is one empty item, which its reader refuses.
+pub(crate) fn list_items(text: &str, empty_allowed: bool) -> impl Iterator<Item = &str> {
+    let trimmed = text.trim();
+    let empty = empty_allowed && (trimmed.is_empty() || trimmed == arguments::EMPTY_LIST);
+    text.split(LIST_SEPARATOR)
+        .map(str::trim)
+        .filter(move |_| !empty)
+}
+
 /// A list setting: names separated by commas, none empty.
 fn list_setting(lookup: Lookup, setting: SettingName) -> Result<Vec<String>, Stop> {
     let text = text_of(lookup, setting)?;
-    let names: Vec<String> = text
-        .split(LIST_SEPARATOR)
-        .map(|n| n.trim().to_owned())
-        .collect();
+    let names: Vec<String> = list_items(&text, false).map(str::to_owned).collect();
     if names.iter().any(String::is_empty) {
         return Err(Stop::Usage(format!(
             "{} must be names separated by commas, not '{text}'",
@@ -1761,10 +1836,16 @@ pub fn write_new(target: &Path, text: &str) -> Result<(), String> {
 }
 
 /// Writes `value` to `path`, one field per line, ending with a line break, in place of what was
-/// there: the output of a timed program, a raw result.
+/// there: the output of a timed program, a raw result. Streamed through a buffer, never built
+/// whole as a text first (a raw result is large).
 pub fn write_json(path: &Path, value: &Value) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    fs::write(path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))
+    let write = || -> std::io::Result<()> {
+        let mut out = std::io::BufWriter::new(File::create(path)?);
+        serde_json::to_writer_pretty(&mut out, value)?;
+        writeln!(out)?;
+        out.flush()
+    };
+    write().map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// `path` without its `.` and `..`, read as written (an absolute path).
@@ -3082,15 +3163,17 @@ pub fn build_description() -> Value {
 }
 
 /// Whether `described`, what a measured program says of its build (`--describe`), holds every
-/// field of `expected`, at any depth: a field of `expected` that is an object is held when each
-/// of its own fields is; any other, when `described` has the same value there. The check of a
+/// field of `expected`, at any depth: each field there, whatever `expected` gives it (an
+/// expected `null` or `{}` does not pass for a field missing); a field of `expected` that is an
+/// object held when each of its own fields is; any other, when `described` has the same value
+/// there. The check of a
 /// build as its bench asked it, each bench giving its own fields as data (its options, the
 /// extensions of its level, no debug assertions).
 pub fn describes(described: &Value, expected: &Value) -> bool {
     match expected.as_object() {
         Some(fields) => fields
             .iter()
-            .all(|(key, value)| describes(&described[key.as_str()], value)),
+            .all(|(key, value)| described.get(key).is_some_and(|d| describes(d, value))),
         None => described == expected,
     }
 }
@@ -3112,6 +3195,15 @@ mod tests {
             Err(Stop::Usage(_))
         ));
         assert!(matches!(known_names_in(&|_| Ok(None), "X", &known), Ok(n) if n == known));
+        // In the order given, the default when unset.
+        assert!(matches!(
+            names_given_in(&given("R4,R0,R4"), "X", &known, &known),
+            Ok(n) if n == ["R4", "R0"]
+        ));
+        assert!(matches!(
+            names_given_in(&|_| Ok(None), "X", &["R1"], &known),
+            Ok(n) if n == ["R1"]
+        ));
     }
 
     #[test]
@@ -3254,6 +3346,14 @@ mod tests {
         assert!(!describes(
             &json!({}),
             &json!({ "target_features": { "bf16": true } })
+        ));
+        // A field missing is never held, even where null or an empty object is expected.
+        assert!(!asked(json!({ "glam": null })));
+        assert!(!asked(json!({ "options": {} })));
+        assert!(asked(json!({ "target_features": {} })));
+        assert!(describes(
+            &json!({ "glam": null }),
+            &json!({ "glam": null })
         ));
     }
 

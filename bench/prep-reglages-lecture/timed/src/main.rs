@@ -28,8 +28,6 @@ use std::process::ExitCode;
 
 /// Nanoseconds in a second: the one conversion of seconds to nanoseconds of the timed program.
 pub const NS_PER_SECOND: u64 = 1_000_000_000;
-/// Nanoseconds in a millisecond.
-const NS_PER_MS: u64 = 1_000_000;
 
 // A duration in whole nanoseconds, saturated: written once, in the machine side of the benches.
 
@@ -81,10 +79,10 @@ impl Asked {
             writers,
             column_length: reader.count("column_length")?,
             warmup: reader.whole("warmup_passes")?,
-            warmup_limit_ns: reader.whole("warmup_limit_ms")?.saturating_mul(NS_PER_MS),
+            warmup_limit_ns: reader.millis_as_nanos("warmup_limit_ms")?,
             passes: reader.whole("passes")?.max(1),
             rounds: reader.whole("rounds")?.max(1),
-            series_limit_ns: reader.whole("series_limit_ms")?.saturating_mul(NS_PER_MS),
+            series_limit_ns: reader.millis_as_nanos("series_limit_ms")?,
             rate_hz: reader.whole("rate_hz")?.max(1),
             seed: reader.whole("seed")?,
             clock_changes: reader.whole("clock_changes")?,
@@ -276,18 +274,11 @@ fn measure(asked: &Asked) -> Result<(Value, Value), String> {
 
 fn run() -> Result<(), String> {
     let launch = bench_runner::TimedLaunch::read(&["--params", "--output", "--raw"])?;
-    if launch.describes() {
-        println!("{}", compiled());
-        return Ok(());
-    }
-    let params = launch.params()?;
-    let asked = Asked::read(&ParamsReader::new(&params))?;
-    let (summary, raw) = measure(&asked)?;
-    launch.write(
-        "--output",
-        &bench_runner::launch_result(compiled(), params, summary),
-    )?;
-    launch.write("--raw", &raw)
+    launch.answer(&compiled, Some("--output"), &|reader| {
+        let (summary, raw) = measure(&Asked::read(reader)?)?;
+        launch.write("--raw", &raw)?;
+        Ok(summary)
+    })
 }
 
 fn main() -> ExitCode {

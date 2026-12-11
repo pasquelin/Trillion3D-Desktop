@@ -529,7 +529,7 @@ sans connaître les blocs.
   `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`), sans
   instrumentation, et **redit à chaque build par `--config`** comme dans `prep-maths`
   (un test exige chaque clé du manifeste dans les `--config`) ; niveau de CPU `apple-m2`
-  par `--config 'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]'`
+  par `--config 'target."<hôte>".rustflags=["-C","target-cpu=apple-m2"]'` (l'hôte lu sur la machine par le compilateur, `aarch64-apple-darwin` sur celle de la mesure, jamais écrit dans le banc ; un niveau que le compilateur ne connaît pas est refusé, `CpuLevel::named`)
   (réglable : `T3DD_PREP_ECS_CPU`). Les variables qui changeraient un build (`RUSTFLAGS`,
   `CARGO_PROFILE_*`…) sont refusées, celles qui le situent relevées, triées par nom (les
   listes de `bench-runner`, les seules, que `xtask` prend aussi, comme dans `prep-maths`). Après
@@ -566,8 +566,10 @@ sans connaître les blocs.
   chaque cas par tour, dans un ordre mélangé à chaque tour, **chaque échantillon précédé
   d'une passe non chronométrée** de son cas. Le groupe est rendu avant le suivant.
 - **Échauffement.** Par cas, dans chaque lancement : une première passe, froide, puis des
-  lots de passes doublés, coupés pour finir près de `T3DD_PREP_ECS_WARMUP_MS` (300 ms par
-  défaut) au rythme de l'horloge murale. Le nombre de passes d'un échantillon sort du rythme
+  lots de passes doublés (le premier de deux passes depuis le ménage du 2026-12-11, d'une avant),
+  un au moins, coupés pour finir près de `T3DD_PREP_ECS_WARMUP_MS` (300 ms par défaut) au rythme
+  de l'horloge murale : la boucle de chauffe commune (`timing::warm_up_passes`,
+  `ColdPass::ApartThenWarm`). Le nombre de passes d'un échantillon sort du rythme
   **chronométré** des passes qui suivent la froide (ce que lit l'horloge, que dit chaque
   charge : la somme de ses métriques, ou en B2 `writer+reader` seul, qui contient les deux
   autres), pour que la partie chronométrée d'un échantillon dure au moins

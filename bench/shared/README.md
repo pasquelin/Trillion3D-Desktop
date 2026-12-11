@@ -37,18 +37,37 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   donne à son programme mesuré (`--params`), ou `ParamsReader::from_source(&json, fichier)` pour
   des réglages lus dans un fichier, que ses erreurs nomment : `whole` (un nombre entier),
   `whole_u32`, `count` (un compte ou une taille en mémoire), `count_or_null`, `wholes`, `counts`,
-  `number` et `numbers` (des nombres, entiers ou non), `flag` (oui ou non), `millis` (une durée en
-  millisecondes), `text` (un texte), `texts` (une liste de textes), `section` (un objet des
+  `number` et `numbers` (des nombres, entiers ou non), `flag` (oui ou non), `millis` et `micros`
+  (une durée en millisecondes, en microsecondes), `millis_as_nanos` (une durée donnée en
+  millisecondes, rendue en nanosecondes, au plus ce que tiennent 64 bits), `text` (un texte), `texts` (une liste de textes), `section` (un objet des
   réglages, lu de même) et `sections` (une liste d'objets), et pour un type propre au programme
   `field` (un champ) et `list` (une liste) ; un champ absent ou mal formé est une erreur qui le
-  nomme par son chemin entier (`chunk.min_rows`, `b1_chunks[1].label`), jamais un défaut du
-  programme. Le ménage du 2026-12-11 y a réuni les lecteurs propres de `prep-pistes/timed`,
+  nomme par son chemin entier (`chunk.min_rows`, `b1_chunks[1].label`), une valeur d'une liste
+  par son rang (`sizes[2]`), jamais un défaut du programme. Le ménage du 2026-12-11 y a réuni les lecteurs propres de `prep-pistes/timed`,
   `prep-memoire/kernels`, `prep-reglages-formats/work` et `prep-ecs/loops` ;
   `describes(décrit, attendu)`, le contrôle d'un build tel que son banc l'a demandé : la
-  description tient chaque champ attendu, à toute profondeur, chaque banc donnant ses règles en
+  description tient chaque champ attendu, à toute profondeur (un champ absent n'est jamais tenu,
+  même là où `null` ou `{}` est attendu), chaque banc donnant ses règles en
   données (`prep-maths`, `prep-memoire`, `prep-scene-formats`, `prep-ecs`, `prep-reglages-formats`,
   `prep-ordonnanceur`) ; `arguments::read_value(nom, texte)`, la seule lecture d'une valeur de la
-  ligne de commande d'un programme mesuré (`Args` et `prep-maths/kernels`) ;
+  ligne de commande d'un programme mesuré (`Args`, et `TimedLaunch` par le même message) ; une
+  seule coupe d'une liste, celle d'un réglage comme celle d'un mot d'un programme mesuré
+  (`LIST_SEPARATOR`, chaque élément sans ses espaces ; la liste vide, ou `-`, admise sur une ligne
+  de commande seulement) ; `sorted_wholes_from(nom, texte, plancher)`, une liste d'entiers dont
+  l'ordre ne compte pas, lue dans un texte d'ailleurs que l'environnement (`prep-memoire`,
+  `prep-reglages-lecture`, `prep-commandes-common` ; `sorted_wholes_setting`, de
+  l'environnement, sert `prep-maths`) ; `bounded_real_setting` et `bounded_reals_setting`, un
+  réglage d'un nombre ou d'une liste de nombres bornés des deux côtés (`prep-ecs`,
+  `prep-commandes-recherche`) ; `names_given_in`, une liste de noms connus dans l'ordre donné
+  (`prep-frame-attente`), sous `known_names_in`, dans l'ordre des noms connus (`ordonnanceur`,
+  `prep-reglages-lecture`) ; `not_read_before(quoi)`, le refus d'une étape qui lit ce qu'une
+  étape d'avant écrit, ce qui manque nommé (`read_before`, pour les réglages) ;
+  `timing::warm_up_passes(passes, chauffe, passe_froide)`, la seule boucle de chauffe des bancs :
+  une première passe, froide, puis des lots qui doublent jusqu'à la fin de la chauffe ; la passe
+  froide hors de l'allure (`ColdPass::Apart`, `timing::warm_up` de `prep-pistes` et
+  `prep-scene-formats`), hors de l'allure et suivie d'un lot chaud au moins
+  (`ColdPass::ApartThenWarm`, `prep-ecs/loops`, qui prend ensuite l'allure que ses charges
+  chronomètrent), ou comptée (`ColdPass::Counted`, `prep-maths/kernels`) ;
   `build_description()`, ce pour quoi
   le programme mesuré a été compilé (`--describe` : assertions de débogage, stratégie de panique,
   architecture et quelques extensions de chaque architecture visée), que
@@ -90,14 +109,23 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
 
 - **Un lancement d'un programme mesuré** (`src/launch.rs`), une écriture pour tous :
   `TimedLaunch::read(mots)` lit sa ligne de commande (`--describe`, et chacun des `mots`
-  déclarés suivi de sa valeur ; tout autre mot est refusé), `read_with_flags` y ajoute des
-  drapeaux sans valeur (`--exactness` de `prep-maths/kernels`) ; `describes`, `flag`, `given`,
-  `text` (une valeur requise), `params` (l'objet JSON de `--params`) et `write` (un résultat
-  écrit dans le fichier qu'un mot nomme, ou sur la sortie standard pour `-`) ;
-  `launch_result(compilé, réglages, mesure)`, la seule forme du résultat d'un lancement
-  (`compiled`, `params`, `result`) ; `printed_launch(mots, mesure)`, tout le lancement d'un
-  programme qui imprime son résultat (`gpu-plan`, `ordonnanceur`, `gpu-encodage-copies`,
-  `prep-temps-rationnel`) ; `program_exit(nom, issue)`, le statut de sortie d'un programme
+  déclarés suivi de sa valeur ; tout autre mot est refusé, et un mot donné deux fois),
+  `read_with_flags` y ajoute des drapeaux sans valeur (`--exactness` de `prep-maths/kernels`),
+  par la règle de `arguments::Args`, une seule (`read_words` : « needs a value », « given
+  twice », « is needed ») ; `describes`, `flag`, `given`, `text` (une valeur requise),
+  `whole`, `count`, `counts` et `texts` (une valeur lue comme toute valeur d'un programme mesuré,
+  une liste coupée comme toute liste des bancs), `params` (l'objet JSON de `--params`),
+  `params_file` (l'objet JSON du fichier qu'un mot nomme, et ce nom, pour
+  `ParamsReader::from_source` : `prep-ecs/loops`, `prep-memoire/kernels`), un JSON qui n'est pas
+  un objet refusé, et `write` (un résultat écrit dans le fichier qu'un mot nomme, ou sur la
+  sortie standard pour `-`, en flot par un tampon, jamais bâti en entier en texte d'abord ; une
+  sortie fermée est une erreur, pas une panique) ; `answer(compilé, sortie, mesure)`, la seule
+  forme d'un lancement : `--describe`, ou les réglages lus, mesurés, et le résultat écrit où dit
+  `sortie` (`prep-pistes/timed`, `prep-reglages-lecture/timed`, `prep-frame-attente/timed`,
+  dont la mesure écrit aussi `--raw`) ; `launch_result(compilé, réglages, mesure)`, la seule
+  forme du résultat d'un lancement (`compiled`, `params`, `result`) ;
+  `printed_launch(mots, mesure)`, `answer` pour un programme qui imprime son résultat
+  (`gpu-plan`, `ordonnanceur`, `gpu-encodage-copies`, `prep-temps-rationnel`) ; `program_exit(nom, issue)`, le statut de sortie d'un programme
   mesuré, son erreur écrite après son nom (`program_exit_with` pour un autre statut d'erreur,
   `checked_program_exit` pour un programme dont les charges contrôlent ce qu'elles calculent :
   1 pour un contrôle manqué, 2 pour une erreur). Servent tous les programmes mesurés qui
@@ -130,7 +158,9 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   l'essai de chaque banc appelle sur le manifeste de son programme mesuré (`ordonnanceur` et
   `gpu-plan` sur leur `game-release`) ; `profile_table`, les lignes d'une table de profil ; `cpu_level(hôte, niveau, arch,
   extensions)`, un niveau fait à la main (son nom et `native` aux mêmes extensions, aucune au
-  défaut), et `described(arch, noms, posées, assertions)`, la description d'un build par son
+  défaut, le compilateur ne connaissant que lui), `aarch64_level(niveau, extensions)` sur un hôte
+  aarch64 d'Apple et `M2_FEATURES`, les extensions de ce niveau que la plupart des essais
+  vérifient, et `described(arch, noms, posées, assertions)`, la description d'un build par son
   programme mesuré, auxquels un banc ajoute ses champs (`counts_allocations`, `panic`).
 - **Le générateur pseudo-aléatoire** (`SplitMix64`, `src/split_mix.rs`) : SplitMix64, la même
   suite pour une graine sur toute machine, écrit une fois. `new(état)` part de l'état donné (la
@@ -490,6 +520,20 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `target-feature=<écart>` (les extensions jointes par des virgules), aucun quand l'écart est
   vide : la seule écriture de l'écart, celle de `rustflags_config()` et de
   `prep-commandes-compilation`, qui compose sa propre liste de drapeaux.
+  `named(dossier, nom)` rend le niveau `nom` qu'un banc nomme, sur l'hôte lu (ses extensions
+  celles du nom, sans écart), refusé quand le compilateur ne le connaît pas (ni listé par `rustc
+  --print target-cpus`, ni lu sans qu'il le nomme dans un avertissement : il prend sans le lister
+  `apple-m1` à `apple-m3`, d'autres noms de niveaux qu'il liste, et ignore un nom inconnu en
+  construisant à son défaut, sans échouer), quand c'est `native`, ou quand une de ses extensions
+  manque à la machine ; un build au nom d'un niveau qui n'a pas été construit ne peut donc plus
+  passer (DEC-148), et l'essai `a_level_the_compiler_does_not_know_is_refused` le tient.
+  `named_level(dossier, nom)` lit la machine puis ce niveau, en arrêt du banc : `prep-ecs`,
+  `prep-memoire`, `prep-scene-formats`, `prep-ordonnanceur`, `prep-reglages-formats` ;
+  `prep-maths` lit la machine une fois et chaque niveau de ses variantes une fois ; `Level` de
+  `prep-commandes-common` passe par `named` pour le niveau de `T3DD_PREP_COMMANDES_CPU`.
+  `CheckedBuild` (`src/checked_build.rs`) fait la suite « construire, demander au programme pour
+  quoi il a été compilé, lire, contrôler, s'arrêter avec la raison », une fois pour ces bancs,
+  `prep-pistes`, `prep-commandes-common` et `TimedBuild::build_at_machine_level`.
   `rustflags_config()` rend l'argument `--config` qui construit pour cet hôte avec les
   extensions de `native` : `target."<hôte>".rustflags=["-C","target-cpu=<nom>"]`, suivi, s'il
   y a un écart, de `"-C","target-feature=<écart>"`. Le build a ainsi les extensions de

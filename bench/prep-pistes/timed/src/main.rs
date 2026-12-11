@@ -16,7 +16,6 @@ mod evaluate;
 mod params;
 mod roundtrip;
 
-use bench_runner::ParamsReader;
 use serde_json::{Value, json};
 use std::process::ExitCode;
 
@@ -30,21 +29,14 @@ fn compiled() -> Value {
 
 fn run() -> Result<(), String> {
     let launch = bench_runner::TimedLaunch::read(&["--part", "--params", "--output"])?;
-    if launch.describes() {
-        println!("{}", compiled());
-        return Ok(());
-    }
-    let part = launch.text("--part")?;
-    let params = launch.params()?;
-    let reader = ParamsReader::new(&params);
-    let result = match part {
-        "evaluate" => evaluate::run(&reader)?,
-        "roundtrip" => roundtrip::run(&reader)?,
-        _ => return Err(format!("unknown part '{part}'")),
-    };
-    launch.write(
-        "--output",
-        &bench_runner::launch_result(compiled(), params, result),
+    launch.answer(
+        &compiled,
+        Some("--output"),
+        &|reader| match launch.text("--part")? {
+            "evaluate" => evaluate::run(reader),
+            "roundtrip" => roundtrip::run(reader),
+            part => Err(format!("unknown part '{part}'")),
+        },
     )
 }
 

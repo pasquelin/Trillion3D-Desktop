@@ -773,10 +773,9 @@ fn read_setting(
         (SettingDefault::Whole(_), Some(text)) => json!(number(&text)?),
         (SettingDefault::List(d) | SettingDefault::Ordered(d), None) => json!(d),
         (SettingDefault::List(_), Some(text)) => {
-            let mut items: Vec<u64> = text.split(',').map(number).collect::<Result<_, _>>()?;
-            items.sort_unstable();
-            items.dedup();
-            json!(items)
+            json!(bench_runner::sorted_wholes_from(
+                s.variable, &text, s.least
+            )?)
         }
         (SettingDefault::Ordered(_), Some(text)) => {
             json!(
@@ -3519,8 +3518,8 @@ mod tests {
 
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
-        let at_m2 = ["bf16", "i8mm", "neon"];
-        let cpu = test_support::cpu_level("aarch64-apple-darwin", CPU, "aarch64", &at_m2);
+        let at_m2 = test_support::M2_FEATURES;
+        let cpu = test_support::aarch64_level(CPU, &at_m2);
         let compiled = |allocator: &str, version: Option<u32>, level: bool, debug: bool| {
             let on: &[&str] = if level { &at_m2 } else { &["neon"] };
             let mut described = test_support::described("aarch64", &at_m2, on, debug);
@@ -3640,7 +3639,7 @@ mod tests {
 
     #[test]
     fn the_builds_share_one_build_folder_and_keep_their_programs_apart() {
-        let cpu = test_support::cpu_level("aarch64-apple-darwin", CPU, "aarch64", &["neon"]);
+        let cpu = test_support::aarch64_level(CPU, &["neon"]);
         let (system, m3) = (
             build_args(&VARIANTS[0], &cpu),
             build_args(&VARIANTS[1], &cpu),

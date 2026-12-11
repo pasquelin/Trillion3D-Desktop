@@ -418,10 +418,19 @@ fn clock_fields(
 mod tests {
     use super::*;
 
-    /// `describe` reports what the probe adds to the common description.
+    /// `describe` keeps every field of the common description as it is, and adds its own: the
+    /// tests of the command (`probe_features` in `prep-commandes-common`) read the common
+    /// description in place of the probe's, which holds only while no field the probe adds
+    /// overwrites one of it.
     #[test]
-    fn the_probe_adds_its_own_fields() {
+    fn the_probe_keeps_the_common_description_and_adds_its_own_fields() {
         let described = describe();
+        let common = bench_runner::build_description();
+        let fields = common.as_object();
+        assert!(fields.is_some_and(|fields| !fields.is_empty()));
+        for (key, value) in fields.into_iter().flatten() {
+            assert_eq!(&described[key.as_str()], value, "{key}");
+        }
         assert_eq!(described["counts_allocations"], json!(COUNTS_ALLOCATIONS));
         assert!(described["logical_cores"].is_u64());
     }

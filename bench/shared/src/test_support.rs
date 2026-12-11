@@ -26,6 +26,16 @@ pub fn cpu_level(host: &str, level: &str, arch: &str, features: &[&str]) -> CpuL
     }
 }
 
+/// The extensions the tests of the benches give a level that has the two its floor lacks
+/// (`apple-m2` over `apple-m1`), sorted.
+pub const M2_FEATURES: [&str; 3] = ["bf16", "i8mm", "neon"];
+
+/// A level `level` of an aarch64 host of Apple's systems, with `features` ([`cpu_level`]): the
+/// level most tests of the benches check a build against ([`M2_FEATURES`]).
+pub fn aarch64_level(level: &str, features: &[&str]) -> CpuLevel {
+    cpu_level("aarch64-apple-darwin", level, "aarch64", features)
+}
+
 /// What a measured program says of its build (`--describe`): its architecture `arch`, the
 /// features `names`, those in `on` on, and its debug assertions `debug`.
 pub fn described(arch: &str, names: &[&str], on: &[&str], debug: bool) -> Value {
