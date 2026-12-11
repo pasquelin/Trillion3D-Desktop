@@ -608,7 +608,7 @@ pub fn scheduler_with_one_blocking_place() -> Outcome<Scheduler> {
 /// what it keeps and the waited worker is in its turns (amendment 56), waiting for them up to
 /// the top of `task.service.start_wait_ms`, read in its declared range, for a loaded machine.
 /// The worker of service is held before it poses its class while `hold` is set
-/// (`start_with_service_held_before_its_class`, amendment 60): it searches nothing meanwhile.
+/// (`start_with_service_held_before_its_class`, amendment 62): it searches nothing meanwhile.
 pub fn scheduler_with_low_service(
     service_class: ThreadClass,
     hold: &Arc<AtomicBool>,

@@ -943,7 +943,7 @@ pub(crate) struct Shared {
     pub(crate) waited_live: AtomicU32,
     /// The waited workers that came into their turns, counted once each when their first take
     /// ended — counted free again when it found nothing — and never taken back: what the start
-    /// waits for (amendments 56 and 60), a count that only grows, whatever they take after.
+    /// waits for (amendments 56 and 62), a count that only grows, whatever they take after.
     pub(crate) waited_entered: AtomicU32,
     /// Why no waited worker runs (`WaitedAbsence`, by its stored value).
     pub(crate) waited_absence: AtomicU8,
@@ -971,7 +971,7 @@ pub(crate) struct Shared {
     /// Tests only, of this crate and of the crates that start a scheduler: the hold a test gives
     /// the thread that starts its scheduler, which that scheduler's workers of service, waited
     /// ones aside, wait on once they made what they keep, before they pose their class — never
-    /// out of their birth, they search nothing while it is set (`ordonnanceur.md` amendment 60).
+    /// out of their birth, they search nothing while it is set (`ordonnanceur.md` amendment 62).
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub(crate) service_held_before_class: Option<std::sync::Arc<AtomicBool>>,
     /// Tests only: the refusal of a class by the system, forced (amendment 55).

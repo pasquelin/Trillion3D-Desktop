@@ -51,7 +51,7 @@ pub fn growing(start: (u32, u32), most: (u32, u32)) -> SchedulerConfig {
 /// workers of service, waited ones aside, are held once they made what they keep, before they
 /// pose their class, while `hold` is set — at most the bound of the waits of the tests: they
 /// search nothing meanwhile, as a worker a loaded machine keeps off the cores from its birth
-/// (`ordonnanceur.md` amendment 60). The start waits for them as for any worker of service.
+/// (`ordonnanceur.md` amendment 62). The start waits for them as for any worker of service.
 ///
 /// # Errors
 ///

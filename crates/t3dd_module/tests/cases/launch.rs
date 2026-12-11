@@ -239,9 +239,9 @@ static P_NOTES_WHERE: PresentModule = present("notes_where", &[], &NOTES_WHERE);
 /// the cores — and no help of the thread of the launch, the preparation is played by the waited
 /// worker, at its class (`standard`, where the class reads back): the start of the scheduler
 /// returns once the first take of the waited worker ended, that worker counted free
-/// (`ordonnanceur.md` amendment 60), and a worker of service never takes a waited token while a
+/// (`ordonnanceur.md` amendment 62), and a worker of service never takes a waited token while a
 /// waited worker is free (amendment 56 point 3). The worker of service is held before it poses
-/// its class until the preparation ran (amendment 60): it never searches while the waited worker
+/// its class until the preparation ran (amendment 62): it never searches while the waited worker
 /// takes the token, the instant that worker reads busy (T1 to T3), when a worker of service that
 /// searched could take it. The test no longer waits for it to sleep, which a machine under load
 /// never gave the worker posed `idle`, kept runnable in its pose of class from its birth (seen

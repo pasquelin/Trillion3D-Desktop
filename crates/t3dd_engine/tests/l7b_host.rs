@@ -2389,7 +2389,7 @@ fn a_project_setting_saved_under_load_answers() {
 /// measure (`ordonnanceur.md` amendment 38 point 4): its writing waits for a worker of service at
 /// `idle`, which a machine under a load without bound keeps off the cores without bound — seen
 /// under two whole runs of the checks, the four workers of service runnable at the priority of
-/// the background, in their pose of `idle`, for 600 s (amendment 60).
+/// the background, in their pose of `idle`, for 600 s (amendment 62).
 #[test]
 #[ignore = "a measure, run by hand under its bounded load: cargo test -p t3dd_engine --test l7b_host -- --ignored --exact a_project_setting_saved_under_load_answers_without_waited_worker"]
 fn a_project_setting_saved_under_load_answers_without_waited_worker() {
@@ -2587,10 +2587,10 @@ fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
 /// A person waits for the launch: its preparation is posted `interactive`, taken by the waited
 /// worker, at its class, or by the thread of the launch that helps — never by the worker of
 /// service at `idle`, which a loaded system keeps off the cores (`ordonnanceur.md` amendments 56
-/// and 60, `core.md` amendment 58). Which of the two takes it is not decided: the thread of the
+/// and 62, `core.md` amendment 58). Which of the two takes it is not decided: the thread of the
 /// launch takes the waited shelf when no waited worker is free (amendment 56 point 3 (b)) — past
 /// the bound of the start, or in the instant the waited worker, woken by the post, has its count
-/// given back (T1) before its take (T3) —; seen once in a whole suite under load (amendment 60).
+/// given back (T1) before its take (T3) —; seen once in a whole suite under load (amendment 62).
 /// The waited worker alone is proved by `a_launch_is_prepared_by_the_waited_worker_at_its_class`
 /// (`t3dd_module`), without the help. Fault seen failing: the help of the thread of the launch
 /// taken off and the preparation posted `normal` — it ran on the worker of service.

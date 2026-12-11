@@ -1425,7 +1425,7 @@ fn run_waited_turns(
         let found = take_as_waited(shared);
         // Come into its turns once its first take ended — counted free again when it found
         // nothing, never in the instant of T1 —: counted once, then the start that waits for it
-        // is told (amendments 56 and 60).
+        // is told (amendments 56 and 62).
         if !turns.waited_entered {
             turns.waited_entered = true;
             shared.waited_entered.fetch_add(1, Ordering::AcqRel);
@@ -1877,7 +1877,7 @@ pub(super) mod tests {
     /// worst under 24 loops of `yes` (load 131 to 140, ten runs of
     /// `a_refused_raise_is_said_once_and_counted`, two past 60 s), taken about three times. Its
     /// uses: that test, whose growth runs on a task of service at `idle`, and `hold_at_point`,
-    /// whose holds outlast every wait of a test (`ordonnanceur.md` amendment 60 point 8).
+    /// whose holds outlast every wait of a test (`ordonnanceur.md` amendment 62 point 8).
     pub(crate) const IDLE_TASK_BOUND: Duration = Duration::from_secs(300);
 
     static RELEASE: AtomicBool = AtomicBool::new(false);
@@ -4358,7 +4358,7 @@ mod waited_tests {
     }
 
     /// (z) The start of the scheduler returns once the first take of its waited worker ended,
-    /// that worker counted free again (amendment 60, which precises amendment 56 point 6 (b)): the
+    /// that worker counted free again (amendment 62, which precises amendment 56 point 6 (b)): the
     /// first waited work posted after the start finds it free, never in the instant its take has
     /// its count given back (T1), when a post wakes a sleeper of service and an attached thread
     /// that helps takes it. The waited worker held `LATE_BIRTH` in its takes, between T1 and T3,
@@ -4386,7 +4386,7 @@ mod waited_tests {
     /// the waited steps: once it ran there, the worker of service searched past the waited tokens
     /// and left them. Fault seen failing: a worker of service that takes the waited tokens beyond
     /// the free waited workers — it plays them at its low class, and holds a place of the cap
-    /// there. Never `idle` (amendment 60): under a load of 200 to 260, the one worker of service
+    /// there. Never `idle` (amendment 62): under a load of 200 to 260, the one worker of service
     /// posed `idle` stayed runnable in its pose of class from its birth, never on a core, past
     /// `IDLE_TASK_BOUND` — the rule is the same for every class below the waited one. A failure
     /// says the state of the worker of service: `running` with no search is a machine that keeps
