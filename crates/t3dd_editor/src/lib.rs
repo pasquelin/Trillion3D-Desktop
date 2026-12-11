@@ -83,6 +83,10 @@ mod panes;
 // The picker of a colour, in a window of the editor of its own.
 #[cfg(target_os = "macos")]
 mod picker;
+// The copies between the bridge's readings of the buttons of a window and the plans of the
+// platform, which the test binary of the buttons of the bridge takes too.
+#[cfg(target_os = "macos")]
+mod plan_copy;
 #[cfg(target_os = "macos")]
 mod presenter;
 // The readout of the engine: the power left, in the header and the status bar.

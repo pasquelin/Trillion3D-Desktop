@@ -47,6 +47,12 @@ mod main_thread_runner;
 #[cfg(target_os = "macos")]
 mod fault_delay;
 
+/// The copies between the bridge's readings and the plans of `t3dd_platform`, written once in the
+/// editor, which hands the bridge the same real plans (`docs/design/gpu.md` amendment 53).
+#[cfg(target_os = "macos")]
+#[path = "../../t3dd_editor/src/plan_copy.rs"]
+mod plan_copy;
+
 #[cfg(target_os = "macos")]
 mod apple {
     use core::ffi::c_void;
@@ -63,18 +69,15 @@ mod apple {
     };
     use objc2_foundation::{NSPoint, NSProcessInfo, NSRect, NSSize};
     use t3dd_metal_bridge::{
-        BarRead, BarState, BarValues, BridgeError, ButtonsPlacement, ContentIn, FullScreenHead,
-        GiveBackOrder, GiveBackPlan, GiveBackRead, HeadAnswer, HeadBack, HeadGivenBack, HeadPlan,
-        HeadRead, HeadStep, HeadWrite, HeldBarRead, MainThreadMarker, PlaceNumbers, TitleBarPlace,
-        TitleBarPlan, TitleBarRead, TitleBarStep, TitleBarWrite, UnheldWhy, hold_full_screen_head,
-        leave_full_screen, place_system_buttons, read_menu_band, release_full_screen_head,
-        restore_system_buttons, show_full_screen_signs,
+        BarState, BridgeError, ButtonsPlacement, FullScreenHead, GiveBackOrder, GiveBackPlan,
+        GiveBackRead, HeadAnswer, HeadBack, HeadGivenBack, HeadPlan, HeadRead, HeadStep,
+        MainThreadMarker, PlaceNumbers, TitleBarPlace, TitleBarPlan, TitleBarRead, TitleBarStep,
+        TitleBarWrite, UnheldWhy, hold_full_screen_head, leave_full_screen, place_system_buttons,
+        read_menu_band, release_full_screen_head, restore_system_buttons, show_full_screen_signs,
     };
     use t3dd_platform::{
-        BarWindowReading, ButtonsOnRow, ContentPlace, DetachedBarReading, DetachedBarValues,
-        GiveBackReading, HeadDecision, HeadOnRow, HeadReadBack, HeadReading, HeldBarReading,
-        PlaceBack, PlaceKept, SystemButtonsRow, TitleBarDecision, TitleBarReading, TitleBarWriting,
-        bar_window_to_put_away, button_group,
+        ButtonsOnRow, HeadOnRow, PlaceBack, PlaceKept, SystemButtonsRow, bar_window_to_put_away,
+        button_group,
     };
     use winit::application::ApplicationHandler;
     use winit::dpi::LogicalSize;
@@ -89,6 +92,10 @@ mod apple {
 
     use super::fault_delay::FAULT_DELAY;
     use super::main_thread_runner::{self, Outcome, Ran, Test, check};
+    use super::plan_copy::{
+        give_back_reading, head_read_back, head_reading, head_step, title_bar_reading,
+        title_bar_step, title_bar_write,
+    };
     use t3dd_math::Rect;
 
     /// The row of the header of the editor, comfortable density: 40 points under a gutter of 6,
@@ -396,22 +403,6 @@ mod apple {
         }
     }
 
-    fn reading(read: &TitleBarRead) -> TitleBarReading {
-        TitleBarReading {
-            window_pt: read.window_pt,
-            container_pt: read.container_pt,
-            container_in_frame_pt: read.container_in_frame_pt,
-            buttons_pt: read.buttons_pt,
-        }
-    }
-
-    fn writing(write: TitleBarWriting) -> TitleBarWrite {
-        TitleBarWrite {
-            container_pt: write.container_pt,
-            origins_pt: write.origins_pt,
-        }
-    }
-
     impl TitleBarPlan for RealPlan {
         fn judge_alone(&mut self) -> bool {
             match self {
@@ -421,49 +412,36 @@ mod apple {
         }
 
         fn first(&mut self, read: &TitleBarRead, kept: Option<&PlaceNumbers>) -> TitleBarStep {
-            let read = reading(read);
+            let read = title_bar_reading(read);
             let kept = kept.map(|kept| PlaceKept {
                 height_pt: kept.height_pt,
                 from_right: kept.from_right,
                 offsets_pt: kept.offsets_pt,
             });
-            let decision = match self {
+            title_bar_step(match self {
                 RealPlan::Row(plan) => plan.first(&read),
                 RealPlan::Back(plan) => plan.first(&read, kept.as_ref()),
-            };
-            match decision {
-                TitleBarDecision::Refused => TitleBarStep::Refused,
-                TitleBarDecision::OtherForm => TitleBarStep::OtherForm,
-                TitleBarDecision::Keep => TitleBarStep::Keep,
-                TitleBarDecision::Write { write, before } => TitleBarStep::Write {
-                    write: writing(write),
-                    before: PlaceNumbers {
-                        height_pt: before.height_pt,
-                        from_right: before.from_right,
-                        offsets_pt: before.offsets_pt,
-                    },
-                },
-            }
+            })
         }
 
         fn holds(&mut self, back: &TitleBarRead) -> bool {
             match self {
-                RealPlan::Row(plan) => plan.holds(&reading(back)),
-                RealPlan::Back(plan) => plan.holds(&reading(back)),
+                RealPlan::Row(plan) => plan.holds(&title_bar_reading(back)),
+                RealPlan::Back(plan) => plan.holds(&title_bar_reading(back)),
             }
         }
 
         fn put_back(&mut self, now: &TitleBarRead) -> TitleBarWrite {
-            writing(match self {
-                RealPlan::Row(plan) => plan.put_back(&reading(now)),
-                RealPlan::Back(plan) => plan.put_back(&reading(now)),
+            title_bar_write(match self {
+                RealPlan::Row(plan) => plan.put_back(&title_bar_reading(now)),
+                RealPlan::Back(plan) => plan.put_back(&title_bar_reading(now)),
             })
         }
 
         fn as_before(&mut self, back: &TitleBarRead) -> bool {
             match self {
-                RealPlan::Row(plan) => plan.as_before(&reading(back)),
-                RealPlan::Back(plan) => plan.as_before(&reading(back)),
+                RealPlan::Row(plan) => plan.as_before(&title_bar_reading(back)),
+                RealPlan::Back(plan) => plan.as_before(&title_bar_reading(back)),
             }
         }
     }
@@ -480,71 +458,17 @@ mod apple {
         }
     }
 
-    fn bar_values(values: BarValues) -> DetachedBarValues {
-        DetachedBarValues {
-            hidden: values.hidden,
-            ignores_mouse: values.ignores_mouse,
-        }
-    }
-
-    fn bar_values_back(values: DetachedBarValues) -> BarValues {
-        BarValues {
-            hidden: values.hidden,
-            ignores_mouse: values.ignores_mouse,
-        }
-    }
-
     impl HeadPlan for RealHead {
         fn judge_alone(&mut self) -> bool {
             self.0.judge_alone()
         }
 
         fn first(&mut self, read: &HeadRead) -> HeadStep {
-            let reading = HeadReading {
-                window_pt: read.window_pt,
-                system_buttons_pt: read.system_buttons_pt,
-                buttons_pt: read.buttons_pt,
-                made: read.made,
-                minimise_enabled: read.minimise_enabled,
-                covered: read.covered,
-                bar: match read.bar {
-                    BarRead::Guarded(values) => DetachedBarReading::Guarded(bar_values(values)),
-                    BarRead::NotFound => DetachedBarReading::NotFound,
-                    BarRead::InWindow => DetachedBarReading::InWindow,
-                },
-                held_bar: match read.held_bar {
-                    HeldBarRead::None => HeldBarReading::None,
-                    HeldBarRead::Held {
-                        same_window,
-                        same_content,
-                        kept,
-                    } => HeldBarReading::Held {
-                        same_window,
-                        same_content,
-                        kept: bar_values(kept),
-                    },
-                },
-            };
-            match self.0.first(&reading) {
-                HeadDecision::Refused => HeadStep::Refused,
-                HeadDecision::NoSystemGap => HeadStep::Unheld(UnheldWhy::NoSystemGap),
-                HeadDecision::Keep => HeadStep::Keep,
-                HeadDecision::Write(write) => HeadStep::Write(HeadWrite {
-                    origins_pt: write.origins_pt,
-                    raise: write.raise,
-                    grey_minimise: write.grey_minimise,
-                    hide_bar: write.hide_bar,
-                    keep_bar: write.keep_bar.map(bar_values_back),
-                    give_back_held: write.give_back_held,
-                }),
-            }
+            head_step(self.0.first(&head_reading(read)))
         }
 
         fn holds(&mut self, back: &HeadBack) -> bool {
-            self.0.holds(&HeadReadBack {
-                buttons_pt: back.buttons_pt,
-                covered: back.covered,
-            })
+            self.0.holds(&head_read_back(back))
         }
     }
 
@@ -571,23 +495,11 @@ mod apple {
     impl GiveBackPlan for RealGiveBack {
         fn order(&mut self, read: &GiveBackRead) -> GiveBackOrder {
             self.read = Some(*read);
-            let reading = GiveBackReading {
-                our_window: read.our_window,
-                full_screen: read.full_screen,
-                bar_window: BarWindowReading {
-                    exists: read.bar_window.exists,
-                    ours: read.bar_window.ours,
-                    on_screen: read.bar_window.on_screen,
-                },
-                content_in: match read.content_in {
-                    ContentIn::Gone => ContentPlace::Gone,
-                    ContentIn::OurWindow => ContentPlace::OurWindow,
-                    ContentIn::BarWindow => ContentPlace::BarWindow,
-                    ContentIn::Another { on_screen } => ContentPlace::Another { on_screen },
-                },
-            };
             GiveBackOrder {
-                put_away_bar_window: bar_window_to_put_away(&reading, self.exit_finished),
+                put_away_bar_window: bar_window_to_put_away(
+                    &give_back_reading(read),
+                    self.exit_finished,
+                ),
             }
         }
     }

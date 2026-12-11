@@ -27,23 +27,25 @@ use std::time::{Duration, Instant};
 use raw_window_handle::{HasWindowHandle, WindowHandle};
 use t3dd_math::{RECT_PARTS, RectPt};
 use t3dd_metal_bridge::{
-    BarRead, BarState, BarValues, ButtonsPlacement, ContentIn, FullScreenHead, GiveBackOrder,
-    GiveBackPlan, GiveBackRead, HeadAnswer, HeadBack, HeadGivenBack, HeadPlan, HeadRead, HeadStep,
-    HeadWrite, HeldBarRead, MainThreadMarker, MenuBand, PlaceNumbers, TitleBarPlan, TitleBarRead,
-    TitleBarStep, TitleBarWrite, UnheldWhy, hold_full_screen_head, leave_full_screen, main_thread,
-    place_system_buttons, read_menu_band, release_full_screen_head, show_full_screen_signs,
+    BarState, ButtonsPlacement, FullScreenHead, GiveBackOrder, GiveBackPlan, GiveBackRead,
+    HeadAnswer, HeadBack, HeadGivenBack, HeadPlan, HeadRead, HeadStep, MainThreadMarker, MenuBand,
+    PlaceNumbers, TitleBarPlan, TitleBarRead, TitleBarStep, TitleBarWrite, UnheldWhy,
+    hold_full_screen_head, leave_full_screen, main_thread, place_system_buttons, read_menu_band,
+    release_full_screen_head, show_full_screen_signs,
 };
 use t3dd_platform::{
-    BarWindowReading, ButtonsOnRow, ContentPlace, DetachedBarReading, DetachedBarValues,
-    GiveBackReading, HeadDecision, HeadOnRow, HeadReadBack, HeadReading, HeldBarReading,
-    MenuBandReading, ReservedBand, SystemButtonsRow, TitleBarDecision, TitleBarReading,
-    TitleBarWriting, bar_window_to_put_away, button_group, reserved_menu_band,
+    ButtonsOnRow, HeadOnRow, MenuBandReading, ReservedBand, SystemButtonsRow,
+    bar_window_to_put_away, button_group, reserved_menu_band,
 };
 use winit::event::WindowEvent;
 use winit::platform::macos::MonitorHandleExtMacOS;
 use winit::window::Window;
 
 use crate::events_log::EventsLog;
+use crate::plan_copy::{
+    give_back_reading, head_read_back, head_reading, head_step, title_bar_reading, title_bar_step,
+    title_bar_write,
+};
 use crate::theme;
 
 /// The row the buttons are centred in at `scale` pixels to the point, in points from the window's
@@ -78,24 +80,6 @@ pub(crate) fn even_left(
 /// it allocates nothing.
 struct RowPlan(ButtonsOnRow);
 
-/// The bridge's reading of a title bar, copied for the plan.
-fn title_bar_reading(read: &TitleBarRead) -> TitleBarReading {
-    TitleBarReading {
-        window_pt: read.window_pt,
-        container_pt: read.container_pt,
-        container_in_frame_pt: read.container_in_frame_pt,
-        buttons_pt: read.buttons_pt,
-    }
-}
-
-/// The plan's writing of a title bar, copied for the bridge.
-fn title_bar_write(write: TitleBarWriting) -> TitleBarWrite {
-    TitleBarWrite {
-        container_pt: write.container_pt,
-        origins_pt: write.origins_pt,
-    }
-}
-
 impl TitleBarPlan for RowPlan {
     fn judge_alone(&mut self) -> bool {
         self.0.judge_alone()
@@ -104,19 +88,7 @@ impl TitleBarPlan for RowPlan {
     /// A placement on a row puts back no place kept: `kept` is given to a putting back alone, and
     /// the editor never asks one.
     fn first(&mut self, read: &TitleBarRead, _kept: Option<&PlaceNumbers>) -> TitleBarStep {
-        match self.0.first(&title_bar_reading(read)) {
-            TitleBarDecision::Refused => TitleBarStep::Refused,
-            TitleBarDecision::OtherForm => TitleBarStep::OtherForm,
-            TitleBarDecision::Keep => TitleBarStep::Keep,
-            TitleBarDecision::Write { write, before } => TitleBarStep::Write {
-                write: title_bar_write(write),
-                before: PlaceNumbers {
-                    height_pt: before.height_pt,
-                    from_right: before.from_right,
-                    offsets_pt: before.offsets_pt,
-                },
-            },
-        }
+        title_bar_step(self.0.first(&title_bar_reading(read)))
     }
 
     fn holds(&mut self, back: &TitleBarRead) -> bool {
@@ -137,73 +109,17 @@ impl TitleBarPlan for RowPlan {
 /// computed (16.16 (c)). Made on the stack before each call: it allocates nothing.
 struct HeadRowPlan(HeadOnRow);
 
-/// The bridge's values of the detached bar, copied for the plan.
-fn bar_values(values: BarValues) -> DetachedBarValues {
-    DetachedBarValues {
-        hidden: values.hidden,
-        ignores_mouse: values.ignores_mouse,
-    }
-}
-
-/// The plan's values of the detached bar, copied for the bridge.
-fn bar_values_back(values: DetachedBarValues) -> BarValues {
-    BarValues {
-        hidden: values.hidden,
-        ignores_mouse: values.ignores_mouse,
-    }
-}
-
 impl HeadPlan for HeadRowPlan {
     fn judge_alone(&mut self) -> bool {
         self.0.judge_alone()
     }
 
     fn first(&mut self, read: &HeadRead) -> HeadStep {
-        let reading = HeadReading {
-            window_pt: read.window_pt,
-            system_buttons_pt: read.system_buttons_pt,
-            buttons_pt: read.buttons_pt,
-            made: read.made,
-            minimise_enabled: read.minimise_enabled,
-            covered: read.covered,
-            bar: match read.bar {
-                BarRead::Guarded(values) => DetachedBarReading::Guarded(bar_values(values)),
-                BarRead::NotFound => DetachedBarReading::NotFound,
-                BarRead::InWindow => DetachedBarReading::InWindow,
-            },
-            held_bar: match read.held_bar {
-                HeldBarRead::None => HeldBarReading::None,
-                HeldBarRead::Held {
-                    same_window,
-                    same_content,
-                    kept,
-                } => HeldBarReading::Held {
-                    same_window,
-                    same_content,
-                    kept: bar_values(kept),
-                },
-            },
-        };
-        match self.0.first(&reading) {
-            HeadDecision::Refused => HeadStep::Refused,
-            HeadDecision::NoSystemGap => HeadStep::Unheld(UnheldWhy::NoSystemGap),
-            HeadDecision::Keep => HeadStep::Keep,
-            HeadDecision::Write(write) => HeadStep::Write(HeadWrite {
-                origins_pt: write.origins_pt,
-                raise: write.raise,
-                grey_minimise: write.grey_minimise,
-                hide_bar: write.hide_bar,
-                keep_bar: write.keep_bar.map(bar_values_back),
-                give_back_held: write.give_back_held,
-            }),
-        }
+        head_step(self.0.first(&head_reading(read)))
     }
 
     fn holds(&mut self, back: &HeadBack) -> bool {
-        self.0.holds(&HeadReadBack {
-            buttons_pt: back.buttons_pt,
-            covered: back.covered,
-        })
+        self.0.holds(&head_read_back(back))
     }
 }
 
@@ -1056,25 +972,6 @@ struct ExitPlan {
     exit_finished: bool,
 }
 
-/// The bridge's reading at the giving back, copied for the engine's choice: nothing decided.
-fn give_back_reading(read: &GiveBackRead) -> GiveBackReading {
-    GiveBackReading {
-        our_window: read.our_window,
-        full_screen: read.full_screen,
-        bar_window: BarWindowReading {
-            exists: read.bar_window.exists,
-            ours: read.bar_window.ours,
-            on_screen: read.bar_window.on_screen,
-        },
-        content_in: match read.content_in {
-            ContentIn::Gone => ContentPlace::Gone,
-            ContentIn::OurWindow => ContentPlace::OurWindow,
-            ContentIn::BarWindow => ContentPlace::BarWindow,
-            ContentIn::Another { on_screen } => ContentPlace::Another { on_screen },
-        },
-    }
-}
-
 impl GiveBackPlan for ExitPlan {
     fn order(&mut self, read: &GiveBackRead) -> GiveBackOrder {
         GiveBackOrder {
@@ -1257,7 +1154,8 @@ impl SystemButtons {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use t3dd_platform::BandSource;
+    use t3dd_metal_bridge::{BarRead, BarValues, ContentIn, HeldBarRead};
+    use t3dd_platform::{BandSource, ContentPlace};
     use winit::dpi::{PhysicalPosition, PhysicalSize};
     use winit::event::DeviceId;
     use winit::window::Theme;

@@ -10,7 +10,9 @@ publish.workspace = true
 # surface; `tests/main_thread_runner.rs` is the runner of the two binaries without the harness,
 # included as a module by each; `tests/fault_delay.rs` is the bound of the waits of the tests,
 # included by `#[path]` by `tests/common.rs` and as a module by the binary of the buttons of a
-# window; none is a binary of its own.
+# window; none is a binary of its own. The binary of the buttons of a window also takes, by
+# `#[path]`, the copies between the bridge's readings and the plans of `t3dd_platform` the editor
+# writes once (`crates/t3dd_editor/src/plan_copy.rs`, docs/design/gpu.md amendment 53).
 autotests = false
 
 # Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
