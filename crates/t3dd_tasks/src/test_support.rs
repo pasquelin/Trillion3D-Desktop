@@ -3,9 +3,8 @@
 //! docs/design/ordonnanceur.md amendment 40 points 1 and 2, amendment 41 point 4; core.md
 //! amendment 39 point 1): the configuration and the scheduler of the tests, the scheduler without
 //! workers, the port of end that keeps what comes back, the exclusive node of a closure and the
-//! one that finishes (that one also raising a flag when dropped), the parallel nodes that do
-//! nothing, always panic or panic as they bind, a graph compiled, bound and installed, and the
-//! threads without the timekeeper, each written once.
+//! one that finishes, the parallel nodes that do nothing, always panic or panic as they bind, a
+//! graph compiled, bound and installed, and the threads without the timekeeper, each written once.
 //!
 //! Exception (1) of the rule, named by ordonnanceur.md amendment 40 point 1: the module is
 //! declared under `cfg(any(test, feature = "test-support"))` alone, and
