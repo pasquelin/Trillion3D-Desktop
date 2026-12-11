@@ -37,7 +37,7 @@ use crate::engine_settings::FollowBox;
 /// thread of its own scheduler (the demand H to core.md).
 pub(crate) const HOST_THREAD: &str = "t3dd-editor-engine-host";
 
-/// The topics the window follows: what an agent, a terminal or a file read again changes while it
+/// Fixed (structure): the topics the window follows: what an agent, a terminal or a file read again changes while it
 /// is open.
 pub(crate) const FOLLOWED_TOPICS: [&str; 3] = [
     "setting.changed",
@@ -397,6 +397,10 @@ mod test_mail {
 
     use t3dd_command::{Envelope, SourceId};
 
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of an answer moves from the outbound queue to its window, never copied"
+    )]
     static KEPT: Mutex<Vec<Box<Envelope>>> = Mutex::new(Vec::new());
 
     /// Keeps `envelope` for its source.

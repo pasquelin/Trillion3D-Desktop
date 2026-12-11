@@ -85,7 +85,7 @@ pub(crate) fn carried_sets() -> Result<Vec<&'static SettingSetDecl>, String> {
     Ok(sets)
 }
 
-/// The modules whose settings the host of the editor puts in force: the registry's own, the
+/// Fixed (structure): the modules whose settings the host of the editor puts in force: the registry's own, the
 /// scheduler's, the engine's (its foundation, its memory, its commands), the editor's and the
 /// controls'. The settings of every other module are carried for their declarations alone (the
 /// world, the conductor, the scene, the modules declared and never run): a value written changes
@@ -1018,7 +1018,7 @@ pub(crate) struct FollowedSets {
 impl FollowedSets {
     /// Puts the copy `values` of the set of rank `rank` in [`FOLLOWED`].
     fn put(&mut self, rank: usize, values: &(dyn Any + Send + Sync)) {
-        let every: [&mut dyn Follow; 25] = [
+        let every: [&mut dyn Follow; _] = [
             &mut self.editor,
             &mut self.history,
             &mut self.readout,

@@ -976,6 +976,39 @@ vaut que pour des lectures répétées.
 `commandes.md` 71 dans le moteur (l'hôte sans piste d'abord, `conducteur-rangeur` ensuite), puis L1 tel
 que le §14 le dit, avec les points 3 à 10.
 
+### Amendement 2 — ce que le code de L1 a fixé (2026-12-11, BROUILLON)
+
+**Statut : brouillon, à valider par l'agent qui conduit (DEC-233).** Écrit par l'implémenteur de L1
+(branche `lot/editeur-reglages-L1`, `develop` fusionné à `e37d86900`). Aucune promesse n'est retirée
+(DEC-264), aucun `unsafe`, aucun réglage neuf hors de celui de l'amendement 1 point 5.
+
+| # | Point | Raison |
+|---|-------|--------|
+| 1 | **Les lignes d'exemple gardent une commande, à elles seules : `preview.sample.set` et `preview.sample.clear`** (renommées `editor.sample.*` au pas 2). Elles refusent le nom d'un réglage du moteur (`preview.setting_unknown`, avec l'aide « écrit par `setting.set` ») et celui d'une ligne qui montre un réglage. Le code `preview.setting_fixed` et ses mots disparaissent : aucune commande de l'éditeur n'écrit plus un réglage. | Le §9 retire `preview.setting.set` et `.clear`, mais les 59 lignes d'exemple (DEC-266, §3.1) s'écrivaient par elles. Sans commande, ces lignes n'auraient plus d'action nommée (EX-5). |
+| 2 | **Le lien de la fenêtre vit à côté de la session**, dans la boucle de l'éditeur (`Running::host_link`), jamais dans la session. `EngineSettings` garde les appels à envoyer, puis les envoie au prochain regard du lien, dans le même tour de boucle (`serve`). | Une source d'appels (`CallSource`) n'est pas `Sync`, et la session doit l'être (`WorldRead`). |
+| 3 | **Les noms des choix d'une liste sont gardés une fois pour la vie du programme** (`interned`, quelques centaines de mots courts, pris à l'ouverture de la fenêtre). | Le composant `Select` prend des `&'static str`. **Demande au lot des composants (L2b)** : une liste qui prend des mots possédés. Elle tenue, cette table disparaît. |
+| 4 | **Ce qui démarre en parallèle de l'hôte.** La boucle, le journal des événements, le lancement de l'application du système, et les polices : celles-ci sont lues sur la police de la ligne de commande et les valeurs déclarées, puis refaites seulement quand l'hôte en donne d'autres. La fenêtre du système et la carte graphique s'ouvrent, elles, après la jonction : elles lisent la taille et l'état de la fenêtre dans les réglages. | Ouvrir la fenêtre avant de connaître sa taille la ferait changer à la première image. Le coût se mesure au banc L10 (scénario « ouverture »). |
+| 5 | **Un réglage de l'éditeur `reload(host)`** (`editor.present.*`, la fenêtre, la police) : la ligne montre la valeur écrite ; l'éditeur garde celle de son démarrage jusqu'au prochain lancement. | La copie privée l'appliquait aussitôt, contre sa propre déclaration. L3 montre les deux valeurs (§3.5). |
+| 6 | **Ce que l'hôte de l'éditeur met en vigueur** : les réglages des modules `setting`, `task` et `engine` (le socle, la mémoire, les commandes), plus ceux de l'éditeur et des contrôles. Ceux du monde, du conducteur, de la scène et des modules déclarés restent grisés, avec la phrase « pas encore appliqué ». | L'hôte sans piste n'a ni monde, ni conducteur, ni module en marche. |
+| 7 | **La catégorie d'un réglage de l'éditeur ou des contrôles** se lit dans leurs propres déclarations, pas dans le registre. | Le schéma ne porte pas encore les catégories (demande B). |
+| 8 | **Les essais.** Un hôte par programme d'essais (`test_kit.rs`), pris par un essai à la fois. L'essai rend sa séance propre en sortant : son lien efface ce qu'il a écrit, puis attend une lecture de garde. Les réponses d'une seconde fenêtre (l'agent) lui sont gardées. Un délai d'essai du suiveur (`FOLLOW_DELAY_MS`) fait un hôte lent pour `the_window_never_waits_for_an_answer`. | Un seul hôte par processus ; une seule file de sortie. |
+| 9 | **`a_settings_drag_allocates_nothing_per_value` part avec le pas 1b.** Celui-ci n'est pas fusionné (§6). | §14 : « ici si le pas 1b est déjà fusionné, sinon au pas 1b ». |
+| 10 | **Le coût de l'ouverture de la fenêtre** : un schéma de 884 811 octets pour 1 021 réglages, lu une fois par `serde_json`, puis les pages de `setting.list`. Une lecture d'événements alloue sa page (`EventsRead`), à un réveil, jamais à une image. Une réponse scalaire n'alloue rien (essai). | Chiffres lus sur l'hôte des essais, le 2026-12-11, au commit de ce lot. Ce ne sont pas des mesures de banc. |
+
+**Technique de démarrage et de jonction (DEC-313 ; l'implémenteur n'avait pas le web, à vérifier par
+le relecteur).** Retenu :
+- un fil nommé de la bibliothèque standard (`std::thread::Builder::name`), démarré avant la boucle ;
+- une jonction par canal, `mpsc::Receiver::recv_timeout`, bornée par le réglage ;
+- le réveil par `EventLoopProxy::send_event`, sous un permis atomique (amendement 1 point 9).
+
+Écartés :
+- `std::thread::scope` : l'hôte vit plus longtemps que la fonction qui le démarre ;
+- `OnceLock::wait` : il n'a pas de borne de temps ;
+- une tâche asynchrone : aucun exécuteur dans l'éditeur.
+
+Sources connues : la documentation de la bibliothèque standard de Rust (`std::thread`,
+`std::sync::mpsc`, `std::sync::OnceLock`) et celle de `winit` 0.30 (`EventLoopProxy`).
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
