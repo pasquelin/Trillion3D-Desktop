@@ -188,9 +188,14 @@ fn main() {
     std::process::exit(apple::run());
     #[cfg(not(all(debug_assertions, target_os = "macos")))]
     {
-        println!(
-            "test {NAME} ... skipped: it runs only on the systems of Apple, with the debug assertions"
-        );
-        println!("test result: ok. 0 passed; 1 skipped");
+        // As the standard harness: nothing under `--list`, nor under `--ignored` alone.
+        let given: Vec<String> = std::env::args().collect();
+        let asked = |flag: &str| given.iter().any(|argument| argument == flag);
+        if !asked("--list") && (!asked("--ignored") || asked("--include-ignored")) {
+            println!(
+                "test {NAME} ... skipped: it runs only on the systems of Apple, with the debug assertions"
+            );
+            println!("test result: ok. 0 passed; 1 skipped");
+        }
     }
 }
