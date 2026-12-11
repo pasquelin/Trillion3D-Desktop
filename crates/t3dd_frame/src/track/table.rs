@@ -160,7 +160,8 @@ impl TrackTable {
         );
         Self {
             tracks: Vec::with_capacity(initial),
-            reserved: Vec::new(),
+            // A place reserved per place of the table at most (`reserve_places_room`).
+            reserved: Vec::with_capacity(initial),
             live: 0,
             limit,
             groups: Vec::new(),
@@ -238,6 +239,14 @@ impl TrackTable {
             let _ = self.reserved.swap_remove(at);
             self.live -= 1;
         }
+    }
+
+    /// Gives the list of the places reserved for tracks being born the room of every place of the
+    /// table, so that a reservation at the departure of a lot of service (`reserve`) allocates
+    /// nothing: called off the steady state, as the table grows.
+    pub(crate) fn reserve_places_room(&mut self) {
+        let room = self.tracks.capacity().saturating_sub(self.reserved.len());
+        self.reserved.reserve_exact(room);
     }
 
     /// Removes the track `id`; its group, if any, is dissolved, and the other tracks of

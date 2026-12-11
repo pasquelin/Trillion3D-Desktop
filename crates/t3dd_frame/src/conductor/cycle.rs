@@ -2315,6 +2315,8 @@ impl FrameConductor {
         reserve_total(&mut self.reloaded, reloads_for(tracks));
         // The tracks removed whose values node S2 takes out: never more than the table holds.
         reserve_total(&mut self.removed, tracks);
+        // The places reserved for tracks being born: never more than the table holds.
+        self.tracks.reserve_places_room();
         self.slots_target = self.image_slots();
         if let Some(load) = self.main_load.as_deref_mut() {
             load.reserve_for(self.owners_target, tracks);
@@ -3928,8 +3930,16 @@ impl FrameConductor {
         }
         if let Some(lot) = track_lot(&mut entry.carrier) {
             // Its calls are refused from now on; those it holds are answered with its world, off
-            // this thread (`Departed`).
-            lot.boundary.refuse_calls(track);
+            // this thread (`Departed`). A table found already closed in its generation is said:
+            // nothing else closes it.
+            if lot.boundary.is_open() && !lot.boundary.refuse_calls(track) {
+                t3dd_journal::journal!(
+                    warn,
+                    "frame",
+                    "the table of the commands of the track {} removed was not open in its generation",
+                    track
+                );
+            }
             // Its list of returns goes as a stage's does (`detach_stage`): what it holds to the
             // next lot of service, and a spare one less.
             count_change(&mut self.returns_over_half, lot.returns.over_half(), false);
