@@ -41,8 +41,9 @@
 //! | `T3DD_TRILLION3D_MOTOR` | `Trillion3D-Motor` beside the main working tree | the repository of Trillion3D |
 
 use bench_runner::{
-    Bench, Context, CpuLevel, PINNED_RELEASE, Stop, git, machine_cpu, noise_gap, noise_rule_text,
-    noise_threshold, output_of, quantile, recorded_versions, setting_text, text_in, whole_setting,
+    Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, Stop, git, machine_cpu, noise_gap,
+    noise_rule_text, noise_threshold, quantile, recorded_versions, setting_text, text_in,
+    whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -174,6 +175,9 @@ struct PrepMaths {
     package: PackageState,
     versions: Value,
     toolchain: Value,
+    /// Each variant built, by name, and its build as a line that runs again from the root: built
+    /// for the host and at the level read in the build.
+    replays: Vec<(&'static str, String)>,
 }
 
 fn main() -> ExitCode {
@@ -183,6 +187,15 @@ fn main() -> ExitCode {
 impl PrepMaths {
     fn params(&self) -> Result<&Params, Stop> {
         bench_runner::read_before(&self.params)
+    }
+
+    /// The build of `variant` as a line that runs again, kept by the build.
+    fn replay(&self, variant: &Variant) -> Result<&str, Stop> {
+        self.replays
+            .iter()
+            .find(|(name, _)| *name == variant.name)
+            .map(|(_, line)| line.as_str())
+            .ok_or_else(|| Stop::Failed(format!("the variant {} was not built", variant.name)))
     }
 
     fn package_state(motor: &Path) -> Result<PackageState, Stop> {
@@ -357,19 +370,15 @@ fn output_of_loops(loops: Option<&[&str]>) -> &'static str {
     }
 }
 
-/// The arguments of the build of `variant`, run in the folder of the loops.
-fn build_args(variant: &Variant) -> Vec<String> {
+/// The arguments of the build of `variant` at `cpu`, its level read on this machine, for the
+/// host read, run in the folder of the loops.
+fn build_args(variant: &Variant, cpu: &CpuLevel) -> Vec<String> {
     bench_runner::release_build_args_with(
         &bench_runner::back_to_root(KERNELS, &format!("{BUILD_FOLDER}/{}", variant.name)),
-        bench_runner::named_level_config(variant.cpu),
+        cpu.rustflags_config(),
         &PINNED_RELEASE,
         variant.features,
     )
-}
-
-/// The build of `variant`, as a line that runs again from the root of the repository.
-fn replay_build(variant: &Variant) -> String {
-    bench_runner::replay_in(KERNELS, build_args(variant))
 }
 
 fn program(root: &Path, variant: &Variant) -> PathBuf {
@@ -380,15 +389,16 @@ fn program(root: &Path, variant: &Variant) -> PathBuf {
 }
 
 /// Whether the build of `variant` is the one asked for, from what it says it was compiled for
-/// (`--describe`): at `cpu`, the level of the variant, its extensions on exactly as the compiler
-/// sets them there, no debug assertions (`CpuLevel::check_release_described`, DEC-148); its
-/// options as asked.
-fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> bool {
-    cpu.check_release_described(compiled).is_ok()
-        && bench_runner::describes(
-            compiled,
-            &json!({ "glam_scalar_math": !variant.features.is_empty() }),
-        )
+/// (`--describe`), or why not: at `cpu`, the level of the variant, its extensions on exactly as
+/// the compiler sets them there, no debug assertions (`CpuLevel::check_release_described`,
+/// DEC-148); its options as asked.
+fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> Result<(), String> {
+    cpu.check_release_described(compiled)?;
+    let options = json!({ "glam_scalar_math": !variant.features.is_empty() });
+    if !bench_runner::describes(compiled, &options) {
+        return Err(format!("its options are not {options}"));
+    }
+    Ok(())
 }
 
 impl Bench for PrepMaths {
@@ -467,37 +477,46 @@ impl Bench for PrepMaths {
             "serde_json",
         ];
         self.versions = json!(recorded_versions(&kernels, &wanted)?);
+        // The machine, read by the compiler once (its `rustc -vV` is the toolchain's); each
+        // level the variants name read on it once, never assumed, before any build: a level the
+        // machine cannot run is refused before a build is spent.
+        let machine = machine_cpu(&kernels).map_err(Stop::Failed)?;
         self.toolchain = json!({
-            "rustc": text_in(&kernels, "rustc", &["-vV"]).map_err(Stop::Failed)?,
+            "rustc": machine.version,
             "cargo": text_in(&kernels, "cargo", &["-V"]).map_err(Stop::Failed)?,
         });
-        // The machine, read by the compiler once; the level of each variant read on it, never
-        // assumed.
-        let machine = machine_cpu(&kernels).map_err(Stop::Failed)?;
-        for &variant in &self.params()?.variants {
-            let cpu = machine.named(&kernels, variant.cpu).map_err(Stop::Failed)?;
-            eprintln!("prep-maths: building {}", variant.name);
-            let _seconds = bench_runner::logged_cargo(
-                &kernels,
-                &build_args(variant),
-                &context.raw.join(format!("build-{}.log", variant.name)),
-                &format!("the build of {}", variant.name),
-            )?;
-            let described = output_of(
-                "prep-maths-kernels",
-                Command::new(program(root, variant)).arg("--describe"),
-            )
-            .map_err(Stop::Failed)?;
-            let compiled: Value =
-                serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
-            if !built_as_asked(&cpu, variant, &compiled) {
-                return Err(Stop::Failed(format!(
-                    "the build of {} is not the one asked for (level {}, options '{}', no debug \
-                     assertions): it was compiled for {compiled}",
-                    variant.name, variant.cpu, variant.features
-                )));
-            }
+        let variants = &self.params()?.variants;
+        let (mut levels, mut rank_of): (Vec<CpuLevel>, Vec<usize>) = (Vec::new(), Vec::new());
+        for variant in variants {
+            let rank = match levels.iter().position(|level| level.level == variant.cpu) {
+                Some(rank) => rank,
+                None => {
+                    levels.push(machine.named(&kernels, variant.cpu).map_err(Stop::Failed)?);
+                    levels.len() - 1
+                }
+            };
+            rank_of.push(rank);
         }
+        let mut replays = Vec::new();
+        for (&variant, &rank) in variants.iter().zip(&rank_of) {
+            let cpu = &levels[rank];
+            eprintln!("prep-maths: building {}", variant.name);
+            let args = build_args(variant, cpu);
+            CheckedBuild {
+                folder: &kernels,
+                args: &args,
+                log: &context.raw.join(format!("build-{}.log", variant.name)),
+                what: &format!(
+                    "the build of {} (level {}, options '{}')",
+                    variant.name, variant.cpu, variant.features
+                ),
+                program: &program(root, variant),
+                describe: &["--describe"],
+            }
+            .run(&|compiled| built_as_asked(cpu, variant, compiled))?;
+            replays.push((variant.name, bench_runner::replay_in(KERNELS, args)));
+        }
+        self.replays = replays;
         self.unchanged("during the build")
     }
 
@@ -588,16 +607,16 @@ impl Bench for PrepMaths {
         let variants: Vec<Value> = merged
             .into_iter()
             .map(|(v, result)| {
-                json!({
+                Ok(json!({
                     "name": v.name,
                     "cpu": v.cpu,
                     "features": v.features,
                     "timed": v.timed,
-                    "build": replay_build(v),
+                    "build": self.replay(v)?,
                     "result": result,
-                })
+                }))
             })
-            .collect();
+            .collect::<Result<_, Stop>>()?;
         Ok(json!({
             "trillion3d": {
                 "repository": SIBLING,
@@ -969,7 +988,7 @@ mod tests {
                 &["neon"]
             };
             let cpu = test_support::cpu_level("aarch64-apple-darwin", variant.cpu, "aarch64", on);
-            built_as_asked(&cpu, variant, compiled)
+            built_as_asked(&cpu, variant, compiled).is_ok()
         };
         let (m2, scalar, m1) = (&VARIANTS[0], &VARIANTS[1], &VARIANTS[2]);
         assert!(built_as_asked(m2, &compiled(true, false, false)));
@@ -1027,7 +1046,8 @@ mod tests {
             pinned_profile_mismatch(manifest, "release", &PINNED_RELEASE),
             None
         );
-        let args = build_args(&VARIANTS[0]);
+        let m2 = test_support::cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
+        let args = build_args(&VARIANTS[0], &m2);
         assert_eq!(
             args.iter().filter(|a| *a == "--config").count(),
             1 + PINNED_RELEASE.len()
@@ -1151,9 +1171,11 @@ mod tests {
 
     #[test]
     fn a_level_is_given_by_config_and_replays() {
-        let line = replay_build(&VARIANTS[2]);
+        // Built for the host read, never for a host written here.
+        let m1 = test_support::cpu_level("x86_64-unknown-linux-gnu", "apple-m1", "x86_64", &[]);
+        let line = bench_runner::replay_in(KERNELS, build_args(&VARIANTS[2], &m1));
         assert!(line.contains(
-            "--config 'target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m1\"]'"
+            "--config 'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=apple-m1\"]'"
         ));
         assert!(line.starts_with("(cd bench/prep-maths/kernels && cargo build"));
         assert!(!line.contains('<'));

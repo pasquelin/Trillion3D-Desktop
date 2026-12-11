@@ -35,7 +35,7 @@ mod rules;
 mod weight;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, PINNED_RELEASE, SplitMix64, Stop, machine_cpu, output_of,
+    Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, SplitMix64, Stop, named_level,
     recorded_versions, text_in,
 };
 use params::{PREFIX, Params, Run};
@@ -85,6 +85,9 @@ struct PrepOrdonnanceur {
     params: Option<Params>,
     versions: Value,
     toolchain: Value,
+    /// The build of the probe, as a line that runs again from the root: built for the host and
+    /// at the level read in the build.
+    probe_build: String,
     energy_at_build: Value,
 }
 
@@ -228,29 +231,18 @@ impl PrepOrdonnanceur {
     }
 }
 
-/// The arguments of the build of the probe, run in its folder.
-fn probe_build_args() -> Vec<String> {
+/// The arguments of the build of the probe at `cpu`, for the host read, run in its folder.
+fn probe_build_args(cpu: &CpuLevel) -> Vec<String> {
     bench_runner::release_build_args_with(
         &bench_runner::back_to_root(PROBE, PROBE_BUILD),
-        bench_runner::named_level_config(PROBE_CPU),
+        cpu.rustflags_config(),
         &PINNED_RELEASE,
         "",
     )
 }
 
-/// The build of the probe, as a line that runs again from the root of the repository.
-fn replay_probe_build() -> String {
-    bench_runner::replay_in(PROBE, probe_build_args())
-}
-
 fn probe_program(root: &Path) -> PathBuf {
     bench_runner::released_program(&root.join(PROBE_BUILD), PROBE_PROGRAM)
-}
-
-/// Whether the probe was built as asked: at the level `cpu`, its extensions on exactly as the
-/// compiler sets them there, no debug assertions (`CpuLevel::check_release_described`, DEC-148).
-fn built_as_asked(cpu: &CpuLevel, compiled: &Value) -> bool {
-    cpu.check_release_described(compiled).is_ok()
 }
 
 /// One launch of the probe: `part` with `args`, under `prefix` (`taskpolicy …`) when given;
@@ -1132,34 +1124,28 @@ impl Bench for PrepOrdonnanceur {
         let root = &context.root;
         let folder = root.join(PROBE);
         let mut versions = json!({ "probe": recorded_versions(&folder, &WANTED)? });
+        // The level of the build, read by the compiler on this machine, never assumed (its
+        // `rustc -vV` is the toolchain's): a level this machine does not run is refused before
+        // the build.
+        let cpu = named_level(&folder, PROBE_CPU)?;
         self.toolchain = json!({
-            "rustc": text_in(&folder, "rustc", &["-vV"]).map_err(Stop::Failed)?,
+            "rustc": cpu.version,
             "cargo": text_in(&folder, "cargo", &["-V"]).map_err(Stop::Failed)?,
         });
         eprintln!("prep-ordonnanceur: building the probe");
-        bench_runner::logged_cargo(
-            &folder,
-            &probe_build_args(),
-            &context.raw.join("build-probe.log"),
-            "the build of the probe",
-        )?;
-        let described = output_of(
-            PROBE_PROGRAM,
-            Command::new(probe_program(root)).arg("--describe"),
-        )
-        .map_err(Stop::Failed)?;
-        let compiled: Value =
-            serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
-        // The level of the build, read by the compiler on this machine, never assumed.
-        let cpu = machine_cpu(&folder)
-            .and_then(|machine| machine.named(&folder, PROBE_CPU))
-            .map_err(Stop::Failed)?;
-        if !built_as_asked(&cpu, &compiled) {
-            return Err(Stop::Failed(format!(
-                "the probe is not built as asked (level {PROBE_CPU}, no debug assertions): \
-                 {compiled}"
-            )));
+        let args = probe_build_args(&cpu);
+        // At the level read, its extensions on exactly as the compiler sets them there, no debug
+        // assertions (DEC-148).
+        CheckedBuild {
+            folder: &folder,
+            args: &args,
+            log: &context.raw.join("build-probe.log"),
+            what: &format!("the build of the probe (level {PROBE_CPU})"),
+            program: &probe_program(root),
+            describe: &["--describe"],
         }
+        .run(&|compiled| cpu.check_release_described(compiled))?;
+        self.probe_build = bench_runner::replay_in(PROBE, args);
         if self.params()?.has_part("F") {
             let witness = root.join(weight::WITNESS);
             versions["weight"] = json!(recorded_versions(&witness, &WANTED)?);
@@ -1231,7 +1217,7 @@ impl Bench for PrepOrdonnanceur {
         let parts = Value::Object(parts);
         let verdicts = rules::decide(&parts, p);
         Ok(json!({
-            "probe_build": replay_probe_build(),
+            "probe_build": self.probe_build,
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
             "energy": {
@@ -1250,6 +1236,17 @@ impl Bench for PrepOrdonnanceur {
 mod tests {
     use super::*;
     use bench_runner::test_support::{self, pinned_profile_mismatch};
+
+    /// The probe is built for the host read, at its level, never for a host written here.
+    #[test]
+    fn the_probe_is_built_for_the_host_read() {
+        let cpu = test_support::cpu_level("x86_64-unknown-linux-gnu", PROBE_CPU, "x86_64", &[]);
+        let line = bench_runner::replay_in(PROBE, probe_build_args(&cpu));
+        assert!(line.contains(&format!(
+            "'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu={PROBE_CPU}\"]'"
+        )));
+        assert!(!line.contains("aarch64"));
+    }
 
     /// The release profile pinned by `--config` is the one of the probe's manifest, and of the
     /// root's (T-BUILD-1).
@@ -1494,18 +1491,6 @@ mod tests {
         assert_eq!(together.launch(), LAUNCH);
         assert_eq!(bench("E2").default_output(), LOW_POWER_OUTPUT);
         assert_ne!(SECOND_PASS_OUTPUT, MAIN_OUTPUT);
-    }
-
-    #[test]
-    fn a_build_is_checked_against_what_was_asked() {
-        let m2 = ["bf16", "i8mm", "neon"];
-        let cpu = test_support::cpu_level("aarch64-apple-darwin", PROBE_CPU, "aarch64", &m2);
-        let compiled =
-            |on: &[&str], debug: bool| test_support::described("aarch64", &m2, on, debug);
-        assert!(built_as_asked(&cpu, &compiled(&m2, false)));
-        assert!(!built_as_asked(&cpu, &compiled(&["neon"], false)));
-        assert!(!built_as_asked(&cpu, &compiled(&m2, true)));
-        assert!(!built_as_asked(&cpu, &json!({})));
     }
 
     #[test]

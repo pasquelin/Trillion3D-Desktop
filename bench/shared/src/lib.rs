@@ -75,6 +75,7 @@ mod profile;
 mod split_mix;
 // The aids the tests of the benches share, behind two barriers: the option `test-support`, which
 // only a `[dev-dependencies]` asks, and the debug assertions, which no build of a measure has.
+mod checked_build;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub mod test_support;
 mod thermal;
@@ -88,11 +89,12 @@ pub use cache_line::{
     CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, PAGE_READ_WITH, bytes_from, cache_line_by_sysctl,
     page_by_getconf,
 };
+pub use checked_build::CheckedBuild;
 pub use clock::{
     DEFAULT_CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES, MOST_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR,
     clock_step_ns,
 };
-pub use cpu::{AtLevel, CpuLevel, at_level, check_no_debug_assertions, machine_cpu};
+pub use cpu::{AtLevel, CpuLevel, at_level, check_no_debug_assertions, machine_cpu, named_level};
 pub use date::{rfc3339_utc, utc_now, utc_stamp};
 pub use fnv::{FNV_OFFSET_BASIS, fnv1a};
 pub use launch::{
@@ -111,8 +113,8 @@ pub use noise::{
 pub use params_reader::ParamsReader;
 pub use profile::{
     PINNED_GAME_RELEASE, PINNED_RELEASE, PINNED_RELEASE_STRIP, back_to_root, cargo_line,
-    config_args, named_level_config, pinned_release_stripped, release_build_args,
-    release_build_args_with, released_program, replay_in,
+    config_args, pinned_release_stripped, release_build_args, release_build_args_with,
+    released_program, replay_in,
 };
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
@@ -756,25 +758,15 @@ impl TimedBuild {
             "{}: building the timed program for {} at the CPU level of the machine, {}",
             timed.bench, cpu.host, cpu.level
         );
-        let _seconds = logged_cargo(
+        let compiled = CheckedBuild {
             folder,
-            &timed.build_args(&cpu),
-            &context.raw.join("build.log"),
-            "the build",
-        )?;
-        let described = output_of(
-            timed.program,
-            Command::new(timed.program_path(&context.root)).arg("--describe"),
-        )
-        .map_err(Stop::Failed)?;
-        let compiled = json_of("--describe", &described)?;
-        if let Err(why) = cpu.check_release_described(&compiled) {
-            return Err(Stop::Failed(format!(
-                "the build is not the one asked for (host {}, level {}): {why}; it was compiled \
-                 for {compiled}",
-                cpu.host, cpu.level
-            )));
+            args: &timed.build_args(&cpu),
+            log: &context.raw.join("build.log"),
+            what: &format!("the build for {} at {}", cpu.host, cpu.level),
+            program: &timed.program_path(&context.root),
+            describe: &["--describe"],
         }
+        .run(&|compiled| cpu.check_release_described(compiled))?;
         // Said, not refused: on a machine whose level is the default, the build is right.
         if cpu.described_differing_from_default(&compiled).is_empty() {
             eprintln!(
@@ -873,7 +865,8 @@ pub fn sorted_wholes_setting(name: &str, default: &str, least: u64) -> Result<Ve
 /// to which a bench adds its own rule (an empty list allowed, an order) before or after it.
 pub fn wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>, Stop> {
     let mut out: Vec<u64> = Vec::new();
-    for value in items_from::<u64>(name, text)? {
+    for value in items_from::<u64>(name, text) {
+        let value = value?;
         if value < least {
             return Err(Stop::Usage(format!("{name}: {value} is below {least}")));
         }
@@ -888,18 +881,19 @@ pub fn wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>, Stop>
 /// comma-separated, whole or not, in the order given.
 pub fn reals_setting(name: &str, default: &str) -> Result<Vec<f64>, Stop> {
     let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
-    items_from(name, &text)
+    items_from(name, &text).collect()
 }
 
-/// The items of `text`, the list setting `name`, comma-separated, each read as a `T`.
-fn items_from<T: std::str::FromStr>(name: &str, text: &str) -> Result<Vec<T>, Stop> {
-    text.split(',')
-        .map(str::trim)
-        .map(|item| {
-            item.parse()
-                .map_err(|_| Stop::Usage(format!("{name}: cannot read '{item}' in '{text}'")))
-        })
-        .collect()
+/// The items of `text`, the list setting `name`, [`LIST_SEPARATOR`]-separated, each read as a `T`,
+/// in turn.
+fn items_from<'a, T: std::str::FromStr>(
+    name: &'a str,
+    text: &'a str,
+) -> impl Iterator<Item = Result<T, Stop>> + 'a {
+    text.split(LIST_SEPARATOR).map(str::trim).map(move |item| {
+        item.parse()
+            .map_err(|_| Stop::Usage(format!("{name}: cannot read '{item}' in '{text}'")))
+    })
 }
 
 /// The names of the list setting `name` read from `lookup` (every name of `known` when unset),
@@ -2390,24 +2384,39 @@ fn start(program: &str, command: &mut Command) -> Result<Child, String> {
 
 /// What a started `program` prints, trimmed; its error, when it cannot run or fails.
 fn collect(program: &str, child: Result<Child, String>) -> Result<String, String> {
+    collect_with_errors(program, child).map(|(printed, _)| printed)
+}
+
+/// What a started `program` prints, then what it writes on its error output though it succeeds
+/// (a warning), both trimmed; its error, when it cannot run or fails.
+fn collect_with_errors(
+    program: &str,
+    child: Result<Child, String>,
+) -> Result<(String, String), String> {
     let output = child?
         .wait_with_output()
         .map_err(|e| format!("{program}: {e}"))?;
+    let errors = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     if !output.status.success() {
-        return Err(format!(
-            "{program}: {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(format!("{program}: {}: {errors}", output.status));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    Ok((
+        String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        errors,
+    ))
 }
 
-/// What a step of a bench reads that an earlier step wrote (its settings, its parameters):
-/// refused when the earlier step did not run, which only a fault of the bench's order does.
+/// The settings of a bench, which a step reads and its step of settings wrote: refused when
+/// that step did not run, which only a fault of the bench's order does ([`not_read_before`]).
 pub fn read_before<T>(slot: &Option<T>) -> Result<&T, Stop> {
-    slot.as_ref()
-        .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+    slot.as_ref().ok_or_else(|| not_read_before("the settings"))
+}
+
+/// The refusal of a step that reads `what` (the settings, the CPU level, a build) before the
+/// step that writes it ran: only a fault of the bench's order; `what` named, so that the fault
+/// is found.
+pub fn not_read_before(what: &str) -> Stop {
+    Stop::Failed(format!("{what}: read before the step that writes it ran"))
 }
 
 /// The JSON a program printed, read; refused with `what` it is when it is no JSON.

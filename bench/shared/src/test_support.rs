@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 pub use crate::profile::{pinned_profile_mismatch, profile_table};
 
 /// A level `level` of `arch` on `host`, its name and `native` with the same `features` (no
-/// gap), the compiler's default with none.
+/// gap), the compiler's default with none, the compiler knowing that level alone.
 pub fn cpu_level(host: &str, level: &str, arch: &str, features: &[&str]) -> CpuLevel {
     let features = owned(features);
     CpuLevel {
@@ -22,6 +22,7 @@ pub fn cpu_level(host: &str, level: &str, arch: &str, features: &[&str]) -> CpuL
         level_features: features.clone(),
         features,
         default_features: Vec::new(),
+        known_levels: vec![level.to_owned()],
     }
 }
 

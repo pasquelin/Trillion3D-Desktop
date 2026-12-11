@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::time::Duration;
 
 /// Where the settings of a launch come from when its command line gives them as text.
-const PARAMS: &str = "--params";
+pub(crate) const PARAMS: &str = "--params";
 
 /// The settings of one launch of a measured program, as its bench's command gives them (one
 /// JSON object, `--params` or a file): the command owns every setting and its default; the

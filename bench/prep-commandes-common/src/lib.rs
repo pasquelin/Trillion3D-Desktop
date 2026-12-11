@@ -4,8 +4,8 @@
 //! the statistics. The machine side is `bench-runner`'s (`bench/shared/`).
 
 use bench_runner::{
-    AtLevel, Context, CpuLevel, Gap, PINNED_RELEASE, Stop, at_level, machine_cpu, mean,
-    noise_rule_text_with_the_clock, output_of, quantile, setting_text, text_in,
+    CheckedBuild, Context, CpuLevel, Gap, PINNED_RELEASE, Stop, machine_cpu, mean,
+    noise_rule_text_with_the_clock, quantile, setting_text, text_in,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ pub const CPU_SETTING: &str = "T3DD_PREP_COMMANDES_CPU";
 /// How a level given by [`CPU_SETTING`] is read, written in a result in place of how the
 /// machine's name is.
 const GIVEN_LEVEL_READ_WITH: &str =
-    "T3DD_PREP_COMMANDES_CPU, checked against rustc --print target-cpus";
+    "T3DD_PREP_COMMANDES_CPU, checked against rustc --print target-cpus and what rustc says of it";
 /// How the features a build is checked against are read for a level given by [`CPU_SETTING`],
 /// written in a result in place of how native's are: the given level's own, with no gap.
 const GIVEN_FEATURES_READ_WITH: &str =
@@ -45,10 +45,10 @@ pub struct Level {
 
 impl Level {
     /// Reads the level with the toolchain of the repository at `root`: the machine's by
-    /// `bench_runner::machine_cpu`; a level given by [`CPU_SETTING`] is refused when `rustc`
-    /// does not know it, takes the features `rustc --print cfg` gives it
-    /// (`bench_runner::at_level`, the read of the machine's level by its name), and is refused
-    /// when one of them is not on this machine ([`given_cpu`]).
+    /// `bench_runner::machine_cpu`; a level given by [`CPU_SETTING`], by `CpuLevel::named`, the
+    /// one read of a level a bench names: refused when `rustc` does not know it or when it is
+    /// `native`, its features those `rustc --print cfg` gives it, refused when one of them is not
+    /// on this machine.
     pub fn read(root: &Path) -> Result<Self, Stop> {
         let machine = machine_cpu(root).map_err(Stop::Failed)?;
         let Some(given) = setting_text(CPU_SETTING)?.filter(|c| !c.is_empty()) else {
@@ -57,15 +57,13 @@ impl Level {
                 given: false,
             });
         };
-        let cpus = text_in(root, "rustc", &["--print", "target-cpus"]).map_err(Stop::Failed)?;
-        if let Some(problem) = given_level_refused(&given, &cpus, &machine.host) {
-            return Err(Stop::Usage(problem));
-        }
-        let features = at_level(root, &given).map_err(Stop::Failed)?.features;
-        Ok(Self {
-            cpu: given_cpu(machine, given, features).map_err(Stop::Usage)?,
-            given: true,
-        })
+        let cpu = machine.named(root, &given).map_err(|why| {
+            Stop::Usage(format!(
+                "{CPU_SETTING}: {why}; or unset {CPU_SETTING} to build at the level read on this \
+                 machine"
+            ))
+        })?;
+        Ok(Self { cpu, given: true })
     }
 
     /// The level as the result writes it: `bench_runner`'s writing (read in the root of the
@@ -79,58 +77,6 @@ impl Level {
         }
         written
     }
-}
-
-/// The level `given` by [`CPU_SETTING`], with its `features` (`rustc --print cfg -C
-/// target-cpu=<given>`, sorted), on the `machine` read: the same host and architecture (a level
-/// is a CPU of the host's target, never another architecture), the given level's features both
-/// as those a build is checked against and as those of its name, so no gap and no
-/// `target-feature`. Refused, with the features missing named, when one of them is not among
-/// native's (`machine.features`): the measured program would hold instructions this machine
-/// does not run.
-fn given_cpu(machine: CpuLevel, given: String, features: Vec<String>) -> Result<CpuLevel, String> {
-    let arch = machine.arch.clone();
-    machine
-        .at_named(&given, AtLevel { arch, features })
-        .map_err(|why| {
-            format!(
-                "{CPU_SETTING}: {why}; give a level this machine runs, or unset {CPU_SETTING} for \
-                 its own"
-            )
-        })
-}
-
-/// The name `rustc` gives the level of the machine it runs on: a result that wrote it, and a
-/// replay built with it, would say nothing of the level that was built.
-const HOST_LEVEL_ALIAS: &str = "native";
-
-/// Why a level `given` by [`CPU_SETTING`] is refused, `cpus` being what `rustc --print
-/// target-cpus` prints for `host`: `native`, which names no level (the level read on the
-/// machine is already the default); or a level `rustc` does not know.
-fn given_level_refused(given: &str, cpus: &str, host: &str) -> Option<String> {
-    if given == HOST_LEVEL_ALIAS {
-        Some(format!(
-            "{CPU_SETTING}: '{HOST_LEVEL_ALIAS}' names no level, and a result or a replay that \
-             wrote it would not say which was built; unset {CPU_SETTING} to build at the level \
-             read on this machine, or give a level by its name (rustc --print target-cpus)"
-        ))
-    } else if !known_cpus(cpus).any(|k| k == given) {
-        Some(format!(
-            "{CPU_SETTING}: '{given}' is not a CPU level rustc knows for {host} (rustc --print \
-             target-cpus)"
-        ))
-    } else {
-        None
-    }
-}
-
-/// The CPU levels `rustc --print target-cpus` lists: the first word of each indented line. It
-/// checks a level given by [`CPU_SETTING`]: `rustc` would ignore a level it does not know, and
-/// build at the target's default without a word.
-fn known_cpus(cpus: &str) -> impl Iterator<Item = &str> {
-    cpus.lines()
-        .filter(|l| l.starts_with(char::is_whitespace))
-        .filter_map(|l| l.split_whitespace().next())
 }
 
 /// The `--config` value that builds for `target` at the CPU level `cpu` (none: the target's
@@ -196,11 +142,6 @@ impl Build {
         args
     }
 
-    /// The build at `level` as a line that runs again from the root.
-    fn replay(&self, level: &Level) -> String {
-        bench_runner::cargo_line(self.args(level))
-    }
-
     /// The program this build makes.
     pub fn program_path(&self, root: &Path) -> PathBuf {
         bench_runner::released_program(&root.join(self.folder), self.program)
@@ -219,26 +160,22 @@ impl Build {
     pub fn run(&self, context: &Context, level: &Level) -> Result<Value, Stop> {
         let counts = self.counts_allocations();
         eprintln!("building {}", self.name);
-        let _seconds = bench_runner::logged_cargo(
-            &context.root,
-            &self.args(level),
-            &context.raw.join(format!("build-{}.log", self.name)),
-            &format!("the build {}", self.name),
-        )?;
-        let described = output_of(
-            self.program,
-            Command::new(self.program_path(&context.root)).arg("describe"),
-        )
-        .map_err(Stop::Failed)?;
-        let described: Value =
-            serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
-        if let Err(why) = built_as_asked(&described, &level.cpu, counts) {
-            return Err(Stop::Failed(format!(
-                "the build {} is not the one asked for (host {}, level {}): {why}; it says {described}",
+        let args = self.args(level);
+        let described = CheckedBuild {
+            folder: &context.root,
+            args: &args,
+            log: &context.raw.join(format!("build-{}.log", self.name)),
+            what: &format!(
+                "the build {} (host {}, level {})",
                 self.name, level.cpu.host, level.cpu.level
-            )));
+            ),
+            program: &self.program_path(&context.root),
+            describe: &["describe"],
         }
-        Ok(json!({ "name": self.name, "build": self.replay(level), "described": described }))
+        .run(&|described| built_as_asked(described, &level.cpu, counts))?;
+        Ok(
+            json!({ "name": self.name, "build": bench_runner::cargo_line(args), "described": described }),
+        )
     }
 }
 
@@ -796,6 +733,7 @@ pub const CLASSES: [&str; 6] = ["critical", "prompt", "standard", "economy", "id
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::AtLevel;
     use bench_runner::test_support::{self, cpu_level, owned};
 
     #[test]
@@ -895,72 +833,30 @@ mod tests {
         described
     }
 
+    /// The level read on the machine is written as `bench_runner` writes it, read in the root;
+    /// a level given by the setting says how its name and its features were read. Its read, its
+    /// refusals and its features are `CpuLevel::named`'s, tested in `bench/shared`.
     #[test]
-    fn a_given_level_is_checked_and_read_from_rustc() {
-        let cpus = "Available CPUs for this target:\n    native          - Select the CPU of \
-                    the current host (currently apple-m2).\n    a64fx\n    apple-m1\n    \
-                    apple-m2\n";
-        let known: Vec<&str> = known_cpus(cpus).collect();
-        assert_eq!(known, ["native", "a64fx", "apple-m1", "apple-m2"]);
-        // A level by its name is taken; `native`, listed by rustc but naming no level, and a
-        // level rustc does not know are refused.
-        let host = "aarch64-apple-darwin";
-        assert_eq!(given_level_refused("apple-m1", cpus, host), None);
-        let native = given_level_refused("native", cpus, host);
-        assert!(native.is_some_and(|m| m.contains("names no level") && m.contains(CPU_SETTING)));
-        let unknown = given_level_refused("apple-m9", cpus, host);
-        assert!(unknown.is_some_and(|m| m.contains("'apple-m9'") && m.contains(host)));
-        // Read on the machine: bench_runner's writing, read in the root, its own read_with.
+    fn a_level_is_written_with_how_it_was_read() {
         let read = m2().written();
         assert_eq!(read["level"], "apple-m2");
         assert_eq!(read["read_in"], LEVEL_READ_IN);
         assert_ne!(read["level_read_with"], GIVEN_LEVEL_READ_WITH);
-    }
-
-    /// A level given by the setting, on a machine whose `native` differs from its name: the
-    /// given level's features at both places, no gap, no `target-feature`, written as given;
-    /// a level that turns on a feature this machine lacks is refused, the feature named.
-    #[test]
-    fn a_given_level_takes_its_own_features_and_none_the_machine_lacks() {
-        let machine = || {
-            let mut native = m2().cpu;
-            // native has sha3 that its name lacks, and lacks i8mm that its name has.
-            native.features = owned(&["bf16", "neon", "sha3"]);
-            assert_eq!(native.feature_gap(), ["-i8mm", "+sha3"]);
-            native
+        let at = AtLevel {
+            arch: "aarch64".to_owned(),
+            features: owned(&["neon"]),
         };
-        let floor = given_cpu(machine(), "apple-m1".into(), owned(&["neon"]));
-        assert!(floor.is_ok(), "{floor:?}");
-        let Ok(cpu) = floor else { return };
-        assert_eq!(cpu.level, "apple-m1");
-        assert_eq!(cpu.features, ["neon"]);
-        assert_eq!(cpu.level_features, ["neon"]);
-        assert!(cpu.feature_gap().is_empty());
-        let config = cpu.rustflags_config();
-        assert!(config.contains("target-cpu=apple-m1") && !config.contains("target-feature"));
-        assert_eq!(
-            (cpu.host.as_str(), cpu.arch.as_str()),
-            ("aarch64-apple-darwin", "aarch64")
-        );
-        let level = Level { cpu, given: true };
-        let written = level.written();
+        let given = m2().cpu.at_named("apple-m1", at);
+        assert!(given.is_ok(), "{given:?}");
+        let Ok(cpu) = given else { return };
+        let written = Level { cpu, given: true }.written();
+        assert_eq!(written["level"], "apple-m1");
         assert_eq!(written["level_read_with"], GIVEN_LEVEL_READ_WITH);
         assert_eq!(
             written["native_features_read_with"],
             GIVEN_FEATURES_READ_WITH
         );
         assert_eq!(written["feature_gap"], json!([]));
-        // apple-m2 turns on i8mm, which this machine lacks: refused, i8mm named, and only it.
-        let past = given_cpu(
-            machine(),
-            "apple-m2".into(),
-            owned(&["bf16", "i8mm", "neon"]),
-        );
-        assert!(
-            past.is_err_and(|m| m.contains("i8mm")
-                && !m.contains("bf16")
-                && m.contains(CPU_SETTING))
-        );
     }
 
     /// The build is checked by the common check (`CpuLevel::check_described`, whose cases
@@ -1022,7 +918,7 @@ mod tests {
             program: "x",
         };
         let level = m2();
-        let line = build.replay(&level);
+        let line = bench_runner::cargo_line(build.args(&level));
         assert!(
             line.starts_with("cargo build --release --locked --manifest-path bench/x/Cargo.toml")
         );

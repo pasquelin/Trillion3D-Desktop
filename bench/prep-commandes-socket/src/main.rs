@@ -336,7 +336,10 @@ impl Bench for PrepCommandesSocket {
             TIMED.features,
             &["tokio", "mio", "nix", "gdt-cpus", "serde_json"],
         )?;
-        let level = bench_runner::read_before(&self.level)?;
+        let level = self
+            .level
+            .as_ref()
+            .ok_or_else(|| bench_runner::not_read_before("the CPU level"))?;
         self.build = TIMED.run(context, level)?;
         Ok(())
     }

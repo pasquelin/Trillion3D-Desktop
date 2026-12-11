@@ -7,6 +7,7 @@ use crate::curves::{CaseKind, Rate};
 use crate::eval::{READINGS, Reading};
 use bench_runner::ParamsReader;
 use bench_runner::timing::Protocol;
+use serde_json::Value;
 
 /// The parameters of the parts of this program, read as the common ones are.
 pub trait TrackParams {
@@ -27,29 +28,31 @@ pub trait TrackParams {
     fn protocol(&self) -> Result<Protocol, String>;
 }
 
+/// The list of texts `key`, borrowed from the settings.
+fn names<'a>(p: &ParamsReader<'a>, key: &str) -> Result<Vec<&'a str>, String> {
+    p.list(key, "text", Value::as_str)
+}
+
 impl TrackParams for ParamsReader<'_> {
     fn rate(&self, key: &str) -> Result<Rate, String> {
         Rate::parse(self.text(key)?)
     }
 
     fn rates(&self, key: &str) -> Result<Vec<Rate>, String> {
-        self.texts(key)?.iter().map(|r| Rate::parse(r)).collect()
+        names(self, key)?.into_iter().map(Rate::parse).collect()
     }
 
     fn kinds(&self, key: &str) -> Result<Vec<CaseKind>, String> {
-        self.texts(key)?
-            .iter()
-            .map(|k| CaseKind::parse(k))
-            .collect()
+        names(self, key)?.into_iter().map(CaseKind::parse).collect()
     }
 
     fn readings(&self, key: &str) -> Result<Vec<Reading>, String> {
-        self.texts(key)?
-            .iter()
+        names(self, key)?
+            .into_iter()
             .map(|name| {
                 READINGS
                     .into_iter()
-                    .find(|r| r.name() == name.as_str())
+                    .find(|r| r.name() == name)
                     .ok_or_else(|| format!("unknown reading '{name}'"))
             })
             .collect()

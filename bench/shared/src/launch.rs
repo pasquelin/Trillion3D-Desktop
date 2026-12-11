@@ -2,6 +2,7 @@
 //! (`--describe`, or the settings of the launch and the words its bench adds), the one shape of
 //! its result, where the result goes, and the exit status of the process.
 
+use crate::params_reader::PARAMS;
 use crate::{AFTER_THE_NAME, EXIT_FAILED, EXIT_USAGE, ParamsReader, build_description};
 use serde_json::{Value, json};
 use std::process::ExitCode;
@@ -81,7 +82,7 @@ impl TimedLaunch {
     /// The settings of the launch: the JSON object of `--params`, which the bench's command
     /// writes.
     pub fn params(&self) -> Result<Value, String> {
-        serde_json::from_str(self.text("--params")?).map_err(|e| format!("--params: {e}"))
+        serde_json::from_str(self.text(PARAMS)?).map_err(|e| format!("{PARAMS}: {e}"))
     }
 
     /// Writes `value`, one line of JSON, to the file `name` gives, in place of what was there; to

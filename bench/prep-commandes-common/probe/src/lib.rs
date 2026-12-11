@@ -418,14 +418,10 @@ fn clock_fields(
 mod tests {
     use super::*;
 
-    /// `describe` reports every extension of the common description, and what the probe adds.
+    /// `describe` reports what the probe adds to the common description.
     #[test]
-    fn the_common_description_is_reported() {
+    fn the_probe_adds_its_own_fields() {
         let described = describe();
-        assert_eq!(
-            described["target_features"],
-            bench_runner::build_description()["target_features"]
-        );
         assert_eq!(described["counts_allocations"], json!(COUNTS_ALLOCATIONS));
         assert!(described["logical_cores"].is_u64());
     }

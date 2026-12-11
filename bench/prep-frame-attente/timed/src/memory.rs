@@ -455,7 +455,7 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     let sample = r.millis("sample_ms")?;
     let warmup = r.millis("warmup_ms")?;
     let to_usize = |v: u64| usize::try_from(v).map_err(|e| e.to_string());
-    let compared = to_usize(r.whole("warmup_batches_compared")?)?;
+    let compared = r.count("warmup_batches_compared")?;
     let least_batch = Duration::from_micros(r.whole("least_batch_us")?);
     if compared == 0 || warmup.is_zero() || least_batch.is_zero() {
         return Err(

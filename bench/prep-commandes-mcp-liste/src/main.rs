@@ -277,7 +277,10 @@ impl Bench for PrepCommandesMcpListe {
                 "stats_alloc",
             ],
         )?;
-        let level = bench_runner::read_before(&self.level)?;
+        let level = self
+            .level
+            .as_ref()
+            .ok_or_else(|| bench_runner::not_read_before("the CPU level"))?;
         self.builds = vec![TIMED.run(context, level)?, COUNTING.run(context, level)?];
         Ok(())
     }

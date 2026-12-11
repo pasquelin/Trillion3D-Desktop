@@ -72,9 +72,8 @@ fn launch() -> Result<bool, String> {
     }
     let params_file = PathBuf::from(line.text("--params")?);
     let output = PathBuf::from(line.text("--output")?);
-    let text = std::fs::read_to_string(&params_file)
-        .map_err(|e| format!("{}: {e}", params_file.display()))?;
     let source = params_file.display().to_string();
+    let text = std::fs::read_to_string(&params_file).map_err(|e| format!("{source}: {e}"))?;
     let values: Value = serde_json::from_str(&text).map_err(|e| format!("{source}: {e}"))?;
     let p = ParamsReader::from_source(&values, &source);
     let (result, passed) = match p.text("mode")? {
@@ -99,12 +98,12 @@ fn launch() -> Result<bool, String> {
     Ok(passed)
 }
 
-/// The chunk rule of the parameters (`chunk`), its target size taken from `target` (bytes, or
-/// `None` for no chunks).
-fn rule(p: &ParamsReader, target: Option<usize>) -> Result<ChunkRule, String> {
+/// The chunk rule of the parameters (`chunk`), its target size in bytes (`target_bytes`, `null`
+/// for no chunks).
+fn chunk_rule(p: &ParamsReader) -> Result<ChunkRule, String> {
     let chunk = p.section("chunk")?;
     Ok(ChunkRule {
-        target_bytes: target,
+        target_bytes: chunk.count_or_null("target_bytes")?,
         min_rows: chunk.count("min_rows")?,
         max_rows: chunk.count("max_rows")?,
         spare_per_column: chunk.count("spare_per_column")?,
@@ -112,19 +111,18 @@ fn rule(p: &ParamsReader, target: Option<usize>) -> Result<ChunkRule, String> {
     })
 }
 
-/// The rule of the parameters at the target size of `chunk`.
-fn chunk_rule(p: &ParamsReader) -> Result<ChunkRule, String> {
-    rule(p, p.section("chunk")?.count_or_null("target_bytes")?)
-}
-
 /// The chunk sizes of a list `[{label, target_bytes}]`.
 fn chunk_sizes(p: &ParamsReader, key: &str) -> Result<Vec<part_b::ChunkSize>, String> {
+    let base = chunk_rule(p)?;
     p.sections(key)?
         .iter()
         .map(|c| {
             Ok(part_b::ChunkSize {
                 label: c.text("label")?.to_owned(),
-                rule: rule(p, c.count_or_null("target_bytes")?)?,
+                rule: ChunkRule {
+                    target_bytes: c.count_or_null("target_bytes")?,
+                    ..base
+                },
             })
         })
         .collect()
@@ -503,9 +501,7 @@ const ABSENT: &[(&str, &str, &str)] = &[
 
 fn timed(p: &ParamsReader) -> Result<(Value, bool), String> {
     // In A7, the calling thread poses the class before any thread is made.
-    let parallel = p.value()["parts"]
-        .as_array()
-        .is_some_and(|parts| parts.iter().any(|x| x == "A7"));
+    let parallel = p.texts("parts")?.iter().any(|x| x == "A7");
     let calling_thread = class::calling_thread(parallel);
     let mut records = Vec::new();
     let mut passed = true;

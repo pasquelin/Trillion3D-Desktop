@@ -60,8 +60,8 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, PINNED_RELEASE, Resolved, RunFolder, Stop, bench_folder,
-    given_folder, machine_cpu, mode_setting, noise_rule_text, output_of, recorded_versions,
+    Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, Resolved, RunFolder, Stop,
+    bench_folder, given_folder, mode_setting, named_level, noise_rule_text, recorded_versions,
     setting_text, sorted_wholes_setting, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
@@ -349,31 +349,31 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     })
 }
 
-/// The arguments of the build of `variant`, run in the folder of the measured program.
-fn build_args(variant: &Variant) -> Vec<String> {
+/// The arguments of the build of `variant` at `cpu`, for the host read, run in the folder of the
+/// measured program.
+fn build_args(variant: &Variant, cpu: &CpuLevel) -> Vec<String> {
     bench_runner::release_build_args_with(
         &bench_runner::back_to_root(WORK, &format!("{BUILD_FOLDER}/{}", variant.name)),
-        bench_runner::named_level_config(CPU),
+        cpu.rustflags_config(),
         &PINNED_RELEASE,
         variant.features,
     )
-}
-
-/// The build of `variant`, as a line that runs again from the root of the repository.
-fn replay_build(variant: &Variant) -> String {
-    bench_runner::replay_in(WORK, build_args(variant))
 }
 
 fn program(root: &Path, variant: &Variant) -> PathBuf {
     bench_runner::released_program(&root.join(BUILD_FOLDER).join(variant.name), PROGRAM)
 }
 
-/// Whether the build of `variant` is the one asked for, from what it says it was compiled for:
-/// at the level `cpu`, its extensions on exactly as the compiler sets them there, no debug
-/// assertions (`CpuLevel::check_release_described`, DEC-148); its `simd` option as asked.
-fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> bool {
-    cpu.check_release_described(compiled).is_ok()
-        && bench_runner::describes(compiled, &json!({ "simd": variant.simd }))
+/// Whether the build of `variant` is the one asked for, from what it says it was compiled for,
+/// or why not: at the level `cpu`, its extensions on exactly as the compiler sets them there, no
+/// debug assertions (`CpuLevel::check_release_described`, DEC-148); its `simd` option as asked.
+fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> Result<(), String> {
+    cpu.check_release_described(compiled)?;
+    if bench_runner::describes(compiled, &json!({ "simd": variant.simd })) {
+        Ok(())
+    } else {
+        Err(format!("its option simd is not {}", variant.simd))
+    }
 }
 
 /// Whether `cargo tree` shows winnow's `simd` feature on.
@@ -460,9 +460,9 @@ impl Runner<'_> {
             .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
         let mut value: Value =
             serde_json::from_str(&text).map_err(|e| Stop::Failed(e.to_string()))?;
-        if !built_as_asked(self.cpu, variant, &value["compiled"]) {
+        if let Err(why) = built_as_asked(self.cpu, variant, &value["compiled"]) {
             return Err(Stop::Failed(format!(
-                "the part {part} ran a build other than {}",
+                "the part {part} ran a build other than {}: {why}",
                 variant.name
             )));
         }
@@ -566,37 +566,26 @@ impl Bench for PrepSceneFormats {
             "libc",
         ];
         self.versions = json!(recorded_versions(&work, &wanted)?);
+        // The level of the builds, read by the compiler on this machine, never assumed; the
+        // toolchain, as that read printed it (`rustc -vV`).
+        let cpu = named_level(&work, CPU)?;
         self.toolchain = json!({
-            "rustc": text_in(&work, "rustc", &["-vV"]).map_err(Stop::Failed)?,
+            "rustc": cpu.version,
             "cargo": text_in(&work, "cargo", &["-V"]).map_err(Stop::Failed)?,
         });
-        // The level of the builds, read by the compiler on this machine, never assumed.
-        let cpu = machine_cpu(&work)
-            .and_then(|machine| machine.named(&work, CPU))
-            .map_err(Stop::Failed)?;
         let variants: Vec<&Variant> = self.params()?.variants().collect();
         for variant in variants {
             eprintln!("prep-scene-formats: building {}", variant.name);
-            let _seconds = bench_runner::logged_cargo(
-                &work,
-                &build_args(variant),
-                &context.raw.join(format!("build-{}.log", variant.name)),
-                &format!("the build of {}", variant.name),
-            )?;
-            let described = output_of(
-                PROGRAM,
-                Command::new(program(&context.root, variant)).arg("describe"),
-            )
-            .map_err(Stop::Failed)?;
-            let compiled: Value =
-                serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
-            if !built_as_asked(&cpu, variant, &compiled) {
-                return Err(Stop::Failed(format!(
-                    "the build of {} is not the one asked for (simd {}, level {CPU}, no debug \
-                     assertions): it was compiled for {compiled}",
-                    variant.name, variant.simd
-                )));
+            let args = build_args(variant, &cpu);
+            let compiled = CheckedBuild {
+                folder: &work,
+                args: &args,
+                log: &context.raw.join(format!("build-{}.log", variant.name)),
+                what: &format!("the build of {} (simd {})", variant.name, variant.simd),
+                program: &program(&context.root, variant),
+                describe: &["describe"],
             }
+            .run(&|compiled| built_as_asked(&cpu, variant, compiled))?;
             let mut tree_args = vec!["tree", "--locked", "-e", "features", "-i", PARSER_WINNOW];
             if !variant.features.is_empty() {
                 tree_args.extend(["--features", variant.features]);
@@ -615,7 +604,7 @@ impl Bench for PrepSceneFormats {
                 "name": variant.name,
                 "features": variant.features,
                 "cpu": CPU,
-                "build": replay_build(variant),
+                "build": bench_runner::replay_in(WORK, args),
                 "compiled": compiled,
                 "parser_winnow_simd": parser_winnow_simd,
             }));
@@ -723,7 +712,10 @@ impl PrepSceneFormats {
             };
         let runner = Runner {
             context,
-            cpu: bench_runner::read_before(&self.cpu)?,
+            cpu: self
+                .cpu
+                .as_ref()
+                .ok_or_else(|| bench_runner::not_read_before("the CPU level"))?,
             run_folder: scratch_run.path().to_path_buf(),
             sample_ms: p.sample_ms,
             warmup_ms: p.warmup_ms,
@@ -1057,9 +1049,9 @@ fn peak_runs(runner: &Runner, p: &Params, n: u64, case: &str) -> Result<Value, S
         resident.push(rss as f64);
         let mut printed: Value =
             serde_json::from_slice(&output.stdout).map_err(|e| Stop::Failed(e.to_string()))?;
-        if !built_as_asked(runner.cpu, base, &printed["compiled"]) {
+        if let Err(why) = built_as_asked(runner.cpu, base, &printed["compiled"]) {
             return Err(Stop::Failed(format!(
-                "the peak of {case} at {n} ran a build other than {}",
+                "the peak of {case} at {n} ran a build other than {}: {why}",
                 base.name
             )));
         }
@@ -1166,7 +1158,8 @@ mod tests {
             described["simd"] = json!(simd);
             described
         };
-        let built_as_asked = |variant, compiled: &Value| built_as_asked(&cpu, variant, compiled);
+        let built_as_asked =
+            |variant, compiled: &Value| built_as_asked(&cpu, variant, compiled).is_ok();
         assert!(built_as_asked(&VARIANTS[0], &compiled(false, true, false)));
         assert!(built_as_asked(&VARIANTS[1], &compiled(true, true, false)));
         assert!(!built_as_asked(&VARIANTS[0], &compiled(true, true, false)));
@@ -1219,9 +1212,11 @@ mod tests {
 
     #[test]
     fn a_level_is_given_by_config_and_replays() {
-        let line = replay_build(&VARIANTS[1]);
+        // Built for the host read, never for a host written here.
+        let cpu = test_support::cpu_level("x86_64-unknown-linux-gnu", CPU, "x86_64", &[]);
+        let line = bench_runner::replay_in(WORK, build_args(&VARIANTS[1], &cpu));
         assert!(line.contains(
-            "--config 'target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
+            "--config 'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
         ));
         assert!(line.starts_with("(cd bench/prep-scene-formats/work && cargo build"));
         assert!(line.ends_with("--features simd)"));

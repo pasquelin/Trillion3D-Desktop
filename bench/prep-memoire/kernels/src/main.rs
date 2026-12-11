@@ -258,7 +258,7 @@ fn arguments() -> Result<Asked, String> {
         (true, Some(sizes), Some(sysctl), None, None) => Ok(Asked::Describe {
             sizes: sizes
                 .split(',')
-                .map(|s| s.trim().parse().map_err(|_| format!("--sizes: '{s}'")))
+                .map(|s| bench_runner::arguments::read_value("sizes", s))
                 .collect::<Result<_, _>>()?,
             sysctl: sysctl.to_owned(),
         }),
@@ -278,13 +278,12 @@ fn run(started: Startup) -> Result<(), String> {
         }
         Asked::Launch { params, output } => (params, output),
     };
-    let text = std::fs::read_to_string(&params_path)
-        .map_err(|e| format!("{}: {e}", params_path.display()))?;
-    let values = serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())?;
-    if !values.is_object() {
-        return Err("the parameters are not a JSON object".into());
-    }
     let source = params_path.display().to_string();
+    let text = std::fs::read_to_string(&params_path).map_err(|e| format!("{source}: {e}"))?;
+    let values: Value = serde_json::from_str(&text).map_err(|e| format!("{source}: {e}"))?;
+    if !values.is_object() {
+        return Err(format!("{source}: the parameters are not a JSON object"));
+    }
     let p = ParamsReader::from_source(&values, &source);
     let allocator = p.text("allocator")?;
     if allocator != global::ALLOCATOR {

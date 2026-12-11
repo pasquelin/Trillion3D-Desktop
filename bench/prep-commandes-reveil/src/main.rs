@@ -556,7 +556,10 @@ impl Bench for PrepCommandesReveil {
                 "serde_json",
             ],
         )?;
-        let level = bench_runner::read_before(&self.level)?;
+        let level = self
+            .level
+            .as_ref()
+            .ok_or_else(|| bench_runner::not_read_before("the CPU level"))?;
         self.builds = vec![TIMED.run(context, level)?];
         if self.params()?.runs(COUNTING_SERIES) {
             self.builds.push(COUNTING.run(context, level)?);

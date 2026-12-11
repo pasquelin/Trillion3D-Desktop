@@ -82,7 +82,7 @@ mod derive;
 mod stats;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, SplitMix64, Stop, machine_cpu, output_of, pinned_release_stripped,
+    Bench, CheckedBuild, Context, CpuLevel, SplitMix64, Stop, named_level, pinned_release_stripped,
     recorded_versions, setting_text, sorted_wholes_setting, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
@@ -155,7 +155,7 @@ fn reals_in_order(name: &str, default: &str, low: f64, high: f64) -> Result<Vec<
 }
 
 /// A list setting of numbers, each in `[low, high]`, sorted, each value once.
-fn reals_setting(name: &str, default: &str, low: f64, high: f64) -> Result<Vec<f64>, Stop> {
+fn sorted_reals_setting(name: &str, default: &str, low: f64, high: f64) -> Result<Vec<f64>, Stop> {
     let mut list = reals_in_order(name, default, low, high)?;
     list.sort_by(f64::total_cmp);
     list.dedup();
@@ -328,7 +328,7 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
             "T3DD_PREP_ECS_MIN_ROWS, raised to a power of two, must not exceed T3DD_PREP_ECS_MAX_ROWS".into(),
         ));
     }
-    let fractions = reals_setting(
+    let fractions = sorted_reals_setting(
         "T3DD_PREP_ECS_B1_FRACTIONS",
         "0.125,0.25,0.5,1,2",
         0.001,
@@ -351,8 +351,8 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
     let ends = format!("{},{}", fractions[0], fractions[fractions.len() - 1]);
     // E also at the default size, for the rule of Q-ECS10 (« at the retained chunk size »).
     let e_default = format!("{ends},{chunk_fraction}");
-    let e_fractions = reals_setting("T3DD_PREP_ECS_E_FRACTIONS", &e_default, 0.001, 64.0)?;
-    let f_fractions = reals_setting("T3DD_PREP_ECS_F_FRACTIONS", &ends, 0.001, 64.0)?;
+    let e_fractions = sorted_reals_setting("T3DD_PREP_ECS_E_FRACTIONS", &e_default, 0.001, 64.0)?;
+    let f_fractions = sorted_reals_setting("T3DD_PREP_ECS_F_FRACTIONS", &ends, 0.001, 64.0)?;
     let default_threads: Vec<String> = A7_THREADS
         .iter()
         .copied()
@@ -393,11 +393,11 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         "a4_fraction": real_setting("T3DD_PREP_ECS_A4_FRACTION", 0.1, 0.0, 1.0)?,
         "a5_churn": whole_setting("T3DD_PREP_ECS_A5_CHURN", 100_000, 1)?,
         "a6_n": whole_setting("T3DD_PREP_ECS_A6_ENTITIES", 1_000_000, 16)?,
-        "a6_fractions": reals_setting("T3DD_PREP_ECS_A6_FRACTIONS", "0.01,0", 0.0, 1.0)?,
+        "a6_fractions": sorted_reals_setting("T3DD_PREP_ECS_A6_FRACTIONS", "0.01,0", 0.0, 1.0)?,
         "a7_sizes": sorted_wholes_setting("T3DD_PREP_ECS_A7_SIZES", "1000000,4000000", 16)?,
         "a7_threads": a7_threads,
         "a8_n": whole_setting("T3DD_PREP_ECS_A8_ENTITIES", 1_000_000, 1)?,
-        "b2_fractions": reals_setting("T3DD_PREP_ECS_B2_FRACTIONS", "0.01,0.1,1", 0.0, 1.0)?,
+        "b2_fractions": sorted_reals_setting("T3DD_PREP_ECS_B2_FRACTIONS", "0.01,0.1,1", 0.0, 1.0)?,
         "c_sizes": sorted_wholes_setting("T3DD_PREP_ECS_C_SIZES", "65536,1048576", 16)?,
         "c2_point": c2_point,
         "c2_radius": real_setting("T3DD_PREP_ECS_C2_RADIUS", 800.0, 0.001, 1e9)?,
@@ -464,19 +464,16 @@ fn margins_admitted(margins: stats::Q1Margins, trial: bool) -> Result<stats::Q1M
     )))
 }
 
-/// The arguments of the build of `variant` at `cpu`, run in the folder of the loads.
-fn build_args(variant: &Variant, cpu: &str) -> Vec<String> {
+/// The arguments of the build of `variant` at `cpu`, for the host read, run in the folder of the
+/// loads.
+fn build_args(variant: &Variant, cpu: &CpuLevel) -> Vec<String> {
     bench_runner::release_build_args_with(
         &bench_runner::back_to_root(LOOPS, &format!("{BUILD_FOLDER}/{}", variant.name)),
-        bench_runner::named_level_config(cpu),
+        cpu.rustflags_config(),
         // Every key `loops/Cargo.toml` writes, `strip` among them.
         &pinned_release_stripped(),
         variant.features,
     )
-}
-
-fn replay_build(variant: &Variant, cpu: &str) -> String {
-    bench_runner::replay_in(LOOPS, build_args(variant, cpu))
 }
 
 fn program(root: &Path, variant: &Variant) -> PathBuf {
@@ -486,18 +483,19 @@ fn program(root: &Path, variant: &Variant) -> PathBuf {
     )
 }
 
-/// Whether a build is the one asked for, from what it says it was compiled for: at the level
-/// `cpu`, whatever it is, its extensions on exactly as the compiler sets them there, no debug
-/// assertions (`CpuLevel::check_release_described`, DEC-148); its options as asked.
-fn built_as_asked(variant: &Variant, cpu: &CpuLevel, compiled: &Value) -> bool {
-    cpu.check_release_described(compiled).is_ok()
-        && bench_runner::describes(
-            compiled,
-            &json!({
-                "bevy_multi_threaded": variant.features == MULTI_THREADED.features,
-                "count_allocations": variant.features == COUNTING.features,
-            }),
-        )
+/// Whether a build is the one asked for, or why not, from what it says it was compiled for: at
+/// the level `cpu`, whatever it is, its extensions on exactly as the compiler sets them there,
+/// no debug assertions (`CpuLevel::check_release_described`, DEC-148); its options as asked.
+fn built_as_asked(variant: &Variant, cpu: &CpuLevel, compiled: &Value) -> Result<(), String> {
+    cpu.check_release_described(compiled)?;
+    let options = json!({
+        "bevy_multi_threaded": variant.features == MULTI_THREADED.features,
+        "count_allocations": variant.features == COUNTING.features,
+    });
+    if !bench_runner::describes(compiled, &options) {
+        return Err(format!("its options are not {options}"));
+    }
+    Ok(())
 }
 
 /// `list` in an order drawn from `seed` (Fisher-Yates on the generator every bench shares, as
@@ -680,37 +678,26 @@ impl Bench for PrepEcs {
         versions.sort_by_key(|v| v.to_string());
         versions.dedup();
         self.versions = json!(versions);
+        // The level of the builds, read by the compiler on this machine, never assumed (its
+        // `rustc -vV` is the toolchain's).
+        let level = named_level(&loops, &self.params()?.cpu)?;
         self.toolchain = json!({
-            "rustc": text_in(&loops, "rustc", &["-vV"]).map_err(Stop::Failed)?,
+            "rustc": level.version,
             "cargo": text_in(&loops, "cargo", &["-V"]).map_err(Stop::Failed)?,
         });
-        let cpu = self.params()?.cpu.clone();
-        // The level of the builds, read by the compiler on this machine, never assumed.
-        let level = machine_cpu(&loops)
-            .and_then(|machine| machine.named(&loops, &cpu))
-            .map_err(Stop::Failed)?;
         for variant in self.variants()? {
             eprintln!("prep-ecs: building {}", variant.name);
-            let _seconds = bench_runner::logged_cargo(
-                &loops,
-                &build_args(variant, &cpu),
-                &context.raw.join(format!("build-{}.log", variant.name)),
-                &format!("the build of {}", variant.name),
-            )?;
-            let described = output_of(
-                "prep-ecs-loops",
-                Command::new(program(root, variant)).arg("--describe"),
-            )
-            .map_err(Stop::Failed)?;
-            let compiled: Value =
-                serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
-            if !built_as_asked(variant, &level, &compiled) {
-                return Err(Stop::Failed(format!(
-                    "the build of {} is not the one asked for: it was compiled for {compiled}",
-                    variant.name
-                )));
+            let args = build_args(variant, &level);
+            let compiled = CheckedBuild {
+                folder: &loops,
+                args: &args,
+                log: &context.raw.join(format!("build-{}.log", variant.name)),
+                what: &format!("the build of {}", variant.name),
+                program: &program(root, variant),
+                describe: &["--describe"],
             }
-            self.builds.push(json!({ "variant": variant.name, "features": variant.features, "build": replay_build(variant, &cpu), "compiled": compiled }));
+            .run(&|compiled| built_as_asked(variant, &level, compiled))?;
+            self.builds.push(json!({ "variant": variant.name, "features": variant.features, "build": bench_runner::replay_in(LOOPS, args), "compiled": compiled }));
         }
         if self.params()?.wants("D") {
             eprintln!("prep-ecs: preparing part D");
@@ -993,40 +980,13 @@ mod tests {
             described["count_allocations"] = json!(count);
             described
         };
-        let built_as_asked = |variant, cpu: &str, compiled: &Value| {
-            let level = if cpu == "apple-m2" {
-                &m2_level
-            } else {
-                &m1_level
-            };
-            built_as_asked(variant, level, compiled)
-        };
-        assert!(built_as_asked(
-            &MAIN,
-            "apple-m2",
-            &compiled(true, false, false)
-        ));
-        assert!(!built_as_asked(
-            &MAIN,
-            "apple-m2",
-            &compiled(false, false, false)
-        ));
-        assert!(built_as_asked(
-            &MULTI_THREADED,
-            "apple-m2",
-            &compiled(true, true, false)
-        ));
-        assert!(!built_as_asked(
-            &MULTI_THREADED,
-            "apple-m2",
-            &compiled(true, false, false)
-        ));
-        assert!(built_as_asked(
-            &COUNTING,
-            "apple-m1",
-            &compiled(false, false, true)
-        ));
-        assert!(!built_as_asked(&MAIN, "apple-m2", &json!({})));
+        let m2 = &m2_level;
+        assert!(built_as_asked(&MAIN, m2, &compiled(true, false, false)).is_ok());
+        assert!(built_as_asked(&MAIN, m2, &compiled(false, false, false)).is_err());
+        assert!(built_as_asked(&MULTI_THREADED, m2, &compiled(true, true, false)).is_ok());
+        assert!(built_as_asked(&MULTI_THREADED, m2, &compiled(true, false, false)).is_err());
+        assert!(built_as_asked(&COUNTING, &m1_level, &compiled(false, false, true)).is_ok());
+        assert!(built_as_asked(&MAIN, m2, &json!({})).is_err());
     }
 
     #[test]
@@ -1072,8 +1032,12 @@ mod tests {
 
     #[test]
     fn a_level_is_given_by_config_and_replays() {
-        let line = replay_build(&MULTI_THREADED, "apple-m2");
+        let linux = test_support::cpu_level("x86_64-unknown-linux-gnu", "x86-64-v3", "x86_64", &[]);
+        let line = bench_runner::replay_in(LOOPS, build_args(&MULTI_THREADED, &linux));
         assert!(line.starts_with("(cd bench/prep-ecs/loops && cargo build"));
+        // Built for the host read, at the level named, never for a host written here.
+        assert!(line.contains("target.\"x86_64-unknown-linux-gnu\".rustflags"));
+        assert!(line.contains("target-cpu=x86-64-v3") && !line.contains("aarch64"));
         assert!(line.contains("--features bevy-multi-threaded"));
     }
 }
