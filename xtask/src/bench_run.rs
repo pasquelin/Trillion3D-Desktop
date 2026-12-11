@@ -180,8 +180,17 @@ fn bench_folder(root: &Path, name: &str) -> Result<PathBuf> {
         ))
     };
     let benches = root.join(BENCH_FOLDER);
+    let entries = match fs::read_dir(&benches) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(not_a_bench(&format!(
+                "the repository has no {BENCH_FOLDER}/"
+            )));
+        }
+        Err(error) => return Err(Error::io("read directory", &benches)(error)),
+    };
     let mut held = false;
-    for entry in fs::read_dir(&benches).map_err(Error::io("read directory", &benches))? {
+    for entry in entries {
         let entry = entry.map_err(Error::io("read directory", &benches))?;
         if entry.file_name() == name {
             held = true;
@@ -203,20 +212,54 @@ fn bench_folder(root: &Path, name: &str) -> Result<PathBuf> {
         }
         Err(error) => return Err(Error::io("read", &manifest)(error)),
     };
+    let read = Document::read(&text)
+        .map_err(|error| not_a_bench(&format!("its {MANIFEST} does not read, {error}")))?;
     if !root.join(&folder).join(PROGRAM_SOURCE).is_file() {
         return Err(not_a_bench(&format!(
             "it has no program ({PROGRAM_SOURCE}), it is a library the benches share"
         )));
     }
-    let read = Document::read(&text)
-        .map_err(|error| not_a_bench(&format!("its {MANIFEST} does not read, {error}")))?;
-    if !read.holds(&["dependencies", MACHINE_SIDE]) {
+    if !runs_through_the_machine_side(&root.join(&folder), &read) {
         return Err(not_a_bench(&format!(
             "its program does not run through the machine side of the benches (no dependency on \
              {MACHINE_SIDE})"
         )));
     }
     Ok(folder)
+}
+
+/// Whether the project in `folder`, its manifest `manifest`, is a bench: a program
+/// (`src/main.rs`) that depends on the machine side of the benches, which reads the settings
+/// [`run`] gives and says its lines as `<name>: …`. What `dev.bench.run` runs, and the projects
+/// whose name `dev.bench.check` compares to their folder.
+pub fn runs_through_the_machine_side(folder: &Path, manifest: &Document) -> bool {
+    folder.join(PROGRAM_SOURCE).is_file() && manifest.holds(&["dependencies", MACHINE_SIDE])
+}
+
+/// Where the run `asked` writes its result, as the words of its launch `launch` name it: the
+/// file given; for a trial given none, the file of its raw folder, the date of the run in its
+/// place; otherwise the bench's own file, under the results of the benches.
+pub fn result_place(asked: &Asked, launch: &Launch<'_>) -> String {
+    let given = launch
+        .words
+        .iter()
+        .position(|word| word == OUTPUT_OPTION)
+        .and_then(|at| launch.words.get(at + 1));
+    match given {
+        Some(file) => crate::provenance::hidden_personal(file),
+        None if asked.trial => format!(
+            "{}/{}/{}/{}/{}",
+            bench_runner::RESULTS,
+            bench_runner::RAW,
+            asked.bench,
+            crate::settings::DATE_PLACE,
+            bench_runner::TRIAL_OUTPUT
+        ),
+        None => format!(
+            "the result file of the bench, under {}/",
+            bench_runner::RESULTS
+        ),
+    }
 }
 
 /// Runs the bench `asked` from the folder of the call `start`, in the repository whose root is
@@ -247,48 +290,66 @@ pub fn run(
     Ok(line)
 }
 
-/// Writes each line of `lines` on `progress` as it comes; gives the last that starts with `head`,
-/// the last the bench said of itself, whatever Cargo or the system wrote after it; or, when the
-/// bench said none (Cargo failed before it ran), the last line that is not empty.
-fn pass_on(mut lines: impl BufRead, head: &str, progress: &mut dyn Write) -> Result<String> {
+/// The lines a bench run keeps of what was said: the last the bench said of itself, if it said
+/// one, and the last that is not empty.
+struct Said {
+    /// The last line that starts with the name of the bench ([`bench_runner::AFTER_THE_NAME`]).
+    of_the_bench: Option<String>,
+    /// The last line that is not empty, whoever wrote it.
+    last: String,
+}
+
+/// Writes each line of `lines` on `progress` as it comes; keeps the last that starts with
+/// `head`, the last the bench said of itself, and the last that is not empty.
+fn pass_on(mut lines: impl BufRead, head: &str, progress: &mut dyn Write) -> Result<Said> {
     let mut line = Vec::new();
-    let (mut of_the_bench, mut last) = (String::new(), String::new());
-    let mut the_bench_said = false;
+    let mut said = Said {
+        of_the_bench: None,
+        last: String::new(),
+    };
     loop {
         line.clear();
         let read = lines
             .read_until(b'\n', &mut line)
             .map_err(Error::io("read", "the error stream of the bench"))?;
         if read == 0 {
-            return Ok(if the_bench_said { of_the_bench } else { last });
+            return Ok(said);
         }
         progress
             .write_all(&line)
             .map_err(Error::io("write", "the progress stream"))?;
         let text = String::from_utf8_lossy(&line);
         let text = text.trim_end();
-        if text.starts_with(head) {
-            text.clone_into(&mut of_the_bench);
-            the_bench_said = true;
-        } else if !text.is_empty() {
-            text.clone_into(&mut last);
+        if text.is_empty() {
+            continue;
         }
+        if text.starts_with(head) {
+            match &mut said.of_the_bench {
+                Some(kept) => text.clone_into(kept),
+                None => said.of_the_bench = Some(text.to_owned()),
+            }
+        }
+        text.clone_into(&mut said.last);
     }
 }
 
-/// The answer of the bench `bench` that ended with `status`, `said` its last line: its exit
-/// status kept, the reason of a refusal read at the end of that line.
-fn outcome(bench: &str, status: ExitStatus, said: &str) -> Result<()> {
+/// The answer of the bench `bench` that ended with `status`, after saying `said`: its exit
+/// status kept. A usage error and a refusal are the bench's own, said by the last line it said of
+/// itself, whatever Cargo or the system wrote after it, the reason of a refusal at its end; any
+/// other end (a failure, a panic, Cargo that failed before the bench ran, a signal) is said by
+/// the last line written, whoever wrote it.
+fn outcome(bench: &str, status: ExitStatus, said: &Said) -> Result<()> {
+    let own = said.of_the_bench.as_deref().unwrap_or(&said.last);
     let how = match status.code() {
         _ if status.success() => return Ok(()),
         Some(code) if code == i32::from(EXIT_USAGE) => {
             return Err(Error::Usage(format!(
-                "the bench {bench} did not understand its command line or a setting: {said}"
+                "the bench {bench} did not understand its command line or a setting: {own}"
             )));
         }
         Some(code) if code == i32::from(EXIT_REFUSED) => {
             return Err(Error::Refused {
-                message: said.to_owned(),
+                message: own.to_owned(),
             });
         }
         Some(code) if code == i32::from(EXIT_FAILURE) => {
@@ -298,7 +359,7 @@ fn outcome(bench: &str, status: ExitStatus, said: &str) -> Result<()> {
         None => "was stopped by a signal".to_owned(),
     };
     Err(Error::Failed {
-        message: format!("the bench {bench} {how}: {said}"),
+        message: format!("the bench {bench} {how}: {}", said.last),
     })
 }
 
@@ -488,7 +549,9 @@ mod tests {
         let tools = TemporaryDirectory::create("bench-run-tools")?;
         let asked = asked(&root, &MachineGiven::default(), false)?;
         let refusal = "tiny: the working tree has changes (tree_changed)";
-        for (name, said, status, answer) in [
+        let panic = "thread main panicked at src/main.rs:1:1:";
+        // Each: the lines said, the status, the answer, the line the answer keeps.
+        for (name, said, status, answer, kept) in [
             (
                 "refused",
                 &[refusal, "a last line of the system"][..],
@@ -496,34 +559,92 @@ mod tests {
                 Answer::Refused {
                     reason: "tree_changed",
                 },
+                refusal,
             ),
             (
                 "usage",
-                &["tiny: unknown argument"][..],
+                &["tiny: unknown argument", "a last line of the system"][..],
                 EXIT_USAGE,
                 Answer::Invalid,
+                "tiny: unknown argument",
             ),
             (
                 "failed",
                 &["tiny: the run failed"][..],
                 EXIT_FAILURE,
                 Answer::Failed,
+                "tiny: the run failed",
             ),
             (
                 "not-built",
                 &["error: could not compile"][..],
                 101,
                 Answer::Failed,
+                "error: could not compile",
+            ),
+            // A line of progress of the bench, then a panic: the panic is what is said.
+            (
+                "panicked",
+                &["tiny: building the timed program", panic][..],
+                101,
+                Answer::Failed,
+                panic,
             ),
         ] {
             let cargo = fake_cargo(&tools, name, said, status)?;
             let error = run_with(&asked, &root, &tools, &cargo).err();
             assert_eq!(error.as_ref().map(Error::answer), Some(answer), "{name}");
             assert!(
-                error.is_some_and(|error| error.to_string().contains(said[0])),
+                error.is_some_and(|error| error.to_string().contains(kept)),
                 "{name}"
             );
         }
+        Ok(())
+    }
+
+    /// A repository without `bench/` holds no bench: refused as such (2), not a failure.
+    #[test]
+    fn a_repository_without_benches_runs_none() -> Result<()> {
+        let root = TemporaryDirectory::create("bench-run-none")?;
+        let asked = Asked {
+            bench: BENCH.to_owned(),
+            trial: false,
+            output: None,
+            machine: Vec::new(),
+        };
+        let refused = launch(&asked, root.path(), root.path()).err();
+        assert!(
+            matches!(&refused, Some(Error::Usage(message)) if message.contains("not a bench")),
+            "{refused:?}"
+        );
+        Ok(())
+    }
+
+    /// Where a run writes its result: the file given; the raw folder of a trial given none, its
+    /// date in its place; the bench's own file otherwise.
+    #[test]
+    fn a_run_says_where_its_result_goes() -> Result<()> {
+        let root = repository()?;
+        let mut asked = asked(&root, &MachineGiven::default(), true)?;
+        let raw = format!(
+            "{}/{}/{BENCH}/<date>/{}",
+            bench_runner::RESULTS,
+            bench_runner::RAW,
+            bench_runner::TRIAL_OUTPUT
+        );
+        assert_eq!(
+            result_place(&asked, &launch(&asked, root.path(), root.path())?),
+            raw
+        );
+        asked.output = Some(PathBuf::from("bench/resultats/brut/mine.json"));
+        assert_eq!(
+            result_place(&asked, &launch(&asked, root.path(), root.path())?),
+            "bench/resultats/brut/mine.json"
+        );
+        asked.output = None;
+        asked.trial = false;
+        let own = result_place(&asked, &launch(&asked, root.path(), root.path())?);
+        assert!(own.contains(bench_runner::RESULTS), "{own}");
         Ok(())
     }
 

@@ -265,6 +265,13 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
     if !succeeded(&mut tests)? {
         failed.push("tests".to_owned());
     }
+    if project.parent() == Some(Path::new(BENCH))
+        && crate::bench_run::runs_through_the_machine_side(&folder, &manifest)
+        && let Some(name) = named_by(&folder, &target)?
+        && let Some(refusal) = name_refusal(project, &name)
+    {
+        failed.push(refusal);
+    }
     let deny_config = root.join(DENY_CONFIGURATION);
     let mut licences = process::cargo();
     licences
@@ -287,6 +294,45 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
         Outcome::Failed(failed)
     })
 }
+
+/// The name the bench in `folder` calls itself by (`bench_runner::NAME_OPTION`), built under
+/// `target`; `None` when it does not say it (its build failed: the lints and the tests say so).
+fn named_by(folder: &Path, target: &str) -> Result<Option<String>> {
+    let mut asked = cargo_in(
+        folder,
+        &[
+            "run",
+            "--locked",
+            "--quiet",
+            "--target-dir",
+            target,
+            "--",
+            bench_runner::NAME_OPTION,
+        ],
+    );
+    asked.env("CARGO_BUILD_WARNINGS", "warn");
+    let output = asked
+        .stdin(Stdio::null())
+        .stderr(Stdio::from(io::stderr()))
+        .output()
+        .map_err(process::spawn_error(&asked))?;
+    Ok(output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned()))
+}
+
+/// The refusal of the bench in `project` whose name `named` is not its folder's: `dev.bench.run`
+/// finds the lines it says of itself by the name of its folder, and builds under it.
+fn name_refusal(project: &Path, named: &str) -> Option<String> {
+    let folder = project.file_name()?.to_string_lossy();
+    (named != folder).then(|| {
+        format!("{NAME_DIFFERS}: the bench calls itself `{named}`, its folder is `{folder}`")
+    })
+}
+
+/// The kind of the refusal of a bench whose name is not that of its folder.
+pub const NAME_DIFFERS: &str = "bench-name-differs";
 
 /// Runs `command`, what it prints sent to the error stream (the standard output of the check
 /// is its answer); whether it succeeded.
@@ -584,6 +630,23 @@ fn lint_refusals(project: &[Lint], workspace: &[Lint]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A bench whose name is not that of its folder is refused, by kind and both names; one
+    /// whose name is its folder's is not.
+    #[test]
+    fn a_bench_named_otherwise_than_its_folder_is_refused() {
+        let project = Path::new("bench/prep-ecs");
+        assert_eq!(name_refusal(project, "prep-ecs"), None);
+        let refused = name_refusal(project, "prep-ecs-2");
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|refusal| refusal.starts_with(NAME_DIFFERS)
+                    && refusal.contains("`prep-ecs-2`")
+                    && refusal.contains("`prep-ecs`")),
+            "{refused:?}"
+        );
+    }
     use crate::test_support::TemporaryDirectory;
 
     const WORKSPACE: &str = "[workspace]\nmembers = []\n\n[workspace.lints.rust]\n\

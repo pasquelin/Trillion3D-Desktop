@@ -197,9 +197,9 @@ pub mod commands {
     use crate::bench_projects::{CHECK_TARGET, check as check_projects, chosen_projects};
     use crate::bench_run::{self, Seat};
     use crate::commands::events::{self, topics};
+    use crate::commands::surroundings;
     use crate::commands::{command_error, repository_root, start_directory};
-    use crate::process;
-    use crate::settings::{PROJECT_FILE_INVALID, set_in_environment};
+    use crate::settings::PROJECT_FILE_INVALID;
 
     t3dd_base::error_code!(
         /// A project of `bench/` failed: the result says which, and what failed.
@@ -293,12 +293,11 @@ pub mod commands {
     ) -> Result<BenchRunResult, CommandError> {
         let start = start_directory()?;
         let root = repository_root(&start)?;
-        let asked = asked_of(args, &root, &set_in_environment)?;
-        let lock = bench_runner::machine_lock();
-        let cargo = process::cargo_program();
+        let around = surroundings();
+        let asked = asked_of(args, &root, &around.is_set)?;
         let seat = Seat {
-            lock: &lock,
-            cargo: &cargo,
+            lock: &around.machine_lock,
+            cargo: &around.cargo,
         };
         let command = bench_run::run(&asked, &start, &root, &seat, &mut io::stderr())
             .map_err(|error| command_error(&error, RUN_FAILED))?;
@@ -310,15 +309,20 @@ pub mod commands {
     pub fn run_plan(args: &BenchRunArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let start = start_directory()?;
         let root = repository_root(&start)?;
-        let asked = asked_of(args, &root, &set_in_environment)?;
+        let asked = asked_of(args, &root, &surroundings().is_set)?;
         let launch = bench_run::launch(&asked, &start, &root)
             .map_err(|error| command_error(&error, RUN_FAILED))?;
+        let place = bench_run::result_place(&asked, &launch);
         let what = if asked.trial {
-            "as a trial, which holds the machine, neither pauses nor waits, measures nothing and \
-             writes its result under bench/resultats/brut/"
+            format!(
+                "as a trial, which is not a measure: it holds the machine, neither pauses nor \
+                 waits, and writes {place}"
+            )
         } else {
-            "which holds the machine, pauses, waits for it to be quiet, measures and writes its \
-             result"
+            format!(
+                "which holds the machine, pauses, waits for it to be quiet, measures and writes \
+                 {place}"
+            )
         };
         Ok(Plan {
             summary: format!(
@@ -326,7 +330,7 @@ pub mod commands {
                 asked.bench,
                 launch.line()
             ),
-            changes: vec!["the result of the bench: a new file, never one written over".to_owned()],
+            changes: vec![format!("{place}: a new file, never one written over")],
             ..Plan::default()
         })
     }

@@ -49,12 +49,14 @@ fn call(tool: &Tool, name: &str, args: &str) -> Result<Box<Envelope>> {
 
 /// The envelope of a dry run of `name` with `args` on `tool`: the plan, nothing run.
 fn dry_run(tool: &Tool, name: &str, args: &str) -> Result<Box<Envelope>> {
-    tool.registry
-        .call(&mut call_source(), CallRequest::json(name, args).dry_run())
-        .ready()
-        .ok_or_else(|| Error::Failed {
-            message: "a dry run answers at once".to_owned(),
-        })
+    tool.seated(|| {
+        tool.registry
+            .call(&mut call_source(), CallRequest::json(name, args).dry_run())
+            .ready()
+    })
+    .ok_or_else(|| Error::Failed {
+        message: "a dry run answers at once".to_owned(),
+    })
 }
 
 /// The summary of the plan `planned`, a dry run on `tool`: a failure when the dry run did not
@@ -95,9 +97,16 @@ fn series_of(args: &build_time::SeriesArgs) -> Result<SeriesOptions> {
 
 /// The tool, or the error of the test.
 fn tool() -> Result<Tool> {
-    Tool::new().map_err(|error| Error::Failed {
-        message: error.to_string(),
-    })
+    // No variable of the machine where the test runs is read: a `T3DD_BENCH_*` variable
+    // exported there makes no call or dry run of the tests refuse.
+    Tool::new()
+        .map(|mut tool| {
+            tool.surroundings.is_set = |_| false;
+            tool
+        })
+        .map_err(|error| Error::Failed {
+            message: error.to_string(),
+        })
 }
 
 /// The schema of the catalogue (`t3dd.catalog.v1`), kept by the command registry.
@@ -1098,43 +1107,67 @@ fn the_arguments_of_a_series_are_the_settings_of_the_machine_side() -> Result<()
     Ok(())
 }
 
-/// A variable of the machine side set in the environment is refused, by the argument that
-/// replaces it, before anything else, by the function a call and its dry run share: for a bench
-/// run, every variable; for a series, those it reads.
+/// A variable of the machine side set in the environment the tool gives is refused, by the
+/// argument that replaces it, by the call and by its dry run, before anything runs: for a bench
+/// run, every variable; for a series, those it reads. The environment, the Cargo and the lock of
+/// the machine are the test's, never those of the machine it runs on; with no variable set, the
+/// bench run goes on to its Cargo.
+#[cfg(unix)]
 #[test]
 fn a_variable_of_the_machine_side_set_is_refused_by_the_call_and_its_dry_run() -> Result<()> {
-    let bare = crate::test_support::TemporaryDirectory::create("commands-variables")?;
-    let run = bench::BenchRunArgs {
-        bench: "absent".to_owned(),
-        ..bench::BenchRunArgs::default()
+    let tools = crate::test_support::TemporaryDirectory::create("commands-variables")?;
+    let record = tools.path().join("received.txt");
+    let cargo = crate::test_support::executable_script(
+        &tools,
+        "cargo",
+        &format!("printf '%s\\n' \"$*\" > '{}'\n", record.display()),
+    )?;
+    let mut tool = tool()?;
+    tool.surroundings = Surroundings {
+        is_set: |name| name == bench_runner::COOLDOWN.variable,
+        cargo: cargo.into_os_string(),
+        machine_lock: tools.path().join("machine.flock"),
     };
     // Refused as arguments not understood, the argument `key` named.
-    let refused_for = |refused: Option<t3dd_command::CommandError>, key: &str| {
+    let refused_for = |envelope: &Envelope, key: &str| {
+        assert_eq!(
+            envelope.error_code(),
+            Some(codes::INVALID_ARGUMENTS),
+            "{envelope:?}"
+        );
         assert!(
-            refused.as_ref().is_some_and(|error| {
-                error.code() == codes::INVALID_ARGUMENTS
-                    && format!("{error:?}").contains(&format!("give the argument {key}"))
-            }),
-            "{refused:?}"
+            format!("{envelope:?}").contains(&format!("give the argument {key}")),
+            "{envelope:?}"
         );
     };
-    let cooldown = |name: &str| name == bench_runner::COOLDOWN.variable;
-    refused_for(
-        bench::asked_of(&run, bare.path(), &cooldown).err(),
-        "cooldown_seconds",
+    let run = r#"{"bench": "prep-pistes", "trial": true}"#;
+    refused_for(&*call(&tool, "dev.bench.run", run)?, "cooldown_seconds");
+    refused_for(&*dry_run(&tool, "dev.bench.run", run)?, "cooldown_seconds");
+    assert!(!record.exists(), "nothing ran");
+    // The pause after the builds, which a series does not make, is left alone there; the
+    // interval between two looks at the load is refused.
+    let series = r#"{"name": "s", "mode": "cold", "trial": true}"#;
+    assert_eq!(
+        exit_status(&*dry_run(&tool, "dev.build_time.run_series", series)?),
+        0
     );
-    let series = build_time::SeriesArgs {
-        name: "s".to_owned(),
-        mode: Some(build_time::MeasureMode::Cold),
-        ..build_time::SeriesArgs::default()
-    };
-    let poll = |name: &str| name == bench_runner::POLL.variable;
+    tool.surroundings.is_set = |name| name == bench_runner::POLL.variable;
     refused_for(
-        build_time::commands::series_of(&series, bare.path(), &poll).err(),
+        &*call(&tool, "dev.build_time.run_series", series)?,
         "poll_seconds",
     );
-    // The pause after the builds, which a series does not make, is left alone there.
-    assert!(build_time::commands::series_of(&series, bare.path(), &cooldown).is_ok());
+    refused_for(
+        &*dry_run(&tool, "dev.build_time.run_series", series)?,
+        "poll_seconds",
+    );
+    // No variable set: the run reaches the Cargo of the test, which records it.
+    tool.surroundings.is_set = |_| false;
+    let ran = call(&tool, "dev.bench.run", run)?;
+    assert_eq!(exit_status(&ran), 0, "{ran:?}");
+    assert!(
+        std::fs::read_to_string(&record).is_ok_and(|words| words.contains("bench/prep-pistes")),
+        "the Cargo of the test ran"
+    );
     Ok(())
 }
 

@@ -320,11 +320,12 @@ pub fn machine_lock() -> PathBuf {
 pub const RESULT_FORMAT: &str = "t3dd.bench-run.v1";
 
 /// The results of the benches, relative to the root of the repository.
-const RESULTS: &str = "bench/resultats";
-/// Their raw outputs, under [`RESULTS`], ignored by git.
-const RAW: &str = "brut";
+pub const RESULTS: &str = "bench/resultats";
+/// Their raw outputs, under [`RESULTS`], ignored by git: the raw folder of a run is
+/// `<RESULTS>/<RAW>/<name of the bench>/<date of the run>`.
+pub const RAW: &str = "brut";
 /// The result of a trial given no `--output`, in the raw folder of its run.
-const TRIAL_OUTPUT: &str = "trial.json";
+pub const TRIAL_OUTPUT: &str = "trial.json";
 /// Where a result set aside goes, in the raw folder of its run.
 const FAILED_OUTPUT: &str = "failed.json";
 /// Where a result that could not be written is kept, in the raw folder of its run.
@@ -595,8 +596,21 @@ pub const NOT_ALLOWED: &str = "0";
 /// `<name>: <message>`: how a tool that runs the bench finds that line among the others.
 pub const AFTER_THE_NAME: &str = ": ";
 
-/// Runs `bench` with the machine side around it; the exit status of the process.
+/// The option alone on the command line of a bench that makes it write its name, and do nothing
+/// else: how the check of the benches sees that a bench calls itself as its folder is named, the
+/// head of each line it says of itself ([`AFTER_THE_NAME`]).
+pub const NAME_OPTION: &str = "--name";
+
+/// Runs `bench` with the machine side around it; the exit status of the process. Given
+/// [`NAME_OPTION`] alone, it writes the name of the bench on its standard output, and ends.
 pub fn main(bench: &mut dyn Bench) -> ExitCode {
+    let mut words = env::args().skip(1);
+    if let (Some(word), None) = (words.next(), words.next())
+        && word == NAME_OPTION
+    {
+        println!("{}", bench.name());
+        return ExitCode::SUCCESS;
+    }
     match drive(bench) {
         Ok(()) => ExitCode::SUCCESS,
         Err(stop) => {
@@ -1073,7 +1087,7 @@ impl MachineSettings {
 
 /// The command line: `--trial`, `--output <file>`.
 fn arguments(args: &[String]) -> Result<(bool, Option<String>), Stop> {
-    let usage = "usage: [--trial] [--output <file>]";
+    let usage = "usage: [--trial] [--output <file>] | --name";
     let (mut trial, mut output) = (false, None);
     let mut words = args.iter();
     while let Some(word) = words.next() {

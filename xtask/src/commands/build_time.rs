@@ -554,7 +554,6 @@ pub mod commands {
     use crate::build_time::series::{self, Seat, SeriesOptions};
     use crate::build_time::{self, Progress};
     use crate::commands::{command_error, repository_root, start_directory, start_root};
-    use crate::process;
     use crate::settings::{self, PROJECT_FILE_INVALID, Session};
 
     t3dd_base::error_code!(
@@ -659,12 +658,13 @@ pub mod commands {
     ) -> Result<SeriesResult, CommandError> {
         let start = start_directory()?;
         let root = repository_root(&start)?;
-        let asked = series_of(args, &root, &settings::set_in_environment)?;
+        let around = crate::commands::surroundings();
+        let asked = series_of(args, &root, &around.is_set)?;
         let site = ctx.site();
         let invocation = site.invocation();
         let registry = site.registry();
-        let lock = bench_runner::machine_lock();
-        let cargo = process::cargo_program();
+        let lock = around.machine_lock;
+        let cargo = around.cargo;
         let seat = Seat {
             lock: &lock,
             cargo: &cargo,
@@ -685,7 +685,11 @@ pub mod commands {
     /// What `dev.build_time.run_series` would do.
     #[plan]
     pub fn run_series_plan(args: &SeriesArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let asked = series_of(args, &start_root()?, &settings::set_in_environment)?;
+        let asked = series_of(
+            args,
+            &start_root()?,
+            &crate::commands::surroundings().is_set,
+        )?;
         Ok(Plan {
             summary: format!(
                 "holds the machine, waits for it to be quiet, runs the measure {} and writes \

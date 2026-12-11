@@ -89,14 +89,45 @@ pub fn package_manifest(name: &str, tables: &str) -> String {
 
 /// A shell script named `name` in `folder`, holding `body` after its first line, that the
 /// system runs: the one fake program of the tests (a Cargo that records what it receives).
+///
+/// Written and made executable by a child process, never by this one: a file this process holds
+/// open for writing while another thread of the tests starts a program would be inherited by
+/// that program until it runs, and running the script then fails with « Text file busy » on
+/// Linux (`ETXTBSY`). The child closes the file when it ends, before the script is run.
 #[cfg(unix)]
 pub fn executable_script(folder: &TemporaryDirectory, name: &str, body: &str) -> Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    folder.write(name, &format!("#!/bin/sh\n{body}"))?;
     let script = folder.path().join(name);
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755))
-        .map_err(Error::io("make executable", &script))?;
+    let mut writer = std::process::Command::new("sh");
+    writer
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(&script)
+        .stdin(std::process::Stdio::piped());
+    let mut child = writer.spawn().map_err(tool_process::spawn_error(&writer))?;
+    let written = child
+        .stdin
+        .take()
+        .ok_or_else(|| Error::Failed {
+            message: format!("{} takes no input", tool_process::describe(&writer)),
+        })
+        .and_then(|mut input| {
+            use std::io::Write as _;
+            input
+                .write_all(format!("#!/bin/sh\n{body}").as_bytes())
+                .map_err(Error::io("write", &script))
+        });
+    let status = child
+        .wait()
+        .map_err(Error::io("wait for", tool_process::describe(&writer)))?;
+    written?;
+    if !status.success() {
+        return Err(Error::Failed {
+            message: format!(
+                "{} did not write {}",
+                tool_process::describe(&writer),
+                script.display()
+            ),
+        });
+    }
     Ok(script)
 }
 

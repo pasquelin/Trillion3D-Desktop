@@ -647,7 +647,12 @@ and refused as a project's would be, and the refusal names the member. For each 
 3. its dependencies, read with `--locked`;
 4. its lints, warnings refused in its own code, not in its path dependencies;
 5. its tests;
-6. its licences, with the root `deny.toml`. The maths library of Trillion3D is left out:
+6. for a bench of `bench/` (a folder of its own whose program runs through `bench-runner`),
+   its name: the bench, run with `--name` alone, writes the name it says its lines with, and
+   that name must be its folder's (`bench-name-differs`), since
+   [`dev.bench.run`](#run-a-bench-devbenchrun) finds those lines, and builds, by the name of
+   the folder;
+7. its licences, with the root `deny.toml`. The maths library of Trillion3D is left out:
    it is read by a preparatory bench and never part of the engine.
 
 A project that lacks its link to the maths library of Trillion3D (the loops of
@@ -691,7 +696,7 @@ What a run does, in order:
 1. It reads its arguments and settings. It stops with status `2`, before anything is built:
    - on an argument or a setting it does not understand, or out of its bounds;
    - on a `bench` that is not a bench of `bench/`: one folder name, written as the folder is
-     written, capitals included;
+     written, capitals included (a repository without `bench/` holds none);
    - on a `T3DD_BENCH_*` variable set in the environment: the tool gives each of them, and the
      one set would have no effect. The message names the argument that replaces each one;
      unset the variable. The dry run refuses it too.
@@ -711,7 +716,12 @@ What a run does, in order:
    a compiler running nor another bench for it, so `allow_compilers` is never needed for the
    run itself; it is for the other builds of the machine.
 4. It answers with the line it ran, in `result.command` of its envelope, or with the status of
-   the bench.
+   the bench. A refusal and a usage error are said by the last line the bench said of itself;
+   any other end (a failure, a panic, Cargo that could not build it) by the last line written.
+
+The dry run says where the result goes: the file given in `output`; for a trial given none,
+`bench/resultats/brut/<name>/<date>/trial.json`, `<date>` the date of the run; otherwise the
+bench's own file under `bench/resultats/`. It says that a trial is not a measure.
 
 | Exit status | Meaning |
 |-------------|---------|
