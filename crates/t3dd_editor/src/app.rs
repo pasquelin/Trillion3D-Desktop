@@ -4934,10 +4934,14 @@ impl Running {
         match sent {
             // Sent in the same turn, nothing else read: the host answers at a wake. A value given
             // while one of its line is in flight waits in its line, sent at its answer.
+            // An answer ready at once (a refusal) is said and drawn now.
             Ok(()) => {
-                if let Some(link) = self.host_link.as_mut() {
-                    self.session.settings.send_calls(link);
+                if let Some(link) = self.host_link.as_mut()
+                    && self.session.settings.send_calls(link)
+                {
+                    self.woken = true;
                 }
+                self.log_refused_settings();
             }
             // Refused before it was sent: said in the log, never in silence.
             Err(refusal) => {
@@ -4972,6 +4976,13 @@ impl Running {
             return false;
         };
         let moved = self.session.serve_settings(link);
+        self.log_refused_settings();
+        moved
+    }
+
+    /// Writes in the log the writes the host refused since the last look, each with its setting
+    /// and why.
+    fn log_refused_settings(&mut self) {
         let language = self.language;
         for (name, why) in self.session.settings.take_refused() {
             self.log.noted(
@@ -4979,7 +4990,6 @@ impl Running {
                 (LogLevel::Error, LogTopic::Shell),
             );
         }
-        moved
     }
 
     /// Sends the command `name` with `args`, called by `source` and no step of a gesture: refused

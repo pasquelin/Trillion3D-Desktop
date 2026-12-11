@@ -199,9 +199,10 @@ impl HostWake {
     /// Raises the permit, and calls the target when the permit was down: one event of the loop per
     /// series of wakes between two reads, none lost.
     pub(crate) fn wake(&self) {
-        // AcqRel: what the waker published before (an envelope in the outbound queue, an event
-        // sorted) is seen by the reader that lowers the permit.
-        if !self.raised.swap(true, Ordering::AcqRel)
+        // SeqCst: what the waker published before is seen by the reader that lowers the permit;
+        // and this store then the load of the waiter, against the store of the waiter then the
+        // load of the permit in `wait_raised`, cross in one order: one of the two sees the other.
+        if !self.raised.swap(true, Ordering::SeqCst)
             && let Some(target) = self.target.get()
         {
             target();
@@ -219,7 +220,8 @@ impl HostWake {
         // is kept if it comes before the park.
         self.waiter.store(Some(Arc::new(std::thread::current())));
         let raised = loop {
-            if self.raised.load(Ordering::Acquire) {
+            // SeqCst: crosses the swap of `wake` (see there): a wake is never missed by both.
+            if self.raised.load(Ordering::SeqCst) {
                 break true;
             }
             let Some(left) = until
@@ -726,7 +728,6 @@ impl EngineHostLink {
         None
     }
 
-    /// The lines the thread of the host made from the schema, once they came; asked once.
     /// The schema the thread of the host reads, waited for at most `wait` when it has not come:
     /// what the editor needs before it stops its host at once (the budget of its stop). Blocks the
     /// calling thread, never at an image: before a host started again, or at the close.
@@ -739,6 +740,7 @@ impl EngineHostLink {
         Some(read)
     }
 
+    /// The lines the thread of the host made from the schema, once they came; asked once.
     pub(crate) fn take_schema(&mut self) -> Option<Result<crate::engine_settings::Schema, String>> {
         let read = self.schema.as_ref()?.try_recv().ok()?;
         self.schema = None;

@@ -407,9 +407,10 @@ pub(crate) fn schema_of(text: &str) -> Result<Schema, String> {
         .get("$defs")
         .and_then(serde_json::Value::as_object)
         .ok_or("the schema of the settings defines no setting")?;
+    let choices = choice_table()?;
     let lines: Vec<Line> = defs
         .iter()
-        .map(|(name, entry)| line_of(name, entry))
+        .map(|(name, entry)| line_of(name, entry, choices))
         .collect();
     let mut by_name: Vec<u32> = (0..lines.len())
         .filter_map(|rank| u32::try_from(rank).ok())
@@ -554,6 +555,9 @@ impl EngineSettings {
             }
             // Its line known, its value asked with the first page: the answer waited for.
             while self.key(STOP_BUDGET).is_some() && self.stop_budget().is_none() {
+                if std::time::Instant::now() >= until {
+                    break;
+                }
                 self.serve(link);
                 if self.stop_budget().is_some() || !link.wait_wake(until) {
                     break;
@@ -854,9 +858,12 @@ impl EngineSettings {
     }
 
     /// Sends the calls the window asked since the last look, and nothing else: what a gesture does
-    /// in its turn, the answers read at the wake that follows.
-    pub(crate) fn send_calls(&mut self, link: &mut EngineHostLink) {
+    /// in its turn, the answers read at the wake that follows. Whether an answer ready at once
+    /// moved the window.
+    pub(crate) fn send_calls(&mut self, link: &mut EngineHostLink) -> bool {
+        let before = self.version;
         self.flush(link);
+        before != self.version
     }
 
     /// Sends the calls waiting: an answer ready now is read at once (and what it asks is sent in
@@ -1113,7 +1120,7 @@ fn write_args(line: &Line, value: &SettingValue) -> String {
 
 /// The line of the setting `name`, from `entry`, its schema: kind, bounds, choices, sentence, and
 /// whether the window writes it.
-fn line_of(name: &str, entry: &serde_json::Value) -> Line {
+fn line_of(name: &str, entry: &serde_json::Value, table: ChoiceTable) -> Line {
     use serde_json::Value;
     // A default the machine derives admits `"auto"`: the value is the first form.
     let shape = entry
@@ -1135,7 +1142,7 @@ fn line_of(name: &str, entry: &serde_json::Value) -> Line {
         .unwrap_or_default();
     // The names of its choices from the declaration of its set, in the order of their ranks, when
     // they are the schema's: words that live as long as the program, never a copy kept for ever.
-    let choices: Box<[&'static str]> = static_choices(name)
+    let choices: Box<[&'static str]> = static_choices(table, name)
         .filter(|variants| {
             variants.len() == named.len()
                 && variants
@@ -1170,14 +1177,24 @@ fn line_of(name: &str, entry: &serde_json::Value) -> Line {
         (Some(least), Some(most)) => Some((least, most)),
         _ => None,
     };
-    let whole = |key: &str| {
+    // A bound the schema gives as a decimal falls back on the whole number within it (the least
+    // above a minimum, the greatest under a maximum), read exactly from its words: at the reading of
+    // the schema, never at a write.
+    let whole = |key: &str, inward: fn(f64) -> f64| {
         let bound = shape.get(key)?;
         bound
             .as_i64()
             .map(i128::from)
             .or_else(|| bound.as_u64().map(i128::from))
+            .or_else(|| {
+                let decimal = inward(bound.as_f64()?);
+                decimal
+                    .is_finite()
+                    .then(|| format!("{decimal:.0}").parse().ok())
+                    .flatten()
+            })
     };
-    let whole_range = match (whole("minimum"), whole("maximum")) {
+    let whole_range = match (whole("minimum", f64::ceil), whole("maximum", f64::floor)) {
         (Some(least), Some(most)) => Some((least, most)),
         _ => None,
     };
@@ -1230,8 +1247,32 @@ fn line_of(name: &str, entry: &serde_json::Value) -> Line {
 /// which the lists of the window take (`Select`), never a copy kept for ever. A setting per key
 /// (`name.*.field`) is found by its template. None for a setting whose field the editor does not
 /// read as a choice. The table is made once, at the first schema read, from the declarations.
-fn static_choices(name: &str) -> Option<&'static [t3dd_reflect::VariantDesc]> {
-    static TABLE: std::sync::OnceLock<Vec<(&'static str, &'static [t3dd_reflect::VariantDesc])>> =
+fn static_choices(table: ChoiceTable, name: &str) -> Option<&'static [t3dd_reflect::VariantDesc]> {
+    // A template per key (`head.*tail`) takes a name whose key, between both, is one word.
+    table.iter().find_map(|(template, variants)| {
+        let found = match template.split_once(".*") {
+            Some((head, tail)) => name
+                .strip_prefix(head)
+                .and_then(|rest| rest.strip_prefix('.'))
+                .and_then(|rest| rest.strip_suffix(tail))
+                .is_some_and(|key| !key.is_empty() && !key.contains('.')),
+            None => *template == name,
+        };
+        found.then_some(*variants)
+    })
+}
+
+/// Every setting holding a choice, by its name (a template for a setting per key), with the
+/// variants of its declaration.
+type ChoiceTable = &'static [ChoiceEntry];
+
+/// A setting holding a choice, and the variants of its declaration.
+type ChoiceEntry = (&'static str, &'static [t3dd_reflect::VariantDesc]);
+
+/// The table of the choices ([`static_choices`]), made once from the sets the editor links; why
+/// it cannot be made, when the editor cannot list them (what makes the schema unreadable).
+fn choice_table() -> Result<ChoiceTable, String> {
+    static TABLE: std::sync::OnceLock<Result<Vec<ChoiceEntry>, String>> =
         std::sync::OnceLock::new();
     let table = TABLE.get_or_init(|| {
         let context = t3dd_settings::DefaultContext {
@@ -1239,7 +1280,7 @@ fn static_choices(name: &str) -> Option<&'static [t3dd_reflect::VariantDesc]> {
             profile: t3dd_base::HostProfile::Development,
         };
         let mut table = Vec::new();
-        for set in linked_sets().unwrap_or_default() {
+        for set in linked_sets()? {
             let values = (set.new_default)(&context);
             for setting in set.settings {
                 let [rank] = setting.path else {
@@ -1258,30 +1299,22 @@ fn static_choices(name: &str) -> Option<&'static [t3dd_reflect::VariantDesc]> {
                 }
             }
         }
-        table
+        Ok(table)
     });
-    table.iter().find_map(|(template, variants)| {
-        let found = match template.split_once(".*") {
-            Some((head, tail)) => name.starts_with(head) && name.ends_with(tail),
-            None => *template == name,
-        };
-        found.then_some(*variants)
-    })
+    match table {
+        Ok(table) => Ok(table),
+        Err(why) => Err(format!("the sets of settings the editor links: {why}")),
+    }
 }
 
 /// The category the editor's or the controls' own declaration gives the setting `name`, read from
 /// their types: the categories are not in the schema yet (demand B).
 fn own_category(name: &str) -> Option<&'static str> {
-    use crate::settings::EngineHostSettings as Host;
-    FOLLOWED
-        .iter()
-        .map(|(set, desc, _)| (*set, *desc))
-        .chain([(Host::DECL, <Host as Reflected>::TYPE_DESC)])
-        .find_map(|(set, desc)| {
-            let setting = set.settings.iter().find(|setting| setting.name == name)?;
-            let field = desc.fields.get(*setting.path.first()? as usize)?;
-            field.texts.category()
-        })
+    FOLLOWED.iter().find_map(|(set, desc, _)| {
+        let setting = set.settings.iter().find(|setting| setting.name == name)?;
+        let field = desc.fields.get(*setting.path.first()? as usize)?;
+        field.texts.category()
+    })
 }
 
 /// `value`, as an event carries it, in the form a line of `kind` holds: a whole number the
@@ -1836,9 +1869,6 @@ mod tests {
         );
     }
 
-    /// Every setting of every set the host carries — the modules the editor declares among them —
-    /// has its line in the window; a setting with keys, one per key at least. Fault caught: a set of
-    /// `gpu`, `input` or `link` forgotten (taken from the time 1 of the calibrator).
     /// Every choice of the schema of the host is a choice of the window, its names those of the
     /// static declaration of its set: none read only for want of a name, none kept by a copy for
     /// ever. Fault caught: a choice the editor finds no declaration of, its line no longer set.
@@ -1882,6 +1912,9 @@ mod tests {
         );
     }
 
+    /// Every setting of every set the host carries — the modules the editor declares among them —
+    /// has its line in the window; a setting with keys, one per key at least. Fault caught: a set of
+    /// `gpu`, `input` or `link` forgotten (taken from the time 1 of the calibrator).
     #[test]
     fn the_settings_window_shows_every_set_its_modules_declare() {
         let mut turn = host_turn();
@@ -2131,6 +2164,41 @@ mod tests {
             settings.value_of_words(key, "9007199254740993"),
             Err(Refusal::Unfit)
         );
+    }
+
+    /// A whole number whose bounds the schema gives as decimals is checked against the whole
+    /// numbers within them. Fault caught: a whole number left unbounded for want of a whole bound.
+    #[test]
+    fn a_whole_number_under_a_decimal_bound_is_bounded_by_it() {
+        let mut settings = EngineSettings::without_host(String::new());
+        let Ok(schema) = schema_of(
+            r#"{"$defs": {"test.count": {"type": "integer", "minimum": 0.5, "maximum": 10.5}}}"#,
+        ) else {
+            panic!("a schema");
+        };
+        settings.install(schema);
+        let Some(key) = settings.key("test.count") else {
+            panic!("a line");
+        };
+        assert_eq!(
+            settings.value_of_words(key, "10"),
+            Ok(SettingValue::Unsigned(10))
+        );
+        assert_eq!(settings.value_of_words(key, "11"), Err(Refusal::Unfit));
+        assert_eq!(settings.value_of_words(key, "0"), Err(Refusal::Unfit));
+    }
+
+    /// A template per key takes a name whose key is one word, and only it. Fault caught: a name of
+    /// another setting under the same head and tail (an empty key, a key of two words) read as a
+    /// choice of the template.
+    #[test]
+    fn a_template_per_key_takes_one_word_of_key() {
+        static TABLE: ChoiceTable = &[("a.*.b", &[])];
+        let table = TABLE;
+        assert!(static_choices(table, "a.key.b").is_some());
+        assert!(static_choices(table, "a..b").is_none());
+        assert!(static_choices(table, "a.b").is_none());
+        assert!(static_choices(table, "a.two.words.b").is_none());
     }
 
     /// A write the host answers with the value and the mark its line already shows moves nothing:
