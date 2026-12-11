@@ -1809,10 +1809,14 @@ impl Registry {
         id: crate::decl::CommandId,
         decl: &CommandDecl,
     ) -> Option<Refusal> {
+        // The capabilities its own module gives, for a command allowed while the module is not
+        // on: the module answers for its state, never the gate for what it would give.
+        let mut own = crate::decl::Capabilities::NONE;
         if let Some(state) = self.module_state(id) {
             let module = state.name;
             match (state.standing(), decl.when_module_off) {
-                (Standing::On, _) | (_, WhenModuleOff::Allow) => {}
+                (Standing::On, _) => {}
+                (_, WhenModuleOff::Allow) => own = state.gives(),
                 (Standing::Blocked(_), WhenModuleOff::AnswersBlocked) => return None,
                 (Standing::Blocked(missing), WhenModuleOff::Refuse) => {
                     return Some(Refusal::ModuleBlocked(module, missing));
@@ -1826,7 +1830,7 @@ impl Registry {
         if decl.requires.is_empty() {
             return None;
         }
-        let missing = decl.requires.missing_from(self.capabilities());
+        let missing = decl.requires.missing_from(self.capabilities().union(own));
         (!missing.is_empty()).then_some(Refusal::Lacks(missing))
     }
 }
@@ -1837,7 +1841,7 @@ impl Refusal {
     pub(crate) fn error(self, decl: &CommandDecl) -> CommandError {
         match self {
             Self::ModuleBlocked(module, missing) => {
-                let missing = missing.unwrap_or("a capability whose name was not kept");
+                let missing = missing.unwrap_or("what it misses, whose name was not kept");
                 CommandError::built(
                     codes::MODULE_BLOCKED,
                     &MODULE_BLOCKED,

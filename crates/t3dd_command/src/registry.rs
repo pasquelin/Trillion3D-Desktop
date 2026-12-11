@@ -89,6 +89,10 @@ pub(crate) struct ModuleState {
     /// What it misses while it waits blocked: the raw number of the name, plus one; 0 when the
     /// name is unknown, or the module not blocked. Written before the bit is raised.
     blocked_on: AtomicU32,
+    /// The capabilities the module gives once on, as its declarations say them
+    /// (`Registry::set_module_capabilities`): a command of it allowed while it is not on is never
+    /// refused for one of them, the module answering for its own state.
+    gives: AtomicU16,
 }
 
 /// What the gate reads of a module present.
@@ -146,6 +150,11 @@ impl ModuleState {
         } else {
             Standing::Off
         }
+    }
+
+    /// The capabilities the module gives once on.
+    pub(crate) fn gives(&self) -> Capabilities {
+        Capabilities::of_bits(self.gives.load(Ordering::Acquire))
     }
 
     /// Whether the module is on, its state in the world.
@@ -851,6 +860,7 @@ impl RegistryBuilder {
                                 name: module.0,
                                 flags: AtomicU8::new(MODULE_ON),
                                 blocked_on: AtomicU32::new(0),
+                                gives: AtomicU16::new(0),
                             });
                             modules.len() - 1
                         }
@@ -1826,6 +1836,14 @@ impl Registry {
             }
         }
         true
+    }
+
+    /// Says the capabilities the module present `module` gives once on, as its declarations say
+    /// them: given by the host of the modules when it takes the registry. Whether it is present.
+    pub fn set_module_capabilities(&self, module: &str, gives: Capabilities) -> bool {
+        self.module_named(module)
+            .map(|state| state.gives.store(gives.bits(), Ordering::Release))
+            .is_some()
     }
 
     /// Raises or lowers `bit` of the module present `module`: whether it is present.
