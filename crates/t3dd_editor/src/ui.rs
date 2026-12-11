@@ -790,6 +790,19 @@ pub(crate) struct Tool {
 }
 
 impl Paint<'_> {
+    /// Draws with `draw` a part of the layer lying in `rooms`, the pieces it notes cut to them
+    /// ([`Ui::keep_within`]): a part painted again alone forgets all of its own.
+    pub(crate) fn within_rooms<R>(
+        &mut self,
+        rooms: &[Option<Rect>],
+        draw: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let from = self.ui.pieces_noted();
+        let drawn = draw(self);
+        self.ui.keep_within(from, rooms);
+        drawn
+    }
+
     /// The pixels of `points` points.
     pub(crate) fn p(&self, points: f64) -> i64 {
         theme::px(points, self.scale)

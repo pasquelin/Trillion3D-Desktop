@@ -244,11 +244,7 @@ impl EventsLog {
 ///
 /// Cost: one receive, the line written into its room, one send. No allocation, no wait.
 fn send(open: &mut Open, fact: fmt::Arguments<'_>) {
-    match open
-        .spare
-        .take()
-        .map_or_else(|| open.free.try_recv().ok(), Some)
-    {
+    match open.spare.take().or_else(|| open.free.try_recv().ok()) {
         Some(room) => write_into(open, room, fact),
         None => open.lost += 1,
     }
@@ -257,11 +253,7 @@ fn send(open: &mut Open, fact: fmt::Arguments<'_>) {
 /// [`send`], waiting for a room if every one is out: at the closing only. Its thread gone (its
 /// disk failed), the line is lost with it.
 fn send_waiting(open: &mut Open, fact: fmt::Arguments<'_>) {
-    match open
-        .spare
-        .take()
-        .map_or_else(|| open.free.recv().ok(), Some)
-    {
+    match open.spare.take().or_else(|| open.free.recv().ok()) {
         Some(room) => write_into(open, room, fact),
         None => open.lost += 1,
     }
@@ -298,7 +290,8 @@ fn write_into(open: &mut Open, mut room: Room, fact: fmt::Arguments<'_>) {
         TrySendError::Full(Message::Line(room)) | TrySendError::Disconnected(Message::Line(room)),
     ) = open.out.try_send(Message::Line(room))
     {
-        // The thread of the journal ended (its disk failed): the line is lost, its room kept.
+        // The way of the lines full, or its thread ended (its disk failed): the line is lost, its
+        // room kept.
         open.spare = Some(room);
         open.lost += 1;
     }

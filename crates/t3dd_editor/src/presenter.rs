@@ -392,7 +392,8 @@ pub(crate) struct Areas {
 }
 
 impl Areas {
-    /// Nothing to send; `most` rectangles at most, then their bounding one.
+    /// Nothing to send; `most` rectangles at most (one at least, [`CHANGED_ROOM`] at most), then
+    /// their bounding one.
     const fn none(most: usize) -> Self {
         Self {
             areas: [Area {
@@ -403,7 +404,9 @@ impl Areas {
             }; CHANGED_ROOM],
             count: 0,
             whole: false,
-            most: if most < CHANGED_ROOM {
+            most: if most == 0 {
+                1
+            } else if most < CHANGED_ROOM {
                 most
             } else {
                 CHANGED_ROOM
@@ -464,7 +467,7 @@ impl Areas {
             }
         }
         self.count = count;
-        if self.count < self.most.max(1) {
+        if self.count < self.most {
             self.areas[self.count] = area;
             self.count += 1;
             return;

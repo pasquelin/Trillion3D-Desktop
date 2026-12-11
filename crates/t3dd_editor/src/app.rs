@@ -6320,8 +6320,9 @@ impl Running {
         // The pieces each part notes are cut to its rooms: a part painted again alone forgets
         // all of its own, and the list of the pieces never grows.
         if paints(Part::Header) {
-            let from = paint.ui.pieces_noted();
-            self.readout.place = shell::header(&mut paint, zones.header, &state);
+            self.readout.place = paint.within_rooms(&rooms(Part::Header), |paint| {
+                shell::header(paint, zones.header, &state)
+            });
             // In full screen, the band kept free over the header, black or of its ground.
             if zones.header.y > 0 {
                 let fill = match self.system_buttons.settings().band_fill {
@@ -6334,31 +6335,30 @@ impl Running {
                     fill,
                 );
             }
-            paint.ui.keep_within(from, &rooms(Part::Header));
         }
         if paints(Part::Rails) {
-            let from = paint.ui.pieces_noted();
-            shell::rails(
-                &mut paint,
-                (zones.left_rail, zones.right_rail),
-                &self.session.editor,
-                carried,
-            );
-            paint.ui.keep_within(from, &rooms(Part::Rails));
+            paint.within_rooms(&rooms(Part::Rails), |paint| {
+                shell::rails(
+                    paint,
+                    (zones.left_rail, zones.right_rail),
+                    &self.session.editor,
+                    carried,
+                );
+            });
         }
         if paints(Part::Status) {
-            let from = paint.ui.pieces_noted();
-            self.readout.status_place = shell::status(&mut paint, zones.status, &state);
-            paint.ui.keep_within(from, &rooms(Part::Status));
+            self.readout.status_place = paint.within_rooms(&rooms(Part::Status), |paint| {
+                shell::status(paint, zones.status, &state)
+            });
         }
         if paints(Part::Document) {
-            let from = paint.ui.pieces_noted();
-            crate::documents::paint(
-                &mut paint,
-                (zones.document, zones.view),
-                state.editor.history.unsaved(),
-            );
-            paint.ui.keep_within(from, &rooms(Part::Document));
+            paint.within_rooms(&rooms(Part::Document), |paint| {
+                crate::documents::paint(
+                    paint,
+                    (zones.document, zones.view),
+                    state.editor.history.unsaved(),
+                );
+            });
         }
         // Each zone shown draws the panel open in it, wherever the layout put it.
         let editor = &self.session.editor;
@@ -6389,9 +6389,10 @@ impl Running {
         };
         for (zone, rect, panel) in shown.into_iter().flatten() {
             let _zone = t3dd_profiling::cpu_zone!("editor.image.panel");
-            let from = paint.ui.pieces_noted();
-            result = result.and(paint_panel(&mut paint, rect, panel, &mut sources));
-            paint.ui.keep_within(from, &rooms(Part::Zone(zone)));
+            let drawn = paint.within_rooms(&rooms(Part::Zone(zone)), |paint| {
+                paint_panel(paint, rect, panel, &mut sources)
+            });
+            result = result.and(drawn);
         }
         // The handles a drag moves, in the gutters between the zones: each one a part painted
         // again lies under, drawn again over it.
