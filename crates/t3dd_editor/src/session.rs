@@ -362,6 +362,9 @@ pub(crate) struct Editor {
     pub(crate) making: Option<u64>,
     /// The words each search keeps, by the place of its panel among the searches.
     pub(crate) filters: [String; SEARCH_COUNT],
+    /// The words of each search set so far, counted at each setting: what changed is told by the
+    /// count, not by reading the words again.
+    pub(crate) filters_set: [u64; SEARCH_COUNT],
     /// Whether the window of settings is open.
     pub(crate) settings_open: bool,
     /// The window of settings was asked again while open: it is brought to the front.
@@ -428,6 +431,7 @@ impl Editor {
             asked_world: None,
             making: None,
             filters: std::array::from_fn(|_| String::with_capacity(FILTER_BYTES)),
+            filters_set: [0; SEARCH_COUNT],
             settings_open: false,
             settings_front: false,
             windows: [false; WINDOW_KINDS],
