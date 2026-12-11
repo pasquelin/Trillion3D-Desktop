@@ -1240,14 +1240,17 @@ pub(crate) struct WaitedTestHooks {
 /// it to a thread without the right to raise its niceness: a pose of a class above the ceiling
 /// given is answered `Ok`, the class read back `Differs` — the ceiling, the class the thread
 /// keeps —, which is a refusal `taken_lower`; a pose at or under the ceiling is taken, read back
-/// `Exact`. The system is never asked while a ceiling is given: no thread of a test is moved to
-/// a low class of the system, which a loaded machine may keep off the cores for minutes (macOS:
-/// the quality of service `background`), so that what a test waits for never waits for a core.
+/// `Exact`. While a ceiling is given, the poses of `take_class_said` never ask the system — the
+/// fallback of the class of sound included: no thread of a test is moved to a low class of the
+/// system, which a loaded machine may keep off the cores for minutes (macOS: the quality of
+/// service `background`), so that what a test waits for never waits for a core. A pose the hook
+/// takes changes nothing on the thread: the engine notes the class asked, and the record of the
+/// thread says `ok` for a class the system never posed.
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct ClassTestHooks {
-    /// The rank of the highest class a pose takes, plus one (`ThreadClass::rank`); 0: the
-    /// system answers.
+    /// The rank of the highest class a pose takes, plus one (`ThreadClass::rank`), from 1 to
+    /// the number of classes (every class taken); 0: the system answers.
     pub(crate) refuse_above: AtomicU8,
     /// The poses it refused, counted once each was recorded and said, at the end of the pose.
     pub(crate) refusals: AtomicU64,
@@ -1344,10 +1347,17 @@ pub(crate) fn take_class_said(
     let fallback = (class == ThreadClass::RealtimeAudio && refused)
         .then(|| lock(&shared.creation).audio_fallback);
     let (read_back, fallback_taken) = match fallback {
-        Some(fallback) => match apply_class_to_current_thread(fallback) {
-            Ok(ClassReport { read_back, .. }) => (read_back, Some(fallback)),
-            Err(_) => (current_thread_class(), None),
-        },
+        Some(fallback) => {
+            // The fallback asks the system as the class asked does: not in a test that forces it.
+            #[cfg(test)]
+            let forced = shared.class_test.answer(fallback);
+            #[cfg(not(test))]
+            let forced = None;
+            match forced.map_or_else(|| apply_class_to_current_thread(fallback), Ok) {
+                Ok(ClassReport { read_back, .. }) => (read_back, Some(fallback)),
+                Err(_) => (current_thread_class(), None),
+            }
+        }
         None => (read_back, None),
     };
     // Noted once the system answered: the class asked when it was taken; after a refusal, what
@@ -1748,8 +1758,13 @@ mod class_tests {
             ),
             "the class refused to the timekeeper was listed and told"
         );
-        // The system lets it now; a class changed elsewhere: it poses its class again.
-        shared.class_test.refuse_above.store(0, Ordering::Release);
+        // The system lets it now — every class taken, by the hook: the class of the service
+        // lowered below is the engine's alone, no thread of the case is posed `idle` by the
+        // system —; a class changed elsewhere: it poses its class again.
+        shared.class_test.refuse_above.store(
+            u8::try_from(ThreadClass::ALL.len()).unwrap_or(u8::MAX),
+            Ordering::Release,
+        );
         config.service_class = Some(ThreadClass::Idle);
         scheduler.apply(&config, &topology)?;
         assert!(
