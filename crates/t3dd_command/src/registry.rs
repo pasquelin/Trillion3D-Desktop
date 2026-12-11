@@ -1772,7 +1772,7 @@ impl Registry {
     /// misses, but those that answer the block themselves (`WhenModuleOff::AnswersBlocked`).
     /// Only the state the gate reads changes: what it misses is written before the bit.
     pub fn set_module_blocked(&self, module: &str, blocked: Option<Option<NameId>>) -> bool {
-        let Some(state) = self.modules.iter().find(|state| state.name == module) else {
+        let Some(state) = self.module_named(module) else {
             return false;
         };
         match blocked {
@@ -1791,21 +1791,19 @@ impl Registry {
 
     /// Raises or lowers `bit` of the module present `module`: whether it is present.
     fn set_module_bit(&self, module: &str, bit: u8, up: bool) -> bool {
-        match self.modules.iter().find(|state| state.name == module) {
-            Some(state) => {
-                state.set(bit, up);
-                true
-            }
-            None => false,
-        }
+        self.module_named(module)
+            .map(|state| state.set(bit, up))
+            .is_some()
+    }
+
+    /// The module present named `module`.
+    fn module_named(&self, module: &str) -> Option<&ModuleState> {
+        self.modules.iter().find(|state| state.name == module)
     }
 
     /// Whether a module present is on.
     pub fn module_on(&self, module: &str) -> Option<bool> {
-        self.modules
-            .iter()
-            .find(|state| state.name == module)
-            .map(ModuleState::on)
+        self.module_named(module).map(ModuleState::on)
     }
 
     /// The modules present, in the order they entered.

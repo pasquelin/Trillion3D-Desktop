@@ -10,47 +10,17 @@ use t3dd_collections::{CONTENT_HASH_TEXT_BYTES, ContentHasher};
 /// Every list of codes of the foundation the facade links, with who owns it: the crate, or the
 /// module whose code the foundation writes (`link.interrupted`). The one place they are named.
 pub(crate) const FOUNDATION_LISTS: &[(CodeOwner, &CodeList)] = &[
-    (CodeOwner::Foundation("t3dd_base"), &t3dd_base::codes::LIST),
-    (
-        CodeOwner::Foundation("t3dd_alloc"),
-        &t3dd_alloc::codes::LIST,
-    ),
-    (
-        CodeOwner::Foundation("t3dd_collections"),
-        &t3dd_collections::codes::LIST,
-    ),
-    (
-        CodeOwner::Foundation("t3dd_journal"),
-        &t3dd_journal::codes::LIST,
-    ),
-    (
-        CodeOwner::Foundation("t3dd_reflect"),
-        &t3dd_reflect::codes::LIST,
-    ),
-    (
-        CodeOwner::Foundation("t3dd_settings"),
-        &t3dd_settings::codes::LIST,
-    ),
-    (
-        CodeOwner::Foundation("t3dd_settings"),
-        &t3dd_settings::codes::warnings::LIST,
-    ),
-    (
-        CodeOwner::Foundation("t3dd_tasks"),
-        &t3dd_tasks::codes::LIST,
-    ),
-    (
-        CodeOwner::Foundation("t3dd_tasks"),
-        &t3dd_tasks::graph_codes::LIST,
-    ),
-    (
-        CodeOwner::Foundation("t3dd_topology"),
-        &t3dd_topology::codes::LIST,
-    ),
-    (
-        CodeOwner::Foundation("t3dd_command"),
-        &t3dd_command::codes::LIST,
-    ),
+    of_crate("t3dd_base", &t3dd_base::codes::LIST),
+    of_crate("t3dd_alloc", &t3dd_alloc::codes::LIST),
+    of_crate("t3dd_collections", &t3dd_collections::codes::LIST),
+    of_crate("t3dd_journal", &t3dd_journal::codes::LIST),
+    of_crate("t3dd_reflect", &t3dd_reflect::codes::LIST),
+    of_crate("t3dd_settings", &t3dd_settings::codes::LIST),
+    of_crate("t3dd_settings", &t3dd_settings::codes::warnings::LIST),
+    of_crate("t3dd_tasks", &t3dd_tasks::codes::LIST),
+    of_crate("t3dd_tasks", &t3dd_tasks::graph_codes::LIST),
+    of_crate("t3dd_topology", &t3dd_topology::codes::LIST),
+    of_crate("t3dd_command", &t3dd_command::codes::LIST),
     // Written by the commands with the envelope of a link broken, which any host may give, the
     // module `link` present or not: its one owner in the table.
     (
@@ -58,52 +28,24 @@ pub(crate) const FOUNDATION_LISTS: &[(CodeOwner, &CodeList)] = &[
         &t3dd_command::codes::LINK_CODES,
     ),
     // Written by the commands, whose gate refuses a command of a module blocked with it.
-    (
-        CodeOwner::Foundation("t3dd_command"),
-        &t3dd_command::codes::MODULE_CODES,
-    ),
-    (CodeOwner::Foundation("t3dd_ecs"), &t3dd_ecs::codes::LIST),
-    (
-        CodeOwner::Foundation("t3dd_module"),
-        &t3dd_module::codes::LIST,
-    ),
-    (
-        CodeOwner::Foundation("t3dd_frame"),
-        &t3dd_frame::conductor::codes::LIST,
-    ),
-    (
-        CodeOwner::Foundation("t3dd_frame"),
-        &t3dd_frame::family::codes::LIST,
-    ),
-    (
-        CodeOwner::Foundation("t3dd_frame"),
-        &t3dd_frame::interp::codes::LIST,
-    ),
-    (
-        CodeOwner::Foundation("t3dd_frame"),
-        &t3dd_frame::publish::codes::LIST,
-    ),
-    (
-        CodeOwner::Foundation("t3dd_frame"),
-        &t3dd_frame::service::codes::LIST,
-    ),
-    (
-        CodeOwner::Foundation("t3dd_frame"),
-        &t3dd_frame::step::codes::LIST,
-    ),
-    (
-        CodeOwner::Foundation("t3dd_frame"),
-        &t3dd_frame::track::codes::LIST,
-    ),
-    (
-        CodeOwner::Foundation("t3dd_engine"),
-        &crate::boot::error::LIST,
-    ),
-    (
-        CodeOwner::Foundation("t3dd_engine"),
-        &crate::run::role::LIST,
-    ),
+    of_crate("t3dd_command", &t3dd_command::codes::MODULE_CODES),
+    of_crate("t3dd_ecs", &t3dd_ecs::codes::LIST),
+    of_crate("t3dd_module", &t3dd_module::codes::LIST),
+    of_crate("t3dd_frame", &t3dd_frame::conductor::codes::LIST),
+    of_crate("t3dd_frame", &t3dd_frame::family::codes::LIST),
+    of_crate("t3dd_frame", &t3dd_frame::interp::codes::LIST),
+    of_crate("t3dd_frame", &t3dd_frame::publish::codes::LIST),
+    of_crate("t3dd_frame", &t3dd_frame::service::codes::LIST),
+    of_crate("t3dd_frame", &t3dd_frame::step::codes::LIST),
+    of_crate("t3dd_frame", &t3dd_frame::track::codes::LIST),
+    of_crate("t3dd_engine", &crate::boot::error::LIST),
+    of_crate("t3dd_engine", &crate::run::role::LIST),
 ];
+
+/// A list of codes owned by the crate of the foundation `name`.
+const fn of_crate(name: &'static str, list: &'static CodeList) -> (CodeOwner, &'static CodeList) {
+    (CodeOwner::Foundation(name), list)
+}
 
 /// Who declares a code: a crate of the foundation, or a module — present, or one whose code the
 /// foundation writes.

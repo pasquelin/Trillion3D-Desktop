@@ -1374,9 +1374,7 @@ impl ModuleHost {
         // The capabilities in force once every module is off: those of the kind of host.
         self.publish_capabilities();
         // The values the program offered drop with the stop, caught, their takers all stopped.
-        for (_, place) in core::mem::take(&mut self.host_offers) {
-            drop_host_offer(&self.board.counts, place);
-        }
+        self.drop_host_offers();
         core::mem::take(&mut self.left_by_acts)
     }
 
@@ -2738,6 +2736,11 @@ impl ModuleHost {
             self.tell(HostEvent::ModuleDropped(place), None, None, None);
         }
         // The values the program offered drop with the host, caught, after every module.
+        self.drop_host_offers();
+    }
+
+    /// Drops the values the program of the host offered its modules, each caught.
+    fn drop_host_offers(&mut self) {
         for (_, place) in core::mem::take(&mut self.host_offers) {
             drop_host_offer(&self.board.counts, place);
         }
