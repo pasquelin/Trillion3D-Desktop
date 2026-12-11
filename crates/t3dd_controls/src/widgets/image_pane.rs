@@ -53,9 +53,9 @@ const ENCODE_STEPS: usize = 1 << ENCODE_BITS;
 /// The bits of a linear light of sixteen bits the table does not read.
 const ENCODE_SHIFT: u32 = u16::BITS - ENCODE_BITS;
 
-/// Fixed (math): the reach of the triangle of the weights on each side of a pixel shown, in steps
-/// between two pixels shown: one step, a filter of the second order with no lobe below zero, which
-/// rings on none of the sharp edges a test image is made of.
+/// Fixed (math): the reach of the triangle of the weights, reaching one step on each side of a
+/// pixel shown (in steps between two pixels shown): a filter of the second order with no lobe
+/// below zero, which rings on none of the sharp edges a test image is made of.
 const TENT_REACH: f64 = 1.0;
 
 /// Why an image is refused.
@@ -63,6 +63,8 @@ const TENT_REACH: f64 = 1.0;
 pub enum ImageRefused {
     /// A side is none.
     Empty,
+    /// Its sides hold more bytes than the memory can count.
+    TooLarge,
     /// The bytes are not four by pixel.
     Length {
         /// The bytes its sides ask.
@@ -76,6 +78,9 @@ impl std::fmt::Display for ImageRefused {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Empty => formatter.write_str("an image with no pixel is not shown"),
+            Self::TooLarge => {
+                formatter.write_str("an image of these sides is too large to be held")
+            }
             Self::Length { asked, given } => write!(
                 formatter,
                 "an image of these sides holds {asked} bytes of red, green, blue and alpha; {given} were given"
@@ -192,21 +197,23 @@ impl TapTable {
             };
             let total: f64 = (first..end).map(tent).sum();
             let at = self.weights.len();
-            let mut given = 0;
+            // Each weight is the rounding of the sum of the shares up to it, less that of the sum
+            // before it: they sum to the whole exactly, the last sum being the whole.
+            let whole = f64::from(WEIGHT_WHOLE);
+            let (mut summed, mut given) = (0.0, 0);
             for pixel in first..end {
-                let share = if total > 0.0 {
+                summed += if total > 0.0 {
                     tent(pixel) / total
                 } else {
                     0.0
                 };
-                let weight = (share * f64::from(WEIGHT_WHOLE)).round() as u32;
-                given += weight;
-                self.weights.push(weight);
-            }
-            // What the rounding left or took goes to the heaviest weight: they sum to the whole.
-            let weights = &mut self.weights[at..];
-            if let Some(heaviest) = weights.iter_mut().max_by_key(|weight| **weight) {
-                *heaviest = (*heaviest + WEIGHT_WHOLE).saturating_sub(given);
+                let reached = if pixel + 1 == end {
+                    WEIGHT_WHOLE
+                } else {
+                    ((summed * whole).round() as u32).min(WEIGHT_WHOLE)
+                };
+                self.weights.push(reached - given);
+                given = reached;
             }
             self.taps.push(Taps {
                 first,
@@ -242,6 +249,10 @@ struct Drawn {
     rect: Rect,
     /// The count of the images shown, none with no image.
     image: Option<u64>,
+    /// Whether a pixel enlarged was kept sharp.
+    sharp: bool,
+    /// The ground of the panel around the image.
+    ground: Pixel,
 }
 
 /// The state of a pane that shows an image received, kept by the caller with its pane, made once.
@@ -269,7 +280,9 @@ pub struct ImagePane {
     /// A row of the image in linear light of sixteen bits premultiplied by its alpha, each pixel
     /// read once however many columns shown take it.
     row_light: Vec<[u16; IMAGE_CHANNELS]>,
-    /// The image scaled across only, in linear light of sixteen bits premultiplied by its alpha.
+    /// The rows of the image scaled across only that the row shown now takes, in linear light of
+    /// sixteen bits premultiplied by its alpha: a ring of as many rows as a row shown takes at
+    /// most (about twice the step between two rows shown, and two), never the whole image.
     middle: Vec<[u16; IMAGE_CHANNELS]>,
     /// The sums of a row shown, as its rows of the middle are added.
     row_sum: Vec<[u32; IMAGE_CHANNELS]>,
@@ -291,7 +304,12 @@ impl ImagePane {
         if width == 0 || height == 0 {
             return Err(ImageRefused::Empty);
         }
-        let asked = width.saturating_mul(height).saturating_mul(IMAGE_CHANNELS);
+        let Some(asked) = width
+            .checked_mul(height)
+            .and_then(|pixels| pixels.checked_mul(IMAGE_CHANNELS))
+        else {
+            return Err(ImageRefused::TooLarge);
+        };
         if rgba.len() != asked {
             return Err(ImageRefused::Length {
                 asked,
@@ -316,18 +334,20 @@ impl ImagePane {
         self.size.map(|size| fitted(size, rect))
     }
 
-    /// Whether it must be drawn again at `rect`: an image shown or cleared, or another rectangle,
-    /// since it was last drawn. A change of the look or of the words of its empty state is the
-    /// caller's to know.
-    pub fn stale(&self, rect: Rect) -> bool {
-        self.drawn != Some(self.key(rect))
+    /// Whether it must be drawn again at `rect` with `look`: an image shown or cleared, another
+    /// rectangle, the pixels of an enlarged image kept or smoothed, or another ground, since it
+    /// was last drawn. A change of the words of its empty state is the caller's to know.
+    pub fn stale(&self, look: &Look, rect: Rect) -> bool {
+        self.drawn != Some(self.key(look, rect))
     }
 
-    /// What it would be drawn as at `rect`.
-    fn key(&self, rect: Rect) -> Drawn {
+    /// What it would be drawn as at `rect` with `look`.
+    fn key(&self, look: &Look, rect: Rect) -> Drawn {
         Drawn {
             rect,
             image: self.size.map(|_| self.shown),
+            sharp: look.image_pixels_kept,
+            ground: look.panel,
         }
     }
 
@@ -341,7 +361,7 @@ impl ImagePane {
         rect: Rect,
         (icon, sentence): (Icon, &str),
     ) {
-        self.drawn = Some(self.key(rect));
+        self.drawn = Some(self.key(look, rect));
         let Some(shown) = self.image_rect(rect) else {
             canvas.fill(rect.x, rect.y, rect.w, rect.h, look.panel);
             EmptyState::draw(canvas, text, look, rect, (icon, sentence, None));
@@ -385,7 +405,7 @@ impl ImagePane {
         }
         self.scaled_as = Some(wanted);
         // Every pixel is written below: the storage is not cleared first.
-        self.scaled.resize(shown_w, shown_h);
+        self.scaled.resize_kept(shown_w, shown_h);
         let row_width = i64::from(shown_w);
         let (shown_w, shown_h) = (shown_w as usize, shown_h as usize);
         let nearest_across = self.across.lay((width, shown_w), sharp);
@@ -417,38 +437,54 @@ impl ImagePane {
             return true;
         }
         let tables = tables();
-        // Across: each row of the image, each pixel read once in linear light of sixteen bits
-        // premultiplied by its alpha, then weighted in whole numbers (the weights summing to 2¹⁴,
-        // every sum holds in thirty-two bits).
-        self.middle.resize(shown_w * height, [0; IMAGE_CHANNELS]);
+        // Down, row shown by row shown: the rows of the image it takes are scaled across (each
+        // pixel read once in linear light of sixteen bits premultiplied by its alpha, then
+        // weighted in whole numbers: the weights summing to 2¹⁴, every sum holds in thirty-two
+        // bits) into a ring as tall as a row shown takes rows at most, each row of the image
+        // scaled once, as the rows shown move down it.
+        let ring_rows = self
+            .down
+            .taps
+            .iter()
+            .map(|taps| taps.count)
+            .max()
+            .unwrap_or(1);
+        self.middle.resize(ring_rows * shown_w, [0; IMAGE_CHANNELS]);
         let halves = u32::from(HALVES_U16);
         let round = WEIGHT_WHOLE / halves;
-        for (row, out) in pixels
-            .chunks_exact(width)
-            .zip(self.middle.chunks_exact_mut(shown_w))
-        {
-            self.row_light.clear();
-            self.row_light
-                .extend(row.iter().map(|pixel| tables.premultiplied(*pixel)));
-            for (taps, value) in self.across.taps.iter().zip(out.iter_mut()) {
-                let mut sum = [round; IMAGE_CHANNELS];
-                let lights = &self.row_light[taps.first..];
-                for (weight, light) in self.across.weights(taps).iter().zip(lights) {
-                    for (part, channel) in sum.iter_mut().zip(light) {
-                        *part += weight * u32::from(*channel);
-                    }
-                }
-                *value = sum.map(|part| (part >> WEIGHT_BITS) as u16);
-            }
-        }
-        // Down: each row shown, the rows of the middle it takes added row by row (in the order
-        // they lie in memory), then written back in sRGB over the ground.
-        self.row_sum.resize(shown_w, [0; IMAGE_CHANNELS]);
         let most = u32::from(u16::MAX);
+        let mut next_row = 0;
+        // Each row shown: the rows of the ring it takes added row by row, then written back in
+        // sRGB over the ground.
+        self.row_sum.resize(shown_w, [0; IMAGE_CHANNELS]);
         let encode = |linear: u32| tables.to_srgb[(linear.min(most) >> ENCODE_SHIFT) as usize];
         for (y, taps) in (0..).zip(&self.down.taps) {
+            // The rows of the image it takes, not yet scaled across, scaled into the ring.
+            next_row = next_row.max(taps.first);
+            while next_row < taps.first + taps.count {
+                let row = &pixels[next_row * width..(next_row + 1) * width];
+                let slot = next_row % ring_rows;
+                let out = &mut self.middle[slot * shown_w..(slot + 1) * shown_w];
+                self.row_light.clear();
+                self.row_light
+                    .extend(row.iter().map(|pixel| tables.premultiplied(*pixel)));
+                for (across, value) in self.across.taps.iter().zip(out.iter_mut()) {
+                    let mut sum = [round; IMAGE_CHANNELS];
+                    let lights = &self.row_light[across.first..];
+                    for (weight, light) in self.across.weights(across).iter().zip(lights) {
+                        for (part, channel) in sum.iter_mut().zip(light) {
+                            *part += weight * u32::from(*channel);
+                        }
+                    }
+                    *value = sum.map(|part| (part >> WEIGHT_BITS).min(most) as u16);
+                }
+                next_row += 1;
+            }
             self.row_sum.fill([round; IMAGE_CHANNELS]);
-            let rows = self.middle[taps.first * shown_w..].chunks_exact(shown_w);
+            let rows = (taps.first..taps.first + taps.count).map(|row| {
+                let slot = row % ring_rows;
+                &self.middle[slot * shown_w..(slot + 1) * shown_w]
+            });
             for (weight, row) in self.down.weights(taps).iter().zip(rows) {
                 for (total, value) in self.row_sum.iter_mut().zip(row) {
                     for (part, add) in total.iter_mut().zip(value) {
@@ -668,6 +704,53 @@ mod tests {
         assert_eq!(canvas.pixel(80, 45), Some(rgb(9, 99, 199)));
     }
 
+    /// Shrunk, the image keeps in memory only the rows of its scaling across that a row shown
+    /// takes, about twice the step between two rows shown and two, never the whole image.
+    #[test]
+    fn an_image_shrunk_keeps_only_a_ring_of_rows() {
+        let (text, look) = (text(1.0), look(1.0));
+        let mut pane = ImagePane::new();
+        assert_eq!(
+            pane.show((1920, 1080), &plain(1920, 1080, [40, 80, 120, 255])),
+            Ok(())
+        );
+        let rect = Rect::new(0, 0, 192, 108);
+        let mut canvas = filled_canvas(192, 108, rgb(0, 0, 0));
+        pane.draw(&mut canvas, (&text, &look), rect, (Icon::Cube, ""));
+        // A step of ten rows: a row shown takes at most twenty-two.
+        let bound = 22 * 192;
+        assert!(
+            pane.middle.capacity() <= bound,
+            "{} kept for {bound}",
+            pane.middle.capacity()
+        );
+        assert_eq!(count_of(&canvas, rgb(40, 80, 120)), 192 * 108);
+    }
+
+    /// Shrunk past thousands of pixels to a few, a white image stays white: the weights of a
+    /// pixel shown sum to the whole however many they are.
+    #[test]
+    fn an_image_shrunk_to_a_few_pixels_keeps_its_white() {
+        let (text, look) = (text(1.0), look(1.0));
+        let white = [255, 255, 255, 255];
+        let mut pane = ImagePane::new();
+        assert_eq!(pane.show((18_331, 1), &plain(18_331, 1, white)), Ok(()));
+        let rect = Rect::new(0, 0, 3, 1);
+        let mut canvas = filled_canvas(3, 1, rgb(0, 0, 0));
+        pane.draw(&mut canvas, (&text, &look), rect, (Icon::Cube, ""));
+        assert_eq!(count_of(&canvas, held(white)), 3);
+    }
+
+    /// Sides whose bytes the memory cannot count are refused, not wrapped.
+    #[test]
+    fn an_image_too_large_to_count_is_refused() {
+        let mut pane = ImagePane::new();
+        assert_eq!(
+            pane.show((u32::MAX, u32::MAX), &[]),
+            Err(ImageRefused::TooLarge)
+        );
+    }
+
     /// Shrunk, an image of one colour keeps it, red, green and blue in their places; half clear,
     /// it lies over the ground by half.
     #[test]
@@ -771,16 +854,26 @@ mod tests {
             plain(640, 360, [10, 200, 10, 255]),
         );
         let mut pane = ImagePane::new();
-        assert!(pane.stale(rect), "never drawn");
+        assert!(pane.stale(&look, rect), "never drawn");
         pane.draw(&mut canvas, (&text, &look), rect, (Icon::Cube, ""));
-        assert!(!pane.stale(rect), "the empty state drawn");
+        assert!(!pane.stale(&look, rect), "the empty state drawn");
         assert_eq!(pane.show((640, 360), &first), Ok(()));
-        assert!(pane.stale(rect), "an image shown");
+        assert!(pane.stale(&look, rect), "an image shown");
         pane.draw(&mut canvas, (&text, &look), rect, (Icon::Cube, ""));
-        assert!(!pane.stale(rect));
-        assert!(pane.stale(Rect::new(0, 0, 301, 200)), "another size");
+        assert!(!pane.stale(&look, rect));
+        assert!(pane.stale(&look, Rect::new(0, 0, 301, 200)), "another size");
+        let smoothed = Look {
+            image_pixels_kept: !look.image_pixels_kept,
+            ..look
+        };
+        assert!(pane.stale(&smoothed, rect), "pixels kept or smoothed");
+        let other_ground = Look {
+            panel: rgb(1, 2, 3),
+            ..look
+        };
+        assert!(pane.stale(&other_ground, rect), "another ground");
         assert_eq!(pane.show((640, 360), &first), Ok(()));
-        assert!(pane.stale(rect), "a new image of the same sides");
+        assert!(pane.stale(&look, rect), "a new image of the same sides");
         pane.draw(&mut canvas, (&text, &look), rect, (Icon::Cube, ""));
         let counted = allocation_counter::measure(|| {
             assert_eq!(pane.show((640, 360), &second), Ok(()));
@@ -791,7 +884,7 @@ mod tests {
         let middle = pane.image_rect(rect).unwrap_or_default().middle_px();
         assert_eq!(canvas.pixel(middle.0, middle.1), Some(rgb(10, 200, 10)));
         pane.clear();
-        assert!(pane.stale(rect), "cleared");
+        assert!(pane.stale(&look, rect), "cleared");
     }
 
     /// The time an image of 1920 by 1080 pixels, and one of 3840 by 2160, take to be scaled into

@@ -1250,7 +1250,7 @@ pub struct LookValues {
     /// The values a curve of a count keeps, the newest at its end; past them, the oldest is
     /// forgotten.
     #[reflect(range(2..=65_536), unit = "count(values)", editor(title = "Values of a curve", category = "appearance"))]
-    #[setting(default = theme::CURVE_VALUES, machine = none, origin = "reasoning: about seventeen seconds at sixty images a second, and at least one value for each column of pixels of a pane of half a screen of four thousand pixels; more values than columns are drawn by their least and greatest in each column",
+    #[setting(default = theme::CURVE_VALUES, machine = none, origin = "reasoning: about thirty-four seconds at sixty images a second, and at least one value for each of the two thousand columns of pixels of a pane of half a screen four thousand pixels wide; more values than columns are drawn by their least and greatest in each column",
               scope = user, sources = "user, session", writer = player)]
     pub curve_values: u32,
 

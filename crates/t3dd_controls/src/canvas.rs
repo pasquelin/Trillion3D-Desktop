@@ -112,7 +112,7 @@ impl Canvas {
 
     /// Sets its size, the pixels of the storage left as they are, whatever they hold: the storage
     /// is written only where it never was. The clip is the whole image again.
-    fn resize_kept(&mut self, width: u32, height: u32) {
+    pub(crate) fn resize_kept(&mut self, width: u32, height: u32) {
         self.width = width;
         self.height = height;
         let has = pixel_count(width, height);

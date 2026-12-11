@@ -11,6 +11,8 @@
 
 use super::{Cursor, Event, Intent, Look, Rect, Sash, SashAxis, SashSpec};
 use crate::canvas::Canvas;
+use crate::numbers::TWICE;
+use crate::theme;
 
 /// Fixed (structure): the most panes a tab splits into: two by two.
 pub const MOST_PANES: usize = 4;
@@ -101,6 +103,9 @@ pub enum SplitEdge {
 }
 
 impl SplitEdge {
+    /// Both boundaries, in the order of their places.
+    const BOTH: [Self; EDGES] = [Self::Across, Self::Down];
+
     /// Its place among the shares and the handles of a split.
     const fn index(self) -> usize {
         match self {
@@ -211,6 +216,8 @@ pub struct PaneSplit {
     shares: [f64; EDGES],
     /// The handles of the two boundaries.
     sashes: [Sash; EDGES],
+    /// The boundary whose handle the pointer holds, while it does.
+    held: Option<SplitEdge>,
     /// What it was last drawn as.
     drawn: Option<Drawn>,
 }
@@ -219,18 +226,34 @@ impl PaneSplit {
     /// A split of `layout`, its first column and its first row taking `share` of their room
     /// (`look.panes.1`, the setting `controls.look.pane_split`).
     pub fn new(layout: PaneLayout, share: f64) -> Self {
-        let share = share.clamp(0.0, 1.0);
+        // A share that is no number takes the default of the setting.
+        let share = if share.is_finite() {
+            share
+        } else {
+            theme::PANE_SPLIT
+        }
+        .clamp(0.0, 1.0);
         Self {
             layout,
             shares: [share; EDGES],
             sashes: [Sash::default(); EDGES],
+            held: None,
             drawn: None,
         }
     }
 
-    /// Changes its layout; the shares of its boundaries are kept.
+    /// Changes its layout; the shares of its boundaries are kept, the handle of a boundary it no
+    /// longer has let go and its focus taken.
     pub fn set_layout(&mut self, layout: PaneLayout) {
         self.layout = layout;
+        for (sash, edge) in self.sashes.iter_mut().zip(SplitEdge::BOTH) {
+            if !layout.has(edge) {
+                *sash = Sash::default();
+                if self.held == Some(edge) {
+                    self.held = None;
+                }
+            }
+        }
     }
 
     /// Puts the boundary `edge` at `share` of its room (a command, an undo).
@@ -243,11 +266,7 @@ impl PaneSplit {
     /// Gives the focus of the keyboard to the handle of `edge`, or to none: its arrows then move
     /// it by a step.
     pub fn focus(&mut self, edge: Option<SplitEdge>) {
-        for (sash, of) in self
-            .sashes
-            .iter_mut()
-            .zip([SplitEdge::Across, SplitEdge::Down])
-        {
+        for (sash, of) in self.sashes.iter_mut().zip(SplitEdge::BOTH) {
             sash.focused = edge == Some(of) && self.layout.has(of);
         }
     }
@@ -258,9 +277,17 @@ impl PaneSplit {
     }
 
     /// The first part of the span of `edge` in `rect`, in pixels: its share of the room the
-    /// gutter leaves.
+    /// gutter leaves, kept to the least side of a pane on each side where the room holds two (the
+    /// share kept is not changed: a tab made larger again finds its proportion).
     fn first(&self, edge: SplitEdge, look: &Look, rect: Rect) -> i64 {
-        (self.shares[edge.index()] * Self::room(edge, look, rect) as f64).round() as i64
+        let room = Self::room(edge, look, rect);
+        let first = (self.shares[edge.index()] * room as f64).round() as i64;
+        let least = look.panes.0.max(0);
+        if room >= least.saturating_mul(TWICE) {
+            first.clamp(least, room - least)
+        } else {
+            first
+        }
     }
 
     /// Where its panes and its gutters lie in `rect`.
@@ -328,7 +355,7 @@ impl PaneSplit {
     /// handle with the focus end it ([`SplitIntent::Committed`]).
     pub fn event(&mut self, event: Event<'_>, look: &Look, rect: Rect) -> SplitIntent {
         let laid = self.lay(look, rect);
-        for edge in [SplitEdge::Across, SplitEdge::Down] {
+        for edge in SplitEdge::BOTH {
             if !self.layout.has(edge) {
                 continue;
             }
@@ -339,23 +366,41 @@ impl PaneSplit {
             let spec = Self::spec(edge, look, rect);
             let boundary = (edge.along(rect).0 + self.first(edge, look, rect)) as f64;
             let intent = self.sashes[edge.index()].event(event, look, (hit, &spec), boundary);
+            if matches!(event, Event::Down(..)) && hit != Rect::default() {
+                self.held = Some(edge);
+            }
             let (Intent::Changed(moved) | Intent::Committed(moved)) = intent else {
                 continue;
             };
-            let Some(share) = Self::share_at(edge, look, rect, moved) else {
-                continue;
-            };
+            let kept = self.shares[edge.index()];
+            if matches!(intent, Intent::Changed(_)) {
+                // A move of less than a pixel moves no boundary.
+                if moved.round() == boundary {
+                    return SplitIntent::None;
+                }
+                if let Some(share) = Self::share_at(edge, look, rect, moved.round()) {
+                    self.shares[edge.index()] = share;
+                    return SplitIntent::Changed(edge, share);
+                }
+                return SplitIntent::None;
+            }
+            if self.held == Some(edge) {
+                self.held = None;
+            }
+            // Let go or stepped: the share where it lands, or the one kept with no room.
+            let share = Self::share_at(edge, look, rect, moved.round()).unwrap_or(kept);
             self.shares[edge.index()] = share;
-            return match intent {
-                Intent::Changed(_) => SplitIntent::Changed(edge, share),
-                _ => SplitIntent::Committed(edge, share),
-            };
+            return SplitIntent::Committed(edge, share);
         }
         SplitIntent::None
     }
 
     /// What the pointer looks like at `point`: over a gutter, the bar that moves it.
     pub fn cursor_at(&self, point: (f32, f32), look: &Look, rect: Rect) -> Option<Cursor> {
+        // While a handle is held, its bar, wherever the pointer is.
+        if let Some(edge) = self.held {
+            return Some(Sash::cursor(&Self::spec(edge, look, rect)));
+        }
         let laid = self.lay(look, rect);
         laid.gutters()
             .iter()
@@ -547,6 +592,66 @@ mod tests {
             split.event(Event::Key(Key::Right, NONE), &look, rect),
             SplitIntent::Committed(SplitEdge::Across, stepped)
         );
+    }
+
+    /// A share at an end lays the pane before it at its least side where the room holds two, the
+    /// share kept: in less room it lays as it is, and in the room again at its least. A share that
+    /// is no number takes the default.
+    #[test]
+    fn a_share_at_an_end_lays_its_pane_at_the_least_side_and_is_kept() {
+        let look = look(1.0);
+        let least = look.panes.0;
+        let wide = Rect::new(0, 0, 1000 + look.gutter, 300);
+        let narrow = Rect::new(0, 0, least + look.gutter, 300);
+        let split = PaneSplit::new(PaneLayout::SideBySide, 0.0);
+        assert_eq!(split.lay(&look, wide).panes()[0].w, least);
+        assert_eq!(split.lay(&look, narrow).panes()[0].w, 0, "no room for two");
+        assert_eq!(split.lay(&look, wide).panes()[0].w, least, "the share kept");
+        let ends = PaneSplit::new(PaneLayout::SideBySide, 1.0);
+        assert_eq!(ends.lay(&look, wide).panes()[1].w, least);
+        let none = PaneSplit::new(PaneLayout::SideBySide, f64::NAN);
+        let half = (crate::theme::PANE_SPLIT * 1000.0).round() as i64;
+        assert_eq!(none.lay(&look, wide).panes()[0].w, half);
+    }
+
+    /// A handle held keeps the bar of its boundary under the pointer wherever it goes, and lets
+    /// it go at the release; a move of less than a pixel moves nothing; a release with no room
+    /// left gives the share kept; a layout that loses the boundary lets its handle go.
+    #[test]
+    fn a_handle_held_keeps_its_bar_moves_by_whole_pixels_and_lets_go_with_its_boundary() {
+        let look = look(1.0);
+        let rect = Rect::new(0, 0, 1000 + look.gutter, 400);
+        let mut split = PaneSplit::new(PaneLayout::SideBySide, 0.5);
+        let gutter = split.lay(&look, rect).gutters()[0].1;
+        let (x, y) = (gutter.x as f32, 100.0);
+        let far = (10.0, 10.0);
+        assert_eq!(split.cursor_at(far, &look, rect), None);
+        split.event(Event::Down((x, y), NONE), &look, rect);
+        assert_eq!(
+            split.cursor_at(far, &look, rect),
+            Some(crate::widgets::Cursor::ColumnResize)
+        );
+        assert_eq!(
+            split.event(Event::Move((x + 0.4, y), NONE), &look, rect),
+            SplitIntent::None,
+            "less than a pixel"
+        );
+        let squeezed = Rect::new(0, 0, look.gutter, 400);
+        assert_eq!(
+            split.event(Event::Up((x, y), NONE), &look, squeezed),
+            SplitIntent::Committed(SplitEdge::Across, 0.5),
+            "no room: the share kept"
+        );
+        assert_eq!(split.cursor_at(far, &look, rect), None, "let go");
+        split.event(Event::Down((x, y), NONE), &look, rect);
+        split.set_layout(PaneLayout::Stacked);
+        split.set_layout(PaneLayout::SideBySide);
+        assert_eq!(
+            split.event(Event::Move((x + 50.0, y), NONE), &look, rect),
+            SplitIntent::None,
+            "the handle let go with its boundary"
+        );
+        assert_eq!(split.cursor_at(far, &look, rect), None);
     }
 
     /// A split already drawn, unchanged, is not stale; its layout, a share, the focus of a handle

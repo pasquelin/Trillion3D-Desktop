@@ -2005,7 +2005,7 @@ recevant une image des mêmes côtés : prouvé par des essais.
 |---|---|---|---|---|---|---|---|
 | `controls.look.pane_least` | réel | 140, **par raisonnement** : aussi étroit que la plus petite colonne de l'éditeur (`editor.layout.column_least`), un volet n'est jamais plus étroit qu'un panneau | 0 à 4 096 | point | utilisateur | immédiat | — |
 | `controls.look.pane_split` | réel | 0,5, **Trillion3D** : les quatre vues de la scène du web se partagent leur place à parts égales (`trillion3d-interface.md` §7.3) | 0 à 1 | part | utilisateur | à la prochaine division faite | — |
-| `controls.look.curve_values` | entier | 1 024, **par raisonnement** : environ dix-sept secondes à soixante images par seconde, et au moins une valeur par colonne de pixels d'un volet d'un demi-écran de quatre mille pixels ; au-delà, la méthode M4 | 2 à 65 536 | valeur | utilisateur | à la prochaine courbe faite (l'anneau est réservé à sa création) | — |
+| `controls.look.curve_values` | entier | 2 048, **par raisonnement** : environ trente-quatre secondes à soixante images par seconde, et au moins une valeur pour chacune des deux mille colonnes de pixels d'un volet d'un demi-écran large de quatre mille pixels ; au-delà, la méthode M4 | 2 à 65 536 | valeur | utilisateur | à la prochaine courbe faite (l'anneau est réservé à sa création) | — |
 | `controls.look.curve_line` | réel | 1, **par raisonnement** : l'épaisseur d'un filet de la charte (un pixel à un pixel par point, `trillion3d-interface.md` §4.10) | 0 à 64 | point | utilisateur | immédiat | — |
 | `controls.look.image_pixels_kept` | booléen | vrai, **par raisonnement** : un volet montre une image du moteur à juger, et les visionneuses d'images des outils graphiques montrent un pixel agrandi comme un carré | — | — | utilisateur | immédiat (l'image est remise à l'échelle) | — |
 
@@ -2038,7 +2038,7 @@ recevant une image des mêmes côtés : prouvé par des essais.
   les bords nets dont une image d'essai est faite ; le triangle n'en fait aucune et garde la moyenne.
 
 **6. Les essais**, chacun vu rouge avec sa faute posée, puis vert (`cargo test -p t3dd_controls`,
-444 verts et 2 ignorés à la tête du lot) :
+450 verts et 2 ignorés après le tour 1) :
 
 | Essai | Fichier | La faute qu'il voit (posée, vue rouge) |
 |---|---|---|
@@ -2087,6 +2087,29 @@ recevant une image des mêmes côtés : prouvé par des essais.
 - **Aucune page du manuel** : ces composants n'ont pas de surface pour la personne avant le temps 0 ;
   ses réglages sont dans la référence générée du registre.
 - **Aucun essai en fenêtre** : il se fait à la fin, groupé (consigne de l'agent qui conduit).
+
+**Repris au tour 1 de la relecture complète (2026-12-12).** Le volet d'une image ne garde plus la
+passe en travers de l'image entière (environ 71 Mo pour une image 4K dans un volet plein écran) : la
+passe en bas avance ligne montrée par ligne montrée, avec un anneau d'autant de lignes qu'une ligne
+montrée en prend (environ deux fois le pas, plus deux) ; les poids sont faits par arrondi cumulé (leur
+somme vaut 2¹⁴ exactement, sans correction après coup), chaque somme bornée à seize bits ; l'image mise
+à l'échelle prend sa taille sans remettre ses pixels à zéro (`Canvas::resize_kept`, ouvert à la crate,
+`canvas.rs`) ; `stale` prend le `Look` (pixels gardés ou lissés, fond) ; des côtés dont les octets ne
+se comptent pas sont refusés (`ImageRefused::TooLarge`). Les volets gardent le plus petit côté d'un
+volet à la pose quand la place en tient deux, la part gardée intacte ; une disposition qui perd une
+frontière lâche sa poignée ; le curseur de redimensionnement reste tant qu'une poignée est tenue ; un
+mouvement de moins d'un pixel ne rend rien ; un lâcher sans place rend la part gardée ; une part non
+finie prend le défaut. La ligne de la courbe est aussi épaisse en travers qu'en hauteur, jamais plus
+haute que sa boîte. Le défaut de `controls.look.curve_values` passe à 2 048 (point 4), pour que sa
+promesse tienne. Essais neufs, chacun vu rouge avec sa faute posée : `an_image_shrunk_keeps_only_a_ring_of_rows`
+(l'image entière gardée), `an_image_shrunk_to_a_few_pixels_keeps_its_white` (18 331 pixels dans 3 :
+chaque poids arrondi seul), `an_image_too_large_to_count_is_refused` (un compte qui fait le tour),
+`a_share_at_an_end_lays_its_pane_at_the_least_side_and_is_kept` (aucun plus petit côté à la pose ; une
+part non finie prise pour zéro), `a_handle_held_keeps_its_bar_moves_by_whole_pixels_and_lets_go_with_its_boundary`
+(aucun curseur tenu ; un mouvement de 0,4 pixel rendu ; un lâcher sans place rendant zéro ; une poignée
+gardée quand sa frontière disparaît), `a_thick_line_is_thick_across_and_held_by_a_low_box` (une ligne
+d'une colonne) ; et dans `a_pane_unchanged_is_not_drawn_again_and_a_new_image_allocates_nothing`, `stale`
+aveugle aux pixels gardés ou au fond.
 
 **8. Ce que cet amendement touche.** Le §3.5 gagne trois composants à sa liste (`PaneSplit`, `ImagePane`,
 `CountCurve`) ; le §9 gagne les cinq lignes du point 4 ; la ligne `composants-calibreur` du §14.2 garde

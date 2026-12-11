@@ -119,7 +119,7 @@ impl CountCurve {
     fn newest_at(&self, look: &Look, rect: Rect) -> Option<(i64, i64)> {
         let newest = self.oldest_first().last()?;
         let x = self.column_of(rect, self.values.len() - 1);
-        let y = row_of(newest, (rect, look.curve.1), self.range());
+        let y = row_of(newest, (rect, look.curve.1.min(rect.h)), self.range());
         Some((x.floor() as i64, y.round() as i64))
     }
 
@@ -147,7 +147,8 @@ impl CountCurve {
         }
         let before = paint::clip(canvas, rect);
         canvas.fill(rect.x, rect.y, rect.w, rect.h, look.surface);
-        let line = look.curve.1;
+        // A line never thicker than its box.
+        let line = look.curve.1.min(rect.h);
         let range = self.range();
         if range.0 < 0.0 {
             // Zero lies within the height: its line.
@@ -214,11 +215,19 @@ fn walk_segment(from: (f64, f64), to: (f64, f64), mut column: impl FnMut(i64, (f
     }
 }
 
-/// Draws a column of the curve: the rows it spans, thickened by the line.
+/// Draws a column of the curve: the rows it spans, thickened by the line down and across (the
+/// line's columns centred on it, cut to the box by the clip).
 fn draw_column(canvas: &mut Canvas, look: &Look, column: Column, line: i64) {
-    let top = column.rows.0.round() as i64 - (line - 1).max(0) / HALVES;
+    let before = (line - 1).max(0) / HALVES;
+    let top = column.rows.0.round() as i64 - before;
     let bottom = column.rows.1.round() as i64 + line / HALVES;
-    canvas.fill(column.x, top, 1, bottom - top + 1, look.accent);
+    canvas.fill(
+        column.x - before,
+        top,
+        line.max(1),
+        bottom - top + 1,
+        look.accent,
+    );
 }
 
 #[cfg(test)]
@@ -320,6 +329,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A thick line is as thick across as down: a peak lights as many columns at the top as the
+    /// line is thick; in a box lower than the line, the line fills the box and nothing past it.
+    #[test]
+    fn a_thick_line_is_thick_across_and_held_by_a_low_box() {
+        let ground = rgb(0, 0, 0);
+        let look = crate::widgets::Look {
+            curve: (100, 4),
+            ..look(1.0)
+        };
+        let rect = Rect::new(0, 0, 100, 20);
+        let mut curve = CountCurve::new(100);
+        for at in 0..100 {
+            curve.push(if at == 50 { 10.0 } else { 0.0 });
+        }
+        let mut canvas = filled_canvas(100, 20, ground);
+        curve.draw(&mut canvas, &look, rect);
+        let top = (0..100)
+            .filter(|x| canvas.pixel(*x, 0) == Some(look.accent))
+            .count();
+        assert!(top >= 4, "{top} columns at the top");
+        let low = Rect::new(5, 5, 30, 2);
+        let mut canvas = filled_canvas(40, 12, ground);
+        curve.draw(&mut canvas, &look, low);
+        assert_eq!(touched_outside(&canvas, low, ground), 0);
+        assert_eq!(count_of(&canvas, look.accent), 60, "the box filled");
     }
 
     /// Many more values than columns: a single peak among them still shows, its column reaching

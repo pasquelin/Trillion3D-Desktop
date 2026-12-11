@@ -735,7 +735,7 @@ pub const PANE_LEAST: f64 = 140.0;
 pub const PANE_SPLIT: f64 = 0.5;
 
 /// Setting default (controls.look.curve_values): the values a curve of a count keeps.
-pub const CURVE_VALUES: u32 = 1_024;
+pub const CURVE_VALUES: u32 = 2_048;
 
 /// Setting default (controls.look.curve_line): the thickness of the line of a curve of a count.
 pub const CURVE_LINE: f64 = 1.0;
