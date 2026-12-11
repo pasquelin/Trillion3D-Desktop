@@ -11,6 +11,8 @@
     reason = "the helpers of the tests of the conductor, shared whole: this program uses the scheduler, the conductor, the test tracks and the graphs of the tests, not the scripts of service nor the probes of images"
 )]
 mod l2_common;
+#[path = "l2_common/parked.rs"]
+mod parked;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,10 +24,9 @@ use t3dd_command::{CallRequest, EventSorter, Registry, SourceId, TopicId};
 use t3dd_frame::clock::{ClockMode, StepMode};
 use t3dd_frame::commands::{FRAME_SET, FrameStatus, StatusBoard};
 use t3dd_frame::conductor::{
-    ConductorDrive, ConductorWaiter, FrameConductor, FrameSettings, ImageGroup, ImageOutcome,
-    ImageReport, ImageRequest, LatenessReader, LatenessWindow, NoServices, OutputBoard, OutputId,
-    OutputRedraw, OutputStage, StageLease, StageRequest, StageState, WaitMethod, WaitPrecision,
-    WakeCause, WakeHandle, codes,
+    ConductorDrive, FrameConductor, FrameSettings, ImageGroup, ImageOutcome, ImageReport,
+    ImageRequest, LatenessWindow, NoServices, OutputBoard, OutputId, OutputRedraw, OutputStage,
+    StageLease, StageRequest, StageState, WakeHandle, codes,
 };
 use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_frame::track::FrameError;
@@ -42,6 +43,7 @@ use l2_common::{
     idle_service, images_made, locked, main_service, start_scheduler, step_lots, wait_for, wakes,
     within, within_alone,
 };
+use parked::ParkedWaiter;
 
 /// The modules that hold activities on the board of the outputs of these tests.
 const BOARD_MODULES: usize = 4;
@@ -238,40 +240,6 @@ fn added(lease: &mut StageLease) -> (OutputId, u32) {
     }
 }
 
-/// A waiter that parks the thread until its deadline and is woken by `handle`: two conductors
-/// made one after the other on one board wake the same handle.
-struct SharedWait {
-    clock: t3dd_base::MonotonicClock,
-    handle: WakeHandle,
-    window: LatenessWindow,
-}
-
-impl ConductorWaiter for SharedWait {
-    fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
-        let Some(deadline) = deadline else {
-            std::thread::park();
-            return WakeCause::Woken;
-        };
-        let now = self.clock.now();
-        if now < deadline {
-            std::thread::park_timeout(core::time::Duration::from_nanos(deadline.0 - now.0));
-        }
-        self.window.outcome(self.clock.now(), Some(deadline))
-    }
-
-    fn wake_handle(&self) -> WakeHandle {
-        self.handle.clone()
-    }
-
-    fn precision(&self) -> WaitPrecision {
-        self.window.precision(WaitMethod::Park)
-    }
-
-    fn lateness(&self) -> LatenessReader {
-        self.window.reader(WaitMethod::Park)
-    }
-}
-
 /// A conductor on `scheduler`, the calling thread attached as its conductor, on `board`, woken
 /// by `handle`, driven as `drive`.
 fn conductor_on(
@@ -306,7 +274,7 @@ fn try_conductor_with(
     let attached = scheduler
         .attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)
         .unwrap_or_else(|error| panic!("the conductor was not attached: {error}"));
-    let waiter = SharedWait {
+    let waiter = ParkedWaiter {
         clock: scheduler.clock(),
         handle: handle.clone(),
         window: LatenessWindow::new(wakes(settings.wait_precision_window)),

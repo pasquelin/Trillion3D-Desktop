@@ -10,6 +10,8 @@
 )]
 mod l2_common;
 
+#[path = "l2_common/parked.rs"]
+mod parked;
 #[path = "l2_common/rest.rs"]
 mod rest;
 
@@ -29,9 +31,8 @@ use t3dd_frame::commands::{
     FRAME_SET, FrameStatus, StatusBoard, StatusReader, TrackEntry, TrackList,
 };
 use t3dd_frame::conductor::{
-    ConductorDrive, ConductorStop, ConductorWaiter, FrameSettings, LatenessReader, LatenessWindow,
-    LotKind, MAIN_OUTPUT, OutputId, ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource,
-    WaitMethod, WaitPrecision, WakeCause, WakeHandle,
+    ConductorDrive, ConductorStop, FrameSettings, LatenessWindow, LotKind, MAIN_OUTPUT, OutputId,
+    ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource, WaitMethod, WakeCause, WakeHandle,
 };
 use t3dd_frame::service::{CompiledTrackGraphs, TrackBirth};
 use t3dd_frame::track::{SimTrack, TrackGroup, TrackState, codes as track_codes};
@@ -42,6 +43,7 @@ use l2_common::{
     INNER_LIMIT, ImageProbe, MS, Probe, Rig, STEP_120, TestStage, config, idle_service,
     image_graph, spec, wakes, within, within_alone,
 };
+use parked::ParkedWaiter;
 use rest::{Relay, WaitsSeen, seen_rig};
 
 /// The steps each track plays before the state is read.
@@ -56,40 +58,6 @@ const WAKE_IN_NS: u64 = 50_000;
 /// The lateness of each wake the waiter written outside the crate measures, in nanoseconds: a
 /// power of two, the first value of its class.
 const OUTSIDE_LATE_NS: u64 = 4_096;
-
-/// A waiter written outside the crate, which keeps its own window of lateness: it parks the
-/// thread until the deadline, and says through its window how late it woke.
-struct OutsideWaiter {
-    clock: t3dd_base::MonotonicClock,
-    handle: WakeHandle,
-    window: LatenessWindow,
-}
-
-impl ConductorWaiter for OutsideWaiter {
-    fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
-        let Some(deadline) = deadline else {
-            std::thread::park();
-            return WakeCause::Woken;
-        };
-        let now = self.clock.now();
-        if now < deadline {
-            std::thread::park_timeout(core::time::Duration::from_nanos(deadline.0 - now.0));
-        }
-        self.window.outcome(self.clock.now(), Some(deadline))
-    }
-
-    fn wake_handle(&self) -> WakeHandle {
-        self.handle.clone()
-    }
-
-    fn precision(&self) -> WaitPrecision {
-        self.window.precision(WaitMethod::Park)
-    }
-
-    fn lateness(&self) -> LatenessReader {
-        self.window.reader(WaitMethod::Park)
-    }
-}
 
 /// Lets the loop of the test of the rest go when the steps of the test end, done or not: its
 /// images are no longer held and its waits no longer held at the gate. Dropped with the steps: a
@@ -461,7 +429,7 @@ fn an_outside_waiter_feeds_the_board() {
                         WakeCause::Woken
                     );
                 }
-                Box::new(OutsideWaiter {
+                Box::new(ParkedWaiter {
                     clock: scheduler.clock(),
                     handle: WakeHandle::of_current_thread(),
                     window,
