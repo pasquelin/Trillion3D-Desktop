@@ -7,7 +7,7 @@
 //! From the root of the repository:
 //!
 //! ```text
-//! cargo run --manifest-path bench/editeur-au-repos/Cargo.toml --target-dir target/bench/editeur-au-repos -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/editeur-au-repos/Cargo.toml --target-dir target/bench/editeur-au-repos -- [--trial] [--output <file>]
 //! ```
 
 mod editor_run;
@@ -240,7 +240,7 @@ impl Bench for AtRest {
     }
 
     fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/editeur-au-repos/Cargo.toml --target-dir target/bench/editeur-au-repos --"
+        "cargo run --locked --manifest-path bench/editeur-au-repos/Cargo.toml --target-dir target/bench/editeur-au-repos --"
     }
 
     fn manifest_dir(&self) -> &'static str {

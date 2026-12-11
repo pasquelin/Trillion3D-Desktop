@@ -12,7 +12,7 @@
 //! From the root of the repository:
 //!
 //! ```text
-//! cargo run --manifest-path bench/editeur-interface-locale/Cargo.toml --target-dir target/bench/editeur-interface-locale -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/editeur-interface-locale/Cargo.toml --target-dir target/bench/editeur-interface-locale -- [--trial] [--output <file>]
 //! ```
 
 #[path = "../../editeur-au-repos/src/editor_run.rs"]
@@ -203,7 +203,7 @@ impl Bench for LocalChange {
     }
 
     fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/editeur-interface-locale/Cargo.toml --target-dir target/bench/editeur-interface-locale --"
+        "cargo run --locked --manifest-path bench/editeur-interface-locale/Cargo.toml --target-dir target/bench/editeur-interface-locale --"
     }
 
     fn manifest_dir(&self) -> &'static str {
