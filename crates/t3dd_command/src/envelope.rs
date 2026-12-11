@@ -299,6 +299,25 @@ impl SpawnedCall {
             _ => None,
         }
     }
+
+    /// Moves an old point kept on to its erasing, once the job resumed wrote its first point
+    /// or comes to its end: whether its erasing is due, now or already.
+    pub(crate) fn clearing_due(&mut self) -> bool {
+        if let ResumeStep::Kept(_) = self.resume
+            && let ResumeStep::Kept(path) = core::mem::replace(&mut self.resume, ResumeStep::Start)
+        {
+            self.resume = ResumeStep::Clearing(path);
+        }
+        matches!(self.resume, ResumeStep::Clearing(_))
+    }
+
+    /// The old point of a job resumed, kept or being erased.
+    pub(crate) fn old_point(&self) -> Option<&crate::persist::StoragePath> {
+        match &self.resume {
+            ResumeStep::Kept(path) | ResumeStep::Clearing(path) => Some(path),
+            _ => None,
+        }
+    }
 }
 
 /// Where the resume of a checkpoint stands, from one run of its job to the next: one job,
@@ -309,8 +328,12 @@ pub(crate) enum ResumeStep {
     Start,
     /// The point read: what the job takes up once the step of the call is over.
     Ready(Box<ResumedJob>),
-    /// The job runs the command resumed: the point at this path is erased, then an adopted
-    /// folder given back, in a pass of their own, before its first step.
+    /// The job runs the command resumed and the old point at this path stays, marked, until
+    /// the command writes its first point of its own: a cancel or a death meanwhile leaves
+    /// it, to resume.
+    Kept(crate::persist::StoragePath),
+    /// The first point of its own written, or the job at its end: the old point at this path
+    /// is erased, then an adopted folder given back, in a pass of their own.
     Clearing(crate::persist::StoragePath),
 }
 

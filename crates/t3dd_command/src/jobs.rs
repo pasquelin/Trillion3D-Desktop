@@ -1190,38 +1190,44 @@ pub struct JobInfo {
 // |                   |                                  | folder if it must and marks the point in one |                                    |
 // |                   |                                  | hold of the table (one at a time), reads it; |                                    |
 // |                   |                                  | the job becomes the job resumed, in its one  |                                    |
-// |                   |                                  | place; refused, failed or cancelled before   |                                    |
-// |                   |                                  | the erasing asks the storage, the mark goes, |                                    |
-// |                   |                                  | the file never moved                         |                                    |
+// |                   |                                  | place; refused or failed before, the mark    |                                    |
+// |                   |                                  | goes, the file never moved                   |                                    |
+// | kept              | the same, while the job resumed  | the job resumed: keeps it, marked, until its | the point, resumable               |
+// |                   | writes no point of its own       | command writes its first point of its own;   |                                    |
+// |                   |                                  | cancelled meanwhile, the mark goes, the file |                                    |
+// |                   |                                  | never moved                                  |                                    |
 // | erased            | nothing                          | its job at its last step, by its log, before | the point                          |
 // |                   |                                  | its end is posted; the job resumed, in a     |                                    |
-// |                   |                                  | pass of its own before the first step of its |                                    |
-// |                   |                                  | command (a cancel while the erasing waits on |                                    |
-// |                   |                                  | the storage erases it too); the housekeeping |                                    |
-// |                   |                                  | of its folder (chosen and marked under the   |                                    |
+// |                   |                                  | pass of its own once its command wrote its   |                                    |
+// |                   |                                  | first point of its own, or at its end (a     |                                    |
+// |                   |                                  | cancel while the erasing waits on the        |                                    |
+// |                   |                                  | storage erases it too); the housekeeping of  |                                    |
+// |                   |                                  | its folder (chosen and marked under the      |                                    |
 // |                   |                                  | table's lock, erased, its mark given back)   |                                    |
 // | resumed, not      | the point, marked for the life   | nobody: the job resumed that could not erase | two points for one job: the old,   |
-// |                   |                                  | it                                           |                                    |
-// | erasable          | of the registry                  | keeps it marked, `io_failed` said            | and the one the resumed job wrote; |
+// | erasable          | of the registry                  | it keeps it marked, `io_failed` said         | and the one the resumed job wrote; |
 // |                   |                                  |                                              | the next resume takes either as a  |
 // |                   |                                  |                                              | point of its own, the job runs     |
 // |                   |                                  |                                              | again from it                      |
 // | left by a death   | `.ckpt`, the folder's lock free  | a resume of another registry, which adopts   | —                                  |
-// | adopted           | the same, its lock held by the   | the job of the resume that adopted it:       | the folder, free again             |
-// |                   | registry that resumes from it    | erases the point, then gives the lock back,  |                                    |
-// |                   |                                  | before the first step of its command, once   |                                    |
-// |                   |                                  | nothing of it is marked, the folder erased   |                                    |
-// |                   |                                  | first, its lock file while held, when it     |                                    |
-// |                   |                                  | holds no checkpoint at all                   |                                    |
+// | adopted           | the same, its lock held by the   | the job of the resume that adopted it: once  | the folder, free again             |
+// |                   | registry that resumes from it    | the old point erased, gives the lock back,   |                                    |
+// |                   |                                  | when nothing of it is marked, the folder     |                                    |
+// |                   |                                  | erased first, its lock file while held, when |                                    |
+// |                   |                                  | it holds no checkpoint at all                |                                    |
 // | (end)             | nothing, when its folder holds   | the registry as it ends: its folder erased,  | its lock file, free: harvested     |
 // |                   | no checkpoint                    | its lock file while held, then its lock      | later                              |
 // |                   |                                  | given back                                   |                                    |
 //
-// The old point of a job resumed is erased before the first step of its command: a death
-// between them leaves the old point alone, resumable. Only a point that cannot be erased,
-// marked for the life of the registry, leaves two points for one job once the job resumed
-// writes its own, both resumable after a relaunch: a resume of either runs the job again
-// from that point; the other stays until resumed or erased by the housekeeping of its folder.
+// The old point of a job resumed stays until its command writes its first point of its own
+// (amendment 68): new written, then old erased, in a pass of its own. A cancel or a death
+// before leaves the old point alone, resumable: no work is lost. Between the first new point
+// and the erasing, the job holds two points, the old one marked: the housekeeping of a
+// folder never chooses a point a resume holds, so its bound `job.checkpoint_kept` is passed
+// by one for that time only, and a death then leaves both, resumable after a relaunch: a
+// resume of either runs the job again from that point; the other stays until resumed or
+// erased by the housekeeping of its folder. So does a point that cannot be erased, marked
+// for the life of the registry.
 // `job.list {resumable: true}` only reads: the points of its own folder and of the folders
 // whose lock is free, none adopted, nothing erased; a point gone meanwhile is skipped. A
 // folder whose lock is held is never read nor touched.
@@ -1681,6 +1687,15 @@ impl Registry {
         if slot.asleep_until.load(Ordering::Relaxed) != NO_SLEEPER_DUE {
             slot.asleep_until.store(NO_SLEEPER_DUE, Ordering::Relaxed);
         }
+        if task.envelope.spawned.as_ref().is_some_and(|spawned| {
+            matches!(spawned.resume, crate::envelope::ResumeStep::Clearing(_))
+        }) {
+            // A job resumed from a checkpoint wrote its first point of its own, or comes to
+            // its end: its old point goes, in a pass of its own, before anything else (its
+            // last step, a cancel, a pause, its next step).
+            self.resumed(slot, &task.control);
+            return self.clear_resumed_point(slot, task);
+        }
         if task.control.ending {
             return self.post_job_end(slot, task);
         }
@@ -1706,12 +1721,6 @@ impl Registry {
         // A job paused that runs again, whoever took it up (a resume, or a wake that came
         // between the pause and the resume): `job.resumed` once, by the change of state.
         self.resumed(slot, &task.control);
-        if task.envelope.spawned.as_ref().is_some_and(|spawned| {
-            matches!(spawned.resume, crate::envelope::ResumeStep::Clearing(_))
-        }) {
-            // A job resumed from a checkpoint: its old point goes first, in a pass of its own.
-            return self.clear_resumed_point(slot, task);
-        }
         let (Some(args), Some(mut result)) =
             (task.envelope.args.take(), task.envelope.result.take())
         else {
@@ -1769,6 +1778,13 @@ impl Registry {
         {
             // The step of a call `job.resume` read its point: its job becomes the job resumed.
             return self.take_up_resumed(slot, task, *resumed);
+        }
+        if task.control.checkpoint.is_some()
+            && let Some(case) = task.envelope.spawned.as_mut()
+        {
+            // A job resumed wrote its first point of its own: its old point goes at its next
+            // pass (a step that goes on, sleeps, ends or fails, each comes to it first).
+            case.clearing_due();
         }
         match outcome {
             Ok(JobStep::Continue) if task.control.sleeping => {
@@ -1828,9 +1844,10 @@ impl Registry {
     }
 
     /// The job of a call `job.resume` becomes the job resumed, once its step read the point
-    /// (docs/design/commandes.md amendment 44 point 11): the same number, the same place of
-    /// the table and of the runner, nothing given back nor counted again. It takes the command
-    /// resumed, its own envelope (the case put back in it, at the erasing of the old point),
+    /// (docs/design/commandes.md amendment 44 point 11, amendment 68): the same number, the
+    /// same place of the table and of the runner, nothing given back nor counted again. It
+    /// takes the command resumed, its own envelope (the case put back in it, the old point
+    /// kept until the command writes its first point of its own; the warnings of the call),
     /// and a control of its own: its invocation, its track and its scopes, never the call's;
     /// the stage and the state of the point, its arguments in JSON, the same log of storage,
     /// emptied. The table shows the command and the stage of the point at once. The call has
@@ -1856,10 +1873,13 @@ impl Registry {
             path,
         } = resumed;
         envelope.job = Some(control.id);
-        // The case, with the mark and the folder, goes on in the job's own envelope.
+        // What the call warned of goes with the end of the job, the one answer to come.
+        envelope.warnings = core::mem::take(&mut call.warnings);
+        // The case, with the mark and the folder, goes on in the job's own envelope; the old
+        // point stays until the command writes its first point of its own.
         envelope.spawned = call.spawned.take();
         if let Some(case) = envelope.spawned.as_mut() {
-            case.resume = crate::envelope::ResumeStep::Clearing(path);
+            case.resume = crate::envelope::ResumeStep::Kept(path);
         }
         if let Some(command) = envelope.command {
             slot.command.store(command.0, Ordering::Release);
@@ -1880,14 +1900,16 @@ impl Registry {
         })
     }
 
-    /// The pass of a job resumed before the first step of its command: the old point is
+    /// The pass of a job resumed once the command wrote its first point of its own, or once
+    /// the job comes to its end (docs/design/commandes.md amendment 68): the old point is
     /// erased, then its mark given back (a point that cannot be erased stays marked for the
     /// life of the registry, `command.io_failed` said with the end of the job), then an
     /// adopted folder given back; an operation that waits on the storage keeps the job aside,
     /// to run this pass again at its wake. Under the same catch of a panic as the step of a
-    /// handler: a panic here closes the job in failure, and its end gives back what the case
-    /// still holds. Done, the case is emptied and the pass stops: the first step of the
-    /// command runs at the next pass, with a fresh log, never on the answers of this one.
+    /// handler: a panic here gives back what the case still holds, the old point staying,
+    /// and closes the job in failure. Done, the case is emptied and the pass stops: the next
+    /// step of the command, or its last, runs at the next pass, with a fresh log, never on
+    /// the answers of this one.
     fn clear_resumed_point(&self, slot: &JobSlot, mut task: JobTask) -> JobPoll {
         slot.forget_storage_wake();
         task.control.storage.rewind();
@@ -1895,16 +1917,16 @@ impl Registry {
             self.clear_point(&mut task);
         }));
         if let Err(payload) = caught {
-            let what = match task
-                .envelope
-                .spawned
-                .as_ref()
-                .map(|spawned| &spawned.resume)
-            {
-                Some(crate::envelope::ResumeStep::Clearing(path)) => {
-                    format!("the erasing of the resumed checkpoint {path}")
+            // Given back now: the end of the job never runs the erasing again.
+            let what = match task.envelope.spawned.take() {
+                Some(spawned) => {
+                    self.give_case_back(&spawned);
+                    match spawned.old_point() {
+                        Some(path) => format!("the erasing of the resumed checkpoint {path}"),
+                        None => "the erasing of a resumed checkpoint".to_owned(),
+                    }
                 }
-                _ => "the erasing of a resumed checkpoint".to_owned(),
+                None => "the erasing of a resumed checkpoint".to_owned(),
             };
             return self.close_after_panic(slot, task, &what, payload.as_ref());
         }
@@ -1973,6 +1995,19 @@ impl Registry {
             }
             task.control.storage.clear();
             task.control.closing = Some((state, true));
+        }
+        if state != JobState::Cancelled
+            && task
+                .envelope
+                .spawned
+                .as_mut()
+                .is_some_and(crate::envelope::SpawnedCall::clearing_due)
+        {
+            // A job resumed comes to its end: its old point goes first, in a pass of its own
+            // (`step_job` runs it before this last step, taken again at the next pass);
+            // cancelled, it stays, to resume.
+            task.control.storage.clear();
+            return JobPoll::Continue(task);
         }
         if state != JobState::Cancelled
             && let Some(checkpoint) = task.control.checkpoint.clone()
@@ -2265,6 +2300,20 @@ impl Registry {
         self.start_job(envelope, decl);
     }
 
+    /// Gives back, in memory, what the case of a resume still holds: the mark of the point it
+    /// did not erase, and the folder it adopted and did not give back; their files stay.
+    fn give_case_back(&self, spawned: &crate::envelope::SpawnedCall) {
+        if let Some(path) = &spawned.marked {
+            self.unmark_resuming(path);
+        }
+        // The folder of the old point, kept or being erased, or of the point marked.
+        let token = spawned
+            .old_point()
+            .or(spawned.marked.as_ref())
+            .map(folder_token);
+        self.leave_adopted(token.as_deref(), spawned.giving_back.as_deref());
+    }
+
     fn finish_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) {
         // What a resume marked and did not erase, and a folder it adopted and did not give
         // back, go back, in memory: the storage was left at its last step, through its log.
@@ -2275,16 +2324,7 @@ impl Registry {
             }
         }
         if let Some(spawned) = task.envelope.spawned.take() {
-            if let Some(path) = &spawned.marked {
-                self.unmark_resuming(path);
-            }
-            // The folder of the point marked, or of the point being erased once its mark went.
-            let point = match &spawned.resume {
-                crate::envelope::ResumeStep::Clearing(path) => Some(path),
-                _ => spawned.marked.as_ref(),
-            };
-            let token = point.map(folder_token);
-            self.leave_adopted(token.as_deref(), spawned.giving_back.as_deref());
+            self.give_case_back(&spawned);
         }
         self.close_script_job(task.control.id, task.control.state.as_deref_mut());
         self.job_event(
@@ -3242,8 +3282,9 @@ impl Registry {
     /// one of a registry gone that this resume adopts (held: `busy`); the point is marked in
     /// the table (one at a time: `busy`), then read, and its arguments written in JSON. What
     /// the job takes up is left in the case, `ResumeStep::Ready`: the job of the call becomes
-    /// the job resumed once its step is over (`take_up_resumed`), and erases the point before
-    /// the first step of its command. Nothing is reserved, started nor erased here. Refused,
+    /// the job resumed once its step is over (`take_up_resumed`), and erases the point once
+    /// its command wrote its first point of its own, or at its end. Nothing is reserved,
+    /// started nor erased here. Refused,
     /// stale, unreadable or of another command, the job ends in failure, its end gives the
     /// mark back and the file never moved; a death leaves the point. A run again after a wait
     /// on the storage claims nothing again: the mark is in the case already.
@@ -3307,6 +3348,13 @@ impl Registry {
                 format!("the checkpoint at {path} cannot be read"),
             )
         })?;
+        // A point the catalogue no longer reads says so first, whatever its command.
+        if checkpoint.stale {
+            return Err(CommandError::new(
+                codes::CHECKPOINT_STALE,
+                t3dd_base::message!("the catalogue changed since this checkpoint: it cannot resume"; hint_command = "job.list"),
+            ));
+        }
         // The command its path names (`asked`) gave the band of the job: a point moved or
         // retouched never runs on the band of another command.
         if checkpoint.command != asked.name {
@@ -3316,12 +3364,6 @@ impl Registry {
                     "the checkpoint at {path} is of the command {}, not of the command its path names",
                     checkpoint.command
                 ),
-            ));
-        }
-        if checkpoint.stale {
-            return Err(CommandError::new(
-                codes::CHECKPOINT_STALE,
-                t3dd_base::message!("the catalogue changed since this checkpoint: it cannot resume"; hint_command = "job.list"),
             ));
         }
         let id = self

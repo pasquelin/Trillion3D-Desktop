@@ -3202,16 +3202,16 @@ fn a_resume_clears_its_point_in_a_pass_of_its_own() -> Outcome {
     let _ = settle(&registry, &runner, &storage);
     let old = checkpoint_files(&storage);
     assert_eq!(old.len(), 1);
-    // The storage answers later: the erasing waits, then the first write of the command.
+    // The storage answers later: the first write of the command waits, then the erasing.
     storage.answer_later(true);
     let job = ask_resume(&registry, &mut interface(), &old[0])?
         .job
         .ok_or("the call goes on as a job")?;
     let mut answers = Vec::new();
-    let mut new = Vec::new();
+    let mut files = Vec::new();
     for _ in 0..1024 {
-        new = checkpoint_files(&storage);
-        if new.iter().any(|path| *path != old[0]) {
+        files = checkpoint_files(&storage);
+        if files.iter().any(|path| *path != old[0]) {
             break;
         }
         runner.run_once(&registry);
@@ -3220,12 +3220,17 @@ fn a_resume_clears_its_point_in_a_pass_of_its_own() -> Outcome {
         answers.extend(drain(&registry));
     }
     // The first step of the command wrote its point, stage 1 again, under the name of the job
-    // resumed; the old point is gone.
-    assert_eq!(new.len(), 1, "{new:?}");
+    // resumed; the old point is still there: new written, then old erased.
+    assert_eq!(files.len(), 2, "{files:?}");
+    assert!(files.contains(&old[0]), "{files:?}");
     assert!(
-        new[0].relative.ends_with(&format!("-{job}.ckpt")),
-        "{new:?}"
+        files
+            .iter()
+            .any(|path| path.relative.ends_with(&format!("-{job}.ckpt"))),
+        "{files:?}"
     );
+    // The erasing, in a pass of its own, its answer never given to an operation of the
+    // command: the command ends `done`, with the value 2, no point left.
     answers.extend(settle(&registry, &runner, &storage));
     let finals = finals_of(&answers);
     assert_eq!(finals.len(), 1, "{answers:?}");
@@ -3292,12 +3297,14 @@ fn a_resume_cancelled_while_its_point_goes_erases_it() -> Outcome {
     let job = ask_resume(&heir, &mut interface(), &dead[0])?
         .job
         .ok_or("the call goes on as a job")?;
+    // The step of the call, then the first step of the command: its first point written.
     runner.run_once(&heir);
-    assert_eq!(
-        heir.job_info(job).map(|info| info.command),
-        Some(rank_of(&heir, "demo.run")?)
-    );
-    // The pass that erases the point: its one operation held by the storage.
+    runner.run_once(&heir);
+    let new = checkpoint_files(&storage)
+        .into_iter()
+        .find(|path| path.relative.starts_with(&heir.checkpoint_token))
+        .ok_or("the first point of the job resumed")?;
+    // The pass that erases the old point: its one operation held by the storage.
     storage.answer_later(true);
     storage.apply_at_release(true);
     runner.run_once(&heir);
@@ -3313,9 +3320,11 @@ fn a_resume_cancelled_while_its_point_goes_erases_it() -> Outcome {
         [Some(crate::codes::CANCELLED)],
         "{ends:?}"
     );
-    // The end waited for the answer: the point is gone, the folder given back, nothing left
-    // with the storage, one `job.finished`.
+    // The erasing ended first: the old point is gone, the folder given back, nothing left
+    // with the storage, one `job.finished`; the new point stays, to resume, as any cancel
+    // leaves it.
     assert!(!checkpoint_files(&storage).contains(&dead[0]));
+    assert!(checkpoint_files(&storage).contains(&new));
     assert!(free_now(&storage, &lock));
     assert_eq!(storage.unanswered(), 0);
     assert_eq!(
@@ -3430,7 +3439,7 @@ static PANICS_RESUMED: CommandDecl = CommandDecl::new(
 
 static PANICS_RESUMED_SET: CommandSet = CommandSet {
     module: Some(ModuleName("ck")),
-    commands: &[&PANICS_RESUMED],
+    commands: &[&PANICS_RESUMED, &ENDS_RESUMED],
     topics: &[],
 };
 
@@ -3469,7 +3478,8 @@ fn a_panicking_resumed_command_gives_its_one_place_back() -> Outcome {
         "{ends:?}"
     );
     assert_eq!(runner.panics(), 1);
-    // The point was erased before the first step of the command, its mark given back.
+    // The job failed without a point of its own: its old point erased at its end, its mark
+    // given back.
     assert!(!checkpoint_files(&storage).contains(&path));
     assert_resumed_not_found(&registry, &runner, &storage, &path)?;
     // The one place back: another job starts.
@@ -3543,5 +3553,212 @@ fn a_resume_of_a_point_under_another_command_is_refused() -> Outcome {
     // The point stays, unmarked.
     assert_eq!(storage.read(&copy).ok(), Some(bytes));
     assert!(!registry.holds_point(&copy));
+    Ok(())
+}
+
+// --- New written, then old erased (docs/design/commandes.md amendment 68) ---------------
+
+/// A job that writes a checkpoint and goes on; started again from one, it ends at once,
+/// without a point of its own.
+fn ends_resumed_run(
+    _raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut JobCtx<'_>,
+) -> Result<JobStep, CommandError> {
+    if ctx.resumed_stage() > 0 {
+        value_as_mut::<ValueResult>(out)
+            .ok_or_else(crate::gate::internal)?
+            .value = 7;
+        return Ok(JobStep::Done);
+    }
+    ctx.checkpoint(1, &[])?;
+    Ok(JobStep::Continue)
+}
+
+static ENDS_RESUMED: CommandDecl = CommandDecl::new(
+    "ck.once.run",
+    "Write a checkpoint at each step; end at once when started again from one.",
+    desc!(crate::commands::NoArgs),
+    desc!(ValueResult),
+    Entry::Background {
+        effect: crate::decl::Effect::Control,
+        run: ends_resumed_run,
+    },
+)
+.examples(ONE)
+.plan(plan)
+.job(JobPriority::Background, crate::decl::Resumable::Checkpoint);
+
+/// A dead folder with one point of `demo.run`, a registry over the same storage that resumes
+/// it, and the step of its call run: the job taken up, its old point kept.
+#[expect(
+    clippy::type_complexity,
+    reason = "the storage, the point, the heir, its runner and the job: what each test reads"
+)]
+fn taken_up() -> Result<
+    (
+        std::sync::Arc<crate::persist::MemoryStorage>,
+        crate::persist::StoragePath,
+        Registry,
+        std::sync::Arc<HeldJobs>,
+        crate::ids::JobId,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    storage.exclusive_locks(true);
+    let dead = dead_folder(&storage, 1)?;
+    let old = dead.into_iter().next().ok_or("a point")?;
+    let heir = registry_in_memory(&storage, &settings())?;
+    let runner = held_jobs(&heir);
+    let job = ask_resume(&heir, &mut interface(), &old)?
+        .job
+        .ok_or("the call goes on as a job")?;
+    runner.run_once(&heir);
+    assert_eq!(
+        heir.job_info(job).map(|info| info.command),
+        Some(rank_of(&heir, "demo.run")?)
+    );
+    Ok((storage, old, heir, runner, job))
+}
+
+#[test]
+fn a_cancel_before_the_first_point_of_a_resume_keeps_the_old() -> Outcome {
+    let (storage, old, heir, runner, job) = taken_up()?;
+    let bytes = storage.read(&old).map_err(crate::persist::io)?;
+    // The next pass begins, its first operation held by the storage: no point of its own yet.
+    storage.answer_later(true);
+    storage.apply_at_release(true);
+    runner.run_once(&heir);
+    assert_eq!(storage.held(), 1);
+    heir.cancel_job(job)?;
+    let ends = settle(&heir, &runner, &storage);
+    assert_eq!(
+        final_codes(&ends),
+        [Some(crate::codes::CANCELLED)],
+        "{ends:?}"
+    );
+    // The old point stays, whole and unmarked; the job wrote none of its own.
+    assert_eq!(storage.read(&old).ok(), Some(bytes));
+    assert_eq!(checkpoint_files(&storage), core::slice::from_ref(&old));
+    assert!(!heir.holds_point(&old));
+    // Resumed again, the work goes on from it.
+    storage.answer_later(false);
+    storage.apply_at_release(false);
+    let _ = ask_resume(&heir, &mut interface(), &old)?;
+    let ends = settle(&heir, &runner, &storage);
+    assert_eq!(final_statuses(&ends), [Status::Done], "{ends:?}");
+    Ok(())
+}
+
+#[test]
+fn a_death_before_the_first_point_of_a_resume_keeps_the_old() -> Outcome {
+    let (storage, old, heir, runner, _job) = taken_up()?;
+    // The next pass begins, its first operation applied by the storage; then the process
+    // dies, before any other pass.
+    storage.answer_later(true);
+    storage.apply_at_release(true);
+    runner.run_once(&heir);
+    assert_eq!(storage.held(), 1);
+    storage.release();
+    drop(runner);
+    drop(heir);
+    storage.answer_later(false);
+    storage.apply_at_release(false);
+    // The old point is there, alone: another registry resumes it, the work goes on from it.
+    assert_eq!(checkpoint_files(&storage), core::slice::from_ref(&old));
+    let next = registry_in_memory(&storage, &settings())?;
+    let next_runner = held_jobs(&next);
+    let _ = ask_resume(&next, &mut interface(), &old)?;
+    let ends = settle(&next, &next_runner, &storage);
+    assert_eq!(final_statuses(&ends), [Status::Done], "{ends:?}");
+    assert_eq!(checkpoint_files(&storage), Vec::new());
+    Ok(())
+}
+
+#[test]
+fn a_resume_erases_its_old_point_in_a_pass_of_its_own_after_its_first_new() -> Outcome {
+    let (storage, old, heir, runner, _job) = taken_up()?;
+    // The point of the job resumed, in the folder of the heir.
+    let new_of = || {
+        checkpoint_files(&storage)
+            .into_iter()
+            .find(|path| path.relative.starts_with(&heir.checkpoint_token))
+    };
+    // The first step of the command: its point written, the old one still there.
+    runner.run_once(&heir);
+    let new = new_of().ok_or("the first point of the job resumed")?;
+    assert!(checkpoint_files(&storage).contains(&old));
+    // Read as the disk holds it: the folder of the heir is locked for its life.
+    let first = storage
+        .snapshot()
+        .get(&new)
+        .cloned()
+        .ok_or("the new point")?;
+    // The next pass erases the old point, and only that: the new one is not written again.
+    runner.run_once(&heir);
+    assert!(!checkpoint_files(&storage).contains(&old));
+    assert!(!heir.holds_point(&old));
+    assert_eq!(storage.snapshot().get(&new), Some(&first));
+    // The pass after runs the next step of the command, which writes its point again.
+    runner.run_once(&heir);
+    assert_ne!(storage.snapshot().get(&new), Some(&first));
+    let ends = settle(&heir, &runner, &storage);
+    assert_eq!(final_statuses(&ends), [Status::Done], "{ends:?}");
+    assert_eq!(checkpoint_files(&storage), Vec::new());
+    Ok(())
+}
+
+#[test]
+fn a_resume_without_a_point_of_its_own_erases_the_old_at_its_end() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    storage.exclusive_locks(true);
+    let registry = registry_on_storage(
+        Box::new(std::sync::Arc::clone(&storage)),
+        &settings(),
+        &[&DEMO_SET_OF, &PANICS_RESUMED_SET],
+    )?;
+    let runner = held_jobs(&registry);
+    let first = registry
+        .call(&mut interface(), CallRequest::json("ck.once.run", "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    runner.run_once(&registry);
+    registry.cancel_job(first)?;
+    let _ = settle(&registry, &runner, &storage);
+    let old = checkpoint_files(&storage)
+        .into_iter()
+        .next()
+        .ok_or("a checkpoint")?;
+    let job = ask_resume(&registry, &mut interface(), &old)?
+        .job
+        .ok_or("the call goes on as a job")?;
+    // The step of the call, then the one step of the command, which ends without a point:
+    // the old point is still there, the job not over.
+    runner.run_once(&registry);
+    runner.run_once(&registry);
+    assert!(checkpoint_files(&storage).contains(&old));
+    assert!(
+        registry
+            .job_info(job)
+            .is_some_and(|info| !info.state.is_over())
+    );
+    // Its end erases it, in a pass of its own, then answers.
+    let ends = settle(&registry, &runner, &storage);
+    let finals = finals_of(&ends);
+    assert_eq!(
+        finals
+            .iter()
+            .map(|end| (
+                end.status,
+                end.result_as::<ValueResult>().map(|result| result.value)
+            ))
+            .collect::<Vec<_>>(),
+        [(Status::Done, Some(7))],
+        "{ends:?}"
+    );
+    assert_eq!(checkpoint_files(&storage), Vec::new());
+    assert!(!registry.holds_point(&old));
     Ok(())
 }
