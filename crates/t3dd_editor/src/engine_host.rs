@@ -721,12 +721,11 @@ impl EngineHostLink {
     /// [`Self::stop`], the end of the host this link owns waited for within `bound` (a multiple of
     /// [`stop_bound`]); whether it ended.
     pub(crate) fn stop_within(mut self, bound: Duration) -> bool {
-        let ended = self
-            .ending
-            .take()
-            .is_none_or(|end| end.bounded(bound).finish());
+        // In the order of the drop: the source ends first (and what a test wrote is cleared) while
+        // the host still serves, then the host stops and its end is waited for.
+        let ending = self.ending.take();
         self.stop();
-        ended
+        ending.is_none_or(|end| end.bounded(bound).finish())
     }
 
     /// Ends the source; and the host when this link owns it, in its order: what the files of the
@@ -836,6 +835,34 @@ mod tests {
         let early = HostWake::new();
         early.wake();
         assert!(early.raised.load(Ordering::Acquire), "kept as a permit");
+    }
+
+    /// A link stopped within a bound ends its source, and clears what its window wrote, while its
+    /// host still serves, then waits for the end of the host: in the order of its drop. Fault
+    /// caught: the host stopped first, and the last calls of the link sent to a host that answers
+    /// no more.
+    #[test]
+    fn a_link_stopped_within_a_bound_ends_its_source_before_its_host() {
+        let mut turn = host_turn();
+        let folder = turn.alone();
+        let (mut link, _served) = match folder.start(&[]) {
+            Ok(joined) => joined,
+            Err(why) => panic!("the host starts: {why}"),
+        };
+        let CallTicket::Queued(asked) =
+            link.call("setting.set", r#"{"name":"editor.log_lines","value":"13"}"#)
+        else {
+            panic!("the write is answered by the host");
+        };
+        let answered = crate::test_kit::until(PATIENCE, || {
+            std::iter::from_fn(|| link.next_answer()).any(|answer| answer.invocation == asked)
+        });
+        assert!(answered, "the value is taken");
+        // What the link wrote is cleared at its end: answered only by a host that still serves.
+        assert!(
+            link.stop_within(PATIENCE),
+            "the host ended within its bound"
+        );
     }
 
     /// What the person writes in the file of the player of this project waits for its delay
