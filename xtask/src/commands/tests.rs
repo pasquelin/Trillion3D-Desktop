@@ -1109,17 +1109,12 @@ fn the_arguments_of_a_series_are_the_settings_of_the_machine_side() -> Result<()
     Ok(())
 }
 
-/// The surroundings of a test: no variable set but those `is_set` names, a Cargo and a lock of
-/// the machine in `tools`, never those of the machine the test runs on.
+/// The surroundings of a test, its Cargo `cargo` in `tools` ([`crate::test_support::surroundings`]).
 fn test_surroundings(
     tools: &crate::test_support::TemporaryDirectory,
     is_set: bench_runner::VariableTest,
-) -> Surroundings {
-    Surroundings {
-        is_set,
-        cargo: tools.path().join("cargo").into_os_string(),
-        machine_lock: tools.path().join("machine.flock"),
-    }
+) -> crate::process::Surroundings {
+    crate::test_support::surroundings(tools, &tools.path().join("cargo"), is_set)
 }
 
 /// A variable of the machine side set in the environment the tool gives is refused, by the

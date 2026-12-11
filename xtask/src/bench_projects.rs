@@ -303,9 +303,10 @@ fn bench_refusals(project: &Path, folder: &Path, manifest: &Document) -> Result<
     let package = manifest
         .value(&["package", "name"])
         .and_then(|name| name.as_text());
-    let mut refusals: Vec<String> = name_refusal(project, package).into_iter().collect();
-    refusals.extend(launch_refusal(project, folder)?);
-    Ok(refusals)
+    Ok(name_refusal(project, package)
+        .into_iter()
+        .chain(launch_refusal(project, folder)?)
+        .collect())
 }
 
 /// The refusal of the bench in `project`, in `folder`, none of whose sources writes the line that
@@ -680,13 +681,14 @@ fn lint_refusals(project: &[Lint], workspace: &[Lint]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TemporaryDirectory;
 
     /// The check of a project of `bench/` refuses a bench whose package is not named as its
     /// folder and whose sources do not write how the tool launches it, from its manifest and its
     /// sources, before anything is built; another project is not held to it.
     #[test]
     fn the_check_of_a_project_holds_a_bench_to_its_name_and_its_launch() -> Result<()> {
-        let root = crate::test_support::TemporaryDirectory::create("bench-check-name")?;
+        let root = TemporaryDirectory::create("bench-check-name")?;
         root.write(
             "bench/tiny/Cargo.toml",
             &crate::test_support::package_manifest(
@@ -728,7 +730,6 @@ mod tests {
         );
         Ok(())
     }
-    use crate::test_support::TemporaryDirectory;
 
     /// A bench whose package is not named as its folder is refused, by kind and both names; one
     /// whose package bears the name of its folder is not.

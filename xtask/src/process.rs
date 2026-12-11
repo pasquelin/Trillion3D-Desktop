@@ -130,7 +130,7 @@ pub struct Surroundings {
     /// Whether a variable is set in the environment.
     pub is_set: bench_runner::VariableTest,
     /// The Cargo that builds and runs a bench.
-    pub cargo: std::ffi::OsString,
+    pub cargo: OsString,
     /// The lock of the machine (`bench_runner::machine_lock()`).
     pub machine_lock: PathBuf,
 }
@@ -140,7 +140,7 @@ impl Surroundings {
     pub fn of_the_process() -> Self {
         Self {
             is_set: crate::settings::set_in_environment,
-            cargo: crate::process::cargo_program(),
+            cargo: cargo_program(),
             machine_lock: bench_runner::machine_lock(),
         }
     }

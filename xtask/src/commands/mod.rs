@@ -50,6 +50,7 @@ use t3dd_command::{
 };
 
 use crate::error::{Answer, EXIT_FAILURE, EXIT_REFUSED, EXIT_USAGE, Error};
+use crate::process::Surroundings;
 
 /// What follows `cargo` to call the tool: the alias the Cargo configuration of the workspace
 /// declares.
@@ -158,8 +159,6 @@ pub fn surroundings() -> Surroundings {
         .with(|seated| seated.borrow().clone())
         .unwrap_or_else(Surroundings::of_the_process)
 }
-
-pub use crate::process::Surroundings;
 
 /// Gives back, when it is dropped, the surroundings a call found on its thread: those a call
 /// before it gave, even when the call panics.

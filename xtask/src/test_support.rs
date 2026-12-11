@@ -131,6 +131,25 @@ pub fn executable_script(folder: &TemporaryDirectory, name: &str, body: &str) ->
     Ok(script)
 }
 
+/// The surroundings of a test: no variable set but those `is_set` names, the Cargo `cargo`, and
+/// a lock of the machine in `tools`, never that of the machine the test runs on.
+pub fn surroundings(
+    tools: &TemporaryDirectory,
+    cargo: &Path,
+    is_set: bench_runner::VariableTest,
+) -> tool_process::Surroundings {
+    tool_process::Surroundings {
+        is_set,
+        cargo: cargo.as_os_str().to_owned(),
+        machine_lock: machine_lock(tools),
+    }
+}
+
+/// The lock of the machine of a test, in its folder `tools`.
+pub fn machine_lock(tools: &TemporaryDirectory) -> PathBuf {
+    tools.path().join("machine.flock")
+}
+
 /// A directory of the system's temporary directory, removed with everything it holds
 /// when the test that created it ends.
 pub struct TemporaryDirectory {

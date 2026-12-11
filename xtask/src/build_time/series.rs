@@ -584,11 +584,6 @@ mod tests {
         })
     }
 
-    /// The lock of the machine of a test, in its folder `tools`.
-    fn machine_lock(tools: &TemporaryDirectory) -> PathBuf {
-        tools.path().join("machine.flock")
-    }
-
     /// Runs `series` of the workspace `workspace` in the surroundings of the test.
     fn run_in(
         series: &SeriesOptions,
@@ -596,12 +591,11 @@ mod tests {
         tools: &TemporaryDirectory,
         cargo: &Path,
     ) -> Result<PathBuf> {
-        let around = Surroundings {
-            is_set: |_| false,
-            cargo: cargo.as_os_str().to_owned(),
-            machine_lock: machine_lock(tools),
-        };
-        run_on(series, workspace, &around)
+        run_on(
+            series,
+            workspace,
+            &crate::test_support::surroundings(tools, cargo, |_| false),
+        )
     }
 
     /// Runs `series` of the workspace `workspace` in the surroundings `around`.
@@ -733,7 +727,7 @@ mod tests {
 
         // 3: the lock of the machine held by another run.
         let results = TemporaryDirectory::create("series-refused-results")?;
-        let lock = machine_lock(&tools);
+        let lock = crate::test_support::machine_lock(&tools);
         let held = hold(&lock)?;
         let asked = series("s", Measure::NoChange, results.path())?;
         let locked = run_in(&asked, &workspace, &tools, &cargo);

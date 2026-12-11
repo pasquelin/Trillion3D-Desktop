@@ -70,9 +70,6 @@ const PROGRAM_SOURCE: &str = "src/main.rs";
 /// not read the settings this command gives.
 const MACHINE_SIDE: &str = "bench-runner";
 
-/// The program that builds and runs a bench, as its record of how it is launched names it.
-const CARGO_WORD: &str = "cargo";
-
 /// The words of Cargo that build and run a bench, the lock file of its project kept as it is: a
 /// run that changed it would change the tree the bench measures on.
 const RUN_WORDS: &[&str] = &["run", "--locked"];
@@ -181,7 +178,7 @@ fn base_words(bench: &str) -> Vec<String> {
 /// the bench: the line each bench writes as its own record of how it is launched (the
 /// `launch()` of its program), which `dev.bench.check` holds it to.
 pub fn launch_text(bench: &str) -> String {
-    let mut line = CARGO_WORD.to_owned();
+    let mut line = process::CARGO_PROGRAM.to_owned();
     for word in base_words(bench) {
         line.push(' ');
         line.push_str(&word);
@@ -192,11 +189,11 @@ pub fn launch_text(bench: &str) -> String {
 /// The launch of a bench: the words that follow Cargo, from the root of the repository, and the
 /// variables it is given.
 pub struct Launch<'a> {
-    /// The words that follow `cargo`.
+    /// The words that follow `cargo`, but the file of the result.
     words: Vec<String>,
-    /// The file of the result, as a line that replays writes it
-    /// (`bench_runner::output_word`), when the call names one.
-    output_word: Option<String>,
+    /// The file of the result, when the call names one: as the bench reads it, then as a line
+    /// that replays writes it (`bench_runner::output_word`).
+    output: Option<(String, String)>,
     /// The variables of the machine side, each with its value: those of the run asked.
     machine: &'a [(&'static str, String)],
     /// The variables of its own the call gives the bench.
@@ -229,17 +226,24 @@ impl Launch<'_> {
             variables.push(' ');
         }
         let mut line = crate::provenance::hidden_personal(&variables);
-        let replayed = match &self.output_word {
-            // The words of Cargo, without the file of the result, which ends them.
-            Some(_) => &self.words[..self.words.len().saturating_sub(1)],
-            None => &self.words[..],
-        };
-        line.push_str(&process::replay_line(replayed));
-        if let Some(output) = &self.output_word {
+        line.push_str(&process::replay_line(&self.words));
+        if let Some((_, word)) = &self.output {
             line.push(' ');
-            line.push_str(output);
+            line.push_str(bench_runner::OUTPUT_OPTION);
+            line.push(' ');
+            line.push_str(word);
         }
         line
+    }
+
+    /// The words that follow `cargo`, the file of the result last when the call names one.
+    fn all_words(&self) -> impl Iterator<Item = &str> {
+        let output = self.output.as_ref().map(|(file, _)| file.as_str());
+        self.words
+            .iter()
+            .map(String::as_str)
+            .chain(output.map(|_| bench_runner::OUTPUT_OPTION))
+            .chain(output)
     }
 }
 
@@ -247,38 +251,37 @@ impl Launch<'_> {
 /// root is `root`; refused (2) a name that is not a bench of `bench/`. What a run and its dry run
 /// refuse alike.
 pub fn launch<'a>(asked: &'a Asked, start: &Path, root: &Path) -> Result<Launch<'a>> {
-    bench_folder(root, &asked.bench)?;
+    check_bench(root, &asked.bench)?;
     let mut words = base_words(&asked.bench);
     if asked.trial {
         words.push(bench_runner::TRIAL_OPTION.to_owned());
     }
-    let output_word = asked.output.as_ref().map(|output| {
+    let output = asked.output.as_ref().map(|output| {
         // The bench reads it from the root, where it runs: from the root when it lies under it.
         let output = start.join(output);
-        words.push(bench_runner::OUTPUT_OPTION.to_owned());
-        words.push(
+        (
             output
                 .strip_prefix(root)
                 .unwrap_or(&output)
                 .display()
                 .to_string(),
-        );
-        bench_runner::output_word(&output, root, std::env::home_dir().as_deref())
+            bench_runner::output_word(&output, root, std::env::home_dir().as_deref()),
+        )
     });
     Ok(Launch {
         words,
-        output_word,
+        output,
         machine: &asked.machine,
         variables: &asked.variables,
     })
 }
 
-/// The folder of the bench `name`, relative to the root `root`: refused (2) a name that is not
+/// Whether `name` is a bench of the repository whose root is `root`: refused (2) a name that is not
 /// one plain folder name, a name the folders of `bench/` do not hold as it is written (a system
 /// that does not tell capitals apart would find the folder, and the bench would build in a
 /// second folder of its own), a folder that holds no project, a library, and a program that does
 /// not run through the machine side.
-fn bench_folder(root: &Path, name: &str) -> Result<PathBuf> {
+fn check_bench(root: &Path, name: &str) -> Result<()> {
     let mut parts = Path::new(name).components();
     let plain = matches!(
         (parts.next(), parts.next()),
@@ -342,7 +345,7 @@ fn bench_folder(root: &Path, name: &str) -> Result<PathBuf> {
              {MACHINE_SIDE})"
         )));
     }
-    Ok(folder)
+    Ok(())
 }
 
 /// Whether the project in `folder`, its manifest `manifest`, is a bench: a program
@@ -362,8 +365,8 @@ fn depends_on_the_machine_side(manifest: &Document) -> bool {
 /// for a trial given none, the file of its raw folder, the date of the run in its place;
 /// otherwise the bench's own file, under the results of the benches.
 pub fn result_place(asked: &Asked, launch: &Launch<'_>) -> String {
-    match &launch.output_word {
-        Some(file) => file.clone(),
+    match &launch.output {
+        Some((_, file)) => file.clone(),
         None if asked.trial => format!(
             "{}/{}/{}/{}/{}",
             bench_runner::RESULTS,
@@ -421,7 +424,7 @@ pub fn run(
     process::say(progress, &format!("{RUN_COMMAND}: runs {line}"))?;
     let mut command = Command::new(&around.cargo);
     command
-        .args(&launch.words)
+        .args(launch.all_words())
         .envs(launch.all_variables())
         .current_dir(root)
         // The standard output of the tool is its answer: what the bench prints goes beside its
@@ -449,23 +452,37 @@ struct Tail {
 }
 
 impl Tail {
-    /// Starts the tail again at `line`.
+    /// Starts the tail again at `line`, the text of a line it held kept for it.
     fn restart(&mut self, line: &str) {
-        self.lines.clear();
-        self.lines.push_back(line.to_owned());
+        self.lines.truncate(1);
+        let mut kept = self.lines.pop_front().unwrap_or_default();
+        kept.clear();
+        kept.push_str(line);
+        self.lines.push_back(kept);
     }
 
-    /// Adds `line`, the first one left out when it holds `most` already.
+    /// Adds `line`, the first one left out when it holds `most` already, its text kept for it.
     fn push(&mut self, line: &str, most: NonZeroUsize) {
-        if self.lines.len() >= most.get() {
-            self.lines.pop_front();
-        }
-        self.lines.push_back(line.to_owned());
+        let mut kept = if self.lines.len() >= most.get() {
+            self.lines.pop_front().unwrap_or_default()
+        } else {
+            String::new()
+        };
+        kept.clear();
+        kept.push_str(line);
+        self.lines.push_back(kept);
     }
 
     /// The lines, one a line.
     fn text(&self) -> String {
-        Vec::from_iter(self.lines.iter().map(String::as_str)).join("\n")
+        let mut text = String::new();
+        for line in &self.lines {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(line);
+        }
+        text
     }
 }
 
@@ -481,9 +498,6 @@ struct Said {
     /// panic ([`PANICKED_AT`]), whichever came last, to the end, the notes left out
     /// ([`NOTE_HEAD`]); when there is neither, the last line that is not a note.
     ending: Tail,
-    /// Whether `ending` started at a line of the bench or at a panic: the lines after it are
-    /// then added to it, not put in its place.
-    ending_started: bool,
     /// The file of the result, as the last line of the bench that names one names it.
     result: Option<String>,
 }
@@ -499,7 +513,9 @@ fn pass_on(
 ) -> Result<Said> {
     let mut line = Vec::new();
     let mut said = Said::default();
-    let result_head = format!("{head}{}", bench_runner::RESULT_HEAD);
+    // Whether `ending` started at a line of the bench or at a panic: the lines after it are then
+    // added to it, not put in its place.
+    let mut ending_started = false;
     loop {
         line.clear();
         let read = lines
@@ -516,10 +532,13 @@ fn pass_on(
         if text.is_empty() {
             continue;
         }
-        if let Some(file) = text.strip_prefix(&result_head) {
+        let of_the_bench = text.strip_prefix(head);
+        if let Some(file) =
+            of_the_bench.and_then(|said| said.strip_prefix(bench_runner::RESULT_HEAD))
+        {
             said.result = Some(file.to_owned());
         }
-        let of_the_bench = text.starts_with(head);
+        let of_the_bench = of_the_bench.is_some();
         if of_the_bench {
             said.of_the_bench.get_or_insert_default().restart(text);
         } else if let Some(kept) = &mut said.of_the_bench {
@@ -527,9 +546,9 @@ fn pass_on(
         }
         if of_the_bench || text.contains(PANICKED_AT) {
             said.ending.restart(text);
-            said.ending_started = true;
+            ending_started = true;
         } else if !text.starts_with(NOTE_HEAD) {
-            if said.ending_started {
+            if ending_started {
                 said.ending.push(text, most);
             } else {
                 said.ending.restart(text);
@@ -769,10 +788,7 @@ mod tests {
             ..base(BENCH)
         };
         let launched = launch(&with_output, &root.path().join("bench"), root.path())?;
-        assert_eq!(
-            launched.words.last().map(String::as_str),
-            Some("bench/result.json")
-        );
+        assert_eq!(launched.all_words().last(), Some("bench/result.json"));
         Ok(())
     }
 }
@@ -792,9 +808,6 @@ mod shell_tests {
 
     /// Where the fake Cargo writes what it receives.
     const RECORD: &str = "received.txt";
-
-    /// The lock of the machine of the tests, in their folder of tools.
-    const LOCK: &str = "machine.flock";
 
     /// A Cargo named `name` that writes its words, then the variables `T3DD_*` it sees, in
     /// `RECORD`, says each line of `said` on its error stream and `out` on its output, then ends
@@ -837,15 +850,6 @@ mod shell_tests {
         })
     }
 
-    /// The surroundings of the tests: the Cargo `cargo`, the lock of `tools`, no variable set.
-    fn around(tools: &TemporaryDirectory, cargo: &Path) -> Surroundings {
-        Surroundings {
-            is_set: |_| false,
-            cargo: cargo.as_os_str().to_owned(),
-            machine_lock: tools.path().join(LOCK),
-        }
-    }
-
     /// Runs `asked` in `root` with the Cargo `cargo` and the lock of `tools`; what it ran, and
     /// its events.
     fn run_with(
@@ -859,7 +863,7 @@ mod shell_tests {
             asked,
             root.path(),
             root.path(),
-            &around(tools, cargo),
+            &crate::test_support::surroundings(tools, cargo, |_| false),
             &mut io::sink(),
             &mut |event| seen.push(event),
         );
@@ -945,7 +949,7 @@ mod shell_tests {
     fn a_run_refuses_while_another_bench_holds_the_machine() -> Result<()> {
         let root = repository()?;
         let tools = TemporaryDirectory::create("bench-run-tools")?;
-        let lock = tools.path().join(LOCK);
+        let lock = crate::test_support::machine_lock(&tools);
         let held = File::create(&lock).map_err(Error::io("create", &lock))?;
         held.try_lock().map_err(|error| Error::Failed {
             message: error.to_string(),
