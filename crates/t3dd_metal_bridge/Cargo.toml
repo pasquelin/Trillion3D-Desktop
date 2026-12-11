@@ -37,9 +37,11 @@ table-measure = []
 
 # A boundary crate (docs/design/gpu.md §10, "Frontières non Rust"; DEC-083, DEC-086): it wraps
 # Metal and the presentation layer of the system, and nothing of the engine. Its library uses
-# two crates of the foundation, of layer 0, for the table of its native objects (amendment 26
-# line 4 (e)): `t3dd_alloc` (its words asked of the allocator at zero) and `t3dd_collections`
-# (its ranks, `RankStock`); its tests use `t3dd_platform` too. Its code exists only on the Apple
+# three crates of the foundation, of layer 0, without state and without `unsafe`: for the table
+# of its native objects (amendment 26 line 4 (e)), `t3dd_alloc` (its words asked of the allocator
+# at zero) and `t3dd_collections` (its ranks, `RankStock`); and `t3dd_math`, the one crate of
+# the maths, for the rectangle of the plane of the frames it reads and writes (amendment 53);
+# its tests use `t3dd_platform` too. Its code exists only on the Apple
 # systems that have Metal (macOS, iOS and iPadOS, tvOS, visionOS; not watchOS): the crate is
 # behind the same condition, at the root of `src/lib.rs`, and empty on every other system. No
 # Cargo feature is tied to a platform (DEC-117): the target alone chooses.
@@ -51,6 +53,9 @@ arc-swap = { workspace = true }
 # made at zero by the allocator, and its free ranks without a lock.
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_collections = { path = "../t3dd_collections" }
+# The rectangle of the plane of the frames of a window the buttons read and write (`Rect`,
+# `RectPt`), written once for every crate (amendment 53).
+t3dd_math = { path = "../t3dd_math" }
 # The bounded queues without a lock of the boundary (docs/design/gpu.md §10):
 # the reservoirs of command pools and the way back of a service point let go (P183). Its default
 # features are `std` alone, the one it needs.
@@ -123,7 +128,7 @@ objc2-foundation = { workspace = true, features = ["NSDate"] }
 # (docs/design/presentation.md 15.6). winit is a dependency of the tests only: the crate's code does
 # not use it. The plan of the place of the buttons the binary drives the bridge with is the real
 # one, of `t3dd_platform` (docs/design/presentation.md 16.16 (c)): a dependency of the tests
-# only, which ships nothing; the library of the crate uses no crate of the engine but the two of
+# only, which ships nothing; the library of the crate uses no crate of the engine but the three of
 # the foundation named above. A click of a person on the head's green is played by two events of
 # the mouse made and posted to the application (`NSEvent`; `NSGraphicsContext` only for the
 # signature of their maker, the context passed empty; docs/design/gpu.md amendment 15 line 13

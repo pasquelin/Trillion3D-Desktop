@@ -45,7 +45,8 @@ conformance = []
 # fulfils (t3dd_module); the settings `window.*` (t3dd_settings, t3dd_reflect); its commands
 # (t3dd_command) and the world their state lives in (t3dd_ecs); the ring of the window
 # (t3dd_input); the channel `window` of the journal, what the loop says of a surface slow to go
-# (t3dd_journal).
+# (t3dd_journal); the rectangle of the plane of the frames the plans of the buttons place
+# (t3dd_math, docs/design/gpu.md amendment 53).
 [dependencies]
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }
@@ -54,6 +55,7 @@ t3dd_command = { path = "../t3dd_command" }
 t3dd_ecs = { path = "../t3dd_ecs" }
 t3dd_input = { path = "../t3dd_input" }
 t3dd_journal = { path = "../t3dd_journal" }
+t3dd_math = { path = "../t3dd_math" }
 t3dd_module = { path = "../t3dd_module" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }

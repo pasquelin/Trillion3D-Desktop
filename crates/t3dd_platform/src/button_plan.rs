@@ -14,16 +14,9 @@
 //! A rectangle is `[left, top, width, height]`, in points from the window's top-left corner, `top`
 //! going down.
 
+use t3dd_math::{PAIR_PARTS, Rect, RectPt};
+
 use crate::menu_band::finite_above_zero;
-
-/// Fixed (format): the parts of a rectangle, in this order: left, top, width, height.
-const RECT_PARTS: usize = 4;
-
-/// Fixed (format): the parts of a point (left, top) or of a size (width, height).
-const PAIR_PARTS: usize = 2;
-
-/// A rectangle: `[left, top, width, height]`, points from the window's top-left corner.
-pub type RectPt = [f64; RECT_PARTS];
 
 /// Fixed (structure): the standard buttons of a window, in this order: close, minimize, zoom.
 const BUTTONS: usize = 3;
@@ -108,34 +101,6 @@ pub enum TitleBarDecision {
         /// The place read before the write.
         before: PlaceKept,
     },
-}
-
-/// A rectangle, from the window's top-left corner, `top` going down.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Rect {
-    left: f64,
-    top: f64,
-    width: f64,
-    height: f64,
-}
-
-impl Rect {
-    fn of([left, top, width, height]: RectPt) -> Self {
-        Rect {
-            left,
-            top,
-            width,
-            height,
-        }
-    }
-
-    fn right(&self) -> f64 {
-        self.left + self.width
-    }
-
-    fn parts(&self) -> RectPt {
-        [self.left, self.top, self.width, self.height]
-    }
 }
 
 /// Fixed (structure): an empty rectangle, the state of a machine before its first reading.

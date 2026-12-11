@@ -25,6 +25,7 @@
 use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasWindowHandle, WindowHandle};
+use t3dd_math::{RECT_PARTS, RectPt};
 use t3dd_metal_bridge::{
     BarRead, BarState, BarValues, ButtonsPlacement, ContentIn, FullScreenHead, GiveBackOrder,
     GiveBackPlan, GiveBackRead, HeadAnswer, HeadBack, HeadGivenBack, HeadPlan, HeadRead, HeadStep,
@@ -59,16 +60,14 @@ pub(crate) fn row(scale: f64, left: Option<f64>) -> SystemButtonsRow {
     }
 }
 
-/// Fixed (format): the four numbers of a frame, `[left, top, width, height]`.
-const FRAME_SIDES: usize = 4;
-
-/// A frame in points, `[left, top, width, height]`.
-type Frame = [f64; FRAME_SIDES];
-
 /// The margin the first button wants from the window's starting side once the buttons are at
 /// `group_pt` (`[left, top, width, height]`, points), asked `row`: as much as the room over them,
 /// so that the corner is even; `None` when it is so already, within `tolerance_pt`.
-pub(crate) fn even_left(group_pt: Frame, row: &SystemButtonsRow, tolerance_pt: f64) -> Option<f64> {
+pub(crate) fn even_left(
+    group_pt: RectPt,
+    row: &SystemButtonsRow,
+    tolerance_pt: f64,
+) -> Option<f64> {
     let over = group_pt[1];
     ((row.left_pt - over).abs() > tolerance_pt).then_some(over)
 }
@@ -414,7 +413,7 @@ enum ExitState {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Answer {
     /// At the row: the rectangle of the three, and whether the call moved them.
-    Placed(Frame, bool),
+    Placed(RectPt, bool),
     /// Where the system put them (full screen, the head not held).
     System,
     /// No buttons to place.
@@ -423,7 +422,7 @@ enum Answer {
     Unplaced(bool),
     /// In full screen, the head held: the rectangle of the three, the detached bar, the band kept
     /// (none, the setting off).
-    Held(Frame, BarState, Option<ReservedBand>),
+    Held(RectPt, BarState, Option<ReservedBand>),
     /// In full screen, the head not held, and why (the window's own buttons let go by the system
     /// among the reasons): whatever the call wrote is undone.
     Unheld(UnheldWhy),
@@ -448,7 +447,7 @@ pub(crate) struct Follow {
     /// Whether a head is held, the rectangle of its buttons, and whether the pointer is over it
     /// (its signs shown).
     held: bool,
-    group_pt: Frame,
+    group_pt: RectPt,
     inside: bool,
     /// The scale of the row the head was refused or not held at: nothing is asked again at it
     /// before the full screen is left or a new row comes.
@@ -491,7 +490,7 @@ impl Follow {
             left_pt: None,
             full_screen: false,
             held: false,
-            group_pt: [0.0; FRAME_SIDES],
+            group_pt: [0.0; RECT_PARTS],
             inside: false,
             held_out: None,
             seen: Vec::new(),
@@ -1415,14 +1414,14 @@ mod tests {
 
     /// The window's own three buttons as the system lays them out from the left: 14 by 16, 6
     /// points down, at gaps of 20 then 22 points.
-    const SYSTEM_BUTTONS: [Frame; 3] = [
+    const SYSTEM_BUTTONS: [RectPt; 3] = [
         [7.0, 6.0, 14.0, 16.0],
         [27.0, 6.0, 14.0, 16.0],
         [49.0, 6.0, 14.0, 16.0],
     ];
 
     /// `buttons`, each at the origin `origins` gives it, if one.
-    fn moved_to(mut buttons: [Frame; 3], origins: [Option<[f64; 2]>; 3]) -> [Frame; 3] {
+    fn moved_to(mut buttons: [RectPt; 3], origins: [Option<[f64; 2]>; 3]) -> [RectPt; 3] {
         for (button, origin) in buttons.iter_mut().zip(origins) {
             if let Some([left, top]) = origin {
                 (button[0], button[1]) = (left, top);
@@ -1592,7 +1591,7 @@ mod tests {
 
     /// The frames of three buttons 14 points wide and high, 23 points apart, the first with its
     /// top-left corner at `left`, `top`: their group is 60 by 14.
-    const fn three_at(left: f64, top: f64) -> [Frame; 3] {
+    const fn three_at(left: f64, top: f64) -> [RectPt; 3] {
         [
             [left, top, 14.0, 14.0],
             [left + 23.0, top, 14.0, 14.0],
@@ -1601,8 +1600,8 @@ mod tests {
     }
 
     /// The frames of the three buttons of the head the double answers, and their group, in points.
-    const HELD: [Frame; 3] = three_at(12.0, 30.0);
-    const GROUP: Frame = [12.0, 30.0, 60.0, 14.0];
+    const HELD: [RectPt; 3] = three_at(12.0, 30.0);
+    const GROUP: RectPt = [12.0, 30.0, 60.0, 14.0];
 
     impl Bridge for Double {
         fn band(&mut self) -> Option<MenuBand> {

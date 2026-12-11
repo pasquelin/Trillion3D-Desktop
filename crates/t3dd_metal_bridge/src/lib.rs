@@ -121,7 +121,7 @@ pub use upload::{
     upload_slice_alignment,
 };
 pub use window_buttons::{
-    ButtonsPlacement, PlaceNumbers, RectPt, TitleBarPlace, TitleBarPlan, TitleBarRead,
+    ButtonsPlacement, PlaceNumbers, TitleBarPlace, TitleBarPlan, TitleBarRead,
     TitleBarStep, TitleBarWrite, place_system_buttons, restore_system_buttons,
 };
 

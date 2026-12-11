@@ -42,9 +42,12 @@
 
 use objc2::MainThreadMarker;
 use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WindowHandle};
+#[cfg(target_os = "macos")]
+use t3dd_math::Rect;
+use t3dd_math::{PAIR_PARTS, RectPt};
 
 use crate::BridgeError;
-use crate::window_buttons::{BUTTONS, PAIR_PARTS, RectPt};
+use crate::window_buttons::BUTTONS;
 
 #[cfg(target_os = "macos")]
 use objc2::Message;
@@ -61,7 +64,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 use crate::surface::{appkit_view, view_of};
 #[cfg(target_os = "macos")]
 use crate::window_buttons::{
-    CLOSE, HALF, MINIMIZE, Rect, ZOOM, standard_buttons, still_gives, three_buttons, top_left_of,
+    CLOSE, MINIMIZE, ZOOM, standard_buttons, still_gives, three_buttons, top_left_of,
     window_rect_of,
 };
 
@@ -1513,11 +1516,8 @@ impl HeadSide for AppKitHead<'_> {
     /// (presentation.md 16.4 step 8, to be checked by 16.12 (k)). A view is a descendant of
     /// itself: the button hit, or a view within it, both answer yes.
     fn hits(&self, button: &Retained<NSButton>, frame: &RectPt) -> bool {
-        let [left, top, width, height] = *frame;
-        let centre = NSPoint::new(
-            left + width * HALF,
-            self.window_size.height - (top + height * HALF),
-        );
+        let [across, down] = Rect::of(*frame).centre();
+        let centre = NSPoint::new(across, self.window_size.height - down);
         self.content
             .hitTest(centre)
             .is_some_and(|hit| hit.isDescendantOf(button))

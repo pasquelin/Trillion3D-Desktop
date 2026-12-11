@@ -45,7 +45,7 @@ pub use backend::{
 };
 pub use button_plan::{
     ButtonsOnRow, DetachedBarReading, DetachedBarValues, HeadDecision, HeadOnRow, HeadReadBack,
-    HeadReading, HeadWriting, HeldBarReading, PlaceBack, PlaceKept, RectPt, SystemButtonsRow,
+    HeadReading, HeadWriting, HeldBarReading, PlaceBack, PlaceKept, SystemButtonsRow,
     TitleBarDecision, TitleBarReading, TitleBarWriting, button_group,
 };
 pub use client::{

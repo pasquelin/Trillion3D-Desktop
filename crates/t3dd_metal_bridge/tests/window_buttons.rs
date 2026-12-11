@@ -89,6 +89,7 @@ mod apple {
 
     use super::fault_delay::FAULT_DELAY;
     use super::main_thread_runner::{self, Outcome, Ran, Test, check};
+    use t3dd_math::Rect;
 
     /// The row of the header of the editor, comfortable density: 40 points under a gutter of 6,
     /// the first button 6 points from the side ((48 - 36) / 2), the reading of the web editor; a
@@ -1521,32 +1522,14 @@ mod apple {
             .ok_or_else(|| "no window of the application has the view of the handle".to_owned())
     }
 
-    /// A rectangle in points from the window's top-left corner, `top` going down.
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    struct Frame {
-        left: f64,
-        top: f64,
-        width: f64,
-        height: f64,
-    }
-
-    impl Frame {
-        fn right(&self) -> f64 {
-            self.left + self.width
-        }
-
-        fn centre_down(&self) -> f64 {
-            self.top + self.height / 2.0
-        }
-
-        fn near(&self, other: &Frame) -> bool {
-            all_near([
-                (self.left, other.left),
-                (self.top, other.top),
-                (self.width, other.width),
-                (self.height, other.height),
-            ])
-        }
+    /// Whether two rectangles are at the same place, to the tolerance of the tests.
+    fn near(mine: &Rect, theirs: &Rect) -> bool {
+        all_near([
+            (mine.left, theirs.left),
+            (mine.top, theirs.top),
+            (mine.width, theirs.width),
+            (mine.height, theirs.height),
+        ])
     }
 
     /// The frames the test reads itself: the container of the title bar (when found as the child,
@@ -1555,8 +1538,8 @@ mod apple {
     /// and the width of the window, from whose edges a side is measured.
     #[derive(Debug, Clone, Copy)]
     struct Seen {
-        bar: Option<Frame>,
-        buttons: [Frame; 3],
+        bar: Option<Rect>,
+        buttons: [Rect; 3],
         window_width: f64,
     }
 
@@ -1589,7 +1572,7 @@ mod apple {
         }
 
         /// How far `frame` is from the edge of `side` of the window: its near edge.
-        fn across(&self, frame: &Frame, side: Side) -> f64 {
+        fn across(&self, frame: &Rect, side: Side) -> f64 {
             match side {
                 Side::Left => frame.left,
                 Side::Right => self.window_width - frame.right(),
@@ -1615,23 +1598,13 @@ mod apple {
         }
 
         fn same(&self, other: &Seen) -> bool {
-            both_or_neither(self.bar.as_ref(), other.bar.as_ref(), Frame::near)
+            both_or_neither(self.bar.as_ref(), other.bar.as_ref(), near)
                 && frames_near(&self.buttons, &other.buttons)
         }
 
         /// The rectangle that holds the three buttons (the plan's `button_group`).
-        fn group(&self) -> Frame {
-            let [left, top, width, height] = button_group(
-                &self
-                    .buttons
-                    .map(|frame| [frame.left, frame.top, frame.width, frame.height]),
-            );
-            Frame {
-                left,
-                top,
-                width,
-                height,
-            }
+        fn group(&self) -> Rect {
+            Rect::of(button_group(&self.buttons.map(|frame| frame.parts())))
         }
     }
 
@@ -1681,8 +1654,8 @@ mod apple {
 
     /// A rectangle in the coordinates of a window `window_height` high (origin at the bottom), from
     /// its top-left corner.
-    fn from_top_left(window_height: f64, rect: NSRect) -> Frame {
-        Frame {
+    fn from_top_left(window_height: f64, rect: NSRect) -> Rect {
+        Rect {
             left: rect.origin.x,
             top: window_height - rect.origin.y - rect.size.height,
             width: rect.size.width,
@@ -1711,7 +1684,7 @@ mod apple {
     }
 
     /// The frames of three buttons of a window `window_height` high, from its top-left corner.
-    fn frames_of(window_height: f64, buttons: &[Retained<NSButton>; 3]) -> [Frame; 3] {
+    fn frames_of(window_height: f64, buttons: &[Retained<NSButton>; 3]) -> [Rect; 3] {
         buttons.each_ref().map(|button| {
             from_top_left(
                 window_height,
@@ -1721,10 +1694,10 @@ mod apple {
     }
 
     /// Whether each of three frames is within [`TOLERANCE`] of the same one of `theirs`.
-    fn frames_near(mine: &[Frame; 3], theirs: &[Frame; 3]) -> bool {
+    fn frames_near(mine: &[Rect; 3], theirs: &[Rect; 3]) -> bool {
         mine.iter()
             .zip(theirs.iter())
-            .all(|(mine, theirs)| mine.near(theirs))
+            .all(|(mine, theirs)| near(mine, theirs))
     }
 
     /// Where the three buttons of the system of a window are, read on the real window
@@ -1732,7 +1705,7 @@ mod apple {
     #[derive(Debug, Clone, Copy, PartialEq)]
     struct ButtonsPlace {
         /// Close, minimize and zoom, each from the top-left corner of the window, in points.
-        frames: [Frame; 3],
+        frames: [Rect; 3],
         /// Each of the three is in the window.
         in_ours: bool,
     }
@@ -1765,15 +1738,12 @@ mod apple {
     fn at_row(seen: &Seen, system: &Seen) -> Result<(), String> {
         let side = system.side();
         for (index, button) in seen.buttons.iter().enumerate() {
-            check(
-                (button.centre_down() - ROW_CENTRE).abs() <= TOLERANCE,
-                || {
-                    format!(
-                        "button {index} centred at {} down, the row at {ROW_CENTRE}",
-                        button.centre_down()
-                    )
-                },
-            )?;
+            check((button.centre()[1] - ROW_CENTRE).abs() <= TOLERANCE, || {
+                format!(
+                    "button {index} centred at {} down, the row at {ROW_CENTRE}",
+                    button.centre()[1]
+                )
+            })?;
         }
         let first = seen.across(&seen.buttons[0], side);
         check((first - ROW.left_pt).abs() <= TOLERANCE, || {
@@ -1813,7 +1783,7 @@ mod apple {
         /// The frames the system had, read before the placement.
         system: Seen,
         /// The group of the buttons the placement answered.
-        group: Frame,
+        group: Rect,
         /// The place before, the placement gave.
         before: TitleBarPlace,
     }
@@ -1830,7 +1800,7 @@ mod apple {
         Ok(PlacedWindow {
             made,
             system,
-            group: Frame {
+            group: Rect {
                 left,
                 top,
                 width,
@@ -1854,7 +1824,7 @@ mod apple {
         let now = seen(&made.appkit)?;
         println!("    note: placed: {now:?}");
         let read = now.group();
-        check(group.near(&read), || {
+        check(near(&group, &read), || {
             format!("the group answered {group:?}, read {read:?}")
         })?;
         check(before.bar_alive(), || {
@@ -2067,7 +2037,8 @@ mod apple {
         let size = made.appkit.frame().size;
         let at = |left: f64, down: f64| hit_at(&frame, size.height, left, down);
         for (index, (button, read)) in buttons.iter().zip(now.buttons.iter()).enumerate() {
-            let hit = at(read.left + read.width / 2.0, read.centre_down());
+            let [across, down] = read.centre();
+            let hit = at(across, down);
             check(
                 hit.as_ref().is_some_and(|view| view.isDescendantOf(button)),
                 || format!("the centre of button {index} gives {hit:?}"),
@@ -2492,14 +2463,10 @@ mod apple {
     /// The view the hit test of the content view gives at the centre of `frame` (from the
     /// window's top-left corner), the point in the coordinates of the parent of the content view,
     /// those of the window (presentation.md 16.4 step 8).
-    fn hit_at_centre(window: &NSWindow, frame: &Frame) -> Result<Option<Retained<NSView>>, String> {
+    fn hit_at_centre(window: &NSWindow, frame: &Rect) -> Result<Option<Retained<NSView>>, String> {
         let content = window.contentView().ok_or("no content view")?;
-        Ok(hit_at(
-            &content,
-            window.frame().size.height,
-            frame.left + frame.width / 2.0,
-            frame.centre_down(),
-        ))
+        let [across, down] = frame.centre();
+        Ok(hit_at(&content, window.frame().size.height, across, down))
     }
 
     /// presentation.md 16.10: out of full screen, the call answers `NotFullScreen`, on a window

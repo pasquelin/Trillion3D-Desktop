@@ -23,6 +23,9 @@
 
 use objc2::MainThreadMarker;
 use raw_window_handle::{RawWindowHandle, WindowHandle};
+#[cfg(target_os = "macos")]
+use t3dd_math::Rect;
+use t3dd_math::{PAIR_PARTS, RectPt};
 
 use crate::BridgeError;
 
@@ -60,20 +63,6 @@ const KINDS: [NSWindowButton; BUTTONS] = [
     NSWindowButton::MiniaturizeButton,
     NSWindowButton::ZoomButton,
 ];
-
-/// Fixed (format): the parts of a rectangle given out, in this order: left, top, width, height.
-pub(crate) const RECT_PARTS: usize = 4;
-
-/// Fixed (format): the parts of a point (left, top) or of a size (width, height).
-pub(crate) const PAIR_PARTS: usize = 2;
-
-/// Fixed (math): half of a length; the centre of a frame read (the hit test of a button held in
-/// full screen).
-#[cfg(target_os = "macos")]
-pub(crate) const HALF: f64 = 0.5;
-
-/// A rectangle: `[left, top, width, height]`, points from the window's top-left corner.
-pub type RectPt = [f64; RECT_PARTS];
 
 /// What the bridge read of a title bar; nothing in it is decided.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -304,34 +293,6 @@ fn judged(plan: &mut dyn TitleBarPlan) -> Result<(), BridgeError> {
         Ok(())
     } else {
         Err(BridgeError::ButtonRowInvalid)
-    }
-}
-
-/// A rectangle in points, from the window's top-left corner, `top` going down.
-#[cfg(target_os = "macos")]
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Rect {
-    pub(crate) left: f64,
-    pub(crate) top: f64,
-    pub(crate) width: f64,
-    pub(crate) height: f64,
-}
-
-#[cfg(target_os = "macos")]
-impl Rect {
-    /// The rectangle of its parts: left, top, width, height.
-    pub(crate) fn of([left, top, width, height]: RectPt) -> Self {
-        Rect {
-            left,
-            top,
-            width,
-            height,
-        }
-    }
-
-    /// The rectangle given out: left, top, width, height.
-    pub(crate) fn parts(&self) -> RectPt {
-        [self.left, self.top, self.width, self.height]
     }
 }
 
