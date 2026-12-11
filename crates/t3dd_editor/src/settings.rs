@@ -37,6 +37,7 @@ pub(crate) const SETTING_SETS: &[(&SettingSetDecl, &TypeDesc)] = &[
     (ChartValues::DECL, ChartValues::TYPE_DESC),
     (ChartLightValues::DECL, ChartLightValues::TYPE_DESC),
     (ChartCompactValues::DECL, ChartCompactValues::TYPE_DESC),
+    (EngineHostSettings::DECL, EngineHostSettings::TYPE_DESC),
 ];
 
 /// The settings of the editor of the domain `editor`: the size of the swarm, the keys of the
@@ -309,6 +310,58 @@ pub(crate) struct ProjectSettings {
               scope = user, sources = "user, session", writer = player,
               takes_effect = reload(host, reason = "the files of the project are read at the opening"))]
     pub(crate) path: String,
+}
+
+/// The host of the engine the editor opens (`editor.engine_host.*`, docs/design/editeur-reglages.md,
+/// amendment 1 point 5).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "editor.engine_host_settings",
+    version = 1,
+    default,
+    editor(title = "Host of the engine", category = "general")
+)]
+#[settings(domain = "editor.engine_host", group = none)]
+pub(crate) struct EngineHostSettings {
+    /// How long the editor waits at most, before its first image, for the host of the engine it
+    /// starts beside its window, its fonts and its device; past it, the editor opens on the
+    /// declared defaults and the window of settings says why. Read before the host answers: from
+    /// the command line alone (`--host-wait`).
+    #[reflect(range(100..=120_000), unit = "ms", editor(title = "Wait for the host of the engine", category = "general"))]
+    #[setting(default = 10_000, machine = none,
+              origin = "to_measure: bench/editeur-reglages, scenario opening; a start reads the machine and the files of the project, ten seconds leave room for a slow disk",
+              scope = global, sources = "session", writer = author,
+              takes_effect = reload(host, reason = "read once, before the host of the engine starts"))]
+    pub(crate) start_wait_ms: u32,
+
+    /// What the stop of the host takes besides the files of the person (its modules, its
+    /// scheduler, its journal), added to its budget for them (`engine.stop.user_files_budget_ms`):
+    /// past both, the editor that closes no longer waits for its end, and says so. Read when the
+    /// editor waits (its close, a host started again), as the host holds it; `--host-stop-margin`
+    /// gives it for the session.
+    #[reflect(range(0..=60_000), unit = "ms", editor(title = "Margin of the stop of the host", category = "general"))]
+    #[setting(default = 2_000, machine = none,
+              origin = "to_measure: ten times what a stop of the tests of the facade takes on a loaded machine",
+              scope = global, sources = "user, session", writer = author)]
+    pub(crate) stop_margin_ms: u32,
+
+    /// How many times its budget of stop (budget and margin) the editor waits for the host it
+    /// stops to start another on another project: past it, the editor does not start the new
+    /// host, and says the one before does not stop. Read when the editor waits, as the host holds
+    /// it; `--host-restart-factor` gives it for the session.
+    #[reflect(range(1..=100), unit = "ratio", editor(title = "Wait for a host started again", category = "general"))]
+    #[setting(default = 4, machine = none,
+              origin = "reasoning: the decision of the conductor (review of L1, round 4): four times the stop a close waits for",
+              scope = global, sources = "user, session", writer = author)]
+    pub(crate) restart_wait_factor: u32,
+
+    /// The events of the topics the window of settings follows read at most at once: a burst
+    /// longer is read in several reads of the same wake.
+    #[reflect(range(1..=4_096), unit = "count(events)", editor(title = "Events read at once", category = "general"))]
+    #[setting(default = 64, machine = none,
+              origin = "reasoning: a page of a burst of writes, as many as a page of setting.list asks values",
+              scope = global, sources = "user, session", writer = author)]
+    pub(crate) events_per_read: u32,
 }
 
 /// The font of the text (`editor.font.*`).

@@ -1,7 +1,7 @@
 //! The sample data of the window of settings, in one place: the lines whose setting the engine
 //! does not declare yet (the language, the appearance, the quality, the sound…), with their
 //! values of example; the accounts of the keys of services; the devices. A panel never writes a
-//! value of example itself: it reads this table, and the commands `preview.setting.*` change the
+//! value of example itself: it reads this table, and the commands `preview.sample.*` change the
 //! values here as they change the engine's settings in its registry.
 
 use crate::labels::{Label, Language};
