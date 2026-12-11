@@ -2398,3 +2398,112 @@ fn a_line_that_left_before_the_imposition_left_comes_back() {
     assert!(under(rate, cap, &[]).is_ok());
     same_state(&registry, &reaching());
 }
+
+/// A chain of derived defaults under a check: `cx.half` reads `cx.top`, `cx.low` reads
+/// `cx.half`, and `cx.low` stays under `cx.top`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "cx.settings", version = 1, default)]
+#[settings(domain = "cx", group = none, check = cx_valid)]
+pub struct CxSettings {
+    /// What the chain starts from.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 20, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub top: u32,
+    /// Half of `cx.top`.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = derived(half_of_top, reads = ["cx.top"]), origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub half: u32,
+    /// `cx.half` again: a rule that reads another rule.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = derived(low_of_half, reads = ["cx.half"]), origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub low: u32,
+}
+
+/// The check of the chain: its end under its start.
+fn cx_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    under(
+        set.read(CxSettings::LOW.field).as_unsigned(),
+        set.read(CxSettings::TOP.field).as_unsigned(),
+        &["cx.low", "cx.top"],
+    )
+}
+
+/// Half of `cx.top`.
+fn half_of_top(view: &FactView<'_>) -> SettingValue {
+    let top = view
+        .setting("cx.top")
+        .and_then(SettingValue::as_unsigned)
+        .unwrap_or_default();
+    SettingValue::Unsigned(top / 2)
+}
+
+/// `cx.half` again.
+fn low_of_half(view: &FactView<'_>) -> SettingValue {
+    SettingValue::Unsigned(
+        view.setting("cx.half")
+            .and_then(SettingValue::as_unsigned)
+            .unwrap_or_default(),
+    )
+}
+
+/// A dry run of `cx.top` lowered recomputes the chain in the order of its dependencies:
+/// `cx.half` on the value tried, then `cx.low` on `cx.half` recomputed, even posed `auto` by the
+/// session (an `auto` at a position, resolved by its rule as the default is); the check sees 2
+/// under 4 and admits it, outside the task and inside a pass, as the write itself
+/// (`docs/design/reglages.md`, the amendment of the dry recomputation). Fault posed: a rule
+/// that reads another rule given its running value → `cx.low` at 10, refused; or an `auto` of
+/// the session not recomputed → the same.
+#[test]
+fn a_dry_run_recomputes_a_chain_of_derived_defaults() {
+    let mut registry = freeze(with(&[("cx", CxSettings::DECL)]));
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![t3dd_settings::SettingsEntry::Write(
+            t3dd_settings::WriteRequest {
+                target: t3dd_settings::SettingTarget::Name(Box::from("cx.low")),
+                value: t3dd_settings::EntryValue::Auto,
+                source: t3dd_settings::Source::Session,
+                dry_run: false,
+            },
+        )],
+        0,
+    );
+    assert!(
+        matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
+        "{replies:?}"
+    );
+    for tried in crate::dry_runs(
+        &mut registry,
+        t3dd_settings::Source::Session,
+        "cx.top",
+        SettingValue::Unsigned(4),
+    ) {
+        assert!(tried.is_ok(), "{tried:?}");
+    }
+    // Still refused where the chain breaks the check: at a top of 0, the chain is 0, not under it.
+    for tried in crate::dry_runs(
+        &mut registry,
+        t3dd_settings::Source::Session,
+        "cx.top",
+        SettingValue::Unsigned(0),
+    ) {
+        let Err(t3dd_settings::Refusal::InvalidCombination { error }) = tried else {
+            panic!("the chain at 0 is not under 0: {tried:?}");
+        };
+        assert!(error.settings.contains(&"cx.low"), "{error:?}");
+    }
+    // Written, the resolution gives what the dry run judged.
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![crate::set("cx.top", SettingValue::Unsigned(4))],
+        0,
+    );
+    assert!(
+        matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
+        "{replies:?}"
+    );
+    assert_eq!(value(&registry, "cx.low"), SettingValue::Unsigned(2));
+}

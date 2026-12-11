@@ -532,31 +532,38 @@ impl SettingsRegistry {
     // (`judge_tried`, through `check_posed`, the check of the judgment, the value tried moved in
     // and given back, nothing copied of the set nor allocated for scalars), a copy where it only
     // reads it (`judge_tried_on_copy`, for `try_write`); and the steps of a dry run are written
-    // once, `dry_run_steps`, for both. What it does not play again, and leaves to the judgment of
-    // the series: another line that would leave in place of the one written, and the derived
-    // defaults that read the setting written.
+    // once, `dry_run_steps`, for both. The derived defaults of the set judged that read a setting
+    // tried, or a default recomputed, are resolved again on the values tried, in the order of the
+    // dependencies (`dry_derived`). What it does not play again, and leaves to the judgment of the
+    // series: another line that would leave in place of the one written, and a derived default of
+    // another set that reads the setting written (only the set of a setting tried is judged).
 
     /// The values the check of `set` in `ctx` is given, each to `pose`: every member whose
     /// resolved value differs from the running one, and, for a dry run, for each setting of
     /// `tried` the resolution puts in force at `posed`, the value it gives, which the check may
-    /// take and give back (`DryValue::Tried`).
+    /// take and give back (`DryValue::Tried`). For a dry run, first, each derived default of the
+    /// set that reads a setting tried in force, or a default already recomputed, resolved again
+    /// with its rule reading those values (`dry_derived`), in the order of the dependencies:
+    /// the check sees the defaults the write would give, not the running ones. They are kept in
+    /// `derived`, a buffer of the caller (empty when given; the caller releases its values), and
+    /// posed before any value tried is taken; a rule's value not of its kind goes to `released`.
     fn dry_values(
         &self,
         (set, ctx): (usize, Ctx),
         mut tried: Option<(Position, &mut [(SettingKey, Resolved)])>,
+        (derived, released): (&mut Vec<(SettingKey, SettingValue)>, &mut Vec<SettingValue>),
         pose: &mut dyn FnMut(SettingKey, DryValue<'_>),
     ) {
-        let members = self
-            .sets
-            .get(set)
-            .map_or(&[][..], |state| &state.members[..]);
-        // The derived defaults that read a setting tried, their rule given the values tried:
-        // computed before the check takes any value tried.
-        let derived = tried
-            .as_ref()
-            .map(|(posed, tried)| self.dry_derived(members, ctx, (*posed, tried)))
-            .unwrap_or_default();
-        for &member in members {
+        let Some(state) = self.sets.get(set) else {
+            return;
+        };
+        if let Some((posed, tried)) = tried.as_ref() {
+            self.dry_derived(state, ctx, (*posed, tried), (&mut *derived, &mut *released));
+            for (member, value) in derived.iter() {
+                pose(*member, DryValue::Resolved(value));
+            }
+        }
+        for &member in &state.members {
             if let Some((posed, tried)) = tried.as_mut()
                 && let Some((_, after)) = tried.iter_mut().find(|(key, _)| *key == member)
             {
@@ -565,8 +572,7 @@ impl SettingsRegistry {
                 }
                 continue;
             }
-            if let Some((_, value)) = derived.iter().find(|(key, _)| *key == member) {
-                pose(member, DryValue::Resolved(value));
+            if derived.iter().any(|(key, _)| *key == member) {
                 continue;
             }
             let at_ctx = self.ctx_for(member, ctx);
@@ -578,53 +584,48 @@ impl SettingsRegistry {
         }
     }
 
-    /// For a dry run: each of `members` whose value in `ctx` still follows its rule
-    /// (`follows_rule`), a derived default that reads a setting of `tried` in force at `posed`,
-    /// with the value its rule gives on the values tried; the check then sees the default the
-    /// write would give, not the running one. Empty, and nothing allocated, when none does.
+    /// For a dry run, into `derived`: each derived default of `state` (`derived_members`, in the
+    /// order of the dependencies), not itself tried, whose rule reads (`reads_settings`, a family
+    /// included) a setting of `tried` in force at `posed` or a default already recomputed,
+    /// resolved again in `ctx` as the resolution resolves it (an `auto` at any position, the
+    /// rule's bounds, the limit of the device), its rule reading those values first
+    /// (`TriedLookup`). Nothing is allocated once `derived` has its room.
     fn dry_derived(
         &self,
-        members: &[SettingKey],
+        state: &crate::registry::SetState,
         ctx: Ctx,
         (posed, tried): (Position, &[(SettingKey, Resolved)]),
-    ) -> Vec<(SettingKey, SettingValue)> {
-        let in_force = |key: SettingKey| {
-            tried
-                .iter()
-                .any(|(tried_key, after)| *tried_key == key && same_place(after.position, posed))
-        };
-        let mut derived = Vec::new();
-        // A value of a rule that is not of its kind: dropped with the dry run.
-        let mut released = Vec::new();
-        for &member in members {
+        (derived, released): (&mut Vec<(SettingKey, SettingValue)>, &mut Vec<SettingValue>),
+    ) {
+        for &member in &state.derived_members {
             if tried.iter().any(|(key, _)| *key == member) {
                 continue;
             }
-            let reads = match self.info(member).map(|info| &info.decl.default) {
-                Some(DefaultRule::Derived { reads, .. }) => *reads,
-                _ => continue,
+            let Some(info) = self.info(member) else {
+                continue;
             };
-            let at_ctx = self.ctx_for(member, ctx);
-            let follows = self
-                .resolved_at(member, at_ctx)
-                .is_some_and(|held| follows_rule(held.position));
-            let reads_tried = reads.iter().any(|name| {
-                matches!(self.decl_index().lookup(name), Lookup::Found { key, .. } if in_force(key))
+            let moved = info.reads_settings.iter().any(|read| {
+                tried
+                    .iter()
+                    .any(|(key, after)| key == read && same_place(after.position, posed))
+                    || derived.iter().any(|(key, _)| key == read)
             });
-            if follows && reads_tried {
+            if !moved {
+                continue;
+            }
+            let at_ctx = self.ctx_for(member, ctx);
+            let again = {
                 let lookup = TriedLookup {
-                    at: crate::registry::LookupAt {
-                        registry: self,
-                        ctx: at_ctx,
-                    },
+                    registry: self,
+                    ctx: at_ctx,
                     posed,
                     tried,
+                    derived: &derived[..],
                 };
-                let (value, _) = self.derive_through(member, &lookup, &mut released);
-                derived.push((member, value));
-            }
+                self.resolve_through(member, at_ctx, &lookup, &mut *released)
+            };
+            derived.push((member, again.value));
         }
-        derived
     }
 
     /// Whether a setting of `tried`, of `set`, is in force at `posed`: none is, and the set is
@@ -696,12 +697,25 @@ impl SettingsRegistry {
         if !self.dry_in_force(set, posed, tried) {
             return Ok(());
         }
-        self.dry_values((set, ctx), Some((posed, &mut *tried)), &mut |key, value| {
-            if let Some(info) = self.info(key) {
-                let written = put_at(&mut *copy, info.field, info.key_slot, value.read(), leaving);
-                debug_assert!(written.is_ok(), "a resolved value fits its field");
-            }
-        });
+        // On copies this call makes and frees: the defaults recomputed in a buffer of its own.
+        let mut derived = Vec::new();
+        let mut released = Vec::new();
+        self.dry_values(
+            (set, ctx),
+            Some((posed, &mut *tried)),
+            (&mut derived, &mut released),
+            &mut |key, value| {
+                if let Some(info) = self.info(key) {
+                    let written =
+                        put_at(&mut *copy, info.field, info.key_slot, value.read(), leaving);
+                    debug_assert!(written.is_ok(), "a resolved value fits its field");
+                }
+            },
+        );
+        for (_, value) in derived {
+            release_into(value, leaving);
+        }
+        leaving.append(&mut released);
         let refused = check(&*copy).err();
         self.dry_verdict(set, (posed, tried), refused)
     }
@@ -1023,10 +1037,23 @@ impl SettingsRegistry {
     ) -> Option<CombinationError> {
         let mut held = core::mem::take(&mut self.judging.held);
         held.clear();
+        let mut derived = core::mem::take(&mut self.judging.derived);
+        let mut released = core::mem::take(&mut self.leaving);
         let given = tried.as_mut().map(|(posed, tried)| (*posed, &mut **tried));
-        self.dry_values((set, ctx), given, &mut |key, value| {
-            held.push((key, value.held()));
-        });
+        self.dry_values(
+            (set, ctx),
+            given,
+            (&mut derived, &mut released),
+            &mut |key, value| {
+                held.push((key, value.held()));
+            },
+        );
+        // The defaults recomputed were copied into `held`: their buffer keeps its room.
+        for (_, value) in derived.drain(..) {
+            release_into(value, &mut released);
+        }
+        self.judging.derived = derived;
+        self.leaving = released;
         // Posed in the reference, the values posed first in the buffer: a value that does not
         // go in stays after them, never taken back.
         let mut posed_count = 0;
@@ -2019,9 +2046,11 @@ impl SettingsRegistry {
     /// The same verdict as the write: admitted or refused alike, with the same code,
     /// `setting.invalid_combination`. The form of a refusal differs: the write answers the
     /// judgment of its series (`Refusal::Judged`, the lines that left), a dry run the error of
-    /// the check (`Refusal::InvalidCombination`), since nothing left. What it does not play
-    /// again, and the judgment of the series alone decides: another line that would leave in
-    /// place of the one written, and the derived defaults that read the setting written.
+    /// the check (`Refusal::InvalidCombination`), since nothing left. The derived defaults of
+    /// the set judged that read the setting written are resolved again on it, in the order of
+    /// the dependencies. What it does not play again, and the judgment of the series alone
+    /// decides: another line that would leave in place of the one written, and a derived default
+    /// of another set that reads the setting written.
     pub fn try_write(&self, request: &WriteRequest) -> Result<WriteOutcome, Refusal> {
         let (key, ctx, set) = self.admit_write(&request.target, &request.value, request.source)?;
         let mut value = request.value.clone();
@@ -4829,26 +4858,35 @@ enum DryValue<'v> {
     Tried(&'v mut SettingValue),
 }
 
-/// The settings the rule of a derived default reads in a dry run: a setting tried in force at
-/// `posed` by its value tried, any other as the registry resolved it.
+/// The settings the rule of a derived default reads in a dry run, in `ctx`: a setting tried in
+/// force at `posed` by its value tried, a default already recomputed by its new value, any other
+/// as the registry resolved it.
 struct TriedLookup<'r> {
-    at: crate::registry::LookupAt<'r>,
+    registry: &'r SettingsRegistry,
+    ctx: Ctx,
     posed: Position,
     tried: &'r [(SettingKey, Resolved)],
+    derived: &'r [(SettingKey, SettingValue)],
 }
 
 impl SettingLookup for TriedLookup<'_> {
     fn setting(&self, name: &str) -> Option<&SettingValue> {
-        let tried = match self.at.registry.decl_index().lookup(name) {
-            Lookup::Found { key, .. } => self.tried.iter().find(|(tried_key, after)| {
-                *tried_key == key && same_place(after.position, self.posed)
-            }),
-            _ => None,
+        let Lookup::Found { key, .. } = self.registry.decl_index().lookup(name) else {
+            return None;
         };
-        match tried {
-            Some((_, after)) => Some(&after.value),
-            None => self.at.setting(name),
+        if let Some((_, after)) = self
+            .tried
+            .iter()
+            .find(|(tried_key, after)| *tried_key == key && same_place(after.position, self.posed))
+        {
+            return Some(&after.value);
         }
+        if let Some((_, value)) = self.derived.iter().find(|(held, _)| *held == key) {
+            return Some(value);
+        }
+        self.registry
+            .resolved_at(key, self.registry.ctx_for(key, self.ctx))
+            .map(|resolved| &resolved.value)
     }
 }
 
@@ -5284,6 +5322,8 @@ pub(crate) struct JudgeScratch {
     noted: t3dd_collections::FastSet<(usize, Ctx)>,
     /// The fields held in a reference for a check: the setting and the value it held.
     held: Vec<(SettingKey, SettingValue)>,
+    /// The derived defaults a dry run recomputes, before they are held (`dry_derived`).
+    derived: Vec<(SettingKey, SettingValue)>,
     /// The lines refused, each with the path of its file.
     pub(crate) errors: Vec<(Box<str>, FileError)>,
     /// The source whose lines arrive, if one does.

@@ -506,6 +506,7 @@ impl SettingsBuilder {
         registry.take_key_defaults()?;
         let order = registry.link()?;
         registry.order_scopes(&order);
+        registry.rank_derived_members();
         step_done("declarations");
         let mut report = FreezeReport::default();
         // The files are judged at the most the cap of every list admits, since the project may
@@ -800,6 +801,7 @@ impl SettingsRegistry {
             module: module_rank,
             keys: by_field,
             members: keys.to_vec(),
+            derived_members: Vec::new(),
             reference,
             changed: FieldBits::for_fields(decl.settings.len()),
             scoped,
@@ -932,6 +934,25 @@ impl SettingsRegistry {
         }
         self.check_fact_cycles()?;
         self.order()
+    }
+
+    /// Ranks, in each set, its members whose default is a rule in the order of the
+    /// dependencies (`topo`, from `order`): a dry run recomputes them in that order, each rule
+    /// after what it reads.
+    fn rank_derived_members(&mut self) {
+        for at in 0..self.sets.len() {
+            let mut derived: Vec<SettingKey> = self.sets[at]
+                .members
+                .iter()
+                .copied()
+                .filter(|key| {
+                    self.info(*key)
+                        .is_some_and(|info| info.decl.default.is_derived())
+                })
+                .collect();
+            derived.sort_unstable_by_key(|key| self.info(*key).map_or(u32::MAX, |info| info.topo));
+            self.sets[at].derived_members = derived;
+        }
     }
 
     /// The settings `name` names: one setting, or every setting of a family (`prefix.*`).
