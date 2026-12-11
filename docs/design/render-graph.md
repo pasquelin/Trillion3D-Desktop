@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P2 |
-| **Statut** | BROUILLON |
+| **Statut** | **VALIDÉ** le 2026-12-11 par le mainteneur (DEC-314) |
 | **Date** | 2026-12-11 |
 | **Specs d'entrée** | `docs/specs/render-graph.md` (relue en entier le 2026-12-11) ; pour ce qu'elles demandent à ce système : `docs/specs/rhi.md`, `docs/specs/presentation-et-latence.md`, `docs/specs/shaders-et-pipelines.md` |
 | **Études d'entrée** | `docs/references/etude-gpu-shaders.md` (R2, R3, R4, §2.2 à §2.4) ; `etude-affichage-latence.md` (verrou de la caméra, reprojection) ; `etude-effets-visuels.md` (horodatages par effet, T-EFX-24) ; `etude-export-web.md` (chemin 2) ; `trillion3d-niveaux-de-rendu.md` (résolution par seizièmes) |
@@ -1841,6 +1841,6 @@ Aucun.
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
 
-- Statut :
-- Date :
-- Décision et remarques :
+- Statut : VALIDÉ
+- Date : 2026-12-11
+- Décision et remarques : validé par le mainteneur, questionnaire du 2026-12-11 vers 2 h (DEC-314) : (1) l'ordre des passes : « Oui, avec des ancres » ; (2) la mémoire de travail : « Commune, puis mesurée » ; (3) les techniques qui dépendent de la carte : « Table mesurée par carte » ; (4) le design avec les autres recommandations du §13.4 (passe sans empreinte réenregistrée, racine d'image G1 dans `gpu.md` avant le renderer, amendements P1 et F1, historiques possédés par le graphe dès `graphe-L1`, `graphe-L1` d'abord) : « Validé » ; le code attend la porte de P1. Lignes écrites à sa demande par l'agent qui conduit, comme pour `editeur.md` (DEC-289).
