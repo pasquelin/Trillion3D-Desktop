@@ -16,8 +16,8 @@ use crate::interp::{CpuInterpolation, DisplayInstant, InterpolationMode};
 /// The flags of a record that say what an instance lost.
 const NOTICES: u32 = flags::VANISHED | flags::LATE_OUT | flags::CPU_OUT;
 
-/// The fewest steps the structure log may keep (`ecs.log.retained_ticks`).
-const LEAST_WINDOW: u32 = 2;
+/// The fewest steps the structure log may keep: the least of `ecs.log.retained_ticks`.
+const LEAST_WINDOW: u32 = *t3dd_ecs::settings::EcsLogSettings::RETAINED_TICKS_RANGE.start();
 
 /// The rows of the display sets born at one lot and destroyed at the next.
 const CHURN: u32 = 16;
@@ -219,6 +219,43 @@ fn a_vanished_index_comes_before_its_new_owner() -> Outcome {
     Ok(())
 }
 
+/// Why the processor's interpolation searches the entities it holds for a record of a member
+/// without an entry: such a record comes for an entity it does not hold, whose disappearance
+/// queued behind it must be kept (`frame.md` amendment 45 point 5).
+#[test]
+fn a_member_without_entry_comes_for_an_entity_not_held() -> Outcome {
+    let mut world = world(SMALL_L1D)?;
+    let _ = row_of(&mut world, 40)?;
+    let placed_again = spawn(&mut world, placed(5.0, [1.0; 3], 0.0), None, false, true)?;
+    let global = world.types().key_of::<GlobalPlacement>().ok_or("global")?;
+    let mut bench = Bench::new(world, StepTemplate::ordinary(), &[], None)?;
+    let (mut consumer, mut out) = consumer()?;
+    let _ = bench.step(|_| Ok(()))?;
+    let _ = shown_after(&mut bench, &mut consumer, &mut out)?;
+    // Its global placement removed: it is said gone, and the consumer lets it go.
+    let _ = bench.step(|world| Ok(world.remove_now(placed_again, global)?))?;
+    assert_eq!(shown_after(&mut bench, &mut consumer, &mut out)?, []);
+    // Placed again: published a member of the set without an entry, its switch never flipped,
+    // and the consumer does not hold it.
+    let seen =
+        bench.step(|world| Ok(world.insert_now(placed_again, GlobalPlacement::default())?))?;
+    let index = placed_again.raw().index();
+    let record = seen
+        .sets
+        .iter()
+        .find(|record| record.instance == index)
+        .ok_or("its record")?;
+    assert!(record.has(flags::CPU_MEMBER), "a member");
+    assert!(!record.has(flags::CPU_IN), "without an entry");
+    // Taken for held, its record would go uncounted, and a disappearance queued behind it
+    // thrown: the consumer searches the entities it holds, and takes it in.
+    assert_eq!(
+        shown_after(&mut bench, &mut consumer, &mut out)?,
+        [(index, 0.0)]
+    );
+    Ok(())
+}
+
 #[test]
 fn a_log_gap_makes_the_publication_complete() -> Outcome {
     // A log that keeps the fewest steps it may, and a publication at the last step of each lot
@@ -234,12 +271,15 @@ fn a_log_gap_makes_the_publication_complete() -> Outcome {
     let mut bench = Bench::new(world, StepTemplate::new(variant), &[], None)?;
     let _ = bench.play(1, |_| Ok(()))?;
     let (gone, kept) = rows.split_at(rows.len() / 2);
+    let gaps = bench.lot()?.world.status()?.log_gaps;
     let seen = bench.play(LEAST_WINDOW * 3, |lot| {
         for entity in gone {
             lot.world.destroy_now(*entity)?;
         }
         Ok(())
     })?;
+    // The log gave the publication a gap indeed.
+    assert_eq!(bench.lot()?.world.status()?.log_gaps, gaps + 1);
     let last = seen.last().ok_or("the last step")?;
     // Nothing guessed: a complete publication of every row left, no disappearance said.
     assert!(last.complete);

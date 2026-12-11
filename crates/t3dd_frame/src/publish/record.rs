@@ -58,8 +58,13 @@ pub struct TransformRecord {
     pub rotation: [f32; QUAT_PARTS],
     /// The scale on each axis.
     pub scale: [f32; AXES],
+    /// The word the format reserves: zero in every record a step publishes, never read by the
+    /// card; a consumer of the processor marks its own copies in it (`marked`).
     _reserved: u32,
 }
+
+/// Fixed (format): the value of the reserved word of a copy its consumer marked.
+const CONSUMER_MARK: u32 = 1;
 
 const _: () = assert!(size_of::<TransformRecord>() == TRANSFORM_RECORD_BYTES);
 const _: () = assert!(align_of::<TransformRecord>() == TRANSFORM_RECORD_ALIGN);
@@ -85,6 +90,22 @@ impl TransformRecord {
             scale: scale.to_array(),
             _reserved: 0,
         }
+    }
+
+    /// The same record, marked by its consumer in the word the format reserves: a copy kept by
+    /// the processor only, never handed to the card.
+    #[inline]
+    pub(crate) const fn marked(self) -> Self {
+        Self {
+            _reserved: CONSUMER_MARK,
+            ..self
+        }
+    }
+
+    /// Whether its consumer marked this copy (`marked`).
+    #[inline]
+    pub(crate) const fn is_marked(&self) -> bool {
+        self._reserved == CONSUMER_MARK
     }
 
     /// The record of what `instance` lost, said by `flags` alone (`VANISHED`, `LATE_OUT`,

@@ -86,8 +86,9 @@ type PublishQuery = QueryState<Walked, Moved>;
 /// The query of a complete publication: the same accesses, every row.
 type CompleteQuery = QueryState<Walked>;
 
-/// How the plan reads the removals of the structure log after a version: what the share of the
-/// storage gives (`StorageShare::removals_since`).
+/// How the plan of the tests reads the removals of the structure log after a version: the
+/// share of the storage (`StorageShare::removals_since`), or a reader that counts or refuses.
+#[cfg(test)]
 type ReadRemovals = fn(
     &StorageShare,
     WorldVersion,
@@ -618,7 +619,9 @@ pub(crate) struct PublishNode {
     feed: Arc<PublishFeed>,
     watched: [ComponentKey; WATCHED_TYPES],
     share: Option<StorageShare>,
-    /// How the plan reads the removals: `StorageShare::removals_since`.
+    /// How the plan of the tests reads the removals; elsewhere it calls
+    /// `StorageShare::removals_since`.
+    #[cfg(test)]
     removals: ReadRemovals,
     state: AtomicRefCell<PlanState>,
     /// Whether the last plan found its state borrowed: a fault of construction, given by the
@@ -791,6 +794,32 @@ impl PublishNode {
             .map_err(|error| error.code())?
     }
 
+    /// The removals of the structure log after `since`, each given to `f`: one word read without
+    /// one (`StorageShare::removals_since`).
+    #[cfg(not(test))]
+    #[inline]
+    fn read_removals(
+        &self,
+        share: &StorageShare,
+        since: WorldVersion,
+        f: &mut dyn FnMut(WorldVersion, &StructureRecord),
+    ) -> Result<LogRead, EcsError> {
+        share.removals_since(since, f)
+    }
+
+    /// The removals of the structure log after `since`, each given to `f`, by the reader of the
+    /// test.
+    #[cfg(test)]
+    #[inline]
+    fn read_removals(
+        &self,
+        share: &StorageShare,
+        since: WorldVersion,
+        f: &mut dyn FnMut(WorldVersion, &StructureRecord),
+    ) -> Result<LogRead, EcsError> {
+        (self.removals)(share, since, f)
+    }
+
     /// `tell_removals` into `first`, the first case of the round, or nowhere without one.
     fn tell_into(
         &self,
@@ -806,28 +835,29 @@ impl PublishNode {
         };
         let [global, late, cpu] = self.watched;
         let mut told = false;
-        let read = (self.removals)(share, after, &mut |_, record| {
-            let said = match record.kind() {
-                StructureKind::Destroy => flags::VANISHED,
-                StructureKind::Remove => match record.key() {
-                    Some(key) if key == global => flags::VANISHED,
-                    Some(key) if key == late => flags::LATE_OUT,
-                    Some(key) if key == cpu => flags::CPU_OUT,
+        let read = self
+            .read_removals(share, after, &mut |_, record| {
+                let said = match record.kind() {
+                    StructureKind::Destroy => flags::VANISHED,
+                    StructureKind::Remove => match record.key() {
+                        Some(key) if key == global => flags::VANISHED,
+                        Some(key) if key == late => flags::LATE_OUT,
+                        Some(key) if key == cpu => flags::CPU_OUT,
+                        _ => return,
+                    },
                     _ => return,
-                },
-                _ => return,
-            };
-            told = true;
-            let Some(first) = first.as_deref_mut() else {
-                return;
-            };
-            let notice = TransformRecord::notice(record.entity().raw().index(), said);
-            if said == flags::VANISHED {
-                first.transforms.push(notice);
-            }
-            first.sets.push(notice);
-        })
-        .map_err(|error| error.code())?;
+                };
+                told = true;
+                let Some(first) = first.as_deref_mut() else {
+                    return;
+                };
+                let notice = TransformRecord::notice(record.entity().raw().index(), said);
+                if said == flags::VANISHED {
+                    first.transforms.push(notice);
+                }
+                first.sets.push(notice);
+            })
+            .map_err(|error| error.code())?;
         if read.gap.is_some() {
             if let Some(first) = first {
                 first.restart();
@@ -1106,6 +1136,7 @@ impl Publication {
                 feed: Arc::clone(&feed),
                 watched: [global, late, cpu],
                 share: None,
+                #[cfg(test)]
                 removals: StorageShare::removals_since,
                 state: AtomicRefCell::new(state),
                 refused: AtomicBool::new(false),
