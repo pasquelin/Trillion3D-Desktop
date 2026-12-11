@@ -880,7 +880,7 @@ fn unsubscribe_of_another_connection_is_refused() -> Outcome {
 /// a subscription opens a state of its connection, so neither is read only; `event.subscribe`
 /// opens one more at each call, `event.unsubscribe` ends only the state its connection opened,
 /// once, and is never destructive, as no observation is (docs/design/commandes.md, amendment 79
-/// point 1, after amendments 62 and 69 (b)). Fault posed: hints read from the class
+/// point 1, after amendment 43, points 62 and 69 (b)). Fault posed: hints read from the class
 /// alone → both `readOnlyHint: true`, `idempotentHint: true`.
 #[test]
 fn the_hints_of_a_subscription_say_what_it_does() -> Outcome {

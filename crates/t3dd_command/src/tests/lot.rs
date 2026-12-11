@@ -2703,8 +2703,8 @@ static DESTRUCTIVE_SET_OF: CommandSet = CommandSet {
     topics: &[],
 };
 
-/// An observation said destructive: refused, as no observation is (`commandes.md` amendments
-/// 62 and 69 (b)), even one that keeps a state of its connection.
+/// An observation said destructive: refused, as no observation is (`commandes.md` amendment
+/// 43, points 62 and 69 (b)), even one that keeps a state of its connection.
 static DESTRUCTIVE_READ: CommandDecl = CommandDecl {
     destructive: true,
     connection_state: true,
@@ -2736,9 +2736,10 @@ static CONTROL_OF_CONNECTION: CommandDecl = CommandDecl {
     .plan(plan)
 };
 
-/// The marks of what a command does stand in their class: `destructive` on an external command
-/// alone (a destroy command always is, an observation never), `connection_state` on an
-/// observation alone; any other declaration is refused by the registry.
+/// The marks of what a command does stand in their class: an observation is never destructive
+/// (`commandes.md` amendment 43, point 62); elsewhere, the refusal of `destructive` off an
+/// external command by `check_decl` stays until the lot `commandes-destruction-annulable`
+/// (amendment 43, point 74); `connection_state` stands on an observation alone.
 #[test]
 fn the_marks_of_what_a_command_does_stand_in_their_class() {
     static DESTRUCTIVE_READ_OF: CommandSet = gi_set(&[&DESTRUCTIVE_READ], &[]);

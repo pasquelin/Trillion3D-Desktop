@@ -309,9 +309,11 @@ values waiting for a reload included, and `auto` by the value its rule gives; a 
 checked in each world, output or user profile that keeps its own copy of the settings, as the
 write is. A value a stronger source masks is answered done and masked. A refusal differs only
 in its form: the write names the lines that left, the dry run the error of the check, since
-nothing left. Two things it does not play again, which only the write decides: another line
-that would leave in place of the one written, and a rule of a default that reads the setting
-written.
+nothing left. The rules of the defaults of the set checked that read the setting written are
+played again on it, in the order they read each other, so the check sees the defaults the write
+would give. What it does not play again, which only the write decides: another line that would
+leave in place of the one written, and a rule of a default of another set, or of a default of
+the set reached only through another set.
 
 A system of a game never sends these commands: something the game changes while it plays is a
 data of the world, not a setting.

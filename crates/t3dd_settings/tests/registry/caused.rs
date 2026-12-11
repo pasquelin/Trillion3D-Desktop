@@ -2403,7 +2403,7 @@ fn a_line_that_left_before_the_imposition_left_comes_back() {
 /// `cx.half` on the value tried, then `cx.low` on `cx.half` recomputed, even posed `auto` by the
 /// session (an `auto` at a position, resolved by its rule as the default is); the check sees 2
 /// under 4 and admits it, outside the task and inside a pass, as the write itself
-/// (`docs/design/reglages.md`, the amendment of the dry recomputation). Fault posed: a rule
+/// (`docs/design/reglages.md`, amendment 46). Fault posed: a rule
 /// that reads another rule given its running value → `cx.low` at 10, refused; or an `auto` of
 /// the session not recomputed → the same.
 #[test]
