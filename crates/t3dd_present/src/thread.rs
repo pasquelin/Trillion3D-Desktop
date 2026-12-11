@@ -533,6 +533,9 @@ fn make_here(
         .handoff
         .make_window_surface(&device, view.size_px, || Some(hold.clone()));
     drop(hold);
+    // The surface holds the window now, the hold taken let go: the holders the line wrote while
+    // it was made are written again at its next batch.
+    parts.entry.holders_changed();
     let Some((surface, images)) = made else {
         loan.end_home(None);
         return Err(crate::codes::SURFACE_REFUSED);

@@ -721,7 +721,20 @@ impl Life {
         let mut views = Vec::new();
         client.windows(&mut views);
         views.retain(|view| view.created);
-        let open: Vec<WindowId> = views.iter().map(|view| view.id).collect();
+        let mut open: Vec<WindowId> = views.iter().map(|view| view.id).collect();
+        // The list skips a window the loop was writing as it was read: such a window is open,
+        // never gone. Its output and its entry are kept, and the module looks again at the next
+        // point of service.
+        let mut busy = false;
+        for output in &self.outputs {
+            if !open.contains(&output.window) && still_open(&client.window(output.window)) {
+                open.push(output.window);
+                busy = true;
+            }
+        }
+        if busy {
+            self.opener.request_service();
+        }
         let settings = &self.output;
         let opener = &self.opener;
         let base = &self.base;
@@ -1249,6 +1262,16 @@ impl Output {
     }
 }
 
+/// Whether a window the list of the windows skipped is open still, by a read of it alone: a read
+/// that crossed the writes of the loop (`window.busy`) is a window open, never one gone; any
+/// other refusal (`window.stale_handle`) says it went.
+fn still_open(read: &Result<t3dd_platform::WindowView, t3dd_platform::WindowError>) -> bool {
+    match read {
+        Ok(view) => view.created,
+        Err(error) => error.code() == t3dd_platform::codes::BUSY,
+    }
+}
+
 /// A shared state for the output of `window`: its service asked through `opener`, its pause when
 /// hidden by `base`.
 fn fresh_shared(
@@ -1545,6 +1568,26 @@ mod tests {
         assert!(
             !output.awaits_a_passing_cause(),
             "its thread finished: nothing more asked"
+        );
+    }
+
+    /// A window the list of the windows skipped because the loop was writing it as it was read
+    /// is open: its output and its entry are kept; one the loop says gone is let go. Fault seen
+    /// failing: every window missing from the list taken for gone (under load, an output ended
+    /// and made again with its thread, its stage and its surface, at a resize: the test
+    /// `resize_never_waits_for_gpu_idle` waited for ever on the output before).
+    #[test]
+    fn a_window_read_busy_is_open_still() {
+        let refusal = |code| {
+            Err(t3dd_platform::WindowError::new(
+                code,
+                t3dd_base::message!("a refusal of the tests"),
+            ))
+        };
+        assert!(still_open(&refusal(t3dd_platform::codes::BUSY)), "busy");
+        assert!(
+            !still_open(&refusal(t3dd_platform::codes::STALE_HANDLE)),
+            "gone"
         );
     }
 

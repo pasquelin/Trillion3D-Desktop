@@ -132,6 +132,10 @@ impl DisplayCard {
     }
 }
 
+/// Fixed (structure): the state written for the commands that no state of a surface is, so that
+/// the next batch writes the state and the holders again (`WindowEntry::holders_changed`).
+const UNWRITTEN: u8 = u8::MAX;
+
 /// What the thread of presentation finds as it takes the case of its window to make a surface.
 pub(crate) enum CaseTake {
     /// The case taken, with the hold of the window the line parked.
@@ -237,6 +241,15 @@ impl WindowEntry {
             drop(hold);
         }
         self.loan.end_home(None);
+    }
+
+    /// The holders of the window changed without a change of the state of its surface: a
+    /// surface made on the thread of presentation holds the window now, the hold it was made from
+    /// let go. A batch that wrote the state while the surface was being made read the holders of
+    /// that moment, the hold taken and its clone counted: the next batch writes them again, read
+    /// then. Called after the hold is let go, so that the read that follows counts it gone.
+    pub(crate) fn holders_changed(&self) {
+        self.written.store(UNWRITTEN, Ordering::Release);
     }
 
     /// Writes the state `now` of the surface of the window for the commands, when it changed.
