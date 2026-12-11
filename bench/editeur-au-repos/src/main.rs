@@ -69,13 +69,14 @@ struct Settings {
     settle_s: u64,
     rest_s: u64,
     cpu_most_ms: u64,
+    /// The step the processor time is read to here, in milliseconds, read once with the settings
+    /// and finer than `cpu_most_ms`.
+    cpu_step_ms: f64,
 }
 
 #[derive(Default)]
 struct AtRest {
     settings: Option<Settings>,
-    /// The step the processor time is read to here, in milliseconds, read once with the settings.
-    cpu_step_ms: Option<f64>,
     editor: Option<BuiltEditor>,
 }
 
@@ -168,20 +169,21 @@ fn ps_time(text: &str) -> Option<CpuTime> {
 /// The step `step_ms` the processor time is read to, refused when it is not finer than `most_ms`,
 /// the bound of C-5 it is held to: a reading as coarse as the bound could not tell a program
 /// asleep from one that is not.
-fn fine_enough(step_ms: f64, most_ms: u64) -> Result<f64, Stop> {
+fn fine_enough(step_ms: f64, most_ms: u64) -> Result<(), Stop> {
     if step_ms >= most_ms as f64 {
         return Err(Stop::Refused(format!(
             "the time of the processor is read to {step_ms} ms here, not finer than the bound of \
              C-5, {most_ms} ms (T3DD_EDITEUR_AU_REPOS_CPU_MOST_MS)"
         )));
     }
-    Ok(step_ms)
+    Ok(())
 }
 
-/// The processor time of `pid`, in milliseconds, read to the step checked with the settings.
-fn cpu_ms(pid: u32, (step_ms, most_ms): (f64, u64)) -> Result<f64, Stop> {
-    let read = cpu_time(pid, step_ms)?;
-    fine_enough(read.step_ms, most_ms)?;
+/// The processor time of `pid`, in milliseconds, read to the step checked with `settings`; each
+/// reading of `ps` checked again, its step that of its own decimals.
+fn cpu_ms(pid: u32, settings: &Settings) -> Result<f64, Stop> {
+    let read = cpu_time(pid, settings.cpu_step_ms)?;
+    fine_enough(read.step_ms, settings.cpu_most_ms)?;
     Ok(read.ms)
 }
 
@@ -227,24 +229,25 @@ impl Bench for AtRest {
     }
 
     fn settings(&mut self, _root: &Path, _trial: bool) -> Result<Value, Stop> {
-        let settings = Settings {
-            settle_s: whole_setting("T3DD_EDITEUR_AU_REPOS_SETTLE_S", SETTLE_S_DEFAULT, 1)?,
-            rest_s: whole_setting("T3DD_EDITEUR_AU_REPOS_REST_S", REST_S_DEFAULT, REST_S_LEAST)?,
-            cpu_most_ms: whole_setting(
-                "T3DD_EDITEUR_AU_REPOS_CPU_MOST_MS",
-                CPU_MOST_MS_DEFAULT,
-                0,
-            )?,
-        };
+        let settle_s = whole_setting("T3DD_EDITEUR_AU_REPOS_SETTLE_S", SETTLE_S_DEFAULT, 1)?;
+        let rest_s = whole_setting("T3DD_EDITEUR_AU_REPOS_REST_S", REST_S_DEFAULT, REST_S_LEAST)?;
+        let cpu_most_ms =
+            whole_setting("T3DD_EDITEUR_AU_REPOS_CPU_MOST_MS", CPU_MOST_MS_DEFAULT, 0)?;
         // The step the processor time is read to, checked before anything is launched.
-        let cpu_step = fine_enough(cpu_step_ms()?, settings.cpu_most_ms)?;
+        let cpu_step_ms = cpu_step_ms()?;
+        fine_enough(cpu_step_ms, cpu_most_ms)?;
+        let settings = Settings {
+            settle_s,
+            rest_s,
+            cpu_most_ms,
+            cpu_step_ms,
+        };
         self.settings = Some(settings);
-        self.cpu_step_ms = Some(cpu_step);
         Ok(json!({
             "settle_s": settings.settle_s,
             "rest_s": settings.rest_s,
             "cpu_most_ms": settings.cpu_most_ms,
-            "cpu_step_ms": cpu_step,
+            "cpu_step_ms": settings.cpu_step_ms,
         }))
     }
 
@@ -255,7 +258,6 @@ impl Bench for AtRest {
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let settings = *bench_runner::read_before(&self.settings)?;
-        let cpu_step = *bench_runner::read_before(&self.cpu_step_ms)?;
         let editor = bench_runner::read_before(&self.editor)?;
         let (settle, rest) = (
             Duration::from_secs(settings.settle_s),
@@ -270,9 +272,9 @@ impl Bench for AtRest {
         let mut watch = |pid: u32| {
             let started = Instant::now();
             std::thread::sleep(settle);
-            cpu.0 = cpu_ms(pid, (cpu_step, settings.cpu_most_ms))?;
+            cpu.0 = cpu_ms(pid, &settings)?;
             std::thread::sleep((seconds - READ_BEFORE_END).saturating_sub(started.elapsed()));
-            cpu.1 = cpu_ms(pid, (cpu_step, settings.cpu_most_ms))?;
+            cpu.1 = cpu_ms(pid, &settings)?;
             Ok(())
         };
         let run = launch(editor, &args, &journal, &mut watch)?;
@@ -296,7 +298,7 @@ impl Bench for AtRest {
             "wakes_by_time_in_the_rest": wakes,
             "last_image_before_the_rest_ms": last_image,
             "cpu_in_the_rest_ms": cpu_rest_ms,
-            "cpu_step_ms": cpu_step,
+            "cpu_step_ms": settings.cpu_step_ms,
             "end_lines": run.stdout,
             "c5": {
                 "no_image": images == 0,
@@ -347,7 +349,7 @@ mod tests {
     fn a_reading_not_finer_than_the_bound_is_refused() {
         assert!(fine_enough(1_000.0, 50).is_err(), "POSIX ps, to the second");
         assert!(fine_enough(50.0, 50).is_err(), "as coarse as the bound");
-        assert!(matches!(fine_enough(10.0, 50), Ok(step) if step == 10.0));
+        assert!(fine_enough(10.0, 50).is_ok());
     }
 
     /// Under Linux, the time is read to the tick from `/proc/<pid>/stat`, the name of the process

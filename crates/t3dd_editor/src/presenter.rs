@@ -239,10 +239,10 @@ const COPY_AFTER_COPY: Cut = Cut {
 };
 
 /// Fixed (structure): the room for rectangles a set of changes holds, the highest value of
-/// `editor.present.changed_rects_most`; past the setting, they are taken together as the one
-/// rectangle that bounds them, as a compositor's ring of damage does past its own bound (wlroots,
+/// `editor.present.changed_rects_most`; past the setting, each new one joins the one it grows the
+/// least ([`least_grown`]), as a compositor bounds the rectangles of its damage (wlroots,
 /// `wlr_damage_ring.c`, `WLR_DAMAGE_RING_MAX_RECTS`): a few rectangles cost a copy each, the rows
-/// of many small ones are better sent in one.
+/// of many small ones are better sent in fewer.
 pub(crate) const CHANGED_ROOM: usize = *PresentSettings::CHANGED_RECTS_MOST_RANGE.end() as usize;
 
 /// A rectangle of an image, cut to it: its corner, its width and its height, in pixels.
@@ -363,7 +363,7 @@ impl Changed {
     /// The rectangle `(x, y, width, height)` changed too. Past [`CHANGED_ROOM`], it joins the one
     /// held whose bounding rectangle with it grows the least.
     ///
-    /// Cost: a store; when full, one pass over those held. No allocation.
+    /// Cost: a store; when full, one bounding rectangle for each held. No allocation.
     pub(crate) fn add(&mut self, area: (i64, i64, i64, i64)) {
         if self.whole || area.2 <= 0 || area.3 <= 0 {
             return;
@@ -373,12 +373,12 @@ impl Changed {
             self.count += 1;
             return;
         }
-        let grown = |held: &(i64, i64, i64, i64)| {
-            let bound = wide_bounding(*held, area);
-            bound.2 * bound.3 - held.2 * held.3
-        };
-        if let Some(best) = (0..self.count).min_by_key(|at| grown(&self.areas[*at])) {
-            self.areas[best] = wide_bounding(self.areas[best], area);
+        let joined = least_grown(&self.areas[..self.count], |held| {
+            let bound = wide_bounding(held, area);
+            (bound, bound.2 * bound.3 - held.2 * held.3)
+        });
+        if let Some((best, bound)) = joined {
+            self.areas[best] = bound;
         }
     }
 }
@@ -392,28 +392,19 @@ fn wide_bounding(one: (i64, i64, i64, i64), other: (i64, i64, i64, i64)) -> (i64
     (left, top, right - left, bottom - top)
 }
 
-/// The place among `kept` of the rectangle whose bounding rectangle with `area` grows the least
-/// past its own pixels: the join that sends the fewest pixels that did not change (the rule of a
-/// region of damage bounded in rectangles, as Slint's partial renderer keeps it); none when
-/// `kept` is empty.
-fn least_grown(kept: &[Area], area: Area) -> Option<usize> {
-    (0..kept.len()).min_by_key(|at| kept[*at].bounding(area).pixels() - kept[*at].pixels())
-}
-
-impl PartialEq for Changed {
-    /// The same changes: the rectangles held, not the room past them.
-    fn eq(&self, other: &Self) -> bool {
-        self.whole == other.whole && self.areas() == other.areas()
-    }
-}
-
-impl PartialEq for Areas {
-    /// The same rectangles to send, under the same bound: not the room past them.
-    fn eq(&self, other: &Self) -> bool {
-        self.whole == other.whole
-            && self.most == other.most
-            && self.areas[..self.count] == other.areas[..other.count]
-    }
+/// The place among `kept` of the rectangle whose bounding rectangle with a new one grows the
+/// least past its own pixels, and that bounding rectangle, as `join` gives both for each kept:
+/// the join that sends the fewest pixels that did not change (the rule of a region of damage
+/// bounded in rectangles, as Slint's partial renderer keeps it); the first of those that grow as
+/// little; none when `kept` is empty.
+///
+/// Cost: one bounding rectangle for each kept. No allocation.
+fn least_grown<T: Copy, G: Ord>(kept: &[T], join: impl Fn(T) -> (T, G)) -> Option<(usize, T)> {
+    kept.iter()
+        .enumerate()
+        .map(|(at, held)| (at, join(*held)))
+        .min_by(|(_, (_, one)), (_, (_, other))| one.cmp(other))
+        .map(|(at, (bound, _))| (at, bound))
 }
 
 /// What an image sends to the output image: the whole image, or a few rectangles cut to it, none
@@ -428,8 +419,8 @@ pub(crate) struct Areas {
 }
 
 impl Areas {
-    /// Nothing to send; `most` rectangles at most (one at least, [`CHANGED_ROOM`] at most), then
-    /// their bounding one.
+    /// Nothing to send; `most` rectangles at most (one at least, [`CHANGED_ROOM`] at most), past
+    /// which each new one joins the one it grows the least.
     const fn none(most: usize) -> Self {
         Self {
             areas: [Area {
@@ -500,31 +491,44 @@ impl Areas {
     /// that did not change), those the joined one then holds let go: two changes far apart stay
     /// two rectangles, never one across the image.
     ///
-    /// Cost: two passes over those kept. No allocation.
+    /// Cost: one pass over those kept; past `most`, two more. No allocation.
     fn keep(&mut self, area: Area) {
-        if self.areas[..self.count].iter().any(|kept| kept.holds(area)) {
-            return;
+        // One pass: none kept holds another, so none is let go before one that holds `area` is
+        // met, and the list is left as it was when one does.
+        let mut count = 0;
+        for at in 0..self.count {
+            let kept = self.areas[at];
+            if kept.holds(area) {
+                debug_assert_eq!(count, at, "a rectangle kept held by another");
+                return;
+            }
+            if !area.holds(kept) {
+                self.areas[count] = kept;
+                count += 1;
+            }
         }
-        self.let_go_held_by(area, None);
+        self.count = count;
         if self.count < self.most {
             self.areas[self.count] = area;
             self.count += 1;
             return;
         }
-        let Some(best) = least_grown(&self.areas[..self.count], area) else {
-            return;
-        };
-        let joined = self.areas[best].bounding(area);
-        self.areas[best] = joined;
-        self.let_go_held_by(joined, Some(best));
+        let joined = least_grown(&self.areas[..self.count], |kept| {
+            let bound = kept.bounding(area);
+            (bound, bound.pixels() - kept.pixels())
+        });
+        if let Some((best, bound)) = joined {
+            self.areas[best] = bound;
+            self.let_go_held_by(bound, best);
+        }
     }
 
-    /// Lets go each rectangle kept that `area` holds, but the one at `but`, if any.
-    fn let_go_held_by(&mut self, area: Area, but: Option<usize>) {
+    /// Lets go each rectangle kept that `area` holds, but the one at `but`.
+    fn let_go_held_by(&mut self, area: Area, but: usize) {
         let mut count = 0;
         for at in 0..self.count {
             let kept = self.areas[at];
-            if Some(at) == but || !area.holds(kept) {
+            if at == but || !area.holds(kept) {
                 self.areas[count] = kept;
                 count += 1;
             }

@@ -299,23 +299,23 @@ pub(crate) fn tabs_band(document: Rect, view: Rect) -> Rect {
 /// the mark of a document not saved when `scene_unsaved`.
 pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene_unsaved: bool) {
     paint.inputs.documents.scene_unsaved = scene_unsaved;
+    let band = tabs_band(document, view);
+    // Under the scene, the view lies over its room: the card of the whole document is painted
+    // within the band alone, its corners those of the document, and nothing of the room of the
+    // view is touched (no pixel written there, none laid over what was there).
+    let room = if paint.inputs.documents.scene_shown() {
+        band
+    } else {
+        document
+    };
+    let whole = paint
+        .canvas
+        .clip_to((room.x, room.y, room.width, room.height));
+    paint.card(document);
+    paint.canvas.restore(whole);
     if paint.inputs.documents.open.is_empty() {
-        paint.card(document);
         home(paint, document);
         return;
-    }
-    let band = tabs_band(document, view);
-    if paint.inputs.documents.scene_shown() {
-        // Under the scene, the view lies over its room: the card of the whole document is
-        // painted within the band alone, its corners those of the document, and nothing of the
-        // room of the view is touched (no pixel written there, none laid over what was there).
-        let whole = paint
-            .canvas
-            .clip_to((band.x, band.y, band.width, band.height));
-        paint.card(document);
-        paint.canvas.restore(whole);
-    } else {
-        paint.card(document);
     }
     paint.note(band, Hit::Tabs);
     let look = paint.inputs.look;
@@ -417,20 +417,29 @@ mod tests {
 
     /// Paints the documents of `inputs` at 2 pixels a point in a centre of 1 000 by 700 points.
     fn painted(inputs: &mut crate::ui::Inputs, ui: &mut crate::ui::Ui, text: &Text) -> Canvas {
-        let scale = 2.0;
         let mut canvas = sized_canvas(2400, 1600);
+        let centre = Rect::new(100, 100, 2000, 1400);
+        painted_on(&mut canvas, (inputs, ui, text), (centre, centre));
+        canvas
+    }
+
+    /// Paints the documents of `inputs` on `canvas` at 2 pixels a point, at `document`, the view
+    /// at `view`.
+    fn painted_on(
+        canvas: &mut Canvas,
+        (inputs, ui, text): (&mut crate::ui::Inputs, &mut crate::ui::Ui, &Text),
+        (document, view): (Rect, Rect),
+    ) {
         ui.begin_under();
         let mut painter = Paint {
-            canvas: &mut canvas,
+            canvas,
             text,
-            scale,
+            scale: 2.0,
             language: Language::French,
             ui,
             inputs,
         };
-        let centre = Rect::new(100, 100, 2000, 1400);
-        paint(&mut painter, (centre, centre), false);
-        canvas
+        paint(&mut painter, (document, view), false);
     }
 
     /// The fault: under the scene, the card of the document filled the whole room of the view, in
@@ -456,15 +465,7 @@ mod tests {
             let mut canvas = sized_canvas(2400, 1600);
             canvas.fill(0, 0, 2400, 1600, ground);
             canvas.fill(view.x, view.y, view.width, view.height, under);
-            let mut painter = Paint {
-                canvas: &mut canvas,
-                text: &text,
-                scale: 2.0,
-                language: Language::French,
-                ui: &mut ui,
-                inputs: &mut inputs,
-            };
-            paint(&mut painter, (document, view), false);
+            painted_on(&mut canvas, (&mut inputs, &mut ui, &text), (document, view));
             canvas
         };
         let (red, blue) = (
