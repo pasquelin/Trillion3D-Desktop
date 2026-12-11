@@ -93,16 +93,19 @@ mod watch;
 
 pub use backend::objects::{EpochHold, GrowthRefusal, NativeTableReading, ServiceNote};
 pub use backend::{
-    BackendOptions, BatchKind, BatchList, ChainImage, CopiedOutput, CreateRequest, DeviceBackend,
-    DeviceOptions, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc, DisplayLinkSink,
-    EncodeReport, FinalPath, FinalStep, Footprint, FrameRateRange, GpuBackend, HdrMetadata,
-    HeadCuts, KeptBatch, KeptEntry, KeptStale, LinkUpdate, MemoryReading, NativeBatch,
-    NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, OutputLastWrite,
-    PresentMode, PresentedKind, PresentedTime, ReadRingId, Realization, RegionOutcome, Released,
-    ResourceDesc, RuntimeConstraints, RuntimeImages, SkipReason, SkippedCommand, SlotRead,
-    SubmitBackend, SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat,
-    SurfaceMaking, SurfaceTarget, SurfaceWindow, TargetTime, WaitOutcome, WindowKind,
-    presented_history, presented_window, push_presented_time,
+    BackendOptions, BatchKind, BatchList, COPY_OFF_THE_PITCH, COPY_OFF_THE_STEP_FROM_TEXTURE,
+    COPY_OFF_THE_STEP_TO_TEXTURE, COPY_OVERLAPPING, COPY_WITHOUT_DESTINATION_USE,
+    COPY_WITHOUT_SOURCE_USE, ChainImage, CopiedOutput, CreateRequest, DeviceBackend, DeviceOptions,
+    DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc, DisplayLinkSink, EncodeReport,
+    FILL_OFF_THE_WORD, FILL_WITHOUT_DESTINATION_USE, FinalPath, FinalStep, Footprint,
+    FrameRateRange, GpuBackend, HdrMetadata, HeadCuts, KeptBatch, KeptEntry, KeptStale, LinkUpdate,
+    MemoryReading, NativeBatch, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet,
+    ObjectBackend, OutputLastWrite, PresentMode, PresentedKind, PresentedTime, ReadRingId,
+    Realization, RegionOutcome, Released, ResourceDesc, RuntimeConstraints, RuntimeImages,
+    SkipReason, SkippedCommand, SlotRead, SubmitBackend, SurfaceBackend, SurfaceColorSpace,
+    SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking, SurfaceTarget, SurfaceWindow,
+    TargetTime, WaitOutcome, WindowKind, faulty_command, presented_history, presented_window,
+    push_presented_time,
 };
 pub use binding::{
     SamplerAddress, SamplerDesc, SamplerFilter, SamplerId, ViewDesc, ViewId, ViewResource,

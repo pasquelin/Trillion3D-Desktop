@@ -29,8 +29,11 @@ pub use objects::{
     NotYet, ObjectBackend, RegionOutcome, Released, ResourceDesc,
 };
 pub use submit::{
-    BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, KeptEntry, KeptStale, NativeBatch,
-    ReadRingId, SkipReason, SkippedCommand, SlotRead, SubmitBackend, WaitOutcome,
+    BatchKind, BatchList, COPY_OFF_THE_PITCH, COPY_OFF_THE_STEP_FROM_TEXTURE,
+    COPY_OFF_THE_STEP_TO_TEXTURE, COPY_OVERLAPPING, COPY_WITHOUT_DESTINATION_USE,
+    COPY_WITHOUT_SOURCE_USE, EncodeReport, FILL_OFF_THE_WORD, FILL_WITHOUT_DESTINATION_USE,
+    HeadCuts, KeptBatch, KeptEntry, KeptStale, NativeBatch, ReadRingId, SkipReason, SkippedCommand,
+    SlotRead, SubmitBackend, WaitOutcome, faulty_command,
 };
 pub use surface::{
     ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,

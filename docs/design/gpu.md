@@ -8461,7 +8461,8 @@ latence de plus. Le statut et le bloc « Validation » ne changent pas.
 | # | Ce qui change | Où |
 |---|---------------|----|
 | 1 | **`t3dd_gpu` expose `pub type SkippedCommand = (SkipReason, GpuError)`**, à côté de `SkipReason` (`backend/submit.rs`) : pourquoi une commande est sautée à l'encodage, et son refus. La réalisation de référence (`reference/execute.rs`) et celle de Metal (`t3dd_gpu_metal`, `encode_base.rs`) écrivaient chacune leur alias privé `Skip`, et Metal écrivait encore le couple à la main deux fois ; elles prennent toutes ce type. Un alias de tuple, sans générique : la règle de l'API entre crates tient. | §4 (surface de `t3dd_gpu`) |
-| 2 | **Lots et fichiers** : `crates/t3dd_gpu/src/{lib.rs, backend.rs, backend/submit.rs, reference/execute.rs}`, `crates/t3dd_gpu_metal/src/encode_base.rs`. | §14 |
+| 2 | **Le compte d'une commande sautée et les refus communs aux deux réalisations s'écrivent une fois, dans `t3dd_gpu`** : `EncodeReport::count_skip(SkippedCommand)` (le compte par raison, le premier refus gardé), que les deux réalisations écrivaient chacune ; `faulty_command(GpuError) -> SkippedCommand` (une commande en faute), la `faulty` de la référence et le couple que Metal écrivait à la main ; et les refus que les deux donnent mot pour mot, `COPY_WITHOUT_SOURCE_USE`, `COPY_WITHOUT_DESTINATION_USE`, `COPY_OFF_THE_STEP_FROM_TEXTURE`, `COPY_OFF_THE_STEP_TO_TEXTURE`, `COPY_OFF_THE_PITCH`, `COPY_OVERLAPPING`, `FILL_OFF_THE_WORD`, `FILL_WITHOUT_DESTINATION_USE`. Leurs codes et leurs textes ne changent pas. Metal garde `misuse` (une faute d'usage nommée par ses mots) et écrit une fois le refus d'un lot encodé par deux fils (`BATCH_ON_TWO_THREADS`), qu'il écrivait deux fois. | §4 (surface de `t3dd_gpu`) |
+| 3 | **Lots et fichiers** : `crates/t3dd_gpu/src/{lib.rs, backend.rs, backend/submit.rs, reference/execute.rs}`, `crates/t3dd_gpu_metal/src/encode_base.rs`. | §14 |
 
 ## 16. Validation
 

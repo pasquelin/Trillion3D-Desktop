@@ -246,6 +246,53 @@ impl BatchList {
 /// keeps when it is the first fault).
 pub type SkippedCommand = (SkipReason, GpuError);
 
+/// A command at fault, skipped with its refusal `error`.
+pub const fn faulty_command(error: GpuError) -> SkippedCommand {
+    (SkipReason::Faulty, error)
+}
+
+/// The refusal of a copy from a resource without `COPY_SOURCE`, the same on every realization.
+pub const COPY_WITHOUT_SOURCE_USE: GpuError = GpuError::UsageMismatch {
+    what: "a copy from a resource without copy_source",
+};
+
+/// The refusal of a copy into a resource without `COPY_DESTINATION`.
+pub const COPY_WITHOUT_DESTINATION_USE: GpuError = GpuError::UsageMismatch {
+    what: "a copy into a resource without copy_destination",
+};
+
+/// The refusal of a fill whose offset or length is not on its word (`FILL_ALIGN`).
+pub const FILL_OFF_THE_WORD: GpuError = GpuError::OutOfBounds {
+    what: "a fill not aligned on its word",
+};
+
+/// The refusal of a fill into a buffer without `COPY_DESTINATION`.
+pub const FILL_WITHOUT_DESTINATION_USE: GpuError = GpuError::UsageMismatch {
+    what: "a fill into a buffer without copy_destination",
+};
+
+/// The refusal of an offset of rows off the step of a copy from a texture to a buffer.
+pub const COPY_OFF_THE_STEP_FROM_TEXTURE: GpuError = GpuError::OutOfBounds {
+    what: "an offset of rows off the step of a copy from a texture",
+};
+
+/// The refusal of an offset of rows off the step of a copy from a buffer to a texture.
+pub const COPY_OFF_THE_STEP_TO_TEXTURE: GpuError = GpuError::OutOfBounds {
+    what: "an offset of rows off the step of a copy to a texture",
+};
+
+/// The refusal of a step of rows off the step of the rows of a copy between a buffer and a
+/// texture.
+pub const COPY_OFF_THE_PITCH: GpuError = GpuError::OutOfBounds {
+    what: "a step of rows off the pitch of a copy",
+};
+
+/// The refusal of a copy within one resource whose source and destination share a byte or a
+/// texel.
+pub const COPY_OVERLAPPING: GpuError = GpuError::OutOfBounds {
+    what: "a copy within one resource whose source and destination overlap",
+};
+
 /// Why a command was skipped at the encoding.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SkipReason {
@@ -305,6 +352,17 @@ pub struct EncodeReport {
     /// empty, `gpu.pool_exhausted`; no free case, `gpu.table_full`, which names
     /// `gpu.pools.max_per_queue`).
     pub refused: Option<GpuError>,
+}
+
+impl EncodeReport {
+    /// Counts a command skipped, by its reason; the refusal of the first is kept.
+    #[inline]
+    pub fn count_skip(&mut self, (reason, error): SkippedCommand) {
+        if let Some(count) = self.skipped.get_mut(reason as usize) {
+            *count += 1;
+        }
+        self.first_skip.get_or_insert(error);
+    }
 }
 
 /// The native form of a kept tape, resubmitted image after image: a native object of the
