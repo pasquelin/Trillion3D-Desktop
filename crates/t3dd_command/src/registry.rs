@@ -1828,7 +1828,7 @@ impl Registry {
     }
 
     /// Gives the job of `envelope` the generation of the table of its track it belongs to, never
-    /// 0, by who started it (`docs/design/core.md` amendment 59 point 15). A call the track itself
+    /// 0, by who started it (`docs/design/core.md` amendment 59 point 14). A call the track itself
     /// admitted carries the generation it was admitted in (`deposit`): its job keeps it, and is
     /// refused — false — when the table is no longer open in it, so that a job the track removed
     /// started is never ended by a track born at its place. A call from elsewhere — a person, a
