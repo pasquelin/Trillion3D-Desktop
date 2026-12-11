@@ -1202,18 +1202,13 @@ fn every_pass_plans_at_the_version_of_its_node() -> Result<(), EcsError> {
             .step_by(5)
             .copied()
             .collect();
-        let base = world.version().next().0;
-        let step = open_moved_step_of(
-            &mut world,
-            &moved,
-            turn,
-            crate::test_support::step_versions(base, 4),
-        )?;
+        let range = VersionRange::after(world.version(), 4);
+        let step = open_moved_step_of(&mut world, &moved, turn, range)?;
         let played = (|| {
             let table = share.resource_read::<HierarchyTable>()?;
             let mut blocks = Vec::new();
             for (node, state) in (0_u64..).zip(four.iter_mut()) {
-                let version = WorldVersion(base.saturating_add(node));
+                let version = WorldVersion(step.start.0.saturating_add(node));
                 blocks.push(plan_and_run(state, &share, version, Some(&table))?);
             }
             Ok::<_, EcsError>(blocks)

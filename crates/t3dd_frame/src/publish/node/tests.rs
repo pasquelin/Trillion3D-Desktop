@@ -832,10 +832,7 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
                 };
             })?;
             let version = written?;
-            let step = VersionRange {
-                start: WorldVersion(version + later),
-                end: WorldVersion(version + later + 2),
-            };
+            let step = VersionRange::starting(WorldVersion(version + later), 2);
             let sheared = feed.hand_over(Some(slot), Some(step))?;
             Ok((version, sheared))
         };
@@ -896,10 +893,7 @@ fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
                 return Ok(None);
             };
             let mut slot = FrameSlot::new(TRACK, 4);
-            let step = VersionRange {
-                start: WorldVersion(version + later),
-                end: WorldVersion(version + later + 2),
-            };
+            let step = VersionRange::starting(WorldVersion(version + later), 2);
             let _ = feed.hand_over(Some(&mut slot), Some(step))?;
             slot.close_tick(crate::clock::SimClock::default())
                 .map_err(|_| "the index of the slot")?;

@@ -567,10 +567,7 @@ const NO_VARIABLE_STEP: u64 = u64::MAX;
 
 /// The version `version` alone: the boundary out of a step, or the step of a run alone.
 pub(crate) fn one_version(version: u64) -> VersionRange {
-    VersionRange {
-        start: WorldVersion(version),
-        end: WorldVersion(version).next(),
-    }
+    VersionRange::starting(WorldVersion(version), 1)
 }
 
 impl World {
@@ -1098,11 +1095,11 @@ mod tests {
     /// (docs/design/ecs.md amendment 31 point 45).
     #[test]
     fn removals_since_reads_one_word_without_removal() -> Result<(), EcsError> {
-        use crate::test_support::{Nothing, close_step, step_versions, test_world};
+        use crate::test_support::{Nothing, close_step, test_world};
         let mut world = test_world(crate::TypeRegistry::new())?;
         let cursor = world.version();
         // A step of births alone.
-        let step = step_versions(cursor.next().0, 2);
+        let step = VersionRange::after(cursor, 2);
         world.open_step(step, next_test_time(&world))?;
         world.enter_node(step.start)?;
         for _ in 0..100 {

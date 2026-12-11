@@ -59,15 +59,23 @@ pub struct VersionRange {
 }
 
 impl VersionRange {
-    /// The step of `nodes` versions just after `version`: from the version after it, included.
+    /// The `nodes` versions from `start`, included: the one writing of a range of versions (the
+    /// last version stays the last). No nodes: an empty range at `start`.
     #[inline]
     #[must_use]
-    pub const fn after(version: WorldVersion, nodes: u64) -> Self {
-        let start = version.next();
+    pub const fn starting(start: WorldVersion, nodes: u64) -> Self {
         Self {
             start,
             end: WorldVersion(start.0.saturating_add(nodes)),
         }
+    }
+
+    /// The step of `nodes` versions just after `version`: from the version after it, included.
+    /// No nodes: an empty range there.
+    #[inline]
+    #[must_use]
+    pub const fn after(version: WorldVersion, nodes: u64) -> Self {
+        Self::starting(version.next(), nodes)
     }
 
     /// Whether `version` is in the range.

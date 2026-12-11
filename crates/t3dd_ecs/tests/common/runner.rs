@@ -443,7 +443,7 @@ impl<'r> Machine<'r> {
         until: Arc<AtomicU64>,
     ) -> Self {
         // The base of the first step after the boundary of the world.
-        let base = world.version().0 + 1;
+        let base = world.version().next().0;
         Self {
             runner,
             slot,
