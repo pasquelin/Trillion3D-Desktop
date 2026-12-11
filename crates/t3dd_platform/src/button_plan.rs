@@ -14,11 +14,11 @@
 //!
 //! A rectangle is a [`Rect`], in points from the window's top-left corner, `top` going down.
 
-use t3dd_math::{HALF_WIDE, PAIR_PARTS, RECT_PARTS, Rect};
+use t3dd_math::{HALF_WIDE, PAIR_PARTS, Rect};
 use t3dd_window_buttons_plan::{
-    BUTTONS, CLOSE, DetachedBarReading, DetachedBarValues, HeadDecision, HeadPlan, HeadReadBack,
-    HeadReading, HeadWriting, HeldBarReading, MINIMIZE, PlaceKept, TitleBarDecision, TitleBarPlan,
-    TitleBarReading, TitleBarWriting, ZOOM,
+    BUTTONS, CLOSE, CONTENT_PART, DetachedBarReading, DetachedBarValues, HeadDecision, HeadPlan,
+    HeadReadBack, HeadReading, HeadWriting, HeldBarReading, MINIMIZE, PlaceKept, TitleBarDecision,
+    TitleBarPlan, TitleBarReading, TitleBarWriting, WINDOW_PART, ZOOM,
 };
 
 use crate::menu_band::finite_above_zero;
@@ -36,8 +36,19 @@ pub struct SystemButtonsRow {
     pub left_pt: f64,
 }
 
-/// Fixed (structure): an empty rectangle, the state of a machine before its first reading.
-const NO_RECT: Rect = Rect::of([0.0; RECT_PARTS]);
+impl SystemButtonsRow {
+    /// The bottom of the row, from the top of the window.
+    #[inline]
+    fn bottom_pt(&self) -> f64 {
+        self.top_pt + self.height_pt
+    }
+
+    /// The top of a button `height_pt` high centred in the row: half the room left above it.
+    #[inline]
+    fn centred_top(&self, height_pt: f64) -> f64 {
+        self.top_pt + (self.height_pt - height_pt) * HALF_WIDE
+    }
+}
 
 /// Fixed (structure): an empty place, the state of a machine before its first reading.
 const NO_PLACE: PlaceKept = PlaceKept {
@@ -58,7 +69,7 @@ fn row_holds(row: &SystemButtonsRow, tolerance_pt: f64) -> bool {
         .iter()
         .all(|value| value.is_finite() && *value >= 0.0)
         && row.height_pt > 0.0
-        && (row.top_pt + row.height_pt).is_finite()
+        && row.bottom_pt().is_finite()
         && finite_above_zero(tolerance_pt)
 }
 
@@ -114,15 +125,13 @@ fn target_place(
         row.left_pt - bar.left
     };
     let mut target = read;
-    target.height_pt = bar
-        .height
-        .max((row.top_pt + row.height_pt).min(window_height));
+    target.height_pt = bar.height.max(row.bottom_pt().min(window_height));
     for (offset, (button, was)) in target
         .offsets_pt
         .iter_mut()
         .zip(buttons.iter().zip(read.offsets_pt))
     {
-        offset[0] = row.top_pt + (row.height_pt - button.height) * HALF_WIDE - bar.top;
+        offset[0] = row.centred_top(button.height) - bar.top;
         offset[1] = first + (was[1] - read.offsets_pt[CLOSE][1]);
     }
     target
@@ -172,20 +181,6 @@ fn writing_of(edges: &Rect, buttons: &[Rect; BUTTONS], place: &PlaceKept) -> Tit
     }
 }
 
-/// Whether every value of a writing is finite.
-fn writing_finite(write: &TitleBarWriting) -> bool {
-    write
-        .container_pt
-        .parts()
-        .iter()
-        .all(|value| value.is_finite())
-        && write
-            .origins_pt
-            .iter()
-            .flatten()
-            .all(|value| value.is_finite())
-}
-
 /// Whether every value of a place is finite.
 fn place_finite(place: &PlaceKept) -> bool {
     place.height_pt.is_finite()
@@ -215,10 +210,10 @@ impl Moving {
     const fn new(tolerance_pt: f64) -> Self {
         Moving {
             tolerance_pt,
-            first: NO_RECT,
+            first: Rect::ZERO,
             target: NO_PLACE,
             before: NO_PLACE,
-            now: NO_RECT,
+            now: Rect::ZERO,
         }
     }
 
@@ -239,7 +234,7 @@ impl Moving {
             return TitleBarDecision::Keep;
         }
         let write = writing_of(&bar, buttons, &target);
-        if writing_finite(&write) && place_finite(&before) {
+        if write.is_finite() && place_finite(&before) {
             TitleBarDecision::Write { write, before }
         } else {
             TitleBarDecision::OtherForm
@@ -412,24 +407,6 @@ const NO_HEAD_WRITING: HeadWriting = HeadWriting {
     give_back_held: [false; PAIR_PARTS],
 };
 
-/// Fixed (format): the rank of the content view among the two parts of a bar in
-/// [`HeadWriting::give_back_held`].
-const CONTENT_PART: usize = 0;
-
-/// Fixed (format): the rank of the window among the two parts of a bar in
-/// [`HeadWriting::give_back_held`].
-const WINDOW_PART: usize = 1;
-
-/// Whether every origin a head writing gives is finite.
-fn origins_finite(write: &HeadWriting) -> bool {
-    write
-        .origins_pt
-        .iter()
-        .flatten()
-        .flatten()
-        .all(|value| value.is_finite())
-}
-
 /// A length read that is not finite counts as zero: the plan never gives a value to write that is
 /// not finite because of one.
 fn length_or_zero(length: f64) -> f64 {
@@ -493,7 +470,7 @@ impl HeadOnRow {
         HeadOnRow {
             row,
             tolerance_pt,
-            targets: [NO_RECT; BUTTONS],
+            targets: [Rect::ZERO; BUTTONS],
         }
     }
 }
@@ -539,7 +516,7 @@ impl HeadPlan for HeadOnRow {
                 } else {
                     self.row.left_pt + offsets[index]
                 },
-                top: self.row.top_pt + (self.row.height_pt - height) * HALF_WIDE,
+                top: self.row.centred_top(height),
                 width,
                 height,
             };
@@ -566,7 +543,7 @@ impl HeadPlan for HeadOnRow {
                 }
             }
         }
-        if !origins_finite(&write) {
+        if !write.is_finite() {
             return HeadDecision::Refused;
         }
         if !read.made && write == NO_HEAD_WRITING {

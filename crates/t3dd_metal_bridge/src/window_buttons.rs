@@ -24,9 +24,9 @@
 use objc2::MainThreadMarker;
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 use t3dd_math::Rect;
-use t3dd_window_buttons_plan::{
-    BUTTONS, PlaceKept, TitleBarDecision, TitleBarPlan, TitleBarReading, TitleBarWriting,
-};
+use t3dd_window_buttons_plan::{BUTTONS, TitleBarPlan};
+#[cfg(target_os = "macos")]
+use t3dd_window_buttons_plan::{PlaceKept, TitleBarDecision, TitleBarReading, TitleBarWriting};
 
 use crate::BridgeError;
 
@@ -359,17 +359,6 @@ fn drive<F: BarFrames>(
     move_by(&mut frames, plan, kept)
 }
 
-/// Whether every value of a write is finite: the guard of a call to the system, before any write.
-#[cfg(target_os = "macos")]
-fn finite(write: &TitleBarWriting) -> bool {
-    write
-        .container_pt
-        .parts()
-        .iter()
-        .chain(write.origins_pt.iter().flatten())
-        .all(|value| value.is_finite())
-}
-
 /// Whether the frames read back are those read first, to the bit: the container in its parent
 /// (where it is written, and where a read back reads it) and the three buttons.
 #[cfg(target_os = "macos")]
@@ -472,7 +461,7 @@ fn move_by<F: BarFrames>(
         }
         TitleBarDecision::Write { write, before } => (write, before),
     };
-    if !finite(&write) {
+    if !write.is_finite() {
         return Err(BridgeError::ButtonRowInvalid);
     }
     // The parent of the buttons, after every read and before the first write
@@ -502,7 +491,7 @@ fn move_by<F: BarFrames>(
     // Rule R: the read back, made after the write and with none since, is the container and the
     // buttons as they are now (presentation.md 15.13 (h)).
     let put = plan.put_back(&back);
-    let as_before = if finite(&put) {
+    let as_before = if put.is_finite() {
         undo.write(&back, &put);
         let again = undo.frames.read_back();
         plan.as_before(&again)

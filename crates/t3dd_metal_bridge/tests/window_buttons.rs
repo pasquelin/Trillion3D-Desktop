@@ -1283,8 +1283,8 @@ mod apple {
         window.styleMask().contains(NSWindowStyleMask::FullScreen)
     }
 
-    /// Whether two frames of a window, in the coordinates of the screens, are the same within
-    /// [`TOLERANCE`].
+    /// Whether two frames of a window, in the coordinates of the screens (origin at the bottom
+    /// left, the height going up, as AppKit gives them), are the same within [`TOLERANCE`].
     fn same_frame(one: NSRect, other: NSRect) -> bool {
         let parts = |rect: NSRect| {
             Rect::of([

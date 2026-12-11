@@ -47,6 +47,18 @@ pub struct TitleBarWriting {
     pub origins_pt: [[f64; PAIR_PARTS]; BUTTONS],
 }
 
+impl TitleBarWriting {
+    /// Whether every value of it is finite: the frame of the container and the origins.
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        self.container_pt
+            .parts()
+            .into_iter()
+            .chain(self.origins_pt.into_iter().flatten())
+            .all(f64::is_finite)
+    }
+}
+
 /// A place of the buttons, as read before a call wrote: the height of the container, the side the
 /// buttons start from, and each button's offsets from the container's top and from its starting
 /// side. The boundary keeps it with the container, without reading it, and hands it back to the
@@ -194,6 +206,26 @@ pub struct HeadWriting {
     /// view, then its window.
     pub give_back_held: [bool; PAIR_PARTS],
 }
+
+impl HeadWriting {
+    /// Whether every origin it gives is finite (its other values are flags).
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        self.origins_pt
+            .into_iter()
+            .flatten()
+            .flatten()
+            .all(f64::is_finite)
+    }
+}
+
+/// Fixed (format): the rank of the content view among the two parts of a bar in
+/// [`HeadWriting::give_back_held`].
+pub const CONTENT_PART: usize = 0;
+
+/// Fixed (format): the rank of the window among the two parts of a bar in
+/// [`HeadWriting::give_back_held`].
+pub const WINDOW_PART: usize = 1;
 
 /// What a plan decides on the first reading of a call of F36.
 #[derive(Debug, Clone, Copy, PartialEq)]

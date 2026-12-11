@@ -57,6 +57,25 @@ mod tests {
         content_in: ContentPlace::BarWindow,
     };
 
+    /// The plan handed to the boundary orders what the choice says, the exit finished or not.
+    /// Red if `GiveBackOnExit` drops or inverts `exit_finished`, or orders without the choice.
+    #[test]
+    fn the_plan_orders_the_choice_with_its_exit() {
+        for exit_finished in [true, false] {
+            let order = GiveBackOnExit { exit_finished }.order(&LEFT_ON_SCREEN);
+            assert_eq!(order.put_away_bar_window, exit_finished, "{exit_finished}");
+        }
+        let gone = GiveBackReading {
+            our_window: false,
+            ..LEFT_ON_SCREEN
+        };
+        let order = GiveBackOnExit {
+            exit_finished: true,
+        }
+        .order(&gone);
+        assert!(!order.put_away_bar_window);
+    }
+
     #[test]
     fn bar_put_away_only_once_the_exit_is_finished() {
         assert!(bar_window_to_put_away(&LEFT_ON_SCREEN, true));

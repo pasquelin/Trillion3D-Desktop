@@ -42,11 +42,14 @@
 
 use objc2::MainThreadMarker;
 use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WindowHandle};
-use t3dd_math::{PAIR_PARTS, Rect};
+#[cfg(target_os = "macos")]
+use t3dd_math::PAIR_PARTS;
+use t3dd_math::Rect;
+use t3dd_window_buttons_plan::{BUTTONS, ContentPlace, GiveBackPlan, HeadPlan};
+#[cfg(target_os = "macos")]
 use t3dd_window_buttons_plan::{
-    BUTTONS, BarWindowReading, CLOSE, ContentPlace, DetachedBarReading, DetachedBarValues,
-    GiveBackPlan, GiveBackReading, HeadDecision, HeadPlan, HeadReadBack, HeadReading, HeadWriting,
-    HeldBarReading, MINIMIZE, ZOOM,
+    BarWindowReading, CLOSE, CONTENT_PART, DetachedBarReading, DetachedBarValues, GiveBackReading,
+    HeadDecision, HeadReadBack, HeadReading, HeldBarReading, MINIMIZE, WINDOW_PART, ZOOM,
 };
 
 use crate::BridgeError;
@@ -123,7 +126,7 @@ pub enum UnheldWhy {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum HeadAnswer {
     /// The three buttons are held on the row: `buttons_pt` are the frames of close, minimize and
-    /// zoom (`[left, top, width, height]`, points from the window's top-left corner), read (read
+    /// zoom (points from the window's top-left corner), read (read
     /// back if the call wrote; their group is the caller's to compute); `bar` says what became of
     /// the detached bar; `wrote` whether the call wrote anything.
     Held {
@@ -769,27 +772,9 @@ impl Drop for FullScreenHead {
     }
 }
 
-/// Fixed (format): the rank of the content view among the two parts of a bar in
-/// [`HeadWriting::give_back_held`].
-#[cfg(target_os = "macos")]
-const CONTENT_PART: usize = 0;
-
-/// Fixed (format): the rank of the window among the two parts of a bar in
-/// [`HeadWriting::give_back_held`].
-#[cfg(target_os = "macos")]
-const WINDOW_PART: usize = 1;
-
 /// Fixed (format): both parts of a bar, its content view and its window.
 #[cfg(target_os = "macos")]
 const BOTH_PARTS: [bool; PAIR_PARTS] = [true; PAIR_PARTS];
-
-/// Fixed (structure): the two values of a bar the head hides: its content view hidden, its window
-/// ignoring the mouse.
-#[cfg(target_os = "macos")]
-const HIDDEN: DetachedBarValues = DetachedBarValues {
-    hidden: true,
-    ignores_mouse: true,
-};
 
 /// Our window in full screen, found, before its own buttons are read, as AppKit has it or as the
 /// double of the tests does: where those buttons are read from, then the side of the call.
@@ -893,18 +878,6 @@ fn state_of(bar: DetachedBarReading) -> BarState {
         DetachedBarReading::NotFound => BarState::NotFound,
         DetachedBarReading::InWindow => BarState::InWindow,
     }
-}
-
-/// Whether every value a write gives is finite: the guard of a call to the system, before any
-/// write.
-#[cfg(target_os = "macos")]
-fn finite(write: &HeadWriting) -> bool {
-    write
-        .origins_pt
-        .iter()
-        .flatten()
-        .flatten()
-        .all(|value| value.is_finite())
 }
 
 /// What a head of the side `S` holds: its buttons and its references to the window's own.
@@ -1011,7 +984,7 @@ fn hold_on<S: HeadSide>(
         }
         HeadDecision::Write(write) => write,
     };
-    if !finite(&write) {
+    if !write.is_finite() {
         return Err(BridgeError::ButtonRowInvalid);
     }
     // Before the first write: the rank of each held button to put above again, and, on the one
@@ -1069,7 +1042,7 @@ fn hold_on<S: HeadSide>(
     if let (true, DetachedBarReading::Guarded(values), (BarGuard::Found(found), _)) =
         (write.hide_bar, bar, undo.side.bars())
     {
-        write_bar(found, HIDDEN);
+        write_bar(found, DetachedBarValues::HIDDEN);
         undo.bar_read = Some(values);
     }
 
@@ -1428,7 +1401,7 @@ mod tests {
 
     use objc2::runtime::NSObject;
     use raw_window_handle::{UiKitWindowHandle, WebWindowHandle};
-    use t3dd_window_buttons_plan::GiveBackOrder;
+    use t3dd_window_buttons_plan::{GiveBackOrder, HeadWriting};
 
     use super::*;
 
@@ -2502,7 +2475,10 @@ mod tests {
             read.system_buttons_pt, SYSTEM,
             "the plan got the frames of other buttons than the window's own"
         );
-        assert_eq!(read.bar, DetachedBarReading::Guarded(HIDDEN));
+        assert_eq!(
+            read.bar,
+            DetachedBarReading::Guarded(DetachedBarValues::HIDDEN)
+        );
         let same = HeldBarReading::Held {
             same_window: true,
             same_content: true,

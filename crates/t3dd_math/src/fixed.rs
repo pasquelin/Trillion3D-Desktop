@@ -53,6 +53,7 @@ pub const PAIR_PARTS: usize = 2;
 /// in another by half the room left.
 pub const HALF_WIDE: f64 = 0.5;
 
-/// Fixed (math): one half, of an angle (a quaternion, a field of view) or of a sum and a
-/// difference (the centre and the half extent of a box).
-pub(crate) const HALF: f32 = 0.5;
+/// Fixed (math): one half, in single precision: of an angle (a quaternion, a field of view), of a
+/// sum and a difference (the centre and the half extent of a box), of a length of pixels (half a
+/// pixel from its corner to its middle, half a size). The one writing of it.
+pub const HALF: f32 = 0.5;

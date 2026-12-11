@@ -18,6 +18,9 @@ pub struct Rect {
 }
 
 impl Rect {
+    /// The rectangle of no size at the origin.
+    pub const ZERO: Rect = Rect::of([0.0; RECT_PARTS]);
+
     /// The rectangle of its parts: left, top, width, height.
     #[inline]
     pub const fn of([left, top, width, height]: [f64; RECT_PARTS]) -> Self {
@@ -57,6 +60,14 @@ impl Rect {
             && (self.height - other.height).abs() <= tolerance
     }
 
+    /// Whether the point `[x, y]` is inside: on or right of the left edge and left of the right
+    /// one, on or below the top edge and above the bottom one (a point not a number is never
+    /// inside).
+    #[inline]
+    pub const fn contains(&self, [x, y]: [f64; PAIR_PARTS]) -> bool {
+        x >= self.left && x < self.right() && y >= self.top && y < self.bottom()
+    }
+
     /// The centre: left, top.
     #[inline]
     pub const fn centre(&self) -> [f64; PAIR_PARTS] {
@@ -79,6 +90,21 @@ mod tests {
         assert_eq!(rect.right(), 40.0);
         assert_eq!(rect.bottom(), 60.0);
         assert_eq!(rect.centre(), [25.0, 40.0]);
+        assert_eq!(Rect::ZERO.parts(), [0.0; RECT_PARTS]);
+    }
+
+    /// Red if an edge is not half open (the left and top in, the right and bottom out), or if a
+    /// point not a number is inside.
+    #[test]
+    fn a_point_inside_is_half_open() {
+        let rect = Rect::of([10.0, 20.0, 30.0, 40.0]);
+        assert!(rect.contains([10.0, 20.0]));
+        assert!(rect.contains([39.5, 59.5]));
+        assert!(!rect.contains([40.0, 30.0]));
+        assert!(!rect.contains([20.0, 60.0]));
+        assert!(!rect.contains([9.5, 30.0]));
+        assert!(!rect.contains([20.0, 19.5]));
+        assert!(!rect.contains([f64::NAN, 30.0]));
     }
 
     /// Red if a part is left out of the comparison, or if the bound is not inclusive.
