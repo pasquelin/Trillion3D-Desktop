@@ -1,5 +1,5 @@
 //! The worlds the facade makes born and lets go on tracks of their own (`docs/design/core.md`
-//! amendment 59, `docs/design/frame.md` amendment 45): the births and the removals the commands
+//! amendment 59, `docs/design/frame.md` amendment 46): the births and the removals the commands
 //! `world.track.open` and `world.track.close` deposit, carried by the lot of the main track.
 //!
 //! A birth asked is prepared in the background, one at a time: its world's identity reserved,

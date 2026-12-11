@@ -1,5 +1,5 @@
 //! The commands that make and remove a track while a host with a conductor runs
-//! (`docs/design/core.md` amendment 59, `docs/design/frame.md` amendment 45): `world.track.open`
+//! (`docs/design/core.md` amendment 59, `docs/design/frame.md` amendment 46): `world.track.open`
 //! asks a track to be born with its world, `world.track.close` asks a track to be removed with
 //! its world. Each deposits its request on the board of the modules, which the facade reads at
 //! the next lot of the main track, and answers at once; the events `world.track.opened` and
