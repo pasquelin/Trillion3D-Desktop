@@ -333,6 +333,15 @@ pub(crate) struct EngineHostSettings {
               scope = global, sources = "session", writer = author,
               takes_effect = reload(host, reason = "read once, before the host of the engine starts"))]
     pub(crate) start_wait_ms: u32,
+
+    /// What the stop of the host takes besides the files of the person (its modules, its
+    /// scheduler, its journal), added to its budget for them (`engine.stop.user_files_budget_ms`):
+    /// past both, the editor that closes no longer waits for its end, and says so.
+    #[reflect(range(0..=60_000), unit = "ms", editor(title = "Margin of the stop of the host", category = "general"))]
+    #[setting(default = 2_000, machine = none,
+              origin = "to_measure: ten times what a stop of the tests of the facade takes on a loaded machine",
+              scope = global, sources = "user, session", writer = author)]
+    pub(crate) stop_margin_ms: u32,
 }
 
 /// The font of the text (`editor.font.*`).

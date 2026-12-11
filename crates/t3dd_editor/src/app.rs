@@ -1210,8 +1210,9 @@ struct Running {
     /// presenter.
     gpu: Gpu,
     /// The window's link to the host of the engine, when one serves the editor: kept here, beside
-    /// the session, which threads read (a source of calls belongs to one thread); last, so that
-    /// the host stops after the window and its surface.
+    /// the session, which threads read (a source of calls belongs to one thread). `App::finish`
+    /// stops the host first, before the window and its surface go, waiting within the budget of
+    /// its stop; last among the fields, for a close that skips `finish`.
     host_link: Option<crate::engine_host::EngineHostLink>,
     /// A host that was still starting when the editor stopped waiting for it: joined at the close.
     host_end: Option<crate::engine_host::HostEnd>,
@@ -2430,6 +2431,7 @@ impl Running {
             bring_front(&pane.window, self.quiet);
         }
         self.follow_language();
+        self.follow_schema();
         self.follow_text_values();
         self.follow_navigation();
         self.follow_look_values();
@@ -4639,6 +4641,29 @@ impl Running {
                 (asked, &self.inputs.look, &self.text),
                 bounds,
             ));
+        }
+    }
+
+    /// The window of settings opened before the schema of the host came makes its lines again
+    /// once it came (or says it could not be read), what waits in it kept.
+    fn follow_schema(&mut self) {
+        if !self
+            .config
+            .as_ref()
+            .is_some_and(|config| config.schema_moved(&self.session))
+        {
+            return;
+        }
+        let bounds = self.settings_bounds();
+        if let Some(config) = self.config.take() {
+            self.config = Some(config.in_language(
+                &self.session,
+                (self.language, &self.inputs.look, &self.text),
+                bounds,
+            ));
+        }
+        if let Some(pane) = self.settings_pane.as_mut() {
+            pane.stale = true;
         }
     }
 
@@ -6973,7 +6998,14 @@ impl App {
         // `editor.project.path` as the host read it, else the sample. A host started on another
         // one is started again on it (amendment 1 point 6).
         let (settings, host_link, host_end) = if self.options.host_project_differs() {
-            drop((host_link, host_end));
+            // The first host waited for until it ended, within the budget of its stop: the next
+            // one starts once none runs.
+            if let Some(mut link) = host_link {
+                link.stop_within(settings.stop_bounds());
+                link.stop();
+            }
+            drop(host_end);
+            let project = self.options.project.clone();
             let wake = crate::engine_host::HostWake::new();
             let proxy = self.proxy.clone();
             wake.aim(Box::new(move || {
@@ -6984,18 +7016,24 @@ impl App {
                 .as_ref()
                 .map(SelfTestFolders::facts)
                 .unwrap_or_default();
-            let start = begin_host(&self.options, &self.options.project, &more, wake);
-            join_host(start, &self.options)
+            let start = begin_host(&self.options, &project, &more, wake);
+            let joined = join_host(start, &self.options);
+            // What the editor opens with comes from the project kept: its size, its language, its
+            // zoom, its font, its full screen.
+            self.options.adopt_keeping_project(&joined.0, project);
+            joined
         } else {
             (settings, host_link, host_end)
         };
         let language = self.options.language.unwrap_or_else(Language::of_system);
         window.set_title(TITLE.text(language));
-        let _resized = window.request_inner_size(LogicalSize::new(
+        // The state first, then the size: a window that leaves the state it filled the screen in
+        // takes back the size set.
+        window.set_maximized(!self.options.size_given && !self.options.self_test);
+        let requested = window.request_inner_size(LogicalSize::new(
             self.options.width_points,
             self.options.height_points,
         ));
-        window.set_maximized(!self.options.size_given && !self.options.self_test);
         let fonts = opening::Fonts {
             font: self.options.font.clone(),
             values: settings.text().clone(),
@@ -7017,7 +7055,7 @@ impl App {
             Duration::from_millis(present.close_wait_ms),
             Duration::from_micros(present.busy_wait_most_us),
         );
-        let extent = extent_of(window.inner_size())
+        let extent = extent_of(requested.unwrap_or_else(|| window.inner_size()))
             .ok_or_else(|| "the window opened without a size".to_owned())?;
         let largest_pixels = event_loop
             .available_monitors()
@@ -10060,7 +10098,8 @@ impl App {
         }
         // The host of the engine stopped in its order: what the files of the person wait for is
         // written before it returns (`engine.stop.user_files_budget_ms`).
-        if let Some(link) = running.host_link.take() {
+        if let Some(mut link) = running.host_link.take() {
+            link.stop_within(running.session.settings.stop_bounds());
             link.stop();
         }
         // A host that was still starting when the editor stopped waiting for it ends too.

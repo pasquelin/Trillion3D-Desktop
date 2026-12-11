@@ -435,6 +435,9 @@ pub(crate) struct Config {
     /// was laid out with (a look changed lays it out again).
     layout: Layout,
     laid_for: Option<Look>,
+    /// The version of the schema of the host its lines of the engine were made from: a schema
+    /// come after the window opened makes them again ([`Config::schema_moved`]).
+    schema_seen: u64,
     /// The items the view shows, whole or in part, with their rectangles, in their own storage;
     /// and the scroll they were placed at, none once the items or the layout changed.
     visible: Vec<(Item, Rect)>,
@@ -661,6 +664,7 @@ impl Config {
             synced: (0, 0, 0),
             untold: false,
             skipped: None,
+            schema_seen: session.settings.schema_version(),
         };
         config.add_samples(&session.samples, &session.settings);
         config.add_specials();
@@ -1063,6 +1067,12 @@ impl Config {
         for (section, count) in self.sections.iter_mut().zip(counts) {
             section.count = count.to_string();
         }
+    }
+
+    /// Whether the schema of the host came, or could not be read, since the lines of the engine
+    /// were made: the window is then made again, what waits in it kept ([`Config::in_language`]).
+    pub(crate) fn schema_moved(&self, session: &Session) -> bool {
+        self.schema_seen != session.settings.schema_version()
     }
 
     /// Reads the values again from `session` if a value was written there since it last read
@@ -4101,6 +4111,38 @@ mod tests {
         assert_eq!(config.rows[greyed].reset_differs(), Some(false));
         config.rows[greyed].differs = true;
         assert_eq!(config.rows[greyed].reset_differs(), Some(true));
+    }
+
+    /// A window of settings opened before the schema of the host came shows no line of the engine,
+    /// then makes them once it came. Fault caught: a window opened early that never shows the
+    /// settings of the engine, nor says why.
+    #[test]
+    fn a_window_opened_before_the_schema_shows_its_lines_once_it_came() {
+        let mut turn = crate::test_kit::host_turn();
+        let mut link = turn.link();
+        let settings = crate::engine_settings::EngineSettings::of_host(turn.follows());
+        let (_host, mut session) = crate::test_kit::opened_on(settings, 0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let config = window(&session, (&text, &look), PageId::General);
+        let engine = |config: &Config| {
+            config
+                .rows
+                .iter()
+                .filter(|row| matches!(row.source, Source::Engine(_)))
+                .count()
+        };
+        assert_eq!(engine(&config), 0, "no schema yet");
+        assert!(!config.schema_moved(&session));
+        session.settings.read_schema_now(&mut link);
+        assert!(config.schema_moved(&session), "the schema came");
+        let config = config.in_language(
+            &session,
+            (Language::French, &look, &text),
+            Rect::new(0, 0, 3000, 2000),
+        );
+        assert!(engine(&config) > 900, "{}", engine(&config));
+        assert!(!config.schema_moved(&session));
     }
 
     /// A host of the engine that cannot start leaves the editor open on the declared defaults of

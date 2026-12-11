@@ -101,6 +101,12 @@ const APPLIED_MODULES: &[&str] = &[
     "system_ui",
 ];
 
+/// The budget of the stop of the host for the files of the person.
+const STOP_BUDGET: &str = "engine.stop.user_files_budget_ms";
+
+/// The margin of the editor for the rest of the stop of its host.
+const STOP_MARGIN: &str = "editor.engine_host.stop_margin_ms";
+
 /// The source of a value at its default, as the host writes it in a list or a state.
 const DEFAULT_SOURCE: &str = "default";
 
@@ -244,6 +250,34 @@ impl FollowBox {
         }
     }
 
+    /// Posts `values`, the copy of the set `set` the start resolved, only while no copy is posted:
+    /// a newer copy a follower posted meanwhile is kept (one compare-and-swap on an empty slot).
+    pub(crate) fn post_first(
+        &self,
+        set: &'static SettingSetDecl,
+        values: Box<dyn Any + Send + Sync>,
+    ) {
+        let Some(slot) = FOLLOWED
+            .iter()
+            .position(|(held, ..)| core::ptr::eq(*held, set))
+            .and_then(|rank| self.slots.get(rank))
+        else {
+            return;
+        };
+        let first = Arc::new(values);
+        let mut posted = false;
+        slot.rcu(|now| {
+            posted = now.is_none();
+            match now {
+                Some(newer) => Some(Arc::clone(newer)),
+                None => Some(Arc::clone(&first)),
+            }
+        });
+        if posted {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
     /// How many copies were posted.
     fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
@@ -348,6 +382,8 @@ pub(crate) struct EngineSettings {
     /// The writes the host refused since they were last taken, each with its setting and why:
     /// said in the log of the window ([`Self::take_refused`]).
     refused: Vec<(Box<str>, Box<str>)>,
+    /// How many times the schema came ([`Self::schema_version`]).
+    schema_version: u64,
 }
 
 /// The lines of the window made from the schema of the host, sorted by their names: made on the
@@ -438,6 +474,7 @@ impl EngineSettings {
             reread: Vec::new(),
             unreadable: None,
             refused: Vec::new(),
+            schema_version: 0,
         }
     }
 
@@ -473,6 +510,7 @@ impl EngineSettings {
 
     /// The lines of the schema read installed, or why they could not be made.
     fn took_schema(&mut self, read: Result<Schema, String>) {
+        self.schema_version += 1;
         match read {
             Ok(schema) => self.install(schema),
             Err(why) => {
@@ -480,6 +518,23 @@ impl EngineSettings {
                 self.version += 1;
             }
         }
+    }
+
+    /// The budget of the stop of the host for the files of the person
+    /// (`engine.stop.user_files_budget_ms`), and the margin of the editor for the rest of its stop (`editor.engine_host.stop_margin_ms`),
+    /// each once the host gave it.
+    pub(crate) fn stop_bounds(&self) -> (Option<u32>, Option<u32>) {
+        let read = |name: &str| match self.value(self.key(name)?)? {
+            SettingValue::Unsigned(value) => u32::try_from(*value).ok(),
+            _ => None,
+        };
+        (read(STOP_BUDGET), read(STOP_MARGIN))
+    }
+
+    /// How many times the schema came (its lines, or why it could not be read): a window opened
+    /// before it makes its lines again when it moved.
+    pub(crate) fn schema_version(&self) -> u64 {
+        self.schema_version
     }
 
     /// The lines of `schema` installed, the first page of their values asked.
@@ -804,6 +859,9 @@ impl EngineSettings {
         let changed = link.changed_topic();
         while let Some(read) = link.read_events() {
             lost |= !read.gaps.is_empty();
+            // A page shorter than the limit, with no gap, holds the last events sorted: none waits.
+            let last =
+                read.events.len() < crate::engine_host::EVENTS_PER_READ && read.gaps.is_empty();
             if read.events.is_empty() {
                 break;
             }
@@ -814,6 +872,9 @@ impl EngineSettings {
                 {
                     self.changed_by(&event);
                 }
+            }
+            if last {
+                break;
             }
         }
         if lost {
@@ -1486,6 +1547,8 @@ mod tests {
             .iter()
             .filter(|name| !name.starts_with("setting."))
             .filter(|name| !LEFT_OUT.iter().any(|(left, _)| left == *name))
+            // A setting the window reads by its name, not a command.
+            .filter(|name| **name != STOP_BUDGET && **name != STOP_MARGIN)
             .collect();
         assert!(
             foreign.is_empty(),

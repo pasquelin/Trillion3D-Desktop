@@ -297,6 +297,17 @@ impl Options {
             .unwrap_or_else(|| PathBuf::from(SAMPLE_PROJECT))
     }
 
+    /// Takes the values the run reads at the opening from `settings` ([`Self::adopt`]), the project
+    /// kept as `project`: what a host started again on that project gives.
+    pub(crate) fn adopt_keeping_project(
+        &mut self,
+        settings: &crate::engine_settings::EngineSettings,
+        project: PathBuf,
+    ) {
+        self.adopt(settings);
+        self.project = project;
+    }
+
     /// Whether the project of the editor is not the one its host was started on: the host is then
     /// started again on it, one project for both (amendment 1 point 6).
     pub(crate) fn host_project_differs(&self) -> bool {
@@ -988,5 +999,36 @@ mod tests {
         given.adopt(&settings);
         assert_eq!(given.project, PathBuf::from("/given"));
         assert!(!given.host_project_differs(), "the command line wins");
+    }
+
+    /// A host started again on the project kept gives the values the editor opens with: its size,
+    /// its language, its zoom come from that host, the project stays the one kept. Fault caught: a
+    /// second host whose values the editor never takes.
+    #[test]
+    fn a_host_started_again_gives_its_values_and_keeps_the_project() {
+        let Ok(Parsed::Run(options)) = parse(words("")) else {
+            panic!("no argument");
+        };
+        let mut options = *options;
+        let kept = PathBuf::from("/a/project/kept");
+        let first = crate::engine_settings::EngineSettings::without_host_given(
+            String::new(),
+            &[("editor.project.path", kept.display().to_string())],
+        );
+        options.adopt(&first);
+        let second = crate::engine_settings::EngineSettings::without_host_given(
+            String::new(),
+            &[
+                ("editor.project.path", "/another".to_owned()),
+                ("editor.window.default_size_pt.width", "1000".to_owned()),
+                ("editor.zoom", "2".to_owned()),
+                ("editor.language", "de".to_owned()),
+            ],
+        );
+        options.adopt_keeping_project(&second, kept.clone());
+        assert_eq!(options.project, kept);
+        assert_eq!(options.width_points, 1000.0);
+        assert_eq!(options.zoom, 2.0);
+        assert_eq!(options.language, Language::from_code("de"));
     }
 }

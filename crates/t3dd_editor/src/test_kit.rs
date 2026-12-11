@@ -171,6 +171,8 @@ pub(crate) const PROJECT_VALUE: (&str, t3dd_settings::SettingValue) = (
 /// that no test reads or writes the person's own; removed with it.
 pub(crate) struct TestFolder {
     root: std::path::PathBuf,
+    /// The lock of the folder, held while it lives.
+    _held: std::fs::File,
 }
 
 impl TestFolder {
@@ -182,12 +184,21 @@ impl TestFolder {
             std::process::id(),
             FOLDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
-        let folder = Self { root };
-        for made in [folder.project().join("settings"), folder.user()] {
+        for made in [root.join("project").join("settings"), root.join("user")] {
             if let Err(error) = std::fs::create_dir_all(&made) {
                 panic!("the folder of a test is made: {error}");
             }
         }
+        // Held for the life of the folder: no other program of tests removes it meanwhile.
+        let held = std::fs::File::create(root.join(LOCK_FILE)).and_then(|held| {
+            held.try_lock().map_err(std::io::Error::other)?;
+            Ok(held)
+        });
+        let held = match held {
+            Ok(held) => held,
+            Err(error) => panic!("the folder of a test is held: {error}"),
+        };
+        let folder = Self { root, _held: held };
         if let Some(text) = project_toml
             && let Err(error) = std::fs::write(folder.project().join("settings/project.toml"), text)
         {
@@ -249,11 +260,20 @@ fn remove_leftovers() {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with(FOLDER_PREFIX) && !name.starts_with(&own) {
+        if !name.starts_with(FOLDER_PREFIX) || name.starts_with(&own) {
+            continue;
+        }
+        // A program of tests still alive holds the lock of each of its folders: never removed.
+        let free = std::fs::File::open(entry.path().join(LOCK_FILE))
+            .is_ok_and(|lock| lock.try_lock().is_ok());
+        if free {
             let _removed = std::fs::remove_dir_all(entry.path());
         }
     }
 }
+
+/// The file of a folder of a test its program holds locked while it lives.
+const LOCK_FILE: &str = "held";
 
 /// The start of the name of a folder of a test of the host.
 const FOLDER_PREFIX: &str = "t3dd-editor-tests-";
@@ -320,16 +340,23 @@ impl HostTurn {
         crate::engine_settings::EngineSettings,
         crate::engine_host::EngineHostLink,
     ) {
-        let shared = self.shared();
-        let mut link = match shared.link.beside() {
-            Ok(link) => link,
-            Err(why) => panic!("a source of calls: {why}"),
-        };
-        let mut settings = crate::engine_settings::EngineSettings::of_host(std::sync::Arc::clone(
-            &shared.served.follows,
-        ));
+        let mut link = self.link();
+        let mut settings = crate::engine_settings::EngineSettings::of_host(self.follows());
         settings.read_schema_now(&mut link);
         (settings, link)
+    }
+
+    /// A link of a window of its own on the host of the program: a source of calls of its own.
+    pub(crate) fn link(&mut self) -> crate::engine_host::EngineHostLink {
+        match self.shared().link.beside() {
+            Ok(link) => link,
+            Err(why) => panic!("a source of calls: {why}"),
+        }
+    }
+
+    /// The copies of the sets followed, as the host of the program holds them now.
+    pub(crate) fn follows(&mut self) -> std::sync::Arc<crate::engine_settings::FollowBox> {
+        std::sync::Arc::clone(&self.shared().served.follows)
     }
 
     /// Stops the host of the program, for a test that starts its own (the facade runs one host at

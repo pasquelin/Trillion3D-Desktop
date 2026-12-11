@@ -256,7 +256,8 @@ pub(crate) struct Absent {
 }
 
 /// The end of the thread of a host: the bridge told to stop (its channel dropped), then the thread
-/// joined. Its join waits at most `bound` (`editor.engine_host.start_wait_ms`): a host that does
+/// joined. Its join waits at most `bound` ([`stop_bound`], and what is left of its start for a host
+/// not joined yet): a host that does
 /// not end in time is left to the end of the process, and said.
 pub(crate) struct HostEnd {
     stop: Option<Sender<()>>,
@@ -271,6 +272,17 @@ impl HostEnd {
     fn tell(&mut self) {
         self.stop = None;
     }
+}
+
+/// The longest the end of a host that serves is waited for: its budget for the files of the person
+/// (`engine.stop.user_files_budget_ms`, as the host holds it, else its declared default), and
+/// `editor.engine_host.stop_margin_ms` for the rest of its stop, each its declared default until
+/// the host gave it. A write of the file of the player is never cut.
+pub(crate) fn stop_bound((budget_ms, margin_ms): (Option<u32>, Option<u32>)) -> Duration {
+    let budget =
+        budget_ms.unwrap_or(t3dd_engine::settings::foundation::DEFAULT_STOP_USER_FILES_BUDGET_MS);
+    let margin = margin_ms.unwrap_or(crate::settings::EngineHostSettings::STOP_MARGIN_MS_DEFAULT);
+    Duration::from_millis(u64::from(budget) + u64::from(margin))
 }
 
 impl Drop for HostEnd {
@@ -300,7 +312,9 @@ pub(crate) const PERSON_FOLDER_FACTS: [&str; 3] = [
 
 /// The facts of the launch that give the folders of the person as `folders` (in the order of
 /// [`PERSON_FOLDER_FACTS`]).
-pub(crate) fn person_facts(folders: [std::path::PathBuf; 3]) -> Vec<String> {
+pub(crate) fn person_facts(
+    folders: [std::path::PathBuf; PERSON_FOLDER_FACTS.len()],
+) -> Vec<String> {
     PERSON_FOLDER_FACTS
         .iter()
         .zip(folders)
@@ -375,11 +389,12 @@ impl HostStart {
         };
         Self {
             ready,
+            // Not joined yet: what is left of its start, then its stop.
             end: Some(HostEnd {
                 stop: Some(stop),
                 thread,
                 done,
-                bound,
+                bound: bound + stop_bound((None, None)),
             }),
             wake,
         }
@@ -416,7 +431,11 @@ impl HostStart {
         let mut link = EngineHostLink::open(
             Arc::clone(&served.commands),
             Arc::clone(&self.wake),
-            self.end.take(),
+            self.end.take().map(|mut end| {
+                // Serving: its stop alone is waited for.
+                end.bound = stop_bound((None, None));
+                end
+            }),
         )
         .map_err(absent)?;
         link.schema = served.schema.take();
@@ -439,8 +458,8 @@ fn serve_the_editor(
     let commands = served.commands();
     let follows = FollowBox::new();
     for (set, _, copy) in follow {
-        // The follower first, then the resolved values: a change between the two is posted by the
-        // follower, never lost under the resolved copy.
+        // The follower first, then the resolved values, posted only where the follower posted
+        // nothing yet: a change between the two is the follower's, newer, and stays.
         let posted = Arc::clone(&follows);
         let woken = Arc::clone(wake);
         let copy = *copy;
@@ -459,7 +478,7 @@ fn serve_the_editor(
             return;
         }
         if let Some(values) = served.resolved(set).and_then(copy) {
-            follows.post(set, values);
+            follows.post_first(set, values);
         }
     }
     if !commands.set_waker(Box::new(BridgeWaker(Arc::clone(wake)))) {
@@ -558,6 +577,9 @@ pub(crate) struct EngineHostLink {
     /// The settings a test wrote in the session, cleared when its link goes.
     #[cfg(test)]
     written: Vec<String>,
+    /// The settings a test wrote in the file of the player, cleared when its link goes.
+    #[cfg(test)]
+    written_user: Vec<String>,
 }
 
 impl std::fmt::Debug for EngineHostLink {
@@ -593,6 +615,8 @@ impl EngineHostLink {
             ending,
             #[cfg(test)]
             written: Vec::new(),
+            #[cfg(test)]
+            written_user: Vec::new(),
         })
     }
 
@@ -607,11 +631,14 @@ impl EngineHostLink {
     /// it comes through the outbound queue ([`Self::take_answers`]).
     pub(crate) fn call(&mut self, name: &str, args: &str) -> CallTicket {
         #[cfg(test)]
-        if name == "setting.set"
-            && let Ok(serde_json::Value::Object(map)) = serde_json::from_str(args)
-            && let Some(serde_json::Value::String(written)) = map.get("name")
+        if let Some(written) = match name {
+            "setting.set" => Some(&mut self.written),
+            "setting.user.set" => Some(&mut self.written_user),
+            _ => None,
+        } && let Ok(serde_json::Value::Object(map)) = serde_json::from_str(args)
+            && let Some(serde_json::Value::String(named)) = map.get("name")
         {
-            self.written.push(written.clone());
+            written.push(named.clone());
         }
         self.commands
             .call(&mut self.source, CallRequest::json(name, args))
@@ -668,28 +695,47 @@ impl EngineHostLink {
             .ok()
     }
 
+    /// The end of the host this link owns is waited for within `budget_ms`, the budget of its stop
+    /// for the files of the person as the host holds it ([`stop_bound`]).
+    pub(crate) fn stop_within(&mut self, bounds: (Option<u32>, Option<u32>)) {
+        if let Some(end) = self.ending.as_mut() {
+            end.bound = stop_bound(bounds);
+        }
+    }
+
     /// Ends the source; and the host when this link owns it, in its order: what the files of the
     /// person wait for is written before it returns (`engine.stop.user_files_budget_ms`).
     pub(crate) fn stop(self) {
         drop(self);
     }
 
-    /// What a test wrote in the session of the host of its program is cleared, and the copies of
-    /// the sets followed are posted again, before the next test reads them: each test leaves the
-    /// host as it found it.
+    /// Keeps what the test wrote when the link goes: the test reads it after.
+    #[cfg(test)]
+    pub(crate) fn keep_what_a_test_wrote(&mut self) {
+        self.written.clear();
+        self.written_user.clear();
+    }
+
+    /// What a test wrote in the session of the host of its program, and in the file of its player,
+    /// is cleared, and the copies of the sets followed are posted again, before the next test reads
+    /// them: each test leaves the host as it found it.
     #[cfg(test)]
     fn clear_what_a_test_wrote(&mut self) {
-        if self.written.is_empty() {
+        if self.written.is_empty() && self.written_user.is_empty() {
             return;
         }
-        let mut names = std::mem::take(&mut self.written);
-        names.sort();
-        names.dedup();
-        let clear = serde_json::json!({"names": names}).to_string();
+        let names = |written: &mut Vec<String>| {
+            let mut names = std::mem::take(written);
+            names.sort();
+            names.dedup();
+            serde_json::json!({"names": names}).to_string()
+        };
+        let (clear, clear_user) = (names(&mut self.written), names(&mut self.written_user));
         // The copies the lot of the clear posts come after its answer: a reading asked after it is
         // answered after that lot.
         for (name, args) in [
             ("setting.clear", clear.as_str()),
+            ("setting.user.clear", clear_user.as_str()),
             ("setting.list", r#"{"limit":1}"#),
         ] {
             let CallTicket::Queued(asked) = self.call(name, args) else {
@@ -784,7 +830,9 @@ mod tests {
             std::iter::from_fn(|| link.next_answer()).any(|answer| answer.invocation == asked)
         });
         assert!(answered, "the value is taken");
-        // Closed at once, well within the delay of the file.
+        // Closed at once, well within the delay of the file: what it wrote stays, the file is the
+        // test.
+        link.keep_what_a_test_wrote();
         link.stop();
         let written = files_under(&folder.user())
             .iter()
