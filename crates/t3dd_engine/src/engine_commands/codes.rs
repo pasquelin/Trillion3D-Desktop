@@ -34,6 +34,7 @@ pub(crate) const FOUNDATION_LISTS: &[(&str, &CodeList)] = &[
     ("t3dd_frame", &t3dd_frame::track::codes::LIST),
     ("t3dd_engine", &crate::boot::error::LIST),
     ("t3dd_engine", &crate::run::role::LIST),
+    ("t3dd_engine", &crate::engine_commands::tracks::codes::LIST),
 ];
 
 /// Who declares a code: a crate of the foundation, or a module present.

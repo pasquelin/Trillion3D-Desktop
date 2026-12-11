@@ -16,7 +16,7 @@ use t3dd_settings::{PublishTarget, PublishedCopies, ReloadTarget, Reloaded, Sett
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, BoundGraph, CoreOccupancy, GraphError, GraphSlot,
     ModulePresence, PortId, PumpReport, RunInput, RunOutcome, RunReport, Scheduler, TaskError,
-    VersionBase,
+    TaskTraits, VersionBase,
 };
 
 use super::activity::{
@@ -99,6 +99,32 @@ enum Blocked {
     Room,
     /// Every slot of its ring is in a lot: it waits for an image to give one back.
     Slot,
+}
+
+/// What a track removed leaves, let go where it is dropped — on a worker of the background, or
+/// on the conductor when the background refuses it (`frame.md` amendment 46): the calls its
+/// table of commands holds and the reads of its world are answered first (`close_for_good`, in
+/// the generation of that table only: a track born at its place since keeps its own), then its
+/// graphs bound to its world are dropped (its graph of steps, of service, the one kept for a
+/// mode, and the others, rare, in the list made when the track was added), then its entry, its
+/// world and its rings.
+struct Departed {
+    step: Option<BoundGraph>,
+    service: Option<BoundGraph>,
+    kept: Option<BoundGraph>,
+    more: Vec<BoundGraph>,
+    entry: TrackEntry,
+}
+
+impl Drop for Departed {
+    fn drop(&mut self) {
+        if let Some(lot) = track_lot(&mut self.entry.carrier) {
+            lot.boundary.close_for_good(&lot.world);
+        }
+        // Its graphs bound to its world before the world, which drops with its entry after.
+        drop((self.step.take(), self.service.take(), self.kept.take()));
+        self.more.clear();
+    }
 }
 
 /// What the conductor keeps of a track beside its `SimTrack`.
@@ -203,6 +229,12 @@ struct TrackEntry {
     /// The version the last slot back from a lot of steps published through: where the graph of
     /// steps installed next goes on publishing from.
     through: Option<PublishCursor>,
+    /// Whether its removal was accepted (`frame.md` amendment 46): no lot of it leaves any more,
+    /// and it is removed once its lot and its slots are home.
+    removing: bool,
+    /// The room of its graphs other than its graph of steps and of service, made when it is
+    /// added: they leave in it when it is removed, nothing allocated then.
+    leaving: Vec<BoundGraph>,
 }
 
 impl TrackEntry {
@@ -671,6 +703,9 @@ struct ServiceReasons {
     /// A list of returns over half full at home: said only when it is the one reason, not
     /// looked at when another one launched the lot.
     returns_half: bool,
+    /// Tracks removed whose values node S2 takes out of the registry, or removals the facade
+    /// asked (`frame.md` amendment 46).
+    tracks: bool,
 }
 
 /// What a track at home may play at a cycle: the one rule of the
@@ -928,6 +963,12 @@ pub struct FrameConductor {
     resting: u32,
     /// The wake of the log armed while no lot is in flight and no track plays.
     rest: Rest,
+    /// The tracks whose removal was accepted and that are not removed yet: one comparison per
+    /// cycle while none is (`frame.md` amendment 46).
+    removing: u32,
+    /// The tracks removed whose values node S2 of the next lot of the main track takes out of the
+    /// registry of the settings: its room reserved when a removal is accepted.
+    removed: Vec<TrackId>,
 }
 
 /// Fixed (structure): the name of the participant the conductor's thread attaches as, to play
@@ -1302,6 +1343,8 @@ impl FrameConductor {
             any_news_only: false,
             resting: 0,
             rest: Rest::new(wake),
+            removing: 0,
+            removed: Vec::with_capacity(settings.tracks_initial),
         };
         // The hook of end of the lots of steps: a step a failed run leaves is closed
         // on the worker, before its world comes back. Placed here, so that no host forgets it;
@@ -1475,6 +1518,10 @@ impl FrameConductor {
     /// not the main one.
     pub fn set_main_track(&mut self, track: TrackId) -> Result<(), FrameError> {
         self.tracks.find(track)?;
+        // A track whose removal was accepted never becomes the main track.
+        if self.entry(track).is_some_and(|entry| entry.removing) {
+            return Err(errors::removed_track_unknown(track));
+        }
         if !self.entry(track).is_some_and(|entry| entry.main_service) {
             return Err(t3dd_base::EngineError::new(
                 crate::service::codes::MAIN_SERVICE_MISSING,
@@ -2077,6 +2124,7 @@ impl FrameConductor {
         } else {
             self.costs_measure
         };
+        let slots_more = slots.more.len();
         let mut entry = TrackEntry {
             carrier: Some(carrier),
             slots,
@@ -2121,6 +2169,8 @@ impl FrameConductor {
             runs: vec![ViewRun::Awaiting; self.stages.len()],
             completes: vec![0; self.stages.len()],
             run_read: None,
+            removing: false,
+            leaving: Vec::with_capacity(slots_more),
         };
         // The views already there wait for its first, complete, publication: kept for them.
         recount_runs(&mut entry, &self.ring_stages, self.ring_order);
@@ -2263,6 +2313,22 @@ impl FrameConductor {
         );
         let tracks = self.tracks.capacity();
         reserve_total(&mut self.reloaded, reloads_for(tracks));
+        // The tracks removed whose values node S2 takes out: never more than the table holds.
+        reserve_total(&mut self.removed, tracks);
+        // The places reserved for tracks being born: never more than the table holds.
+        self.tracks.reserve_places_room();
+        // The slots of graph a removal may leave to give back later: those waiting already, and
+        // every slot a track or a stage holds now, fixed when it was added — a removal in a cycle
+        // never grows the list (`graphs_to_release`).
+        let held = self
+            .entries
+            .iter()
+            .flatten()
+            .map(|entry| entry.slots.all().count())
+            .sum::<usize>()
+            .saturating_add(self.stages.len());
+        let waiting = self.graphs_to_release.len();
+        reserve_total(&mut self.graphs_to_release, waiting.saturating_add(held));
         self.slots_target = self.image_slots();
         if let Some(load) = self.main_load.as_deref_mut() {
             load.reserve_for(self.owners_target, tracks);
@@ -3516,6 +3582,11 @@ impl FrameConductor {
             returned: self.take_back(scheduler, services, now),
             ..CycleReport::default()
         };
+        if self.removing != 0 {
+            // Tracks whose removal was accepted: each removed once its lot and its slots are
+            // home. One comparison per cycle while none is.
+            self.finish_removals(scheduler, services);
+        }
         // A track added, born from a lot just taken back, or the table lent since the last
         // cycle: the tracks awake counted again, so that the images of this cycle read the
         // count, whoever drives the conductor. No track is added later in the cycle.
@@ -3767,6 +3838,185 @@ impl FrameConductor {
     fn new_costs_measure(&mut self) {
         self.costs_measure = self.costs_measure.saturating_add(1);
         self.costs_owed = t3dd_base::noise::saturated_u32(self.entries.iter().flatten().count());
+    }
+
+    /// The removals of tracks the lot of service of the main track carries as it leaves
+    /// (`frame.md` amendment 46): each accepted — no lot of the track leaves any more — or
+    /// refused, the main track and a track the table does not hold. The tracks removed since its
+    /// last lot go in `load`, for node S2; a main track without a settings service has no values
+    /// to take out of a registry. Nothing allocated: the list of the conductor and the one of
+    /// `load` are reserved for every place of the table when it grows (`reserve_owners`), and a
+    /// track is in one of them at most once. The removals accepted, for the progress of the lot.
+    fn accept_removals(
+        &mut self,
+        bundle: &mut ServiceBundle,
+        load: Option<&mut MainServiceLoad>,
+    ) -> u32 {
+        let mut accepted = 0_u32;
+        for removal in bundle
+            .removals
+            .iter_mut()
+            .filter(|removal| !removal.accepted && removal.refused.is_none())
+        {
+            let track = removal.track;
+            if self.main_track == Some(track) {
+                removal.refused = Some(errors::main_track_removed(track));
+                continue;
+            }
+            let Some(entry) = entry_in(&mut self.entries, track) else {
+                removal.refused = Some(errors::removed_track_unknown(track));
+                continue;
+            };
+            if !entry.removing {
+                entry.removing = true;
+                self.removing = self.removing.saturating_add(1);
+            }
+            removal.accepted = true;
+            accepted = accepted.saturating_add(1);
+        }
+        if let Some(load) = load
+            && !self.removed.is_empty()
+        {
+            if load.settings.is_some() {
+                load.removed.append(&mut self.removed);
+            } else {
+                self.removed.clear();
+            }
+        }
+        accepted
+    }
+
+    /// Removes each track whose removal was accepted and whose lot and slots are home.
+    fn finish_removals(&mut self, scheduler: &Scheduler, services: &mut dyn ServiceSource) {
+        for place in 0..self.entries.len() {
+            let ready = self
+                .entries
+                .get(place)
+                .and_then(Option::as_ref)
+                .is_some_and(|entry| {
+                    entry.removing
+                        && entry.flight.is_none()
+                        && entry.carrier.is_some()
+                        && entry.ring.nothing_out()
+                        && entry
+                            .pending_raise
+                            .as_ref()
+                            .is_none_or(|(_, ring)| ring.nothing_out())
+                        && entry.old_rings.iter().all(FrameRing::nothing_out)
+                });
+            if ready {
+                self.remove_track(scheduler, services, place);
+            }
+        }
+    }
+
+    /// Takes the track at `place` out (`frame.md` amendment 46): the counts kept beside the tracks
+    /// let it go, the tracks that waited on it wait no more, its table of commands closes, its
+    /// list of returns goes to the next lot of service, its slots of graph are given back, its
+    /// place is free, the board says it gone, node S2 of the next lot of the main track takes its
+    /// values out of the registry, and the facade is told. Its world, its graphs and its rings
+    /// are let go on a worker of the background, the graphs before the world; the thread of the
+    /// conductor only moves them. Off the steady state.
+    fn remove_track(
+        &mut self,
+        scheduler: &Scheduler,
+        services: &mut dyn ServiceSource,
+        place: usize,
+    ) {
+        let (Ok(raw), Some(mut entry)) = (
+            u16::try_from(place),
+            self.entries.get_mut(place).and_then(Option::take),
+        ) else {
+            return;
+        };
+        let track = TrackId::from_raw(raw);
+        self.removing = self.removing.saturating_sub(1);
+        wait_on(&mut entry, &mut self.waiting, None);
+        release_waiting_on(&mut self.entries, &mut self.waiting, track);
+        block(&mut entry, &mut self.blocked, Blocked::No);
+        if entry.clock_fresh {
+            self.clock_fresh = self.clock_fresh.saturating_sub(1);
+        }
+        if entry.costs_seen != self.costs_measure {
+            self.costs_owed = self.costs_owed.saturating_sub(1);
+        }
+        if let Some(lot) = track_lot(&mut entry.carrier) {
+            // Its calls are refused from now on; those it holds are answered with its world, off
+            // this thread (`Departed`). A table found already closed in its generation is said:
+            // nothing else closes it.
+            if lot.boundary.is_open() && !lot.boundary.refuse_calls(track) {
+                t3dd_journal::journal!(
+                    warn,
+                    "frame",
+                    "the table of the commands of the track {} removed was not open in its generation",
+                    track
+                );
+            }
+            // Its list of returns goes as a stage's does (`detach_stage`): what it holds to the
+            // next lot of service, and a spare one less.
+            count_change(&mut self.returns_over_half, lot.returns.over_half(), false);
+            if !lot.returns.is_empty() {
+                let returns = core::mem::replace(&mut lot.returns, SettingsReturns::new(0));
+                self.gathered_returns.push(returns);
+                self.drop_a_spare();
+            }
+        }
+        self.drop_a_spare();
+        // Its graphs leave their slots, which go back to the scheduler at once, unless the
+        // scheduler says a slot busy an instant (a worker that ended its last run may still hold
+        // it): that slot is given back at a later cycle (`graphs_to_release`). The graph of steps
+        // and of service, and the one kept for a mode, in places of their own; the other graphs,
+        // rare, in the list made when the track was added (`TrackEntry::leaving`).
+        let mut graphs = [None, None];
+        // The room of its other graphs, made when it was added: nothing allocated here.
+        let mut more = core::mem::take(&mut entry.leaving);
+        for (rank, slot) in entry.slots.all().enumerate() {
+            match scheduler.clear_graph(slot) {
+                Ok(graph) => {
+                    match graphs.get_mut(rank) {
+                        Some(place) => *place = graph,
+                        None => more.extend(graph),
+                    }
+                    if scheduler.release_graph_slot(slot).is_err() {
+                        self.graphs_to_release.push(slot);
+                    }
+                }
+                Err(_) => self.graphs_to_release.push(slot),
+            }
+        }
+        let [step, service] = graphs;
+        let kept = entry.step_kept.take();
+        // Its group, if any, is dissolved; the tracks awake are counted again this cycle. Its
+        // place is free at once: what it leaves acts later only in its own generation of the
+        // table of commands (`TrackCommands`), never on a track born at its place.
+        let _gone = self.tracks.remove(track);
+        self.removed.push(track);
+        self.touched.track(track);
+        self.lockstep_recount = true;
+        self.period_stale = true;
+        self.rest.recount();
+        let departed = Departed {
+            step,
+            service,
+            kept,
+            more,
+            entry,
+        };
+        if let Err(refused) = scheduler.spawn_boxed(
+            Band::Service,
+            TaskTraits::default(),
+            Box::new(move |_context| drop(departed)),
+        ) {
+            // The world fell with the task refused, here, its calls answered: said, never hidden.
+            t3dd_journal::journal!(
+                warn,
+                "frame",
+                "the world of the track {} removed was let go, and its calls answered, on the conductor: the background refused it ({})",
+                track,
+                refused.code().as_str()
+            );
+        }
+        services.track_removed(track);
     }
 
     /// Whether `track` is at home: no lot in flight, its input here.
@@ -4298,11 +4548,12 @@ impl FrameConductor {
             costs_stale,
             refused,
             returns_half,
+            tracks,
         } = self.main_reasons;
         t3dd_journal::journal!(
             warn,
             "frame",
-            "a lot of service of the main track did nothing: launched for the demand of bits {}, the deadline of {}, rings or clocks reloaded {}, asked by a lot {}, a retry due {}, costs to give {}, entries refused {}, returns over half {}; the next ones that do nothing are counted in service_lots_idle",
+            "a lot of service of the main track did nothing: launched for the demand of bits {}, the deadline of {}, rings or clocks reloaded {}, asked by a lot {}, a retry due {}, costs to give {}, entries refused {}, returns over half {}, tracks born or removed {}; the next ones that do nothing are counted in service_lots_idle",
             demand.bits(),
             due.unwrap_or("none"),
             reloaded,
@@ -4310,7 +4561,8 @@ impl FrameConductor {
             retry,
             costs_stale,
             refused,
-            returns_half
+            returns_half,
+            tracks
         );
     }
 
@@ -4886,8 +5138,11 @@ impl FrameConductor {
                     .is_some_and(|load| load.global.is_some() && load.settings.is_some());
             // At home: no lot in flight, its input here; what the loop and its lot of steps read
             // of its entry and of its input, read in one search and one look at the input.
+            // A track whose removal was accepted launches nothing more.
             let Some((costs_seen, retry_at, home, global)) = entry_in(&mut self.entries, track)
-                .filter(|entry| entry.flight.is_none() && entry.carrier.is_some())
+                .filter(|entry| {
+                    entry.flight.is_none() && entry.carrier.is_some() && !entry.removing
+                })
                 .map(|entry| {
                     let lot = track_lot(&mut entry.carrier);
                     let global = reads_global
@@ -4932,7 +5187,9 @@ impl FrameConductor {
                     .main_load
                     .as_deref()
                     .is_some_and(|load| !load.entries.is_empty());
-                let other = !demand.is_empty() || wants || due || refused;
+                // Tracks removed whose values the registry still holds: node S2 takes them out.
+                let removed = !self.removed.is_empty();
+                let other = !demand.is_empty() || wants || due || refused || removed;
                 // Looked at only when no other reason launches the lot, and said in the journal
                 // only when it is the one reason.
                 let returns_half = !other && self.returns_over_half_at_home();
@@ -4949,6 +5206,7 @@ impl FrameConductor {
                         costs_stale,
                         refused,
                         returns_half,
+                        tracks: removed || demand.contains(ServiceDemand::TRACKS),
                         ..self.main_reasons_of(demand, due, now)
                     };
                 }
@@ -5105,9 +5363,17 @@ impl FrameConductor {
                 }
             }
         }
+        let accepted = if is_main {
+            self.accept_removals(&mut bundle, main.as_deref_mut())
+        } else {
+            0
+        };
         let costs = self.costs;
         let measure = self.costs_measure;
+        // `at_home` found its entry and its input above; were either gone, what the facade lent
+        // goes back to it, and the main state to the conductor: never dropped.
         let Some(entry) = entry_in(&mut self.entries, track) else {
+            self.hand_back_lent(services, Some(bundle), main);
             return;
         };
         // The measure in force, costs or none, not taken yet by the world.
@@ -5126,41 +5392,40 @@ impl FrameConductor {
         }
         let slot = entry.slots.service;
         let Some(mut carrier) = entry.carrier.take() else {
+            self.hand_back_lent(services, Some(bundle), main);
             return;
         };
-        let mut plan = None;
-        let mut over_half = false;
-        if let Some(lot) = carrier.as_any_mut().downcast_mut::<TrackLot>() {
-            over_half = lot.returns.over_half();
-            lot.prepare(LotKind::Service, true);
-            lot.service.progress = 0;
-            lot.wants_service = false;
-            lot.wait_retry = false;
-            lot.service.costs = (costs_due || !bundle.births.is_empty())
-                .then_some(costs)
-                .flatten();
-            lot.service.costs_due = costs_due;
-            lot.service.clock_reload = entry.clock_reload;
-            // A lot that trims, where memory given back returns to the system, carries the free
-            // slots of the track: node S5 gives back their room on the worker (`frame.md`
-            // amendment 21 point 5); and its nodes of the trim of the stores are present, the
-            // request of the world raised. In any other lot, nothing: the nodes of the stores
-            // stay absent, the scheduler ends them on the spot.
-            if demand.contains(ServiceDemand::TRIM) && lot.world.rules().facts.returns_to_system {
-                entry.begin_trim(lot);
-            }
-            lot.service.bundle = Some(bundle);
-            lot.service.main = main;
-            if let Some(sim) = self.tracks.get(track) {
-                lot.plan =
-                    LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step());
-            }
-            plan = Some(lot.plan);
-        }
-        let Some(plan) = plan else {
+        // An input that is no lot of a track takes nothing lent: it all goes back.
+        let Some(lot) = carrier.as_any_mut().downcast_mut::<TrackLot>() else {
             entry.carrier = Some(carrier);
+            self.hand_back_lent(services, Some(bundle), main);
             return;
         };
+        let over_half = lot.returns.over_half();
+        lot.prepare(LotKind::Service, true);
+        // A removal accepted as the lot leaves is something done (`note_progress`).
+        lot.service.progress = accepted;
+        lot.wants_service = false;
+        lot.wait_retry = false;
+        lot.service.costs = (costs_due || !bundle.births.is_empty())
+            .then_some(costs)
+            .flatten();
+        lot.service.costs_due = costs_due;
+        lot.service.clock_reload = entry.clock_reload;
+        // A lot that trims, where memory given back returns to the system, carries the free
+        // slots of the track: node S5 gives back their room on the worker (`frame.md`
+        // amendment 21 point 5); and its nodes of the trim of the stores are present, the
+        // request of the world raised. In any other lot, nothing: the nodes of the stores
+        // stay absent, the scheduler ends them on the spot.
+        if demand.contains(ServiceDemand::TRIM) && lot.world.rules().facts.returns_to_system {
+            entry.begin_trim(lot);
+        }
+        lot.service.bundle = Some(bundle);
+        lot.service.main = main;
+        if let Some(sim) = self.tracks.get(track) {
+            lot.plan = LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step());
+        }
+        let plan = lot.plan;
         // Left or refused, its counts change.
         self.touched.track(track);
         match self.attached.run_graph_owned(
@@ -5198,34 +5463,46 @@ impl FrameConductor {
                 entry.refused[LotKind::Service.rank()] += 1;
                 self.status.run_refused[LotKind::Service.rank()] += 1;
                 let mut input = refused.input;
+                let mut lent = (None, None);
                 if let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>() {
                     // Retried at the next cycle: the lot still waits.
                     lot.wants_service = true;
                     entry.end_trim(lot);
-                    if let Some(mut bundle) = lot.service.bundle.take() {
-                        // The places reserved for its births are free again.
-                        for birth in &mut bundle.births {
-                            if let Some(place) = birth.place.take() {
-                                self.tracks.release(place);
-                            }
-                        }
-                        services.give_back(bundle);
-                    }
-                    if let Some(mut load) = lot.service.main.take() {
-                        // What was said reloaded goes back to the conductor, which leaves it
-                        // with the next launch, first: the two lists take back their places.
-                        core::mem::swap(&mut self.reloaded, &mut load.reloaded);
-                        home_main_load(
-                            &mut self.main_load,
-                            &mut self.kept_service_hook,
-                            &mut self.kept_settings,
-                            load,
-                        );
-                    }
+                    lent = (lot.service.bundle.take(), lot.service.main.take());
                 }
                 entry.carrier = Some(input);
                 entry.retry_at = Some(retry_at(now, step, period));
+                self.hand_back_lent(services, lent.0, lent.1);
             }
+        }
+    }
+
+    /// A lot of service that does not leave gives back what it was lent: the places reserved
+    /// for its births are free again, the facade takes back its bundle, and the main state
+    /// `main` comes home — what was said reloaded goes back to the conductor, which leaves it
+    /// with the next launch, first: the two lists take back their places.
+    fn hand_back_lent(
+        &mut self,
+        services: &mut dyn ServiceSource,
+        bundle: Option<ServiceBundle>,
+        main: Option<Box<MainServiceLoad>>,
+    ) {
+        if let Some(mut bundle) = bundle {
+            for birth in &mut bundle.births {
+                if let Some(place) = birth.place.take() {
+                    self.tracks.release(place);
+                }
+            }
+            services.give_back(bundle);
+        }
+        if let Some(mut load) = main {
+            core::mem::swap(&mut self.reloaded, &mut load.reloaded);
+            home_main_load(
+                &mut self.main_load,
+                &mut self.kept_service_hook,
+                &mut self.kept_settings,
+                load,
+            );
         }
     }
 

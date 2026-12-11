@@ -169,7 +169,25 @@ pub(crate) struct TrackInbound {
     /// The places `inbound` was made with, at the first opening of the place, written once:
     /// a track opened again keeps its queue, and the tables it sizes follow these places.
     pub(crate) places: NonZeroUsize,
-    pub(crate) open: AtomicBool,
+    /// The state of the table of the track at this place, in one word: its generation, shifted
+    /// by one, and whether it is open, the lowest bit (`generation << 1 | open`). The generation
+    /// is one more at each opening (`open_inbound`), never back; the first opening is 1, so 0 is
+    /// a generation no table ever has. One word, so that the generation and the state are read,
+    /// and changed, in one step: a closing made later in the name of a track closes only its own
+    /// generation, by one exchange (`close_in_generation`), never a track born at the same place
+    /// since — as the key of a slot map (https://docs.rs/slotmap/1.0.3). On 63 bits the
+    /// generation never wraps: a place opened a billion times a second would take nearly three
+    /// centuries to.
+    pub(crate) state: AtomicU64,
+    /// How many emptyings of the queue in the name of a closed table are under way
+    /// (`Registry::answer_left`): raised before each looks at the table, lowered after it.
+    /// While the table is open, its boundary is the one consumer of the queue (the stop of the
+    /// host, the order of the calls of a source): an emptying never pops once a later generation
+    /// opens. With `opening`, the two sides of that exclusion (`open_inbound`).
+    pub(crate) answering: AtomicU32,
+    /// Up while an opening empties the queue before it opens the next generation: an emptying
+    /// that sees it leaves the queue to the opening.
+    pub(crate) opening: AtomicBool,
     pub(crate) players: PublishedPlayers,
     pub(crate) gestures: crate::boundary::PublishedGestures,
     pub(crate) next_tick: AtomicU64,
@@ -229,6 +247,40 @@ pub(crate) struct TrackInbound {
     /// of the session, never by a frame.
     pub(crate) record:
         std::sync::Mutex<Option<t3dd_collections::RingReader<crate::record::CallRecordEntry>>>,
+}
+
+/// Fixed (format): the bit of `TrackInbound::state` that says the table open.
+pub(crate) const TABLE_OPEN: u64 = 1;
+
+/// The generation a word of `TrackInbound::state` holds.
+#[inline]
+pub(crate) const fn generation_of(state: u64) -> u64 {
+    state >> 1
+}
+
+/// Whether a word of `TrackInbound::state` says the table open.
+#[inline]
+pub(crate) const fn is_open(state: u64) -> bool {
+    state & TABLE_OPEN != 0
+}
+
+/// The word of `TrackInbound::state` of the generation `generation`, open or closed.
+#[inline]
+pub(crate) const fn state_of(generation: u64, open: bool) -> u64 {
+    generation << 1 | if open { TABLE_OPEN } else { 0 }
+}
+
+impl TrackInbound {
+    /// The state of the table, its generation and whether it is open, in one acquired read: what
+    /// was published with it is seen.
+    pub(crate) fn state(&self) -> u64 {
+        self.state.load(Ordering::Acquire)
+    }
+
+    /// The generation of the table of the track at this place.
+    pub(crate) fn generation(&self) -> u64 {
+        generation_of(self.state())
+    }
 }
 
 /// Counters of the registry, read by `command.status`.
@@ -1785,11 +1837,42 @@ impl Registry {
         self.time_bases.iter().map(|base| base.as_ref())
     }
 
+    /// Gives the job of `envelope` the generation of the table of its track it belongs to, never
+    /// 0, by who started it (`docs/design/core.md` amendment 59 point 14). A call the track itself
+    /// admitted carries the generation it was admitted in (`deposit`): its job keeps it, and is
+    /// refused — false — when the table is no longer open in it, so that a job the track removed
+    /// started is never ended by a track born at its place. A call from elsewhere — a person, a
+    /// script, an agent, another track — carries none: its job takes the generation open now, or,
+    /// the table not open, the next one to open, so that a job may aim at a track not yet born.
+    pub(crate) fn job_generation_given(&self, envelope: &mut Envelope) -> bool {
+        let state = self
+            .tracks
+            .get(usize::from(envelope.track.to_raw()))
+            .map_or(state_of(0, false), TrackInbound::state);
+        match envelope.generation {
+            0 => {
+                envelope.generation = if is_open(state) {
+                    generation_of(state)
+                } else {
+                    generation_of(state).saturating_add(1)
+                };
+                true
+            }
+            admitted => state == state_of(admitted, true),
+        }
+    }
+
     /// The inbound side of a track, when it is open.
     pub(crate) fn track(&self, track: TrackId) -> Option<&TrackInbound> {
-        self.tracks
-            .get(usize::from(track.to_raw()))
-            .filter(|inbound| inbound.open.load(Ordering::Acquire))
+        self.track_open(track).map(|(inbound, _)| inbound)
+    }
+
+    /// The inbound side of a track, when it is open, with the state it was found open in, read
+    /// once: the generation a call admitted then belongs to (`deposit`).
+    pub(crate) fn track_open(&self, track: TrackId) -> Option<(&TrackInbound, u64)> {
+        let inbound = self.tracks.get(usize::from(track.to_raw()))?;
+        let state = inbound.state();
+        is_open(state).then_some((inbound, state))
     }
 
     /// Opens the inbound side of a track, when it is born: its queue made of `places` at the
@@ -1812,7 +1895,9 @@ impl Registry {
             .get_or_init(usize::from(track.to_raw()), || TrackInbound {
                 inbound: BoundedQueue::new(places),
                 places,
-                open: AtomicBool::new(false),
+                state: AtomicU64::new(state_of(0, false)),
+                answering: AtomicU32::new(0),
+                opening: AtomicBool::new(false),
                 players: PublishedPlayers::new(limits.max_players),
                 gestures: crate::boundary::PublishedGestures::new(),
                 next_tick: AtomicU64::new(0),
@@ -1837,8 +1922,41 @@ impl Registry {
         // owes.
         inbound.wake_asked.store(false, Ordering::Relaxed);
         self.forget_room(inbound);
-        inbound.open.store(true, Ordering::Release);
-        Some(inbound)
+        // A table still open is closed first, in its own generation.
+        let state = inbound.state();
+        if is_open(state) {
+            let _closed = self.close_state(inbound, state);
+        }
+        // The calls left by the generation before answered under its own state, closed — never
+        // under a state of the next one, so that a job started meanwhile from elsewhere belongs
+        // to the generation this opening opens (`job_generation_given`). The opening raised
+        // first: an emptying that begins after it leaves the queue to it; one under way is
+        // waited for, helped by this one, so that no emptying pops once the next generation is
+        // open, its boundary then the one consumer of the queue. Why: the opening writes
+        // `opening` then reads `answering`; an emptying writes `answering` then reads `opening`
+        // and the state; all sequentially consistent, in one total order, so one at least sees
+        // the other (https://en.cppreference.com/w/cpp/atomic/memory_order, « Sequentially-
+        // consistent ordering »). The wait lasts one answer at most, at a birth, never in a
+        // frame.
+        let closed = inbound.state();
+        inbound.opening.store(true, Ordering::SeqCst);
+        let gone = crate::gate::track_closed(track);
+        loop {
+            self.empty_left(inbound, &gone);
+            if inbound.answering.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        // Then, in one exchange, from the generation closed to the next one, open: no state of
+        // the next generation is ever closed during an opening.
+        let next = state_of(generation_of(closed).saturating_add(1), true);
+        let opened = inbound
+            .state
+            .compare_exchange(closed, next, Ordering::SeqCst, Ordering::Relaxed)
+            .is_ok();
+        inbound.opening.store(false, Ordering::SeqCst);
+        opened.then_some(inbound)
     }
 
     /// The error of an unknown name: `module_absent` when a module of the directory owns

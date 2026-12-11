@@ -715,6 +715,14 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     );
     if family == Family::Service {
         super::scheduler::service_worker_provisioned(shared);
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        if !start.waited {
+            // Held by a test before its class while it asks (`Shared::service_held_before_class`).
+            super::wait_let_go(
+                shared.service_held_before_class.as_deref(),
+                &shared.stopping,
+            );
+        }
     }
     let (class_epoch, refused) = raised.unwrap_or_else(|| take_its_class(shared, &start));
     // The timer slack of the service saves energy on work nobody waits for: a waited worker
@@ -1378,15 +1386,10 @@ fn run_waited_turns(
     // step, a task of no band of an image.
     let mut after = None;
     #[cfg(test)]
-    if let Some(hold) = &shared.waited_test.hold_before_turns {
-        // A hold never let go ends at the bound of the waits of the tests: the worker then goes
-        // on, and the test that forgot it fails on what it reads, not here.
-        let let_go = tests::until(|| !hold.load(Ordering::Acquire));
-        debug_assert!(
-            let_go,
-            "a waited worker held before its turns was never let go"
-        );
-    }
+    super::wait_let_go(
+        shared.waited_test.hold_before_turns.as_deref(),
+        &shared.stopping,
+    );
     loop {
         #[cfg(test)]
         tests::engine_fault(shared);
@@ -1396,20 +1399,22 @@ fn run_waited_turns(
             // up during one. `SeqCst`: the write a post reads at P4 and a leave at its last look.
             shared.waited_free.fetch_add(1, Ordering::SeqCst);
             turns.waited_free = true;
-            // Come into its turns, at its first count among the free ones: counted once, then
-            // the start that waits for it is told (amendment 56).
-            if !turns.waited_entered {
-                turns.waited_entered = true;
-                shared.waited_entered.fetch_add(1, Ordering::AcqRel);
-                super::scheduler::wake_waiter(shared);
-            }
         }
         if ends_turn(shared, slot, place, after.take()) {
             break;
         }
         // The take gives its count back first (T1), and takes it again when it finds nothing.
         turns.waited_free = false;
-        if let Some(found) = take_as_waited(shared) {
+        let found = take_as_waited(shared);
+        // Come into its turns once its first take ended — counted free again when it found
+        // nothing, never in the instant of T1 —: counted once, then the start that waits for it
+        // is told (amendments 56 and 62).
+        if !turns.waited_entered {
+            turns.waited_entered = true;
+            shared.waited_entered.fetch_add(1, Ordering::AcqRel);
+            super::scheduler::wake_waiter(shared);
+        }
+        if let Some(found) = found {
             let pooled = found.task.pool_slot().is_some();
             run_found(shared, place, arena, stage, found);
             if pooled {
@@ -1846,14 +1851,13 @@ pub(super) mod tests {
     };
     use crate::queue::{Band, Shelf, TaskRef};
 
-    /// The bound of time of a test of the scheduler: past it, a wait fails instead of hanging.
-    const LIMIT: Duration = Duration::from_secs(60);
-    /// The pause between two looks of a wait: the test leaves the cores to what it waits for.
-    pub(crate) const POLL: Duration = Duration::from_millis(1);
-    /// The bound of a wait for a worker at `idle` — a task of service it plays, a search it
+    use crate::participant::test_waits::{POLL, until};
+    /// Fixed (test): the bound of a wait for a worker at `idle` — a task of service it plays, a search it
     /// makes —, which a loaded machine keeps off the cores past `LIMIT`: measured at 97 s at
     /// worst under 24 loops of `yes` (load 131 to 140, ten runs of
-    /// `a_refused_raise_is_said_once_and_counted`, two past 60 s), taken about three times.
+    /// `a_refused_raise_is_said_once_and_counted`, two past 60 s), taken about three times. Its
+    /// uses: that test, whose growth runs on a task of service at `idle`, and `hold_at_point`,
+    /// whose holds outlast every wait of a test (`ordonnanceur.md` amendment 62 point 8).
     pub(crate) const IDLE_TASK_BOUND: Duration = Duration::from_secs(300);
 
     static RELEASE: AtomicBool = AtomicBool::new(false);
@@ -1913,12 +1917,6 @@ pub(super) mod tests {
             !asked
         });
         held.store(false, Ordering::Release);
-    }
-
-    /// The one wait of the tests of the crate: until `done`, `POLL` between two looks — the
-    /// test leaves the cores to what it waits for — at most `LIMIT`: whether it came.
-    pub(crate) fn until(mut done: impl FnMut() -> bool) -> bool {
-        t3dd_base::test_support::until_within(LIMIT, POLL, &mut done)
     }
 
     /// A frame worker that leaves with work in its own queue hands it over: the work runs,
@@ -3574,7 +3572,7 @@ pub(super) mod tests {
 /// The waited workers (`ordonnanceur.md` amendment 42 point 13, tests (a) to (j), (m) to (r)):
 /// the steps of the jobs of the commands declared `interactive` run on them, at their class,
 /// within the cap of the blocking tasks and their budget; nobody is woken for nothing, and no
-/// step is ever left. Every wait is bounded by `tests::until`, never by a duration of the
+/// step is ever left. Every wait is bounded by `test_waits::until`, never by a duration of the
 /// clock.
 #[cfg(test)]
 mod waited_tests {
@@ -3585,10 +3583,10 @@ mod waited_tests {
     use t3dd_command::{JobPriority, JobStep};
     use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 
-    use super::tests::{POLL, until};
     use crate::counters::Counter;
     use crate::fixed::TaskTraits;
     use crate::job::{JobHandle, JobTraits, SteppedJob, SteppedJobState};
+    use crate::participant::test_waits::{POLL, until};
     use crate::participant::{
         Count, Family, Occupant, ParticipantSlot, Scheduler, SchedulerConfig, Shared, TaskContext,
         TaskError,
@@ -4268,8 +4266,9 @@ mod waited_tests {
     }
 
     /// Fixed (test): how late the waited worker of
-    /// `the_start_returns_once_its_waited_worker_is_in_its_turns` comes to its turns, far above a
-    /// start without the wait.
+    /// `the_start_returns_once_its_waited_worker_is_in_its_turns` comes to its turns, and that of
+    /// `the_start_returns_once_the_first_take_of_its_waited_worker_ended` ends its first take, far
+    /// above a start without the wait.
     const LATE_BIRTH: Duration = Duration::from_millis(30);
 
     /// (y) The start of the scheduler returns once its waited worker came into its turns
@@ -4279,6 +4278,23 @@ mod waited_tests {
     /// the start that waits only for what the workers of service keep — counted 0.
     #[test]
     fn the_start_returns_once_its_waited_worker_is_in_its_turns() -> Result<(), TaskError> {
+        // Read as `task.worker.list` gives it (`waited_entered`).
+        let entered = read_once_started_late(
+            &crate::participant::scheduler::WAITED_HELD_AT_BIRTH,
+            |scheduler| crate::diagnostics::workers_of(scheduler, None).waited_entered,
+        )?;
+        assert_eq!(entered, 1, "the waited worker not in its turns");
+        Ok(())
+    }
+
+    /// What `read` reads of a scheduler of one worker of service at `SERVICE_CLASS` and one
+    /// waited worker, at once when its start returned, with no wait of the test (0 when the
+    /// start failed): its waited worker held `LATE_BIRTH` by the hook `held_at_birth` gives the
+    /// thread that starts it, the bound of the start at its top.
+    fn read_once_started_late(
+        held_at_birth: &'static std::thread::LocalKey<core::cell::RefCell<Option<Arc<AtomicBool>>>>,
+        read: impl FnOnce(&Scheduler) -> u32,
+    ) -> Result<u32, TaskError> {
         let topology = CpuTopology::given_one_level(4)?;
         let mut config = SchedulerConfig::for_tests(0, 1);
         config.service_class = Some(SERVICE_CLASS);
@@ -4288,7 +4304,7 @@ mod waited_tests {
             *crate::commands::TaskServiceSettings::START_WAIT_MS_RANGE.end(),
         ));
         let hold = Arc::new(AtomicBool::new(true));
-        crate::participant::scheduler::WAITED_HELD_AT_BIRTH.set(Some(Arc::clone(&hold)));
+        held_at_birth.set(Some(Arc::clone(&hold)));
         let letting_go = {
             let hold = Arc::clone(&hold);
             std::thread::spawn(move || {
@@ -4297,31 +4313,52 @@ mod waited_tests {
             })
         };
         let started = Scheduler::start(&config, &topology);
-        crate::participant::scheduler::WAITED_HELD_AT_BIRTH.set(None);
-        // Read as `task.worker.list` gives it (`waited_entered`).
-        let entered = started.as_ref().map_or(0, |scheduler| {
-            crate::diagnostics::workers_of(scheduler, None).waited_entered
-        });
+        held_at_birth.set(None);
+        let value = started.as_ref().map_or(0, read);
         hold.store(false, Ordering::Release);
         let _ = letting_go.join();
         started?.stop();
-        assert_eq!(entered, 1, "the waited worker not in its turns");
+        Ok(value)
+    }
+
+    /// (z) The start of the scheduler returns once the first take of its waited worker ended,
+    /// that worker counted free again (amendment 62, which precises amendment 56 point 6 (b)): the
+    /// first waited work posted after the start finds it free, never in the instant its take has
+    /// its count given back (T1), when a post wakes a sleeper of service and an attached thread
+    /// that helps takes it. The waited worker held `LATE_BIRTH` in its takes, between T1 and T3,
+    /// as a loaded machine keeps it off the cores there; the count of the free waited workers read
+    /// at once, with no wait of the test. Fault seen failing: the start told at the first count
+    /// among the free ones, before that take — 0 free.
+    #[test]
+    fn the_start_returns_once_the_first_take_of_its_waited_worker_ended() -> Result<(), TaskError> {
+        let free = read_once_started_late(
+            &crate::participant::scheduler::WAITED_HELD_IN_TAKE_AT_BIRTH,
+            |scheduler| scheduler.shared.waited_free.load(Ordering::SeqCst),
+        )?;
+        assert_eq!(
+            free, 1,
+            "the waited worker not free once the start returned"
+        );
         Ok(())
     }
 
     /// (x) A worker of service awake never takes a waited token while a waited worker is free
     /// (amendment 56 point 3 (c), the rule of amendment 42 point 5 (c) kept): the waited worker
     /// counted free but held at its rest — as a worker the system has not yet put on a core —, the
-    /// one worker of service posed `idle`, two blocking waited tasks posted, then a task of the
-    /// band `Deferred`, which a worker of service looks at only after the waited steps: once it
-    /// ran there, the worker of service searched past the waited tokens and left them. Fault seen
-    /// failing: a worker of service that takes the waited tokens beyond the free waited workers —
-    /// it plays them at `idle`, and holds a place of the cap there.
+    /// one worker of service at `SERVICE_CLASS`, below the waited class, two blocking waited tasks
+    /// posted, then a task of the band `Deferred`, which a worker of service looks at only after
+    /// the waited steps: once it ran there, the worker of service searched past the waited tokens
+    /// and left them. Fault seen failing: a worker of service that takes the waited tokens beyond
+    /// the free waited workers — it plays them at its low class, and holds a place of the cap
+    /// there. Never `idle` (amendment 62): under a load of 200 to 260, the one worker of service
+    /// posed `idle` stayed runnable in its pose of class from its birth, never on a core, past
+    /// `IDLE_TASK_BOUND` — the rule is the same for every class below the waited one. A failure
+    /// says the state of the worker of service: `running` with no search is a machine that keeps
+    /// it off the cores, `asleep` a wake lost.
     #[test]
     fn a_worker_of_service_leaves_the_waited_tokens_to_a_free_waited_worker()
     -> Result<(), TaskError> {
         let (scheduler, _, _) = waited_scheduler(1, |config| {
-            config.service_class = Some(ThreadClass::Idle);
             config.max_blocking = Count::Set(3);
         })?;
         let Some(place) = waited_place(&scheduler) else {
@@ -4348,18 +4385,28 @@ mod waited_tests {
             TaskTraits::default(),
             noting("test.after", &log),
         )?;
-        // The worker of service at `idle` searches when a loaded machine gives it a core.
-        let searched =
-            t3dd_base::test_support::until_within(super::tests::IDLE_TASK_BOUND, POLL, &mut || {
-                roles(&log, "test.after") == ["service"]
-            });
+        let searched = until(|| roles(&log, "test.after") == ["service"]);
+        // Read only on a failure, before the hold is let go.
+        let service: Vec<(String, String)> = if searched {
+            Vec::new()
+        } else {
+            crate::diagnostics::workers_of(&scheduler, None)
+                .workers
+                .into_iter()
+                .filter(|worker| worker.role == "service")
+                .map(|worker| (worker.state, worker.read_back))
+                .collect()
+        };
         let taken_meanwhile = roles(&log, "test.waited");
         slot.state.hold_at_rest.store(false, Ordering::Release);
         assert!(
             held_free,
             "the waited worker never came to its rest, counted free"
         );
-        assert!(searched, "the worker of service never searched");
+        assert!(
+            searched,
+            "the worker of service never searched; its state and class: {service:?}"
+        );
         assert!(
             taken_meanwhile.is_empty(),
             "taken while the waited worker was free: {taken_meanwhile:?}"

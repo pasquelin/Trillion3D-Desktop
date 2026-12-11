@@ -15,6 +15,8 @@ mod rest;
 pub(crate) use rest::gone_at_rest;
 mod scheduler;
 mod take;
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+mod test_waits;
 mod throttle;
 mod worker;
 
@@ -57,15 +59,22 @@ pub(crate) use post::{
 pub(crate) use scheduler::{CALIBRATION_WORKERS_LEAST, close_frame_run, timekeeper_ended};
 pub(crate) use take::Seeker;
 pub(crate) use take::{SleeperWork, release_blocking_place, sleeper_work};
+#[cfg(test)]
+pub(crate) use test_waits::until;
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub(crate) use test_waits::wait_let_go;
 pub(crate) use throttle::Throttle;
 #[cfg(test)]
 pub(crate) use throttle::{NO_MEASURE, epoch_to_close};
 #[cfg(test)]
-pub(crate) use worker::tests::{hold_at_point, until};
+pub(crate) use worker::tests::hold_at_point;
 pub(crate) use worker::{WAITED_ROLE, unpark_participant};
 // Read only by the aids of the tests, which name a worker by its thread.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub(crate) use worker::WORKER_THREAD_PREFIX;
+// Given only by the aids of the tests (`start_with_service_held_before_its_class`).
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub(crate) use scheduler::SERVICE_HELD_BEFORE_CLASS_AT_BIRTH;
 pub(crate) use worker::{in_task_zone, run_pooled};
 
 use crate::atomics::{AtomicWord, Atomics, Backoff, Hardware};
@@ -938,9 +947,9 @@ pub(crate) struct Shared {
     /// jobs of priority `Interactive`, the tasks posted `TaskTraits::waited`) goes to the shelf
     /// of the waited steps only while one is (amendment 42 point 5 (f), amendment 51).
     pub(crate) waited_live: AtomicU32,
-    /// The waited workers that came into their turns, counted once each at their first count
-    /// among the free ones and never taken back: what the start waits for (amendment 56), a
-    /// count that only grows, whatever they take after.
+    /// The waited workers that came into their turns, counted once each when their first take
+    /// ended — counted free again when it found nothing — and never taken back: what the start
+    /// waits for (amendments 56 and 62), a count that only grows, whatever they take after.
     pub(crate) waited_entered: AtomicU32,
     /// Why no waited worker runs (`WaitedAbsence`, by its stored value).
     pub(crate) waited_absence: AtomicU8,
@@ -965,6 +974,12 @@ pub(crate) struct Shared {
     /// Tests only: the latches and the counts of the waited workers.
     #[cfg(test)]
     pub(crate) waited_test: WaitedTestHooks,
+    /// Tests only, of this crate and of the crates that start a scheduler: the hold a test gives
+    /// the thread that starts its scheduler, which that scheduler's workers of service, waited
+    /// ones aside, wait on once they made what they keep, before they pose their class — never
+    /// out of their birth, they search nothing while it is set (`ordonnanceur.md` amendment 62).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) service_held_before_class: Option<std::sync::Arc<AtomicBool>>,
     /// Tests only: the refusal of a class by the system, forced (amendment 55).
     #[cfg(test)]
     pub(crate) class_test: ClassTestHooks,
@@ -1234,6 +1249,10 @@ pub(crate) struct WaitedTestHooks {
     /// A waited worker is held before its first count among the free ones while this is set,
     /// given by the thread that starts the scheduler (`WAITED_HELD_AT_BIRTH`, test (y)).
     pub(crate) hold_before_turns: Option<std::sync::Arc<AtomicBool>>,
+    /// A waited worker is held between its count given back (T1) and its take (T3), in each of
+    /// its takes while this is set, given by the thread that starts the scheduler
+    /// (`WAITED_HELD_IN_TAKE_AT_BIRTH`, test (z), which lets it go after its first take).
+    pub(crate) hold_in_take_given: Option<std::sync::Arc<AtomicBool>>,
 }
 
 /// Tests only: the system's answer to a pose of a class, forced (amendment 55), as Linux gives

@@ -147,6 +147,10 @@ pub struct Envelope {
     pub error: Option<CommandError>,
     /// The track.
     pub track: TrackId,
+    /// The generation of the table of the track the call entered by (`TrackInbound::generation`),
+    /// written as it enters its queue; 0 for a call that never entered one. The end of a job it
+    /// started is applied only by the same generation of its track.
+    pub(crate) generation: u64,
     /// The step before which it was applied.
     pub applied_at_tick: Option<TickIndex>,
     /// The stamp of a game action.
@@ -312,6 +316,7 @@ impl Envelope {
             result: None,
             error: None,
             track,
+            generation: 0,
             applied_at_tick: None,
             stamp: None,
             late_by: 0,
@@ -507,6 +512,7 @@ impl Envelope {
             result: self.result.take(),
             error: None,
             track: self.track,
+            generation: self.generation,
             applied_at_tick: None,
             stamp: self.stamp,
             late_by: 0,
@@ -577,6 +583,7 @@ impl Envelope {
             result,
             error: self.error.clone(),
             track: self.track,
+            generation: self.generation,
             applied_at_tick: self.applied_at_tick,
             stamp: self.stamp,
             late_by: self.late_by,

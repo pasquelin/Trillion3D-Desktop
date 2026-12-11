@@ -1832,9 +1832,9 @@ pub struct WorkerList {
     /// of `task.*` from a thread at `task.waited_class` or above (`waiting_for_a_higher_creator`,
     /// said even while one runs).
     pub waited_growth_waits: bool,
-    /// The waited workers that came into their turns since the start, each counted once in its
-    /// life, never taken back: what the start waits for, within `task.service.start_wait_ms`
-    /// (`ordonnanceur.md` amendment 56 point 6 (b)).
+    /// The waited workers that came into their turns since the start — once their first take
+    /// ended —, each counted once in its life, never taken back: what the start waits for, within
+    /// `task.service.start_wait_ms` (`ordonnanceur.md` amendment 56 point 6 (b), amendment 62).
     pub waited_entered: u32,
 }
 
