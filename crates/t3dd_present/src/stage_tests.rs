@@ -128,6 +128,13 @@ const HELD_CYCLES: u32 = 32;
 const STILL_CYCLES: u32 = 8;
 /// Fixed (test): the resizes timed, the card free then held: the quickest of each compared.
 const RESIZES: u32 = 4;
+/// Fixed (test): the first resizes timed with an image in flight the card never reaches, one per
+/// image held: the quickest compared, as the quickest of the others. The least of repeated times
+/// is the one a loaded machine does not lengthen (the note of `timeit` in the library of Python;
+/// Chen and Revels, « Robust benchmarking in noisy environments », 2016): a single time, lengthened
+/// by the other work of the machine, failed the test once in a few hundred runs at a load of a
+/// hundred, the code right. Even, so that the window ends at its first size.
+const FIRST_RESIZES: u32 = 4;
 /// Fixed (test): the size a window is resized to.
 const RESIZED: [u32; crate::PAIR] = [96, 72];
 /// Fixed (test): the size a window is resized to while the card is held.
@@ -1262,24 +1269,34 @@ fn resize_never_waits_for_gpu_idle() {
     let free = bench.resizes(window, &shared, RESIZED);
     let quickest_free = free.iter().min().copied().unwrap_or_default();
     let slowest_free = free.iter().max().copied().unwrap_or_default();
-    bench.hold_the_card(true);
-    // One image presented that the card never reaches: in flight when the window is resized.
-    let before = OutputCounters::read(&shared.counters.presented);
-    assert!(
-        bench.presented(window, before + 1),
-        "an image in flight on the card held"
-    );
     let device = bench.device();
+    let mut firsts = Vec::new();
+    for round in 0..FIRST_RESIZES {
+        bench.hold_the_card(true);
+        // One image presented that the card never reaches: in flight when the window is resized.
+        let before = OutputCounters::read(&shared.counters.presented);
+        assert!(
+            bench.presented(window, before + 1),
+            "an image in flight on the card held"
+        );
+        let to = if round % 2 == 0 { RESIZED_HELD } else { SIZE };
+        firsts.push(bench.timed_resize(window, &shared, to));
+        // The card held through the last round and the resizes after it.
+        if round + 1 < FIRST_RESIZES {
+            bench.hold_the_card(false);
+        }
+    }
+    // The card held since the last image in flight: what it reached then.
     let completed = device
         .upgrade()
         .map(|device| device.completed(QueueRole::Main));
-    // The first resize, the image in flight never reached: bounded on its own, never hidden
+    // The first resize after an image in flight never reached: bounded on its own, never hidden
     // among quicker ones.
     let period = bench.period_time();
-    let first = bench.timed_resize(window, &shared, RESIZED_HELD);
+    let first = firsts.iter().min().copied().unwrap_or_default();
     assert!(
         first < slowest_free + period,
-        "the first resize took {first:?} the card held, {slowest_free:?} at most the card free"
+        "the first resize took {first:?} at least the card held, {slowest_free:?} at most the card free"
     );
     let held = bench
         .resizes(window, &shared, RESIZED)
