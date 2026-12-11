@@ -207,7 +207,7 @@ fn relay_error_output(from: impl Read) -> Vec<String> {
 
 impl PrepReading {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        bench_runner::read_before(&self.settings)
+        bench_runner::read_before(&self.settings, "the settings")
     }
 
     /// Runs one launch of the timed program, for `readers` readers; its summary. What the program
@@ -259,10 +259,6 @@ impl Bench for PrepReading {
 
     fn default_output(&self) -> &'static str {
         OUTPUT.get()
-    }
-
-    fn launch(&self) -> &'static str {
-        "cargo run --locked --manifest-path bench/prep-reglages-lecture/Cargo.toml --target-dir target/bench/prep-reglages-lecture --"
     }
 
     fn manifest_dir(&self) -> &'static str {
@@ -330,7 +326,7 @@ impl Bench for PrepReading {
 mod tests {
     use super::*;
     use bench_runner::PINNED_RELEASE;
-    use bench_runner::test_support::{cpu_level, pinned_profile_mismatch};
+    use bench_runner::test_support::{aarch64_level, pinned_profile_mismatch};
 
     #[test]
     fn the_pinned_profile_is_the_one_of_the_timed_program() {
@@ -345,7 +341,7 @@ mod tests {
     /// (the level of the line, `bench_runner::release_build_args`).
     #[test]
     fn the_build_line_is_made_in_the_folder_of_the_timed_program() {
-        let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
+        let m2 = aarch64_level("apple-m2", &["neon"]);
         assert!(
             TIMED_BUILD
                 .replay(&m2)

@@ -210,15 +210,11 @@ fn base_words(bench: &str) -> Vec<String> {
 }
 
 /// How the tool launches the bench `bench`, from the root of the repository, before the words of
-/// the bench: the line each bench writes as its own record of how it is launched (the
-/// `launch()` of its program), which `dev.bench.check` holds it to.
+/// the bench: `bench_runner::launch_line`, the one writing of the line, which a bench writes in
+/// its result through `Bench::launch` ([`base_words`] are the words the tool runs, which a test
+/// holds equal to it).
 pub fn launch_text(bench: &str) -> String {
-    let mut line = process::CARGO_PROGRAM.to_owned();
-    for word in base_words(bench) {
-        line.push(' ');
-        line.push_str(&word);
-    }
-    line
+    bench_runner::launch_line(bench)
 }
 
 /// The launch of a bench: the words that follow Cargo, from the root of the repository, and the
@@ -823,9 +819,18 @@ mod tests {
         Ok(())
     }
 
-    /// The launch the tool writes for a bench is the one the benches write for themselves.
+    /// The launch a bench writes in its result (`bench_runner::launch_line`, `Bench::launch`) is
+    /// the one the tool runs: Cargo and the words `dev.bench.run` gives it.
     #[test]
     fn the_launch_of_a_bench_is_the_tool_s() {
+        for bench in ["prep-ecs", "tiny"] {
+            let mut ran = process::CARGO_PROGRAM.to_owned();
+            for word in base_words(bench) {
+                ran.push(' ');
+                ran.push_str(&word);
+            }
+            assert_eq!(launch_text(bench), ran);
+        }
         assert_eq!(
             launch_text("prep-ecs"),
             "cargo run --locked --manifest-path bench/prep-ecs/Cargo.toml --target-dir \

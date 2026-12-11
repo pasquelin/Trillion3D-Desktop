@@ -36,6 +36,12 @@ pub fn aarch64_level(level: &str, features: &[&str]) -> CpuLevel {
     cpu_level("aarch64-apple-darwin", level, "aarch64", features)
 }
 
+/// A level `level` of an x86-64 Linux host, with `features` ([`cpu_level`]): what a test gives to
+/// see that a build is made for the host read, never for the host of the machine of measure.
+pub fn x86_64_level(level: &str, features: &[&str]) -> CpuLevel {
+    cpu_level("x86_64-unknown-linux-gnu", level, "x86_64", features)
+}
+
 /// What a measured program says of its build (`--describe`): its architecture `arch`, the
 /// features `names`, those in `on` on, and its debug assertions `debug`.
 pub fn described(arch: &str, names: &[&str], on: &[&str], debug: bool) -> Value {

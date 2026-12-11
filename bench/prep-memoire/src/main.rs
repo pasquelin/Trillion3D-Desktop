@@ -31,9 +31,9 @@
 mod bucket;
 
 use bench_runner::{
-    Bench, CheckedBuild, Context, CpuLevel, Gap, PINNED_RELEASE, SplitMix64, Stop, hide_personal,
-    named_level, noise_gap, noise_rule_text_with_the_clock, noise_threshold, quantile,
-    setting_text, text_in,
+    Bench, CheckedBuild, Context, CpuLevel, Gap, PINNED_RELEASE, Replays, SplitMix64, Stop,
+    hide_personal, named_level, noise_gap, noise_rule_text_with_the_clock, noise_threshold,
+    quantile, setting_text, text_in,
 };
 use bucket::bucket_value;
 use serde_json::{Map, Value, json};
@@ -728,7 +728,7 @@ struct PrepMemoire {
     toolchain: Value,
     described: Map<String, Value>,
     /// Each variant built, by name, and its build as a line that runs again from the root.
-    replays: Map<String, Value>,
+    replays: Replays,
 }
 
 fn main() -> ExitCode {
@@ -737,7 +737,7 @@ fn main() -> ExitCode {
 
 impl PrepMemoire {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params)
+        bench_runner::read_before(&self.params, "the settings")
     }
 }
 
@@ -777,13 +777,11 @@ fn read_setting(
                 s.variable, &text, s.least
             )?)
         }
-        (SettingDefault::Ordered(_), Some(text)) => {
-            json!(
-                text.split(',')
-                    .map(number)
-                    .collect::<Result<Vec<u64>, _>>()?
-            )
-        }
+        (SettingDefault::Ordered(_), Some(text)) => json!(
+            bench_runner::list_items(&text)
+                .map(number)
+                .collect::<Result<Vec<u64>, _>>()?
+        ),
         (SettingDefault::Text(d), None) => json!(d),
         (SettingDefault::Text(_), Some(text)) if !text.trim().is_empty() => json!(text.trim()),
         (SettingDefault::Text(_), Some(_)) => {
@@ -792,33 +790,19 @@ fn read_setting(
     })
 }
 
-/// A list of names among `known`, in the order of `known`; all of them when unset.
+/// A list of names among `known`, in the order of `known`; all of them when unset
+/// (`bench_runner::known_names_in`).
 fn read_names(
     lookup: &dyn Fn(&str) -> Result<Option<String>, Stop>,
     variable: &str,
     known: &[&'static str],
 ) -> Result<Vec<&'static str>, Stop> {
-    let Some(text) = lookup(variable)? else {
-        return Ok(known.to_vec());
-    };
-    let asked: Vec<&str> = text.split(',').map(str::trim).collect();
-    for name in &asked {
-        if !known.contains(name) {
-            return Err(Stop::Usage(format!(
-                "{variable}: unknown '{name}'; known: {}",
-                known.join(", ")
-            )));
-        }
-    }
-    let picked: Vec<&'static str> = known
+    let names = bench_runner::known_names_in(lookup, variable, known)?;
+    Ok(known
         .iter()
         .copied()
-        .filter(|k| asked.contains(k))
-        .collect();
-    if picked.is_empty() {
-        return Err(Stop::Usage(format!("{variable} names nothing")));
-    }
-    Ok(picked)
+        .filter(|k| names.iter().any(|n| n == k))
+        .collect())
 }
 
 /// The variables of the lists of names that the complements fix themselves: refused with them.
@@ -1209,13 +1193,7 @@ fn program(root: &Path, variant: &Variant) -> PathBuf {
 /// debug assertions (`CpuLevel::check_release_described`, DEC-148); its allocator; then the
 /// major version of mimalloc it runs, none for an allocator other than mimalloc.
 fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> Result<(), String> {
-    cpu.check_release_described(compiled)?;
-    if !bench_runner::describes(compiled, &json!({ "allocator": variant.name })) {
-        return Err(format!(
-            "its allocator is {}, not {}",
-            compiled["allocator"], variant.name
-        ));
-    }
+    cpu.check_release_with(compiled, &json!({ "allocator": variant.name }))?;
     let major = compiled["mimalloc_version"].as_u64().map(|v| v / 10_000);
     if major != variant.mimalloc_major.map(u64::from) {
         let said = |major: Option<u64>| {
@@ -1514,10 +1492,6 @@ impl Bench for PrepMemoire {
         self.params.as_ref().map_or(FIRST_OUTPUT, Params::output)
     }
 
-    fn launch(&self) -> &'static str {
-        "cargo run --locked --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --"
-    }
-
     fn manifest_dir(&self) -> &'static str {
         env!("CARGO_MANIFEST_DIR")
     }
@@ -1615,14 +1589,16 @@ impl Bench for PrepMemoire {
         // The level of the builds, read by the compiler on this machine, never assumed (its
         // `rustc -vV` is the toolchain's).
         let cpu = named_level(&kernels, CPU)?;
-        self.toolchain = json!({
-            "rustc": cpu.version,
-            "cargo": text_in(&kernels, "cargo", &["-V"]).map_err(Stop::Failed)?,
-            "cc": text_in(&kernels, "cc", &["--version"]).unwrap_or_else(|e| e),
+        let mut toolchain = bench_runner::toolchain(&kernels, &cpu.version)?;
+        if let Some(fields) = toolchain.as_object_mut() {
+            let version =
+                |program: &str| text_in(&kernels, program, &["--version"]).unwrap_or_else(|e| e);
+            fields.insert("cc".to_owned(), json!(version("cc")));
             // snmalloc is C++.
-            "c++": text_in(&kernels, "c++", &["--version"]).unwrap_or_else(|e| e),
-            "cmake": text_in(&kernels, "cmake", &["--version"]).unwrap_or_else(|e| e),
-        });
+            fields.insert("c++".to_owned(), json!(version("c++")));
+            fields.insert("cmake".to_owned(), json!(version("cmake")));
+        }
+        self.toolchain = toolchain;
 
         let p = self.params()?;
         let variants = p.variants.clone();
@@ -1642,20 +1618,18 @@ impl Bench for PrepMemoire {
             .collect();
         for variant in variants {
             eprintln!("prep-memoire: building {}", variant.name);
-            let args = build_args(variant, &cpu);
-            let compiled = CheckedBuild {
+            let built = CheckedBuild {
                 folder: &kernels,
-                args: &args,
+                from_root: Some(KERNELS),
+                args: &build_args(variant, &cpu),
                 log: &context.raw.join(format!("build-{}.log", variant.name)),
-                what: &format!("the build of {}", variant.name),
+                what: &cpu.build_named(&format!("the build of {}", variant.name)),
                 program: &program(root, variant),
                 describe: &["--describe", "--sizes", &sizes, "--sysctl", &sysctl],
             }
             .run(&|compiled| built_as_asked(&cpu, variant, compiled))?;
-            self.replays.insert(
-                variant.name.to_owned(),
-                json!(bench_runner::replay_in(KERNELS, args)),
-            );
+            self.replays.keep(variant.name, built.replay);
+            let compiled = built.compiled;
             // The bench gives no option of mimalloc to `--describe`, and refuses its caller's.
             if compiled["allocator_environment"] != json!({}) {
                 return Err(Stop::Failed(format!(
@@ -1811,13 +1785,13 @@ impl Bench for PrepMemoire {
             "environment_set_by_the_bench": exception,
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
-            "builds": p.variants.iter().map(|v| json!({
+            "builds": p.variants.iter().map(|v| Ok(json!({
                 "variant": v.name,
                 "feature": v.feature,
                 "parts": v.parts,
-                "build": self.replays.get(v.name),
+                "build": self.replays.line(v.name)?,
                 "described": self.described.get(v.name),
-            })).collect::<Vec<_>>(),
+            }))).collect::<Result<Vec<_>, Stop>>()?,
             "noise_rule": noise_rule(),
             "raw_samples": "every sample of every launch is in the raw folder of the run (bench/resultats/brut/prep-memoire/<date>/), one JSON per launch; this result holds their statistics",
             "launches": runs_log,

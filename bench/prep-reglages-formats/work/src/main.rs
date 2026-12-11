@@ -50,7 +50,7 @@ struct Settings {
 const SETTINGS: &str = "settings";
 
 fn read_settings(text: &str) -> Result<Settings, String> {
-    let settings: Value = serde_json::from_str(text).map_err(|e| format!("{SETTINGS}: {e}"))?;
+    let settings = bench_runner::settings_from_text(text, SETTINGS)?;
     let s = ParamsReader::from_source(&settings, SETTINGS);
     Ok(Settings {
         seed: s.whole("seed")?,

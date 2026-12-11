@@ -25,7 +25,7 @@ mod settings;
 #[path = "../timed/src/span.rs"]
 mod span;
 
-use bench_runner::{Bench, Context, Stop, TimedBuild, TimedProgram, VariantOutput, output_of};
+use bench_runner::{Bench, Context, Stop, TimedBuild, TimedProgram, VariantOutput};
 use serde_json::{Map, Value, json};
 use settings::Settings;
 use std::path::Path;
@@ -105,7 +105,7 @@ fn designed_not_measured_here(arch: &str, os: &str) -> Vec<Value> {
 
 impl PrepTime {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        bench_runner::read_before(&self.settings)
+        bench_runner::read_before(&self.settings, "the settings")
     }
 }
 
@@ -116,7 +116,7 @@ fn run_part(context: &Context, part: &str, params: &Value) -> Result<Value, Stop
         return Err(Stop::Failed(format!("unknown part '{part}'")));
     };
     eprintln!("prep-temps-rationnel: part {part}");
-    let printed = output_of(
+    let read = bench_runner::printed_json(
         TIMED_PROGRAM,
         Command::new(TIMED_BUILD.program_path(&context.root)).args([
             "--part",
@@ -124,9 +124,7 @@ fn run_part(context: &Context, part: &str, params: &Value) -> Result<Value, Stop
             "--params",
             &params.to_string(),
         ]),
-    )
-    .map_err(Stop::Failed)?;
-    let read = bench_runner::json_of(&format!("part {part}"), &printed)?;
+    )?;
     Ok(json!({
         "part": part,
         "result": read["result"],
@@ -141,10 +139,6 @@ impl Bench for PrepTime {
 
     fn default_output(&self) -> &'static str {
         OUTPUT.get()
-    }
-
-    fn launch(&self) -> &'static str {
-        "cargo run --locked --manifest-path bench/prep-temps-rationnel/Cargo.toml --target-dir target/bench/prep-temps-rationnel --"
     }
 
     fn manifest_dir(&self) -> &'static str {
@@ -207,7 +201,7 @@ impl Bench for PrepTime {
 mod tests {
     use super::*;
     use bench_runner::PINNED_RELEASE;
-    use bench_runner::test_support::{cpu_level, pinned_profile_mismatch};
+    use bench_runner::test_support::{aarch64_level, pinned_profile_mismatch};
 
     #[test]
     fn the_pinned_profile_is_the_one_of_the_timed_program() {
@@ -233,7 +227,7 @@ mod tests {
     /// (the level of the line, `bench_runner::release_build_args`).
     #[test]
     fn the_build_line_is_made_in_the_folder_of_the_timed_program() {
-        let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
+        let m2 = aarch64_level("apple-m2", &["neon"]);
         assert!(
             TIMED_BUILD
                 .replay(&m2)

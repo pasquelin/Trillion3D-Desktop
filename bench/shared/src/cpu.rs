@@ -92,7 +92,7 @@ pub struct AtLevel {
 /// toolchain is the bench's (`rustc --print cfg -C target-cpu=<level>`): the one read of a level
 /// by its name, for the machine's ([`machine_cpu`]) and for a level a bench is given. An error
 /// when the compiler cannot run, or says no architecture.
-pub fn at_level(folder: &Path, level: &str) -> Result<AtLevel, String> {
+pub(crate) fn at_level(folder: &Path, level: &str) -> Result<AtLevel, String> {
     read_at_level(folder, level).map(|(at, _)| at)
 }
 
@@ -177,8 +177,8 @@ pub fn machine_cpu(folder: &Path) -> Result<CpuLevel, String> {
 /// `rustc -vV` printed, the toolchain a result writes.
 pub fn named_level(folder: &Path, level: &str) -> Result<CpuLevel, Stop> {
     machine_cpu(folder)
-        .and_then(|machine| machine.named(folder, level))
-        .map_err(Stop::Failed)
+        .map_err(Stop::Failed)?
+        .named(folder, level)
 }
 
 impl CpuLevel {
@@ -215,19 +215,30 @@ impl CpuLevel {
     }
 
     /// The level `level` on this machine's host, as the compiler of `folder` gives its features
-    /// ([`at_level`]): the level a bench builds at when its question names one, built for the
-    /// host read ([`rustflags_config`](Self::rustflags_config)). Refused when the compiler does
-    /// not know it ([`level_refused`](Self::level_refused)); see [`at_named`](Self::at_named).
-    pub fn named(&self, folder: &Path, level: &str) -> Result<CpuLevel, String> {
+    /// ([`at_level`]; the machine's own level not read again): the level a bench builds at when
+    /// its question names one, built for the host read
+    /// ([`rustflags_config`](Self::rustflags_config)). Refused, a stop of usage, when the compiler
+    /// does not know it ([`level_refused`](Self::level_refused)) or when the machine lacks one of
+    /// its features ([`at_named`](Self::at_named)); a failure when the compiler cannot be read.
+    pub fn named(&self, folder: &Path, level: &str) -> Result<CpuLevel, Stop> {
         // `native` refused before the compiler runs: nothing it says would take it.
         if let Some(why) = self.level_refused(level, "") {
-            return Err(why);
+            return Err(Stop::Usage(why));
         }
-        let (at, said) = read_at_level(folder, level)?;
-        if let Some(why) = self.level_refused(level, &said) {
-            return Err(why);
-        }
-        self.at_named(level, at)
+        // The machine's own level, already read by its name: not read again.
+        let at = if level == self.level {
+            AtLevel {
+                arch: self.arch.clone(),
+                features: self.level_features.clone(),
+            }
+        } else {
+            let (at, said) = read_at_level(folder, level).map_err(Stop::Failed)?;
+            if let Some(why) = self.level_refused(level, &said) {
+                return Err(Stop::Usage(why));
+            }
+            at
+        };
+        self.at_named(level, at).map_err(Stop::Usage)
     }
 
     /// Why a bench may not name the level `level`, or `None`, `said` being what the compiler
@@ -346,6 +357,33 @@ impl CpuLevel {
     pub fn check_release_described(&self, described: &Value) -> Result<(), String> {
         self.check_described(described)?;
         check_no_debug_assertions(described)
+    }
+
+    /// [`check_release_described`](Self::check_release_described), then the `options` a bench
+    /// asks of its build (`{"simd": true}`, its allocator, its panic strategy): each held by the
+    /// description (`describes`), or refused, what the build says of them written. The one check
+    /// « level, release, options » of the benches.
+    pub fn check_release_with(&self, described: &Value, options: &Value) -> Result<(), String> {
+        self.check_release_described(described)?;
+        if crate::describes(described, options) {
+            return Ok(());
+        }
+        let said: serde_json::Map<String, Value> = options
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(key, _)| (key.clone(), described[key.as_str()].clone()))
+            .collect();
+        Err(format!(
+            "its options are not {options}: it says {}",
+            Value::Object(said)
+        ))
+    }
+
+    /// The build `what` at this level, as an error names it: `<what> (host <host>, level
+    /// <level>)`, the one writing of that name.
+    pub fn build_named(&self, what: &str) -> String {
+        format!("{what} (host {}, level {})", self.host, self.level)
     }
 
     /// Of the features a measured program describes (`target_features`), those `native` sets
@@ -920,14 +958,16 @@ mod tests {
         let Ok(read) = read else { return };
         let unknown = read.named(here, "t3dd-no-such-level");
         assert!(
-            unknown
-                .as_ref()
-                .is_err_and(|w| w.contains("'t3dd-no-such-level'") && w.contains(&read.host)),
+            unknown.as_ref().is_err_and(|w| matches!(w, Stop::Usage(_))
+                && w.message().contains("'t3dd-no-such-level'")
+                && w.message().contains(&read.host)),
             "{unknown:?}"
         );
         let alias = read.named(here, "native");
         assert!(
-            alias.as_ref().is_err_and(|w| w.contains("names no level")),
+            alias
+                .as_ref()
+                .is_err_and(|w| w.message().contains("names no level")),
             "{alias:?}"
         );
         let own = read.named(here, &read.level);

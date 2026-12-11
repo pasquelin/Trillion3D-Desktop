@@ -5,7 +5,7 @@
 
 use bench_runner::{
     CheckedBuild, Context, CpuLevel, Gap, PINNED_RELEASE, Stop, machine_cpu, mean,
-    noise_rule_text_with_the_clock, quantile, setting_text, text_in,
+    noise_rule_text_with_the_clock, quantile, setting_text,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -57,12 +57,7 @@ impl Level {
                 given: false,
             });
         };
-        let cpu = machine.named(root, &given).map_err(|why| {
-            Stop::Usage(format!(
-                "{CPU_SETTING}: {why}; or unset {CPU_SETTING} to build at the level read on this \
-                 machine"
-            ))
-        })?;
+        let cpu = machine.named(root, &given).map_err(given_level_stop)?;
         Ok(Self { cpu, given: true })
     }
 
@@ -76,6 +71,19 @@ impl Level {
             written["native_features_read_with"] = json!(GIVEN_FEATURES_READ_WITH);
         }
         written
+    }
+}
+
+/// The stop of a level given by [`CPU_SETTING`] that `CpuLevel::named` does not take, the
+/// setting named: a refusal stays one of usage (2), with the way out; a compiler that cannot be
+/// read stays a failure (1).
+fn given_level_stop(stop: Stop) -> Stop {
+    match stop {
+        Stop::Usage(why) => Stop::Usage(format!(
+            "{CPU_SETTING}: {why}; or unset {CPU_SETTING} to build at the level read on this \
+             machine"
+        )),
+        other => Stop::Failed(format!("{CPU_SETTING}: {}", other.message())),
     }
 }
 
@@ -160,22 +168,17 @@ impl Build {
     pub fn run(&self, context: &Context, level: &Level) -> Result<Value, Stop> {
         let counts = self.counts_allocations();
         eprintln!("building {}", self.name);
-        let args = self.args(level);
-        let described = CheckedBuild {
+        let built = CheckedBuild {
             folder: &context.root,
-            args: &args,
+            from_root: None,
+            args: &self.args(level),
             log: &context.raw.join(format!("build-{}.log", self.name)),
-            what: &format!(
-                "the build {} (host {}, level {})",
-                self.name, level.cpu.host, level.cpu.level
-            ),
+            what: &level.cpu.build_named(&format!("the build {}", self.name)),
             program: &self.program_path(&context.root),
             describe: &["describe"],
         }
         .run(&|described| built_as_asked(described, &level.cpu, counts))?;
-        Ok(
-            json!({ "name": self.name, "build": bench_runner::cargo_line(args), "described": described }),
-        )
+        Ok(json!({ "name": self.name, "build": built.replay, "described": built.compiled }))
     }
 }
 
@@ -186,19 +189,7 @@ impl Build {
 /// those of the level for one given by [`CPU_SETTING`]; one of them at least on); then, its
 /// own: no debug assertions; the allocations counted as asked.
 fn built_as_asked(described: &Value, cpu: &CpuLevel, counts: bool) -> Result<(), String> {
-    cpu.check_release_described(described)?;
-    if described["counts_allocations"].as_bool() != Some(counts) {
-        return Err(format!("allocations counted: not {counts} as asked"));
-    }
-    Ok(())
-}
-
-/// The toolchain, as `rustc -vV` and `cargo -V` say it, run in `folder`.
-pub fn toolchain(folder: &Path) -> Result<Value, Stop> {
-    Ok(json!({
-        "rustc": text_in(folder, "rustc", &["-vV"]).map_err(Stop::Failed)?,
-        "cargo": text_in(folder, "cargo", &["-V"]).map_err(Stop::Failed)?,
-    }))
+    cpu.check_release_with(described, &json!({ "counts_allocations": counts }))
 }
 
 /// The resolved version and licence of the packages named, in the graph of `manifest` with
@@ -679,7 +670,7 @@ fn list_from(
         return values;
     }
     let mut values: Vec<String> = Vec::new();
-    for value in text.split(',').map(str::trim) {
+    for value in bench_runner::list_items(text) {
         if value.is_empty() || (!allowed.is_empty() && !allowed.contains(&value)) {
             return Err(Stop::Usage(format!(
                 "{name}: '{value}' is not one of {}",
@@ -818,6 +809,23 @@ mod tests {
         let mut described = test_support::described(arch, &names, on, debug);
         described["counts_allocations"] = json!(counts);
         described
+    }
+
+    /// A level given by the setting and refused names the setting, and keeps its status: usage
+    /// for a refusal, failure for a compiler that cannot be read.
+    #[test]
+    fn a_given_level_refused_names_the_setting() {
+        let refused = given_level_stop(Stop::Usage("'x' is not a CPU level".to_owned()));
+        assert_eq!(refused.code(), bench_runner::EXIT_USAGE);
+        assert!(
+            refused
+                .message()
+                .starts_with(&format!("{CPU_SETTING}: 'x'"))
+        );
+        assert!(refused.message().contains(&format!("unset {CPU_SETTING}")));
+        let unread = given_level_stop(Stop::Failed("rustc: no".to_owned()));
+        assert_eq!(unread.code(), bench_runner::EXIT_FAILED);
+        assert_eq!(unread.message(), format!("{CPU_SETTING}: rustc: no"));
     }
 
     /// The level read on the machine is written as `bench_runner` writes it, read in the root;

@@ -82,9 +82,9 @@ mod derive;
 mod stats;
 
 use bench_runner::{
-    Bench, CheckedBuild, Context, CpuLevel, SplitMix64, Stop, bounded_real_setting,
-    bounded_reals_setting, named_level, pinned_release_stripped, recorded_versions, setting_text,
-    sorted_wholes_setting, text_in, whole_setting,
+    Bench, CheckedBuild, Context, CpuLevel, LIST_SEPARATOR, SplitMix64, Stop, bounded_real_setting,
+    bounded_reals_setting, named_level, names_given_in, pinned_release_stripped, recorded_versions,
+    setting_text, sorted_wholes_setting, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -234,19 +234,9 @@ impl Params {
 }
 
 fn read_params(trial: bool) -> Result<Params, Stop> {
-    let parts_text =
-        setting_text("T3DD_PREP_ECS_PARTS")?.unwrap_or_else(|| SECOND_ROUND_PARTS.to_owned());
-    let mut parts: Vec<String> = Vec::new();
-    for p in parts_text.split(',').map(str::trim) {
-        if !ALL_PARTS.split(',').any(|k| k == p) {
-            return Err(Stop::Usage(format!(
-                "T3DD_PREP_ECS_PARTS: unknown part '{p}'; known: {ALL_PARTS}"
-            )));
-        }
-        if !parts.iter().any(|q| q == p) {
-            parts.push(p.to_owned());
-        }
-    }
+    let known: Vec<&str> = ALL_PARTS.split(LIST_SEPARATOR).collect();
+    let second_round: Vec<&str> = SECOND_ROUND_PARTS.split(LIST_SEPARATOR).collect();
+    let parts = names_given_in(&setting_text, "T3DD_PREP_ECS_PARTS", &second_round, &known)?;
     let least = if trial {
         LEAST_TRIAL_SAMPLES
     } else {
@@ -469,15 +459,13 @@ fn program(root: &Path, variant: &Variant) -> PathBuf {
 /// the level `cpu`, whatever it is, its extensions on exactly as the compiler sets them there,
 /// no debug assertions (`CpuLevel::check_release_described`, DEC-148); its options as asked.
 fn built_as_asked(variant: &Variant, cpu: &CpuLevel, compiled: &Value) -> Result<(), String> {
-    cpu.check_release_described(compiled)?;
-    let options = json!({
-        "bevy_multi_threaded": variant.features == MULTI_THREADED.features,
-        "count_allocations": variant.features == COUNTING.features,
-    });
-    if !bench_runner::describes(compiled, &options) {
-        return Err(format!("its options are not {options}"));
-    }
-    Ok(())
+    cpu.check_release_with(
+        compiled,
+        &json!({
+            "bevy_multi_threaded": variant.features == MULTI_THREADED.features,
+            "count_allocations": variant.features == COUNTING.features,
+        }),
+    )
 }
 
 /// `list` in an order drawn from `seed` (Fisher-Yates on the generator every bench shares, as
@@ -536,7 +524,7 @@ fn main() -> ExitCode {
 
 impl PrepEcs {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params)
+        bench_runner::read_before(&self.params, "the settings")
     }
 
     fn variants(&self) -> Result<Vec<&'static Variant>, Stop> {
@@ -565,9 +553,7 @@ impl PrepEcs {
     ) -> Result<Value, Stop> {
         let params_file = context.raw.join(format!("{name}.params.json"));
         let output = context.raw.join(format!("{name}.json"));
-        let text = serde_json::to_string_pretty(params).map_err(|e| Stop::Failed(e.to_string()))?;
-        std::fs::write(&params_file, text)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", params_file.display())))?;
+        bench_runner::write_json(&params_file, params).map_err(Stop::Failed)?;
         eprintln!("prep-ecs: launch {name}");
         let status = Command::new(program(&context.root, variant))
             .arg("--params")
@@ -596,10 +582,6 @@ impl Bench for PrepEcs {
     fn default_output(&self) -> &'static str {
         // The second round (DEC-128): the first result stays as it is.
         "bench/resultats/P1/prep-ecs-tour2.json"
-    }
-
-    fn launch(&self) -> &'static str {
-        "cargo run --locked --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs --"
     }
 
     fn manifest_dir(&self) -> &'static str {
@@ -663,23 +645,20 @@ impl Bench for PrepEcs {
         // The level of the builds, read by the compiler on this machine, never assumed (its
         // `rustc -vV` is the toolchain's).
         let level = named_level(&loops, &self.params()?.cpu)?;
-        self.toolchain = json!({
-            "rustc": level.version,
-            "cargo": text_in(&loops, "cargo", &["-V"]).map_err(Stop::Failed)?,
-        });
+        self.toolchain = bench_runner::toolchain(&loops, &level.version)?;
         for variant in self.variants()? {
             eprintln!("prep-ecs: building {}", variant.name);
-            let args = build_args(variant, &level);
-            let compiled = CheckedBuild {
+            let built = CheckedBuild {
                 folder: &loops,
-                args: &args,
+                from_root: Some(LOOPS),
+                args: &build_args(variant, &level),
                 log: &context.raw.join(format!("build-{}.log", variant.name)),
-                what: &format!("the build of {}", variant.name),
+                what: &level.build_named(&format!("the build of {}", variant.name)),
                 program: &program(root, variant),
                 describe: &["--describe"],
             }
             .run(&|compiled| built_as_asked(variant, &level, compiled))?;
-            self.builds.push(json!({ "variant": variant.name, "features": variant.features, "build": bench_runner::replay_in(LOOPS, args), "compiled": compiled }));
+            self.builds.push(json!({ "variant": variant.name, "features": variant.features, "build": built.replay, "compiled": built.compiled }));
         }
         if self.params()?.wants("D") {
             eprintln!("prep-ecs: preparing part D");
@@ -1011,7 +990,9 @@ mod tests {
 
     #[test]
     fn a_level_is_given_by_config_and_replays() {
-        let linux = test_support::cpu_level("x86_64-unknown-linux-gnu", "x86-64-v3", "x86_64", &[]);
+        // A level of that host: whether the host takes it is `CpuLevel::named`'s, refused there and
+        // tested in `bench/shared/src/cpu.rs`.
+        let linux = test_support::x86_64_level("x86-64-v3", &[]);
         let line = bench_runner::replay_in(LOOPS, build_args(&MULTI_THREADED, &linux));
         assert!(line.starts_with("(cd bench/prep-ecs/loops && cargo build"));
         // Built for the host read, at the level named, never for a host written here.

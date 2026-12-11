@@ -202,10 +202,6 @@ impl Bench for LocalChange {
         OUTPUT
     }
 
-    fn launch(&self) -> &'static str {
-        "cargo run --locked --manifest-path bench/editeur-interface-locale/Cargo.toml --target-dir target/bench/editeur-interface-locale --"
-    }
-
     fn manifest_dir(&self) -> &'static str {
         env!("CARGO_MANIFEST_DIR")
     }
@@ -285,11 +281,8 @@ impl Bench for LocalChange {
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let settings = *bench_runner::read_before(&self.settings)?;
-        let editor = self
-            .editor
-            .as_ref()
-            .ok_or_else(|| bench_runner::not_read_before("the build of the editor"))?;
+        let settings = *bench_runner::read_before(&self.settings, "the settings")?;
+        let editor = bench_runner::read_before(&self.editor, "the build of the editor")?;
         let (many, few) = settings.in_flight;
         // The sweeps once each; the turns of the camera, each count of images in flight
         // `spin_runs` times, in turn, the order of each pair turned round.

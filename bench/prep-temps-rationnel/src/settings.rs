@@ -117,7 +117,7 @@ fn items_of<T: PartialEq>(
     read: impl Fn(&str) -> Result<T, String>,
 ) -> Result<Vec<T>, Stop> {
     let mut out = Vec::new();
-    for item in text.split(',').map(str::trim) {
+    for item in bench_runner::list_items(text) {
         let value = read(item).map_err(|why| Stop::Usage(format!("{name}: {why}")))?;
         if !out.contains(&value) {
             out.push(value);

@@ -149,8 +149,6 @@ pub const DEFAULT_STEAL_SWEEP_NS: u64 = 1000;
 /// so that a sweep stays far shorter than the most a burst may last; a longer sweep is refused
 /// before any build.
 pub const LEAST_SWEEPS_IN_A_WAIT: u64 = 1000;
-/// Fixed (math): the nanoseconds of a millisecond, to compare a sweep with the wait limit.
-const NS_PER_MS: u64 = 1_000_000;
 /// Setting default (bench.ordonnanceur.retake.posters): 1, 4 and 8 posters, the counts amendment
 /// 43 point 2 (d) names.
 pub const DEFAULT_RETAKE_POSTERS: &str = "1,4,8";
@@ -425,7 +423,7 @@ fn posters(text: Option<String>) -> Result<Vec<u64>, Stop> {
 /// Refuses a sweep of `sweep_ns` that the wait limit of `wait_limit_ms` does not hold
 /// [`LEAST_SWEEPS_IN_A_WAIT`] times.
 fn sweep_within_the_wait(sweep_ns: u64, wait_limit_ms: u64) -> Result<(), Stop> {
-    let wait_ns = wait_limit_ms.saturating_mul(NS_PER_MS);
+    let wait_ns = bench_runner::millis_to_nanos(wait_limit_ms);
     if sweep_ns.saturating_mul(LEAST_SWEEPS_IN_A_WAIT) > wait_ns {
         return Err(Stop::Usage(format!(
             "{STEAL_SWEEP_NS} must be at most the wait limit ({wait_ns} ns, {WAIT_LIMIT_MS}) \

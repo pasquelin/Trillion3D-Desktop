@@ -114,9 +114,7 @@ impl TimedLaunch {
     /// The settings of the launch: the JSON object of `--params`, which the bench's command
     /// writes.
     pub fn params(&self) -> Result<Value, String> {
-        let params =
-            serde_json::from_str(self.text(PARAMS)?).map_err(|e| format!("{PARAMS}: {e}"))?;
-        settings_object(params, PARAMS)
+        settings_from_text(self.text(PARAMS)?, PARAMS)
     }
 
     /// The settings of the launch read from the file `name` gives (`--params`), and that file's
@@ -157,6 +155,14 @@ impl TimedLaunch {
         let result = measure(&ParamsReader::new(&params))?;
         written_line(target, &launch_result(compiled(), params, result))
     }
+}
+
+/// The settings of a launch given as the text `text` on its command line, read from `source` (the
+/// word an error names): refused when they are no JSON or not an object. The one reading of
+/// settings given as text, for a launch read by [`TimedLaunch`] or by its own words.
+pub fn settings_from_text(text: &str, source: &str) -> Result<Value, String> {
+    let params = serde_json::from_str(text).map_err(|e| format!("{source}: {e}"))?;
+    settings_object(params, source)
 }
 
 /// `params`, the settings of a launch read from `source`, when they are an object: a list or a
@@ -333,6 +339,12 @@ mod tests {
         assert!(listed.is_ok_and(|launch| {
             launch.params() == Err("--params: the settings are not a JSON object".to_owned())
         }));
+        // Settings given by a launch's own words are read the same way.
+        assert_eq!(
+            settings_from_text("7", "settings"),
+            Err("settings: the settings are not a JSON object".to_owned())
+        );
+        assert!(settings_from_text("{", "settings").is_err_and(|e| e.starts_with("settings: ")));
     }
 
     /// The values of the words of a launch are read as every timed program reads one: numbers,

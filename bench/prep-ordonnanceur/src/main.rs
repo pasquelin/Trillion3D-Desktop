@@ -87,7 +87,7 @@ struct PrepOrdonnanceur {
     toolchain: Value,
     /// The build of the probe, as a line that runs again from the root: built for the host and
     /// at the level read in the build.
-    probe_build: String,
+    probe_build: Option<String>,
     energy_at_build: Value,
 }
 
@@ -95,53 +95,44 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepOrdonnanceur::default())
 }
 
-/// A command of the bench, from the root of the repository: what `before` sets or types, then
-/// the command of a measure, written once.
-macro_rules! launch {
-    ($before:literal) => {
-        concat!(
-            $before,
-            "cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --"
-        )
-    };
-}
-
-/// The command of a measure.
-const LAUNCH: &str = launch!("");
+/// The name of the bench, its folder under `bench/`.
+const NAME: &str = "prep-ordonnanceur";
 const MAIN_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur.json";
-/// The command of the second half of part E, the low power mode on: E2 alone, and its own
-/// result beside the main one.
-const LOW_POWER_LAUNCH: &str = launch!("T3DD_PREP_ORDONNANCEUR_PARTS=E2 ");
+/// What the command of the second half of part E sets before the line of the tool, the low power
+/// mode on: E2 alone, and its own result beside the main one.
+const LOW_POWER_BEFORE: &str = "T3DD_PREP_ORDONNANCEUR_PARTS=E2 ";
 const LOW_POWER_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur-basse-consommation.json";
-/// The command of the second pass alone (C4, C5 and D2nd), and its own result beside the main
-/// one: the main result was measured before it (the demand, « Seconde passe (2026-11-18) »).
-const SECOND_PASS_LAUNCH: &str = launch!("T3DD_PREP_ORDONNANCEUR_PARTS=C4,C5,D2nd ");
+/// What the command of the second pass alone (C4, C5 and D2nd) sets before the line of the tool,
+/// and its own result beside the main one: the main result was measured before it (the demand,
+/// « Seconde passe (2026-11-18) »).
+const SECOND_PASS_BEFORE: &str = "T3DD_PREP_ORDONNANCEUR_PARTS=C4,C5,D2nd ";
 const SECOND_PASS_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur-tour2.json";
 
-/// The command and the result of `run`. The remeasures before the gate of `ordonnanceur.md`
-/// (§3.25, §12) each have theirs: on a calm machine (A with its service series and the speed
-/// probe, A5, B, B4 with its two methods, C with its fitting series, D); a launch already
-/// bridled, the maintainer typing `taskpolicy` before `cargo`, never the bench; E2 again, on
-/// mains power.
+/// What the command of `run` sets or types before the line of the tool
+/// (`bench_runner::launch_line`), and its result. The remeasures before the gate of
+/// `ordonnanceur.md` (§3.25, §12) each have theirs: on a calm machine (A with its service series
+/// and the speed probe, A5, B, B4 with its two methods, C with its fitting series, D); a launch
+/// already bridled, the maintainer typing `taskpolicy` before `cargo`, never the bench; E2 again,
+/// on mains power.
 fn run_command(run: Run) -> (&'static str, &'static str) {
     match run {
-        Run::Main => (LAUNCH, MAIN_OUTPUT),
-        Run::LowPower => (LOW_POWER_LAUNCH, LOW_POWER_OUTPUT),
-        Run::SecondPass => (SECOND_PASS_LAUNCH, SECOND_PASS_OUTPUT),
+        Run::Main => ("", MAIN_OUTPUT),
+        Run::LowPower => (LOW_POWER_BEFORE, LOW_POWER_OUTPUT),
+        Run::SecondPass => (SECOND_PASS_BEFORE, SECOND_PASS_OUTPUT),
         Run::Calm => (
-            launch!("T3DD_PREP_ORDONNANCEUR_RUN=calm "),
+            "T3DD_PREP_ORDONNANCEUR_RUN=calm ",
             "bench/resultats/P1/prep-ordonnanceur-calme.json",
         ),
         Run::BridledUtility => (
-            launch!("T3DD_PREP_ORDONNANCEUR_RUN=bridled-utility taskpolicy -c utility "),
+            "T3DD_PREP_ORDONNANCEUR_RUN=bridled-utility taskpolicy -c utility ",
             "bench/resultats/P1/prep-ordonnanceur-bride-au-lancement-utility.json",
         ),
         Run::BridledBackground => (
-            launch!("T3DD_PREP_ORDONNANCEUR_RUN=bridled-background taskpolicy -b "),
+            "T3DD_PREP_ORDONNANCEUR_RUN=bridled-background taskpolicy -b ",
             "bench/resultats/P1/prep-ordonnanceur-bride-au-lancement-background.json",
         ),
         Run::LowPowerOnMains => (
-            launch!("T3DD_PREP_ORDONNANCEUR_RUN=low-power-on-mains "),
+            "T3DD_PREP_ORDONNANCEUR_RUN=low-power-on-mains ",
             "bench/resultats/P1/prep-ordonnanceur-basse-consommation-secteur.json",
         ),
     }
@@ -203,7 +194,7 @@ impl PrepOrdonnanceur {
     }
 
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params)
+        bench_runner::read_before(&self.params, "the settings")
     }
 
     /// Whether the low power mode read in `state` is the one this command measures with; when
@@ -1091,15 +1082,20 @@ fn energy(context: &Context, when: &str) -> Result<Value, Stop> {
 
 impl Bench for PrepOrdonnanceur {
     fn name(&self) -> &'static str {
-        "prep-ordonnanceur"
+        NAME
     }
 
     fn default_output(&self) -> &'static str {
         run_command(self.run_asked()).1
     }
 
-    fn launch(&self) -> &'static str {
-        run_command(self.run_asked()).0
+    /// What the run sets before, then the line of the tool.
+    fn launch(&self) -> String {
+        format!(
+            "{}{}",
+            run_command(self.run_asked()).0,
+            bench_runner::launch_line(NAME)
+        )
     }
 
     fn manifest_dir(&self) -> &'static str {
@@ -1128,24 +1124,21 @@ impl Bench for PrepOrdonnanceur {
         // `rustc -vV` is the toolchain's): a level this machine does not run is refused before
         // the build.
         let cpu = named_level(&folder, PROBE_CPU)?;
-        self.toolchain = json!({
-            "rustc": cpu.version,
-            "cargo": text_in(&folder, "cargo", &["-V"]).map_err(Stop::Failed)?,
-        });
+        self.toolchain = bench_runner::toolchain(&folder, &cpu.version)?;
         eprintln!("prep-ordonnanceur: building the probe");
-        let args = probe_build_args(&cpu);
         // At the level read, its extensions on exactly as the compiler sets them there, no debug
         // assertions (DEC-148).
-        CheckedBuild {
+        let built = CheckedBuild {
             folder: &folder,
-            args: &args,
+            from_root: Some(PROBE),
+            args: &probe_build_args(&cpu),
             log: &context.raw.join("build-probe.log"),
-            what: &format!("the build of the probe (level {PROBE_CPU})"),
+            what: &cpu.build_named("the build of the probe"),
             program: &probe_program(root),
             describe: &["--describe"],
         }
         .run(&|compiled| cpu.check_release_described(compiled))?;
-        self.probe_build = bench_runner::replay_in(PROBE, args);
+        self.probe_build = Some(built.replay);
         if self.params()?.has_part("F") {
             let witness = root.join(weight::WITNESS);
             versions["weight"] = json!(recorded_versions(&witness, &WANTED)?);
@@ -1217,7 +1210,7 @@ impl Bench for PrepOrdonnanceur {
         let parts = Value::Object(parts);
         let verdicts = rules::decide(&parts, p);
         Ok(json!({
-            "probe_build": self.probe_build,
+            "probe_build": bench_runner::read_before(&self.probe_build, "the build of the probe")?,
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
             "energy": {
@@ -1235,16 +1228,22 @@ impl Bench for PrepOrdonnanceur {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The command of `run`, as the bench writes it: what it sets before, then the line of the
+    /// tool.
+    fn launch_of(run: Run) -> String {
+        format!("{}{}", run_command(run).0, bench_runner::launch_line(NAME))
+    }
     use bench_runner::test_support::{self, pinned_profile_mismatch};
 
     /// The probe is built for the host read, at its level, never for a host written here.
     #[test]
     fn the_probe_is_built_for_the_host_read() {
-        let cpu = test_support::cpu_level("x86_64-unknown-linux-gnu", PROBE_CPU, "x86_64", &[]);
+        let cpu = test_support::x86_64_level("x86-64-v3", &[]);
         let line = bench_runner::replay_in(PROBE, probe_build_args(&cpu));
-        assert!(line.contains(&format!(
-            "'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu={PROBE_CPU}\"]'"
-        )));
+        assert!(line.contains(
+            "'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=x86-64-v3\"]'"
+        ));
         assert!(!line.contains("aarch64"));
     }
 
@@ -1265,8 +1264,9 @@ mod tests {
 
     #[test]
     fn the_low_power_command_replays_its_part() {
-        assert!(LOW_POWER_LAUNCH.ends_with(LAUNCH));
-        assert!(LOW_POWER_LAUNCH.starts_with(&format!("{}PARTS=E2 ", params::PREFIX)));
+        let low_power = launch_of(Run::LowPower);
+        assert!(low_power.ends_with(&launch_of(Run::Main)));
+        assert!(low_power.starts_with(&format!("{}PARTS=E2 ", params::PREFIX)));
     }
 
     #[test]
@@ -1442,8 +1442,8 @@ mod tests {
         outputs.dedup();
         assert_eq!(outputs.len(), runs.len());
         for (run, name) in runs {
-            let launch = run_command(run).0;
-            assert!(launch.ends_with(LAUNCH), "{name}");
+            let launch = launch_of(run);
+            assert!(launch.ends_with(&bench_runner::launch_line(NAME)), "{name}");
             // A run named by RUN says so; the two of the parts alone keep their command.
             if !matches!(run, Run::Main | Run::LowPower | Run::SecondPass) {
                 assert!(
@@ -1453,22 +1453,15 @@ mod tests {
             }
         }
         // The bridle is in the command, typed by the maintainer.
-        assert!(
-            run_command(Run::BridledUtility)
-                .0
-                .contains(" taskpolicy -c utility cargo ")
-        );
-        assert!(
-            run_command(Run::BridledBackground)
-                .0
-                .contains(" taskpolicy -b cargo ")
-        );
+        assert!(launch_of(Run::BridledUtility).contains(" taskpolicy -c utility cargo "));
+        assert!(launch_of(Run::BridledBackground).contains(" taskpolicy -b cargo "));
     }
 
     #[test]
     fn the_second_pass_writes_its_own_result_and_replays_its_parts() {
-        assert!(SECOND_PASS_LAUNCH.ends_with(LAUNCH));
-        assert!(SECOND_PASS_LAUNCH.starts_with(&format!(
+        let second_pass = launch_of(Run::SecondPass);
+        assert!(second_pass.ends_with(&launch_of(Run::Main)));
+        assert!(second_pass.starts_with(&format!(
             "{}PARTS={} ",
             params::PREFIX,
             params::SECOND_PASS.join(",")
@@ -1484,11 +1477,11 @@ mod tests {
         };
         let second = bench("C4,C5,D2nd");
         assert_eq!(second.default_output(), SECOND_PASS_OUTPUT);
-        assert_eq!(second.launch(), SECOND_PASS_LAUNCH);
+        assert_eq!(second.launch(), second_pass);
         // With parts of the first pass, one run, the main result.
         let together = bench("C,C4,C5,D,D2nd");
         assert_eq!(together.default_output(), MAIN_OUTPUT);
-        assert_eq!(together.launch(), LAUNCH);
+        assert_eq!(together.launch(), launch_of(Run::Main));
         assert_eq!(bench("E2").default_output(), LOW_POWER_OUTPUT);
         assert_ne!(SECOND_PASS_OUTPUT, MAIN_OUTPUT);
     }

@@ -103,7 +103,7 @@ fn rates(lookup: Lookup, name: &str, default: &str) -> Result<Vec<String>, Stop>
     let text = lookup(name)?.unwrap_or_else(|| default.to_owned());
     let mut out: Vec<String> = Vec::new();
     let mut seen: Vec<(u64, u64)> = Vec::new();
-    for item in text.split(',').map(str::trim) {
+    for item in bench_runner::list_items(&text) {
         let (num, den) = rate(item).ok_or_else(|| {
             Stop::Usage(format!(
                 "{name}: a rate is 'num/den' or 'num', whole numbers of one at least, not '{item}'"

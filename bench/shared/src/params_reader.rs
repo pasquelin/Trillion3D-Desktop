@@ -5,8 +5,14 @@
 use serde_json::Value;
 use std::time::Duration;
 
-/// Fixed (math): the nanoseconds of a millisecond.
-const NANOS_PER_MILLI: u64 = 1_000_000;
+/// Fixed (math): the nanoseconds of a millisecond, the one writing of that ratio for the benches.
+pub const NANOS_PER_MILLI: u64 = 1_000_000;
+
+/// `ms` milliseconds in nanoseconds, the largest number held when past 64 bits: the one
+/// conversion of milliseconds to nanoseconds of the benches.
+pub fn millis_to_nanos(ms: u64) -> u64 {
+    ms.saturating_mul(NANOS_PER_MILLI)
+}
 
 /// Where the settings of a launch come from when its command line gives them as text.
 pub(crate) const PARAMS: &str = "--params";
@@ -181,7 +187,7 @@ impl<'a> ParamsReader<'a> {
     /// A duration given in whole milliseconds, in nanoseconds: a clock of the program's own counts
     /// them; past what 64 bits hold, the most they hold.
     pub fn millis_as_nanos(&self, key: &str) -> Result<u64, String> {
-        self.whole(key).map(|ms| ms.saturating_mul(NANOS_PER_MILLI))
+        self.whole(key).map(millis_to_nanos)
     }
 
     /// A duration, in whole microseconds.

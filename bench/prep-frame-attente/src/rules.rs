@@ -3,7 +3,8 @@
 //! demand's, not settings: changing one would change the question. The bench gives the figures
 //! and says whether each threshold is met; the architect of `frame.md` decides.
 
-use crate::settings::{CONDUCTOR_STATES, NS_PER_MS, NS_PER_SECOND, Settings, WAKER_STATES};
+use crate::settings::{CONDUCTOR_STATES, NS_PER_SECOND, Settings, WAKER_STATES};
+use bench_runner::NANOS_PER_MILLI;
 use bench_runner::{
     BELOW_THE_CLOCK, Gap, ONE_STEP_FACTOR, noise_gap, noise_gap_of_means, noise_iqrs,
     noise_rule_text_with_the_clock,
@@ -752,7 +753,7 @@ fn q_w7(s: &Settings, d: &Value) -> Value {
             .and_then(|x| x["fastest_threads"].as_u64())
     };
     let per_second =
-        |ns: Option<f64>| ns.map(|v| v * s.images_per_second as f64 / NS_PER_MS as f64);
+        |ns: Option<f64>| ns.map(|v| v * s.images_per_second as f64 / NANOS_PER_MILLI as f64);
     let d1 = |threads: Option<u64>| {
         let ns = threads.and_then(|t| at("D1", t));
         json!({ "threads": threads, "ns_per_pass_median": ns, "ms_per_second_at_image_rate": per_second(ns) })

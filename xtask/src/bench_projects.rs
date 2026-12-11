@@ -23,7 +23,6 @@ use std::process::{Command, Stdio};
 
 use conformity_check::layout::BENCH_FOLDER;
 use conformity_check::toml_document::{Document, Value};
-use proc_macro2::{Delimiter, TokenTree};
 use syn::visit::{self, Visit};
 
 use crate::crate_graph::maintainer_rules::BENCH_LICENCE_EXCLUSIONS;
@@ -311,18 +310,17 @@ fn bench_refusals(project: &Path, folder: &Path, manifest: &Document) -> Result<
         .collect())
 }
 
-/// The refusal of the bench in `project`, in `folder`, none of whose sources writes, as a whole
-/// string of its code, the line that launches it as `dev.bench.run` launches it
-/// (`crate::bench_run::launch_text`): the bench writes that line in its result, to be replayed,
-/// and a replay must build and run what the tool ran. The sources are read as Rust: a comment, of
-/// a line, of its end or a block, and a documentation never count; a string in the body of a
-/// macro does. Every source is read before the verdict, which never hangs on the order the
-/// system lists them in: one that does not read, a folder among them that does not list, or a
-/// source that does not read as Rust is a refusal of the project, never a failure of the whole
-/// check; a link is not followed.
+/// The refusal of the bench in `project`, in `folder`, one of whose sources gives `launch` of its
+/// `impl Bench` a body that does not build on `launch_line`: the bench writes its launch in its
+/// result, to be replayed, and a replay must build and run what `dev.bench.run` ran, whose line
+/// is `bench_runner::launch_line` ([`crate::bench_run::launch_text`]). By default `Bench::launch`
+/// is that line; a bench gives its own only to put words before it. The sources are read as Rust,
+/// a macro's body left out. Every source is read before the verdict, which never hangs on the
+/// order the system lists them in: one that does not read, a folder among them that does not
+/// list, or a source that does not read as Rust is a refusal of the project, never a failure of
+/// the whole check; a link is not followed.
 fn launch_refusal(project: &Path, folder: &Path) -> Option<String> {
     let name = project.file_name()?.to_string_lossy();
-    let expected = crate::bench_run::launch_text(&name);
     let mut unreadable: Option<String> = None;
     let mut say_unreadable = |path: &Path, why: &dyn std::fmt::Display| {
         unreadable
@@ -356,8 +354,8 @@ fn launch_refusal(project: &Path, folder: &Path) -> Option<String> {
                             .is_some_and(|extension| extension == RUST_EXTENSION) =>
                 {
                     match fs::read_to_string(&path) {
-                        Ok(text) => match writes_in_code(&text, &expected) {
-                            Ok(writes) => found |= writes,
+                        Ok(text) => match redefines_launch(&text) {
+                            Ok(redefines) => found |= redefines,
                             Err(error) => say_unreadable(&path, &error),
                         },
                         Err(error) => say_unreadable(&path, &error),
@@ -371,84 +369,88 @@ fn launch_refusal(project: &Path, folder: &Path) -> Option<String> {
     if unreadable.is_some() {
         return unreadable;
     }
-    (!found).then(|| {
+    found.then(|| {
         format!(
-            "{LAUNCH_DIFFERS}: none of the sources of the bench writes how the tool launches it, \
-             \"{expected}\""
+            "{LAUNCH_DIFFERS}: the bench gives {LAUNCH_METHOD} of its impl {BENCH_TRAIT} a line \
+             not built on {LAUNCH_LINE}, how the tool launches it, \"{}\"",
+            crate::bench_run::launch_text(&name)
         )
     })
 }
 
-/// Whether the Rust source `text` writes `expected` as a whole string of its code, in the body of
-/// a macro too; a comment and a documentation never count. An error when it does not read as
-/// Rust.
-fn writes_in_code(text: &str, expected: &str) -> std::result::Result<bool, syn::Error> {
+/// Whether the Rust source `text` gives `launch` of an `impl Bench` a body that never names
+/// `launch_line`. An error when it does not read as Rust.
+fn redefines_launch(text: &str) -> std::result::Result<bool, syn::Error> {
     crate::math_api::with_rust_text(text, |file| {
-        let mut strings = Strings {
-            expected,
-            found: false,
-        };
-        strings.visit_file(file);
-        strings.found
+        let mut launches = Launches { apart: false };
+        launches.visit_file(file);
+        launches.apart
     })
 }
 
-/// The strings of the code of a source, as `syn` reads it, compared to `expected`.
-struct Strings<'e> {
-    expected: &'e str,
+/// The `launch` of the `impl Bench` of a source, as `syn` reads it: `apart` when one does not
+/// build on `launch_line`.
+struct Launches {
+    apart: bool,
+}
+
+impl<'ast> Visit<'ast> for Launches {
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        let of_bench = item
+            .trait_
+            .as_ref()
+            .and_then(|(path, _)| path.segments.last())
+            .is_some_and(|last| last.ident == BENCH_TRAIT);
+        if of_bench {
+            for member in &item.items {
+                if let syn::ImplItem::Fn(method) = member
+                    && method.sig.ident == LAUNCH_METHOD
+                {
+                    let mut named = Named { found: false };
+                    named.visit_block(&method.block);
+                    self.apart |= !named.found;
+                }
+            }
+        }
+        visit::visit_item_impl(self, item);
+    }
+}
+
+/// Whether a block names `launch_line`, called or passed, in the arguments of a macro
+/// (`format!`) too.
+struct Named {
     found: bool,
 }
 
-impl<'ast> Visit<'ast> for Strings<'_> {
-    /// An attribute is never read: a documentation, `///` or `//!`, is one.
-    fn visit_attribute(&mut self, _attribute: &'ast syn::Attribute) {}
-
-    fn visit_lit_str(&mut self, string: &'ast syn::LitStr) {
-        self.found |= string.value() == self.expected;
+impl<'ast> Visit<'ast> for Named {
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        self.found |= path
+            .segments
+            .last()
+            .is_some_and(|last| last.ident == LAUNCH_LINE);
+        visit::visit_path(self, path);
     }
 
     fn visit_macro(&mut self, called: &'ast syn::Macro) {
-        self.found |= tokens_write(called.tokens.clone(), self.expected);
+        self.found |= names_in_tokens(called.tokens.clone());
         visit::visit_macro(self, called);
     }
 }
 
-/// Whether the tokens `tokens` of the body of a macro hold `expected` as a whole string, an
-/// attribute among them (a documentation) left out.
-fn tokens_write(tokens: proc_macro2::TokenStream, expected: &str) -> bool {
-    let mut trees = tokens.into_iter().peekable();
-    while let Some(tree) = trees.next() {
-        match tree {
-            TokenTree::Punct(mark) if mark.as_char() == ATTRIBUTE_MARK => {
-                if matches!(trees.peek(), Some(TokenTree::Punct(inner)) if inner.as_char() == INNER_MARK)
-                {
-                    trees.next();
-                }
-                if matches!(trees.peek(), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket)
-                {
-                    trees.next();
-                }
-            }
-            TokenTree::Group(group) => {
-                if tokens_write(group.stream(), expected) {
-                    return true;
-                }
-            }
-            TokenTree::Literal(literal) => {
-                if matches!(syn::Lit::new(literal), syn::Lit::Str(string) if string.value() == expected)
-                {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
+/// Whether the tokens of the body of a macro name `launch_line` (a comment is no token).
+fn names_in_tokens(tokens: proc_macro2::TokenStream) -> bool {
+    tokens.into_iter().any(|tree| match tree {
+        proc_macro2::TokenTree::Ident(name) => name == LAUNCH_LINE,
+        proc_macro2::TokenTree::Group(group) => names_in_tokens(group.stream()),
+        _ => false,
+    })
 }
 
-/// What opens an attribute in the tokens of a macro, and what makes it inner: `#[…]`, `#![…]`.
-const ATTRIBUTE_MARK: char = '#';
-const INNER_MARK: char = '!';
+/// The trait of a bench, its method that says how it is launched, and the line of the tool that
+/// method builds on (`bench_runner`).
+const BENCH_TRAIT: &str = "Bench";
+const LAUNCH_METHOD: &str = "launch";
+const LAUNCH_LINE: &str = "launch_line";
 
 /// The folder of the sources of a project, under its folder.
 const SOURCES: &str = "src";
@@ -456,7 +458,8 @@ const SOURCES: &str = "src";
 /// The extension of a source of Rust.
 const RUST_EXTENSION: &str = "rs";
 
-/// The kind of the refusal of a bench whose record of how it is launched is not the tool's.
+/// The kind of the refusal of a bench whose record of how it is launched is not built on the
+/// tool's.
 const LAUNCH_DIFFERS: &str = "bench-launch-differs";
 
 /// The refusal of the bench in `project` whose package, named `package` in its manifest, is not
@@ -793,8 +796,9 @@ mod tests {
     use crate::test_support::TemporaryDirectory;
 
     /// The check of a project of `bench/` refuses a bench whose package is not named as its
-    /// folder and whose sources do not write how the tool launches it, from its manifest and its
-    /// sources, before anything is built; another project is not held to it.
+    /// folder and whose `Bench::launch` is a line of its own, not built on the tool's
+    /// (`launch_line`), from its manifest and its sources, before anything is built; another
+    /// project is not held to it.
     #[test]
     fn the_check_of_a_project_holds_a_bench_to_its_name_and_its_launch() -> Result<()> {
         let root = TemporaryDirectory::create("bench-check-name")?;
@@ -805,7 +809,17 @@ mod tests {
                 "[dependencies]\nbench-runner = { path = \"../shared\" }\n",
             ),
         )?;
-        root.write("bench/tiny/src/main.rs", "fn main() {}\n")?;
+        let launch = crate::bench_run::launch_text("tiny");
+        let own = |body: &str| {
+            format!(
+                "struct Tiny;\nimpl bench_runner::Bench for Tiny {{\n    fn launch(&self) -> String \
+                 {{\n        {body}\n    }}\n}}\nfn main() {{}}\n"
+            )
+        };
+        root.write(
+            "bench/tiny/src/main.rs",
+            &own(&format!("\"{launch}\".to_owned()")),
+        )?;
         let Outcome::Failed(failed) = check_project(root.path(), Path::new("bench/tiny"), &[])?
         else {
             panic!("a bench named otherwise than its folder fails");
@@ -816,57 +830,26 @@ mod tests {
                 "{kind}: {failed:?}"
             );
         }
-        // Its launch written as the tool's, the bench is no longer refused for it.
-        root.write(
-            "bench/tiny/src/main.rs",
-            &format!(
-                "const LAUNCH: &str = \"{}\";\nfn main() {{\n    let _ = LAUNCH;\n}}\n",
-                crate::bench_run::launch_text("tiny")
-            ),
-        )?;
         let tiny = root.path().join("bench/tiny");
-        assert_eq!(launch_refusal(Path::new("bench/tiny"), &tiny), None);
-        // Written in a comment only, with a launch without `--locked` in the code: refused.
-        let unlocked = crate::bench_run::launch_text("tiny").replace(" --locked", "");
-        root.write(
-            "bench/tiny/src/main.rs",
-            &format!(
-                "//! Launched by `\"{}\"`.\nfn launch() -> &'static str {{\n    \"{unlocked}\"\n}}\n",
-                crate::bench_run::launch_text("tiny")
-            ),
-        )?;
-        assert!(launch_refusal(Path::new("bench/tiny"), &tiny).is_some());
-        // The launch followed by more words: refused.
-        root.write(
-            "bench/tiny/src/main.rs",
-            &format!(
-                "fn launch() -> &'static str {{\n    \"{} --more\"\n}}\n",
-                crate::bench_run::launch_text("tiny")
-            ),
-        )?;
-        assert!(launch_refusal(Path::new("bench/tiny"), &tiny).is_some());
-        let launch = crate::bench_run::launch_text("tiny");
         let refused_with = |code: &str| -> Result<bool> {
             root.write("bench/tiny/src/main.rs", code)?;
             Ok(launch_refusal(Path::new("bench/tiny"), &tiny).is_some())
         };
-        // Written in a block comment, of the outer or the inner kind, or at the end of a line of
-        // code, only: refused.
-        for comment in [
-            format!("/* \"{launch}\" */\nfn main() {{}}\n"),
-            format!("/*! \"{launch}\" */\nfn main() {{}}\n"),
-            format!("fn main() {{\n    let _ = 1; // \"{launch}\"\n}}\n"),
-        ] {
-            assert!(refused_with(&comment)?, "{comment}");
-        }
-        // Written in the body of a macro, as a bench that writes its commands from one does: taken;
-        // a documentation in that body is not.
-        assert!(!refused_with(&format!(
-            "macro_rules! launch {{\n    () => {{\n        concat!(\"\", \"{launch}\")\n    }};\n}}\nfn main() {{}}\n"
+        // The launch of the trait, not redefined: taken; nor is a `launch` outside `impl Bench`.
+        assert!(!refused_with(
+            "struct Tiny;\nimpl bench_runner::Bench for Tiny {}\nfn main() {}\n"
+        )?);
+        assert!(!refused_with(
+            "struct Tiny;\nimpl Tiny {\n    fn launch(&self) -> &'static str {\n        \"x\"\n    }\n}\nfn main() {}\n"
+        )?);
+        // Words put before the line of the tool: taken.
+        assert!(!refused_with(&own(
+            "format!(\"X=1 {}\", bench_runner::launch_line(\"tiny\"))"
         ))?);
-        assert!(refused_with(&format!(
-            "macro_rules! launch {{\n    () => {{\n        /// {launch}\n        fn f() {{}}\n    }};\n}}\nfn main() {{}}\n"
-        ))?);
+        // A line of its own, even the tool's written out, or the tool's named in a comment only:
+        // refused.
+        assert!(refused_with(&own(&format!("\"{launch}\".to_owned()")))?);
+        assert!(refused_with(&own("// launch_line\n        String::new()"))?);
         // A source that does not read is a refusal of the project, not a failure of the check,
         // even beside one that writes the launch: every source is read before the verdict.
         root.write(

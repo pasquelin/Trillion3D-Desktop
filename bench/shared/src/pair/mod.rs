@@ -27,7 +27,6 @@ pub mod test_support;
 
 use crate::{
     Context, CpuLevel, Resolved, RunFolder, Stop, git_command, json_of, machine_cpu, output_of,
-    text_in,
 };
 use serde_json::{Map, Value, json};
 use std::fs;
@@ -203,14 +202,10 @@ impl Frame {
     /// (`CpuLevel::check_release_described`: the level, no debug assertions), then the panic
     /// strategy the bench asks, if it asks one.
     pub(crate) fn built_as_asked(&self, compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
-        cpu.check_release_described(compiled)?;
-        match self.panic {
-            Some(panic) if compiled["panic"].as_str() != Some(panic) => Err(format!(
-                "built with the panic strategy {}, not {panic}",
-                compiled["panic"]
-            )),
-            _ => Ok(()),
-        }
+        let options = self
+            .panic
+            .map_or_else(|| json!({}), |panic| json!({ "panic": panic }));
+        cpu.check_release_with(compiled, &options)
     }
 
     /// The build folder of a copy, relative to the measured program's folder.
@@ -447,10 +442,7 @@ impl Pair {
         }
         let first = self.copy_of(Build::Reference)?.timed(frame);
         let cpu = machine_cpu(&first).map_err(Stop::Failed)?;
-        self.toolchain = json!({
-            "rustc": cpu.version,
-            "cargo": text_in(&first, "cargo", &["-V"]).map_err(Stop::Failed)?,
-        });
+        self.toolchain = crate::toolchain(&first, &cpu.version)?;
         for copy in &self.copies {
             eprintln!(
                 "{}: building the {} for {} at the CPU level of the machine, {}",
@@ -460,21 +452,12 @@ impl Pair {
                 cpu.level
             );
             copy.build(frame, &cpu)?;
-            let described = output_of(
-                frame.program,
-                Command::new(copy.program(frame)).arg("--describe"),
-            )
-            .map_err(Stop::Failed)?;
-            let compiled = json_of("--describe", &described)?;
-            if let Err(why) = frame.built_as_asked(&compiled, &cpu) {
-                return Err(Stop::Failed(format!(
-                    "the build of the {} is not the one asked for (host {}, level {}): {why}; it \
-                     was compiled for {compiled}",
-                    copy.build.name(),
-                    cpu.host,
-                    cpu.level
-                )));
-            }
+            let compiled = crate::described_build(
+                &copy.program(frame),
+                &["--describe"],
+                &cpu.build_named(&format!("the build of the {}", copy.build.name())),
+                &|compiled| frame.built_as_asked(compiled, &cpu),
+            )?;
             self.compiled.insert(copy.build.name().to_owned(), compiled);
         }
         self.cpu = Some(cpu);
@@ -683,7 +666,7 @@ fn largest_step(launches: &[Launch]) -> Option<f64> {
 pub(crate) mod tests {
     use super::*;
 
-    use crate::test_support::{self, cpu_level};
+    use crate::test_support::{self, aarch64_level, cpu_level};
 
     /// Fixed (test): a frame of a bench of the crate `t3dd_tasks`.
     pub(crate) const FRAME: Frame = Frame {
@@ -737,7 +720,7 @@ pub(crate) mod tests {
     /// the host read and the pinned settings.
     #[test]
     fn the_build_line_carries_the_profile_and_the_level_for_the_host_read() {
-        let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
+        let m2 = aarch64_level("apple-m2", &["neon"]);
         let line = FRAME.replay_build(&m2);
         assert!(
             line.starts_with(

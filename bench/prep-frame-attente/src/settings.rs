@@ -106,9 +106,6 @@ const AUTO: &str = "auto";
 
 /// Nanoseconds in a second: the one conversion of seconds to nanoseconds of the command.
 pub const NS_PER_SECOND: u64 = 1_000_000_000;
-/// Nanoseconds in a millisecond: the one conversion of nanoseconds to milliseconds of the
-/// command.
-pub const NS_PER_MS: u64 = 1_000_000;
 
 /// The settings, as read.
 pub struct Settings {
@@ -317,7 +314,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     let periods_text = setting_text("T3DD_PREP_FRAME_C_PERIODS_NS")?
         .unwrap_or_else(|| DEFAULT_C_PERIODS_NS.into());
     let mut c_periods_ns = Vec::new();
-    for item in periods_text.split(',').map(str::trim) {
+    for item in bench_runner::list_items(&periods_text) {
         let period = if item == NO_DEADLINE {
             0
         } else {

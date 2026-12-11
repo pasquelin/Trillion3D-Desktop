@@ -192,13 +192,13 @@ pub fn cargo_line(args: Vec<String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::cpu_level;
+    use crate::test_support::{aarch64_level, x86_64_level};
 
     /// The level applies to the host read: on an x86-64 Linux host, the key is that host's, a
     /// level a bench names as well as the machine's.
     #[test]
     fn the_build_line_carries_the_level_for_the_host_read() {
-        let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
+        let m2 = aarch64_level("apple-m2", &["neon"]);
         let line = replay_in(
             "bench/b/timed",
             release_build_args(&m2, "../../../target/b"),
@@ -207,7 +207,7 @@ mod tests {
         assert!(line.contains(
             "'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
         ));
-        let linux = cpu_level("x86_64-unknown-linux-gnu", "znver4", "x86_64", &["avx2"]);
+        let linux = x86_64_level("znver4", &["avx2"]);
         assert_eq!(
             back_to_root("bench/b/timed", "target/x"),
             "../../../target/x"
@@ -217,7 +217,7 @@ mod tests {
             "'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=znver4\"]'"
         ));
         assert!(!line.contains("aarch64"));
-        let named = cpu_level("x86_64-unknown-linux-gnu", "x86-64-v3", "x86_64", &["avx2"]);
+        let named = x86_64_level("x86-64-v3", &["avx2"]);
         let named = release_build_args_with("t", named.rustflags_config(), &[], "f");
         assert!(
             named.contains(

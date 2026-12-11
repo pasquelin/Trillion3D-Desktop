@@ -80,7 +80,7 @@ fn main() -> ExitCode {
 
 impl PrepFrame {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        bench_runner::read_before(&self.settings)
+        bench_runner::read_before(&self.settings, "the settings")
     }
 
     /// Runs one launch of the timed program; its summary.
@@ -105,7 +105,7 @@ impl PrepFrame {
         }
         let text = std::fs::read_to_string(&output)
             .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
-        let read: Value = serde_json::from_str(&text).map_err(|e| Stop::Failed(e.to_string()))?;
+        let read = bench_runner::json_of(&output.display().to_string(), &text)?;
         Ok(json!({
             "launch": name,
             "result": read["result"],
@@ -191,8 +191,7 @@ fn watch(
     )
     .map_err(Stop::Failed)?;
     tell(&mut input, "stop")?;
-    let said: Value =
-        serde_json::from_str(&hear(&mut output, "")?).map_err(|e| Stop::Failed(e.to_string()))?;
+    let said = bench_runner::json_of("the sleeper", &hear(&mut output, "")?)?;
     let name = if period_ns == 0 {
         "c-none".to_owned()
     } else {
@@ -313,10 +312,6 @@ impl Bench for PrepFrame {
         OUTPUT.get()
     }
 
-    fn launch(&self) -> &'static str {
-        "cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --"
-    }
-
     fn manifest_dir(&self) -> &'static str {
         env!("CARGO_MANIFEST_DIR")
     }
@@ -392,7 +387,7 @@ impl Bench for PrepFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::{cpu_level, pinned_profile_mismatch};
+    use bench_runner::test_support::{aarch64_level, pinned_profile_mismatch};
     use bench_runner::{PINNED_RELEASE, machine_cpu};
 
     #[test]
@@ -418,10 +413,11 @@ mod tests {
         let Some(floor) = floor_in(config, &read.host) else {
             return;
         };
-        let at_floor = bench_runner::at_level(&timed, floor);
+        // Read as every level a bench names is (`CpuLevel::named`), refused when unknown.
+        let at_floor = read.named(&timed, floor);
         assert!(at_floor.is_ok(), "{at_floor:?}");
         assert_eq!(
-            at_floor.map(|at| at.features).unwrap_or_default(),
+            at_floor.map(|at| at.level_features).unwrap_or_default(),
             read.default_features,
             "the floor {floor} of .cargo/config.toml for {} is not the compiler's default",
             read.host
@@ -463,7 +459,7 @@ mod tests {
     /// (the level of the line, `bench_runner::release_build_args`).
     #[test]
     fn the_build_line_is_made_in_the_folder_of_the_timed_program() {
-        let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
+        let m2 = aarch64_level("apple-m2", &["neon"]);
         assert!(
             TIMED_BUILD
                 .replay(&m2)

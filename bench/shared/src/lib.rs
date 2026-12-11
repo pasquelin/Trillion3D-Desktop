@@ -89,17 +89,17 @@ pub use cache_line::{
     CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, PAGE_READ_WITH, bytes_from, cache_line_by_sysctl,
     page_by_getconf,
 };
-pub use checked_build::CheckedBuild;
+pub use checked_build::{Built, CheckedBuild, Replays, described_build, printed_json, toolchain};
 pub use clock::{
     DEFAULT_CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES, MOST_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR,
     clock_step_ns,
 };
-pub use cpu::{AtLevel, CpuLevel, at_level, check_no_debug_assertions, machine_cpu, named_level};
+pub use cpu::{AtLevel, CpuLevel, check_no_debug_assertions, machine_cpu, named_level};
 pub use date::{rfc3339_utc, utc_now, utc_stamp};
 pub use fnv::{FNV_OFFSET_BASIS, fnv1a};
 pub use launch::{
     TimedLaunch, checked_program_exit, launch_result, printed_launch, program_exit,
-    program_exit_with,
+    program_exit_with, settings_from_text,
 };
 pub use load_limit::{
     CoreLevels, DEFAULT_SAME_LEVEL_PERCENT, DERIVED, LEAST_LOAD_LIMIT_PERCENT, LoadLimit,
@@ -110,7 +110,7 @@ pub use noise::{
     LEAST_NOISE_IQR_PERMILLE, MOST_NOISE_IQR_PERMILLE, noise_gap, noise_gap_of_means, noise_iqrs,
     noise_rule_text, noise_rule_text_with_the_clock, noise_threshold,
 };
-pub use params_reader::ParamsReader;
+pub use params_reader::{NANOS_PER_MILLI, ParamsReader, millis_to_nanos};
 pub use profile::{
     PINNED_GAME_RELEASE, PINNED_RELEASE, PINNED_RELEASE_STRIP, back_to_root, cargo_line,
     config_args, pinned_release_stripped, release_build_args, release_build_args_with,
@@ -179,8 +179,12 @@ pub trait Bench {
     /// Result file of a measure, relative to the root of the repository.
     fn default_output(&self) -> &'static str;
     /// The command that launches the bench from the root of the repository, before its
-    /// arguments: written in the result.
-    fn launch(&self) -> &'static str;
+    /// arguments: written in the result, to be replayed. The line of the tool, [`launch_line`]:
+    /// a bench gives its own only to put words before it (variables, a command that bridles it),
+    /// its line still built on [`launch_line`], which `dev.bench.check` holds it to.
+    fn launch(&self) -> String {
+        launch_line(self.name())
+    }
     /// The folder of the bench's manifest (`env!("CARGO_MANIFEST_DIR")`): the root of the
     /// repository is the one that holds it.
     fn manifest_dir(&self) -> &'static str;
@@ -197,7 +201,22 @@ pub trait Bench {
     fn run(&mut self, context: &Context) -> Result<Value, Stop>;
 }
 
+/// How `dev.bench.run` launches the bench `name` from the root of the repository, before the
+/// words of the bench: its project (`bench/<name>`), the versions of its lock file and never
+/// others (`--locked`), into its own build folder (`target/bench/<name>`). The one writing of that
+/// line, for the bench's result ([`Bench::launch`]) and for the tool that runs it.
+pub fn launch_line(name: &str) -> String {
+    format!(
+        "cargo run --locked --manifest-path {BENCH_FOLDER}/{name}/Cargo.toml --target-dir \
+         target/{BENCH_FOLDER}/{name} --"
+    )
+}
+
+/// Fixed (structure): the folder of the benches, under the root of the repository.
+const BENCH_FOLDER: &str = "bench";
+
 /// Why a run stopped, and its exit status.
+#[derive(Debug)]
 pub enum Stop {
     /// 2: a command line or a setting not understood.
     Usage(String),
@@ -750,23 +769,22 @@ impl TimedBuild {
         let folder = &context.root.join(timed.folder);
         self.versions = json!(recorded_versions(folder, timed.recorded_packages)?);
         let cpu = machine_cpu(folder).map_err(Stop::Failed)?;
-        self.toolchain = json!({
-            "rustc": cpu.version,
-            "cargo": text_in(folder, "cargo", &["-V"]).map_err(Stop::Failed)?,
-        });
+        self.toolchain = toolchain(folder, &cpu.version)?;
         eprintln!(
             "{}: building the timed program for {} at the CPU level of the machine, {}",
             timed.bench, cpu.host, cpu.level
         );
         let compiled = CheckedBuild {
             folder,
+            from_root: Some(timed.folder),
             args: &timed.build_args(&cpu),
             log: &context.raw.join("build.log"),
-            what: &format!("the build for {} at {}", cpu.host, cpu.level),
+            what: &cpu.build_named("the build"),
             program: &timed.program_path(&context.root),
             describe: &["--describe"],
         }
-        .run(&|compiled| cpu.check_release_described(compiled))?;
+        .run(&|compiled| cpu.check_release_described(compiled))?
+        .compiled;
         // Said, not refused: on a machine whose level is the default, the build is right.
         if cpu.described_differing_from_default(&compiled).is_empty() {
             eprintln!(
@@ -1286,7 +1304,13 @@ fn drive(bench: &mut dyn Bench) -> Result<String, Stop> {
     let replay_output = given_output.is_some().then_some(output.as_path());
     let about = About {
         bench: bench.name(),
-        command: replay_command(bench.launch(), trial, replay_output, &root, home.as_deref()),
+        command: replay_command(
+            &bench.launch(),
+            trial,
+            replay_output,
+            &root,
+            home.as_deref(),
+        ),
         measured_programs: bench.programs(),
         bench_settings,
     };
@@ -2497,10 +2521,11 @@ fn collect_with_errors(
     ))
 }
 
-/// The settings of a bench, which a step reads and its step of settings wrote: refused when
-/// that step did not run, which only a fault of the bench's order does ([`not_read_before`]).
-pub fn read_before<T>(slot: &Option<T>) -> Result<&T, Stop> {
-    slot.as_ref().ok_or_else(|| not_read_before("the settings"))
+/// What a step of a bench reads that an earlier step wrote (`what`: the settings, the CPU level,
+/// a build): refused, `what` named, when that step did not run, which only a fault of the bench's
+/// order does ([`not_read_before`]).
+pub fn read_before<'a, T>(slot: &'a Option<T>, what: &str) -> Result<&'a T, Stop> {
+    slot.as_ref().ok_or_else(|| not_read_before(what))
 }
 
 /// The refusal of a step that reads `what` (the settings, the CPU level, a build) before the

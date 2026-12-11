@@ -268,7 +268,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
 
 impl PrepCommandesSocket {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params)
+        bench_runner::read_before(&self.params, "the settings")
     }
 }
 
@@ -279,10 +279,6 @@ impl Bench for PrepCommandesSocket {
 
     fn default_output(&self) -> &'static str {
         OUTPUT.get()
-    }
-
-    fn launch(&self) -> &'static str {
-        "cargo run --locked --manifest-path bench/prep-commandes-socket/Cargo.toml --target-dir target/bench/prep-commandes-socket --"
     }
 
     fn manifest_dir(&self) -> &'static str {
@@ -329,17 +325,17 @@ impl Bench for PrepCommandesSocket {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        self.toolchain = common::toolchain(&context.root)?;
+        let compiler = &bench_runner::read_before(&self.level, "the CPU level")?
+            .cpu
+            .version;
+        self.toolchain = bench_runner::toolchain(&context.root, compiler)?;
         self.versions = common::resolved_versions(
             &context.root,
             TIMED.manifest,
             TIMED.features,
             &["tokio", "mio", "nix", "gdt-cpus", "serde_json"],
         )?;
-        let level = self
-            .level
-            .as_ref()
-            .ok_or_else(|| bench_runner::not_read_before("the CPU level"))?;
+        let level = bench_runner::read_before(&self.level, "the CPU level")?;
         self.build = TIMED.run(context, level)?;
         Ok(())
     }

@@ -92,6 +92,8 @@ struct Levels {
     dev_cpu: Option<String>,
     /// The release level as the result writes it (`Level::written`).
     written: Value,
+    /// What `rustc -vV` printed when the level was read: the compiler of the toolchain.
+    compiler: String,
 }
 
 impl Levels {
@@ -259,6 +261,7 @@ fn read_levels(root: &Path) -> Result<Levels, Stop> {
     Ok(Levels {
         dev_cpu: floor_cpu(&config, &release.cpu.host).map(str::to_owned),
         written: release.written(),
+        compiler: release.cpu.version.clone(),
         release_gap: release.cpu.target_feature_flag(),
         target: release.cpu.host,
         release_cpu: release.cpu.level,
@@ -290,7 +293,7 @@ fn default_release_leaves(leaves: &[String]) -> String {
 
 impl PrepCommandesCompilation {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params)
+        bench_runner::read_before(&self.params, "the settings")
     }
 }
 
@@ -592,10 +595,6 @@ impl Bench for PrepCommandesCompilation {
         "bench/resultats/P1/prep-commandes-compilation.json"
     }
 
-    fn launch(&self) -> &'static str {
-        "cargo run --locked --manifest-path bench/prep-commandes-compilation/Cargo.toml --target-dir target/bench/prep-commandes-compilation --"
-    }
-
     fn manifest_dir(&self) -> &'static str {
         env!("CARGO_MANIFEST_DIR")
     }
@@ -636,7 +635,7 @@ impl Bench for PrepCommandesCompilation {
             &["fetch", "--locked", "--manifest-path", &manifest],
         )
         .map_err(Stop::Failed)?;
-        self.toolchain = common::toolchain(&context.root)?;
+        self.toolchain = bench_runner::toolchain(&context.root, &self.params()?.levels.compiler)?;
         self.versions = common::resolved_versions(
             &context.root,
             &manifest,
@@ -1135,6 +1134,7 @@ mod tests {
             release_gap: None,
             dev_cpu: dev_cpu.map(str::to_owned),
             written: Value::Null,
+            compiler: String::new(),
         }
     }
 

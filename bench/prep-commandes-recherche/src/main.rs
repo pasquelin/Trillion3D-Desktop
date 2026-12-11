@@ -495,10 +495,10 @@ fn rank_tables(inputs: &Inputs, p: &Params) -> Result<Map<String, Value>, Stop> 
 
 impl PrepCommandesRecherche {
     fn ready(&self) -> Result<(&Params, &Inputs), Stop> {
-        match (&self.params, &self.inputs) {
-            (Some(p), Some(i)) => Ok((p, i)),
-            _ => Err(Stop::Failed("the settings were not read".into())),
-        }
+        Ok((
+            bench_runner::read_before(&self.params, "the settings")?,
+            bench_runner::read_before(&self.inputs, "the inputs")?,
+        ))
     }
 }
 
@@ -714,10 +714,6 @@ impl Bench for PrepCommandesRecherche {
         OUTPUT.get()
     }
 
-    fn launch(&self) -> &'static str {
-        "cargo run --locked --manifest-path bench/prep-commandes-recherche/Cargo.toml --target-dir target/bench/prep-commandes-recherche --"
-    }
-
     fn manifest_dir(&self) -> &'static str {
         env!("CARGO_MANIFEST_DIR")
     }
@@ -752,11 +748,11 @@ impl Bench for PrepCommandesRecherche {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        self.toolchain = common::toolchain(&context.root)?;
-        let level = self
-            .level
-            .as_ref()
-            .ok_or_else(|| bench_runner::not_read_before("the CPU level"))?;
+        let compiler = &bench_runner::read_before(&self.level, "the CPU level")?
+            .cpu
+            .version;
+        self.toolchain = bench_runner::toolchain(&context.root, compiler)?;
+        let level = bench_runner::read_before(&self.level, "the CPU level")?;
         self.builds = vec![TIMED.run(context, level)?];
         Ok(())
     }

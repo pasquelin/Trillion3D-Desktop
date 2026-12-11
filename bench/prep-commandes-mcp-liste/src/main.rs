@@ -183,7 +183,7 @@ fn order_warning(runs: u64, servers: usize) -> Option<String> {
 
 impl PrepCommandesMcpListe {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params)
+        bench_runner::read_before(&self.params, "the settings")
     }
 }
 
@@ -217,10 +217,6 @@ impl Bench for PrepCommandesMcpListe {
 
     fn default_output(&self) -> &'static str {
         "bench/resultats/P1/prep-commandes-mcp-liste.json"
-    }
-
-    fn launch(&self) -> &'static str {
-        "cargo run --locked --manifest-path bench/prep-commandes-mcp-liste/Cargo.toml --target-dir target/bench/prep-commandes-mcp-liste --"
     }
 
     fn manifest_dir(&self) -> &'static str {
@@ -257,7 +253,10 @@ impl Bench for PrepCommandesMcpListe {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        self.toolchain = common::toolchain(&context.root)?;
+        let compiler = &bench_runner::read_before(&self.level, "the CPU level")?
+            .cpu
+            .version;
+        self.toolchain = bench_runner::toolchain(&context.root, compiler)?;
         self.versions = common::resolved_versions(
             &context.root,
             COUNTING.manifest,
@@ -277,10 +276,7 @@ impl Bench for PrepCommandesMcpListe {
                 "stats_alloc",
             ],
         )?;
-        let level = self
-            .level
-            .as_ref()
-            .ok_or_else(|| bench_runner::not_read_before("the CPU level"))?;
+        let level = bench_runner::read_before(&self.level, "the CPU level")?;
         self.builds = vec![TIMED.run(context, level)?, COUNTING.run(context, level)?];
         Ok(())
     }

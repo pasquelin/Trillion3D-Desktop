@@ -41,9 +41,9 @@
 //! | `T3DD_TRILLION3D_MOTOR` | `Trillion3D-Motor` beside the main working tree | the repository of Trillion3D |
 
 use bench_runner::{
-    Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, Stop, git, machine_cpu, noise_gap,
-    noise_rule_text, noise_threshold, quantile, recorded_versions, setting_text,
-    sorted_wholes_setting, text_in, whole_setting,
+    Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, Replays, Stop, git, known_names_in,
+    machine_cpu, names_given_in, noise_gap, noise_rule_text, noise_threshold, quantile,
+    recorded_versions, setting_text, sorted_wholes_setting, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -177,7 +177,7 @@ struct PrepMaths {
     toolchain: Value,
     /// Each variant built, by name, and its build as a line that runs again from the root: built
     /// for the host and at the level read in the build.
-    replays: Vec<(&'static str, String)>,
+    replays: Replays,
 }
 
 fn main() -> ExitCode {
@@ -186,16 +186,7 @@ fn main() -> ExitCode {
 
 impl PrepMaths {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params)
-    }
-
-    /// The build of `variant` as a line that runs again, kept by the build.
-    fn replay(&self, variant: &Variant) -> Result<&str, Stop> {
-        self.replays
-            .iter()
-            .find(|(name, _)| *name == variant.name)
-            .map(|(_, line)| line.as_str())
-            .ok_or_else(|| Stop::Failed(format!("the variant {} was not built", variant.name)))
+        bench_runner::read_before(&self.params, "the settings")
     }
 
     fn package_state(motor: &Path) -> Result<PackageState, Stop> {
@@ -265,12 +256,8 @@ fn locate(root: &Path) -> Result<(PathBuf, &'static str), Stop> {
 }
 
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
-    let sizes = sorted_wholes_setting("T3DD_PREP_MATHS_SIZES", DEFAULT_SIZES, 0)?;
-    if sizes.is_empty()
-        || sizes
-            .iter()
-            .any(|n| *n < 2 * WIDEST_GROUP || n % WIDEST_GROUP != 0)
-    {
+    let sizes = sorted_wholes_setting("T3DD_PREP_MATHS_SIZES", DEFAULT_SIZES, 2 * WIDEST_GROUP)?;
+    if sizes.iter().any(|n| n % WIDEST_GROUP != 0) {
         return Err(Stop::Usage(format!(
             "T3DD_PREP_MATHS_SIZES: every size must be a multiple of {WIDEST_GROUP}, at least {}",
             2 * WIDEST_GROUP
@@ -288,25 +275,12 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             "T3DD_PREP_MATHS_RUNS ({runs}) must not exceed T3DD_PREP_MATHS_SAMPLES ({samples})"
         )));
     }
-    let chosen = setting_text("T3DD_PREP_MATHS_VARIANTS")?;
-    let variants: Vec<&'static Variant> = match &chosen {
-        None => VARIANTS.iter().collect(),
-        Some(list) => {
-            let mut picked = Vec::new();
-            for name in list.split(',').map(str::trim) {
-                let variant = VARIANTS.iter().find(|v| v.name == name).ok_or_else(|| {
-                    Stop::Usage(format!(
-                        "T3DD_PREP_MATHS_VARIANTS: unknown variant '{name}'; known: {}",
-                        VARIANTS.map(|v| v.name).join(", ")
-                    ))
-                })?;
-                if !picked.iter().any(|p: &&Variant| p.name == variant.name) {
-                    picked.push(variant);
-                }
-            }
-            picked
-        }
-    };
+    let known: Vec<&str> = VARIANTS.iter().map(|v| v.name).collect();
+    let variants: Vec<&'static Variant> =
+        names_given_in(&setting_text, "T3DD_PREP_MATHS_VARIANTS", &known, &known)?
+            .iter()
+            .filter_map(|name| VARIANTS.iter().find(|v| v.name == name))
+            .collect();
     let loops = match setting_text("T3DD_PREP_MATHS_LOOPS")? {
         None => None,
         Some(list) => chosen_loops(&list)?,
@@ -335,19 +309,15 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     })
 }
 
-/// The loops named in `list`, separated by commas, in the order of the demand; `None` when they
-/// are all named. An unknown name is refused, a name given twice kept once.
+/// The loops named in `list`, separated by commas, in the order of the demand
+/// (`bench_runner::known_names_in`); `None` when they are all named. An unknown name is refused,
+/// a name given twice kept once.
 fn chosen_loops(list: &str) -> Result<Option<Vec<&'static str>>, Stop> {
-    let names: Vec<&str> = list.split(',').map(str::trim).collect();
-    if let Some(unknown) = names.iter().find(|n| !LOOP_NAMES.contains(n)) {
-        return Err(Stop::Usage(format!(
-            "T3DD_PREP_MATHS_LOOPS: unknown loop '{unknown}'; known: {}",
-            LOOP_NAMES.join(", ")
-        )));
-    }
+    let given = |_: &str| Ok(Some(list.to_owned()));
+    let names = known_names_in(&given, "T3DD_PREP_MATHS_LOOPS", &LOOP_NAMES)?;
     let chosen: Vec<&'static str> = LOOP_NAMES
         .into_iter()
-        .filter(|name| names.contains(name))
+        .filter(|name| names.iter().any(|n| n == name))
         .collect();
     Ok((chosen.len() < LOOP_NAMES.len()).then_some(chosen))
 }
@@ -386,12 +356,10 @@ fn program(root: &Path, variant: &Variant) -> PathBuf {
 /// the compiler sets them there, no debug assertions (`CpuLevel::check_release_described`,
 /// DEC-148); its options as asked.
 fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> Result<(), String> {
-    cpu.check_release_described(compiled)?;
-    let options = json!({ "glam_scalar_math": !variant.features.is_empty() });
-    if !bench_runner::describes(compiled, &options) {
-        return Err(format!("its options are not {options}"));
-    }
-    Ok(())
+    cpu.check_release_with(
+        compiled,
+        &json!({ "glam_scalar_math": !variant.features.is_empty() }),
+    )
 }
 
 impl Bench for PrepMaths {
@@ -402,10 +370,6 @@ impl Bench for PrepMaths {
     /// Read after the settings: the loops measured choose the file.
     fn default_output(&self) -> &'static str {
         output_of_loops(self.params.as_ref().and_then(|p| p.loops.as_deref()))
-    }
-
-    fn launch(&self) -> &'static str {
-        "cargo run --locked --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --"
     }
 
     fn manifest_dir(&self) -> &'static str {
@@ -474,40 +438,36 @@ impl Bench for PrepMaths {
         // level the variants name read on it once, never assumed, before any build: a level the
         // machine cannot run is refused before a build is spent.
         let machine = machine_cpu(&kernels).map_err(Stop::Failed)?;
-        self.toolchain = json!({
-            "rustc": machine.version,
-            "cargo": text_in(&kernels, "cargo", &["-V"]).map_err(Stop::Failed)?,
-        });
+        self.toolchain = bench_runner::toolchain(&kernels, &machine.version)?;
         let variants = &self.params()?.variants;
-        let (mut levels, mut rank_of): (Vec<CpuLevel>, Vec<usize>) = (Vec::new(), Vec::new());
+        // Each level once, in the order the variants first name it.
+        let mut levels: Vec<CpuLevel> = Vec::new();
         for variant in variants {
-            let rank = match levels.iter().position(|level| level.level == variant.cpu) {
-                Some(rank) => rank,
-                None => {
-                    levels.push(machine.named(&kernels, variant.cpu).map_err(Stop::Failed)?);
-                    levels.len() - 1
-                }
-            };
-            rank_of.push(rank);
+            if !levels.iter().any(|level| level.level == variant.cpu) {
+                levels.push(machine.named(&kernels, variant.cpu)?);
+            }
         }
-        let mut replays = Vec::new();
-        for (&variant, &rank) in variants.iter().zip(&rank_of) {
-            let cpu = &levels[rank];
+        let mut replays = Replays::default();
+        for &variant in variants {
+            let cpu = levels
+                .iter()
+                .find(|level| level.level == variant.cpu)
+                .ok_or_else(|| bench_runner::not_read_before(variant.cpu))?;
             eprintln!("prep-maths: building {}", variant.name);
-            let args = build_args(variant, cpu);
-            CheckedBuild {
+            let built = CheckedBuild {
                 folder: &kernels,
-                args: &args,
+                from_root: Some(KERNELS),
+                args: &build_args(variant, cpu),
                 log: &context.raw.join(format!("build-{}.log", variant.name)),
-                what: &format!(
-                    "the build of {} (level {}, options '{}')",
-                    variant.name, variant.cpu, variant.features
-                ),
+                what: &cpu.build_named(&format!(
+                    "the build of {} (options '{}')",
+                    variant.name, variant.features
+                )),
                 program: &program(root, variant),
                 describe: &["--describe"],
             }
             .run(&|compiled| built_as_asked(cpu, variant, compiled))?;
-            replays.push((variant.name, bench_runner::replay_in(KERNELS, args)));
+            replays.keep(variant.name, built.replay);
         }
         self.replays = replays;
         self.unchanged("during the build")
@@ -605,7 +565,7 @@ impl Bench for PrepMaths {
                     "cpu": v.cpu,
                     "features": v.features,
                     "timed": v.timed,
-                    "build": self.replay(v)?,
+                    "build": self.replays.line(v.name)?,
                     "result": result,
                 }))
             })
@@ -1165,10 +1125,12 @@ mod tests {
     #[test]
     fn a_level_is_given_by_config_and_replays() {
         // Built for the host read, never for a host written here.
-        let m1 = test_support::cpu_level("x86_64-unknown-linux-gnu", "apple-m1", "x86_64", &[]);
+        // A level of that host: whether the host takes it is `CpuLevel::named`'s, refused there and
+        // tested in `bench/shared/src/cpu.rs`.
+        let m1 = test_support::x86_64_level("x86-64-v3", &[]);
         let line = bench_runner::replay_in(KERNELS, build_args(&VARIANTS[2], &m1));
         assert!(line.contains(
-            "--config 'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=apple-m1\"]'"
+            "--config 'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=x86-64-v3\"]'"
         ));
         assert!(line.starts_with("(cd bench/prep-maths/kernels && cargo build"));
         assert!(!line.contains('<'));

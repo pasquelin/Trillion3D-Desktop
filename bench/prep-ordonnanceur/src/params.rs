@@ -681,8 +681,7 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
             Ok(value.to_string())
         }
         Kind::Wholes(least) => {
-            let list = text
-                .split(',')
+            let list = list_items(text)
                 .map(|item| whole(item, least).map(|v| v.to_string()))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(list.join(","))
@@ -728,10 +727,8 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
             Ok(text.to_owned())
         }
         Kind::Counts => {
-            let list = text
-                .split(',')
+            let list = list_items(text)
                 .map(|item| {
-                    let item = item.trim();
                     if COUNT_WORDS.contains(&item) {
                         return Ok(item.to_owned());
                     }

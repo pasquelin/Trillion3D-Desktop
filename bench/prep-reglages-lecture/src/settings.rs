@@ -236,7 +236,8 @@ fn readers_in(text: Option<&str>, fastest: u64) -> Result<(Vec<u64>, String), St
     match text {
         None | Some(AUTO) => Ok((auto_readers(fastest), AUTO.to_owned())),
         Some(list) => {
-            let counts = bench_runner::sorted_wholes_from(READERS, list, 1)?;
+            let counts = bench_runner::sorted_wholes_from(READERS, list, 1)
+                .map_err(|stop| stop.told(&format!("or '{AUTO}'")))?;
             Ok((counts, "set".to_owned()))
         }
     }
@@ -430,6 +431,8 @@ mod tests {
         assert!(matches!(readers_in(Some("8,1,8"), 8), Ok((r, _)) if r == [1, 8]));
         assert!(matches!(readers_in(Some("0"), 8), Err(Stop::Usage(_))));
         assert!(matches!(readers_in(Some("two"), 8), Err(Stop::Usage(_))));
+        // The refusal says the word that the setting also takes.
+        assert!(readers_in(Some("two"), 8).is_err_and(|stop| stop.message().contains("or 'auto'")));
     }
 
     /// One cache of a kind present that gives no line while its size is read is a line unread,

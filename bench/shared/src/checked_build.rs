@@ -1,9 +1,10 @@
 //! One build of a measured program, then its check by what the program says it was compiled for:
 //! the one writing of « build, ask, read, check, stop » that the benches that build at a CPU
-//! level share ([`crate::TimedBuild::build_at_machine_level`] among them).
+//! level share ([`crate::TimedBuild::build_at_machine_level`] and `pair` among them), and the line
+//! that builds it again.
 
-use crate::{Stop, json_of, logged_cargo, output_of};
-use serde_json::Value;
+use crate::{Stop, cargo_line, json_of, logged_cargo, output_of, replay_in, text_in};
+use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
 
@@ -11,11 +12,14 @@ use std::process::Command;
 pub struct CheckedBuild<'a> {
     /// The folder `cargo` runs in.
     pub folder: &'a Path,
+    /// That folder relative to the root of the repository, as the line that builds again goes
+    /// there (`bench/<bench>/<program>`); `None` for the root itself.
+    pub from_root: Option<&'a str>,
     /// The arguments of `cargo` (`release_build_args_with`, or the bench's own).
     pub args: &'a [String],
     /// The file that keeps what `cargo` said.
     pub log: &'a Path,
-    /// The build, as an error names it (`the build of m2`).
+    /// The build, as an error names it (`CpuLevel::build_named`).
     pub what: &'a str,
     /// The program the build makes.
     pub program: &'a Path,
@@ -23,23 +27,86 @@ pub struct CheckedBuild<'a> {
     pub describe: &'a [&'a str],
 }
 
+/// A build checked ([`CheckedBuild::run`]).
+pub struct Built {
+    /// What the program says it was compiled for.
+    pub compiled: Value,
+    /// The build, as a line that runs again from the root of the repository.
+    pub replay: String,
+}
+
 impl CheckedBuild<'_> {
-    /// Builds ([`logged_cargo`]), asks the program what it was compiled for, reads the JSON it
-    /// prints, and checks it by `check` (`CpuLevel::check_release_described`, then the bench's
-    /// own): what the program said, or a stop that names the build, why it is not the one asked
-    /// for, and what it said.
-    pub fn run(&self, check: &dyn Fn(&Value) -> Result<(), String>) -> Result<Value, Stop> {
+    /// Builds ([`logged_cargo`]), then [`described_build`]: what the program said, and the line
+    /// that builds it again; or a stop that names the build, why it is not the one asked for, and
+    /// what it said.
+    pub fn run(&self, check: &dyn Fn(&Value) -> Result<(), String>) -> Result<Built, Stop> {
         let _seconds = logged_cargo(self.folder, self.args, self.log, self.what)?;
-        let name = self.program.display().to_string();
-        let printed = output_of(&name, Command::new(self.program).args(self.describe))
-            .map_err(Stop::Failed)?;
-        let compiled = json_of(&format!("{name} {}", self.describe.join(" ")), &printed)?;
-        check(&compiled).map_err(|why| {
-            Stop::Failed(format!(
-                "{} is not the one asked for ({why}): it describes itself as {compiled}",
-                self.what
-            ))
-        })?;
-        Ok(compiled)
+        let compiled = described_build(self.program, self.describe, self.what, check)?;
+        let replay = match self.from_root {
+            Some(folder) => replay_in(folder, self.args.to_vec()),
+            None => cargo_line(self.args.to_vec()),
+        };
+        Ok(Built { compiled, replay })
+    }
+}
+
+/// Asks the built `program` what it was compiled for (`describe`), reads the JSON it prints and
+/// checks it by `check` (`CpuLevel::check_release_described`, [`CpuLevel::check_release_with`],
+/// or the bench's own): what it said, or a stop that names the build `what`, why it is not the
+/// one asked for, and what it said. The part of [`CheckedBuild::run`] after `cargo`, for a bench
+/// that builds its own way (`pair`).
+pub fn described_build(
+    program: &Path,
+    describe: &[&str],
+    what: &str,
+    check: &dyn Fn(&Value) -> Result<(), String>,
+) -> Result<Value, Stop> {
+    let compiled = printed_json(
+        &program.display().to_string(),
+        Command::new(program).args(describe),
+    )?;
+    check(&compiled).map_err(|why| {
+        Stop::Failed(format!(
+            "{what} is not the one asked for ({why}): it describes itself as {compiled}"
+        ))
+    })?;
+    Ok(compiled)
+}
+
+/// What `command`, the program `name`, prints, read as JSON ([`output_of`], then [`json_of`]):
+/// the one reading of the JSON a program of the benches prints.
+pub fn printed_json(name: &str, command: &mut Command) -> Result<Value, Stop> {
+    let printed = output_of(name, command).map_err(Stop::Failed)?;
+    json_of(name, &printed)
+}
+
+/// The toolchain of a build in `folder`, as a result writes it: the compiler, `compiler` being
+/// what `rustc -vV` printed when the level was read (`CpuLevel::version`, never run again), and
+/// Cargo (`cargo -V`). The one writing of that record.
+pub fn toolchain(folder: &Path, compiler: &str) -> Result<Value, Stop> {
+    Ok(json!({
+        "rustc": compiler,
+        "cargo": text_in(folder, "cargo", &["-V"]).map_err(Stop::Failed)?,
+    }))
+}
+
+/// The line of each build of a bench, by the name of the build, kept from the build for the
+/// result: a build missing is refused, never written as nothing.
+#[derive(Default)]
+pub struct Replays(Vec<(String, String)>);
+
+impl Replays {
+    /// Keeps `line` for the build `name`.
+    pub fn keep(&mut self, name: &str, line: String) {
+        self.0.push((name.to_owned(), line));
+    }
+
+    /// The line of the build `name`, refused when it was not built.
+    pub fn line(&self, name: &str) -> Result<&str, Stop> {
+        self.0
+            .iter()
+            .find(|(built, _)| built == name)
+            .map(|(_, line)| line.as_str())
+            .ok_or_else(|| crate::not_read_before(&format!("the build {name}")))
     }
 }
