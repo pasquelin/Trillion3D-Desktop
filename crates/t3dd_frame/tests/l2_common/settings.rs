@@ -1,158 +1,38 @@
-//! The settings of the tests: one value per world and one per output stage, declared by hand
-//! as their derivation would write them, and a registry that makes their versions.
+//! The settings of the tests: one value per world and one per output stage, derived as a
+//! module derives its own, and a registry that makes their versions.
 
 use t3dd_base::{NameKey, TrackId};
-use t3dd_reflect::{
-    FieldDesc, NumericRange, Reflect, ReflectError, Reflected, TypeDesc, Unit, ValueKind,
-    ValueVisitor, boxed_default, copy_value, visit_composite,
-};
+use t3dd_reflect::Reflect;
 use t3dd_settings::{
-    DefaultOrigin, DefaultRule, FieldIndex, GroupName, KindMismatch, MachineRule, OnlyIn,
-    PublishedCopies, Scope, SettingDecl, SettingSetDecl, SettingSetValue, SettingType,
-    SettingValue, SettingsBatch, SettingsEntry, SettingsRegistry, SettingsVersion, Source,
-    SourceSet, TakesEffect, VersionOut, Writer,
+    FieldIndex, PublishedCopies, SettingSetDecl, SettingValue, Settings, SettingsBatch,
+    SettingsEntry, SettingsRegistry, SettingsVersion, VersionOut,
 };
 
-/// Declares a set of one `u32` setting `$name` of scope `$scope`, its type `$ty`.
-macro_rules! one_value_set {
-    ($ty:ident, $decl:ident, $fields:ident, $type_name:literal, $name:literal, $scope:expr) => {
-        /// A set of the tests: one value.
-        #[derive(Clone, Debug, PartialEq, Default)]
-        pub struct $ty {
-            value: u32,
-        }
-
-        const $fields: &[FieldDesc] = &[FieldDesc::of::<u32>("value")
-            .with_range(NumericRange::Unsigned {
-                min: 0,
-                max: 1_000_000,
-            })
-            .with_unit(Unit::None)];
-
-        /// Its declaration.
-        pub static $decl: SettingSetDecl = SettingSetDecl {
-            domain: "trial",
-            type_name: $type_name,
-            group: GroupName::None,
-            settings: &[SettingDecl {
-                name: $name,
-                path: &[0],
-                default: DefaultRule::Fixed,
-                machine: MachineRule::None,
-                origin: DefaultOrigin::Reasoning("a value of the tests"),
-                sources: SourceSet::of(&[Source::Project, Source::Session]),
-                writer: Writer::Author,
-                scope: $scope,
-                simulation: false,
-                admin: false,
-                takes_effect: TakesEffect::NextBoundary,
-                group: None,
-                selects: None,
-                keys: None,
-                rebuilds: &[],
-                since: None,
-                renamed_from: &[],
-                deprecated: None,
-                only_in: OnlyIn::All,
-            }],
-            new_default: |_| Box::new($ty::default()),
-            check: None,
-        };
-
-        impl Reflected for $ty {
-            const VALUE_KIND: ValueKind = ValueKind::Composite;
-            const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
-                core::any::TypeId::of::<Self>(),
-                $type_name,
-                1,
-                $fields,
-                Some(boxed_default::<$ty>),
-            );
-
-            fn starting() -> Option<Self> {
-                Some(Self::default())
-            }
-        }
-
-        impl Reflect for $ty {
-            fn type_desc(&self) -> &'static TypeDesc {
-                Self::TYPE_DESC
-            }
-
-            fn field(&self, index: usize) -> Option<&dyn Reflect> {
-                (index == 0).then_some(&self.value as &dyn Reflect)
-            }
-
-            fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
-                (index == 0).then_some(&mut self.value as &mut dyn Reflect)
-            }
-
-            fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-                copy_value(self, other)
-            }
-
-            fn visit(&self, visitor: &mut dyn ValueVisitor) {
-                visit_composite(self, visitor);
-            }
-        }
-
-        impl SettingSetValue for $ty {
-            fn decl(&self) -> &'static SettingSetDecl {
-                &$decl
-            }
-
-            fn read(&self, field: FieldIndex) -> SettingValue {
-                match field.0 {
-                    0 => self.value.to_value(),
-                    _ => SettingValue::Empty,
-                }
-            }
-
-            fn write(
-                &mut self,
-                field: FieldIndex,
-                value: &SettingValue,
-            ) -> Result<(), KindMismatch> {
-                match field.0 {
-                    0 => self.value.assign(value),
-                    _ => Err(KindMismatch),
-                }
-            }
-
-            fn swap(
-                &mut self,
-                field: FieldIndex,
-                value: &mut SettingValue,
-            ) -> Result<(), KindMismatch> {
-                match field.0 {
-                    0 => self.value.swap_value(value),
-                    _ => Err(KindMismatch),
-                }
-            }
-
-            fn clone_set(&self) -> Box<dyn SettingSetValue> {
-                Box::new(self.clone())
-            }
-        }
-    };
+/// A set of the tests: one value per world.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "trial.track", version = 1, default)]
+#[settings(domain = "trial.track", group = none)]
+pub struct TrialTrack {
+    /// A weight of the tests.
+    #[reflect(range(0..=1_000_000), unit = "none")]
+    #[setting(default = 0, machine = none, origin = "reasoning: a value of the tests",
+              scope = track, sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    weight: u32,
 }
 
-one_value_set!(
-    TrialTrack,
-    TRIAL_TRACK_SET,
-    TRIAL_TRACK_FIELDS,
-    "trial.track",
-    "trial.track.weight",
-    Scope::Track
-);
-one_value_set!(
-    TrialOutput,
-    TRIAL_OUTPUT_SET,
-    TRIAL_OUTPUT_FIELDS,
-    "trial.output",
-    "trial.output.rate",
-    Scope::Output
-);
+/// A set of the tests: one value per output stage.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "trial.output", version = 1, default)]
+#[settings(domain = "trial.output", group = none)]
+pub struct TrialOutput {
+    /// A rate of the tests.
+    #[reflect(range(0..=1_000_000), unit = "none")]
+    #[setting(default = 0, machine = none, origin = "reasoning: a value of the tests",
+              scope = output, sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    rate: u32,
+}
 
 /// A key of a name, known to be valid.
 pub fn key(text: &str) -> NameKey {
@@ -170,7 +50,7 @@ pub struct TrialSettings {
 impl TrialSettings {
     /// A registry with the two sets of the tests.
     pub fn new() -> Self {
-        Self::of(&[("trial", &TRIAL_TRACK_SET), ("trial", &TRIAL_OUTPUT_SET)])
+        Self::of(&[("trial", TrialTrack::DECL), ("trial", TrialOutput::DECL)])
     }
 
     /// A registry of `sets`, each with the module that declares it.

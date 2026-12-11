@@ -32,7 +32,7 @@ use super::trial::{
 };
 use crate::l2_common::facts::{registry_of, session_write};
 use crate::l2_common::journal::journal_lines_after;
-use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
+use crate::l2_common::settings::{TrialTrack, key};
 use crate::l2_common::{
     INNER_LIMIT, MODULE, Rig, STEP_120, ServiceScript, locked, lot, main_graph, main_service,
     service_lots, wait_for, within, within_alone,
@@ -56,7 +56,7 @@ fn two_tracks(
     prepare: impl FnOnce(&mut SettingsService),
     fanout: Option<Box<dyn SettingsFanout>>,
 ) -> (Rig, TrackId, TrackId) {
-    two_tracks_of(&[("trial", &TRIAL_TRACK_SET)], prepare, fanout)
+    two_tracks_of(&[("trial", TrialTrack::DECL)], prepare, fanout)
 }
 
 /// `two_tracks`, the settings service of the sets `sets`.
@@ -259,7 +259,7 @@ fn setting_due_opens_the_pass_on_time() {
         // The settings of the waits of the service, short: what follows waits on the clock. The
         // registry declares its own (`setting.fact_settle_ms`); those of the files are added.
         let sets: [(&'static str, &'static SettingSetDecl); 2] = [
-            ("trial", &TRIAL_TRACK_SET),
+            ("trial", TrialTrack::DECL),
             (SETTING_MODULE.0, FileSettings::DECL),
         ];
         let (mut rig, main, other) = two_tracks_of(
@@ -418,7 +418,7 @@ fn main_service_overrunning(
 fn service_respects_budget() {
     within(|| {
         let sets: [(&'static str, &'static SettingSetDecl); 2] = [
-            ("trial", &TRIAL_TRACK_SET),
+            ("trial", TrialTrack::DECL),
             ("frame", FrameServiceSettings::DECL),
         ];
         let mut rig = Rig::new(2, &FrameSettings::default());
@@ -462,7 +462,7 @@ fn service_respects_budget() {
 fn the_lot_budget_is_read_again_on_a_change_only() {
     within(|| {
         let sets: [(&'static str, &'static SettingSetDecl); 2] = [
-            ("trial", &TRIAL_TRACK_SET),
+            ("trial", TrialTrack::DECL),
             ("frame", FrameServiceSettings::DECL),
         ];
         let write = |service: &mut SettingsService, value: u64, made: u64| {
@@ -727,7 +727,7 @@ fn a_note_is_written_once_per_series() {
         // Less memory: the base its rule gives passes the top, and no line can leave; no answer
         // takes the refusal, so the series that takes the fact leaves a note.
         let sets: [(&'static str, &'static SettingSetDecl); 2] =
-            [("trial", &TRIAL_TRACK_SET), ("trial", NotedSettings::DECL)];
+            [("trial", TrialTrack::DECL), ("trial", NotedSettings::DECL)];
         let (mut rig, main, other) = two_tracks_of(
             &sets,
             |service| {

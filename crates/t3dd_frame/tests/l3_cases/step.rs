@@ -22,7 +22,7 @@ use super::trial::{
     BREAK, BREAKER, BROKE, FIRST, Mark, SECOND, SENDER, STRAY, THIRD, TestSettings, add_track,
     add_track_of, assemble, core, order, ran, trial_world,
 };
-use crate::l2_common::settings::{TRIAL_TRACK_SET, TrialSettings};
+use crate::l2_common::settings::{TrialSettings, TrialTrack};
 use crate::l2_common::{MODULE, Rig, STEP_120, locked, wait_for, within};
 use t3dd_tasks::test_support::exclusive_task;
 
@@ -176,7 +176,7 @@ fn paused_run_never_opens_step() {
         assert!(lot.mailbox.is_empty());
         assert_eq!(lot.returns.len(), 1);
         let mut value = SettingValue::Empty;
-        let read = lot.world.with_settings(&TRIAL_TRACK_SET, &mut |copy, _| {
+        let read = lot.world.with_settings(TrialTrack::DECL, &mut |copy, _| {
             value = copy.read(FieldIndex(0));
         });
         assert!(matches!(read, Ok(true)));
@@ -384,7 +384,7 @@ fn lot_without_step_feeds_no_action() {
         );
         // Paused: a version of the settings waits, which a lot of no step applies; that lot
         // feeds nothing.
-        let mut settings = TestSettings::new(&[("trial", &TRIAL_TRACK_SET)]);
+        let mut settings = TestSettings::new(&[("trial", TrialTrack::DECL)]);
         settings.born(&mut rig, track, "fed");
         settings.write(
             &mut rig,
@@ -398,7 +398,7 @@ fn lot_without_step_feeds_no_action() {
         }
         let lot = rig.home_lot(track);
         let mut weight = SettingValue::Empty;
-        let _ = lot.world.with_settings(&TRIAL_TRACK_SET, &mut |copy, _| {
+        let _ = lot.world.with_settings(TrialTrack::DECL, &mut |copy, _| {
             weight = copy.read(t3dd_settings::FieldIndex(0));
         });
         assert_eq!(weight, SettingValue::Unsigned(7), "a lot of no step ran");

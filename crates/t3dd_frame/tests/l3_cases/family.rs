@@ -24,7 +24,7 @@ use t3dd_settings::{FieldIndex, SettingSetValue, SettingValue};
 use super::trial::{
     Mark, TestSettings, add_track_in, core, play, trial_world, trial_world_with_l1d,
 };
-use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
+use crate::l2_common::settings::{TrialTrack, key};
 use crate::l2_common::{Rig, STEP_120, locked, within};
 
 /// What the systems of the families saw: their name, the step, the pass, their share.
@@ -230,7 +230,7 @@ fn passes_of(copy: &dyn SettingSetValue) -> Option<u32> {
 fn family_substeps_follow_their_setting() {
     within(|| {
         let passes = FamilyPasses {
-            set: &TRIAL_TRACK_SET,
+            set: TrialTrack::DECL,
             read: passes_of,
         };
         let declared = family(
@@ -239,7 +239,7 @@ fn family_substeps_follow_their_setting() {
             Some(passes),
         );
         let (mut rig, track) = track(&[core(&SETTING_A)], declared);
-        let mut settings = TestSettings::new(&[("trial", &TRIAL_TRACK_SET)]);
+        let mut settings = TestSettings::new(&[("trial", TrialTrack::DECL)]);
         settings.born(&mut rig, track, "family");
         settings.write(
             &mut rig,

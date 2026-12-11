@@ -3,141 +3,37 @@
 //! authority, a replay), applied at the boundary of that step, in the order of dating,
 //! without allocation in a steady state (`docs/design/frame.md` §3.4, §3.7 node 1 (c);
 //! `reglages.md` §3.10, §14). The versions come from the registry of the settings itself,
-//! with one set declared by hand as its derivation would write it.
+//! with one set derived as a module derives its own.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey, TickIndex, TrackId};
 use t3dd_frame::track::{DatedItem, DatedQueue};
-use t3dd_reflect::{
-    FieldDesc, NumericRange, Reflect, ReflectError, Reflected, TypeDesc, Unit, ValueKind,
-    ValueVisitor, boxed_default, copy_value, visit_composite,
-};
+use t3dd_reflect::Reflect;
 use t3dd_settings::{
-    DefaultOrigin, DefaultRule, EntryValue, FieldIndex, GroupName, KindMismatch, MachineRule,
-    OnlyIn, PublishTarget, PublishedCopies, Scope, SettingDecl, SettingSetDecl, SettingSetValue,
-    SettingType, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsPublisher,
-    SettingsRegistry, SettingsVersion, Source, SourceSet, TakesEffect, VersionOut, Writer,
+    EntryValue, FieldIndex, PublishTarget, PublishedCopies, SettingValue, Settings, SettingsBatch,
+    SettingsBuilder, SettingsEntry, SettingsPublisher, SettingsRegistry, SettingsVersion, Source,
+    VersionOut,
 };
 
 const FIRST: TrackId = TrackId::from_raw(0);
 const SECOND: TrackId = TrackId::from_raw(1);
 
 /// The settings of the trial: one weight per world, which changes the simulation.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "trial.settings", version = 1, default)]
+#[settings(domain = "trial", group = none)]
 struct TrialSettings {
+    /// The weight of a world.
+    #[reflect(range(0..=1_000), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a value of the tests",
+              scope = track, simulation, sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
     weight: u32,
-}
-
-impl Default for TrialSettings {
-    fn default() -> Self {
-        Self { weight: 1 }
-    }
-}
-
-const TRIAL_FIELDS: &[FieldDesc] = &[FieldDesc::of::<u32>("weight")
-    .with_range(NumericRange::Unsigned { min: 0, max: 1_000 })
-    .with_unit(Unit::None)];
-
-static TRIAL_SET: SettingSetDecl = SettingSetDecl {
-    domain: "trial",
-    type_name: "trial.settings",
-    group: GroupName::None,
-    settings: &[SettingDecl {
-        name: "trial.weight",
-        path: &[0],
-        default: DefaultRule::Fixed,
-        machine: MachineRule::None,
-        origin: DefaultOrigin::Reasoning("a value of the tests"),
-        sources: SourceSet::of(&[Source::Project, Source::Session]),
-        writer: Writer::Author,
-        scope: Scope::Track,
-        simulation: true,
-        admin: false,
-        takes_effect: TakesEffect::NextBoundary,
-        group: None,
-        selects: None,
-        keys: None,
-        rebuilds: &[],
-        since: None,
-        renamed_from: &[],
-        deprecated: None,
-        only_in: OnlyIn::All,
-    }],
-    new_default: |_| Box::new(TrialSettings::default()),
-    check: None,
-};
-
-impl Reflected for TrialSettings {
-    const VALUE_KIND: ValueKind = ValueKind::Composite;
-    const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
-        core::any::TypeId::of::<Self>(),
-        "trial.settings",
-        1,
-        TRIAL_FIELDS,
-        Some(boxed_default::<TrialSettings>),
-    );
-
-    fn starting() -> Option<Self> {
-        Some(Self::default())
-    }
-}
-
-impl Reflect for TrialSettings {
-    fn type_desc(&self) -> &'static TypeDesc {
-        Self::TYPE_DESC
-    }
-
-    fn field(&self, index: usize) -> Option<&dyn Reflect> {
-        (index == 0).then_some(&self.weight as &dyn Reflect)
-    }
-
-    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
-        (index == 0).then_some(&mut self.weight as &mut dyn Reflect)
-    }
-
-    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        copy_value(self, other)
-    }
-
-    fn visit(&self, visitor: &mut dyn ValueVisitor) {
-        visit_composite(self, visitor);
-    }
-}
-
-impl SettingSetValue for TrialSettings {
-    fn decl(&self) -> &'static SettingSetDecl {
-        &TRIAL_SET
-    }
-
-    fn read(&self, field: FieldIndex) -> SettingValue {
-        match field.0 {
-            0 => self.weight.to_value(),
-            _ => SettingValue::Empty,
-        }
-    }
-
-    fn write(&mut self, field: FieldIndex, value: &SettingValue) -> Result<(), KindMismatch> {
-        match field.0 {
-            0 => self.weight.assign(value),
-            _ => Err(KindMismatch),
-        }
-    }
-
-    fn swap(&mut self, field: FieldIndex, value: &mut SettingValue) -> Result<(), KindMismatch> {
-        match field.0 {
-            0 => self.weight.swap_value(value),
-            _ => Err(KindMismatch),
-        }
-    }
-
-    fn clone_set(&self) -> Box<dyn SettingSetValue> {
-        Box::new(self.clone())
-    }
 }
 
 /// A registry with the trial's set, and two worlds born: their published copies.
 fn registry() -> (SettingsRegistry, PublishedCopies, PublishedCopies) {
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    if let Err(error) = builder.add_set(ModuleName("trial"), &TRIAL_SET) {
+    if let Err(error) = builder.add_set(ModuleName("trial"), TrialSettings::DECL) {
         panic!("the trial's set is declared: {error}");
     }
     let mut registry = match builder.freeze() {
@@ -175,7 +71,7 @@ fn set(name: &str, weight: u64) -> SettingsEntry {
 /// The weight a world's copies hold.
 fn weight(copies: &PublishedCopies) -> SettingValue {
     copies
-        .get(&TRIAL_SET)
+        .get(TrialSettings::DECL)
         .map_or(SettingValue::Empty, |set| set.read(FieldIndex(0)))
 }
 

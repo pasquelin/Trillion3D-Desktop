@@ -42,7 +42,7 @@ use super::trial::{
 };
 use crate::l2_common::facts::session_write;
 use crate::l2_common::journal::journal_lines_after;
-use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
+use crate::l2_common::settings::{TrialTrack, key};
 use crate::l2_common::{
     ImageProbe, ImageSeen, Lift, Rig, STEP_120, TestStage, cycle_with, first_step_time,
     image_graph, locked, lot, service_lots, settle_but_held, wait_for, within, within_alone,
@@ -55,7 +55,7 @@ const SETS: [(&str, &SettingSetDecl); 6] = [
     ("frame", FramePipelineSettings::DECL),
     ("frame", FrameVariableStepSettings::DECL),
     ("frame", FrameLockstepSettings::DECL),
-    ("trial", &TRIAL_TRACK_SET),
+    ("trial", TrialTrack::DECL),
 ];
 
 /// A conductor of two tracks, `one` and `two`, born in the settings of `SETS`, kept awake so

@@ -16,7 +16,7 @@ use super::boundary::{AWAKE, tally_of, tally_world};
 use super::service::serve_settings;
 use super::tally::{TALLY_READER, tally_commands_on};
 use super::trial::{add_track_in, core, play, service_graph};
-use crate::l2_common::settings::TRIAL_TRACK_SET;
+use crate::l2_common::settings::TrialTrack;
 use crate::l2_common::{Rig, within};
 
 /// A conductor whose main track, the first, holds a tally, plays the commands of the tally at
@@ -62,7 +62,7 @@ fn served_rig_of(
     if let Err(error) = rig.conductor.open_boundary(main) {
         panic!("the boundary opens: {error}");
     }
-    let sets = [("trial", &TRIAL_TRACK_SET)];
+    let sets = [("trial", TrialTrack::DECL)];
     serve_settings(
         &mut rig,
         &registry,

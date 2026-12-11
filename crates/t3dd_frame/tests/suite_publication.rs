@@ -51,7 +51,7 @@ use t3dd_settings::SettingSetDecl;
 use t3dd_settings::SettingValue;
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, GraphSlot};
 
-use l2_common::settings::{TRIAL_TRACK_SET, TrialSettings, key};
+use l2_common::settings::{TrialSettings, TrialTrack, key};
 use l2_common::{
     ImageProbe, Lift, MS, Rig, STEP_120, TestStage, graph_of, idle_service, locked, within,
 };
@@ -872,7 +872,7 @@ fn a_resume_kept_by_a_lot_without_a_step_is_sent_again_after_a_fault() {
         // The sets of the publication and a set of each track, born again in the world.
         let mut sets: Vec<(&'static str, &'static SettingSetDecl)> =
             PUBLISH_SETS.iter().map(|&set| ("frame", set)).collect();
-        sets.push(("trial", &TRIAL_TRACK_SET));
+        sets.push(("trial", TrialTrack::DECL));
         let mut settings = TestSettings::new(&sets);
         settings.born(&mut rig, track, "suite_world");
         settings.write(

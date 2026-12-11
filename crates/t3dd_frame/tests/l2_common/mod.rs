@@ -554,7 +554,7 @@ pub fn image_graph(scheduler: &Scheduler, probe: &Arc<ImageProbe>) -> BoundGraph
             .iter()
             .map(|slot| (slot.first().0, slot.ticks()))
             .collect();
-        let rate_setting = settings::value_of(&image.copies, &settings::TRIAL_OUTPUT_SET);
+        let rate_setting = settings::value_of(&image.copies, settings::TrialOutput::DECL);
         locked(&probe.images).push(ImageSeen {
             image: image.image.0,
             spans,
@@ -660,7 +660,7 @@ impl OutputStage for TestStage {
 
     fn image_done(&mut self, _: &ImageReport, copies: &PublishedCopies) {
         if let t3dd_settings::SettingValue::Unsigned(hz) =
-            settings::value_of(copies, &settings::TRIAL_OUTPUT_SET)
+            settings::value_of(copies, settings::TrialOutput::DECL)
             && let Ok(hz) = u32::try_from(hz)
             && hz > 0
         {

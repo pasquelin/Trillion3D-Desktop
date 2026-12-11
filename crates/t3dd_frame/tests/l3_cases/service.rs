@@ -21,7 +21,7 @@ use super::trial::{
     service_graph,
 };
 use crate::l2_common::facts::{registry_of, session_write};
-use crate::l2_common::settings::{TRIAL_OUTPUT_SET, TRIAL_TRACK_SET, key};
+use crate::l2_common::settings::{TrialOutput, TrialTrack, key};
 use crate::l2_common::{
     Lift, Rig, STEP_120, graph_of, idle_service, locked, lot, wait_for, within,
 };
@@ -29,8 +29,8 @@ use crate::l2_common::{
 /// A settings service of the sets of the tests.
 fn settings() -> SettingsService {
     test_settings_service(registry_of(&[
-        ("trial", &TRIAL_TRACK_SET),
-        ("trial", &TRIAL_OUTPUT_SET),
+        ("trial", TrialTrack::DECL),
+        ("trial", TrialOutput::DECL),
         ("frame", FrameReloadSettings::DECL),
     ]))
 }
@@ -80,7 +80,7 @@ fn held(rig: &mut Rig, track: TrackId) -> Vec<u64> {
 fn weight(rig: &mut Rig, track: TrackId) -> SettingValue {
     let lot = rig.home_lot(track);
     let mut value = SettingValue::Empty;
-    let read = lot.world.with_settings(&TRIAL_TRACK_SET, &mut |copy, _| {
+    let read = lot.world.with_settings(TrialTrack::DECL, &mut |copy, _| {
         value = copy.read(FieldIndex(0));
     });
     assert!(matches!(read, Ok(true)));

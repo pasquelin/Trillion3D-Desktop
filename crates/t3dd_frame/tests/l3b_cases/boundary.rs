@@ -35,7 +35,7 @@ use super::tally::{
 use super::trial::node_names;
 use super::trial::{TestSettings, add_track_in, core, idle};
 use crate::l2_common::facts::session_write;
-use crate::l2_common::settings::TRIAL_TRACK_SET;
+use crate::l2_common::settings::TrialTrack;
 use crate::l2_common::{Rig, STEP_120, within, world_of};
 
 /// A system of no work that runs at each step: it keeps the track of a test awake, so that its
@@ -73,7 +73,7 @@ fn tally_world_of(rows: u32) -> World {
 const SETS: [(&str, &SettingSetDecl); 3] = [
     ("tally", TallyBoundarySettings::DECL),
     ("tally", TallyPlaySettings::DECL),
-    ("trial", &TRIAL_TRACK_SET),
+    ("trial", TrialTrack::DECL),
 ];
 
 /// The lots `Bench::step_until_answer` plays at most for an answer: each gives a read left the

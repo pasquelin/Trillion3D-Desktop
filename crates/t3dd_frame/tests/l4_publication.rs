@@ -61,7 +61,7 @@ use t3dd_settings::{
 use t3dd_tasks::ExclusiveOutcome;
 
 use drift::{DRIFT, DRIFT_TYPES, Drift};
-use l2_common::settings::{TRIAL_OUTPUT_SET, TRIAL_TRACK_SET, TrialSettings, key};
+use l2_common::settings::{TrialOutput, TrialSettings, TrialTrack, key};
 use l2_common::{MS, Rig, TestStage, graph_of, locked, within};
 use l4_common::{TRACK, account};
 
@@ -167,8 +167,8 @@ fn render_settings_are_copied_only_when_their_version_advanced() {
     assert!(world.install_settings(copies).is_ok());
     // The preparation reads the two sets of the world, and one the world does not read.
     let mut extraction = SettingsExtraction::new(&[
-        &TRIAL_TRACK_SET,
-        &TRIAL_OUTPUT_SET,
+        TrialTrack::DECL,
+        TrialOutput::DECL,
         FrameCadenceSettings::DECL,
     ]);
     let mut first = SlotSettings::default();
@@ -303,7 +303,7 @@ fn a_skipped_slot_still_gives_its_settings() {
     let mut world = l2_common::world();
     let copies = registry.track_born(TRACK, "l4_skip");
     assert!(world.install_settings(copies).is_ok());
-    let mut extraction = SettingsExtraction::new(&[&TRIAL_TRACK_SET]);
+    let mut extraction = SettingsExtraction::new(&[TrialTrack::DECL]);
     // The phase master, then a stage that may skip steps.
     let Ok(mut ring) = FrameRing::new(TRACK, 4, 4, RingOrder::new(2, 1)) else {
         panic!("a ring");

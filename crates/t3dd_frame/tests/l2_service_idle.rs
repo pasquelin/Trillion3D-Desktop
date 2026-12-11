@@ -79,7 +79,7 @@ use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFau
 use crate::commands::{commands_on, test_settings_service};
 use crate::l2_common::facts::{registry_of, session_write, test_rules};
 use crate::l2_common::journal::journal_lines_after;
-use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
+use crate::l2_common::settings::{TrialTrack, key};
 use crate::l2_common::{
     INNER_LIMIT, Rig, config, locked, wait_for, wakes, within, within_alone, world_of,
 };
@@ -362,7 +362,7 @@ fn units_of(view: &FactView<'_>) -> SettingValue {
 const SETS: [(&str, &SettingSetDecl); 5] = [
     ("tally", TallyBoundarySettings::DECL),
     ("tally", TallyPlaySettings::DECL),
-    ("trial", &TRIAL_TRACK_SET),
+    ("trial", TrialTrack::DECL),
     (SETTING_MODULE.0, FileSettings::DECL),
     ("idle", RipeSettings::DECL),
 ];
