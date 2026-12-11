@@ -29,9 +29,28 @@
 
 use std::process::ExitCode;
 
-use libtest_mimic::{Arguments, Trial};
+/// How a test ends, from the aids of the tests of this crate.
+#[cfg(debug_assertions)]
+use t3dd_platform::test_support::outcome;
+
+/// How a test ends, the same file included by path, without the debug assertions, where those aids
+/// do not exist.
 #[cfg(not(debug_assertions))]
-use libtest_mimic::{Completion, Failed};
+#[expect(
+    dead_code,
+    reason = "without the debug assertions, the test is only said ignored: nothing passes nor is \
+              checked"
+)]
+#[path = "../src/test_support/outcome.rs"]
+mod outcome;
+
+/// The runner of the test programs without the harness, shared by them.
+#[path = "common/main_thread_runner.rs"]
+mod main_thread_runner;
+
+/// The `main` of a program of one test of a window, shared by such programs.
+#[path = "common/one_test_on_main.rs"]
+mod one_test_on_main;
 
 #[cfg(debug_assertions)]
 #[path = "winit_wait/checks.rs"]
@@ -44,19 +63,15 @@ use checks::run as ran;
 /// The name of the one test of the binary: its two checks share the one loop of the process.
 const NAME: &str = "winit_wait";
 
-/// Reads the arguments with `libtest-mimic` and runs the one test of the binary on the main thread
-/// (one thread of tests, the one that calls, whatever `--test-threads` says); the code of the
-/// process.
+/// Runs the one test of the binary on the main thread; the code of the process.
 fn main() -> ExitCode {
-    let mut arguments = Arguments::from_args();
-    arguments.test_threads = Some(1);
-    libtest_mimic::run(&arguments, vec![Trial::ignorable_test(NAME, ran)]).exit_code()
+    one_test_on_main::run_one_test_on_main(NAME, Some(ran))
 }
 
 /// Without the debug assertions: said ignored, with the reason.
 #[cfg(not(debug_assertions))]
-fn ran() -> Result<Completion, Failed> {
-    Ok(Completion::ignored_with(
+fn ran() -> outcome::Ran {
+    Ok(outcome::Outcome::Skipped(
         "the aids of the tests exist only with the assertions of debugging",
     ))
 }

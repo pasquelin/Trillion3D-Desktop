@@ -6,7 +6,6 @@ use core::time::Duration;
 use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 
-use libtest_mimic::{Completion, Failed};
 use t3dd_base::MonotonicClock;
 use t3dd_base::test_support::until_within;
 use t3dd_module::EngineEnd;
@@ -14,13 +13,12 @@ use t3dd_platform::conformance::{
     CountingWriter, TURN_GAP, TURN_LATE_LIMIT, ask_close_all, ask_leave, test_client,
 };
 use t3dd_platform::settings::ClosePolicy;
+use t3dd_platform::test_support::outcome::{Outcome, Ran};
+use t3dd_platform::test_support::{WINDOW_LOOP_NOT_ASKED, window_loop_tests_asked};
 use t3dd_platform::winit_backend::{WaitProbe, WinitBackend};
 use t3dd_platform::{
     PumpOutlets, PumpProducers, WindowClient, WindowMode, WindowPump, WindowSettings, WindowSpec,
 };
-
-/// The variable that asks these tests to run.
-const RUN: &str = "T3DD_WINDOW_LOOP_TESTS";
 
 /// The turns the writer asks after the first.
 const NEXT_TURNS: u64 = 3;
@@ -145,7 +143,7 @@ fn wait_follows_the_turn_asked(
     check(failures, at_rest == reached, || {
         format!("{} passages begun by a time at rest", at_rest - reached)
     });
-    println!(
+    eprintln!(
         "winit_wait_follows_the_turn_asked: {reached} passages begun by the time reached for {all} turns"
     );
     Some(id)
@@ -180,7 +178,7 @@ fn off_in_operation(
     check(failures, !probe.waits_until.load(Ordering::Relaxed), || {
         "the loop without a window waits Wait".to_owned()
     });
-    println!(
+    eprintln!(
         "window_off_in_operation_costs_one_parked_thread: {passages} passages of the loop in {} s without a window, given by the system",
         REST.as_secs()
     );
@@ -188,15 +186,13 @@ fn off_in_operation(
 
 /// Runs the two checks when asked: ignored when not, with the reason; the failure of each check
 /// that fails.
-pub(crate) fn run() -> Result<Completion, Failed> {
-    if std::env::var(RUN).as_deref() != Ok("1") {
-        return Ok(Completion::ignored_with(format!(
-            "they open a window: set {RUN}=1 on a machine with a screen"
-        )));
+pub(crate) fn run() -> Ran {
+    if !window_loop_tests_asked() {
+        return Ok(Outcome::Skipped(WINDOW_LOOP_NOT_ASKED));
     }
     let backend = match WinitBackend::new() {
         Ok(backend) => backend,
-        Err(refused) => return Err(format!("the loop of winit is refused: {refused}").into()),
+        Err(refused) => return Err(format!("the loop of winit is refused: {refused}")),
     };
     let probe = backend.probe();
     let client = test_client(sized(4), sized(16), sized(2), sized(TITLE_BYTES));
@@ -226,7 +222,7 @@ pub(crate) fn run() -> Result<Completion, Failed> {
         &settings,
         clock,
     ) else {
-        return Err("the loop of the windows could not be made".into());
+        return Err("the loop of the windows could not be made".to_owned());
     };
     pump.write_turns_with(writer.clone());
     let driver_client = client.clone();
@@ -246,11 +242,11 @@ pub(crate) fn run() -> Result<Completion, Failed> {
         .join()
         .unwrap_or_else(|_| vec!["the driver panicked".to_owned()]);
     if let Err(fault) = ran {
-        return Err(format!("the loop left on a fault: {fault}").into());
+        return Err(format!("the loop left on a fault: {fault}"));
     }
     if failures.is_empty() {
-        Ok(Completion::Completed)
+        Ok(Outcome::Passed)
     } else {
-        Err(failures.join("\n").into())
+        Err(failures.join("\n"))
     }
 }

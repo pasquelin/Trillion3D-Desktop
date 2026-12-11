@@ -17,12 +17,32 @@
 //! and passes. Off the systems of Apple, or without the debug assertions (the barrier of the aids
 //! of the tests it runs on), the binary says the test ignored, and passes.
 
-/// The name of the one test of the binary.
-const NAME: &str = "metal_child_view_hosts_the_layer_on_winit_view";
-
 use std::process::ExitCode;
 
-use libtest_mimic::{Arguments, Completion, Failed, Trial};
+/// How a test ends, from the aids of the tests of `t3dd_platform`, where its test runs.
+#[cfg(all(debug_assertions, target_os = "macos"))]
+use t3dd_platform::test_support::outcome;
+
+/// How a test ends, the same file included by path, where its test cannot run and those aids do
+/// not exist.
+#[cfg(not(all(debug_assertions, target_os = "macos")))]
+#[expect(
+    dead_code,
+    reason = "where the test cannot run, it is only said ignored: nothing passes nor is checked"
+)]
+#[path = "../../t3dd_platform/src/test_support/outcome.rs"]
+mod outcome;
+
+/// The runner of the test programs without the harness, shared by them.
+#[path = "../../t3dd_platform/tests/common/main_thread_runner.rs"]
+mod main_thread_runner;
+
+/// The `main` of a program of one test of a window, shared by such programs.
+#[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
+mod one_test_on_main;
+
+/// The name of the one test of the binary.
+const NAME: &str = "metal_child_view_hosts_the_layer_on_winit_view";
 
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
@@ -41,10 +61,8 @@ mod apple {
         StageMask, SurfaceColorSpace, SurfaceDesc, TextureCopy, TextureDesc, TextureFormat,
         TextureId, TextureRegion, TextureUsage,
     };
-    use t3dd_platform::test_support::{
-        WindowTest, WindowTestOutcome, WindowTestResult, WindowTestRun, WithoutLoop,
-        run_window_test,
-    };
+    use t3dd_platform::test_support::outcome::{Outcome, Ran};
+    use t3dd_platform::test_support::{WindowTest, WithoutLoop, run_window_test};
     use t3dd_tasks::{Scheduler, SchedulerConfig};
     use t3dd_topology::test_support::one_level_machine;
     use winit::application::ApplicationHandler;
@@ -54,8 +72,6 @@ mod apple {
     use winit::window::{Window, WindowId};
 
     use super::NAME;
-    /// The variable that asks the tests that open a window.
-    const ASKED_BY: &str = "T3DD_WINDOW_LOOP_TESTS";
     /// The side of the window, in pixels.
     const SIDE: u32 = 320;
     /// The format of the images of the layer.
@@ -90,7 +106,7 @@ mod apple {
         /// Where the thread of presentation gives its surface back.
         surface_back: Option<Receiver<GpuSurface>>,
         scheduler: Option<Scheduler>,
-        ran: Option<WindowTestResult>,
+        ran: Option<Ran>,
     }
 
     /// The image whose corners are transparent, of `side`, its rows tight.
@@ -259,10 +275,7 @@ mod apple {
     impl OnMain {
         /// Opens the window and the surface on the main thread, then starts the thread of
         /// presentation.
-        fn open(
-            &mut self,
-            event_loop: &ActiveEventLoop,
-        ) -> Result<Option<WindowTestOutcome>, String> {
+        fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<Option<Outcome>, String> {
             let Some((scheduler, device)) = watched_device(
                 &SchedulerConfig::for_tests(1, 1),
                 &one_level_machine(CORES),
@@ -270,9 +283,7 @@ mod apple {
             )
             .map_err(|error| error.to_string())?
             else {
-                return Ok(Some(WindowTestOutcome::Skipped(
-                    "no adapter of Metal at the floor",
-                )));
+                return Ok(Some(Outcome::Skipped("no adapter of Metal at the floor")));
             };
             let window = Arc::new(
                 event_loop
@@ -338,9 +349,10 @@ mod apple {
                         .and_then(|back| back.try_recv().ok()),
                 );
                 self.ran = Some(match ended {
-                    Ok(presented) if presented > 0 => Ok(WindowTestOutcome::Passed(Some(format!(
-                        "{presented} images presented"
-                    )))),
+                    Ok(presented) if presented > 0 => {
+                        eprintln!("{presented} images presented");
+                        Ok(Outcome::Passed)
+                    }
                     Ok(_) => Err("no image was presented".to_owned()),
                     Err(error) => Err(error),
                 });
@@ -354,16 +366,16 @@ mod apple {
     }
 
     impl WindowTest for OnMain {
-        fn ran(&mut self) -> Option<WindowTestResult> {
+        fn ran(&mut self) -> Option<Ran> {
             drop(self.scheduler.take());
             self.ran.take()
         }
     }
 
     /// Runs the test.
-    pub(crate) fn run() -> WindowTestRun {
+    pub(crate) fn run() -> Ran {
         run_window_test(
-            Some(ASKED_BY),
+            true,
             WithoutLoop::Skips,
             &mut OnMain {
                 window: None,
@@ -376,27 +388,15 @@ mod apple {
     }
 }
 
-/// Reads the arguments with `libtest-mimic` and runs the one test of the binary on the main thread
-/// (one thread of tests, the one that calls, whatever `--test-threads` says); the code of the
-/// process.
+/// Runs the one test of the binary on the main thread; the code of the process.
 fn main() -> ExitCode {
-    let mut arguments = Arguments::from_args();
-    arguments.test_threads = Some(1);
-    libtest_mimic::run(&arguments, vec![Trial::ignorable_test(NAME, ran)]).exit_code()
+    one_test_on_main::run_one_test_on_main(NAME, RAN)
 }
 
-/// How the test ran, through the harness of a test of a window.
+/// The body of the test, through the harness of a test of a window.
 #[cfg(all(debug_assertions, target_os = "macos"))]
-fn ran() -> Result<Completion, Failed> {
-    apple::run()
-        .map(|skipped| skipped.map_or(Completion::Completed, Completion::ignored_with))
-        .map_err(Failed::from)
-}
+const RAN: Option<fn() -> outcome::Ran> = Some(apple::run);
 
-/// Where the test cannot run: said ignored, with the reason.
+/// None where the test cannot run: it is said ignored, with the reason.
 #[cfg(not(all(debug_assertions, target_os = "macos")))]
-fn ran() -> Result<Completion, Failed> {
-    Ok(Completion::ignored_with(
-        "it runs only on the systems of Apple, with the debug assertions",
-    ))
-}
+const RAN: Option<fn() -> outcome::Ran> = None;

@@ -4,33 +4,52 @@
 //! has a path (not under tvOS nor visionOS).
 //!
 //! A surface on a window wants the main thread, and the standard harness runs each test on a
-//! thread of its own: such a program's `main` reads its arguments with `libtest-mimic`, runs its
-//! one test on the main thread, and the body of that test hands the loop to [`run_window_test`]
-//! or to [`run_once_on_main`], which run the test and say how it ended ([`WindowTestRun`]);
-//! [`check`] turns a fact of such a test into its failure. The arguments are not read here: the
-//! option `test-support` turns on no dependency (`docs/design/presentation.md` amendment 32).
+//! thread of its own: such a program's `main` runs its one test on the main thread through the
+//! runner of the programs without the harness (`tests/common/one_test_on_main.rs`), and the body
+//! of that test hands the loop to [`run_window_test`] or to [`run_once_on_main`], which run the
+//! test and say how it ended ([`outcome::Ran`]). The arguments are not read here: the option
+//! `test-support` turns on no dependency (`docs/design/presentation.md` amendment 32).
 
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::WindowId;
 
-/// How a test of a window ended, when it did not fail.
-pub enum WindowTestOutcome {
-    /// Passed; what it says beside `ok`, if anything.
-    Passed(Option<String>),
-    /// Skipped, with its reason.
-    Skipped(&'static str),
+pub mod outcome;
+
+use outcome::{Outcome, Ran};
+
+/// The name of the variable of the environment that asks the tests that open a window, written
+/// once for the name and the reason a test not asked gives.
+macro_rules! window_loop_tests {
+    () => {
+        "T3DD_WINDOW_LOOP_TESTS"
+    };
 }
 
-/// How a test of a window ended: its outcome, or the message of its failure.
-pub type WindowTestResult = Result<WindowTestOutcome, String>;
+/// The variable of the environment that asks the tests that open a window: `1` runs them.
+pub const WINDOW_LOOP_TESTS: &str = window_loop_tests!();
+
+/// What a test that opens a window says when [`WINDOW_LOOP_TESTS`] does not ask it.
+pub const WINDOW_LOOP_NOT_ASKED: &str = concat!(
+    "it opens a window: set ",
+    window_loop_tests!(),
+    "=1 on a machine with a screen"
+);
+
+/// Whether [`WINDOW_LOOP_TESTS`] asks the tests that open a window.
+pub fn window_loop_tests_asked() -> bool {
+    std::env::var(WINDOW_LOOP_TESTS).as_deref() == Ok("1")
+}
+
+/// What a test of a window says on a machine where no loop of windows can be made.
+const NO_LOOP: &str = "no loop of windows here";
 
 /// A test of a window: what runs on the loop of events, and how it ended once the loop is over.
 pub trait WindowTest: ApplicationHandler {
     /// How the test ended, read once the loop is over; `None` when the loop ended before the
     /// test. What the test still holds may be let go here, on the main thread.
-    fn ran(&mut self) -> Option<WindowTestResult>;
+    fn ran(&mut self) -> Option<Ran>;
 }
 
 /// What a test of a window says on a machine where no loop of windows can be made.
@@ -42,29 +61,25 @@ pub enum WithoutLoop {
     Fails,
 }
 
-/// How a run of a test of a window ended: passed (`None`), skipped with its reason, or the message
-/// of its failure.
-pub type WindowTestRun = Result<Option<String>, String>;
-
-/// Runs `test` on the loop of events of the main thread. `asked_by`, when given, names the
-/// variable of the environment that must be `1` for the test to run, skipped otherwise;
-/// `without_loop` says what a machine without a loop of windows makes of it. The note of a test
-/// passed is printed.
+/// Runs `test` on the loop of events of the main thread; when `only_when_asked`, skipped unless
+/// [`WINDOW_LOOP_TESTS`] asks it. `without_loop` says what a machine without a loop of windows
+/// makes of it; the error of the system is written on the error output.
 pub fn run_window_test(
-    asked_by: Option<&str>,
+    only_when_asked: bool,
     without_loop: WithoutLoop,
     test: &mut dyn WindowTest,
-) -> WindowTestRun {
-    if let Some(asked_by) = asked_by
-        && std::env::var(asked_by).as_deref() != Ok("1")
-    {
-        return Ok(Some(format!("it opens a window; {asked_by}=1 asks it")));
+) -> Ran {
+    if only_when_asked && !window_loop_tests_asked() {
+        return Ok(Outcome::Skipped(WINDOW_LOOP_NOT_ASKED));
     }
     let event_loop = match EventLoop::new() {
         Ok(event_loop) => event_loop,
         Err(error) => {
             return match without_loop {
-                WithoutLoop::Skips => Ok(Some(format!("no loop of windows here ({error})"))),
+                WithoutLoop::Skips => {
+                    eprintln!("{NO_LOOP}: {error}");
+                    Ok(Outcome::Skipped(NO_LOOP))
+                }
                 WithoutLoop::Fails => Err(format!("an event loop: {error}")),
             };
         }
@@ -72,30 +87,16 @@ pub fn run_window_test(
     event_loop
         .run_app(&mut &mut *test)
         .map_err(|error| format!("the event loop: {error}"))?;
-    match test.ran() {
-        Some(Ok(WindowTestOutcome::Passed(said))) => {
-            if let Some(said) = said {
-                println!("{said}");
-            }
-            Ok(None)
-        }
-        Some(Ok(WindowTestOutcome::Skipped(reason))) => Ok(Some(reason.to_owned())),
-        Some(Err(error)) => Err(error),
-        None => Err("the loop ended before the test".to_owned()),
-    }
-}
-
-/// `Ok` when `holds`, else the failure `what`.
-pub fn check(holds: bool, what: &str) -> Result<(), String> {
-    if holds { Ok(()) } else { Err(what.to_owned()) }
+    test.ran()
+        .unwrap_or_else(|| Err("the loop ended before the test".to_owned()))
 }
 
 /// The test of a window that runs once, at the first resumption of the loop, then ends the loop.
 struct RunsOnce {
     /// The test.
-    body: fn(&ActiveEventLoop) -> WindowTestResult,
+    body: fn(&ActiveEventLoop) -> Ran,
     /// How it ended.
-    ran: Option<WindowTestResult>,
+    ran: Option<Ran>,
 }
 
 impl ApplicationHandler for RunsOnce {
@@ -110,19 +111,16 @@ impl ApplicationHandler for RunsOnce {
 }
 
 impl WindowTest for RunsOnce {
-    fn ran(&mut self) -> Option<WindowTestResult> {
+    fn ran(&mut self) -> Option<Ran> {
         self.ran.take()
     }
 }
 
 /// Runs `body` once on the main thread at the first resumption of the loop, as
 /// [`run_window_test`] runs a test, skipped on a machine without a loop of windows.
-pub fn run_once_on_main(
-    asked_by: Option<&str>,
-    body: fn(&ActiveEventLoop) -> WindowTestResult,
-) -> WindowTestRun {
+pub fn run_once_on_main(only_when_asked: bool, body: fn(&ActiveEventLoop) -> Ran) -> Ran {
     run_window_test(
-        asked_by,
+        only_when_asked,
         WithoutLoop::Skips,
         &mut RunsOnce { body, ran: None },
     )

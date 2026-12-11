@@ -101,6 +101,9 @@ t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 # The harness of `winit_wait`, without the standard one: its `main` reads the arguments with it and
 # runs its test on the main thread (docs/design/presentation.md amendment 32).
 libtest-mimic = { workspace = true }
+# Its own aids, for `winit_wait`: how a test ends, and the variable that asks the tests that open a
+# window (`test_support`).
+t3dd_platform = { path = ".", features = ["test-support"] }
 
 # The two tests of the loop that need the real loop of winit on the main thread, without the
 # harness (presentation.md amendment 22 point 9): built with the option of the tests only, and run

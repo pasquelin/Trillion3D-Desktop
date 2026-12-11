@@ -16,12 +16,32 @@
 //! and passes. Off the systems of Apple, or without the debug assertions (the barrier of the aids
 //! of the tests it runs on), the binary says the test ignored, and passes.
 
-/// The name of the one test of the binary.
-const NAME: &str = "stale_layer_image_is_replaced_once";
-
 use std::process::ExitCode;
 
-use libtest_mimic::{Arguments, Completion, Failed, Trial};
+/// How a test ends, from the aids of the tests of `t3dd_platform`, where its test runs.
+#[cfg(all(debug_assertions, target_os = "macos"))]
+use t3dd_platform::test_support::outcome;
+
+/// How a test ends, the same file included by path, where its test cannot run and those aids do
+/// not exist.
+#[cfg(not(all(debug_assertions, target_os = "macos")))]
+#[expect(
+    dead_code,
+    reason = "where the test cannot run, it is only said ignored: nothing passes nor is checked"
+)]
+#[path = "../../t3dd_platform/src/test_support/outcome.rs"]
+mod outcome;
+
+/// The runner of the test programs without the harness, shared by them.
+#[path = "../../t3dd_platform/tests/common/main_thread_runner.rs"]
+mod main_thread_runner;
+
+/// The `main` of a program of one test of a window, shared by such programs.
+#[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
+mod one_test_on_main;
+
+/// The name of the one test of the binary.
+const NAME: &str = "stale_layer_image_is_replaced_once";
 
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
@@ -34,9 +54,8 @@ mod apple {
         DeviceOptions, GpuDevice, GpuSurface, MainThreadToken, MemoryKind, TextureDesc,
         TextureFormat, TextureId, TextureUsage,
     };
-    use t3dd_platform::test_support::{
-        WindowTestOutcome, WindowTestResult, WindowTestRun, check, run_once_on_main,
-    };
+    use t3dd_platform::test_support::outcome::{Outcome, Ran, check};
+    use t3dd_platform::test_support::run_once_on_main;
     use t3dd_present::test_support::{OutputPresenter, SDR_FORMAT};
     use t3dd_tasks::SchedulerConfig;
     use t3dd_topology::test_support::one_level_machine;
@@ -45,8 +64,6 @@ mod apple {
     use winit::window::Window;
 
     use super::NAME;
-    /// The variable that asks the tests that open a window.
-    const ASKED_BY: &str = "T3DD_WINDOW_LOOP_TESTS";
     /// The side of the window, in pixels.
     const SIDE: u32 = 160;
     /// What the layer is resized by, on each side, in pixels.
@@ -99,7 +116,7 @@ mod apple {
     }
 
     /// The test, on the main thread.
-    fn run_on_main(event_loop: &ActiveEventLoop) -> WindowTestResult {
+    fn run_on_main(event_loop: &ActiveEventLoop) -> Ran {
         let Some((scheduler, device)) = watched_device(
             &SchedulerConfig::for_tests(1, 1),
             &one_level_machine(CORES),
@@ -107,9 +124,7 @@ mod apple {
         )
         .map_err(|error| error.to_string())?
         else {
-            return Ok(WindowTestOutcome::Skipped(
-                "no adapter of Metal at the floor",
-            ));
+            return Ok(Outcome::Skipped("no adapter of Metal at the floor"));
         };
         let window = Arc::new(
             event_loop
@@ -134,12 +149,11 @@ mod apple {
         let first = output(&device, before)?;
         check(
             present(&mut surface, &device, 1, first, &counters).is_some(),
-            "an image fitting its layer is presented",
+            || "an image fitting its layer is presented".to_owned(),
         )?;
-        check(
-            counters.stale_images() == 0,
-            "no image let go while the layer fits",
-        )?;
+        check(counters.stale_images() == 0, || {
+            "no image let go while the layer fits".to_owned()
+        })?;
         // The layer resized by the system before the thread reads its notice: the chain is not
         // made again yet, and no image of the layer fits the surface any more.
         let after = before.map(|side| side + GROWTH);
@@ -149,17 +163,15 @@ mod apple {
             .map_err(|error| format!("the layer resized: {error:?}"))?;
         check(
             present(&mut surface, &device, 2, first, &counters).is_none(),
-            "no image of a layer resized is presented before its chain is made again",
+            || "no image of a layer resized is presented before its chain is made again".to_owned(),
         )?;
         let let_go = counters.stale_images();
-        check(
-            let_go == LET_GO_IN_A_TURN,
-            &format!("the image let go and replaced once in the turn: {let_go} let go"),
-        )?;
-        check(
-            counters.lost_recreating() == 1,
-            "the image lost while the chain is made again",
-        )?;
+        check(let_go == LET_GO_IN_A_TURN, || {
+            format!("the image let go and replaced once in the turn: {let_go} let go")
+        })?;
+        check(counters.lost_recreating() == 1, || {
+            "the image lost while the chain is made again".to_owned()
+        })?;
         // The chain made again at the new size, with an output of that size: presented.
         surface
             .recreate(&device, after)
@@ -167,12 +179,11 @@ mod apple {
         let second = output(&device, surface.extent())?;
         check(
             present(&mut surface, &device, 3, second, &counters).is_some(),
-            "the next image presented once the chain fits the layer",
+            || "the next image presented once the chain fits the layer".to_owned(),
         )?;
-        check(
-            counters.stale_images() == LET_GO_IN_A_TURN,
-            "nothing let go once the chain fits",
-        )?;
+        check(counters.stale_images() == LET_GO_IN_A_TURN, || {
+            "nothing let go once the chain fits".to_owned()
+        })?;
         for made in [first, second] {
             let _ = device.destroy(t3dd_gpu::DeviceObject::Texture(made));
         }
@@ -180,36 +191,24 @@ mod apple {
         drop(window);
         drop(device);
         drop(scheduler);
-        Ok(WindowTestOutcome::Passed(None))
+        Ok(Outcome::Passed)
     }
 
     /// Runs the test.
-    pub(crate) fn run() -> WindowTestRun {
-        run_once_on_main(Some(ASKED_BY), run_on_main)
+    pub(crate) fn run() -> Ran {
+        run_once_on_main(true, run_on_main)
     }
 }
 
-/// Reads the arguments with `libtest-mimic` and runs the one test of the binary on the main thread
-/// (one thread of tests, the one that calls, whatever `--test-threads` says); the code of the
-/// process.
+/// Runs the one test of the binary on the main thread; the code of the process.
 fn main() -> ExitCode {
-    let mut arguments = Arguments::from_args();
-    arguments.test_threads = Some(1);
-    libtest_mimic::run(&arguments, vec![Trial::ignorable_test(NAME, ran)]).exit_code()
+    one_test_on_main::run_one_test_on_main(NAME, RAN)
 }
 
-/// How the test ran, through the harness of a test of a window.
+/// The body of the test, through the harness of a test of a window.
 #[cfg(all(debug_assertions, target_os = "macos"))]
-fn ran() -> Result<Completion, Failed> {
-    apple::run()
-        .map(|skipped| skipped.map_or(Completion::Completed, Completion::ignored_with))
-        .map_err(Failed::from)
-}
+const RAN: Option<fn() -> outcome::Ran> = Some(apple::run);
 
-/// Where the test cannot run: said ignored, with the reason.
+/// None where the test cannot run: it is said ignored, with the reason.
 #[cfg(not(all(debug_assertions, target_os = "macos")))]
-fn ran() -> Result<Completion, Failed> {
-    Ok(Completion::ignored_with(
-        "it runs only on the systems of Apple, with the debug assertions",
-    ))
-}
+const RAN: Option<fn() -> outcome::Ran> = None;
