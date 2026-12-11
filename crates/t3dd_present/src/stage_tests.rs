@@ -1215,7 +1215,7 @@ impl Bench {
         self.scheduler
             .thread_list()
             .into_iter()
-            .find(|record| record.name == "t3dd-present-0")
+            .find(|record| record.name == FIRST_PRESENT_THREAD)
             .map(|record| record.requested)
     }
 
@@ -1223,6 +1223,14 @@ impl Bench {
     fn present_shared(&self) -> Arc<crate::module::PresentShared> {
         crate::module::present_outputs(&self.world).unwrap_or_else(|| panic!("present installed"))
     }
+}
+
+/// The name of the first thread of presentation in the list of the threads.
+const FIRST_PRESENT_THREAD: &str = "t3dd-present-0";
+
+/// The period of a cadence of `hz` on no display: of `hz` itself.
+fn period_at(hz: u32) -> NanoDuration {
+    crate::module::period_of(&[], None, Rate::whole(hz))
 }
 
 /// The handoff outlives a life of the module: a second life poses its own class of the threads
@@ -1254,7 +1262,7 @@ fn a_second_life_holds_its_own_class_not_the_one_left() {
             .scheduler
             .thread_list()
             .iter()
-            .filter(|record| record.name == "t3dd-present-0")
+            .filter(|record| record.name == FIRST_PRESENT_THREAD)
             .count()
             == 1),
         "the thread of the first life gone from the list"
@@ -1279,8 +1287,7 @@ fn the_period_follows_the_cadence_of_the_display() {
     let window = bench.window();
     assert!(bench.presented(window, 1), "an image presented");
     let shared = bench.shared_of(window);
-    let period = |hz: u32| crate::module::period_of(&[], None, Rate::whole(hz));
-    assert_eq!(shared.period(), period(HZ), "at the cadence of its display");
+    assert_eq!(shared.period(), period(), "at the cadence of its display");
     let faster = t3dd_platform::DisplayInfo {
         nominal: Some(Rate::whole(FASTER_HZ)),
         ..one_display()
@@ -1293,11 +1300,11 @@ fn the_period_follows_the_cadence_of_the_display() {
         .client
         .request_display_reread()
         .unwrap_or_else(|error| panic!("the displays read again: {error}"));
-    let shown = bench.present_shared();
+    let module = bench.present_shared();
     assert!(
         bench.until(|_| {
-            shown.ask_service_for_tests();
-            shared.period() == period(FASTER_HZ)
+            module.ask_service_for_tests();
+            shared.period() == period_at(FASTER_HZ)
         }),
         "the period of the new cadence: {:?}",
         shared.period()
@@ -1407,10 +1414,9 @@ fn a_new_fallback_refresh_hz_is_said_in_force_once_the_periods_are_posed() {
         "the stage of the output added"
     );
     let stage = bench.output_of(window).map(|(stage, _)| stage);
-    let period = |hz: u32| crate::module::period_of(&[], None, Rate::whole(hz));
     assert_eq!(
         shared.period(),
-        period(crate::settings::PresentBaseSettings::default().fallback_refresh_hz),
+        period_at(crate::settings::PresentBaseSettings::default().fallback_refresh_hz),
         "at the declared fallback"
     );
     let report = bench.settings_lot(1, Some((NAME, value.clone())));
@@ -1433,7 +1439,7 @@ fn a_new_fallback_refresh_hz_is_said_in_force_once_the_periods_are_posed() {
     );
     assert_eq!(
         ran_at,
-        Some(period(SLOWER_HZ)),
+        Some(period_at(SLOWER_HZ)),
         "the period posed before it ran"
     );
     assert_eq!(
