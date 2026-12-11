@@ -4,8 +4,6 @@
 
 #[path = "common/accesses.rs"]
 mod accesses;
-#[path = "common/holds.rs"]
-mod holds;
 #[path = "common/machine.rs"]
 mod machine;
 #[path = "common/rows_rules.rs"]

@@ -4,7 +4,6 @@
 #[path = "../common/changed_rows.rs"]
 mod changed_rows;
 
-use crate::holds::HOLDS_RELATION;
 pub use crate::rows_rules::rules;
 pub use changed_rows::changed;
 
@@ -12,7 +11,8 @@ use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::test_support::{give, types_of};
 use t3dd_ecs::{
     BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError, FrozenTypes,
-    GroupKey, Role, SameBits, Storage, StorageShare, Tracking, World,
+    GroupKey, OnTargetDestroyed, RelationDecl, RelationTargets, Role, SameBits, Storage,
+    StorageShare, Tracking, World,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
@@ -124,8 +124,9 @@ impl Component for Mood {
 }
 
 impl Component for Holds {
-    const DECL: &'static ComponentDecl =
-        &ComponentDecl::of::<Holds>().with_relation(HOLDS_RELATION);
+    const DECL: &'static ComponentDecl = &ComponentDecl::of::<Holds>().with_relation(
+        RelationDecl::unordered(RelationTargets::Many, OnTargetDestroyed::Remove),
+    );
 }
 
 /// The types of the module `move`.

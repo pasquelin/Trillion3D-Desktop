@@ -84,12 +84,9 @@ impl Default for Mark {
 pub struct Leads;
 
 impl Component for Leads {
-    const DECL: &'static ComponentDecl =
-        &ComponentDecl::of::<Leads>().with_relation(RelationDecl {
-            targets: RelationTargets::Many,
-            on_target_destroyed: OnTargetDestroyed::Remove,
-            ordered: false,
-        });
+    const DECL: &'static ComponentDecl = &ComponentDecl::of::<Leads>().with_relation(
+        RelationDecl::unordered(RelationTargets::Many, OnTargetDestroyed::Remove),
+    );
 }
 
 /// A weight, written by the author.
@@ -539,11 +536,10 @@ pub static UNGROUPED_BAND: ComponentDecl = {
 /// The link, to one entity rather than many.
 pub static SINGLE_LEADS: ComponentDecl = {
     let mut decl = *Leads::DECL;
-    decl.relation = Some(RelationDecl {
-        targets: RelationTargets::One,
-        on_target_destroyed: OnTargetDestroyed::Remove,
-        ordered: false,
-    });
+    decl.relation = Some(RelationDecl::unordered(
+        RelationTargets::One,
+        OnTargetDestroyed::Remove,
+    ));
     decl
 };
 
