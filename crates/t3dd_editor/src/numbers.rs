@@ -9,14 +9,11 @@ pub(crate) use t3dd_controls::numbers::{
 };
 pub(crate) use t3dd_math::{AXES, HALF, HALF_WIDE};
 
-/// Fixed (math): the two halves of a length, in whole pixels of a window ([`HALVES`], the controls').
-pub(crate) const HALVES_I32: i32 = 2;
-
 /// Fixed (math): the quarters of a length: a quarter of a span is the most a padding takes of it.
 pub(crate) const QUARTERS: i64 = 4;
 
 /// Fixed (math): a length taken four times: twice at each side of a thing.
 pub(crate) const QUADRUPLE: i64 = 4;
 
-/// Fixed (math): a length taken twice, in double precision ([`TWICE`], the controls').
-pub(crate) const TWICE_F64: f64 = 2.0;
+/// [`TWICE`] (the controls'), in double precision: the same number, written once.
+pub(crate) const TWICE_F64: f64 = TWICE as f64;

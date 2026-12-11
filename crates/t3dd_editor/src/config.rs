@@ -1222,9 +1222,8 @@ impl Config {
         // The choices of where the values go at the end of the line of the title, which gives
         // way to them.
         let title_top = inside.y + down;
-        let scopes = self
-            .scoped()
-            .then(|| self.scope_rects(text, look, (left + width, title_top, title_height)));
+        let line = Rect::new(left, title_top, width, title_height);
+        let scopes = self.scoped().then(|| self.scope_rects(text, look, line));
         let title_width = scopes.map_or(width, |rects| (rects[0].x - look.gap - left).max(0));
         let title = Rect::new(left, title_top, title_width, title_height);
         let legend = self.pages.get(self.page).map_or("", |page| page.about);
@@ -1271,17 +1270,12 @@ impl Config {
         self.searching() || self.pages.get(self.page).is_some_and(|page| page.scoped)
     }
 
-    /// The two choices of where the values are written, ending at `right` on the line of the
-    /// title of the page, `top` and `tall`.
-    fn scope_rects(
-        &self,
-        text: &Text,
-        look: &Look,
-        (right, top, tall): (i64, i64, i64),
-    ) -> [Rect; SCOPES] {
+    /// The two choices of where the values are written, at the end of the line of the title of
+    /// the page, `line`, centred on it.
+    fn scope_rects(&self, text: &Text, look: &Look, line: Rect) -> [Rect; SCOPES] {
         let height = look.control_inline;
-        let y = t3dd_controls::numbers::centred_in(top, tall, height);
-        let mut right = right;
+        let y = line.centred_y(height);
+        let mut right = line.right();
         let mut rects = [Rect::default(); SCOPES];
         for (index, (words, _)) in self.scope_words.iter().enumerate().rev() {
             let width = Chip::width(text, look, words);

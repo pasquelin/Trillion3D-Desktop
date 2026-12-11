@@ -69,7 +69,7 @@ fn band_of(chart: &Chart, scale: f64) -> i64 {
 pub(crate) fn header_line(scale: f64) -> (i64, i64) {
     let chart = chart();
     let bar = band_of(&chart, scale);
-    let air = (bar - px(chart.control, scale)) / crate::numbers::HALVES;
+    let air = t3dd_controls::numbers::centred_in(0, bar, px(chart.control, scale));
     (air, bar - crate::numbers::TWICE * air)
 }
 

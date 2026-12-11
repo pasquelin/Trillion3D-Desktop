@@ -1148,10 +1148,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     paint.note(history, Hit::Status(crate::ui::STATUS_ACTIVITY));
     paint.icon(
         Icon::History,
-        (
-            t3dd_controls::numbers::centred_in(history.x, control, small),
-            icon_y,
-        ),
+        (history.centred_x(small), icon_y),
         theme::chart().icon_tiny,
         theme::chart().muted,
     );

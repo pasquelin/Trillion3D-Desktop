@@ -243,9 +243,11 @@ fn arrange_open(
     let p = |points: f64| px(points, scale);
     let chart = theme::chart();
     let gutter = p(chart.gutter);
-    let header = Rect::new(0, 0, width, theme::header_band(scale).min(height));
-    let status_height = p(chart.status_bar).min((height - header.h).max(0));
-    let status = Rect::new(0, height - status_height, width, status_height);
+    let window = Rect::new(0, 0, width, height);
+    let header = window.split_top(theme::header_band(scale)).0;
+    let status = window
+        .split_bottom(p(chart.status_bar).min(height - header.h))
+        .1;
     let rail = p(chart.rail).min(width / crate::numbers::HALVES);
     let rails_height = (status.y - header.bottom()).max(0);
     let left_rail = Rect::new(0, header.bottom(), rail, rails_height);
@@ -352,7 +354,7 @@ fn arrange_open(
         upper_height,
     );
     let tab = p(chart.tab).min(document.h);
-    let view = Rect::new(document.x, document.y + tab, document.w, document.h - tab);
+    let view = document.split_top(tab).1;
     Zones {
         header,
         status,

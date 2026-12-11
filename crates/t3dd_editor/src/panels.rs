@@ -2933,12 +2933,11 @@ pub(crate) fn tree(
 /// room of the panel around them (`p-2`).
 fn tree_list(paint: &Paint<'_>, body: Rect) -> Rect {
     let inset = paint.p(theme::chart().inset);
-    Rect::new(
-        body.x + inset,
-        body.y + inset,
-        body.w - crate::numbers::TWICE * inset,
-        body.h - paint.p(theme::chart().radius_large) - inset,
-    )
+    body.inset_x(inset)
+        .split_top(inset)
+        .1
+        .split_bottom(paint.p(theme::chart().radius_large))
+        .0
 }
 
 /// A row of no entity, to fill the room of the rows.
@@ -3420,13 +3419,17 @@ impl Lines<'_> {
 
     /// The width of a line of property: the room of a section.
     fn row_width(&self) -> i64 {
-        self.area.w - crate::numbers::TWICE * self.inset
+        self.area.inset_x(self.inset).w
     }
 
     /// The room of a line of property at `y`, `height` pixels high: across the section, inside
     /// its insets.
     fn row_at(&self, y: i64, height: i64) -> Rect {
-        Rect::new(self.area.x + self.inset, y, self.row_width(), height)
+        Rect {
+            y,
+            h: height,
+            ..self.area.inset_x(self.inset)
+        }
     }
 
     /// The head of a section, `aside` its short value at its end, its switch on or off and what
@@ -4552,7 +4555,7 @@ pub(crate) fn files(
             head_rect,
             (&columns, &spans),
         );
-        let lines = Rect::new(list.x, list.y + control, list.w, list.h - control);
+        let lines = list.split_top(control).1;
         paint.note(lines, Hit::FileList);
         let branches = FileBranches {
             project,
@@ -4614,12 +4617,8 @@ fn browser_foot(body: Rect, (foot, edge): (i64, i64)) -> (Rect, Rect) {
 /// gutter in, over the half of the foot.
 fn crumbs_rect(paint: &Paint<'_>, foot: Rect) -> Rect {
     let inset = paint.p(theme::chart().inset);
-    Rect::new(
-        foot.x + inset * crate::numbers::TWICE,
-        foot.y,
-        (foot.w / crate::numbers::HALVES - inset * crate::numbers::TWICE).max(0),
-        foot.h,
-    )
+    let from = foot.x + inset * crate::numbers::TWICE;
+    foot.span_x(from, foot.x + foot.w / crate::numbers::HALVES - from)
 }
 
 /// A value of a family of filters: its words, and its glyph if it has one.

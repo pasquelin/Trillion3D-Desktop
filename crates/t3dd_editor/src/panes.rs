@@ -240,15 +240,23 @@ impl Pane {
             .unwrap_or_else(|_| PhysicalPosition::new(0, 0));
         let inner = over.inner_size();
         let at: Position = match place {
-            Place::Centred(_) => PhysicalPosition::new(
-                origin.x
-                    + (i64::from(inner.width) - i64::from(physical.width)) as i32
-                        / crate::numbers::HALVES_I32,
-                origin.y
-                    + (i64::from(inner.height) - i64::from(physical.height)) as i32
-                        / crate::numbers::HALVES_I32,
-            )
-            .into(),
+            Place::Centred(_) => {
+                // Centred over the window, as every centring is, in wide numbers; a place past
+                // the numbers of the system stays at their end.
+                let centred = |start: i32, length: u32, size: u32| {
+                    let at = t3dd_controls::numbers::centred_in(
+                        i64::from(start),
+                        i64::from(length),
+                        i64::from(size),
+                    );
+                    i32::try_from(at).unwrap_or(if at < 0 { i32::MIN } else { i32::MAX })
+                };
+                PhysicalPosition::new(
+                    centred(origin.x, inner.width, physical.width),
+                    centred(origin.y, inner.height, physical.height),
+                )
+                .into()
+            }
             Place::At(_, (x, y)) => PhysicalPosition::new(
                 origin.x + i32::try_from(x).unwrap_or_default(),
                 origin.y + i32::try_from(y).unwrap_or_default(),

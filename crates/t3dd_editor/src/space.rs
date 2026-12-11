@@ -28,11 +28,12 @@ use t3dd_math::{Aabb, Affine, Mat4, Plane, Quat, Ray, Vec3, Vec4};
 use t3dd_reflect::shape::Fnv;
 
 use crate::bands::Bands;
-use crate::numbers::{AXES, BACK, HALF, HALVES, RGB_CHANNELS, SPAN_ENDS, TWICE_F32, TWICE_F64};
+use crate::numbers::{AXES, BACK, HALF, RGB_CHANNELS, SPAN_ENDS, TWICE_F32, TWICE_F64};
 use crate::swarm::Swarm;
 use crate::theme;
 use crate::ui::Rect;
 use t3dd_controls::canvas::{Canvas, Pixel};
+use t3dd_controls::numbers::centred_in;
 
 /// The vertical field of view of the camera, in radians: the one the bar of the view starts on.
 pub(crate) fn field_of_view() -> f32 {
@@ -1094,8 +1095,8 @@ fn line_runs(
     } else {
         (top, bottom, viewport.x, viewport.right())
     };
-    let mut first = (along(start).floor() as i64 - size / HALVES).max(first_along);
-    let mut last = (along(end).floor() as i64 + size - size / HALVES - 1).min(last_along - 1);
+    let mut first = centred_in(along(start).floor() as i64, 0, size).max(first_along);
+    let mut last = (centred_in(along(end).floor() as i64, 0, size) + size - 1).min(last_along - 1);
     // The share of the way per pixel along, and where the runs start, a share of the way.
     let per_pixel = if span > 0.0 { 1.0 / span } else { 0.0 };
     let (offset, base, rise, deepen) = (
@@ -1125,7 +1126,7 @@ fn line_runs(
     for at in first..=last {
         let share = ((at as f32 + offset) * per_pixel).clamp(0.0, 1.0);
         let centre = base + rise * share;
-        let middle = centre.floor() as i64 - thick / HALVES;
+        let middle = centred_in(centre.floor() as i64, 0, thick);
         let (low, high) = (middle.max(first_aside), (middle + thick).min(last_aside));
         if low >= high {
             continue;
@@ -1388,7 +1389,7 @@ impl<'a> Target<'a> {
     /// drawn already.
     fn plot(&mut self, x: i64, y: i64, depth: f32, color: Pixel, size: i64) {
         let within = self.within;
-        let (left, top) = (x - size / HALVES, y - size / HALVES);
+        let (left, top) = (centred_in(x, 0, size), centred_in(y, 0, size));
         let (first, end) = (left.max(within.x), (left + size).min(within.right()));
         if first >= end {
             return;
