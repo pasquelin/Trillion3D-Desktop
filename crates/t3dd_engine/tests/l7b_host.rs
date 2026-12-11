@@ -541,7 +541,8 @@ fn error_list(registry: &Registry) -> (Vec<(String, String, String)>, String) {
 }
 
 /// Every code of the table has a description and one owner; the version of the list changes
-/// when a module adds a code, which `error.list` gives under its module.
+/// when a module adds a code, which `error.list` gives under its module, with its description:
+/// the documentation of its declaration.
 #[test]
 fn error_list_describes_every_code_of_the_foundation() {
     let _alone = alone();
@@ -562,39 +563,24 @@ fn error_list_describes_every_code_of_the_foundation() {
     let (with_module, version_with_module) = error_list(&lent);
     drop(lent);
     drop(engine);
+    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = None;
     assert_ne!(
         version, version_with_module,
         "a code added changes the version"
     );
-    assert!(
-        with_module
-            .iter()
-            .any(|(code, _, owner)| code == "coded.own_code" && owner == "coded"),
-        "the code of the module is given under it"
+    let of_module: Vec<_> = with_module
+        .iter()
+        .filter(|(_, _, owner)| owner == "coded")
+        .collect();
+    assert_eq!(
+        of_module,
+        [&(
+            "coded.own_code".to_owned(),
+            "A code of a module of the tests: in its own domain.".to_owned(),
+            "coded".to_owned()
+        )],
+        "the code of the module is given under it, with its description"
     );
-}
-
-/// Each code a module present declares is given by `error.list` with its description, the
-/// documentation of its declaration, under its module.
-#[test]
-fn error_list_describes_the_codes_of_the_modules() {
-    let _alone = alone();
-    let project = Project::new(None);
-    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = Some(&coded_codes::OWN_CODES);
-    let (engine, lent) = started_with(builder(&project, &[]), &CODED_LIST);
-    let (codes, _) = error_list(&lent);
-    drop(lent);
-    drop(engine);
-    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    let mut of_modules = 0;
-    for (code, about, owner) in &codes {
-        if owner == "coded" {
-            of_modules += 1;
-            assert_eq!(code, "coded.own_code");
-            assert_eq!(about, "A code of a module of the tests: in its own domain.");
-        }
-    }
-    assert_eq!(of_modules, 1, "the code of the module is in the list");
 }
 
 /// A module that declares a code the foundation holds is refused at the start, the code, the
@@ -729,9 +715,8 @@ fn braces(line: &str) -> i64 {
 }
 
 /// Each code the foundation declares, read in its sources, is in the table of the host: no list
-/// forgotten. `link.interrupted`, written by the commands, belongs to the module `link`, which
-/// gives it with its own codes (`LINK_CODES`): absent from a host without that module, one owner
-/// at a time.
+/// forgotten. `link.interrupted`, written by the commands with the envelope of a link broken, is
+/// there too in a host without the module `link`, under that one owner.
 #[test]
 fn the_code_table_holds_every_code_of_the_foundation() {
     let _alone = alone();
@@ -741,20 +726,18 @@ fn the_code_table_holds_every_code_of_the_foundation() {
     let host = project.launch(&[], &[]);
     let (table, _version) = error_list(host.commands());
     drop(host);
-    let of_the_link = t3dd_command::codes::LINK_CODES.codes;
     for code in &declared {
-        if of_the_link.iter().any(|owned| owned.as_str() == code) {
-            assert!(
-                !table.iter().any(|(held, _, _)| held == code),
-                "{code} belongs to the module link, absent here"
-            );
-            continue;
-        }
         assert!(
             table.iter().any(|(held, _, _)| held == code),
             "{code} is declared and absent from the table"
         );
     }
+    let interrupted: Vec<_> = table
+        .iter()
+        .filter(|(code, _, _)| code == "link.interrupted")
+        .collect();
+    assert_eq!(interrupted.len(), 1, "one entry: {interrupted:?}");
+    assert_eq!(interrupted[0].2, "link", "{interrupted:?}");
 }
 
 /// The answers of `registry` to `calls`, in their order: those that wait for a boundary
@@ -1398,8 +1381,8 @@ fn asked(
 }
 
 /// For a command `name` whose end is an event, whether the call `invocation` has its end, read
-/// by the command its `pending` names: `Some(Ok(true))` once done, an error for any other end;
-/// `None` for a command without such an end, answered by the outbound queue.
+/// by the command its `pending` names: `Some(Ok(true))` once done or `unchanged`, an error for
+/// any other end; `None` for a command without such an end, answered by the outbound queue.
 fn ended_by_outcome(
     registry: &Registry,
     name: &str,
@@ -1413,7 +1396,7 @@ fn ended_by_outcome(
     let args = format!(r#"{{"invocation":"{}"}}"#, invocation.number());
     let outcome = answer(registry, reader, &args).unwrap_or_default();
     Some(match outcome["result"]["status"].as_str() {
-        Some("done") => Ok(true),
+        Some("done" | "unchanged") => Ok(true),
         Some("not_applied" | "waiting") => Ok(false),
         _ => Err(format!("{name}: {outcome}")),
     })

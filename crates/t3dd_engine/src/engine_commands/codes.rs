@@ -21,6 +21,9 @@ pub(crate) const FOUNDATION_LISTS: &[(&str, &CodeList)] = &[
     ("t3dd_tasks", &t3dd_tasks::graph_codes::LIST),
     ("t3dd_topology", &t3dd_topology::codes::LIST),
     ("t3dd_command", &t3dd_command::codes::LIST),
+    // Written by the commands with the envelope of a link broken, which any host may give, the
+    // module `link` present or not: its one owner in the table.
+    ("link", &t3dd_command::codes::LINK_CODES),
     ("t3dd_ecs", &t3dd_ecs::codes::LIST),
     ("t3dd_module", &t3dd_module::codes::LIST),
     ("t3dd_frame", &t3dd_frame::conductor::codes::LIST),
