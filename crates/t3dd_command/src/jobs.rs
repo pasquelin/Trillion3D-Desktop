@@ -2003,8 +2003,14 @@ impl Registry {
         // The queue of a track: its one way in (`deposit`), which answers an end that comes as
         // the track closes; the global queue, pushed.
         let pushed = match tracked {
-            Some(inbound) => self.deposit(inbound, read_by, envelope),
-            None => self.global_queue.push(envelope),
+            Some(inbound) => {
+                let generation = envelope.generation;
+                self.deposit(inbound, read_by, generation, envelope)
+            }
+            None => self
+                .global_queue
+                .push(envelope)
+                .map_err(crate::boundary::Deposit::Full),
         };
         match pushed {
             Ok(()) => {
@@ -2021,7 +2027,21 @@ impl Registry {
                 }
                 JobPoll::Parked
             }
-            Err(mut envelope) => {
+            // The table of its track closed, or born again at its place, since the job started:
+            // its end is never applied to another generation; the job fails, its place given
+            // back, its end said.
+            Err(crate::boundary::Deposit::Gone(mut envelope)) => {
+                envelope.fail(crate::gate::unknown_track(envelope.track));
+                let task = JobTask {
+                    decl,
+                    envelope,
+                    control,
+                    priority,
+                };
+                self.finish_job(slot, task, JobState::Failed);
+                JobPoll::Done
+            }
+            Err(crate::boundary::Deposit::Full(mut envelope)) => {
                 // The global queue full: the end joins the list of the ends of the workers,
                 // which holds a place per job and node S2 takes at its next pass, and the
                 // service is asked for it through the mark of the global work. Sleeping until
@@ -2071,7 +2091,9 @@ impl Registry {
                 // end finds no track and ends that no track is open.
                 fence(Ordering::SeqCst);
                 let queue = tracked.map_or(&self.global_queue, |tracked| &tracked.inbound);
-                if !queue.is_full() || !inbound.open.load(Ordering::Relaxed) {
+                if !queue.is_full()
+                    || !crate::registry::is_open(inbound.state.load(Ordering::Relaxed))
+                {
                     self.wake_job(job);
                 }
                 self.park(slot, task, false)

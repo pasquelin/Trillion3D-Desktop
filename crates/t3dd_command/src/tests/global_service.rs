@@ -4571,3 +4571,81 @@ fn a_job_end_of_a_track_removed_is_never_applied_to_the_track_born_at_its_place(
     );
     Ok(())
 }
+
+/// The end of a job a track started, coming after the track was removed, born again and removed
+/// again, is answered all the same: the job fails, its place given back, `job.finished` said
+/// (`Registry::deposit`, `Deposit::Gone`).
+#[test]
+fn a_late_job_end_after_two_removals_is_answered() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let mut heard = crate::test_support::Heard::of(&registry, &["job.finished"])?;
+    registry
+        .live
+        .job_max_running
+        .store(1, std::sync::atomic::Ordering::Relaxed);
+    let first = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let job = registry
+        .call(&mut source, CallRequest::json("gi.track.run", "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    registry.close_track_for_good(first.commands, None);
+    let second = Track::open(&registry, MAIN)?;
+    registry.close_track_for_good(second.commands, None);
+    runner.run_once(&registry);
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Failed)
+    );
+    let answers = drain(&registry);
+    assert!(
+        answers.iter().any(|answer| answer.job == Some(job)
+            && answer.error.as_ref().map(CommandError::code) == Some(codes::NOT_FOUND)),
+        "{answers:?}"
+    );
+    let finished: Vec<_> = heard
+        .all(&registry, 4)
+        .into_iter()
+        .map(|(_, words)| (words[0], words[1]))
+        .collect();
+    assert_eq!(
+        finished,
+        vec![(job.raw().to_word(), JobState::Failed as u64)]
+    );
+    // Its place given back: a third table opens, and a job of it starts under a bound of one.
+    let _third = Track::open(&registry, MAIN)?;
+    let again = registry
+        .call(&mut source, CallRequest::json("gi.track.run", "{}"))
+        .ready()
+        .ok_or("an answer at once")?;
+    assert_eq!(again.status, Status::Pending, "{again:?}");
+    Ok(())
+}
+
+/// A job asked of a track whose table is not open — removed, to be born again — belongs to the
+/// next generation of its table: the track born at its place applies its end, never a later one,
+/// and its generation is never 0.
+#[test]
+fn a_job_of_a_track_not_open_belongs_to_its_next_table() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let main = Track::open(&registry, MAIN)?;
+    let removed = main.commands.generation();
+    registry.close_track_for_good(main.commands, None);
+    let mut source = interface();
+    let job = registry
+        .call(&mut source, CallRequest::json("gi.track.run", "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    let mut born = Track::open(&registry, MAIN)?;
+    assert_eq!(born.commands.generation(), removed + 1);
+    runner.run_once(&registry);
+    born.step(&registry);
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Finished),
+        "applied by the track born"
+    );
+    Ok(())
+}

@@ -1359,10 +1359,10 @@ impl Registry {
             && (decl.phase == Phase::Background
                 || matches!(decl.entry, Entry::Persist(_) | Entry::Background { .. }));
         if to_job && !envelope.dry_run {
-            // The job belongs to the generation of the table of its track open now: its end is
-            // applied only by it (`TrackInbound::generation`).
-            if let Some(inbound) = self.track(envelope.track) {
-                envelope.generation = inbound.generation();
+            // A job of a track belongs to a generation of its table, written now, never 0: its
+            // end is applied only by it (`TrackInbound::state`).
+            if decl.scope == Scope::Track {
+                envelope.generation = self.job_generation(envelope.track);
             }
             self.start_job(&mut envelope, decl);
             // A caller that waits gets one answer: the final envelope when the job ends in
@@ -1397,15 +1397,18 @@ impl Registry {
         } else {
             envelope.track
         };
-        let refused = match self.track(track) {
+        let refused = match self.track_open(track) {
             None => unknown_track(track),
-            Some(inbound) => {
+            Some((inbound, state)) => {
                 let invocation = envelope.invocation;
                 envelope = match self.stop_in_its_place(envelope, inbound) {
                     Ok(()) => return CallTicket::Queued(invocation),
                     Err(back) => back,
                 };
-                match self.deposit(inbound, track, envelope) {
+                // Admitted for the generation the table was found open in: never played by
+                // another (`deposit`).
+                let generation = crate::registry::generation_of(state);
+                match self.deposit(inbound, track, generation, envelope) {
                     Ok(()) => {
                         // A host at rest answers now, not at its next deadline; the call is
                         // in the queue before the wake goes, one wake between two reads, none
@@ -1413,10 +1416,15 @@ impl Registry {
                         self.wake_for_deposit(inbound);
                         return CallTicket::Queued(invocation);
                     }
-                    Err(back) => {
+                    Err(crate::boundary::Deposit::Full(back)) => {
                         envelope = back;
                         self.counters.busy_refusals.fetch_add(1, Ordering::Relaxed);
                         busy_after(inbound.retry_after_ms.load(Ordering::Relaxed))
+                    }
+                    // Closed, or born again at its place, since it was found open.
+                    Err(crate::boundary::Deposit::Gone(back)) => {
+                        envelope = back;
+                        unknown_track(track)
                     }
                 }
             }

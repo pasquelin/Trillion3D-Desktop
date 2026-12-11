@@ -676,66 +676,98 @@ fn a_read_left_at_the_closing_is_answered() -> Outcome {
     Ok(())
 }
 
-/// A call deposited once the closing emptied the queue of its track — the track closed between
-/// the read of its state and the deposit — is answered by the deposit itself, which reads the
-/// state again, once (`Registry::deposit`). The two threads are not interleaved here: no seam
-/// lets a test stop the gate between its read of the state and its deposit; the late deposit is
-/// made by hand on the track closed.
+/// A call admitted for a generation of the table of a track is never pushed in another: the
+/// deposit refuses it when the table is closed or born again at its place since, before it
+/// enters the queue (`Registry::deposit`, `Deposit::Gone`).
 #[test]
-fn a_call_deposited_as_its_track_closes_is_answered() -> Outcome {
-    let registry = registry()?;
-    let _track = Track::open(&registry, MAIN)?;
-    let inbound = registry.track(MAIN).ok_or("the main track")?;
-    registry.close_track(MAIN);
-    assert!(
-        registry.deposit(inbound, MAIN, filler()).is_ok(),
-        "the late deposit"
-    );
-    let answers = drain(&registry);
-    assert_eq!(answers.len(), 1, "{answers:?}");
-    assert!(
-        answers
-            .iter()
-            .all(|answer| answer.error.as_ref().map(CommandError::code) == Some(codes::NOT_FOUND))
-    );
-    // The queue empty after: nothing answered twice.
-    assert!(inbound.inbound.pop().is_none());
-    Ok(())
-}
-
-/// A late deposit made in a past generation of the table of a track never answers the calls of a
-/// later one: closed again, those are its own closing's to answer (`Registry::deposit`).
-#[test]
-fn a_deposit_of_a_past_generation_answers_nothing_of_the_new() -> Outcome {
+fn a_deposit_is_refused_in_another_generation() -> Outcome {
     let registry = registry()?;
     let first = Track::open(&registry, MAIN)?;
     let past = first.commands.generation();
     registry.close_track_for_good(first.commands, None);
-    let second = Track::open(&registry, MAIN)?;
-    let mut source = interface();
-    let ticket = registry.call(
-        &mut source,
-        CallRequest::json("demo.set", "{\"value\":1}").on(MAIN),
-    );
-    assert!(matches!(ticket, CallTicket::Queued(_)));
-    // The track born closing: its calls refused, not answered yet.
-    assert!(registry.close_track_of(MAIN, second.commands.generation()));
+    let _second = Track::open(&registry, MAIN)?;
     let inbound = registry
         .tracks
         .get(usize::from(MAIN.to_raw()))
         .ok_or("the place of the main track")?;
-    let mut late = filler();
-    late.generation = past;
-    assert!(registry.deposit(inbound, MAIN, late).is_ok());
+    let before = inbound.inbound.len();
+    assert!(matches!(
+        registry.deposit(inbound, MAIN, past, filler()),
+        Err(crate::boundary::Deposit::Gone(_))
+    ));
+    assert_eq!(inbound.inbound.len(), before, "never pushed");
+    Ok(())
+}
+
+/// A call of a past generation found in the queue of a track born at its place — one pushed as
+/// the track was born again — is never played by it: its boundary answers it that no track is
+/// open, its world untouched.
+#[test]
+fn a_call_of_a_past_generation_is_never_played() -> Outcome {
+    let registry = registry()?;
+    let first = Track::open(&registry, MAIN)?;
+    let past = first.commands.generation();
+    registry.close_track_for_good(first.commands, None);
+    let mut second = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let ticket = registry.call(
+        &mut source,
+        CallRequest::json("demo.set", "{\"value\":5}").on(MAIN),
+    );
+    assert!(matches!(ticket, CallTicket::Queued(_)));
+    let inbound = registry.track(MAIN).ok_or("the main track")?;
+    let mut call = inbound.inbound.pop().ok_or("the call in the queue")?;
+    call.generation = past;
+    assert!(inbound.inbound.push(call).is_ok());
+    second.step(&registry);
+    assert_eq!(second.world.value, 0, "never played");
+    let answers = drain(&registry);
     assert!(
-        drain(&registry).is_empty(),
-        "nothing of the new generation answered"
+        answers
+            .iter()
+            .all(
+                |answer| answer.error.as_ref().map(CommandError::code) == Some(codes::NOT_FOUND)
+                    && answer.applied_at_tick.is_none()
+            ),
+        "{answers:?}"
     );
-    registry.close_track_for_good(second.commands, None);
-    assert_eq!(
-        drain(&registry).len(),
-        2,
-        "both answered by its own closing"
-    );
+    assert_eq!(answers.len(), 1);
+    Ok(())
+}
+
+/// A closing made late in the name of a generation of the table of a track never closes the
+/// table of a track born at its place, however the two interleave: generation and state are one
+/// word, closed by one exchange (`TrackInbound::state`). Played 10 000 times on two threads: one
+/// closes the table in the generation it read before, as the leavings of a track removed do;
+/// the other removes the track and opens it again, as a birth at its place does.
+#[test]
+fn a_late_closing_never_closes_the_table_born_at_its_place() -> Outcome {
+    let registry = registry()?;
+    let track = Track::open(&registry, MAIN)?;
+    let limits = track.limits;
+    let mut generation = track.commands.generation();
+    drop(track);
+    let gate = std::sync::Barrier::new(2);
+    for _ in 0..10_000 {
+        let read = generation;
+        std::thread::scope(|scope| {
+            let late = scope.spawn(|| {
+                gate.wait();
+                registry.close_track_of(MAIN, read)
+            });
+            gate.wait();
+            let _refused = registry.close_track(MAIN);
+            let reopened = registry.open_track(MAIN, &limits);
+            let _late = late.join();
+            match reopened {
+                Ok(commands) => generation = commands.generation(),
+                Err(error) => panic!("opened again: {error:?}"),
+            }
+        });
+        assert!(
+            registry.track(MAIN).is_some(),
+            "the table born in generation {generation} stays open"
+        );
+    }
     Ok(())
 }

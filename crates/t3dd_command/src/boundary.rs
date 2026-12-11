@@ -38,7 +38,9 @@ use crate::play::{
     PlayerTable, StampTarget,
 };
 use crate::record::CallRecordEntry;
-use crate::registry::{Registry, TrackInbound, capacity};
+use crate::registry::{
+    Registry, TABLE_OPEN, TrackInbound, capacity, generation_of, is_open, state_of,
+};
 use crate::settings::{BoundaryBudget, LiveSettings};
 use core::num::NonZeroUsize;
 
@@ -829,6 +831,20 @@ impl Registry {
                 ),
             )
         })?;
+        // Every refusal before the place opens: an error from here says nothing changed, the
+        // table before, if any, still open.
+        let pending =
+            usize::try_from(limits.pending_capacity).map_err(|_| crate::gate::internal())?;
+        let per_step = usize::try_from(limits.max_per_tick.saturating_mul(limits.max_players))
+            .map_err(|_| crate::gate::internal())?;
+        let ids = self.track_ids().ok_or_else(|| {
+            built(
+                codes::UNAVAILABLE,
+                "the session has no identifiers left for a new track".to_owned(),
+            )
+        })?;
+        // The place opens in its next generation, the calls left by the generation before
+        // answered that it closed (`open_inbound`).
         let inbound = self
             .open_inbound(track, limits, asked)
             .ok_or_else(|| crate::gate::unknown_track(track))?;
@@ -840,8 +856,6 @@ impl Registry {
         inbound
             .retry_after_ms
             .store(self.new_track_retry_after_ms(), Ordering::Relaxed);
-        // A track opened again: the calls left in its queue answer that it closed.
-        self.answer_left(inbound, &crate::gate::unknown_track(track));
         // Its record, reserved now; the readers of the session read it from its birth. At
         // `session.calls_capacity` 0, no record: no ring, nothing to read.
         let record =
@@ -849,10 +863,6 @@ impl Registry {
         if let Ok(mut reader) = inbound.record.lock() {
             *reader = record.as_ref().map(SequencedRing::reader);
         }
-        let pending =
-            usize::try_from(limits.pending_capacity).map_err(|_| crate::gate::internal())?;
-        let per_step = usize::try_from(limits.max_per_tick.saturating_mul(limits.max_players))
-            .map_err(|_| crate::gate::internal())?;
         // Its heap of sleepers made from the places of jobs, after the place of the track is
         // published (`open_inbound`), before its first boundary: a track opened again finds
         // its sleepers, which the heap of its life before took away; a track born finds those
@@ -863,12 +873,6 @@ impl Registry {
                 sleepers.set(place, due);
             }
         }
-        let ids = self.track_ids().ok_or_else(|| {
-            built(
-                codes::UNAVAILABLE,
-                "the session has no identifiers left for a new track".to_owned(),
-            )
-        })?;
         Ok(TrackCommands {
             track,
             generation,
@@ -897,44 +901,63 @@ impl Registry {
     }
 
     /// Closes a track: its calls are refused afterwards.
-    pub fn close_track(&self, track: TrackId) {
-        if let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) {
-            self.close_inbound(inbound);
-        }
+    pub fn close_track(&self, track: TrackId) -> bool {
+        let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) else {
+            return false;
+        };
+        let state = inbound.state();
+        is_open(state) && self.close_state(inbound, state)
     }
 
     /// Closes the table of `track` in its generation `generation` only: a later generation — a
-    /// track born at its place since — is left open. Whether it was this generation.
+    /// track born at its place since — is left open. Whether the table is closed in that
+    /// generation, by this call or before.
     pub fn close_track_of(&self, track: TrackId, generation: u64) -> bool {
         self.close_in_generation(track, generation).is_some()
     }
 
     /// Closes the table of `track` in its generation `generation` only (`close_track_of`): the
-    /// table closed, or none when a later generation holds the place.
+    /// table, closed in that generation — now, or before —, or none when a later generation holds
+    /// the place.
     fn close_in_generation(&self, track: TrackId, generation: u64) -> Option<&TrackInbound> {
-        let inbound = self
-            .tracks
-            .get(usize::from(track.to_raw()))
-            .filter(|inbound| inbound.generation() == generation)?;
-        self.close_inbound(inbound);
-        Some(inbound)
+        let inbound = self.tracks.get(usize::from(track.to_raw()))?;
+        // Closed by this exchange, or closed before in this generation (the calls refused at a
+        // removal): the table is this generation's, closed. Otherwise a later generation holds
+        // the place, or the table never opened in this one.
+        (self.close_state(inbound, state_of(generation, true))
+            || inbound.state() == state_of(generation, false))
+        .then_some(inbound)
     }
 
-    /// Closes `inbound`: its calls are refused afterwards.
-    fn close_inbound(&self, inbound: &TrackInbound) {
-        // Against a deposit, which pushes then reads this state (`deposit`), and an end of a job
-        // listed for room, which lists itself then reads it (`post_job_end`): this write, then a
-        // sequentially consistent fence, then the queue emptied and the list read — of two
-        // threads that each write then read what the other wrote across such fences, one at
-        // least sees the other's write (https://en.cppreference.com/w/cpp/atomic/memory_order,
-        // « Sequentially-consistent ordering »; https://mara.nl/atomics/memory-ordering.html,
-        // « Fences »). The fences make the order, so the write itself may be relaxed.
-        inbound.open.store(false, Ordering::Relaxed);
+    /// Closes `inbound` if its state is still `open`, the generation and the bit open, in one
+    /// exchange: a table opened since in a later generation is never closed. Its calls are
+    /// refused afterwards. Whether it closed it.
+    ///
+    /// Against a deposit, which pushes then reads the state (`deposit`), and an end of a job
+    /// listed for room, which lists itself then reads it (`post_job_end`): this exchange, then a
+    /// sequentially consistent fence, then the queue emptied and the list read, by the caller.
+    /// Of two threads that each write then read what the other wrote, across such fences on both
+    /// sides, one at least sees the other's write
+    /// (https://en.cppreference.com/w/cpp/atomic/memory_order, « Sequentially-consistent
+    /// ordering », the fences; https://mara.nl/atomics/memory-ordering.html, « Fences »): the
+    /// deposit sees the table closed and answers what it left, or the emptying sees the call. The
+    /// fences make that order, so the exchange and the reads around them need no stronger order
+    /// than their own: acquire-release for the exchange, which publishes the closing.
+    fn close_state(&self, inbound: &TrackInbound, open: u64) -> bool {
+        let closed = open & !TABLE_OPEN;
+        if inbound
+            .state
+            .compare_exchange(open, closed, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return false;
+        }
         fence(Ordering::SeqCst);
         // Its answers waiting for room leave with its table: no take wakes it for them.
         self.forget_room(inbound);
         // Its histories leave with it: the total of the process no longer counts them.
         inbound.history_bytes.store(0, Ordering::Release);
+        true
     }
 
     /// Closes the track of `commands` for good, its track removed (`docs/design/frame.md`
@@ -958,7 +981,8 @@ impl Registry {
             ..
         } = commands;
         let gone = crate::gate::unknown_track(track);
-        // The table of the track, its queue and its ends, only in its own generation: a track
+        // The table of the track, its queue and its ends, only in its own generation: closed now,
+        // or closed before in it (the calls refused at the removal, `close_track_of`); a track
         // born at the place since keeps its own.
         if let Some(inbound) = self.close_in_generation(track, generation) {
             self.answer_left(inbound, &gone);
@@ -1014,41 +1038,51 @@ impl Registry {
         envelope.release_prepared();
     }
 
-    /// Deposits `envelope` in the inbound queue of `track` (`inbound`), the one way a call or the
-    /// end of a job enters it: refused when the queue is full, the envelope given back. Once in,
-    /// the state of the track is read again: closed meanwhile, the closing may have emptied the
-    /// queue before the envelope came, so the calls left are answered here that no track is open
-    /// (`answer_left`). Why each is answered once: the deposit then this read, the closing's write
-    /// then its emptying, each pair split by a sequentially consistent fence — of two threads that
-    /// each write then read what the other wrote, one at least sees the other's write (Mara Bos,
-    /// *Rust Atomics and Locks*, ch. 3, « Sequentially Consistent Ordering » and « Fences ») —, so
-    /// the closing empties after the deposit, or this read sees it closed; each call is taken by
-    /// one atomic pop. One fence and one atomic read while the track is open.
+    /// Deposits `envelope` in the inbound queue of `track` (`inbound`), admitted for the
+    /// generation `generation` of its table: the one way a call or the end of a job enters it.
+    /// Refused, the envelope given back, when the table is not open in that generation
+    /// (`Deposit::Gone`) or the queue is full (`Deposit::Full`). Once in, the state is read again:
+    /// closed meanwhile, the closing may have emptied the queue before the envelope came, so the
+    /// calls left are answered here that no track is open (`answer_left`). Why each is answered
+    /// once: the push then this read, the closing's exchange then its emptying, each pair split by
+    /// a sequentially consistent fence (`close_state`), so the closing empties after the push, or
+    /// this read sees it closed; each call is taken by one atomic pop. Two reads of the state and
+    /// one fence while the track is open.
     pub(crate) fn deposit(
         &self,
         inbound: &TrackInbound,
         track: TrackId,
+        generation: u64,
         mut envelope: Box<Envelope>,
-    ) -> Result<(), Box<Envelope>> {
-        // The generation it enters by: the one read before the deposit, or, for the end of a
-        // job, the one its call entered by.
-        let generation = match envelope.generation {
-            0 => inbound.generation(),
-            entered => entered,
-        };
+    ) -> Result<(), Deposit> {
+        // Admitted for `generation`: never pushed in another, so that a call admitted for a
+        // track is never played by a track born at its place since.
+        let state = inbound.state();
+        if !is_open(state) || generation_of(state) != generation {
+            return Err(Deposit::Gone(envelope));
+        }
         envelope.generation = generation;
-        inbound.inbound.push(envelope)?;
+        inbound.inbound.push(envelope).map_err(Deposit::Full)?;
         fence(Ordering::SeqCst);
-        // Closed in the generation it entered by: the calls left are answered. A later
-        // generation — a track born at the place since — keeps its calls: they are not this
-        // deposit's to answer. The fence orders the read; it may be relaxed (`close_inbound`).
-        if !inbound.open.load(Ordering::Relaxed)
-            && inbound.generation.load(Ordering::Relaxed) == generation
-        {
+        // Closed since: the closing may have emptied the queue before this envelope came, so the
+        // calls left are answered here, whatever their generation, the same answer, no track
+        // open. Opened again since in a later generation, nothing: the boundary of that
+        // generation refuses an envelope of another (`track_boundary`). The fence orders this
+        // read; it may be relaxed (`close_state`).
+        if !is_open(inbound.state.load(Ordering::Relaxed)) {
             self.answer_left(inbound, &crate::gate::unknown_track(track));
         }
         Ok(())
     }
+}
+
+/// Why a deposit did not enter the queue of a track, the envelope given back.
+pub(crate) enum Deposit {
+    /// The queue was full.
+    Full(Box<Envelope>),
+    /// The table was not open in the generation the envelope was admitted for: closed, or a
+    /// track born at the place since.
+    Gone(Box<Envelope>),
 }
 
 /// Puts an envelope out: the outbound queue, or the waiting table of the track when it is
@@ -1248,6 +1282,15 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 .ok();
                 continue;
             }
+            // Admitted for another generation of the table of the track — a call or the end of a
+            // job of a track removed, born again at its place since —: never played by this one,
+            // never dated by it; it ends, its job with it, that no track is open.
+            if envelope.generation != 0 && envelope.generation != commands.generation {
+                let mut envelope = envelope;
+                registry.fail_and_finish(&mut envelope, crate::gate::unknown_track(track));
+                put_out(registry, &mut commands.waiting, envelope, &mut woke);
+                continue;
+            }
             let is_play = envelope.stamp.is_some()
                 && envelope
                     .command
@@ -1334,13 +1377,6 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         };
         envelope.applied_at_tick = Some(tick);
         if envelope.kind == CallKind::JobEnd {
-            // The end of a job a former generation of the track started — a track removed, born
-            // again at its place since — is never applied to this one: it ends, its job with it.
-            if envelope.generation != 0 && envelope.generation != commands.generation {
-                registry.fail_and_finish(&mut envelope, crate::gate::unknown_track(track));
-                put_out(registry, &mut commands.waiting, envelope, &mut woke);
-                continue;
-            }
             let ran = apply_job_end(
                 registry,
                 &mut envelope,
