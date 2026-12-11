@@ -2093,8 +2093,8 @@ impl Registry {
                     return JobPoll::Continue(task);
                 }
                 // Against the end of the boundary, which reads the queue then looks at this
-                // list, and against the closing for good, which writes the state of the track
-                // then empties this list (`close_inbound`): one of the two sees the other. Room
+                // list, and against the closing for good, which writes the word `state` of the
+                // track then empties this list (`close_state`): one of the two sees the other. Room
                 // made already, or the track closed, the job takes itself up again — closed, its
                 // end finds no track and ends that no track is open.
                 fence(Ordering::SeqCst);

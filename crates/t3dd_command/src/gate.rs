@@ -1845,6 +1845,15 @@ pub(crate) fn unknown_track(track: TrackId) -> CommandError {
     )
 }
 
+/// A call still in the queue of a track when its table closed: never played
+/// (`commandes.md` amendment 43 point 41 (b)).
+pub(crate) fn track_closed(track: TrackId) -> CommandError {
+    CommandError::new(
+        codes::UNAVAILABLE,
+        t3dd_base::message!("track {track} closed before the call was played", track = u32::from(track.to_raw()); hint_command = "frame.track.list"),
+    )
+}
+
 /// A date on a base nobody registered.
 fn no_time_base() -> CommandError {
     CommandError::new(

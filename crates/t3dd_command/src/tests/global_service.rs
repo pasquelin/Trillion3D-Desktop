@@ -4693,3 +4693,51 @@ fn a_call_of_a_track_closed_since_never_goes_on_as_a_job() -> Outcome {
     registry.close_track_for_good(main.commands, None);
     Ok(())
 }
+
+/// A job asked from elsewhere while the table of its track opens belongs to the generation that
+/// opening opens, never to a later one: the calls left are answered under the generation closed,
+/// then the next opens in one exchange (`open_inbound`), so its end is applied by the track born.
+#[test]
+fn a_job_from_elsewhere_during_an_opening_is_applied_by_the_track_born() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let first = Track::open(&registry, MAIN)?;
+    let removed = first.commands.generation();
+    assert!(registry.close_track_of(MAIN, removed));
+    let inbound = registry
+        .tracks
+        .get(usize::from(MAIN.to_raw()))
+        .ok_or("the place of the main track")?;
+    // An emptying of the leavings under way holds the opening before it opens.
+    inbound
+        .answering
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let (born, job) = std::thread::scope(|scope| {
+        let asked = scope.spawn(|| {
+            while !inbound.opening.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            let job = registry
+                .call(&mut interface(), CallRequest::json("gi.track.run", "{}"))
+                .ready()
+                .and_then(|envelope| envelope.job);
+            inbound
+                .answering
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            job
+        });
+        let born = Track::open(&registry, MAIN);
+        (born, asked.join())
+    });
+    let mut born = born?;
+    let job = job.map_err(|_| "the thread that asks")?.ok_or("a job")?;
+    assert_eq!(born.commands.generation(), removed + 1);
+    runner.run_once(&registry);
+    born.step(&registry);
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Finished),
+        "applied by the track born"
+    );
+    registry.close_track_for_good(first.commands, None);
+    Ok(())
+}

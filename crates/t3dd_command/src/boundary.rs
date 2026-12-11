@@ -900,13 +900,20 @@ impl Registry {
         })
     }
 
-    /// Closes a track: its calls are refused afterwards.
+    /// Closes a track: its calls are refused afterwards, and those still in its queue answer
+    /// `command.unavailable`. Whether it closed it — false when it was not open.
     pub fn close_track(&self, track: TrackId) -> bool {
         let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) else {
             return false;
         };
         let state = inbound.state();
-        is_open(state) && self.close_state(inbound, state)
+        if !(is_open(state) && self.close_state(inbound, state)) {
+            return false;
+        }
+        // The calls still in its queue answer that it closed (`commandes.md` amendment 43 point
+        // 41 (b)).
+        self.answer_left(inbound, &crate::gate::track_closed(track));
+        true
     }
 
     /// Closes the table of `track` in its generation `generation` only: a later generation — a
@@ -943,7 +950,7 @@ impl Registry {
     /// deposit sees the table closed and answers what it left, or the emptying sees the call. The
     /// fences make that order, so the exchange and the reads around them need no stronger order
     /// than their own: acquire-release for the exchange, which publishes the closing.
-    fn close_state(&self, inbound: &TrackInbound, open: u64) -> bool {
+    pub(crate) fn close_state(&self, inbound: &TrackInbound, open: u64) -> bool {
         let closed = open & !TABLE_OPEN;
         if inbound
             .state
@@ -983,9 +990,16 @@ impl Registry {
         let gone = crate::gate::unknown_track(track);
         // The table of the track, its queue and its ends, only in its own generation: closed now,
         // or closed before in it (the calls refused at the removal, `close_track_of`); a track
-        // born at the place since keeps its own.
+        // born at the place since keeps its own. The calls still in its queue answer that it
+        // closed (`commandes.md` amendment 43 point 41 (b)).
         if let Some(inbound) = self.close_in_generation(track, generation) {
-            self.answer_left(inbound, &gone);
+            #[cfg(test)]
+            BEFORE_EMPTYING.with(|pause| {
+                if let Some(pause) = pause.borrow_mut().as_mut() {
+                    pause();
+                }
+            });
+            self.answer_left(inbound, &crate::gate::track_closed(track));
             // The jobs whose end waited for room in its queue take up again: the track closed,
             // their end is answered that no track is open.
             self.wake_every_end_waiting_room(inbound);
@@ -1011,9 +1025,24 @@ impl Registry {
         }
     }
 
-    /// Answers each call left in the inbound queue of `inbound` with `gone`; the end of a source
-    /// asks no answer. Each call is taken by one atomic pop: answered once, whoever empties.
+    /// Answers each call left in the inbound queue of `inbound`, its table closed, with `gone`;
+    /// nothing while an opening of the next generation is under way, or once it opened: the
+    /// opening answers what is left (`open_inbound`), and the boundary of an open table is the
+    /// one consumer of its queue. Each call is taken by one atomic pop: answered once, whoever
+    /// empties.
     pub(crate) fn answer_left(&self, inbound: &TrackInbound, gone: &CommandError) {
+        inbound.answering.fetch_add(1, Ordering::SeqCst);
+        let settled = !inbound.opening.load(Ordering::SeqCst)
+            && !is_open(inbound.state.load(Ordering::SeqCst));
+        if settled {
+            self.empty_left(inbound, gone);
+        }
+        inbound.answering.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// Answers each call in the inbound queue of `inbound` with `gone`; the end of a source asks
+    /// no answer.
+    pub(crate) fn empty_left(&self, inbound: &TrackInbound, gone: &CommandError) {
         while let Some(left) = inbound.inbound.pop() {
             if left.kind != CallKind::SourceEnded {
                 self.answer_gone(left, gone);
@@ -1062,6 +1091,12 @@ impl Registry {
             return Err(Deposit::Gone(envelope));
         }
         envelope.generation = generation;
+        #[cfg(test)]
+        BEFORE_PUSH.with(|pause| {
+            if let Some(pause) = pause.borrow_mut().as_mut() {
+                pause();
+            }
+        });
         inbound.inbound.push(envelope).map_err(Deposit::Full)?;
         fence(Ordering::SeqCst);
         // Closed since: the closing may have emptied the queue before this envelope came, so the
@@ -1070,7 +1105,7 @@ impl Registry {
         // generation refuses an envelope of another (`track_boundary`). The fence orders this
         // read; it may be relaxed (`close_state`).
         if !is_open(inbound.state.load(Ordering::Relaxed)) {
-            self.answer_left(inbound, &crate::gate::unknown_track(track));
+            self.answer_left(inbound, &crate::gate::track_closed(track));
         }
         Ok(())
     }
@@ -1284,10 +1319,10 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             }
             // Admitted for another generation of the table of the track — a call or the end of a
             // job of a track removed, born again at its place since —: never played by this one,
-            // never dated by it; it ends, its job with it, that no track is open.
+            // never dated by it; it ends, its job with it, that its track closed.
             if envelope.generation != 0 && envelope.generation != commands.generation {
                 let mut envelope = envelope;
-                registry.fail_and_finish(&mut envelope, crate::gate::unknown_track(track));
+                registry.fail_and_finish(&mut envelope, crate::gate::track_closed(track));
                 put_out(registry, &mut commands.waiting, envelope, &mut woke);
                 continue;
             }
@@ -3715,6 +3750,18 @@ pub fn run_sent<C: SystemSendable>(
         Some(mut result) => run_sent_erased(C::DECL, args, &mut result, world, sink),
         None => record_refusal(C::DECL, sink),
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A pause of the tests, on the thread that closes a track for good, between the closing of
+    /// its table in its generation and the emptying of its queue (`close_track_for_good`).
+    pub(crate) static BEFORE_EMPTYING: core::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread that deposits a call, between its admission and its
+    /// push (`deposit`).
+    pub(crate) static BEFORE_PUSH: core::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { core::cell::RefCell::new(None) };
 }
 
 /// The erased core of `run_sent`.

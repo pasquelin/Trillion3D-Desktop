@@ -618,9 +618,9 @@ fn play_quota_on_64_bits_is_the_quota_on_128() {
     assert_eq!(play_quota(0, u64::MAX, per_tick), per_tick);
 }
 
-/// A track closed for good — its track removed — answers every call it still holds, each with
-/// `command.not_found` (no track is open), nothing left without an answer (`docs/design/frame.md`
-/// amendment 46).
+/// A track closed for good — its track removed — answers every call still in its queue with
+/// `command.unavailable` (its track closed, `commandes.md` amendment 43 point 41 (b)), nothing
+/// left without an answer (`docs/design/frame.md` amendment 46).
 #[test]
 fn a_track_closed_for_good_answers_every_call_it_holds() -> Outcome {
     let registry = registry()?;
@@ -642,7 +642,33 @@ fn a_track_closed_for_good_answers_every_call_it_holds() -> Outcome {
     assert_eq!(answers.len(), 3, "{answers:?}");
     assert!(
         answers.iter().all(|answer| answer.status == Status::Failed
-            && answer.error.as_ref().map(CommandError::code) == Some(codes::NOT_FOUND)),
+            && answer.error.as_ref().map(CommandError::code) == Some(codes::UNAVAILABLE)),
+        "{answers:?}"
+    );
+    Ok(())
+}
+
+/// Closing a track answers each call still in its queue with `command.unavailable`, at once,
+/// never played (`commandes.md` amendment 43 point 41 (b)).
+#[test]
+fn closing_a_track_answers_its_queued_calls() -> Outcome {
+    let registry = registry()?;
+    let _track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    for value in 1..=3 {
+        let ticket = registry.call(
+            &mut source,
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")).on(MAIN),
+        );
+        assert!(matches!(ticket, CallTicket::Queued(_)), "{value}");
+    }
+    assert!(registry.close_track(MAIN));
+    let answers = drain(&registry);
+    assert_eq!(answers.len(), 3, "{answers:?}");
+    assert!(
+        answers.iter().all(|answer| answer.status == Status::Failed
+            && answer.error.as_ref().map(CommandError::code) == Some(codes::UNAVAILABLE)
+            && answer.applied_at_tick.is_none()),
         "{answers:?}"
     );
     Ok(())
@@ -700,8 +726,8 @@ fn a_deposit_is_refused_in_another_generation() -> Outcome {
 }
 
 /// A call of a past generation found in the queue of a track born at its place — one pushed as
-/// the track was born again — is never played by it: its boundary answers it that no track is
-/// open, its world untouched.
+/// the track was born again — is never played by it: its boundary answers it that its track
+/// closed (`command.unavailable`), its world untouched.
 #[test]
 fn a_call_of_a_past_generation_is_never_played() -> Outcome {
     let registry = registry()?;
@@ -725,10 +751,9 @@ fn a_call_of_a_past_generation_is_never_played() -> Outcome {
     assert!(
         answers
             .iter()
-            .all(
-                |answer| answer.error.as_ref().map(CommandError::code) == Some(codes::NOT_FOUND)
-                    && answer.applied_at_tick.is_none()
-            ),
+            .all(|answer| answer.error.as_ref().map(CommandError::code)
+                == Some(codes::UNAVAILABLE)
+                && answer.applied_at_tick.is_none()),
         "{answers:?}"
     );
     assert_eq!(answers.len(), 1);
@@ -769,5 +794,165 @@ fn a_late_closing_never_closes_the_table_born_at_its_place() -> Outcome {
             "the table born in generation {generation} stays open"
         );
     }
+    Ok(())
+}
+
+/// The leavings of a track removed, its table closed in its generation, empty its queue only
+/// once a track born at its place opened and received a call: that call is played by the track
+/// born, never answered by the emptying of the generation before (`Registry::answer_left`). Two
+/// threads: one closes the track removed for good, paused between the closing of its table and
+/// the emptying of its queue, as its leavings off the frame may be; the other opens the track
+/// born meanwhile and sends it a call.
+#[test]
+fn the_leavings_of_a_track_removed_never_answer_a_call_of_the_track_born() -> Outcome {
+    let registry = registry()?;
+    let track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    for _ in 0..3 {
+        let left = registry.call(
+            &mut source,
+            CallRequest::json("demo.set", "{\"value\":0}").on(MAIN),
+        );
+        assert!(matches!(left, CallTicket::Queued(_)));
+    }
+    // The calls refused at the removal, the queue left to its leavings.
+    assert!(registry.close_track_of(MAIN, track.commands.generation()));
+    let leavings = track.commands;
+    let reached = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let go = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let shared = &registry;
+    let (born, sent) = std::thread::scope(|scope| {
+        let (reached_late, go_late) = (std::sync::Arc::clone(&reached), std::sync::Arc::clone(&go));
+        let late = scope.spawn(move || {
+            crate::boundary::BEFORE_EMPTYING.with(|pause| {
+                *pause.borrow_mut() = Some(Box::new(move || {
+                    reached_late.wait();
+                    go_late.wait();
+                }));
+            });
+            shared.close_track_for_good(leavings, None);
+        });
+        reached.wait();
+        let born = Track::open(&registry, MAIN);
+        let sent = registry.call(
+            &mut source,
+            CallRequest::json("demo.set", "{\"value\":7}").on(MAIN),
+        );
+        go.wait();
+        let _late = late.join();
+        (born, sent)
+    });
+    let mut born = born?;
+    assert!(matches!(sent, CallTicket::Queued(_)));
+    born.step(&registry);
+    assert_eq!(born.world.value, 7, "the call of the track born played");
+    let answers = drain(&registry);
+    assert_eq!(answers.len(), 4, "{answers:?}");
+    assert_eq!(
+        answers
+            .iter()
+            .filter(
+                |answer| answer.error.as_ref().map(CommandError::code) == Some(codes::UNAVAILABLE)
+            )
+            .count(),
+        3,
+        "the calls left answered that their track closed: {answers:?}"
+    );
+    Ok(())
+}
+
+/// A call deposited while its track is closed for good is answered once, whichever of the two
+/// comes first: the deposit, which reads the state again after its push and answers what is left
+/// when it finds the table closed, or the closing, which empties the queue (`Registry::deposit`).
+/// Played 10 000 times on two threads, the answers counted before any opening.
+#[test]
+fn a_deposit_against_a_closing_for_good_is_answered_once() -> Outcome {
+    let registry = registry()?;
+    let mut source = interface();
+    let gate = std::sync::Barrier::new(2);
+    for round in 0..10_000_u32 {
+        let track = Track::open(&registry, MAIN)?;
+        let commands = track.commands;
+        let sent = std::thread::scope(|scope| {
+            let closing = scope.spawn(|| {
+                gate.wait();
+                registry.close_track_for_good(commands, None);
+            });
+            gate.wait();
+            let sent = registry.call(
+                &mut source,
+                CallRequest::json("demo.set", "{\"value\":1}").on(MAIN),
+            );
+            let _closing = closing.join();
+            sent
+        });
+        let answers = drain(&registry);
+        match sent {
+            // Deposited: answered once, that its track closed.
+            CallTicket::Queued(invocation) => {
+                let its: Vec<_> = answers
+                    .iter()
+                    .filter(|answer| answer.invocation == invocation)
+                    .collect();
+                assert_eq!(its.len(), 1, "round {round}: {answers:?}");
+                assert_eq!(
+                    its[0].error.as_ref().map(CommandError::code),
+                    Some(codes::UNAVAILABLE),
+                    "round {round}"
+                );
+            }
+            // Refused at the gate, the table closed first: answered at once.
+            CallTicket::Ready(answer) => {
+                assert_eq!(answer.status, Status::Failed, "round {round}");
+                assert!(answers.is_empty(), "round {round}: {answers:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A call admitted while its track is open, pushed only after the track was closed for good and
+/// its queue emptied, is answered all the same, once, by its deposit: it reads the state again
+/// after its push and answers what is left (`Registry::deposit`). Two threads: one deposits,
+/// paused between its admission and its push; the other closes the track for good meanwhile.
+#[test]
+fn a_deposit_pushed_after_the_emptying_answers_what_it_left() -> Outcome {
+    let registry = registry()?;
+    let track = Track::open(&registry, MAIN)?;
+    let commands = track.commands;
+    let admitted = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let go = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let shared = &registry;
+    let sent = std::thread::scope(|scope| {
+        let (admitted_late, go_late) =
+            (std::sync::Arc::clone(&admitted), std::sync::Arc::clone(&go));
+        let deposit = scope.spawn(move || {
+            crate::boundary::BEFORE_PUSH.with(|pause| {
+                *pause.borrow_mut() = Some(Box::new(move || {
+                    admitted_late.wait();
+                    go_late.wait();
+                }));
+            });
+            shared.call(
+                &mut interface(),
+                CallRequest::json("demo.set", "{\"value\":1}").on(MAIN),
+            )
+        });
+        admitted.wait();
+        registry.close_track_for_good(commands, None);
+        go.wait();
+        deposit.join()
+    });
+    let sent = sent.map_err(|_| "the thread that deposits")?;
+    let CallTicket::Queued(invocation) = sent else {
+        return Err("admitted while the track was open".into());
+    };
+    let answers = drain(&registry);
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0].invocation, invocation);
+    assert_eq!(
+        answers[0].error.as_ref().map(CommandError::code),
+        Some(codes::UNAVAILABLE)
+    );
     Ok(())
 }

@@ -176,8 +176,18 @@ pub(crate) struct TrackInbound {
     /// and changed, in one step: a closing made later in the name of a track closes only its own
     /// generation, by one exchange (`close_in_generation`), never a track born at the same place
     /// since — as the key of a slot map (https://docs.rs/slotmap/1.0.3). On 63 bits the
-    /// generation never wraps: a place opened a billion times a second would take centuries to.
+    /// generation never wraps: a place opened a billion times a second would take nearly three
+    /// centuries to.
     pub(crate) state: AtomicU64,
+    /// How many emptyings of the queue in the name of a closed table are under way
+    /// (`Registry::answer_left`): raised before each looks at the table, lowered after it.
+    /// While the table is open, its boundary is the one consumer of the queue (the stop of the
+    /// host, the order of the calls of a source): an emptying never pops once a later generation
+    /// opens. With `opening`, the two sides of that exclusion (`open_inbound`).
+    pub(crate) answering: AtomicU32,
+    /// Up while an opening empties the queue before it opens the next generation: an emptying
+    /// that sees it leaves the queue to the opening.
+    pub(crate) opening: AtomicBool,
     pub(crate) players: PublishedPlayers,
     pub(crate) gestures: crate::boundary::PublishedGestures,
     pub(crate) next_tick: AtomicU64,
@@ -1886,6 +1896,8 @@ impl Registry {
                 inbound: BoundedQueue::new(places),
                 places,
                 state: AtomicU64::new(state_of(0, false)),
+                answering: AtomicU32::new(0),
+                opening: AtomicBool::new(false),
                 players: PublishedPlayers::new(limits.max_players),
                 gestures: crate::boundary::PublishedGestures::new(),
                 next_tick: AtomicU64::new(0),
@@ -1910,18 +1922,41 @@ impl Registry {
         // owes.
         inbound.wake_asked.store(false, Ordering::Relaxed);
         self.forget_room(inbound);
-        // The next generation first, closed: a closing in the name of the generation before
-        // finds it changed and touches nothing (`close_in_generation`); a deposit for the
-        // generation before is refused. Then the calls left in the queue by the generation
-        // before are answered that it closed, before the table opens, so that no call deposited
-        // for the track born is emptied by its opening. Then it opens.
-        let next = generation_of(inbound.state()).saturating_add(1);
-        inbound
+        // A table still open is closed first, in its own generation.
+        let state = inbound.state();
+        if is_open(state) {
+            let _closed = self.close_state(inbound, state);
+        }
+        // The calls left by the generation before answered under its own state, closed — never
+        // under a state of the next one, so that a job started meanwhile from elsewhere belongs
+        // to the generation this opening opens (`job_generation_given`). The opening raised
+        // first: an emptying that begins after it leaves the queue to it; one under way is
+        // waited for, helped by this one, so that no emptying pops once the next generation is
+        // open, its boundary then the one consumer of the queue. Why: the opening writes
+        // `opening` then reads `answering`; an emptying writes `answering` then reads `opening`
+        // and the state; all sequentially consistent, in one total order, so one at least sees
+        // the other (https://en.cppreference.com/w/cpp/atomic/memory_order, « Sequentially-
+        // consistent ordering »). The wait lasts one answer at most, at a birth, never in a
+        // frame.
+        let closed = inbound.state();
+        inbound.opening.store(true, Ordering::SeqCst);
+        let gone = crate::gate::track_closed(track);
+        loop {
+            self.empty_left(inbound, &gone);
+            if inbound.answering.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        // Then, in one exchange, from the generation closed to the next one, open: no state of
+        // the next generation is ever closed during an opening.
+        let next = state_of(generation_of(closed).saturating_add(1), true);
+        let opened = inbound
             .state
-            .store(state_of(next, false), Ordering::Release);
-        self.answer_left(inbound, &crate::gate::unknown_track(track));
-        inbound.state.store(state_of(next, true), Ordering::Release);
-        Some(inbound)
+            .compare_exchange(closed, next, Ordering::SeqCst, Ordering::Relaxed)
+            .is_ok();
+        inbound.opening.store(false, Ordering::SeqCst);
+        opened.then_some(inbound)
     }
 
     /// The error of an unknown name: `module_absent` when a module of the directory owns
