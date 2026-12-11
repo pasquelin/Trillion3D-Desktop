@@ -7,7 +7,7 @@
 use super::{Look, Rect};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
-use crate::numbers::{HALVES, TWICE};
+use crate::numbers::{HALVES, TWICE, centred_in};
 use crate::text::{Cut, Style, Text};
 
 /// A line of words.
@@ -209,7 +209,7 @@ impl Tagged<'_> {
             canvas,
             text,
             icon,
-            ((x, y + (height - side) / HALVES), side),
+            ((x, centred_in(y, height, side)), side),
             tint,
         );
         let (words, style, color) = self.words;
@@ -236,7 +236,7 @@ impl Tagged<'_> {
             canvas,
             text,
             icon,
-            ((x, y + (height - side) / HALVES), side),
+            ((x, centred_in(y, height, side)), side),
             tint,
         );
         x

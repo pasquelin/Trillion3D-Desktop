@@ -218,7 +218,7 @@ pub use vector::{VectorField, VectorIntent};
 pub use window::{WindowButton, WindowHead, WindowPart};
 
 use crate::canvas::{Canvas, Pixel, rgb, rgb_word, with_alpha};
-use crate::numbers::{AXES, HALF_WIDE, HALVES, PERMILLE_F64, TWICE};
+use crate::numbers::{AXES, HALF_WIDE, HALVES, PERMILLE_F64, TWICE, centred_in};
 use crate::settings::LookValues;
 use crate::text::Style;
 use crate::theme;
@@ -347,20 +347,13 @@ impl Rect {
         )
     }
 
-    /// Its column of `width` pixels from its left, and the rest at its right.
+    /// Its column from `x` across, `w` wide, kept within it: neither its start nor its end past
+    /// its edges, and no width below zero.
     #[inline]
-    pub fn split_left(&self, width: i64) -> (Self, Self) {
-        let width = width.clamp(0, self.w);
-        (
-            Self::new(self.x, self.y, width, self.h),
-            Self::new(self.x + width, self.y, self.w - width, self.h),
-        )
-    }
-
-    /// The rest at its left, and its column of `width` pixels at its right.
-    #[inline]
-    pub fn split_right(&self, width: i64) -> (Self, Self) {
-        self.split_left(self.w - width.clamp(0, self.w))
+    pub fn span_x(&self, x: i64, w: i64) -> Self {
+        let left = x.clamp(self.x, self.right());
+        let right = x.saturating_add(w).clamp(left, self.right());
+        Self::new(left, self.y, right - left, self.h)
     }
 
     /// The rest above, and its band of `height` pixels at its bottom: a foot.
@@ -370,7 +363,8 @@ impl Rect {
     }
 
     /// Its middle on the pixel grid, in whole pixels (half its size rounded down): the one
-    /// writing of it, which [`Rect::middle`] gives in fractions of a pixel.
+    /// writing of it, which [`Rect::middle`] gives in single precision ([`Rect::centre`] is the
+    /// exact one).
     #[inline]
     pub const fn middle_px(&self) -> (i64, i64) {
         (self.x + self.w / HALVES, self.y + self.h / HALVES)
@@ -388,14 +382,14 @@ impl Rect {
     /// rounded down).
     #[inline]
     pub const fn centred_x(&self, w: i64) -> i64 {
-        self.x + (self.w - w) / HALVES
+        centred_in(self.x, self.w, w)
     }
 
     /// The top of a thing `h` high centred down it, on the pixel grid (half the room left rounded
     /// down): the one writing of a centring in a rectangle.
     #[inline]
     pub const fn centred_y(&self, h: i64) -> i64 {
-        self.y + (self.h - h) / HALVES
+        centred_in(self.y, self.h, h)
     }
 
     /// The rectangle of `w` by `h` centred in it: a glyph or a button in the middle of its place.

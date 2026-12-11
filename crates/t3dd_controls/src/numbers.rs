@@ -7,6 +7,15 @@
 /// a span is its middle.
 pub const HALVES: i64 = 2;
 
+/// The start of a thing `size` long centred in the span of `length` from `start`, on the pixel
+/// grid (half the room left rounded down): the one writing of a centring, which a rectangle, a line
+/// of text and a surface take.
+#[inline]
+#[must_use]
+pub const fn centred_in(start: i64, length: i64, size: i64) -> i64 {
+    start + (length - size) / HALVES
+}
+
 /// Fixed (math): a length taken twice: a thing has two sides along a line, its start and its end,
 /// and a padding or an edge is given at both.
 pub const TWICE: i64 = 2;

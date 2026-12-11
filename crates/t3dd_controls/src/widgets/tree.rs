@@ -188,8 +188,7 @@ impl TreeRow {
         (spec, action): (&TreeSpec<'_>, Option<Icon>),
     ) -> Rect {
         let name = Self::parts(look, rect, (spec, action)).name;
-        let (_, from) = rect.inset_y(look.edge).split_left(name.x - rect.x);
-        from.split_left(name.w).0
+        rect.inset_y(look.edge).span_x(name.x, name.w)
     }
 
     /// Takes `event` for the row at `rect` showing `spec`.

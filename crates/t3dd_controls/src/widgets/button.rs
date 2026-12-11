@@ -7,7 +7,7 @@ use super::pointer::Pointer;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
-use crate::numbers::{HALVES, TWICE};
+use crate::numbers::TWICE;
 use crate::text::{Cut, Text};
 
 /// The kind of a button of text.
@@ -155,7 +155,7 @@ impl Button {
         let lead = glyph.map_or(0, |_| look.glyph_row + look.label_glyph_gap);
         let room = (rect.w - TWICE * look.button_padding - lead).max(0);
         let fitted = text.fit_cut(style, label, room, Cut::End);
-        let mut left = rect.x + (rect.w - lead - fitted.width()) / HALVES;
+        let mut left = rect.centred_x(lead + fitted.width());
         if let Some(icon) = glyph {
             let side = look.glyph_row;
             text.icon(canvas, icon, left, rect.centred_y(side), side, ink);

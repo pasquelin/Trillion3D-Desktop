@@ -81,10 +81,9 @@ impl ScrollBar {
     fn thumb(look: &Look, view: Rect, content: f64, offset: f64) -> Option<Thumb> {
         let shown = view.h as f64;
         let (_, width, least) = look.scroll_thumb;
-        let (before_inset, _) = view
+        let track = view
             .inset_y(look.scroll_inset)
-            .split_right(look.scroll_inset);
-        let (_, track) = before_inset.split_right(width);
+            .span_x(view.right() - look.scroll_inset - width, width);
         // A view lower than the spaces at the ends of its track has no room for a thumb.
         if content <= shown || track.h <= 0 {
             return None;

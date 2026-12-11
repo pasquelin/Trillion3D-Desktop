@@ -7,7 +7,7 @@
 
 use super::{Look, Rect};
 use crate::canvas::Canvas;
-use crate::numbers::{HALF, HALVES, PERMILLE, TWICE};
+use crate::numbers::{PERMILLE, TWICE, centred_in};
 use crate::text::{Cut, Text};
 
 /// Where the parts of a line of setting lie.
@@ -49,14 +49,14 @@ impl SettingLine {
         let side = look.window_button;
         let reset = Rect::new(
             inner.right() - side,
-            inner.y + (head - side) / HALVES,
+            centred_in(inner.y, head, side),
             side,
             side,
         );
         let control_x = inner.x + name + look.gap;
         let line = text.line_height(look.setting_style);
         Self {
-            label: Rect::new(inner.x, inner.y + (head - line) / HALVES, name, line),
+            label: Rect::new(inner.x, centred_in(inner.y, head, line), name, line),
             help: Rect::new(
                 inner.x,
                 inner.y + head + look.gap,
@@ -65,7 +65,7 @@ impl SettingLine {
             ),
             control: Rect::new(
                 control_x,
-                inner.y + (head - look.control) / HALVES,
+                centred_in(inner.y, head, look.control),
                 (reset.x - look.gap - control_x).max(0),
                 look.control,
             ),
@@ -108,11 +108,8 @@ impl SettingLine {
     ) {
         let mark = look.modified_mark;
         if modified {
-            let center = (
-                self.label.square_at_start(mark).middle().0,
-                self.label.middle().1,
-            );
-            super::paint::disc(canvas, center, mark as f32 * HALF, look.accent);
+            let at = (self.label.x, self.label.middle().1);
+            super::name::draw_mark(canvas, look, at, look.accent);
         }
         let x = self.label.x + mark + look.label_glyph_gap;
         text.draw_within(

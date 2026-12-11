@@ -173,7 +173,7 @@ fn draw_line(
     } else {
         text.line_height(Style::Caption)
     };
-    let top = line.y + (line.h - title - words) / HALVES;
+    let top = line.centred_y(title + words);
     text.draw_within(
         canvas,
         (x, top),
@@ -468,12 +468,12 @@ impl Tiles {
         );
         let (glyph, space, padding) = look.card;
         let words = text.line_height(Style::Label);
-        let top = card.y + (card.h - glyph - space - words) / HALVES;
+        let top = card.centred_y(glyph + space + words);
         let (icon, color) = spec.kind;
         text.icon(canvas, icon, card.centred_x(glyph), top, glyph, color);
         let room = (card.w - TWICE * padding).max(0);
         let fitted = text.fit_cut(Style::Label, spec.title, room, Cut::End);
-        let x = card.x + (card.w - fitted.width()) / HALVES;
+        let x = card.centred_x(fitted.width());
         text.draw_fitted(
             canvas,
             (x, top + glyph + space),
@@ -511,7 +511,7 @@ impl Tiles {
             Some(field) => field.draw(canvas, text, look, name, ""),
             None => {
                 let fitted = text.fit_cut(Style::Row, spec.title, name.w, Cut::End);
-                let x = name.x + (name.w - fitted.width()) / HALVES;
+                let x = name.centred_x(fitted.width());
                 text.draw_fitted(canvas, (x, name.y), Style::Row, look.text, fitted);
             }
         }

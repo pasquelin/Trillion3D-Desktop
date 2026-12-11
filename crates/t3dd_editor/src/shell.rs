@@ -499,11 +499,11 @@ pub(crate) fn header(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     if state.editor.history.unsaved() {
         let look = paint.inputs.look;
         let mark = look.modified_mark;
-        let center = (
-            (right - mark / crate::numbers::HALVES) as f32,
-            rect.middle().1,
+        t3dd_controls::widgets::draw_unsaved_mark(
+            paint.canvas,
+            &look,
+            (right - mark, rect.middle().1),
         );
-        t3dd_controls::widgets::draw_unsaved_mark(paint.canvas, &look, center);
         right -= mark + glyph_gap;
     }
     // The scene wears the glyph and the colour of its kind; its name muted, as the project's.
@@ -1149,7 +1149,7 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     paint.icon(
         Icon::History,
         (
-            history.x + (control - small) / crate::numbers::HALVES,
+            t3dd_controls::numbers::centred_in(history.x, control, small),
             icon_y,
         ),
         theme::chart().icon_tiny,
@@ -1289,9 +1289,6 @@ mod tests {
         assert!(!labels.contains("Fullscreen"), "no words of its button");
     }
 
-    /// The header as drawn at 1 and 2 pixels a point: the line of its content (the chooser of the
-    /// project, the settings) has as much air under it, down to the end of the band, as over it,
-    /// from the top of the window; the rails start right at the end of the band.
     /// The header painted at `scale` pixels a point over a window of 1440 by 900 points, the
     /// editor at its opening: its zones, the place of its readout, and where its settings and its
     /// chooser of the project are.
@@ -1326,9 +1323,13 @@ mod tests {
         (zones, readout, settings, project)
     }
 
+    /// The header as drawn at whole and fractional scales: the line of its content (the chooser
+    /// of the project, the settings) has as much air under it, down to the end of the band, as
+    /// over it, from the top of the window (an odd pixel goes to the line); the rails start right
+    /// at the end of the band. Red at 1.25 if the odd pixel goes under the line.
     #[test]
     fn the_header_keeps_as_much_air_under_its_line_as_over_it_and_the_rails_start_at_its_end() {
-        for scale in [1.0, 2.0] {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5] {
             let (zones, readout, settings, project) = painted_header(scale);
             assert_eq!(
                 (project.y, project.bottom()),

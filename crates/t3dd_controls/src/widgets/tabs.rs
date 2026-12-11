@@ -208,8 +208,7 @@ impl TabStrip {
         (0..lay.leading).chain(further).map(move |index| {
             let tab = &tabs[index];
             let width = Self::width(text, look, tab).min(lay.limit - across - (x + across));
-            let (_, from) = band.inset_y(down).split_left(x + across - band.x);
-            let (rect, _) = from.split_left(width);
+            let rect = band.inset_y(down).span_x(x + across, width);
             x = rect.right() + across;
             let (side, _) = ToolButton::sizes(look, ToolHost::Tab);
             let after = look.tab_close.1;

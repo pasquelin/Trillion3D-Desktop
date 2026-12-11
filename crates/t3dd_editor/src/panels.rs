@@ -6205,7 +6205,6 @@ mod tests {
     #[test]
     fn the_switch_of_a_part_plays_its_command_and_the_rest_of_its_head_folds_it() {
         let mut bench = FoldBench::new();
-        let middle = |rect: crate::ui::Rect| rect.centre();
         let mut parts = 0;
         for sun_on in [false, true] {
             if sun_on {
@@ -6230,7 +6229,7 @@ mod tests {
                 let on = bench.session.editor.parts & (1 << section) != 0;
                 let at = t3dd_controls::widgets::SectionHead::switch(&bench.inputs.look, head);
                 let plays = Hit::Act(Action::Part(u32::from(section), !on));
-                assert_eq!(bench.ui.at(middle(at)), Some(plays), "{title:?}");
+                assert_eq!(bench.ui.at(at.centre()), Some(plays), "{title:?}");
             }
         }
         assert_eq!(parts, 2 * 5, "the five parts of the sky, twice");

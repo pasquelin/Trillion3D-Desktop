@@ -1280,7 +1280,7 @@ impl Config {
         (right, top, tall): (i64, i64, i64),
     ) -> [Rect; SCOPES] {
         let height = look.control_inline;
-        let y = top + (tall - height) / crate::numbers::HALVES;
+        let y = t3dd_controls::numbers::centred_in(top, tall, height);
         let mut right = right;
         let mut rects = [Rect::default(); SCOPES];
         for (index, (words, _)) in self.scope_words.iter().enumerate().rev() {

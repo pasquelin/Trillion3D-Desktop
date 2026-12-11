@@ -33,7 +33,7 @@ use super::tile::draw_picture_line;
 use super::{Event, Intent, Key, Look, Rect, TileSpec, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
-use crate::numbers::{HALVES, PERMILLE, TWICE};
+use crate::numbers::{PERMILLE, TWICE, centred_in};
 use crate::text::{Cut, Text};
 
 /// A line of a list.
@@ -1253,7 +1253,7 @@ fn draw_line(
             text.icon(
                 canvas,
                 Icon::Check,
-                x + (look.glyph_row - side) / HALVES,
+                centred_in(x, look.glyph_row, side),
                 row.centred_y(side),
                 side,
                 ink,

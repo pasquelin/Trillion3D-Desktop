@@ -44,7 +44,7 @@ use parley::{
 use crate::canvas::{CHANNELS, Canvas, Pixel};
 use crate::font;
 use crate::icons::{Icon, IconCache};
-use crate::numbers::{HALF, HALVES, TWICE};
+use crate::numbers::{HALF, TWICE};
 use crate::settings::TextValues;
 use direct::{CharGlyph, Chars, is_direct};
 use glyphs::{GlyphKey, Glyphs, MAX_COORDS, digest_coords};
@@ -1092,7 +1092,7 @@ impl Text {
 
     /// The top of a line of `style` set in the middle of a box from `top`, `height` pixels high.
     pub fn centred(&self, style: Style, top: i64, height: i64) -> i64 {
-        top + (height - self.line_height(style)) / HALVES
+        crate::numbers::centred_in(top, height, self.line_height(style))
     }
 
     /// The ellipsis drawn: the one sign of a text cut or of what gives way, whatever the font.
