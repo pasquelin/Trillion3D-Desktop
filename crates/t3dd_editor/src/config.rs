@@ -6,8 +6,8 @@
 //! at once.
 //!
 //! A line sets a setting of the engine where the engine declares one (`engine_settings.rs`: read
-//! here, written by the commands `preview.setting.set` and `preview.setting.clear`), else a line of
-//! example (`sample_data.rs`, through the same commands). Every control is a component of
+//! from the host of the engine, written by its commands `setting.*`), else a line of example
+//! (`sample_data.rs`, written by `preview.sample.set` and `preview.sample.clear`). Every control is a component of
 //! `widgets`: the frame of the window, the search, the list of pages, the head of a section, the
 //! line of a setting, the switch, the list, the number, the slider, the field of text, the field of
 //! a color, the button, the bar of scrolling, the empty state, the keys.
@@ -20,10 +20,10 @@
 
 use std::borrow::Cow;
 
-use t3dd_settings::{ScalarKind, SettingKey, SettingValue, Shape};
+use t3dd_settings::{SettingKey, SettingValue};
 
 use crate::command::{self, Action, Combination, Held, KeyContext, SLOTS};
-use crate::engine_settings::EngineSettings;
+use crate::engine_settings::{EngineSettings, LineKind};
 use crate::labels::{Label, Language};
 use crate::sample_data::{self, Choice, Kind, PageId, RENDER_GROUPS, Samples, Value};
 use crate::session::Session;
@@ -271,6 +271,25 @@ enum Source {
     Shown,
 }
 
+/// The sentence under the name of a line: the table of the words' own, or the declaration's, shared
+/// with the lines of the engine (one count more, no copy, at each opening of the window).
+#[derive(Debug, Clone)]
+enum Help {
+    Static(&'static str),
+    Shared(std::sync::Arc<str>),
+}
+
+impl std::ops::Deref for Help {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match self {
+            Self::Static(words) => words,
+            Self::Shared(words) => words,
+        }
+    }
+}
+
 /// A line of a page.
 #[derive(Debug)]
 struct Row {
@@ -279,7 +298,7 @@ struct Row {
     /// The name its commands give it.
     name: Cow<'static, str>,
     title: Cow<'static, str>,
-    help: &'static str,
+    help: Help,
     /// Its title and name, for the search ([`widgets::holds`], letters of either case alike).
     words: String,
     source: Source,
@@ -416,6 +435,9 @@ pub(crate) struct Config {
     /// was laid out with (a look changed lays it out again).
     layout: Layout,
     laid_for: Option<Look>,
+    /// The version of the schema of the host its lines of the engine were made from: a schema
+    /// come after the window opened makes them again ([`Config::schema_moved`]).
+    schema_seen: u64,
     /// The items the view shows, whole or in part, with their rectangles, in their own storage;
     /// and the scroll they were placed at, none once the items or the layout changed.
     visible: Vec<(Item, Rect)>,
@@ -642,6 +664,7 @@ impl Config {
             synced: (0, 0, 0),
             untold: false,
             skipped: None,
+            schema_seen: session.settings.schema_version(),
         };
         config.add_samples(&session.samples, &session.settings);
         config.add_specials();
@@ -776,7 +799,7 @@ impl Config {
                 section: None,
                 name: Cow::Borrowed(row.name),
                 title: Cow::Borrowed(title),
-                help: row.help.map_or("", |help| help.text(language)),
+                help: Help::Static(row.help.map_or("", |help| help.text(language))),
                 // The setting of the engine it writes, if any, found by its name too.
                 words: match Samples::setting_of(rank) {
                     Some(setting) => format!("{title} {} {setting}", row.name),
@@ -805,7 +828,7 @@ impl Config {
                 section: None,
                 name: Cow::Borrowed(""),
                 title,
-                help,
+                help: Help::Static(help),
                 words,
                 source: Source::Shown,
                 control,
@@ -883,12 +906,48 @@ impl Config {
     /// bounds of the caches of the text in a section of their own. A setting a line of example
     /// writes and shows (the scale of the text, by « Text size ») has no line of its own.
     fn add_engine(&mut self, settings: &EngineSettings) {
+        // Without the host of the engine, the window says it, and why, at the head of its first
+        // page: never an empty page in silence (D11).
+        let unavailable = settings
+            .absent()
+            .map(|why| (Label::EngineHostAbsent, why))
+            .or_else(|| {
+                settings
+                    .unreadable()
+                    .map(|why| (Label::EngineSettingsUnreadable, why))
+            });
+        if let Some((said, why)) = unavailable {
+            let title = said.text(self.language);
+            self.rows.push(Row {
+                page: PageId::General,
+                section: None,
+                name: Cow::Borrowed(""),
+                title: Cow::Borrowed(title),
+                help: Help::Shared(std::sync::Arc::from(why)),
+                words: title.to_owned(),
+                source: Source::Shown,
+                control: Control::None,
+                staged: None,
+                differs: false,
+                reset: ResetButton::default(),
+                whole: false,
+                greyed: None,
+                fixed: false,
+                width: None,
+            });
+        }
         // The lines of each section, counted as they come.
         let mut counts = vec![0_usize; self.sections.len()];
         let written_by_a_line: Vec<&str> = (0..sample_data::ROWS.len())
             .filter_map(Samples::engine_setting)
             .collect();
-        for name in settings.names() {
+        // The editor's own lines first: on the page General, its section comes first, open.
+        let own_first = |own: bool| {
+            settings.names().filter(move |name| {
+                OWN_DOMAINS.contains(&name.split('.').next().unwrap_or_default()) == own
+            })
+        };
+        for name in own_first(true).chain(own_first(false)) {
             let Some(key) = settings.key(name) else {
                 continue;
             };
@@ -934,12 +993,9 @@ impl Config {
             if let Some(count) = counts.get_mut(section) {
                 *count += 1;
             }
-            let kind = settings.kind(key);
-            let (mut control, whole) = match kind.map(|kind| (kind.scalar, kind.shape)) {
-                Some((ScalarKind::Bool, Shape::One)) => {
-                    (Control::Toggle(Toggle::new(), false), false)
-                }
-                Some((ScalarKind::Choice { .. }, Shape::One)) => {
+            let (mut control, whole) = match settings.kind(key) {
+                Some(LineKind::Bool) => (Control::Toggle(Toggle::new(), false), false),
+                Some(LineKind::Choice) => {
                     // A choice the engine has not yet says so on its line.
                     let options = settings
                         .choices(key)
@@ -947,15 +1003,13 @@ impl Config {
                         .map(|variant| {
                             BLOCKED_CHOICES
                                 .iter()
-                                .find(|(setting, choice, _)| {
-                                    *setting == name && *choice == variant.name
-                                })
-                                .map_or(variant.name, |(.., said)| said.text(self.language))
+                                .find(|(setting, choice, _)| *setting == name && choice == variant)
+                                .map_or(*variant, |(.., said)| said.text(self.language))
                         })
                         .collect();
                     (Control::Choice(Select::default(), options, 0), false)
                 }
-                Some((ScalarKind::Int { .. }, Shape::One)) => {
+                Some(LineKind::Whole { .. }) => {
                     let (min, max) = settings.range(key).unwrap_or((0.0, f64::from(u32::MAX)));
                     let spec = NumberSpec {
                         min,
@@ -965,7 +1019,7 @@ impl Config {
                     };
                     (Control::Number(NumberField::new(0.0), spec), true)
                 }
-                Some((ScalarKind::Float { .. }, Shape::One)) => {
+                Some(LineKind::Decimal) => {
                     let (min, max) = settings
                         .range(key)
                         .unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
@@ -977,7 +1031,7 @@ impl Config {
                     };
                     (Control::Number(NumberField::new(0.0), spec), false)
                 }
-                Some((ScalarKind::Text, Shape::One)) => (
+                Some(LineKind::Text) => (
                     Control::Text(TextField::new(FieldKind::Text, "", TEXT_BYTES)),
                     false,
                 ),
@@ -986,12 +1040,12 @@ impl Config {
             // Only the files of the project set it, or the editor does not read it: said, never in
             // silence.
             let why = settings.greyed(key);
-            let fixed = why == Some(Label::SetFixedByProject);
+            let fixed = matches!(why, Some(Label::SetFixedByProject | Label::SetFixedByBuild));
             let greyed = why.map(|why| why.text(self.language));
             if greyed.is_some() {
                 disable(&mut control);
             }
-            let help = settings.help(key);
+            let help = Help::Shared(settings.help(key));
             self.rows.push(Row {
                 page,
                 section: Some(section),
@@ -1013,6 +1067,12 @@ impl Config {
         for (section, count) in self.sections.iter_mut().zip(counts) {
             section.count = count.to_string();
         }
+    }
+
+    /// Whether the schema of the host came, or could not be read, since the lines of the engine
+    /// were made: the window is then made again, what waits in it kept ([`Config::in_language`]).
+    pub(crate) fn schema_moved(&self, session: &Session) -> bool {
+        self.schema_seen != session.settings.schema_version()
     }
 
     /// Reads the values again from `session` if a value was written there since it last read
@@ -2795,6 +2855,40 @@ impl Config {
         }
     }
 
+    /// Presses the control of the line named `name` ([`Config::press`]), or gives the name back to
+    /// be pressed again once the schema of the host came, when it has not come yet (`--settings
+    /// <page> --open <line>` given before the lines of the engine). A line not shown whole once the
+    /// schema came is said.
+    pub(crate) fn press_when_ready(
+        &mut self,
+        name: String,
+        setup: (&Text, &Look),
+        session: &Session,
+    ) -> Option<String> {
+        if self.press(&name, setup, session) {
+            return None;
+        }
+        if session.settings.schema_pending() {
+            return Some(name);
+        }
+        eprintln!("t3dd-editor: --open: no line {name} shown whole on the page");
+        None
+    }
+
+    /// The page of the line named `name`, if one has it.
+    #[cfg(test)]
+    pub(crate) fn page_of(&self, name: &str) -> Option<PageId> {
+        self.rows
+            .iter()
+            .find(|row| row.name == name)
+            .map(|row| row.page)
+    }
+
+    /// Whether a text is being typed in a line: the window is not made again under it.
+    pub(crate) fn typing(&self) -> bool {
+        self.typing.is_some()
+    }
+
     /// Presses the control of the line named `name` as the mouse would (its list or its picker
     /// opens); whether the line is shown whole.
     pub(crate) fn press(
@@ -2979,7 +3073,7 @@ impl Config {
             canvas,
             text,
             look,
-            (&row.title, row.help),
+            (&row.title, &*row.help),
             row.staged.is_some(),
         );
         match &mut row.control {
@@ -3284,7 +3378,7 @@ mod tests {
     fn the_column_of_the_pages_keeps_the_wider_space_before_its_words() {
         // `10-reglages-et-clic-droit.md`: a line of page « remplissage 0 12 », wider than a
         // list's elsewhere.
-        let (_, session) = opened();
+        let (_, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let config = Config::open(
@@ -3301,7 +3395,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn time_passing_lays_nothing_out_in_the_window_of_the_settings() {
-        let (_, session) = opened();
+        let (_, session, _on) = opened();
         let text = crate::test_kit::text(1.0);
         // The font of dots counts no layout: without the font of the system, nothing to see.
         if !text.smooth() {
@@ -3327,7 +3421,7 @@ mod tests {
 
     #[test]
     fn the_bar_of_the_page_hides_on_time_even_while_a_list_is_open() {
-        let (_, session) = opened();
+        let (_, session, _on) = opened();
         let text = crate::test_kit::text(1.0);
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -3363,8 +3457,9 @@ mod tests {
     }
 
     /// The registry of commands and the session of a world of 120 entities.
-    fn opened() -> (Host, Session) {
-        crate::test_kit::opened(0)
+    fn opened() -> (Host, Session, crate::test_kit::OnHost) {
+        let (turn, host, session, link) = crate::test_kit::opened_on_host(0);
+        (host, session, crate::test_kit::OnHost::new(link, turn))
     }
 
     /// A click at `point`.
@@ -3380,18 +3475,36 @@ mod tests {
         config.event(Event::Up(point, mods), setup, session)
     }
 
-    /// Plays `calls` through the registry of commands, then the boundary.
-    fn play(host: &mut Host, session: &mut Session, calls: Vec<(String, Option<String>)>) {
+    /// Plays `calls` as the editor plays them: a line of example through the registry of
+    /// commands of the editor, then its boundary; a setting of the engine through its host, its
+    /// answers waited for.
+    fn play(
+        (host, session, on): (&mut Host, &mut Session, &mut crate::test_kit::OnHost),
+        calls: Vec<(String, Option<String>)>,
+    ) {
+        let mut samples = 0;
         for (name, value) in calls {
-            let answer = match value {
-                Some(value) => {
-                    host.call("preview.setting.set", Box::new(SettingArgs { name, value }))
-                }
-                None => host.call("preview.setting.clear", Box::new(SettingNameArgs { name })),
+            if Samples::rank(&name).is_some() {
+                samples += 1;
+                let answer = match value {
+                    Some(value) => {
+                        host.call("preview.sample.set", Box::new(SettingArgs { name, value }))
+                    }
+                    None => host.call("preview.sample.clear", Box::new(SettingNameArgs { name })),
+                };
+                assert!(answer.is_none(), "refused at once: {answer:?}");
+                continue;
+            }
+            let sent = match &value {
+                Some(words) => session.settings.set(&name, words),
+                None => session.settings.reset(&name),
             };
-            assert!(answer.is_none(), "refused at once: {answer:?}");
+            assert_eq!(sent, Ok(()), "{name}");
         }
-        assert!(host.boundary(session) > 0);
+        if samples > 0 {
+            assert!(host.boundary(session) > 0);
+        }
+        crate::test_kit::settle(session, &mut on.link);
     }
 
     /// The rank of the line named `name`.
@@ -3404,7 +3517,7 @@ mod tests {
 
     #[test]
     fn a_line_changed_waits_then_apply_writes_it_and_the_default_comes_back() {
-        let (mut host, mut session) = opened();
+        let (mut host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -3489,7 +3602,7 @@ mod tests {
             panic!("Apply calls: {intent:?}")
         };
         assert_eq!(calls.len(), 1);
-        play(&mut host, &mut session, calls);
+        play((&mut host, &mut session, &mut on), calls);
         config.sync(&session);
         assert_ne!(session.settings.value(key).cloned(), before);
         assert!(config.rows[rank].differs);
@@ -3512,7 +3625,7 @@ mod tests {
         let ConfigIntent::Calls(calls, false) = intent else {
             panic!("the reset calls: {intent:?}")
         };
-        play(&mut host, &mut session, calls);
+        play((&mut host, &mut session, &mut on), calls);
         config.sync(&session);
         assert_eq!(session.settings.value(key).cloned(), before);
         assert!(!config.rows[rank].differs);
@@ -3591,7 +3704,7 @@ mod tests {
 
     #[test]
     fn each_control_of_a_setting_has_a_width_of_its_own_at_the_end_of_its_line() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let mut config = Config::open(
@@ -3656,7 +3769,7 @@ mod tests {
 
     #[test]
     fn the_pointer_of_the_window_of_settings_is_what_the_piece_under_it_says() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let mut text = crate::test_kit::loaded();
         text.prepare(1.0);
         let look = crate::test_kit::look(1.0);
@@ -3713,7 +3826,7 @@ mod tests {
 
     #[test]
     fn where_the_values_go_is_chosen_in_the_bar_and_a_greyed_line_says_why() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let bounds = Rect::new(0, 0, 3000, 2000);
@@ -3802,7 +3915,7 @@ mod tests {
     /// shows what it holds; put back, the setting's default shows again.
     #[test]
     fn the_appearance_lines_write_their_settings_and_show_what_they_hold() {
-        let (_host, mut session) = opened();
+        let (_host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let config = window(&session, (&text, &look), PageId::Appearance);
@@ -3837,7 +3950,9 @@ mod tests {
                 Err(crate::engine_settings::Refusal::Shown(setting)),
                 "{line}"
             );
-            assert_eq!(session.set_setting(setting, &words), Ok(()), "{setting}");
+            let written =
+                crate::test_kit::write_setting(&mut session, &mut on.link, setting, Some(&words));
+            assert_eq!(written, Ok(()), "{setting}");
         };
         write("appearance.theme", Value::Choice(1));
         write("appearance.density", Value::Choice(1));
@@ -3857,7 +3972,13 @@ mod tests {
         assert_eq!(session.settings.text().scale, 1.25);
         // Written by its name, as a command of the terminal writes it, the line shows it
         // (finding 28).
-        assert_eq!(session.set_setting("editor.look.theme", "0"), Ok(()));
+        let written = crate::test_kit::write_setting(
+            &mut session,
+            &mut on.link,
+            "editor.look.theme",
+            Some("0"),
+        );
+        assert_eq!(written, Ok(()));
         let rank = Samples::rank("appearance.theme");
         assert_eq!(
             rank.and_then(|rank| session.samples.value(rank)),
@@ -3871,13 +3992,25 @@ mod tests {
                 "editor.look.reduce_motion"
             ))
         );
-        assert_eq!(session.reset_setting("editor.look.reduce_motion"), Ok(()));
+        let written = crate::test_kit::write_setting(
+            &mut session,
+            &mut on.link,
+            "editor.look.reduce_motion",
+            None,
+        );
+        assert_eq!(written, Ok(()));
         assert_eq!(
             session.settings.followed().appearance.now().reduce_motion,
             crate::settings::ReduceMotion::System
         );
         // Put back: the setting's default.
-        assert_eq!(session.reset_setting("controls.look.accent"), Ok(()));
+        let written = crate::test_kit::write_setting(
+            &mut session,
+            &mut on.link,
+            "controls.look.accent",
+            None,
+        );
+        assert_eq!(written, Ok(()));
         assert_eq!(
             session.settings.followed().look.now().accent,
             t3dd_controls::settings::LookValues::ACCENT_DEFAULT
@@ -3889,7 +4022,7 @@ mod tests {
     /// back; past the last field, the search; a number reached by Tab is typed in too.
     #[test]
     fn tab_passes_to_the_next_field_of_the_settings_and_validates_the_one_left() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -3950,7 +4083,7 @@ mod tests {
     /// alone, Tab keeps it, typed in.
     #[test]
     fn tab_starts_at_the_ends_walks_only_alone_or_with_shift_and_keeps_a_field_alone() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -4000,7 +4133,7 @@ mod tests {
     /// that puts the default back.
     #[test]
     fn a_line_greyed_until_the_editor_applies_it_can_be_put_back_to_its_default() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let config = &mut window(&session, (&text, &look), PageId::Rendering);
@@ -4012,6 +4145,113 @@ mod tests {
         assert_eq!(config.rows[greyed].reset_differs(), Some(false));
         config.rows[greyed].differs = true;
         assert_eq!(config.rows[greyed].reset_differs(), Some(true));
+    }
+
+    /// A window of settings opened before the schema of the host came shows no line of the engine,
+    /// then makes them once it came. Fault caught: a window opened early that never shows the
+    /// settings of the engine, nor says why.
+    #[test]
+    fn a_window_opened_before_the_schema_shows_its_lines_once_it_came() {
+        let mut turn = crate::test_kit::host_turn();
+        let mut link = turn.link();
+        let settings = crate::engine_settings::EngineSettings::of_host(turn.follows());
+        let (_host, mut session) = crate::test_kit::opened_on(settings, 0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let config = window(&session, (&text, &look), PageId::General);
+        let engine = |config: &Config| {
+            config
+                .rows
+                .iter()
+                .filter(|row| matches!(row.source, Source::Engine(_)))
+                .count()
+        };
+        assert_eq!(engine(&config), 0, "no schema yet");
+        assert!(!config.schema_moved(&session));
+        session.settings.read_schema_now(&mut link);
+        assert!(config.schema_moved(&session), "the schema came");
+        let config = config.in_language(
+            &session,
+            (Language::French, &look, &text),
+            Rect::new(0, 0, 3000, 2000),
+        );
+        assert!(engine(&config) > 900, "{}", engine(&config));
+        assert!(!config.schema_moved(&session));
+    }
+
+    /// A line `--open` names before the schema of the host came is kept, then pressed once the
+    /// window is made again with the lines of the engine. Fault caught: a line of the engine named
+    /// at the opening that is never pressed because its line came late.
+    #[test]
+    fn a_line_named_before_the_schema_is_pressed_once_it_came() {
+        let mut turn = crate::test_kit::host_turn();
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let name = "editor.tooltip.host";
+        // The page `--settings` names for the line, as a person would give it.
+        let page = {
+            let (settings, _link) = turn.settings();
+            let (_host, session) = crate::test_kit::opened_on(settings, 0);
+            let config = window(&session, (&text, &look), PageId::General);
+            config.rows[row_named(&config, name)].page
+        };
+        let mut link = turn.link();
+        let settings = crate::engine_settings::EngineSettings::of_host(turn.follows());
+        let (_host, mut session) = crate::test_kit::opened_on(settings, 0);
+        let mut config = window(&session, (&text, &look), page);
+        let kept = config.press_when_ready(name.to_owned(), (&text, &look), &session);
+        assert_eq!(kept.as_deref(), Some(name), "kept until the schema comes");
+        session.settings.read_schema_now(&mut link);
+        let bounds = Rect::new(0, 0, 3000, 2000);
+        let mut config = config.in_language(&session, (Language::French, &look, &text), bounds);
+        let Some(name) = kept else {
+            panic!("kept");
+        };
+        // Pressed on the page it opened on: its line shown whole, nothing kept any more.
+        assert_eq!(
+            config.press_when_ready(name, (&text, &look), &session),
+            None
+        );
+    }
+
+    /// A host of the engine that cannot start leaves the editor open on the declared defaults of
+    /// its settings, and the window of settings says it, and why, at the head of its first page.
+    /// Fault caught: an editor that falls with its host, or a window empty in silence.
+    #[test]
+    fn a_host_that_cannot_start_leaves_the_window_saying_why() {
+        let mut turn = crate::test_kit::host_turn();
+        let folder = turn.alone();
+        let missing = folder.project().join("no-such-folder");
+        let arguments = [
+            std::ffi::OsString::from("--project"),
+            missing.into_os_string(),
+        ];
+        let Ok(crate::args::Parsed::Run(options)) = crate::args::parse(arguments) else {
+            panic!("the arguments are read");
+        };
+        let (settings, link) = crate::app::open_settings(&options, &folder.facts());
+        assert!(link.is_none(), "no host");
+        let Some(why) = settings.absent().map(str::to_owned) else {
+            panic!("the settings say why there is no host");
+        };
+        assert!(why.contains("no-such-folder"), "{why}");
+        assert_eq!(
+            *settings.editor(),
+            crate::settings::EditorSettings::default(),
+            "the declared defaults"
+        );
+        let (_host, session) = crate::test_kit::opened_on(settings, 0);
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let config = window(&session, (&text, &look), PageId::General);
+        let said = config
+            .rows
+            .iter()
+            .find(|row| row.page == PageId::General && *row.help == *why);
+        assert!(
+            said.is_some_and(|row| row.title == Label::EngineHostAbsent.text(Language::French)),
+            "the window says why"
+        );
     }
 
     /// What it holds: (1) each setting of the registry the editor opens has one line in the
@@ -4027,7 +4267,9 @@ mod tests {
     /// with keys by the test of `engine_settings`.
     #[test]
     fn every_setting_of_the_registry_has_one_line_on_the_page_that_names_its_domain() {
-        let (_host, session) = opened();
+        let mut turn = crate::test_kit::host_turn();
+        let (settings, _link) = turn.settings();
+        let (_host, session) = crate::test_kit::opened_on(settings, 0);
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let config = window(&session, (&text, &look), PageId::General);
@@ -4064,14 +4306,13 @@ mod tests {
         }
         // At least one name per setting without keys of the sets inscribed: none is lost before
         // the window reads them.
-        let inscribed = match crate::engine_settings::inscribed() {
-            Ok(inscribed) => inscribed,
+        let carried = match crate::engine_settings::linked_sets() {
+            Ok(carried) => carried,
             Err(message) => panic!("{message}"),
         };
-        let plain = inscribed
-            .sets
+        let plain = carried
             .iter()
-            .flat_map(|(_, set)| set.settings)
+            .flat_map(|set| set.settings)
             .filter(|setting| setting.keys.is_none())
             .count();
         assert!(
@@ -4141,7 +4382,7 @@ mod tests {
     /// section of their own, folded; the sections of the rendering on its page, not on its groups.
     #[test]
     fn every_domain_of_the_engine_is_on_the_page_the_web_gives_it() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let mut config = window(&session, (&text, &look), PageId::General);
@@ -4195,7 +4436,7 @@ mod tests {
     /// and which its name finds; no line of the engine shows it a second time.
     #[test]
     fn the_scale_of_the_text_has_one_line() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let mut config = window(&session, (&text, &look), PageId::Appearance);
@@ -4220,7 +4461,7 @@ mod tests {
     /// settings the editor reads (the text of the controls, the preview's) are not.
     #[test]
     fn a_setting_the_editor_does_not_read_is_greyed_and_says_why() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let mut config = window(&session, (&text, &look), PageId::General);
@@ -4228,12 +4469,21 @@ mod tests {
         let not_applied = Label::SetNotAppliedYet.text(Language::French);
         let mut said = 0;
         for prefix in [
-            "gpu.", "input.", "link.", "mcp.", "task.", "ecs.", "history.", "frame.",
+            "gpu.", "input.", "link.", "mcp.", "ecs.", "frame.", "scene.",
         ] {
             for row in engine_rows(&config, prefix) {
                 assert!(!row.settable(), "{} greyed", row.name);
-                let why = if row.fixed { fixed } else { not_applied };
-                assert_eq!(row.greyed, Some(why), "{}", row.name);
+                let whys: &[&str] = if row.fixed {
+                    &[fixed, Label::SetFixedByBuild.text(Language::French)]
+                } else {
+                    &[not_applied]
+                };
+                assert!(
+                    row.greyed.is_some_and(|said| whys.contains(&said)),
+                    "{}: {:?}",
+                    row.name,
+                    row.greyed
+                );
                 said += usize::from(!row.fixed);
             }
         }
@@ -4262,7 +4512,7 @@ mod tests {
 
     #[test]
     fn the_groups_of_the_rendering_are_pages_under_its_page() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let bounds = Rect::new(0, 0, 3000, 2000);
@@ -4313,7 +4563,7 @@ mod tests {
     /// shortcut changed by a command (a terminal, MCP) shows on the page.
     #[test]
     fn a_shortcut_captured_goes_to_the_session_and_one_set_elsewhere_shows() {
-        let (mut host, mut session) = opened();
+        let (mut host, mut session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -4389,7 +4639,7 @@ mod tests {
     /// away: the bar of menus of the system holds no key meanwhile.
     #[test]
     fn a_capture_says_it_waits_from_its_press_to_its_end() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -4416,7 +4666,7 @@ mod tests {
     /// again. A field edited keeps its edit, for the focus back (18.15).
     #[test]
     fn a_capture_waiting_ends_when_its_window_loses_the_keys_and_a_field_keeps_its_edit() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -4440,7 +4690,7 @@ mod tests {
     /// row, with no button to replace it, and nothing is told to the session.
     #[test]
     fn a_combination_a_row_of_the_menus_keeps_is_shown_held_and_never_taken() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -4478,7 +4728,7 @@ mod tests {
     /// is taken.
     #[test]
     fn a_way_of_the_flight_captures_a_key_alone_and_warns_of_keys_held_with_it() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -4516,7 +4766,7 @@ mod tests {
     /// row, never of the command, with no button to replace it; both lines stay as they were.
     #[test]
     fn a_combination_a_row_of_the_menus_keeps_is_warned_of_that_row_though_a_command_holds_it() {
-        let (_host, mut session) = opened();
+        let (_host, mut session, _on) = opened();
         let copy = (Key::Letter('c'), Mods::NONE.with_command(true));
         let Some(row) = crate::sysmenu::kept_by_bar(copy) else {
             panic!("Command C is kept by a row of the menus");
@@ -4552,7 +4802,7 @@ mod tests {
 
     #[test]
     fn a_shortcut_held_is_kept_only_by_replacing_and_escape_is_a_key() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -4633,7 +4883,7 @@ mod tests {
 
     #[test]
     fn a_replacement_empties_only_the_place_that_held_the_combination() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -4767,7 +5017,7 @@ mod tests {
     /// the step the registry holds, followed once it changes.
     #[test]
     fn the_slider_of_the_text_size_moves_by_the_step_the_registry_holds() {
-        let (_host, mut session) = opened();
+        let (_host, mut session, mut on) = opened();
         let text = crate::test_kit::text(1.0);
         let look = crate::test_kit::look(1.0);
         let mut config = window(&session, (&text, &look), PageId::Appearance);
@@ -4787,10 +5037,13 @@ mod tests {
         let bounds = (f64::from(*range.start()), f64::from(*range.end()));
         let step = f64::from(session.settings.text().scale_step);
         assert_eq!(spec(&config), Some((bounds.0, bounds.1, step)));
-        assert_eq!(
-            session.set_setting("controls.text.scale_step", "0.1"),
-            Ok(())
+        let written = crate::test_kit::write_setting(
+            &mut session,
+            &mut on.link,
+            "controls.text.scale_step",
+            Some("0.1"),
         );
+        assert_eq!(written, Ok(()));
         config.sync(&session);
         let step = f64::from(session.settings.text().scale_step);
         assert_eq!(step, f64::from(0.1_f32));
@@ -4803,7 +5056,7 @@ mod tests {
 
     #[test]
     fn a_text_given_up_or_left_as_it_was_waits_for_nothing_and_a_key_allocates_nothing() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -4851,7 +5104,7 @@ mod tests {
 
     #[test]
     fn an_edit_of_a_text_allocates_nothing_from_its_first_key_to_its_give_up() {
-        let (mut host, mut session) = opened();
+        let (mut host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -4874,7 +5127,7 @@ mod tests {
         let _ = click(&mut config, Rect::middle(field), setup, &session);
         let _ = config.event(Event::Text("p"), setup, &session);
         let calls = config.take_staged();
-        play(&mut host, &mut session, calls);
+        play((&mut host, &mut session, &mut on), calls);
         assert!(config.follow(&session));
         assert_eq!(config.skipped, Some(index), "the line edited skipped");
         let counted = allocation_counter::measure(|| {
@@ -4920,7 +5173,7 @@ mod tests {
 
     #[test]
     fn apply_while_a_text_is_typed_reserves_no_room() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -4952,7 +5205,7 @@ mod tests {
 
     #[test]
     fn a_number_or_a_choice_left_as_it_was_waits_for_nothing() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5000,7 +5253,7 @@ mod tests {
 
     #[test]
     fn a_search_validated_keeps_the_keys_while_its_caret_shows() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5018,7 +5271,7 @@ mod tests {
 
     #[test]
     fn a_field_scrolled_out_of_view_comes_back_whole_to_take_the_key() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5056,7 +5309,7 @@ mod tests {
 
     #[test]
     fn a_press_under_the_view_never_gives_the_keys_to_a_line_it_cuts() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5096,7 +5349,7 @@ mod tests {
 
     #[test]
     fn another_page_shown_closes_the_warning_of_a_shortcut_held() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5125,7 +5378,7 @@ mod tests {
 
     #[test]
     fn the_page_of_the_rendering_opens_with_its_groups_and_takes_the_choice_when_they_fold() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5142,7 +5395,7 @@ mod tests {
 
     #[test]
     fn another_language_keeps_what_waits_and_where_the_window_stands() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5195,7 +5448,7 @@ mod tests {
 
     #[test]
     fn closing_asks_once_before_dropping_what_waits_and_ends_an_edit_first() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5219,7 +5472,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn a_move_lays_nothing_out_and_a_key_in_the_search_allocates_nothing() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         // The font of dots counts no layout: without the font of the system, nothing to see.
         if !text.smooth() {
@@ -5261,7 +5514,7 @@ mod tests {
 
     #[test]
     fn a_control_is_measured_once_for_a_look_and_a_text() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5299,7 +5552,7 @@ mod tests {
 
     #[test]
     fn a_clash_is_worked_out_again_when_a_place_changes() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5330,7 +5583,7 @@ mod tests {
 
     #[test]
     fn the_window_reads_the_values_again_only_once_one_was_written() {
-        let (mut host, mut session) = opened();
+        let (mut host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let mut config = window(&session, (&text, &look), PageId::General);
@@ -5338,8 +5591,7 @@ mod tests {
         // A value of example, then one of the engine, written by their commands.
         for (name, value) in [("debug.stats", "true"), ("script.stop_on_error", "true")] {
             play(
-                &mut host,
-                &mut session,
+                (&mut host, &mut session, &mut on),
                 vec![(name.to_owned(), Some(value.to_owned()))],
             );
             assert!(config.follow(&session), "{name} written");
@@ -5347,7 +5599,7 @@ mod tests {
         }
         // A value refused is read again too: the line shows the one kept.
         let answer = host.call(
-            "preview.setting.set",
+            "preview.sample.set",
             Box::new(SettingArgs {
                 name: "debug.stats".to_owned(),
                 value: "maybe".to_owned(),
@@ -5360,7 +5612,7 @@ mod tests {
 
     #[test]
     fn a_value_written_while_its_line_is_edited_shows_once_the_edit_ends_with_nothing_waiting() {
-        let (mut host, mut session) = opened();
+        let (mut host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5379,7 +5631,7 @@ mod tests {
         let words = value_words(&Value::Number(wanted), config.rows[index].whole);
         let name = config.rows[index].name.to_string();
         let _ = click(&mut config, Rect::middle(field), setup, &session);
-        play(&mut host, &mut session, vec![(name, words)]);
+        play((&mut host, &mut session, &mut on), vec![(name, words)]);
         assert!(config.follow(&session));
         let away = Rect::middle(config.layout.title);
         let _ = click(&mut config, away, setup, &session);
@@ -5396,8 +5648,7 @@ mod tests {
         let _ = click(&mut config, Rect::middle(field), setup, &session);
         let _ = config.event(Event::Text("abc"), setup, &session);
         play(
-            &mut host,
-            &mut session,
+            (&mut host, &mut session, &mut on),
             vec![(name, Some("written".to_owned()))],
         );
         assert!(config.follow(&session));
@@ -5411,7 +5662,7 @@ mod tests {
 
     #[test]
     fn the_button_of_the_default_plays_by_one_rule_for_every_line() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5447,7 +5698,7 @@ mod tests {
 
     #[test]
     fn a_command_never_holds_one_combination_in_both_its_places() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5466,7 +5717,7 @@ mod tests {
 
     #[test]
     fn a_search_that_finds_nothing_says_so() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5479,7 +5730,7 @@ mod tests {
 
     #[test]
     fn a_colour_given_up_in_its_picker_never_brings_back_what_cancel_or_apply_ended() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5582,7 +5833,7 @@ mod tests {
 
     #[test]
     fn a_colour_given_up_in_its_picker_after_apply_or_cancel_shows_what_the_session_holds() {
-        let (mut host, mut session) = opened();
+        let (mut host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5607,7 +5858,7 @@ mod tests {
             drag_in_picker(&mut config, index, 0.5, setup, &session);
             if ends_by_apply {
                 let calls = config.take_staged();
-                play(&mut host, &mut session, calls);
+                play((&mut host, &mut session, &mut on), calls);
                 assert!(config.follow(&session));
             } else {
                 config.cancel(&session);
@@ -5626,7 +5877,7 @@ mod tests {
 
     #[test]
     fn a_colour_kept_in_its_picker_on_the_colour_it_opened_with_after_apply_waits() {
-        let (mut host, mut session) = opened();
+        let (mut host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5635,7 +5886,7 @@ mod tests {
         let enter = Event::Key(Key::Enter, Mods::NONE);
         let mut apply = |config: &mut Config, session: &mut Session| {
             let calls = config.take_staged();
-            play(&mut host, session, calls);
+            play((&mut host, session, &mut on), calls);
             assert!(config.follow(session));
         };
         // A colour a drag reaches, kept from the picker and applied: the session holds it.
@@ -5662,7 +5913,7 @@ mod tests {
 
     #[test]
     fn a_colour_applied_from_its_picker_then_kept_waits_for_nothing() {
-        let (mut host, mut session) = opened();
+        let (mut host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5673,7 +5924,7 @@ mod tests {
         let _ = click(&mut config, Rect::middle(swatch), setup, &session);
         drag_in_picker(&mut config, index, 0.3, setup, &session);
         let calls = config.take_staged();
-        play(&mut host, &mut session, calls);
+        play((&mut host, &mut session, &mut on), calls);
         assert!(config.follow(&session));
         let enter = Event::Key(Key::Enter, Mods::NONE);
         to_picker(&mut config, index, enter, setup, &session);
@@ -5688,7 +5939,7 @@ mod tests {
 
     #[test]
     fn escape_after_apply_puts_back_what_the_session_holds_from_any_colour_reached() {
-        let (mut host, mut session) = opened();
+        let (mut host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5697,7 +5948,7 @@ mod tests {
         let escape = Event::Key(Key::Escape, Mods::NONE);
         let mut apply = |config: &mut Config, session: &mut Session| {
             let calls = config.take_staged();
-            play(&mut host, session, calls);
+            play((&mut host, session, &mut on), calls);
             assert!(config.follow(session));
         };
         let enter = Event::Key(Key::Enter, Mods::NONE);
@@ -5744,7 +5995,7 @@ mod tests {
     /// Rendering (finding 17).
     #[test]
     fn the_settings_of_the_editor_are_on_the_page_their_category_names() {
-        let (_host, session) = opened();
+        let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let config = window(&session, (&text, &look), PageId::General);
@@ -5771,7 +6022,7 @@ mod tests {
     /// `editor.tooltip.host`, and listed with the reduced motion by `preview.unbuilt.list` (M5).
     #[test]
     fn the_bubbles_of_the_system_are_said_not_yet_on_their_choice_and_listed() {
-        let (mut host, mut session) = opened();
+        let (mut host, mut session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let config = window(&session, (&text, &look), PageId::General);
@@ -5820,7 +6071,7 @@ mod tests {
     /// says (§9, §14.1 E2): one the editor does not apply among them.
     #[test]
     fn the_list_of_what_is_not_built_gives_each_setting_greyed_and_why() {
-        let (mut host, mut session) = opened();
+        let (mut host, mut session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let english = Language::English;

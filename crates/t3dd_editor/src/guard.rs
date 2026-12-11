@@ -529,15 +529,15 @@ fn argument<'a>(attribute: &'a str, head: &str, key: &str) -> Option<&'a str> {
 
 #[test]
 fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
-    let inscribed = match crate::engine_settings::inscribed() {
-        Ok(inscribed) => inscribed,
+    let carried = match crate::engine_settings::linked_sets() {
+        Ok(carried) => carried,
         Err(message) => panic!("{message}"),
     };
     // The registry's own settings: its builder declares them itself, before any set inscribed.
     let own = t3dd_settings::RegistrySettings::DECL.type_name;
     let named = |name: &str| {
         name == own
-            || inscribed.sets.iter().any(|(_, set)| set.type_name == name)
+            || carried.iter().any(|set| set.type_name == name)
             || crate::engine_settings::LEFT_OUT
                 .iter()
                 .any(|(left, _)| *left == name)
@@ -583,14 +583,14 @@ fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
         .collect();
     assert!(
         missing.is_empty(),
-        "sets of the engine the editor neither inscribes nor leaves out with a reason \
-         (engine_settings::inscribed, engine_settings::LEFT_OUT): {missing:?}"
+        "sets of the engine the host of the editor neither carries nor leaves out with a reason \
+         (engine_settings::linked_sets, engine_settings::LEFT_OUT): {missing:?}"
     );
     // Each set left out is still declared: one inscribed since leaves the list.
     for (left, _) in crate::engine_settings::LEFT_OUT {
         let still = declared.iter().any(|(_, set)| set.as_deref() == Some(left));
-        let inscribed = inscribed.sets.iter().any(|(_, set)| set.type_name == left);
-        assert!(still && !inscribed, "{left} is left out for nothing");
+        let carried = carried.iter().any(|set| set.type_name == left);
+        assert!(still && !carried, "{left} is left out for nothing");
     }
 }
 
