@@ -266,8 +266,6 @@ fn send_waiting(open: &mut Open, fact: fmt::Arguments<'_>) {
 fn write_into(open: &mut Open, mut room: Room, fact: fmt::Arguments<'_>) {
     *room = StackText::new();
     let ms = since(open.started);
-    // What this line says was lost, given back to the counts if the line is lost too.
-    let lost_before = open.lost;
     if open.lost > 0 {
         // Cut past its room, the line keeps its start: an error only says so.
         let _ = writeln!(
@@ -275,7 +273,6 @@ fn write_into(open: &mut Open, mut room: Room, fact: fmt::Arguments<'_>) {
             "{ms:>10.1} journal: {} lines lost, the disk behind",
             open.lost
         );
-        open.lost = 0;
     }
     let rows = open.rows_lost.swap(0, Ordering::Relaxed);
     if rows > 0 {
@@ -295,8 +292,11 @@ fn write_into(open: &mut Open, mut room: Room, fact: fmt::Arguments<'_>) {
         // The way of the lines full, or its thread ended (its disk failed): the line is lost, its
         // room kept, and what it said was lost is counted again for the next line.
         open.spare = Some(room);
-        open.lost = lost_before + 1;
+        open.lost += 1;
         open.rows_lost.fetch_add(rows, Ordering::Relaxed);
+    } else {
+        // Handed over: what it says was lost is told.
+        open.lost = 0;
     }
 }
 

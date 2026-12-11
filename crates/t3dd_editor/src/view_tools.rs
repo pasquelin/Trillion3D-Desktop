@@ -847,12 +847,12 @@ impl ViewTools {
         self.bars[bar.index()].menus_mut()
     }
 
-    /// The frame of the bar `bar` where it was last drawn, if it was.
     /// What is seen of the bar `bar`: its item open, lit, pressed ([`Toolbar::face`]).
     pub(crate) fn face(&self, bar: Bar) -> t3dd_controls::widgets::ToolbarFace {
         self.bars[bar.index()].face()
     }
 
+    /// The frame of the bar `bar` where it was last drawn, if it was.
     pub(crate) fn frame(&self, bar: Bar) -> Option<Rect> {
         self.frames[bar.index()]
     }

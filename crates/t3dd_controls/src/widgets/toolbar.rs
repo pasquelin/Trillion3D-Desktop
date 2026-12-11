@@ -300,11 +300,19 @@ impl Toolbar {
     ///
     /// Cost: one pass over its items. No allocation.
     pub fn face(&self) -> ToolbarFace {
-        ToolbarFace {
-            open: self.open(),
-            lit: self.items.iter().position(|item| item.button().lit()),
-            pressed: self.items.iter().position(|item| item.button().pressed()),
+        let mut face = ToolbarFace::default();
+        for (index, item) in self.items.iter().enumerate() {
+            let button = item.button();
+            let first = |found: &mut Option<usize>, is: bool| {
+                if is && found.is_none() {
+                    *found = Some(index);
+                }
+            };
+            first(&mut face.open, item.is_open());
+            first(&mut face.lit, button.lit());
+            first(&mut face.pressed, button.pressed());
         }
+        face
     }
 
     /// The instant of the clock the list open waits for, if it waits: a submenu to open, or itself

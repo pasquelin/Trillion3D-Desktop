@@ -461,8 +461,7 @@ impl Areas {
             .map(|area| area.pixels())
             .sum();
         if pixels >= pixel_count(extent.width, extent.height) {
-            self.whole = true;
-            self.count = 0;
+            self.set_whole();
         }
     }
 
@@ -499,8 +498,7 @@ impl Areas {
             return;
         }
         if other.whole {
-            self.whole = true;
-            self.count = 0;
+            self.set_whole();
             return;
         }
         for area in &other.areas[..other.count] {

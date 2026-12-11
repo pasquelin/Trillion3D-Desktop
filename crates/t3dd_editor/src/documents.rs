@@ -287,6 +287,12 @@ impl Documents {
     }
 }
 
+/// The band of the tabs of the documents at `document`, over the view at `view`: the one place it
+/// is worked out, for what paints it and what marks it to paint again.
+pub(crate) fn tabs_band(document: Rect, view: Rect) -> Rect {
+    document.split_top(view.y - document.y).0
+}
+
 /// Paints the documents at `document`, the view at `view` under their band (§4.8): the panel,
 /// the band of the tabs, the editor of the document chosen when it is not the scene (the view is
 /// the caller's); the welcome at `document` whole when none is open. The tab of the scene wears
@@ -298,7 +304,7 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene
         home(paint, document);
         return;
     }
-    let band = Rect::new(document.x, document.y, document.width, view.y - document.y);
+    let band = tabs_band(document, view);
     paint.note(band, Hit::Tabs);
     let look = paint.inputs.look;
     let documents = &paint.inputs.documents;

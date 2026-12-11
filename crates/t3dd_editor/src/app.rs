@@ -625,12 +625,7 @@ impl Part {
             // The band of tabs alone: the room of the view is the document's only while the scene
             // is not shown in it.
             Self::Document => [
-                Some(Rect::new(
-                    zones.document.x,
-                    zones.document.y,
-                    zones.document.width,
-                    zones.view.y - zones.document.y,
-                )),
+                Some(crate::documents::tabs_band(zones.document, zones.view)),
                 (!scene).then_some(zones.view),
             ],
             Self::Zone(zone) => [zones.of(zone), None],
@@ -675,9 +670,9 @@ impl StaleParts {
 /// to change, they are left as the image holds them.
 type OverlayKey = (view_tools::Held, Language, f64);
 
-/// What the bars of tools over the view show of the pointer: the item lit under it, the list of
-/// each bar open or not, and the main button held. A move of the pointer that changes none of it
-/// draws the bars, and the view under them, not again.
+/// What each bar of tools over the view shows of itself ([`widgets::Toolbar::face`]: its item
+/// open, lit, pressed). A move of the pointer that changes none of it draws the bars, and the view
+/// under them, not again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BarsLit([widgets::ToolbarFace; view_tools::Bar::ALL.len()]);
 
@@ -723,10 +718,10 @@ struct Running {
     /// composed, never one call per move (docs/design/editeur.md §6, pas 1).
     gesture_to: Option<(f64, f64)>,
     /// What the image composed changes of the one before, with what the images composed and not
-    /// handed over changed (sent with the next one); emptied once an image is handed over. And
-    /// the parts of the layer the image painted again. Kept from one image to the next, written in
-    /// place: their rooms are never copied.
+    /// handed over changed (sent with the next one); emptied once an image is handed over. Kept
+    /// from one image to the next, written in place: its room is never copied.
     changed: Changed,
+    /// The parts of the layer the image composed painted again, written in place as `changed`.
     painted: Changed,
     /// The image composed: the layer, then the view and its bars drawn over it.
     frame: Canvas,
@@ -6114,7 +6109,8 @@ impl Running {
     /// changed size; else only the parts of it painted again alone, and the bands of the readout
     /// (in the header and the status bar), the one thing drawn over the layer outside the view,
     /// which the image keeps from one image to the next, once its words changed. What it writes is
-    /// added to `changed`, in place. Whether the image held the hole, and what the view laid in it, already.
+    /// added to `self.changed`, in place. Whether the image held the hole, and what the view laid
+    /// in it, already.
     ///
     /// Cost: a copy of the window once, then of the parts painted again and of two bands when the
     /// words of the readout changed, else none. No allocation.
@@ -7615,8 +7611,10 @@ impl App {
                     _ => None,
                 };
                 let point = (at.0 as f32, at.1 as f32);
-                // What the bars show of the pointer before the move: drawn again only if it changes.
-                let lit_before = BarsLit::of(running);
+                // What the bars show of the pointer before the move: drawn again only if it
+                // changes; read only when the move is told to a bar, none changing else.
+                let lit_before =
+                    (running.over_tools.is_some() || tools.is_some()).then(|| BarsLit::of(running));
                 let heard = view_tools::Bar::ALL
                     .into_iter()
                     .filter(|bar| [running.over_tools, tools].contains(&Some(*bar)));
@@ -7646,7 +7644,7 @@ impl App {
                     Some((bar, index, rect))
                 });
                 // A pointer moved along an item, the same item lit, draws nothing again.
-                if BarsLit::of(running) != lit_before {
+                if lit_before.is_some_and(|before| BarsLit::of(running) != before) {
                     running.overlays_stale = true;
                     running.woken = true;
                 }
