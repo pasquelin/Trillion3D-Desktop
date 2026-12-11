@@ -536,8 +536,8 @@ impl ParkWaiter {
         }
     }
 
-    /// [`ParkWaiter::over`], for the programs of tests: a waiter woken by `handle`, which the
-    /// conductors a test makes one after the other on one board share.
+    /// The waiter of the conductor, for the programs of tests: a waiter woken by `handle`, which
+    /// the conductors a test makes one after the other on one board share.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub fn woken_by(
         handle: WakeHandle,
