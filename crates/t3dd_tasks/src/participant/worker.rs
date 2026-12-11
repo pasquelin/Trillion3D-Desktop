@@ -1850,10 +1850,11 @@ pub(super) mod tests {
     const LIMIT: Duration = Duration::from_secs(60);
     /// The pause between two looks of a wait: the test leaves the cores to what it waits for.
     pub(crate) const POLL: Duration = Duration::from_millis(1);
-    /// The bound of a hold of a worker at a point of the tests (`hold_at_point`): past every
-    /// wait the test makes while it holds — several waits of `LIMIT` in a row —, so that a test
-    /// never sees the hold end first; a test that fails never leaves it hanging.
-    pub(crate) const HOLD_BOUND: Duration = Duration::from_secs(5 * LIMIT.as_secs());
+    /// The bound of a wait for a worker at `idle` — a task of service it plays, a search it
+    /// makes —, which a loaded machine keeps off the cores past `LIMIT`: measured at 97 s at
+    /// worst under 24 loops of `yes` (load 131 to 140, ten runs of
+    /// `a_refused_raise_is_said_once_and_counted`, two past 60 s), taken about three times.
+    pub(crate) const IDLE_TASK_BOUND: Duration = Duration::from_secs(300);
 
     static RELEASE: AtomicBool = AtomicBool::new(false);
     static HOLDING: AtomicU64 = AtomicU64::new(0);
@@ -1902,9 +1903,11 @@ pub(super) mod tests {
     }
 
     /// Tests only: holds the calling worker at a point of the tests while `ask` is set, and
-    /// says so by `held` — at most `HOLD_BOUND`.
+    /// says so by `held` — at most `IDLE_TASK_BOUND`, so that a test that fails never leaves it
+    /// hanging, and a test that holds one worker while it waits for another at `idle` never sees
+    /// the hold end first.
     pub(crate) fn hold_at_point(ask: &AtomicBool, held: &AtomicBool) {
-        let _ = t3dd_base::test_support::until_within(HOLD_BOUND, POLL, &mut || {
+        let _ = t3dd_base::test_support::until_within(IDLE_TASK_BOUND, POLL, &mut || {
             let asked = ask.load(Ordering::Acquire);
             held.store(asked, Ordering::Release);
             !asked
@@ -4309,18 +4312,16 @@ mod waited_tests {
     /// (x) A worker of service awake never takes a waited token while a waited worker is free
     /// (amendment 56 point 3 (c), the rule of amendment 42 point 5 (c) kept): the waited worker
     /// counted free but held at its rest — as a worker the system has not yet put on a core —, the
-    /// one worker of service, two blocking waited tasks posted, then a task of the band
-    /// `Deferred`, which a worker of service looks at only after the waited steps: once it ran
-    /// there, the worker of service searched past the waited tokens and left them. Fault seen
+    /// one worker of service posed `idle`, two blocking waited tasks posted, then a task of the
+    /// band `Deferred`, which a worker of service looks at only after the waited steps: once it
+    /// ran there, the worker of service searched past the waited tokens and left them. Fault seen
     /// failing: a worker of service that takes the waited tokens beyond the free waited workers —
-    /// it plays them at the class of the service, and holds a place of the cap there. The worker
-    /// of service at `standard`, the class of the test's own thread, never a lower one: the rule
-    /// judged is the same at every class, and the test waits for its search.
+    /// it plays them at `idle`, and holds a place of the cap there.
     #[test]
     fn a_worker_of_service_leaves_the_waited_tokens_to_a_free_waited_worker()
     -> Result<(), TaskError> {
         let (scheduler, _, _) = waited_scheduler(1, |config| {
-            config.service_class = Some(ThreadClass::Standard);
+            config.service_class = Some(ThreadClass::Idle);
             config.max_blocking = Count::Set(3);
         })?;
         let Some(place) = waited_place(&scheduler) else {
@@ -4347,7 +4348,11 @@ mod waited_tests {
             TaskTraits::default(),
             noting("test.after", &log),
         )?;
-        let searched = until(|| roles(&log, "test.after") == ["service"]);
+        // The worker of service at `idle` searches when a loaded machine gives it a core.
+        let searched =
+            t3dd_base::test_support::until_within(super::tests::IDLE_TASK_BOUND, POLL, &mut || {
+                roles(&log, "test.after") == ["service"]
+            });
         let taken_meanwhile = roles(&log, "test.waited");
         slot.state.hold_at_rest.store(false, Ordering::Release);
         assert!(

@@ -1623,6 +1623,16 @@ mod class_tests {
         config.service_class = Some(ThreadClass::Idle);
         scheduler.apply(&config, &topology)?;
         assert!(until(|| refusals(shared) >= 1));
+        // The worker of service took `idle` as the engine notes it — by the hook, not the system
+        // —, before the task of the growth reaches it: the class the worker grown is born under.
+        assert!(
+            until(|| shared.threads.list().into_iter().any(|record| {
+                record.kind == crate::threads::ThreadKind::Worker(Family::Service)
+                    && record.requested == ThreadClass::Idle
+                    && record.state == ThreadState::Ok
+            })),
+            "the worker of service took the class `idle`"
+        );
         let before = told(shared);
         let refused_before = refused_places(shared);
         // Only the records written from here: the history is a ring that overwrites its oldest.
@@ -1633,10 +1643,17 @@ mod class_tests {
         let control = scheduler.control();
         let grown = config;
         let given = topology.clone();
+        // The class the creator of the worker grown has noted, its rank plus one; 0: none.
+        let creator = std::sync::Arc::new(AtomicU8::new(0));
+        let noted = std::sync::Arc::clone(&creator);
         let _task = scheduler.spawn_boxed(
             crate::queue::Band::Service,
             crate::fixed::TaskTraits::default(),
             Box::new(move |_| {
+                noted.store(
+                    posed_class_here().map_or(0, |class| class.rank() + 1),
+                    Ordering::Release,
+                );
                 let _applied = control.apply(&grown, &given);
             }),
         )?;
@@ -1646,6 +1663,11 @@ mod class_tests {
                     && told(shared) == before + 1
             }),
             "the raise of the worker grown was refused, listed and told"
+        );
+        assert_eq!(
+            creator.load(Ordering::Acquire),
+            ThreadClass::Idle.rank() + 1,
+            "the worker grown was not born under the class `idle` noted on its creator"
         );
         assert!(until(|| refusals(shared) >= 2));
         assert_eq!(told(shared), before + 1, "the refusal was told once");
