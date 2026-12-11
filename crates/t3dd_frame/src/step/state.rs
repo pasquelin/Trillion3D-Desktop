@@ -219,15 +219,27 @@ impl TrackBoundary {
         drop(source);
         let compared_at = world.version();
         let (budget, play_limits) = (reader.read)(world, rate);
+        // Refused, the registry changed nothing (`Registry::open_track` refuses before the
+        // place opens): the table before, if any, stays open.
         let commands = registry
             .open_track(track, &play_limits)
             .map_err(|error| error.0)?;
-        world
+        // A boundary opened again: its table before is closed for good now, its calls and the
+        // reads still pending in the world answered, before the new table of reads takes their
+        // place. In a generation past, it touches nothing of the new table.
+        self.close_for_good(world);
+        if let Err(error) = world
             .insert_resource(BoundaryReads::new(&commands))
             .and_then(|()| world.insert_resource(BoundaryDeadline::default()))
-            .map_err(|error| {
-                errors::of_code(error.code(), "the table of the reads of the boundary")
-            })?;
+        {
+            // The table opened at the registry closes with the refusal: no call waits for a
+            // boundary that will never read it.
+            registry.close_track_for_good(commands, None);
+            return Err(errors::of_code(
+                error.code(),
+                "the table of the reads of the boundary",
+            ));
+        }
         self.reads_left = None;
         self.open = Some(OpenBoundary {
             commands,
@@ -271,6 +283,32 @@ impl TrackBoundary {
             return false;
         };
         open.commands.dated() > 0 || self.reads_left.is_some_and(|keys| keys.waiting(world) > 0)
+    }
+
+    /// Refuses every call to `track` from now on, its removal under way
+    /// (`Registry::close_track_of`, in the generation of its table): one exchange and one fence,
+    /// nothing answered nor allocated, so that the thread of the conductor may do it; the calls it
+    /// holds are answered later, off it (`close_for_good`). Whether its table was open in its
+    /// generation and is closed now; false for a track whose graph of steps plays no command.
+    pub(crate) fn refuse_calls(&self, track: TrackId) -> bool {
+        self.open.as_ref().is_some_and(|open| {
+            open.registry
+                .close_track_of(track, open.commands.generation())
+        })
+    }
+
+    /// Closes the table of the commands of the track for good, its track removed
+    /// (`docs/design/frame.md` amendment 46): every call it holds, every call still in its
+    /// inbound queue and every read of `world` still pending answers that its track closed
+    /// (`command.unavailable`), the reads finished go out (`Registry::close_track_for_good`). Nothing for a track whose graph
+    /// of steps plays no command. Off the frame and off the thread of the conductor: it
+    /// allocates a message per call answered.
+    pub(crate) fn close_for_good(&mut self, world: &World) {
+        if let Some(open) = self.open.take() {
+            let reads = world.resource::<BoundaryReads>().ok();
+            open.registry
+                .close_track_for_good(open.commands, reads.as_deref());
+        }
     }
 
     /// Whether the table of the commands of the track is open.

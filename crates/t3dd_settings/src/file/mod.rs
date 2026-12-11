@@ -39,7 +39,7 @@ use core::cell::{Cell, OnceCell};
 use core::fmt;
 
 use t3dd_base::ErrorCode;
-use t3dd_command::StorageError;
+use t3dd_command::{StorageError, StoragePath, StorageRoot};
 use t3dd_reflect::TextSpan;
 
 use crate::codes;
@@ -163,9 +163,62 @@ pub enum SettingsFileError {
     },
     /// The storage failed.
     Storage(StorageError),
+    /// The file does not exist (`command.not_found`): nothing was read, so no place is said.
+    NotFound {
+        /// The file.
+        path: Box<str>,
+    },
+    /// The file named is refused before its text is read (its path, or a build without the
+    /// files of the author): its code, and what is wrong, with no place in a text.
+    Refused {
+        /// The code.
+        code: ErrorCode,
+        /// What is wrong.
+        message: Box<str>,
+    },
 }
 
 impl SettingsFileError {
+    /// The refusal of a path a call gives that names no file of the project: an argument refused
+    /// (`command.invalid_arguments`), before anything is read.
+    pub(crate) fn not_in_project(path: &str) -> Self {
+        Self::Refused {
+            code: t3dd_command::codes::INVALID_ARGUMENTS,
+            message: format!("{path}: not a path in the project").into_boxed_str(),
+        }
+    }
+
+    /// The path `relative` in the project, if it names one: the one reading of a path a call
+    /// gives for a file of the project, refused as [`SettingsFileError::not_in_project`].
+    pub(crate) fn project_path(relative: &str) -> Result<StoragePath, Self> {
+        StoragePath::new(StorageRoot::Project, relative)
+            .ok_or_else(|| Self::not_in_project(relative))
+    }
+
+    /// The error of the file `path`, which does not exist: a reference not found
+    /// (`command.not_found`), as for any object a command names; `setting.file_invalid` is kept
+    /// for a text that is there. Public: the one writing of its text, which the start of the
+    /// engine says too when a file it is given is not there.
+    pub fn not_found(path: &StoragePath) -> Self {
+        Self::NotFound {
+            path: path.to_text().into_boxed_str(),
+        }
+    }
+
+    /// The refusal of a file whose path does not name a file of settings.
+    pub(crate) fn of_argument(error: ArgumentError) -> Self {
+        Self::Refused {
+            code: error.code,
+            message: error.message,
+        }
+    }
+
+    /// The refusal of a build without the files of the author (`setting.author_files = false`), as
+    /// the command line writes it ([`ArgumentError::author_files_absent`]); a command answers it.
+    pub(crate) fn author_files_absent() -> Self {
+        Self::of_argument(ArgumentError::author_files_absent(0))
+    }
+
     /// The stable code.
     pub fn code(&self) -> ErrorCode {
         match self {
@@ -174,6 +227,8 @@ impl SettingsFileError {
             Self::Conflict { .. } => t3dd_command::codes::CONFLICT,
             Self::Value { .. } => codes::WRONG_TYPE,
             Self::Storage(_) => t3dd_command::codes::IO_FAILED,
+            Self::NotFound { .. } => t3dd_command::codes::NOT_FOUND,
+            Self::Refused { code, .. } => *code,
         }
     }
 }
@@ -195,6 +250,8 @@ impl fmt::Display for SettingsFileError {
             ),
             Self::Value { name } => write!(f, "{name}: a value its setting does not hold"),
             Self::Storage(error) => write!(f, "{}: {}", error.path, error.cause),
+            Self::NotFound { path } => write!(f, "{path}: no such file"),
+            Self::Refused { message, .. } => f.write_str(message),
         }
     }
 }
@@ -241,17 +298,14 @@ impl FileLimits {
     /// before its lines are counted, so that a text past the limit costs only a scan for its
     /// format (`check_size`).
     fn too_big(&self, length: usize) -> Option<FileError> {
-        (length > self.max_bytes).then(|| FileError {
-            code: codes::FILE_INVALID,
-            at: FilePosition { line: 1, column: 1 },
-            message: format!(
-                "{} bytes: past the size of a file of settings, {} bytes (setting.file_max_bytes)",
-                length, self.max_bytes
+        (length > self.max_bytes).then(|| {
+            FileError::at_start(
+                codes::FILE_INVALID,
+                format!(
+                    "{} bytes: past the size of a file of settings, {} bytes (setting.file_max_bytes)",
+                    length, self.max_bytes
+                ),
             )
-            .into_boxed_str(),
-            key: None,
-            element: None,
-            further: Vec::new(),
         })
     }
 
@@ -509,14 +563,7 @@ impl<'t> LineIndex<'t> {
 
     /// An error of `code` at the start of `span`.
     fn error(&self, code: ErrorCode, span: TextSpan, message: impl Into<Box<str>>) -> FileError {
-        FileError {
-            code,
-            at: self.at(span),
-            message: message.into(),
-            key: None,
-            element: None,
-            further: Vec::new(),
-        }
+        FileError::of_entry(code, self.at(span), message.into(), None)
     }
 
     /// An error of the entry of `key`, of `code` at the start of `span`.
@@ -527,10 +574,7 @@ impl<'t> LineIndex<'t> {
         span: TextSpan,
         message: impl Into<Box<str>>,
     ) -> FileError {
-        FileError {
-            key: Some(key),
-            ..self.error(code, span, message)
-        }
+        FileError::of_entry(code, self.at(span), message.into(), Some(key))
     }
 }
 

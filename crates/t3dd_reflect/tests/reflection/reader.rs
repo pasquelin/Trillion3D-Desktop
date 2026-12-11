@@ -31,12 +31,7 @@ pub fn span_of(at: usize) -> TextSpan {
 pub fn feed(reader: &mut ReflectReader<'_>, events: &[E<'_>]) -> Vec<ReadError> {
     let mut errors = Vec::new();
     for (at, event) in events.iter().enumerate() {
-        if let Err(error) = reader.push(*event, span_of(at)) {
-            errors.push(error);
-            while let Some(further) = reader.next_error() {
-                errors.push(further);
-            }
-        }
+        reader.push_keeping_errors(*event, span_of(at), &mut |error| errors.push(error));
     }
     errors
 }

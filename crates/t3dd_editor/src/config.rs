@@ -27,6 +27,7 @@ use crate::engine_settings::EngineSettings;
 use crate::labels::{Label, Language};
 use crate::sample_data::{self, Choice, Kind, PageId, RENDER_GROUPS, Samples, Value};
 use crate::session::Session;
+use crate::ui::Rect;
 use t3dd_controls::canvas::{Canvas, Pixel};
 use t3dd_controls::icons::Icon;
 use t3dd_controls::text::{Style, Text};
@@ -34,8 +35,8 @@ use t3dd_controls::widgets::WindowHead;
 use t3dd_controls::widgets::{
     self, AlertLine, Button, ButtonKind, ButtonState, CaptureIntent, Chip, ColorField, ColorIntent,
     Cursor, DialogWords, EmptyState, Event, FieldKind, Intent, Key, KeyCapture, Look, Mods,
-    NavIntent, NavList, NavPage, NumberField, NumberSpec, Rect, ResetButton, ScrollBar,
-    SectionHead, SectionSpec, Select, SettingLine, Slider, SliderSpec, TextField, Toggle,
+    NavIntent, NavList, NavPage, NumberField, NumberSpec, ResetButton, ScrollBar, SectionHead,
+    SectionSpec, Select, SettingLine, Slider, SliderSpec, TextField, Toggle,
 };
 
 /// The value of the frame that says where the values of the window go: the whole project, or the
@@ -218,11 +219,7 @@ impl Shortcut {
 
 /// The two captures of a shortcut, side by side in `control`.
 fn slot_rects(control: Rect, look: &Look) -> [Rect; SLOTS] {
-    let width = ((control.w - look.gap) / crate::numbers::HALVES).max(0);
-    [
-        Rect::new(control.x, control.y, width, control.h),
-        Rect::new(control.right() - width, control.y, width, control.h),
-    ]
+    control.halves_apart(look.gap)
 }
 
 /// What keeps a combination a capture is given from its place: the line of another command that
@@ -485,7 +482,7 @@ fn clash_mark(look: &Look, control: Rect) -> Rect {
     let glyph = look.glyph_row;
     Rect::new(
         control.x - look.gap - glyph,
-        control.y + (control.h - glyph) / crate::numbers::HALVES,
+        control.centred_y(glyph),
         glyph,
         glyph,
     )
@@ -1192,14 +1189,7 @@ impl Config {
     fn lay_out(&self, text: &Text, look: &Look) -> Layout {
         // The head of the window (`WindowHead`), under the bar of title of the system; the content
         // under it.
-        let head_height = WindowHead::WINDOW.height(look).min(self.room.h);
-        let head = Rect::new(self.room.x, self.room.y, self.room.w, head_height);
-        let inside = Rect::new(
-            self.room.x,
-            head.bottom(),
-            self.room.w,
-            self.room.h - head_height,
-        );
+        let (head, inside) = self.room.split_top(WindowHead::WINDOW.height(look));
         let (nav_width, inset, _) = look.nav;
         let nav = Rect::new(
             inside.x,
@@ -1207,12 +1197,12 @@ impl Config {
             nav_width.min(inside.w / crate::numbers::HALVES),
             inside.h,
         );
-        let search = Rect::new(
-            nav.x + inset,
-            nav.y + inset,
-            nav.w - crate::numbers::TWICE * inset - look.edge,
-            look.control,
-        );
+        let inner = nav.inset(inset);
+        let search = Rect {
+            w: inner.w - look.edge,
+            h: look.control,
+            ..inner
+        };
         let list = Rect::new(
             nav.x,
             search.bottom() + inset,
@@ -1228,9 +1218,8 @@ impl Config {
         // The choices of where the values go at the end of the line of the title, which gives
         // way to them.
         let title_top = inside.y + down;
-        let scopes = self
-            .scoped()
-            .then(|| self.scope_rects(text, look, (left + width, title_top, title_height)));
+        let line = Rect::new(left, title_top, width, title_height);
+        let scopes = self.scoped().then(|| self.scope_rects(text, look, line));
         let title_width = scopes.map_or(width, |rects| (rects[0].x - look.gap - left).max(0));
         let title = Rect::new(left, title_top, title_width, title_height);
         let legend = self.pages.get(self.page).map_or("", |page| page.about);
@@ -1277,17 +1266,12 @@ impl Config {
         self.searching() || self.pages.get(self.page).is_some_and(|page| page.scoped)
     }
 
-    /// The two choices of where the values are written, ending at `right` on the line of the
-    /// title of the page, `top` and `tall`.
-    fn scope_rects(
-        &self,
-        text: &Text,
-        look: &Look,
-        (right, top, tall): (i64, i64, i64),
-    ) -> [Rect; SCOPES] {
+    /// The two choices of where the values are written, at the end of the line of the title of
+    /// the page, `line`, centred on it.
+    fn scope_rects(&self, text: &Text, look: &Look, line: Rect) -> [Rect; SCOPES] {
         let height = look.control_inline;
-        let y = top + (tall - height) / crate::numbers::HALVES;
-        let mut right = right;
+        let y = line.centred_y(height);
+        let mut right = line.right();
         let mut rects = [Rect::default(); SCOPES];
         for (index, (words, _)) in self.scope_words.iter().enumerate().rev() {
             let width = Chip::width(text, look, words);
@@ -2937,10 +2921,7 @@ impl Config {
             return false;
         };
         // At its start: the swatch of a colour, the field of a list.
-        let point = (
-            (rect.x + rect.h / crate::numbers::HALVES) as f32,
-            (rect.y + rect.h / crate::numbers::HALVES) as f32,
-        );
+        let point = rect.square_at_start(rect.h).middle();
         self.press_at(point, (text, look), session);
         true
     }

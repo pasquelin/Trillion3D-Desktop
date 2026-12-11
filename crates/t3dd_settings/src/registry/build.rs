@@ -1852,17 +1852,12 @@ fn file_of(origin: ValueOrigin, file: Option<&str>) -> Box<str> {
 /// The error of the entry of `key` posed at `origin`, a list past the cap of every list: the
 /// code and the message of an entry the registry refuses, at its place.
 fn list_refusal(index: &DeclIndex, key: SettingKey, origin: ValueOrigin) -> FileError {
-    FileError {
-        code: codes::LIST_TOO_LONG,
-        at: match origin {
-            ValueOrigin::File(place) => place,
-            _ => Default::default(),
-        },
-        message: Box::from(index.name(key)),
-        key: Some(key),
-        element: None,
-        further: Vec::new(),
-    }
+    FileError::of_entry(
+        codes::LIST_TOO_LONG,
+        origin.place(),
+        Box::from(index.name(key)),
+        Some(key),
+    )
 }
 
 /// Keeps `key` among the settings whose list a file of the player gave and the registry

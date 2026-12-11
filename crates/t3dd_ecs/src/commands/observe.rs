@@ -906,7 +906,7 @@ pub(crate) fn change_list(
             rank: cursor.rank,
         },
         None => LogPosition {
-            version: WorldVersion(args.after.saturating_add(1)),
+            version: WorldVersion(args.after).next(),
             rank: 0,
         },
     };

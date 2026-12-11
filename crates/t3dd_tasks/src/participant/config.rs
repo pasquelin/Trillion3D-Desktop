@@ -231,8 +231,11 @@ pub struct SchedulerConfig {
     /// `task.timekeeper_class`: the thread of the timekeeper, made with the first worker of
     /// service at the class in force then, and taking a change in play at its next wake.
     pub timekeeper_class: ThreadClass,
-    /// `task.service_class`; `None` (no registry resolved it: a test, a bench): the rule of
-    /// the host (`service_class_of_host`, on `host_kind`), the one the setting derives.
+    /// The class of the service family: `task.service_class` lifted to its floor
+    /// `task.service_class_floor` (`ordonnanceur.md` amendment 64). `None` (no registry resolved
+    /// it: a test, a bench): the rules the settings derive, on `host_kind` —
+    /// `service_class_of_host`, then lifted to `service_class_floor_of_system`. A value set here by
+    /// hand is taken as it is, never lifted.
     pub service_class: Option<ThreadClass>,
     /// `task.waited_workers` (`ordonnanceur.md` amendment 42): the waited workers of the
     /// service family, counted apart from `service_workers`; 0: none, the steps of the commands

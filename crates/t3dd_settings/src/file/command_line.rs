@@ -54,6 +54,18 @@ pub struct ArgumentError {
     pub message: Box<str>,
 }
 
+impl ArgumentError {
+    /// The refusal of a file of the author by a build without them (`setting.author_files =
+    /// false`), at the argument `argument`: the one writing of its code and its text.
+    pub(crate) fn author_files_absent(argument: u32) -> Self {
+        Self {
+            code: codes::AUTHOR_FILES_ABSENT,
+            argument,
+            message: Box::from(codes::AUTHOR_FILES_ABSENT_TEXT),
+        }
+    }
+}
+
 /// A file of settings named on the command line.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SettingsFileArgument {
@@ -97,13 +109,7 @@ pub fn settings_file_format(
             if cfg!(feature = "author-files") {
                 Ok(SettingsFileFormat::Toml)
             } else {
-                Err(ArgumentError {
-                    code: codes::AUTHOR_FILES_ABSENT,
-                    argument,
-                    message: Box::from(
-                        "this build reads no author file (setting.author_files = false); the player file is the only settings file",
-                    ),
-                })
+                Err(ArgumentError::author_files_absent(argument))
             }
         }
         _ => Err(ArgumentError {

@@ -266,7 +266,7 @@ impl ModuleDefinition for InputModule {
         for set in SETTING_SETS {
             declared.settings(set);
         }
-        declared.error_codes(codes::ALL);
+        declared.error_codes(&codes::LIST);
         declared.resources(&INPUT_RESOURCES);
         declared.commands(&commands::SET);
         declared.offers(WINDOW_RING);

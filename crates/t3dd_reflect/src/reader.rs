@@ -845,6 +845,24 @@ impl<'a> ReflectReader<'a> {
         self.stacks.further_errors.pop_front()
     }
 
+    /// Reads one event at `span`, as [`push`](Self::push), and hands `keep` every error the
+    /// event brought: its first, then the further ones of [`next_error`](Self::next_error), in
+    /// order. The reading goes on after them. `keep` is called only when the event is refused.
+    #[inline]
+    pub fn push_keeping_errors(
+        &mut self,
+        event: ValueEvent<'_>,
+        span: TextSpan,
+        keep: &mut dyn FnMut(ReadError),
+    ) {
+        if let Err(error) = self.push(event, span) {
+            keep(error);
+            while let Some(further) = self.next_error() {
+                keep(further);
+            }
+        }
+    }
+
     /// Ends the reading: the whole value must have been read. The names held
     /// (`NameRule::Intern`) are interned and written now; the first that cannot be is
     /// refused, the others are written.

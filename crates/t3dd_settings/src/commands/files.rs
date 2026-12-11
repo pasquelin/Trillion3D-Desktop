@@ -18,7 +18,8 @@ use t3dd_command::{
 use crate::address::Address;
 use crate::codes;
 use crate::commands::answer::{
-    ValueTexts, catalog, failure, no_service, position_text, read_value, settings_file_error,
+    ValueTexts, argument_failure, catalog, failure, no_service, position_text, read_value,
+    settings_file_error,
 };
 use crate::commands::edit::{AuthorWork, FileChange, FileWork, project_path_fits, storage_path};
 use crate::commands::forms::{
@@ -77,8 +78,7 @@ pub(crate) fn parse_file(
         path: path.to_text().into_boxed_str(),
         content,
     };
-    let format = file_format(&path.relative, layer)
-        .map_err(|error| failure(error.code, String::from(error.message)))?;
+    let format = file_format(&path.relative, layer).map_err(argument_failure)?;
     Ok(match format {
         SettingsFileFormat::Json => parse_player_file(text, origin, index, own, limits).0,
         #[cfg(feature = "author-files")]
@@ -229,20 +229,15 @@ pub(crate) fn path_of(snapshot: &SourceSnapshot) -> Option<StoragePath> {
         .and_then(|origin| StoragePath::parse(&origin.path))
 }
 
-/// The file `path` read whole, which must exist.
-fn read_existing(
+/// The file `path` read whole, which must exist ([`crate::commands::work::read_existing`]), its
+/// refusal answered as a command's.
+fn read_answered(
     ctx: &mut JobCtx<'_>,
     path: &StoragePath,
     limits: &FileLimits,
 ) -> Result<crate::file::SettingsText, CommandError> {
-    read_settings_text(&mut ctx.files(), path, limits)
-        .map_err(|error| settings_file_error(&error))?
-        .ok_or_else(|| {
-            failure(
-                t3dd_command::codes::NOT_FOUND,
-                format!("{}: no such file", path.to_text()),
-            )
-        })
+    crate::commands::work::read_existing(&mut ctx.files(), path, limits)
+        .map_err(|error| settings_file_error(&error))
 }
 
 // ----- setting.export ----------------------------------------------------------------------
@@ -482,12 +477,11 @@ pub(crate) fn import_run(
         .and_then(|handed| handed.downcast_ref::<ImportRead>())
         .and_then(|import| Some((import.read.paths.first()?.1.clone(), import.read.limits)))
         .ok_or_else(internal)?;
-    let text = read_existing(ctx, &path, &limits)?;
+    let text = read_answered(ctx, &path, &limits)?;
     // A dry run answers its plan: the file read (an unreadable one, or one of no known
     // format, refuses the call), nothing prepared, nothing counted.
     if ctx.dry_run() {
-        file_format(&path.relative, FileLayer::Session)
-            .map_err(|error| failure(error.code, String::from(error.message)))?;
+        file_format(&path.relative, FileLayer::Session).map_err(argument_failure)?;
         return Ok(JobStep::Done);
     }
     let import = ctx
@@ -772,15 +766,12 @@ fn judge_list_caps(
     let mut kept = |entry: &FileEntry| {
         let past = entry_past_cap(&entry.value, cap);
         if past {
-            errors.push(FileError {
-                code: codes::LIST_TOO_LONG,
-                at: entry.at,
-                message: format!("{}: {}", index.name(entry.key), ListCapText { max: cap })
-                    .into_boxed_str(),
-                key: Some(entry.key),
-                element: None,
-                further: Vec::new(),
-            });
+            errors.push(FileError::of_entry(
+                codes::LIST_TOO_LONG,
+                entry.at,
+                format!("{}: {}", index.name(entry.key), ListCapText { max: cap }).into_boxed_str(),
+                Some(entry.key),
+            ));
         }
         !past
     };
@@ -845,7 +836,7 @@ pub(crate) fn diff_run(
     let mut texts: [ReadText; DIFF_SIDES] = [None, None];
     for (text, path) in texts.iter_mut().zip(&paths) {
         if let Some(path) = path {
-            *text = Some(read_existing(ctx, path, &limits)?);
+            *text = Some(read_answered(ctx, path, &limits)?);
         }
     }
     let DiffWork { a, b, read } = ctx
@@ -907,10 +898,7 @@ fn masked(registry: &SettingsRegistry) -> Vec<Finding> {
         };
         for (key, entry) in &registry.project.values {
             if platform.snapshot.get(*key).is_some() {
-                let place = match entry.origin {
-                    ValueOrigin::File(place) => place,
-                    _ => Default::default(),
-                };
+                let place = entry.origin.place();
                 findings.push(Finding {
                     code: codes::warnings::MASKED.to_string(),
                     file: registry
@@ -947,17 +935,24 @@ pub(crate) fn check_run(
         .and_then(|read| Some((read.paths.first()?.clone(), read.limits)))
         .ok_or_else(internal)?;
     let file = path.to_text();
+    // Read here, not by `read_answered`: a text that cannot be read is a finding of the check,
+    // not a refusal of the call; only a file that is not there, or a storage that answers later,
+    // refuses it.
     let text = match read_settings_text(&mut ctx.files(), &path, &limits) {
         Ok(Some(text)) => text,
         Ok(None) => {
-            return Err(failure(
-                t3dd_command::codes::NOT_FOUND,
-                format!("{file}: no such file"),
-            ));
+            return Err(settings_file_error(&SettingsFileError::not_found(&path)));
         }
         // The storage answers later: the step runs again once it has.
         Err(SettingsFileError::Storage(error)) if error.waiting => {
             return Err(settings_file_error(&SettingsFileError::Storage(error)));
+        }
+        // A text refused at its place: the finding at that place, its message alone, as a fault
+        // of a text read is said (the code in its field, not in the message).
+        Err(SettingsFileError::Invalid(error)) => {
+            result.findings.clear();
+            push_findings(&file, &error, &mut result.findings);
+            return Ok(JobStep::Done);
         }
         Err(error) => {
             result.findings = vec![Finding {

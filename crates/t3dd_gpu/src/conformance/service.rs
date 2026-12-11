@@ -62,22 +62,16 @@ impl Drop for RunningPoint<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::{BackendOptions, DeviceOptions};
     use crate::encode::tests::{buffer, words};
     use crate::queue::QueueRole;
-    use crate::reference::{REFERENCE_ADAPTER, REFERENCE_REALIZATION};
     use crate::submit::BackgroundSubmit;
-    use crate::system::GpuSystem;
     use crate::tape::format::BufferCopy;
     use crate::tape::recorder::PassHeader;
 
-    /// A device opened by `GpuSystem::open` on the reference backend, as the tests of a
+    /// A device opened on the reference backend, as the tests of a
     /// realization open theirs: no module serves it.
     fn opened() -> GpuDevice {
-        let backend = (REFERENCE_REALIZATION.make)(&BackendOptions::default())
-            .unwrap_or_else(|error| panic!("the reference backend: {error}"));
-        GpuSystem::new(backend, None)
-            .and_then(|mut system| system.open(REFERENCE_ADAPTER, &DeviceOptions::default()))
+        crate::conformance::open_reference()
             .unwrap_or_else(|error| panic!("the device opens: {error}"))
     }
 

@@ -5,7 +5,11 @@
 //! the person running the tests is read or written. The hosts share the globals of the foundation:
 //! the tests run one at a time, and never two hosts live together.
 
+#[path = "common/calls.rs"]
+mod calls;
 mod common;
+#[path = "common/service.rs"]
+mod service;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,8 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use t3dd_base::NanoDuration;
 use t3dd_collections::DEFAULT_NAME_MAX_BYTES;
 use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
-use t3dd_command::test_support::{envelope_json, interface_person};
-use t3dd_command::{CallRequest, CallTicket, Envelope, Status};
+use t3dd_command::test_support::{Heard, interface_person};
+use t3dd_command::{CallRequest, Envelope, Status};
 use t3dd_engine::settings::boundary::BOUNDARY_READER;
 use t3dd_engine::settings::build::BUILD_SETS;
 use t3dd_engine::settings::command::COMMAND_SETS;
@@ -29,10 +33,12 @@ use t3dd_settings::commands::{DEV_USER_FOLDER, FileSettings};
 use t3dd_settings::file::{PLAYER_FILE_NAME, stamp_of_today};
 use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, SettingsEntry};
 
+use self::calls::{call, json};
 use self::common::{
     Project, RecordAtRest, RestCounts, RestLook, Served, a_record_wakes_the_loop_at_rest, alone,
-    counts_at_rest, look_for, text, wait_for, wait_for_line, wait_for_value,
+    counts_at_rest, look_for, started, text, wait_for, wait_for_line,
 };
+use self::service::service_classes_requested;
 
 /// The values of `set` the registry of `host` resolved.
 fn current<T: Reflect + Clone>(host: &RunningHost, set: &'static SettingSetDecl) -> T {
@@ -44,32 +50,6 @@ fn current<T: Reflect + Clone>(host: &RunningHost, set: &'static SettingSetDecl)
         Some(values) => values.clone(),
         None => panic!("{} is inscribed", set.type_name),
     }
-}
-
-/// Calls `name` with `args` on `host` as a person, running lots until it is answered.
-fn call(host: &mut RunningHost, name: &str, args: &str) -> Envelope {
-    let commands = Arc::clone(host.commands());
-    match commands.call(&mut interface_person(), CallRequest::json(name, args)) {
-        CallTicket::Ready(envelope) => *envelope,
-        CallTicket::Queued(invocation) => {
-            // A job runs on a worker meanwhile: the lots go on until its answer comes.
-            wait_for_value(name, || {
-                host.service_loop().lot();
-                let mut answer = None;
-                while let Some(envelope) = commands.take_outbound() {
-                    if envelope.invocation == invocation && envelope.status != Status::Pending {
-                        answer = Some(*envelope);
-                    }
-                }
-                answer
-            })
-        }
-    }
-}
-
-/// The envelope `envelope` of `host`, as JSON.
-fn json(host: &RunningHost, envelope: &Envelope) -> serde_json::Value {
-    envelope_json(host.commands(), envelope)
 }
 
 /// The value of `name` as `setting.get` answers it, and its position.
@@ -118,29 +98,54 @@ pub struct ProbeSettings {
 /// The sets of a host of the tests.
 static PROBE_SETS: [&SettingSetDecl; 1] = [ProbeSettings::DECL];
 
+/// The steps of the start of a host without modules, in their order: the clocks before any
+/// thread, the freeze before the scheduler, the values of layer 0 before the scheduler, those of
+/// the commands after the freeze of their registry.
+const STEPS_WITHOUT_MODULES: [BootStep; 12] = [
+    BootStep::Clocks,
+    BootStep::HashSeed,
+    BootStep::FactsRead,
+    BootStep::SetsInscribed,
+    BootStep::FilesRead,
+    BootStep::SettingsFrozen,
+    BootStep::CatalogFrozen,
+    BootStep::LayerZeroApplied,
+    BootStep::SchedulerStarted,
+    BootStep::CommandsFrozen,
+    BootStep::ServiceBuilt,
+    BootStep::CommandValuesApplied,
+];
+
+/// Every set the facade inscribes in a host without modules, each list as its crate publishes
+/// it, then `host_sets`: a set added to one is a set the tests look for.
+fn inscribed_sets(host_sets: &'static [&'static SettingSetDecl]) -> Vec<&'static SettingSetDecl> {
+    [
+        MEMORY_SETS,
+        FOUNDATION_SETS,
+        BUILD_SETS,
+        COMMAND_SETS,
+        t3dd_frame::SETTING_SETS,
+        t3dd_tasks::TASK_SETS,
+        host_sets,
+        t3dd_settings::SETTING_SETS,
+    ]
+    .into_iter()
+    .flatten()
+    .copied()
+    .chain(t3dd_ecs::settings::inscribed_sets())
+    .collect()
+}
+
 #[test]
 fn boot_order_holds() {
     let _alone = alone();
     let project = Project::new(None);
     let host = project.launch(&[], &[]);
-    let steps = host.boot_steps();
-    // The clocks before any thread, the freeze before the scheduler, the values of layer 0
-    // before the scheduler, those of the commands after the freeze of their registry.
-    let order = [
-        BootStep::Clocks,
-        BootStep::HashSeed,
-        BootStep::FactsRead,
-        BootStep::SetsInscribed,
-        BootStep::FilesRead,
-        BootStep::SettingsFrozen,
-        BootStep::CatalogFrozen,
-        BootStep::LayerZeroApplied,
-        BootStep::SchedulerStarted,
-        BootStep::CommandsFrozen,
-        BootStep::ServiceBuilt,
-        BootStep::CommandValuesApplied,
-    ];
-    assert_eq!(steps, order, "every step marked once, in its order");
+    assert_eq!(
+        host.boot_steps(),
+        STEPS_WITHOUT_MODULES,
+        "every step marked once, in its order"
+    );
     let once = t3dd_engine::MachineReads {
         memory: 1,
         topology: 1,
@@ -159,23 +164,7 @@ fn every_declared_set_inscribed_once() {
     let project = Project::new(None);
     let host = project.launch(&[], &PROBE_SETS);
     let registry = host.settings();
-    // Every list as its crate publishes it: a set added to one is a set this test looks for.
-    let sets: Vec<&'static SettingSetDecl> = [
-        MEMORY_SETS,
-        FOUNDATION_SETS,
-        BUILD_SETS,
-        COMMAND_SETS,
-        t3dd_frame::SETTING_SETS,
-        t3dd_tasks::TASK_SETS,
-        t3dd_ecs::settings::EcsSettings::SETS,
-        &PROBE_SETS,
-        t3dd_settings::SETTING_SETS,
-    ]
-    .into_iter()
-    .flatten()
-    .copied()
-    .collect();
-    for set in sets {
+    for set in inscribed_sets(&PROBE_SETS) {
         assert!(
             registry.current(set, None).is_some(),
             "{} inscribed",
@@ -191,6 +180,59 @@ fn every_declared_set_inscribed_once() {
                 setting.name
             );
         }
+    }
+}
+
+/// `start` without modules does what it did before a host could declare them: the same steps,
+/// the same sets and the same count of settings. Neither `ModuleStateSettings`
+/// (`module.*.initial_state`) nor the sets of the modules are inscribed by default: every setting
+/// the registry holds comes from a set of the facade or of the host, each setting once, each
+/// setting per key once per key of its set (the channels of the journal frozen; no family of
+/// systems without a conductor).
+#[test]
+fn p1_settings_host_is_unchanged() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(&[], &PROBE_SETS);
+    assert_eq!(host.boot_steps(), STEPS_WITHOUT_MODULES, "the same steps");
+    let registry = host.settings();
+    let index = registry.decl_index();
+    let sets = inscribed_sets(&PROBE_SETS);
+    // The registry's own set, which its builder inscribes, with them.
+    let sets: Vec<&'static SettingSetDecl> = sets
+        .into_iter()
+        .chain([t3dd_settings::RegistrySettings::DECL])
+        .collect();
+    assert_eq!(
+        registry.set_count(),
+        sets.len(),
+        "the same sets, and no other"
+    );
+    let journal_keys = JournalSettings::DECL
+        .settings
+        .iter()
+        .find_map(|setting| setting.keys);
+    let mut expected = 0;
+    for setting in sets.iter().flat_map(|set| set.settings) {
+        expected += match setting.keys {
+            None => 1,
+            Some(keys) if Some(keys) == journal_keys => t3dd_journal::channels().len(),
+            Some(keys) if keys == t3dd_frame::FAMILY_KEYS => 0,
+            Some(keys) => panic!(
+                "{}: a set of keys the test does not know, {keys}",
+                setting.name
+            ),
+        };
+    }
+    assert_eq!(registry.len(), expected, "the same count of settings");
+    for key in (0..registry.len()).filter_map(|rank| u32::try_from(rank).ok()) {
+        let key = t3dd_settings::SettingKey(key);
+        let held = index.location(key).map(|(set, _)| set);
+        assert!(
+            held.is_some_and(|held| sets.iter().any(|set| core::ptr::eq(*set, held))),
+            "{} comes from a set of the facade or of the host",
+            registry.name(key)
+        );
     }
 }
 
@@ -282,10 +324,7 @@ fn the_folder_of_the_project_written_in_a_file_of_the_session_is_refused() {
     launch.arguments.retain(|argument| {
         argument != "--project" && *argument != project.folder().display().to_string()
     });
-    let mut host = match start(launch) {
-        Ok(host) => host,
-        Err(error) => panic!("the host starts: {}", t3dd_engine::error_text(&error)),
-    };
+    let mut host = started(start(launch));
     let working = std::env::current_dir().unwrap_or_default();
     assert_eq!(get(&mut host, "engine.project_dir").0, text(&working));
 }
@@ -494,29 +533,32 @@ fn build_settings_read_and_refused_on_write() {
     );
 }
 
+/// A host without frames whose project writes `idle` for its workers of service: under the
+/// systems of Apple, the floor of the class (`task.service_class_floor`, `ordonnanceur.md`
+/// amendment 64), which holds for every kind of host there, lifts them to `economy`; elsewhere
+/// the class written is the class asked. Fault seen failing: the floor read from whether the
+/// host plays images — a host of the kind tool kept `idle`.
 #[test]
-fn a_host_without_frames_puts_no_worker_of_service_at_the_lowest_class() {
+fn a_host_without_frames_lifts_a_written_idle_to_the_floor() {
     let _alone = alone();
-    let project = Project::new(None);
+    let project = Project::new(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_class\" = \"idle\"\n",
+    ));
     let mut host = project.launch(&[], &[]);
-    let (class, _) = get(&mut host, "task.service_class");
-    assert_ne!(class, "\"idle\"", "the rule of a host of the kind tool");
     let listed = call(&mut host, "task.thread.list", "{}");
-    let threads = json(&host, &listed)["result"]["threads"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let service: Vec<String> = threads
-        .iter()
-        .filter(|thread| thread["role"] == "worker:service")
-        .map(|thread| thread["requested"].as_str().unwrap_or_default().to_owned())
-        .collect();
+    let listed = json(&host, &listed);
+    let service = service_classes_requested(&listed).unwrap_or_else(|said| panic!("{said}"));
     assert!(
         !service.is_empty(),
-        "the host has workers of service: {threads:?}"
+        "the host has workers of service: {listed}"
     );
+    let lifted = if cfg!(target_vendor = "apple") {
+        "economy"
+    } else {
+        "idle"
+    };
     assert!(
-        service.iter().all(|requested| requested != "idle"),
+        service.iter().all(|requested| requested == lifted),
         "{service:?}"
     );
 }
@@ -939,6 +981,66 @@ fn probe_allocations() -> u64 {
 /// Rounds of the loop a test lets pass before it measures: the readings and the drains of
 /// the start are over.
 const SETTLE_ROUNDS: u64 = 8;
+
+/// The lots that sort an event each while the allocations are counted: fewer than the places of
+/// a ring (`event.ring_capacity`), so that none is let go.
+const SORTED_LOTS: usize = 4;
+
+/// After the first event of a topic, which makes its ring, lots of the loop that sort its events
+/// allocate nothing (`docs/design/core.md` amendment 64 point 5): the loop sorts them itself, and
+/// a reader finds them numbered. Fault posed: a table made again at each sorting → counted.
+#[test]
+fn sorting_allocates_nothing_once_the_ring_of_the_topic_is_made() {
+    let _alone = alone();
+    let project = Project::new(None);
+    // The pressure read at its longest interval, as in the lot where nothing changes: no lot
+    // measured reads it.
+    let longest = t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_HIGHEST.to_string();
+    let interval = format!("memory.pressure.poll_interval_ms={longest}");
+    let ceiling = format!("memory.pressure.idle_poll_max_ms={longest}");
+    let mut host = project.launch(&["--set", &interval, "--set", &ceiling], &[]);
+    let commands = Arc::clone(host.commands());
+    let Some(topic) = commands.topic("job.finished") else {
+        panic!("the topic is declared");
+    };
+    // Read, so that its events are kept: the test reads what the loop numbered.
+    let mut heard = Heard::sorted_by_the_host(&commands, &["job.finished"])
+        .unwrap_or_else(|said| panic!("{said}"));
+    let emit = || {
+        commands.emit(
+            topic,
+            t3dd_command::MAIN_TRACK,
+            t3dd_base::TickIndex(0),
+            t3dd_command::InvocationId::NONE,
+            [1; t3dd_command::EVENT_PAYLOAD_WORDS],
+        )
+    };
+    // The first event makes the ring of the topic; the first lots take what they keep.
+    assert!(emit(), "the event is emitted");
+    for _ in 0..SETTLE_ROUNDS {
+        host.service_loop().lot();
+    }
+    assert_eq!(
+        heard.all(&commands, 1).len(),
+        1,
+        "the loop numbered the first event"
+    );
+    let lots = allocation_counter::measure(|| {
+        for _ in 0..SORTED_LOTS {
+            let _emitted = emit();
+            host.service_loop().lot();
+        }
+    });
+    assert_eq!(
+        lots.count_total, 0,
+        "a lot that sorts the events of a topic whose ring is made allocates nothing"
+    );
+    assert_eq!(
+        heard.all(&commands, SORTED_LOTS + 1).len(),
+        SORTED_LOTS + 1,
+        "each lot numbered its event"
+    );
+}
 
 #[test]
 fn service_only_lot_budget_follows_its_setting() {

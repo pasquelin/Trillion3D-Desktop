@@ -25,7 +25,7 @@ use super::{
     write_number,
 };
 use crate::canvas::{Canvas, Pixel};
-use crate::numbers::{BACKWARD_F64, DECIMAL_BASE_F64, HALVES, TWICE};
+use crate::numbers::{BACKWARD_F64, DECIMAL_BASE_F64, TWICE, centred_in};
 use crate::text::{Cut, Text};
 
 /// Fixed (format): the bytes a typed number holds: those of a number written, so that the value
@@ -578,7 +578,7 @@ impl NumberField {
             text.draw(
                 canvas,
                 (
-                    rect.x + (slot - width) / HALVES,
+                    centred_in(rect.x, slot, width),
                     text.centred(style, rect.y, rect.h),
                 ),
                 style,
@@ -611,12 +611,7 @@ impl NumberField {
             } else {
                 0.0
             };
-            let inside = Rect::new(
-                rect.x + look.edge,
-                rect.y + look.edge,
-                rect.w - TWICE * look.edge,
-                rect.h - TWICE * look.edge,
-            );
+            let inside = rect.inset(look.edge);
             let filled = (share * inside.w as f64).round() as i64;
             // From the start edge: the right one in a language written from right to left.
             let start = if look.right_to_left {
@@ -715,12 +710,9 @@ fn draw_axis_band(canvas: &mut Canvas, look: &Look, rect: Rect, (color, disabled
         Some(look.faded(color, disabled)),
         None,
     );
-    let inside = Rect::new(
-        rect.x + look.axis_band,
-        rect.y + look.edge,
-        TWICE * radius + look.axis_band,
-        rect.h - TWICE * look.edge,
-    );
+    let inside = rect
+        .inset_y(look.edge)
+        .span_x(rect.x + look.axis_band, TWICE * radius + look.axis_band);
     paint::rounded(
         canvas,
         inside,

@@ -39,7 +39,7 @@ use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{
     FileSettings, SETTING_COMMANDS, SettingsCatalog, SettingsSearch, SettingsService,
 };
-use t3dd_settings::file::{FileLimits, UserFilePlace};
+use t3dd_settings::file::{FileLimits, SettingsFileError, UserFilePlace};
 use t3dd_settings::{
     DeclIndex, DefaultContext, FactSet, FactValue, ParsedSettingsFile, RegistrySettings,
     SettingSetDecl, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry,
@@ -95,7 +95,8 @@ pub struct HostLaunch {
 
 /// What a host that runs a conductor adds to its launch (amendment 28 point 2 (a)), filled by
 /// `EngineBuilder`: the modules present, in the order of the start, the directory of every
-/// module of the engine, the build mark, and the seed of the session when one is given.
+/// module of the engine, the build mark, the seed of the session when one is given, and the
+/// values the program offers its modules.
 pub(crate) struct ConductorLaunch {
     /// The modules present, in the order of the start.
     pub(crate) present: &'static [&'static PresentModule],
@@ -105,6 +106,58 @@ pub(crate) struct ConductorLaunch {
     pub(crate) mark: BuildMark,
     /// The seed of the session given by the program; none: `id.session_seed`, else the entropy.
     pub(crate) seed: Option<SessionSeed>,
+    /// The values the program offers the modules that take them, each under its name
+    /// (`EngineBuilder::host_offer`); none by default.
+    pub(crate) host_offers: Vec<(&'static str, Box<dyn core::any::Any + Send>)>,
+}
+
+impl ConductorLaunch {
+    /// The modules it runs, as the start declares them.
+    fn modules(&self) -> ModuleList {
+        ModuleList {
+            present: self.present,
+            directory: self.directory,
+        }
+    }
+}
+
+/// The modules a start declares (couture A): those present, in the order of the start, and the
+/// directory of every module of the engine.
+#[derive(Clone, Copy)]
+pub(crate) struct ModuleList {
+    /// The modules present, in the order of the start.
+    pub(crate) present: &'static [&'static PresentModule],
+    /// Every module of the engine.
+    pub(crate) directory: &'static [KnownModule],
+}
+
+/// The modules of a start, when it has some: declared only, in a host without a track (amendment
+/// 63), or run by the conductor of the host. One sequence of steps serves the three starts.
+#[derive(Clone, Copy)]
+enum StartModules<'a> {
+    /// Declared, never prepared nor served: their host is let go just after their sets are
+    /// inscribed, the setting each names as its `stop_wait` kept to be checked after the freeze.
+    Declared(ModuleList),
+    /// Run by the conductor of the host.
+    Run(&'a ConductorLaunch),
+}
+
+impl<'a> StartModules<'a> {
+    /// The modules the start declares.
+    fn list(self) -> ModuleList {
+        match self {
+            StartModules::Declared(list) => list,
+            StartModules::Run(conductor) => conductor.modules(),
+        }
+    }
+
+    /// What the conductor adds, when one runs them.
+    fn conductor(self) -> Option<&'a ConductorLaunch> {
+        match self {
+            StartModules::Declared(_) => None,
+            StartModules::Run(conductor) => Some(conductor),
+        }
+    }
 }
 
 /// A step of the start, marked when it is done, in the order it came: what `boot_order_holds`
@@ -120,7 +173,7 @@ pub enum BootStep {
     /// The registry of settings built with every set.
     SetsInscribed,
     /// The sets and the keys of the modules inscribed, their host born before the sets of the
-    /// engine: a host with a conductor only.
+    /// engine: a host given modules, with a conductor or declaring them only.
     ModulesDeclared,
     /// The files read.
     FilesRead,
@@ -566,7 +619,7 @@ struct Frozen {
 /// after it.
 fn freeze(
     launch: &HostLaunch,
-    conductor: Option<&ConductorLaunch>,
+    with_modules: Option<StartModules<'_>>,
     storage_of: StorageOf,
     steps: &mut Vec<BootStep>,
 ) -> Result<Frozen, EngineError> {
@@ -589,8 +642,9 @@ fn freeze(
     steps.push(BootStep::FactsRead);
     // Couture A, its first half: the host of the modules born before the sets of the engine, so
     // that the keys of the families of its modules are declared once, with them.
-    let declared = conductor
-        .map(|conductor| run::born_before_freeze(conductor, clock))
+    let list = with_modules.map(StartModules::list);
+    let declared = list
+        .map(|list| run::born_before_freeze(list, clock))
         .transpose()?;
     let families = declared
         .as_ref()
@@ -608,7 +662,7 @@ fn freeze(
         Ok(()) | Err(t3dd_journal::JournalError::ChannelsAlreadyFrozen) => {}
         Err(refused) => return Err(error::part("the channels of the journal", &refused)),
     }
-    let directory = conductor.map_or(&[][..], |conductor| conductor.directory);
+    let directory = list.map_or(&[][..], |list| list.directory);
     let mut builder = SettingsBuilder::new(directory, launch.kind, launch.profile);
     inscribe_every_set(&mut builder, launch.sets, launch.profile, &families)?;
     steps.push(BootStep::SetsInscribed);
@@ -618,6 +672,19 @@ fn freeze(
         run::inscribe_modules(&mut builder, declared, launch.profile)?;
         steps.push(BootStep::ModulesDeclared);
     }
+    // Modules declared only serve the declarations: their host is let go here, nothing of them
+    // prepared nor served, only the setting each names as its `stop_wait` kept, checked after the
+    // freeze so that a fault of a manifest is said by a host that only declares it too (amendment
+    // 63 points 3 and 4). Those a conductor runs are born again after the freeze.
+    let (to_run, declared_waits) = match (declared, with_modules) {
+        (Some(declared), Some(StartModules::Run(conductor))) => {
+            (Some((declared, conductor)), Vec::new())
+        }
+        (Some(declared), Some(StartModules::Declared(_))) => {
+            (None, declared.stop_waits().collect())
+        }
+        _ => (None, Vec::new()),
+    };
     let own = RegistrySettings::reading_at_launch();
     let mut launched = read_arguments(&launch.arguments, builder.decl_index(), &own)?;
     let given = fact_set(&launched.read.facts);
@@ -747,7 +814,7 @@ fn freeze(
         };
         let text = reader
             .text(&path)?
-            .ok_or_else(|| error::fact(format!("{path}: no such file")))?;
+            .ok_or_else(|| error::fact(SettingsFileError::not_found(&path).to_string()))?;
         let given = facts_of_text(&text, &path, registry.decl_index())?;
         machine.take_given(&given)?;
         let mut pushed = given;
@@ -783,13 +850,16 @@ fn freeze(
         steps.push(BootStep::TopologyReread);
     }
     let given_device_class = !matches!(machine.given.get(DEVICE_CLASS), FactValue::Absent);
-    let modules = match (declared, conductor) {
-        (Some(declared), Some(conductor)) => {
-            let host = run::born_on_resolved(declared, conductor, &registry, clock)?;
+    // After the freeze: the unit of each `stop_wait` of the modules only declared checked; those a
+    // conductor runs check theirs, then are born again on the resolved values.
+    run::check_stop_waits(declared_waits, &registry)?;
+    let modules = match to_run {
+        Some((declared, conductor)) => {
+            let host = run::born_on_resolved(declared, conductor.modules(), &registry, clock)?;
             steps.push(BootStep::ModuleHostBorn);
             Some(host)
         }
-        _ => None,
+        None => None,
     };
     Ok(Frozen {
         clock,
@@ -814,20 +884,47 @@ fn freeze(
 /// `setting.strict_files`, a fact given wrong, the folder of the project, the memory under the
 /// lowest budget, the scheduler; its code, its message and its hint.
 pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
-    start_on(launch, host_storage)
+    start_on(launch, None, host_storage)
+}
+
+/// The start of a host without a track given the declarations of the modules its program links
+/// (`docs/design/core.md` amendment 63): the steps of [`start`], the modules `present` declared
+/// before the freeze with the directory `directory` of every module of the engine — their sets,
+/// their sets of keys, `module.*.initial_state` with the default of each manifest, the channels of
+/// their journal —, never run. No module is prepared nor served, no thread is asked for them, and
+/// their commands are not inscribed: a value of their settings waits for the host that runs them.
+/// No build mark: nothing of a module that does not run is published.
+///
+/// # Errors
+///
+/// Those of [`start`], and the birth of the host of the modules refused: a requirement unknown or
+/// in a loop, a `declare` that failed, a name declared twice, the reserve too large;
+/// `module.stop_wait_unknown`, a module whose `stop_wait` names a setting not in milliseconds.
+pub fn start_declaring(
+    launch: HostLaunch,
+    present: &'static [&'static PresentModule],
+    directory: &'static [KnownModule],
+) -> Result<RunningHost, EngineError> {
+    start_on(
+        launch,
+        Some(ModuleList { present, directory }),
+        host_storage,
+    )
 }
 
 /// What makes the storage of a host on its roots: the one choice of its backend, made once and
 /// given to the reader of the files and to the registry of commands.
 pub(crate) type StorageOf = fn(Vec<(StorageRoot, PathBuf)>) -> Box<dyn StorageBackend>;
 
-/// [`start`] on the storage `storage_of` makes: the native files for every host, another
-/// backend for a test of the crate.
+/// The start of a host without a track on the storage `storage_of` makes — the native files for
+/// every host, another backend for a test of the crate —, the modules `declared` given when it has
+/// some: declared only, never run.
 pub(crate) fn start_on(
     launch: HostLaunch,
+    declared: Option<ModuleList>,
     storage_of: StorageOf,
 ) -> Result<RunningHost, EngineError> {
-    let parts = start_parts(&launch, None, storage_of)?;
+    let parts = common_start(&launch, declared.map(StartModules::Declared), storage_of)?;
     without_track(launch, parts)
 }
 
@@ -873,13 +970,25 @@ pub(crate) struct StartParts {
     pub(crate) signals: Option<SignalWatch>,
 }
 
-/// The start common to every host, in the order said at the head of this module, up to the
-/// values of the commands in force.
+/// The start common to every host up to the values of the commands in force, for a host with the
+/// conductor `conductor`.
 pub(crate) fn start_parts(
     launch: &HostLaunch,
-    conductor: Option<&ConductorLaunch>,
+    conductor: &ConductorLaunch,
     storage_of: StorageOf,
 ) -> Result<StartParts, EngineError> {
+    common_start(launch, Some(StartModules::Run(conductor)), storage_of)
+}
+
+/// The start common to every host, in the order said at the head of this module, up to the
+/// values of the commands in force: the modules `with_modules` declared before the freeze, and
+/// run when a conductor runs them.
+fn common_start(
+    launch: &HostLaunch,
+    with_modules: Option<StartModules<'_>>,
+    storage_of: StorageOf,
+) -> Result<StartParts, EngineError> {
+    let conductor = with_modules.and_then(StartModules::conductor);
     // Before anything of the process is touched: a second host while one runs is refused here.
     let journal_wake = hold_idle_waker(holder_name(launch.kind, launch.profile))
         .map_err(|refused| error::host_already_running(&refused))?;
@@ -895,7 +1004,7 @@ pub(crate) fn start_parts(
         registry,
         given_device_class,
         modules,
-    } = freeze(launch, conductor, storage_of, &mut steps)?;
+    } = freeze(launch, with_modules, storage_of, &mut steps)?;
     let memory_facts = rule_facts(registry.facts(), &machine.memory);
     if memory_facts.allowed_bytes < BUDGET_BYTES_LOWEST {
         return Err(error::memory_too_small(
@@ -970,6 +1079,7 @@ pub(crate) fn start_parts(
         [
             &t3dd_frame::commands::FRAME_SET,
             &t3dd_module::commands::SET,
+            &crate::engine_commands::tracks::TRACK_SET,
         ]
         .into_iter()
         .chain(
@@ -992,7 +1102,7 @@ pub(crate) fn start_parts(
         modules
             .iter()
             .flat_map(ModuleHost::declarations)
-            .map(|(module, declared)| (module, declared.codes())),
+            .map(|(module, declared)| (module, declared.code_lists())),
     )?;
     builder.with_storage(storage_of(storage_roots(early, &commands_values)));
     // One origin per host: the registry reads its deadlines on the clock of the freeze.
@@ -1029,6 +1139,20 @@ pub(crate) fn start_parts(
             let (board, reader) = StatusBoard::new();
             published.push(Box::new(reader));
             published.push(Box::new(host.board()));
+            // The births `world.track.open` asks: as many waiting as the table holds tracks,
+            // `frame.tracks.limit` as the conductor reads it when it is made.
+            let limit = resolved::<t3dd_frame::settings::FrameTracksSettings>(
+                &registry,
+                t3dd_frame::settings::FrameTracksSettings::DECL,
+            )
+            .limit;
+            published.push(Box::new(Arc::new(
+                crate::engine_commands::tracks::TrackAsks::new(
+                    host.board(),
+                    core::num::NonZeroUsize::new(usize::from(limit))
+                        .unwrap_or(core::num::NonZeroUsize::MIN),
+                ),
+            )));
             published.push(Box::new(conductor.mark));
             if let Some((door, wait)) =
                 crate::run::takes_the_main_thread(launch.profile, host, &registry)
@@ -1191,6 +1315,11 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
             copy
         })
         .collect();
+    // The one sorter of the events of the host, taken by its loop at its birth: no other part of
+    // the host takes it, so a registry just built always gives it.
+    let sorter = commands
+        .event_sorter()
+        .ok_or_else(|| error::part("the sorter of the events", &"taken already"))?;
     forget_posted_drain();
     let post_retry_us =
         resolved::<EngineSettings>(service.registry(), EngineSettings::DECL).post_retry_us;
@@ -1227,6 +1356,8 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         budget,
         play,
         lot_budget: NanoDuration::from_micros(base.service_only.lot_budget_us),
+        event_sort_interval: NanoDuration::from_micros(base.service_only.event_sort_interval_us),
+        next_event_sort: None,
         drain_retry: NanoDuration::from_micros(post_retry_us),
         drain_retry_due: None,
         reads_left: false,
@@ -1246,6 +1377,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         stop_due: None,
         active_since_poll: false,
         signals,
+        sorter,
     };
     Ok(RunningHost {
         service_loop,

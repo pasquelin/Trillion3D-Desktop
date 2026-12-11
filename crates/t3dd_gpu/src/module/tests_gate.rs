@@ -16,10 +16,11 @@ use t3dd_base::ModuleName;
 use t3dd_ecs::World;
 use t3dd_module::{ChangeCause, ModuleHost, PresentModule, ServeReport, ServiceContext};
 use t3dd_settings::SettingSetValue;
+use t3dd_tasks::test_support::exclusive_node;
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, ExclusiveOutcome, ExclusiveTask,
-    GraphSlot, GraphSpec, NativeThreads, NodeKind, NodeSpec, RunInput, RunOutcome, RunTicket,
-    RunWait, Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase,
+    AttachedRole, AttachedThread, Band, Choice, CoreOccupancy, ExclusiveOutcome, GraphSlot,
+    GraphSpec, NativeThreads, NodeKind, NodeSpec, RunOutcome, RunTicket, RunWait, Scheduler,
+    SchedulerConfig, TaskFault, VersionBase,
 };
 use t3dd_topology::test_support::one_level_machine;
 
@@ -59,29 +60,12 @@ fn within_limit(mut done: impl FnMut() -> bool) -> bool {
 // ---------------------------------------------------------------------------------------------
 // The graph of an image, on a scheduler of its own.
 
-/// A node of the tests: an exclusive node that runs its body once per run.
-struct Step(Box<dyn Fn() -> Result<ExclusiveOutcome, TaskFault> + Send + Sync>);
-
-impl ExclusiveTask for Step {
-    fn run(
-        &self,
-        _ctx: &TaskContext<'_>,
-        _input: &mut dyn RunInput,
-    ) -> Result<ExclusiveOutcome, TaskFault> {
-        (self.0)()
-    }
-}
-
 /// A node of the tests named `name`, its body `body`.
 fn step(
     name: &'static str,
     body: impl Fn() -> Result<ExclusiveOutcome, TaskFault> + Send + Sync + 'static,
 ) -> NodeSpec {
-    NodeSpec::new(
-        name,
-        MODULE,
-        NodeKind::Exclusive(Box::new(Step(Box::new(body)))),
-    )
+    exclusive_node(name, MODULE, move |_, _| body())
 }
 
 /// A node of the tests that fails its run.

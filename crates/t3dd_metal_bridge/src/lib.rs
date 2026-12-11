@@ -90,10 +90,9 @@ pub use encode::{
 pub use epoch::{BatchKind, KeptObjects, KeptStale, KeptVerifyError, ServiceReport};
 pub use event::{WakeOutcome, WatchBell, Watcher};
 pub use full_screen_head::{
-    BarRead, BarState, BarValues, BarWindowSeen, ContentIn, FullScreenHead, GiveBackOrder,
-    GiveBackPlan, GiveBackRead, HeadAnswer, HeadBack, HeadGivenBack, HeadPlan, HeadRead, HeadStep,
-    HeadWrite, HeldBarRead, MenuBand, UnheldWhy, hold_full_screen_head, leave_full_screen,
-    read_menu_band, release_full_screen_head, show_full_screen_signs,
+    BarState, FullScreenHead, HeadAnswer, HeadGivenBack, MenuBand, UnheldWhy,
+    hold_full_screen_head, leave_full_screen, read_menu_band, release_full_screen_head,
+    show_full_screen_signs,
 };
 pub use memory::{
     BufferDesc, BufferUsage, Footprint, HeapCreator, HeapDesc, MemoryKind, NewHeap, ResourceDesc,
@@ -121,8 +120,7 @@ pub use upload::{
     upload_slice_alignment,
 };
 pub use window_buttons::{
-    ButtonsPlacement, PlaceNumbers, RectPt, TitleBarPlace, TitleBarPlan, TitleBarRead,
-    TitleBarStep, TitleBarWrite, place_system_buttons, restore_system_buttons,
+    ButtonsPlacement, TitleBarPlace, place_system_buttons, restore_system_buttons,
 };
 
 /// Keeps a native object until the end of the process: a count of it is taken and never

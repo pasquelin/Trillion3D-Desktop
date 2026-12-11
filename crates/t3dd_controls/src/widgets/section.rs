@@ -9,7 +9,6 @@ use super::tick::Toggle;
 use super::{Event, Intent, Look, Rect};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
-use crate::numbers::HALVES;
 use crate::text::{Cut, Style, Text};
 
 /// What a head shows.
@@ -120,14 +119,7 @@ impl SectionHead {
         let side = look.glyph_row;
         let chevron = Icon::fold(self.open);
         let left = row.x + look.field_padding;
-        text.icon(
-            canvas,
-            chevron,
-            left,
-            row.y + (row.h - side) / HALVES,
-            side,
-            look.text,
-        );
+        text.icon(canvas, chevron, left, row.centred_y(side), side, look.text);
         let title_x = left + side + look.gap;
         let mut end = row.right() - look.field_padding;
         if let Some(on) = spec.enable {

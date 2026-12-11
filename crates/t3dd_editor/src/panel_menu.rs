@@ -6,9 +6,9 @@
 
 use crate::command::{Action, panel_title};
 use crate::labels::{Label, Language};
-use crate::layout::Frame;
 use crate::session::{Editor, PanelId, PanelZone, ZONE_COUNT};
 use t3dd_controls::widgets::{MenuEntry, MenuItem};
+use t3dd_math::Rect;
 
 /// The words of each place, in the order of [`PanelZone::ALL`].
 const PLACES: [Label; ZONE_COUNT] = [
@@ -108,7 +108,7 @@ pub(crate) fn ask(
     (editor, panel): (&Editor, PanelId),
     line: usize,
     place: Option<usize>,
-    frame: Frame,
+    frame: Rect,
 ) -> Option<Action> {
     match (line, place) {
         (MOVE_LINE, Some(place)) => {
@@ -166,9 +166,9 @@ mod tests {
         editor.set_open(PanelId::Quality, true);
         let lines = super::lines(Language::French, &editor, PanelId::Quality, &places);
         assert!(matches!(lines[HIDE_LINE], MenuEntry::Item(item) if !item.disabled));
-        let frame = Frame {
-            x: 100.0,
-            y: 80.0,
+        let frame = Rect {
+            left: 100.0,
+            top: 80.0,
             width: 360.0,
             height: 400.0,
         };

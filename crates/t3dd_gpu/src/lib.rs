@@ -81,8 +81,10 @@ mod tape {
     pub(crate) mod kept;
     pub(crate) mod recorder;
 }
-#[cfg(test)]
-mod test_support;
+// The aids of the tests of the crate (`cfg(test)`), and the device and the surface of a test of a
+// window for the programs of tests, under the two barriers of the rule of the test aids.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
 // The graph of the images the tests of the crate and of its backends run (exception (4) of the
 // rule of the test aids: the option `test-support` alone, see the head of the module).
 #[cfg(any(test, feature = "test-support"))]

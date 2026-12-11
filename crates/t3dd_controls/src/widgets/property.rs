@@ -11,7 +11,7 @@ use super::empty::{Align, draw_lines, lines_height};
 use super::{ButtonState, Event, Intent, Look, Rect, ToolButton, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
-use crate::numbers::{HALVES, PERMILLE, TWICE};
+use crate::numbers::{PERMILLE, TWICE};
 use crate::text::{Cut, Style, Text};
 
 /// Where the parts of a line of property lie.
@@ -62,7 +62,7 @@ impl PropertyLine {
 
     /// How far the column of the actions reaches past the end of a row, in pixels.
     pub fn bleed(look: &Look) -> i64 {
-        (look.control - look.glyph_row) / HALVES
+        crate::numbers::centred_in(0, look.control, look.glyph_row)
     }
 
     /// Whether `name` (with a glyph before it if `icon`) is cut in the column of the name: its
@@ -85,7 +85,7 @@ impl PropertyLine {
         let side = look.control;
         Rect::new(
             self.actions.x + slot * side,
-            self.actions.y + (self.actions.h - side) / HALVES,
+            self.actions.centred_y(side),
             side,
             side,
         )
@@ -179,7 +179,7 @@ impl PropertyLine {
                 canvas,
                 icon,
                 x,
-                self.label.y + (self.label.h - side) / HALVES,
+                self.label.centred_y(side),
                 side,
                 look.muted,
             );
@@ -222,7 +222,7 @@ impl ChooserColumns {
         let glyph_w = glyph_side.min(span.w);
         let glyph = Rect::new(
             span.x,
-            span.y + (span.h - glyph_side).max(0) / HALVES,
+            crate::numbers::centred_in(span.y, span.h.max(glyph_side), glyph_side),
             glyph_w,
             glyph_side.min(span.h),
         );
@@ -268,7 +268,7 @@ impl ChooserColumns {
         let (_, gap, _, side) = look.field_columns;
         let count = self.count;
         let x = self.tools.right() - (count - index) * side - (count - 1 - index) * gap;
-        Rect::new(x, self.tools.y + (self.tools.h - side) / HALVES, side, side)
+        Rect::new(x, self.tools.centred_y(side), side, side)
     }
 
     /// Draws `icon` in the box of the glyph in `ink`.
@@ -283,8 +283,8 @@ impl ChooserColumns {
         text.icon(
             canvas,
             icon,
-            self.glyph.x + (self.glyph.w - side) / HALVES,
-            self.glyph.y + (self.glyph.h - side) / HALVES,
+            self.glyph.centred_x(side),
+            self.glyph.centred_y(side),
             side,
             ink,
         );

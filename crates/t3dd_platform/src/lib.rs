@@ -34,6 +34,13 @@ pub mod menu_band;
 pub mod module;
 pub mod pump;
 pub mod settings;
+// The harness of a test of a window on the main thread, for the programs of tests of other crates,
+// under the two barriers of the rule of the test aids, where winit has a path.
+#[cfg(all(
+    any(test, all(feature = "test-support", debug_assertions)),
+    not(any(target_os = "tvos", target_os = "visionos"))
+))]
+pub mod test_support;
 pub(crate) mod translate;
 pub(crate) mod window;
 #[cfg(not(any(target_os = "tvos", target_os = "visionos")))]
@@ -43,11 +50,7 @@ pub use backend::{
     LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, PumpHost, WheelUnit,
     WindowBackend, WindowError,
 };
-pub use button_plan::{
-    ButtonsOnRow, DetachedBarReading, DetachedBarValues, HeadDecision, HeadOnRow, HeadReadBack,
-    HeadReading, HeadWriting, HeldBarReading, PlaceBack, PlaceKept, RectPt, SystemButtonsRow,
-    TitleBarDecision, TitleBarReading, TitleBarWriting, button_group,
-};
+pub use button_plan::{ButtonsOnRow, HeadOnRow, PlaceBack, SystemButtonsRow, button_group};
 pub use client::{
     AttentionKind, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec, WindowView,
 };
@@ -56,9 +59,7 @@ pub use display::{
     DisplayInfo, DisplayKey, DisplayListView, DisplayReadOutcome, DisplayReads, DisplaySource,
     DisplayTable, HdrCaps,
 };
-pub use full_screen_exit::{
-    BarWindowReading, ContentPlace, GiveBackReading, bar_window_to_put_away,
-};
+pub use full_screen_exit::{GiveBackOnExit, bar_window_to_put_away};
 pub use keepalive::{HeldWindow, WindowKeepAlive};
 pub use line::{LineWindows, NoticeRing, ReleaseWait, SurfaceLine, SurfaceState, WindowNotice};
 pub use menu_band::{BandSource, MenuBandReading, ReservedBand, reserved_menu_band};

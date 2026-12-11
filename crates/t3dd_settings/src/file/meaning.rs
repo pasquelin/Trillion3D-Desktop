@@ -299,12 +299,9 @@ impl<'i> ValueReader<'i> {
         let mut items = ItemCount::inside(item_step);
         let mut feed = |event: ValueEvent<'_>, at: TextSpan| {
             let item = items.meet(event);
-            if let Err(error) = reader.push(event, at) {
+            reader.push_keeping_errors(event, at, &mut |error| {
                 faults.keep(reading, &error, item);
-                while let Some(error) = reader.next_error() {
-                    faults.keep(reading, &error, item);
-                }
-            }
+            });
         };
         let mut desc = root_desc;
         let mut depth = 0;

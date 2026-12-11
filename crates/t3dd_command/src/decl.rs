@@ -5,8 +5,8 @@
 //! entry: it fixes the type of the context the handler receives, so a command cannot do more
 //! than its class.
 
-use t3dd_base::{ErrorCode, ModuleName};
-use t3dd_reflect::{Reflect, Reflected, TypeDesc};
+use t3dd_base::{ErrorCode, ModuleName, same_text};
+use t3dd_reflect::{Reflect, Reflected, TypeDesc, VariantDesc};
 
 use crate::context::{
     ControlCtx, DestroyCtx, EditCtx, ExternalCtx, JobCtx, ObserveCtx, PersistCtx, PlayCtx,
@@ -68,7 +68,49 @@ impl Effect {
     pub const fn bit(self) -> u16 {
         1 << (self as u16)
     }
+
+    /// The class of rank `rank` in [`Effect::ALL`]; `None` past the last.
+    pub const fn of_rank(rank: usize) -> Option<Self> {
+        if rank < Self::ALL.len() {
+            Some(Self::ALL[rank])
+        } else {
+            None
+        }
+    }
+
+    /// Whether `variants` are the classes, rank by rank, each named by its text form, then the
+    /// choices named `then`, in order, and no more. The one list of the classes is
+    /// [`Effect::ALL`]: a choice of a setting that names the classes asserts this at compile
+    /// time, and reads the class of its choice of rank `r` as `Effect::of_rank(r)`.
+    pub const fn choices_are(variants: &[VariantDesc], then: &[&str]) -> bool {
+        if variants.len() != Self::ALL.len() + then.len() {
+            return false;
+        }
+        let mut rank = 0;
+        while rank < variants.len() {
+            let name = if rank < Self::ALL.len() {
+                Self::ALL[rank].as_str()
+            } else {
+                then[rank - Self::ALL.len()]
+            };
+            if !same_text(variants[rank].name.as_bytes(), name.as_bytes()) {
+                return false;
+            }
+            rank += 1;
+        }
+        true
+    }
 }
+
+// The rank of a class in `Effect::ALL` is its discriminant: what `bit`, and each choice read by
+// rank (`effect as usize`), rely on.
+const _: () = {
+    let mut rank = 0;
+    while rank < Effect::ALL.len() {
+        assert!(Effect::ALL[rank] as usize == rank);
+        rank += 1;
+    }
+};
 
 /// When a command is applied.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -146,6 +188,10 @@ pub enum WhenModuleOff {
     /// Allowed: a command that, while its module is off, reads no state of the module and acts
     /// on nothing (a read of its configuration, or a command that answers its own refusal).
     Allow,
+    /// Refused while its module is off, as `Refuse`; while its module waits blocked, it
+    /// reaches the module, whose answer says the block better than the gate (where the verdict
+    /// of each device is read).
+    AnswersBlocked,
 }
 
 /// Whether a command is a game action (DEC-136).

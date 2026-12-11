@@ -29,7 +29,7 @@ use super::{
     NumberSpec, Rect, ResetButton, Small, TextField, paint,
 };
 use crate::canvas::{Canvas, Pixel, rgb};
-use crate::numbers::{HALVES_F32, RGB_CHANNELS, TWICE, TWICE_F32};
+use crate::numbers::{HALF, RGB_CHANNELS, TWICE, TWICE_F32};
 use crate::text::{Style, Text};
 
 /// Fixed (format): the parts of a colour by its hue: hue, saturation, brightness.
@@ -373,10 +373,7 @@ impl ColorField {
         (keep, put_back): PickerWords<'_>,
     ) -> (Picker, [Rect; PICKER_BUTTONS]) {
         let row = look.control + look.gap;
-        let picker = Self::picker(
-            look,
-            Rect::new(frame.x, frame.y, frame.w, (frame.h - row).max(0)),
-        );
+        let picker = Self::picker(look, frame.split_bottom(row).0);
         let y = frame.bottom() - look.gap - look.control;
         let keep_width = Button::width(text, look, keep);
         let keep_rect = Rect::new(
@@ -821,12 +818,7 @@ impl ColorField {
         let edge = (self.swatch.hover() && !disabled).then_some(look.accent);
         paint::field_frame(canvas, look, swatch, disabled, edge);
         let inside = look.edge + look.swatch.1;
-        let fill = Rect::new(
-            swatch.x + inside,
-            swatch.y + inside,
-            swatch.w - TWICE * inside,
-            swatch.h - TWICE * inside,
-        );
+        let fill = swatch.inset(inside);
         paint::rounded(
             canvas,
             fill,
@@ -851,7 +843,7 @@ impl ColorField {
             picker.square.x as f32 + self.hsv[1] * picker.square.w as f32,
             picker.square.y as f32 + (1.0 - self.hsv[2]) * picker.square.h as f32,
         );
-        let ring = look.glyph_small as f32 / HALVES_F32;
+        let ring = look.glyph_small as f32 * HALF;
         paint::disc(canvas, marker, ring, look.accent_content);
         paint::disc(
             canvas,

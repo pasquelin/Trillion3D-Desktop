@@ -60,7 +60,7 @@ pub(crate) fn host(more: &[&str]) -> TestHost {
         arguments,
         sets: &[],
     };
-    match start_on(launch, files_of_the_test) {
+    match start_on(launch, None, files_of_the_test) {
         Ok(host) => TestHost {
             host,
             files,

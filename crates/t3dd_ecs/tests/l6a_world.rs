@@ -9,6 +9,8 @@ mod machine;
 
 #[path = "common/page_rules.rs"]
 mod page_rules;
+#[path = "common/rows_of.rs"]
+mod rows_of;
 
 #[path = "common/track.rs"]
 #[expect(

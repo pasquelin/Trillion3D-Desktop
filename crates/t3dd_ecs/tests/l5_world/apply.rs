@@ -2,7 +2,6 @@
 //! naive model, the same changes applied at once; the pending entities; the refusals; the
 //! lanes a step abandoned; and the application that allocates nothing once warm.
 
-use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::deferred::SystemId;
 use t3dd_ecs::{EcsError, EntityHandle, FingerprintForm, World, WriterId};
 use t3dd_tasks::NodeRank;
@@ -460,10 +459,7 @@ fn abandon_step_empties_the_lanes() -> Outcome {
     let (mut world, census, writers) = deferred_world(4096, 1, 2)?;
     let writer = writers[0];
     world.open_step(
-        VersionRange {
-            start: WorldVersion(10),
-            end: WorldVersion(14),
-        },
+        t3dd_ecs::test_support::step_versions(10, 4),
         crate::track::next(&world),
     )?;
     world.begin_writes(writer, 2)?;

@@ -79,6 +79,16 @@ pub enum ValueOrigin {
     Argument(u32),
 }
 
+impl ValueOrigin {
+    /// Its place in its file; no place (line 0, column 0) for a value given otherwise.
+    pub fn place(self) -> FilePosition {
+        match self {
+            ValueOrigin::File(place) => place,
+            _ => FilePosition::default(),
+        }
+    }
+}
+
 /// An entry of a source.
 #[derive(Clone, PartialEq, Debug)]
 pub struct SourceEntry {
@@ -188,6 +198,44 @@ pub struct ElementFault {
 }
 
 impl FileError {
+    /// An error of the whole file, at its start (line 1, column 1): no entry, no item, no
+    /// further fault.
+    pub(crate) fn at_start(code: ErrorCode, message: impl Into<Box<str>>) -> Self {
+        Self::of_entry(
+            code,
+            FilePosition { line: 1, column: 1 },
+            message.into(),
+            None,
+        )
+    }
+
+    /// An error at no place of a text: line 0, column 0 ([`FilePosition::default`]), which no text
+    /// has, its places counting from 1. What is refused is not written in a file: a copy refused
+    /// for its name, a combination of values, a shape not compiled. No entry, no item, no further
+    /// fault.
+    pub(crate) fn unplaced(code: ErrorCode, message: impl Into<Box<str>>) -> Self {
+        Self::of_entry(code, FilePosition::default(), message.into(), None)
+    }
+
+    /// An error at a place of a file, of `code` at `at`: of the entry of `key` when it is one's;
+    /// `None` for a fault of the text, or a name the registry does not know. No item, no further
+    /// fault.
+    pub fn of_entry(
+        code: ErrorCode,
+        at: FilePosition,
+        message: Box<str>,
+        key: Option<SettingKey>,
+    ) -> Self {
+        Self {
+            code,
+            at,
+            message,
+            key,
+            element: None,
+            further: Vec::new(),
+        }
+    }
+
     /// Writes the text of each further fault, in order, with its place: the text of this fault,
     /// said of its own item. The one writing of these texts, which each report of the errors of a
     /// file calls, so that each fault has its line there; nothing is written while a file is read.
@@ -270,14 +318,12 @@ impl ParsedSettingsFile {
                 name: Box::from(name),
                 at,
             }),
-            Lookup::Unknown => self.errors.push(FileError {
-                code: codes::UNKNOWN,
+            Lookup::Unknown => self.errors.push(FileError::of_entry(
+                codes::UNKNOWN,
                 at,
-                message: Box::from(name),
-                key: None,
-                element: None,
-                further: Vec::new(),
-            }),
+                Box::from(name),
+                None,
+            )),
         }
     }
 }
@@ -434,14 +480,12 @@ pub fn prepare_source(old: &SourceSnapshot, new: ParsedSettingsFile) -> Prepared
     written.sort_by_key(|entry| (entry.key, entry.at));
     for entry in written {
         if sorted.last().is_some_and(|(key, _)| *key == entry.key) {
-            errors.push(FileError {
-                code: codes::FILE_INVALID,
-                at: entry.at,
-                message: Box::from("the setting is given twice"),
-                key: Some(entry.key),
-                element: None,
-                further: Vec::new(),
-            });
+            errors.push(FileError::of_entry(
+                codes::FILE_INVALID,
+                entry.at,
+                Box::from("the setting is given twice"),
+                Some(entry.key),
+            ));
             continue;
         }
         sorted.push((

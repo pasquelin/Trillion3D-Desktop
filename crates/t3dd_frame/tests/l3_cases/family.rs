@@ -13,11 +13,12 @@ use t3dd_ecs::{
 };
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::family::{
-    FAMILY_BUDGET_PERMILLE, Families, FamilyCadence, FamilyPasses, FamilySteps, StepQuota,
-    SystemFamily, codes,
+    FAMILY_BUDGET_DEFAULT_PERMILLE, FAMILY_BUDGET_PERMILLE, Families, FamilyCadence, FamilyPasses,
+    FamilySteps, StepQuota, SystemFamily, codes,
 };
 use t3dd_frame::settings::FrameFamilySettings;
 use t3dd_frame::step::{StepSystem, StepTemplate};
+use t3dd_frame::test_support::declare_test_family;
 use t3dd_settings::{FieldIndex, SettingSetValue, SettingValue};
 
 use super::trial::{
@@ -99,21 +100,16 @@ fn count(n: u32) -> NonZeroU32 {
     NonZeroU32::new(n).unwrap_or(NonZeroU32::MIN)
 }
 
-/// The budget of the families of the tests, in thousandths of the nominal step.
-const BUDGET_PERMILLE: u32 = 100;
-
 /// The family `text` of `cadence`, its passes read where `passes` says.
 fn family(text: &str, cadence: FamilyCadence, passes: Option<FamilyPasses>) -> Families {
     let mut families = Families::new();
-    if let Err(error) = families.declare(SystemFamily {
-        name: key(text),
+    if let Err(error) = declare_test_family(
+        &mut families,
+        t3dd_base::ModuleName("trial"),
+        key(text),
         cadence,
-        default_budget: t3dd_settings::key_default!(
-            t3dd_base::ModuleName("trial"),
-            BUDGET_PERMILLE
-        ),
         passes,
-    }) {
+    ) {
         panic!("a family of the tests: {error}");
     }
     families
@@ -346,15 +342,13 @@ fn quota_weight_changes_at_the_next_boundary() {
 #[test]
 fn family_duplicate_refused() {
     let mut declared = family("trial_once", FamilyCadence::EveryStep, None);
-    let again = declared.declare(SystemFamily {
-        name: key("trial_once"),
-        cadence: FamilyCadence::OneIn(count(2)),
-        default_budget: t3dd_settings::key_default!(
-            t3dd_base::ModuleName("trial"),
-            BUDGET_PERMILLE
-        ),
-        passes: None,
-    });
+    let again = declare_test_family(
+        &mut declared,
+        t3dd_base::ModuleName("trial"),
+        key("trial_once"),
+        FamilyCadence::OneIn(count(2)),
+        None,
+    );
     assert!(matches!(again, Err(error) if error.code == codes::FAMILY_DUPLICATE));
     assert_eq!(declared.iter().count(), 1);
     // A budget out of its bounds is refused, by its code; its two bounds are admitted.
@@ -557,8 +551,9 @@ fn family_never_slows_the_step() {
         let declared = family("trial_never", FamilyCadence::SubSteps(count(passes)), None);
         let (mut rig, track) = track(&[core(&NEVER_A), core(&NEVER_B)], declared);
         let start = rig.conductor.time();
-        // The budget of the family in nanoseconds, counted here, apart from the engine.
-        let budget_ns = STEP_120 * u64::from(BUDGET_PERMILLE) / PERMILLE;
+        // The budget of the family in nanoseconds, counted here: its share by default (per mille,
+        // the engine's constant) of the nominal step.
+        let budget_ns = STEP_120 * u64::from(FAMILY_BUDGET_DEFAULT_PERMILLE) / PERMILLE;
         for step in 0..12 {
             play(&mut rig, start, step..step + 1);
             let (quota, mean_ns) = steps_of(&mut rig, track, |steps| {

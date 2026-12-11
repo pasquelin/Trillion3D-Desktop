@@ -148,7 +148,7 @@ pub struct CatalogInitialState {
 impl CatalogModule {
     /// The domains of commands it owns: its name, then its other domains.
     pub fn domains(&self) -> impl Iterator<Item = &str> {
-        core::iter::once(self.name.as_str()).chain(self.extra_domains.iter().map(String::as_str))
+        core::iter::once(self.name.as_str()).chain(strs(&self.extra_domains))
     }
 
     /// Whether it may live in `host` on the system `platform`.
@@ -302,11 +302,7 @@ impl ModuleCatalog {
 
     /// The first module `module` requires that this catalogue does not hold.
     pub(crate) fn unknown_requirement<'m>(&self, module: &'m CatalogModule) -> Option<&'m str> {
-        module
-            .requires
-            .iter()
-            .map(String::as_str)
-            .find(|required| self.module(required).is_none())
+        strs(&module.requires).find(|required| self.module(required).is_none())
     }
 
     /// Reads a catalogue written by [`ModuleCatalog::to_text`].
@@ -566,7 +562,7 @@ fn list<'t>(texts: impl Iterator<Item = &'t str>) -> Item {
 }
 
 /// The texts of `list`, borrowed.
-fn strs(list: &[String]) -> impl Iterator<Item = &str> {
+pub(crate) fn strs(list: &[String]) -> impl Iterator<Item = &str> {
     list.iter().map(String::as_str)
 }
 
@@ -575,8 +571,9 @@ fn host_strs(hosts: &[HostKind]) -> impl Iterator<Item = &'static str> {
     hosts.iter().map(|host| host.as_str())
 }
 
-/// Appends `parts` to `text`, `,` between them, then an end of line.
-fn push_line<'t>(text: &mut String, parts: impl Iterator<Item = &'t str>) {
+/// Appends `parts` to `text`, `,` between them, then an end of line: the one writing of a line
+/// of a hashed text, for the catalogue and for the graph of the packages.
+pub(crate) fn push_line<'t>(text: &mut String, parts: impl Iterator<Item = &'t str>) {
     for (at, part) in parts.enumerate() {
         if at > 0 {
             text.push(',');

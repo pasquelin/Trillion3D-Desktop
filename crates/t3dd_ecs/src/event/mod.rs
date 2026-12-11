@@ -1127,8 +1127,8 @@ mod tests {
     use t3dd_tasks::NodeRank;
 
     use super::*;
+    use crate::change::NodeSet;
     use crate::change::step::next_test_time;
-    use crate::change::{NodeSet, VersionRange, WorldVersion};
     use crate::deferred::SystemId;
     use crate::registry::frozen::TypeRegistry;
     use crate::registry::rules::{EcsRules, small_test_facts};
@@ -1202,20 +1202,17 @@ mod tests {
 
     /// Plays one step of `world`, adding a `Tick` in it when `tick` says so.
     fn play_step(world: &mut World, tick: bool) -> Result<(), EcsError> {
-        let start = world.version().0.saturating_add(1);
-        let step = VersionRange {
-            start: WorldVersion(start),
-            end: WorldVersion(start.saturating_add(2)),
-        };
+        let step = crate::change::VersionRange::after(world.version(), 2);
+        let start = step.start;
         world.open_step(step, next_test_time(world))?;
-        world.enter_node(WorldVersion(start.saturating_add(1)))?;
+        world.enter_node(start.next())?;
         if tick {
             let event = world
                 .types()
                 .events()
                 .key_of::<Tick>()
                 .ok_or(EcsError::UnknownType)?;
-            world.add_event(event, &Tick(start))?;
+            world.add_event(event, &Tick(start.0))?;
         }
         world.written_in(step, &NodeSet::with_capacity(0));
         Ok(())

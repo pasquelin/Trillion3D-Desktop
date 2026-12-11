@@ -454,17 +454,24 @@ pub(crate) fn force_key(
 
 #[cfg(test)]
 mod tests {
-    use t3dd_settings::choice_value;
-
     use super::*;
 
     #[test]
     fn each_refusal_lists_what_its_row_takes() {
         let variants = <PathForceChoice as Reflected>::TYPE_DESC.variants;
-        let values: Vec<PathForceChoice> = (0..variants.len())
-            .filter_map(|rank| PathForceChoice::from_value(&choice_value(rank)).ok())
+        // Each rank gives a choice, the one the reflection names at that rank: red if the derive
+        // skips a rank, or reads them in another order than their names.
+        let values: Vec<PathForceChoice> = variants
+            .iter()
+            .enumerate()
+            .map(|(rank, variant)| {
+                let Some(value) = PathForceChoice::from_rank(rank) else {
+                    panic!("no choice of rank {rank}");
+                };
+                assert_eq!(value.as_str(), variant.name, "{rank}");
+                value
+            })
             .collect();
-        assert_eq!(values.len(), variants.len());
         for technique in path_force_keys() {
             let row = technique.row();
             let mut taken: Vec<&str> = values
