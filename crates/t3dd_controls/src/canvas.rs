@@ -300,6 +300,30 @@ impl Canvas {
         inside.then(|| self.pixels[y as usize * self.width as usize + x as usize])
     }
 
+    /// The rows the clip lets a drawing land on: its top, and the row past its bottom.
+    pub(crate) fn clip_rows(&self) -> (i64, i64) {
+        (self.clip.top, self.clip.bottom)
+    }
+
+    /// Copies the pixels of the row `from` onto the row `to`, from `x` for `width` pixels, cut to
+    /// the clip; nothing when either row is outside it. A row already drawn, drawn again lower or
+    /// higher in one copy within the storage. No allocation.
+    pub(crate) fn copy_row(&mut self, from: i64, to: i64, x: i64, width: i64) {
+        let clip = self.clip;
+        let left = x.max(clip.left);
+        let right = x.saturating_add(width).min(clip.right);
+        let rows = clip.top..clip.bottom;
+        if !rows.contains(&from) || !rows.contains(&to) || left >= right {
+            return;
+        }
+        // Inside the clip, within the image: rows, columns and their places are counts a usize
+        // holds.
+        let row = |y: i64| y as usize * self.width as usize;
+        let (left, right) = (left as usize, right as usize);
+        self.pixels
+            .copy_within(row(from) + left..row(from) + right, row(to) + left);
+    }
+
     /// The pixels of the row `y` from `x` for `width` pixels, cut to the clip: where the part
     /// kept starts, and its pixels; none when nothing of it is inside.
     #[inline]
@@ -456,6 +480,41 @@ mod tests {
     use crate::widgets::test_kit::{canvas as sized_canvas, filled_canvas};
 
     const RED: Pixel = rgb(255, 0, 0);
+
+    /// A row copied lands on its row within the clip only, the rest of the image as it was, and
+    /// allocates nothing.
+    #[test]
+    fn a_row_copied_lands_within_the_clip_and_allocates_nothing() {
+        let mut image = filled_canvas(6, 4, RED);
+        if let Some((_, line)) = image.span_mut(1, 0, 6) {
+            for (x, pixel) in (0u8..).zip(line.iter_mut()) {
+                *pixel = rgb(x, 1, 2);
+            }
+        }
+        let before = image.clip_to((1, 0, 4, 3));
+        assert_eq!(image.clip_rows(), (0, 3));
+        let counted = allocation_counter::measure(|| {
+            image.copy_row(1, 2, 0, 6);
+            image.copy_row(1, 3, 0, 6);
+        });
+        image.restore(before);
+        assert_eq!(counted.count_total, 0);
+        let row = |y: i64| (0..6).map(|x| image.pixel(x, y)).collect::<Vec<_>>();
+        let copied = [
+            RED,
+            rgb(1, 1, 2),
+            rgb(2, 1, 2),
+            rgb(3, 1, 2),
+            rgb(4, 1, 2),
+            RED,
+        ];
+        assert_eq!(
+            row(2),
+            copied.map(Some).to_vec(),
+            "the columns 1 to 4 alone"
+        );
+        assert_eq!(row(3), [Some(RED); 6].to_vec(), "a row outside the clip");
+    }
 
     #[test]
     fn rows_taken_around_a_hole_leave_it_and_allocate_nothing() {

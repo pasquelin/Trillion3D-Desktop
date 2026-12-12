@@ -27,7 +27,7 @@ use super::{EmptyState, Look, Rect};
 use crate::canvas::{Canvas, Pixel, mix, rgb};
 use crate::icons::Icon;
 // The middle of a pixel lies half a pixel from its start.
-use crate::numbers::{HALF_WIDE, HALVES_U16, TWICE};
+use crate::numbers::{HALF_WIDE, HALVES_U16, TWICE, TWICE_USIZE};
 use crate::text::Text;
 
 /// Fixed (format): the bytes of a pixel of an image received: red, green, blue, alpha.
@@ -425,10 +425,15 @@ impl ImagePane {
         }
     }
 
-    /// Copies the image scaled before to `shown`, each pixel the nearest of it: a copy only, while
-    /// the size moves. No allocation, and no division by pixel: along a row, the column of the
-    /// image steps by the whole and the rest of the ratio of the two widths (an integer
-    /// differential analyser), the same column as the division would give.
+    /// Copies the image scaled before to `shown`, each pixel the one under its centre, as a
+    /// scaling kept sharp takes it ([`TapTable::lay`]): the column of the pixel `x` of `width`
+    /// pixels shown, from an image `from` wide, is `⌊(2x + 1)·from / (2·width)⌋`, and the row the
+    /// same way. A copy only, while the size moves. No allocation, and no division by pixel: along
+    /// a row, the column steps by the whole and the rest of `2·from` over `2·width` (an integer
+    /// differential analyser), the same column as the division gives; a row of the same width as
+    /// the image is copied whole; a row of the image repeated down is copied from the row drawn
+    /// just above it; the rows the clip hides are not computed. A place too large to count skips
+    /// its row.
     fn copy_nearest(&self, canvas: &mut Canvas, shown: Rect) {
         let (Ok(from_w), Ok(from_h), Ok(to_w), Ok(to_h)) = (
             usize::try_from(self.scaled.width()),
@@ -438,14 +443,45 @@ impl ImagePane {
         ) else {
             return;
         };
+        let (Some(base_w), Some(base_h), Some(step)) = (
+            to_w.checked_mul(TWICE_USIZE),
+            to_h.checked_mul(TWICE_USIZE),
+            from_w.checked_mul(TWICE_USIZE),
+        ) else {
+            return;
+        };
         if from_w == 0 || from_h == 0 || to_w == 0 || to_h == 0 {
             return;
         }
-        let (whole, part) = (from_w / to_w, from_w % to_w);
+        let (whole, part) = (step / base_w, step % base_w);
+        // The place of the centre of the pixel `at` of `to` shown, over a base of twice `to`.
+        let centre = |at: usize, from: usize| {
+            at.checked_mul(TWICE_USIZE)?
+                .checked_add(1)?
+                .checked_mul(from)
+        };
+        // The rows the clip shows, and no other.
+        let (top, bottom) = canvas.clip_rows();
+        let first = usize::try_from(top.saturating_sub(shown.y)).unwrap_or(0);
+        let past = usize::try_from(bottom.saturating_sub(shown.y))
+            .unwrap_or(0)
+            .min(to_h);
         let pixels = self.scaled.pixels();
-        for (y, at_y) in (0..to_h).zip(shown.y..) {
-            // `y` is below the height shown, so the row is below the image's height.
-            let start = y * from_h / to_h * from_w;
+        // The row of the image the row drawn last took, and where it was drawn.
+        let mut drawn: Option<(usize, i64)> = None;
+        // The first row computed lies at the top of the clip, or of the image shown if lower.
+        for (y, at_y) in (first..past).zip(shown.y.max(top)..) {
+            let Some(row) = centre(y, from_h).map(|place| place / base_h) else {
+                continue;
+            };
+            if let Some((_, above)) = drawn.filter(|(taken, _)| *taken == row) {
+                canvas.copy_row(above, at_y, shown.x, shown.w);
+                drawn = Some((row, at_y));
+                continue;
+            }
+            let Some(start) = row.checked_mul(from_w) else {
+                continue;
+            };
             let Some(source) = pixels.get(start..start + from_w) else {
                 continue;
             };
@@ -453,19 +489,32 @@ impl ImagePane {
                 continue;
             };
             // The clip keeps `left` at or after `shown.x`: the pixels of the row it skips.
-            let skipped = usize::try_from(left - shown.x).unwrap_or(0) * from_w;
-            let (mut column, mut rest) = (skipped / to_w, skipped % to_w);
-            for pixel in line {
-                if let Some(kept) = source.get(column) {
-                    *pixel = *kept;
+            let skipped = usize::try_from(left - shown.x).unwrap_or(0);
+            if from_w == to_w {
+                // The same width, only the height moves: the row is a plain copy.
+                if let Some(kept) = source.get(skipped..skipped + line.len()) {
+                    line.copy_from_slice(kept);
                 }
-                column += whole;
-                rest += part;
-                if rest >= to_w {
-                    rest -= to_w;
-                    column += 1;
+            } else {
+                let Some(place) = centre(skipped, from_w) else {
+                    continue;
+                };
+                let (mut column, mut rest) = (place / base_w, place % base_w);
+                for pixel in line {
+                    if let Some(kept) = source.get(column) {
+                        *pixel = *kept;
+                    }
+                    // `rest` and `part` are below the base: neither the sum nor the test overflows.
+                    if rest >= base_w - part {
+                        rest -= base_w - part;
+                        column += whole + 1;
+                    } else {
+                        rest += part;
+                        column += whole;
+                    }
                 }
             }
+            drawn = Some((row, at_y));
         }
     }
 
@@ -800,45 +849,91 @@ mod tests {
     }
 
     /// The copy made while the size moves takes, for each pixel, the pixel of the image scaled
-    /// before that the division of its place by the ratio of the sizes gives, the row cut on its
-    /// left by the clip included: the stepping along a row never drifts from it.
+    /// before under its centre, as the division `⌊(2x + 1)·from / (2·to)⌋` gives it across and
+    /// down: rows of the same width as the image, rows repeated down, and the image cut by a clip
+    /// on its left, on its right, on its top and its bottom, or not cut; nothing outside the
+    /// clip. The stepping along a row never drifts from the division.
     #[test]
-    fn a_copy_while_the_size_moves_takes_the_nearest_pixel_of_each() {
-        let (text, look) = (text(1.0), look(1.0));
-        let (width, height) = (37usize, 23usize);
+    fn a_copy_while_the_size_moves_takes_the_pixel_under_the_centre_of_each() {
+        let (width, height) = (37i64, 23i64);
         let image: Vec<u8> = (0..height)
             .flat_map(|y| (0..width).map(move |x| (x, y)))
             .flat_map(|(x, y)| [(x * 7) as u8, (y * 11) as u8, 3, 255])
             .collect();
         let mut pane = ImagePane::new();
-        assert_eq!(pane.show((37, 23), &image), Ok(()));
-        let mut canvas = filled_canvas(160, 90, rgb(0, 0, 0));
-        pane.draw(
-            &mut canvas,
-            (&text, &look),
-            Rect::new(0, 0, 37, 23),
-            (Icon::Cube, ""),
-        );
+        assert_eq!(pane.show((width as u32, height as u32), &image), Ok(()));
+        pane.prepare(&look(1.0), Rect::new(0, 0, width, height));
         let scaled = pane.scaled.pixels().to_vec();
-        for (to_w, to_h) in [(100, 60), (20, 9), (37, 23), (74, 5), (1, 1), (150, 3)] {
-            let mut canvas = filled_canvas(160, 90, rgb(0, 0, 0));
+        let nearest = |at: i64, from: i64, to: i64| (2 * at + 1) * from / (2 * to);
+        for (to_w, to_h) in [
+            (100, 60),
+            (20, 9),
+            (37, 23),
+            (37, 50),
+            (37, 10),
+            (74, 5),
+            (1, 1),
+            (150, 3),
+        ] {
             let shown = Rect::new(5, 4, to_w, to_h);
-            let before = canvas.clip_to((13, 0, 160, 90));
-            pane.copy_nearest(&mut canvas, shown);
-            canvas.restore(before);
-            for y in 0..to_h {
-                for x in 0..to_w {
-                    let painted = canvas.pixel(shown.x + x, shown.y + y);
-                    let wanted = if shown.x + x < 13 {
-                        rgb(0, 0, 0)
-                    } else {
-                        let (column, row) = (x * 37 / to_w, y * 23 / to_h);
-                        scaled[usize::try_from(row * 37 + column).unwrap_or(0)]
-                    };
-                    assert_eq!(painted, Some(wanted), "{to_w}×{to_h} at {x}, {y}");
+            let clips = [
+                (0, 0, 160, 90),
+                (13, 0, 160, 90),
+                (0, 0, shown.x + to_w / 2, 90),
+                (0, shown.y + to_h / 3, 160, to_h / 3 + 1),
+            ];
+            for clip in clips {
+                let mut canvas = filled_canvas(160, 90, rgb(0, 0, 0));
+                let before = canvas.clip_to(clip);
+                pane.copy_nearest(&mut canvas, shown);
+                canvas.restore(before);
+                let inside = |x: i64, y: i64| {
+                    (clip.0..clip.0 + clip.2).contains(&x) && (clip.1..clip.1 + clip.3).contains(&y)
+                };
+                for y in 0..to_h {
+                    for x in 0..to_w {
+                        let (at_x, at_y) = (shown.x + x, shown.y + y);
+                        let wanted = if inside(at_x, at_y) {
+                            let (column, row) = (nearest(x, width, to_w), nearest(y, height, to_h));
+                            scaled[usize::try_from(row * width + column).unwrap_or(0)]
+                        } else {
+                            rgb(0, 0, 0)
+                        };
+                        assert_eq!(
+                            canvas.pixel(at_x, at_y),
+                            Some(wanted),
+                            "{to_w}×{to_h} in {clip:?} at {x}, {y}"
+                        );
+                    }
                 }
             }
         }
+    }
+
+    /// While the size moves, a drawing that copies the image scaled before allocates nothing.
+    #[test]
+    fn a_copy_while_the_size_moves_allocates_nothing() {
+        let (text, look) = (text(1.0), look(1.0));
+        let mut pane = ImagePane::new();
+        assert_eq!(
+            pane.show((64, 48), &plain(64, 48, [30, 60, 90, 255])),
+            Ok(())
+        );
+        let mut canvas = filled_canvas(200, 150, rgb(0, 0, 0));
+        pane.prepare(&look, Rect::new(0, 0, 64, 48));
+        pane.draw(
+            &mut canvas,
+            (&text, &look),
+            Rect::new(0, 0, 64, 48),
+            (Icon::Cube, ""),
+        );
+        let moved = Rect::new(0, 0, 150, 120);
+        let counted = allocation_counter::measure(|| {
+            pane.draw(&mut canvas, (&text, &look), moved, (Icon::Cube, ""));
+        });
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert!(pane.stale(&look, moved), "a copy, to be drawn again");
+        assert_eq!(pane.scalings, 1, "no scaling while the size moves");
     }
 
     /// While the size of the pane moves, the image is only copied from its scaling before, never

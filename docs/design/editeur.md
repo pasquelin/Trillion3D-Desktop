@@ -2058,7 +2058,7 @@ recevant une image des mêmes côtés : prouvé par des essais.
   les bords nets dont une image d'essai est faite ; le triangle n'en fait aucune et garde la moyenne.
 
 **6. Les essais**, chacun vu rouge avec sa faute posée, puis vert (`cargo test -p t3dd_controls`,
-469 verts et 2 ignorés à la reprise du lot) :
+471 verts et 2 ignorés après le tour 1 de la reprise du lot) :
 
 | Essai | Fichier | La faute qu'il voit (posée, vue rouge) |
 |---|---|---|
@@ -2079,7 +2079,9 @@ recevant une image des mêmes côtés : prouvé par des essais.
 | `a_pane_unchanged_is_not_drawn_again_and_a_new_image_allocates_nothing` | `image_pane.rs` | une image neuve des mêmes côtés ne rend pas le volet à redessiner ; l'image copiée dans une mémoire neuve (une allocation) |
 | `an_image_prepared_is_only_copied_when_drawn` | `image_pane.rs` | `prepare` qui ne met rien à l'échelle |
 | `while_the_size_moves_the_image_is_copied_and_scaled_once_at_rest` | `image_pane.rs` | chaque taille d'un redimensionnement mise à l'échelle |
-| `a_copy_while_the_size_moves_takes_the_nearest_pixel_of_each` | `image_pane.rs` | la copie d'une ligne coupée à gauche par la découpe qui repart de la première colonne de l'image |
+| `a_copy_while_the_size_moves_takes_the_pixel_under_the_centre_of_each` | `image_pane.rs` | le pixel pris au coin au lieu du centre ; une ligne répétée recopiée à moitié ; la première ligne montrée par la découpe sautée ; une ligne de même largeur que l'image qui oublie les pixels coupés à gauche (huit tailles, dont trois de la largeur de l'image, sans découpe et coupées à gauche, à droite, en haut et en bas) |
+| `a_copy_while_the_size_moves_allocates_nothing` | `image_pane.rs` | une copie de l'image faite pendant le redimensionnement |
+| `a_row_copied_lands_within_the_clip_and_allocates_nothing` | `canvas.rs` | une ligne recopiée hors de la découpe |
 | `every_value_is_kept_in_places_joined_two_by_two` | `count_curve.rs` | une réunion qui ne double pas les valeurs d'une place (la place d'après une réunion ne garde qu'une valeur) |
 | `an_old_peak_stays_after_many_joinings` | `count_curve.rs` | une réunion qui ne garde que la plus haute de la seconde place |
 | `the_curve_follows_the_newest_value` | `count_curve.rs` | la plus neuve posée au début de la boîte |
@@ -2190,15 +2192,28 @@ amendement 1 (dit par la conformité, porté par l'agent qui conduit) : il est d
 17 gardés à leur place, après celui-ci ; aucun composant de L3 ni de L2b n'est réécrit ici : ce lot
 n'emploie ni `Slider`, ni `SliderField`, ni les mots d'une ligne de propriété). Le numéro 15 relu libre
 sur toutes les branches (14 sur `lot/doublons-28-petits`, 16 et 17 sur `develop`). **La copie faite
-pendant un redimensionnement ne divise plus par pixel** : le long d'une ligne, la colonne de l'image
-avance du quotient et du reste du rapport des deux largeurs (un analyseur différentiel en entiers, la
-méthode des tracés de lignes à pas entiers : une addition et, quand le reste déborde, un pas de plus ;
-« Digital differential analyzer (graphics algorithm) », Wikipédia, lu le 2026-12-12), la même colonne
-que la division donnerait, une seule division par ligne ; une division de 64 bits par pixel coûtait de
-l'ordre de dix millions de divisions par image pour un volet de tout un écran de 4 112 × 2 658 pixels.
-Essai `a_copy_while_the_size_moves_takes_the_nearest_pixel_of_each` (chaque pixel égal à celui que
-donne la division, six tailles, la ligne coupée à gauche par la découpe ; rouge quand le reste de la
-première colonne coupée est oublié).
+pendant un redimensionnement** (relue au tour 1 de la reprise) :
+- **chaque pixel est celui sous son centre**, comme la mise à l'échelle nette le prend
+  (`TapTable::lay`) : la colonne du pixel `x` de `largeur` montrés, depuis une image large de `l`,
+  vaut `⌊(2x + 1)·l / (2·largeur)⌋`, et la ligne de même ; l'image ne saute plus d'un demi-pixel
+  quand la mise à l'échelle nette arrive au repos (décision de l'agent qui conduit) ;
+- **aucune division par pixel** : le long d'une ligne, la colonne avance du quotient et du reste de
+  `2·l` sur la base `2·largeur` (un analyseur différentiel en entiers, la méthode des tracés à pas
+  entiers : une addition et, quand le reste déborde, un pas de plus ; « Digital differential analyzer
+  (graphics algorithm) », Wikipédia, lu le 2026-12-12), la même colonne que la division, une seule
+  division par ligne (une division de 64 bits par pixel en coûtait de l'ordre de dix millions par image
+  pour un volet de tout un écran de 4 112 × 2 658 pixels) ; une ligne aussi large que l'image est
+  copiée d'un bloc ;
+- **une ligne de l'image répétée en hauteur est recopiée** de la ligne peinte juste au-dessus, d'une
+  copie dans la mémoire de la toile (`Canvas::copy_row`, ouvert à la crate dans `canvas.rs`, sans
+  allocation), sans refaire le pas ;
+- **les lignes que cache la découpe ne sont pas calculées** : la boucle part de la première ligne
+  montrée et s'arrête à la dernière (`Canvas::clip_rows`) ;
+- une place trop grande pour se compter (`checked_mul`) saute sa ligne.
+
+Essais `a_copy_while_the_size_moves_takes_the_pixel_under_the_centre_of_each`,
+`a_copy_while_the_size_moves_allocates_nothing` et `a_row_copied_lands_within_the_clip_and_allocates_nothing`
+(au point 6, chacun vu rouge avec sa faute posée).
 
 **8. Ce que cet amendement touche.** Le §3.5 gagne trois composants à sa liste (`PaneSplit`, `ImagePane`,
 `CountCurve`) ; le §9 gagne les cinq lignes du point 4 ; la ligne `composants-calibreur` du §14.2 garde
