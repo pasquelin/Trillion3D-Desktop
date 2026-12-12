@@ -202,7 +202,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   version optimisée se jouent par le profil `test-optimized`, qui garde les assertions ; jamais
   dans le livré, l'option n'étant demandée que par une déclaration de `[dev-dependencies]`
   (décision du mainteneur du 2026-12-12, par questionnaire : « Oui, comme Unreal » ; `core.md`
-  amendement 66 point 7 ; décision du mainteneur du 2026-12-12, par questionnaire : « Resserrer à
+  amendement 69 point 7 ; décision du mainteneur du 2026-12-12, par questionnaire : « Resserrer à
   la seule durée » et « Corriger la phrase »). Toute autre exception se demande par un amendement qui dit pourquoi les
   deux barrières ne peuvent pas tenir.
 

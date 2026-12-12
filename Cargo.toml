@@ -397,7 +397,7 @@ debug-assertions = false
 # checked to build by the step `test-optimized` of tools/check.sh. The code of `release`, with
 # the debug assertions and the overflow checks of `dev`: the aids of the tests sit behind the
 # debug assertions (docs/regles/07-conventions-rust.md, the test aids shared between crates), so
-# `--release` cannot build the tests that take them (core.md amendment 66 point 9 (a)). No
+# `--release` cannot build the tests that take them (core.md amendment 69 point 9 (a)). No
 # link-time optimisation and the codegen units of Cargo's default: a check of tests, not a
 # shipped program, built in a fraction of the time. `panic = "unwind"` as the test harness needs
 # it, the programs a test runs included; the symbols kept, so a failure names its functions.

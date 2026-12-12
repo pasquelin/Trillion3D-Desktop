@@ -1,5 +1,5 @@
 //! The aids of the tests behind the barrier of the debug assertions: everything [`super`] gives
-//! but the bound of a wait, which it holds itself (core.md amendment 66 point 7).
+//! but the bound of a wait, which it holds itself (core.md amendment 69 point 7).
 
 #[cfg(test)]
 use core::fmt::Debug;
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 /// The outcome of a test, or of a step of one that gives a value: a failure says what went
 /// wrong. Generic for that value alone, `()` by default: an alias makes no code (no
-/// monomorphisation), so it costs nothing to the crates that name it (core.md amendment 66).
+/// monomorphisation), so it costs nothing to the crates that name it (core.md amendment 69).
 pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// The next number of the generator of the kind xorshift held in `state`: enough to scatter the
@@ -33,7 +33,7 @@ static FOLDERS: AtomicU64 = AtomicU64::new(0);
 const NAME_TRIES: u32 = 64;
 
 /// A folder of a test, its own, removed with what it holds when the test ends, failed or not. The
-/// one writing of the folder of a test of every crate (core.md amendment 66): a tool without a
+/// one writing of the folder of a test of every crate (core.md amendment 69): a tool without a
 /// dependency on the engine (`tools/conformity`) keeps its own.
 #[must_use = "the folder is removed when the value goes"]
 pub struct TestFolder(PathBuf);

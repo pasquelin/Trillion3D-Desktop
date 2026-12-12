@@ -390,7 +390,7 @@ step() {
         test-optimized)
             # The tests of every crate built in an optimised build with the debug assertions,
             # behind which the test aids sit (`[profile.test-optimized]` of Cargo.toml): the
-            # build `cargo test --profile test-optimized` runs (core.md amendment 66 point 9 (a)).
+            # build `cargo test --profile test-optimized` runs (core.md amendment 69 point 9 (a)).
             description="the tests of the workspace compile in the optimised profile with the debug assertions (test-optimized)"
             set -- cargo check --workspace --tests --profile test-optimized ;;
         build-time-tool)

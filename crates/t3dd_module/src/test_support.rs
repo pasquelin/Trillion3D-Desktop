@@ -3,7 +3,7 @@
 //! shared between crates): the values of a host of the tests, the entry of the generated list of
 //! a module, the types the modules of a host declare, and the preparation of its modules, each
 //! written once; and the threads of their own of the modules of a host of the tests (core.md amendment
-//! 66).
+//! 69).
 
 use core::num::NonZeroUsize;
 use std::sync::Arc;

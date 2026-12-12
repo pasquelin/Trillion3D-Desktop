@@ -31,7 +31,7 @@ pub mod noise;
 mod panic_text;
 mod rate;
 // The aids the tests share: the bound of a wait with the option alone, the others behind the
-// debug assertions too (core.md amendment 66 point 7).
+// debug assertions too (core.md amendment 69 point 7).
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 mod text;

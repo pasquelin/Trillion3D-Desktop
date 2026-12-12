@@ -1,6 +1,6 @@
 //! What the tests of this crate and of the programs built on the facade share, and nothing the
 //! crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
-//! crates; docs/design/core.md amendment 66): the launch of a host of a test, its project and the
+//! crates; docs/design/core.md amendment 69): the launch of a host of a test, its project and the
 //! three folders of the user given as facts, so that nothing of the person running the tests is
 //! read or written. The folder itself, removed at the end of the test, is the caller's
 //! (`t3dd_base::test_support::TestFolder`).

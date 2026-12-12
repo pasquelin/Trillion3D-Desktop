@@ -1,6 +1,6 @@
 //! What the tests share, and nothing the crate ships (docs/regles/07-conventions-rust.md, the
 //! section on the test aids shared between crates; docs/design/core.md amendment 39 point 5 and
-//! amendment 66): for the tests of every crate, the outcome of a test ([`Outcome`]), a generator
+//! amendment 69): for the tests of every crate, the outcome of a test ([`Outcome`]), a generator
 //! of scattered numbers, the same on every machine ([`Draws`]), the one wait for a fact, the list
 //! of the Rust files of a folder, which the tests that read a crate's source walk, the check of a
 //! crate's list of error codes, what a program of the system prints, a file written with its
@@ -9,12 +9,12 @@
 //!
 //! The module is opened by the option `test-support`; one aid alone is opened by the option
 //! without the debug assertions, an exception of the rule of the two barriers (core.md amendment
-//! 66 point 7): the bound of a wait of the tests ([`TEST_WAIT_LIMIT`], a constant). The build of
+//! 69 point 7): the bound of a wait of the tests ([`TEST_WAIT_LIMIT`], a constant). The build of
 //! tests without the debug assertions is the profile `bridge-alloc`, which turns them off to
 //! count the allocations: the tests of `t3dd_gpu_metal` it builds take the bound of a wait there.
 //! The option is asked only by a `[dev-dependencies]`, so no shipped build holds it. Every other
 //! aid stays behind the debug assertions (`aids`): the tests run in an optimised build by the
-//! profile that keeps them, `cargo test --profile test-optimized` (core.md amendment 66 point 9
+//! profile that keeps them, `cargo test --profile test-optimized` (core.md amendment 69 point 9
 //! (a)).
 
 /// Fixed (structure): the bound of a wait of a test for something that must come, a lot, a
