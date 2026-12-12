@@ -1851,7 +1851,8 @@ pub(super) mod tests {
     };
     use crate::queue::{Band, Shelf, TaskRef};
 
-    use crate::participant::test_waits::{POLL, until};
+    use crate::participant::test_waits::until;
+    use crate::test_support::TEST_POLL;
     /// Fixed (test): the bound of a wait for a worker at `idle` — a task of service it plays, a search it
     /// makes —, which a loaded machine keeps off the cores past `LIMIT`: measured at 97 s at
     /// worst under 24 loops of `yes` (load 131 to 140, ten runs of
@@ -1911,7 +1912,7 @@ pub(super) mod tests {
     /// hanging, and a test that holds one worker while it waits for another at `idle` never sees
     /// the hold end first.
     pub(crate) fn hold_at_point(ask: &AtomicBool, held: &AtomicBool) {
-        let _ = t3dd_base::test_support::until_within(IDLE_TASK_BOUND, POLL, &mut || {
+        let _ = t3dd_base::test_support::until_within(IDLE_TASK_BOUND, TEST_POLL, &mut || {
             let asked = ask.load(Ordering::Acquire);
             held.store(asked, Ordering::Release);
             !asked
@@ -3586,12 +3587,13 @@ mod waited_tests {
     use crate::counters::Counter;
     use crate::fixed::TaskTraits;
     use crate::job::{JobHandle, JobTraits, SteppedJob, SteppedJobState};
-    use crate::participant::test_waits::{POLL, until};
+    use crate::participant::test_waits::until;
     use crate::participant::{
         Count, Family, Occupant, ParticipantSlot, Scheduler, SchedulerConfig, Shared, TaskContext,
         TaskError,
     };
     use crate::queue::{Band, Shelf};
+    use crate::test_support::TEST_POLL;
     use crate::test_support::{WorkerRole, current_worker_role, spawn_command_steps};
     use crate::threads::ThreadKind;
 
@@ -3784,7 +3786,7 @@ mod waited_tests {
     /// Every worker of `scheduler`, of service and waited, comes to sleep: a worker of service
     /// still in its first search, or in the last look of its sleep, would take a waited step in
     /// the window where no waited worker counts free (point 5 (c), test (q)). Parked is not
-    /// enough: a park may return at once (`SlotState::parked`); asleep twice, `POLL` apart, with
+    /// enough: a park may return at once (`SlotState::parked`); asleep twice, `TEST_POLL` apart, with
     /// no sleep nor wake counted between, is.
     fn everyone_asleep(scheduler: &Scheduler) -> bool {
         until(|| {
@@ -3792,7 +3794,7 @@ mod waited_tests {
                 return false;
             }
             let before = rests_counted(scheduler);
-            std::thread::sleep(POLL);
+            std::thread::sleep(TEST_POLL);
             everyone_asleep_now(scheduler) && rests_counted(scheduler) == before
         })
     }
@@ -5497,7 +5499,7 @@ mod waited_tests {
             Box::new(move |_| seen.store(true, Ordering::Release)),
         )?;
         let in_time =
-            t3dd_base::test_support::until_within(BORN_AGAIN_PLAYS_WITHIN, POLL, &mut || {
+            t3dd_base::test_support::until_within(BORN_AGAIN_PLAYS_WITHIN, TEST_POLL, &mut || {
                 played.load(Ordering::Acquire)
             });
         let born_here = slot.occupant() == Occupant::ServiceWorker;

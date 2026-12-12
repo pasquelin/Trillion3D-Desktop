@@ -29,7 +29,7 @@ use l3_common::{
 use released::Released;
 use t3dd_base::{HasErrorCode, NanoDuration};
 use t3dd_tasks::test_support::{
-    AlwaysPanics, BindPanics, IdleBlocks, WorkerRole, current_worker_role,
+    AlwaysPanics, BindPanics, IdleBlocks, WorkerRole, current_worker_role, pumped_until,
 };
 use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, BindError, BlockOutput, CoreOccupancy, Determinism,
@@ -1006,15 +1006,10 @@ fn graph_reinstall_under_load() {
         }
         // Every body replaced is freed — by a task of service, once every cache is clean of
         // it — and never on a frame worker.
-        let started = Instant::now();
-        while DROPPED.load(Ordering::Acquire) < INSTALLS {
-            assert!(harness.me.pump(NanoDuration(10_000)).is_ok());
-            std::thread::sleep(core::time::Duration::from_millis(1));
-            assert!(
-                started.elapsed() < TEST_RUN_LIMIT,
-                "replaced graphs were never freed"
-            );
-        }
+        let freed = pumped_until(&mut harness.me, TEST_RUN_LIMIT, &mut |_| {
+            DROPPED.load(Ordering::Acquire) >= INSTALLS
+        });
+        assert_eq!(freed, Ok(true), "replaced graphs were never freed");
         assert_eq!(DROPPED.load(Ordering::Acquire), INSTALLS);
         assert!(!DROPPED_ON_FRAME_WORKER.load(Ordering::Acquire));
     });
@@ -2733,15 +2728,10 @@ fn service_graph_replaced_between_lots() {
             stop.store(true, Ordering::Release);
         });
         // Every version replaced is freed, by a task of service, never on a frame worker.
-        let started = Instant::now();
-        while SERVICE_DROPPED.load(Ordering::Acquire) < installs {
-            assert!(harness.me.pump(NanoDuration(10_000)).is_ok());
-            std::thread::sleep(Duration::from_millis(1));
-            assert!(
-                started.elapsed() < TEST_RUN_LIMIT,
-                "replaced versions were never freed"
-            );
-        }
+        let freed = pumped_until(&mut harness.me, TEST_RUN_LIMIT, &mut |_| {
+            SERVICE_DROPPED.load(Ordering::Acquire) >= installs
+        });
+        assert_eq!(freed, Ok(true), "replaced versions were never freed");
         assert!(!SERVICE_DROPPED_ON_FRAME.load(Ordering::Acquire));
         assert!(served.load(Ordering::Acquire) > 0);
     });

@@ -9,12 +9,12 @@ mod l5_events;
 mod l5_graphs;
 mod poll;
 mod probe_nudge;
+mod wait;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{HostKind, ModuleName, NanoDuration};
 use t3dd_command::test_support::{TEST_LISTENER, call_now, listen, local_person as source};
@@ -39,6 +39,7 @@ use l5_common::{one_level, registry, start};
 use l5_events::{name_head, payloads};
 use l5_graphs::{install, participant, run_once, run_to_end, slot};
 use t3dd_tasks::test_support::test_config;
+use wait::until;
 
 /// Makes `request` as a person granted every class, without the scope `admin`: a command
 /// of reading declared `admin` by mistake is refused here; the envelope, at once.
@@ -58,11 +59,6 @@ fn given(description: TopologyDescription) -> CpuTopology {
 /// asks; the envelope, at once.
 fn call_admin(registry: &Registry, request: CallRequest<'_>) -> Box<Envelope> {
     call_now(registry, &mut source(true), request)
-}
-
-/// Waits until `done`, at most `TEST_WAIT_LIMIT` (`poll`): whether it came.
-fn until(done: impl FnMut() -> bool) -> bool {
-    poll::until_within(TEST_WAIT_LIMIT, done)
 }
 
 /// The shared nudge (`probe_nudge`), waiting under the bound of this file.

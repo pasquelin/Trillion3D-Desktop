@@ -239,6 +239,11 @@ impl CompletionPort for KeptRuns {
     }
 }
 
+/// Fixed (test): the pause between two looks of a wait of the tests of the scheduler, those of
+/// the crate (`until`, the hold of a worker) and those of its test programs (`tests/poll`): the
+/// test leaves the cores to what it waits for. Written once (ordonnanceur.md amendment 66).
+pub const TEST_POLL: core::time::Duration = core::time::Duration::from_millis(1);
+
 /// Fixed (test): the budget of one pump of the thread of a test that waits ([`pumped_until`]):
 /// past it, the thread looks again at what it waits for.
 const WAIT_PUMP: NanoDuration = NanoDuration(1_000_000);

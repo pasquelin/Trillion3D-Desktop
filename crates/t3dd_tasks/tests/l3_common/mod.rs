@@ -19,10 +19,7 @@ use t3dd_tasks::{
 };
 use t3dd_topology::CpuTopology;
 
-/// Runs `body` on a thread of its own, and fails if it does not end within `TEST_RUN_LIMIT`.
-pub fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
-    crate::bound::within_limit(body)
-}
+pub use crate::bound::within;
 
 pub use t3dd_topology::test_support::one_level_machine as one_level;
 
