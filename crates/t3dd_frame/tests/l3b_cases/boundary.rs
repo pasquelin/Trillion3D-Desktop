@@ -216,9 +216,8 @@ impl Bench {
             .unwrap_or_else(|| panic!("no answer to {invocation}"))
     }
 
-    /// The answer to `invocation`, among those the boundary gave back, if it gave one: those
-    /// taken before for another call first, then the outbound queue, the answers to other
-    /// calls kept for their turn, whatever order the workers of node 2 put them out in.
+    /// The answer to `invocation`, among those the boundary gave back, if it gave one, whatever
+    /// order they came out in: the answers to other calls met on the way are kept for their turn.
     fn answer_if_any(&mut self, invocation: InvocationId) -> Option<Box<Envelope>> {
         if let Some(at) = self
             .answers
