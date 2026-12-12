@@ -636,6 +636,9 @@ pub(crate) struct EngineHostLink {
     /// The settings a test wrote in the file of the player, cleared when its link goes.
     #[cfg(test)]
     written_user: Vec<String>,
+    /// Every call sent, but the dry runs, in its order, with its arguments: what a test replays.
+    #[cfg(test)]
+    sent: Vec<(String, String)>,
 }
 
 impl std::fmt::Debug for EngineHostLink {
@@ -673,6 +676,8 @@ impl EngineHostLink {
             written: Vec::new(),
             #[cfg(test)]
             written_user: Vec::new(),
+            #[cfg(test)]
+            sent: Vec::new(),
         })
     }
 
@@ -696,8 +701,31 @@ impl EngineHostLink {
         {
             written.push(named.clone());
         }
+        #[cfg(test)]
+        self.sent.push((name.to_owned(), args.to_owned()));
         self.commands
             .call(&mut self.source, CallRequest::json(name, args))
+    }
+
+    /// Calls `name` with the JSON `args` as a dry run, never waiting: nothing is written, the
+    /// answer says what the call would do (the warning that a stronger level masks the value,
+    /// `docs/design/editeur-reglages.md` §3.4).
+    pub(crate) fn call_dry(&mut self, name: &str, args: &str) -> CallTicket {
+        self.commands
+            .call(&mut self.source, CallRequest::json(name, args).dry_run())
+    }
+
+    /// The answer `envelope` as JSON, read by its registry: what a test reads of a result the
+    /// editor has no type for (`backup.list`).
+    #[cfg(test)]
+    pub(crate) fn json_of(&self, envelope: &Envelope) -> serde_json::Value {
+        envelope.json_value(&self.commands)
+    }
+
+    /// Every call this link sent, but the dry runs, in its order, with its arguments.
+    #[cfg(test)]
+    pub(crate) fn sent(&self) -> &[(String, String)] {
+        &self.sent
     }
 
     /// Lowers the permit of the wake: what comes from now on wakes the loop again. Called before

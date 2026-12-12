@@ -33,6 +33,7 @@ pub(crate) struct SetAttrs {
     pub(crate) domain: Option<LitStr>,
     pub(crate) group: Option<GroupAttr>,
     pub(crate) check: Option<Path>,
+    pub(crate) outweighs: Option<Path>,
 }
 
 /// How the default of a setting is made.
@@ -74,6 +75,7 @@ impl OriginKind {
 /// A source a setting admits a value from, besides its default.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SourceWord {
+    AllProjects,
     Project,
     Platform,
     Scene,
@@ -84,6 +86,7 @@ pub(crate) enum SourceWord {
 impl SourceWord {
     /// Every source that may be written in `sources`, with its name.
     pub(crate) const WORDS: Words<Self> = &[
+        ("all_projects", Self::AllProjects),
         ("project", Self::Project),
         ("platform", Self::Platform),
         ("scene", Self::Scene),
@@ -549,8 +552,10 @@ impl SetAttrs {
                     set_once(&mut read.group, group_value(&meta)?, &meta)
                 } else if meta.path.is_ident("check") {
                     set_once(&mut read.check, meta.value()?.parse()?, &meta)
+                } else if meta.path.is_ident("outweighs") {
+                    set_once(&mut read.outweighs, meta.value()?.parse()?, &meta)
                 } else {
-                    Err(meta.error("a set takes `domain`, `group` and `check`"))
+                    Err(meta.error("a set takes `domain`, `group`, `check` and `outweighs`"))
                 }
             })?;
         }

@@ -21,8 +21,8 @@ use t3dd_settings::fact_names::{
     CPU_ALLOWED_UNITS, CPU_LEVEL_RATIO, CPU_LEVELS, CPU_OCCUPIED_UNITS, CPU_QUOTA, HOST_KIND, OS,
 };
 use t3dd_settings::{
-    CombinationError, FactView, SettingSetDecl, SettingSetValue, SettingType, SettingValue,
-    Settings, SettingsBuilder, SettingsError,
+    CombinationError, FactView, FieldIndex, SettingSetDecl, SettingSetValue, SettingType,
+    SettingValue, Settings, SettingsBuilder, SettingsError,
 };
 use t3dd_topology::{
     CpuTopology, LevelDescription, LevelLabel, Placement, SystemKind, ThermalLevel, ThreadClass,
@@ -956,7 +956,7 @@ impl EditorClass {
 /// The settings of the domain `task`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.settings", version = 1, default)]
-#[settings(domain = "task", group = none, check = task_valid)]
+#[settings(domain = "task", group = none, check = task_valid, outweighs = task_outweighs)]
 pub struct TaskSettings {
     /// The workers of the frame family; 0: the calling thread alone.
     #[reflect(range(0..=4095), unit = "count(workers)")]
@@ -1042,7 +1042,8 @@ pub struct TaskSettings {
 
     /// The class of the service family: with slower levels, economy for a host that plays no
     /// image, idle under macOS for one that plays images (TM-1), economy on the other systems;
-    /// standard on one level. Lifted to `task.service_class_floor` when it is below it.
+    /// standard on one level. Lifted to `task.service_class_floor` when it is below it: the write
+    /// then answers `setting.masked`, naming the floor.
     #[setting(default = derived(service_class_setting_rule, reads = ["os", "cpu.levels", "host.kind"]),
               origin = "measure: prep-ordonnanceur A, commit 51bdf39, under foreign load; to be remeasured calm (TM-1)",
               sources = "project, platform", writer = author)]
@@ -1054,7 +1055,7 @@ pub struct TaskSettings {
     /// at least 600 s (the bound of the test) there for a core on a loaded machine, and the
     /// tasks of service with them —; idle, no
     /// floor, elsewhere. Lowered to idle, the class idle reaches the threads again (the
-    /// remeasure of TM-1).
+    /// remeasure of TM-1). Written above the class set, it answers `setting.outweighs`.
     #[setting(default = derived(service_class_floor_setting_rule, reads = ["os"]),
               origin = "reasoning: the quality of service background of the systems of Apple stays mostly on the efficiency cores (The Eclectic Light Company, What is Quality of Service, 2025) and has no scheduling guarantees (jmmv, Darwin's QoS service classes and performance, 2019; Bazel then took utility); under load, system resources may be reallocated away from the lower priority work (Apple, Energy Efficiency Guide, Prioritize Work with Quality of Service Classes); threads of low priority waited from a minute to never (Mozilla bug 1883040), and four workers of service at background waited at least 600 s (the bound of the test) on the machine of measure; the schedulers of Linux and Windows give the lowest class its share",
               sources = "project, platform", writer = author)]
@@ -1322,6 +1323,24 @@ fn task_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
         whole(TaskSettings::SERVICE_WORKERS.field),
         participants,
     )
+}
+
+/// Which setting `task.*` acts in place of the value of `field` (REG-14,
+/// `docs/design/reglages.md`, amendment 45): `task.service_class_floor` for a
+/// `task.service_class` below it, which the scheduler lifts to the floor (`lifted_to_floor`,
+/// the one rule, amendment 64); nothing for any other field, nor for a class at or above its
+/// floor.
+fn task_outweighs(set: &dyn SettingSetValue, field: FieldIndex) -> Option<FieldIndex> {
+    let (class, floor) = (
+        TaskSettings::SERVICE_CLASS.field,
+        TaskSettings::SERVICE_CLASS_FLOOR.field,
+    );
+    if field != class {
+        return None;
+    }
+    let read = |field| ServiceClass::from_value(&set.read(field)).ok();
+    let (written, lowest) = (read(class)?.class(), read(floor)?.class());
+    (lifted_to_floor(written, lowest) != written).then_some(floor)
 }
 
 /// The combinations of the settings `task.*` (REG-6), written once: the check of the set in
@@ -2930,6 +2949,53 @@ mod tests {
         assert_eq!(
             lifted(ServiceClass::Economy, ServiceClass::Prompt),
             Some(ThreadClass::Prompt)
+        );
+    }
+
+    /// The floor outweighs a class of service below it, and only then (`reglages.md`
+    /// amendment 45): `idle` under `economy` names the floor; a class at or above it, the floor
+    /// itself and any other field name nothing. Fault seen failing: the rule that named the floor
+    /// for a class equal to it.
+    #[test]
+    fn the_floor_outweighs_a_class_below_it() {
+        let outweighed = |class: ServiceClass, floor: ServiceClass, field: FieldIndex| {
+            let set = TaskSettings {
+                service_class: class,
+                service_class_floor: floor,
+                ..TaskSettings::default()
+            };
+            task_outweighs(&set, field)
+        };
+        let (class, floor) = (
+            TaskSettings::SERVICE_CLASS.field,
+            TaskSettings::SERVICE_CLASS_FLOOR.field,
+        );
+        assert_eq!(
+            outweighed(ServiceClass::Idle, ServiceClass::Economy, class),
+            Some(floor)
+        );
+        assert_eq!(
+            outweighed(ServiceClass::Economy, ServiceClass::Prompt, class),
+            Some(floor)
+        );
+        for (written, lowest) in [
+            (ServiceClass::Economy, ServiceClass::Economy),
+            (ServiceClass::Standard, ServiceClass::Economy),
+            (ServiceClass::Idle, ServiceClass::Idle),
+        ] {
+            assert_eq!(outweighed(written, lowest, class), None, "{written:?}");
+        }
+        assert_eq!(
+            outweighed(ServiceClass::Idle, ServiceClass::Economy, floor),
+            None
+        );
+        assert_eq!(
+            outweighed(
+                ServiceClass::Idle,
+                ServiceClass::Economy,
+                TaskSettings::FRAME_WORKERS.field
+            ),
+            None
         );
     }
 
