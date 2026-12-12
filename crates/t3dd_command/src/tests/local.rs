@@ -460,15 +460,23 @@ fn args_written_in_place_equal_the_canonical_copy() -> Outcome {
         cell: CellCoords::default(),
         title: String::from("menu.quit"),
     };
-    let answer = lent_call(
-        &registry,
-        &mut track,
-        &mut source,
-        &mut answers,
-        CallRequest::lent("gi.kinds.set", &args),
-    )?;
-    assert_eq!(answer.status, Status::Done, "{answer:?}");
-    assert_eq!(source.arguments(&answer), Some(&canonical(&args)?[..]));
+    // At the start of the ring, then past it, the envelope given back between them.
+    for round in 0..3 {
+        let answer = lent_call(
+            &registry,
+            &mut track,
+            &mut source,
+            &mut answers,
+            CallRequest::lent("gi.kinds.set", &args),
+        )?;
+        assert_eq!(answer.status, Status::Done, "{answer:?}");
+        assert_eq!(
+            source.arguments(&answer),
+            Some(&canonical(&args)?[..]),
+            "round {round}"
+        );
+        source.give_back(answer);
+    }
     Ok(())
 }
 
