@@ -174,6 +174,38 @@ type ProjectReading = (
     std::sync::mpsc::Receiver<(String, Result<panels::Project, String>)>,
 );
 
+/// Whether a line of the window of settings named by `editor.settings.open`, not `found` among its
+/// lines, is gone to later: while the schema of the host has not come, or has come and the window
+/// has not made its lines of it yet (`lines`: pending, made again later). Once the lines are made
+/// and it is not there, it is no line.
+fn goes_to_later(found: bool, (pending, stale): (bool, bool)) -> bool {
+    !found && (pending || stale)
+}
+
+/// What the window of settings asks `editor.settings.open` to keep after an event that moved its
+/// page (`pages`: before, after) or its search (`searched`: the words before, after): the page
+/// chosen while nothing is searched, else the words searched; nothing when neither moved. The
+/// words are compared, not their length: « fog » then « fox » is another search.
+fn settings_asked(
+    (before, page): (
+        Option<crate::sample_data::PageId>,
+        Option<crate::sample_data::PageId>,
+    ),
+    (searched_before, searched): (&str, &str),
+) -> Option<command::SettingsOpenArgs> {
+    match (page != before, searched != searched_before) {
+        (true, _) if searched.is_empty() => page.map(|page| command::SettingsOpenArgs {
+            page: Some(crate::config::page_name(page).to_owned()),
+            ..command::SettingsOpenArgs::default()
+        }),
+        (_, true) | (true, _) => Some(command::SettingsOpenArgs {
+            search: Some(searched.to_owned()),
+            ..command::SettingsOpenArgs::default()
+        }),
+        _ => None,
+    }
+}
+
 /// Fixed (structure): the name of the thread that reads the folder of a project asked.
 const PROJECT_READER: &str = "project-reader";
 
@@ -1107,6 +1139,12 @@ struct Running {
     /// line it goes to once the schema of the host came, when it was named before.
     settings_seen: u64,
     config_goto: Option<String>,
+    /// The window of settings opened again: the page and the search of the last ask shown again.
+    settings_replay: bool,
+    /// The words of the search of the window of settings before an event, in a room kept; and
+    /// whether the window asked its own page or search since the last boundary.
+    settings_searched: String,
+    settings_from_itself: bool,
     /// The line of the window of settings whose control is pressed at its opening (`--open`).
     config_press: Option<String>,
     /// What a control opens over the content (a list, a picker), in a window of the system of
@@ -2474,8 +2512,9 @@ impl Running {
                         bounds,
                         None,
                     );
-                    // Shown afresh: what the last ask said, again.
-                    self.settings_seen = self.settings_seen.wrapping_sub(1);
+                    // Shown afresh: the page and the search the last ask said, again (never its
+                    // line, gone to once).
+                    self.settings_replay = true;
                     if let Some(name) = self.config_press.take() {
                         // Kept until the schema of the host came, then pressed again.
                         self.config_press = config.press_when_ready(
@@ -2516,14 +2555,19 @@ impl Running {
             }
             (None, false) => {}
         }
-        self.follow_settings_view();
+        // Asked by the window itself (a page chosen, a search typed): it is in front already.
+        let from_itself = std::mem::take(&mut self.settings_from_itself);
         if std::mem::take(&mut self.session.editor.settings_front)
+            && !from_itself
             && let Some(pane) = self.settings_pane.as_ref()
         {
             bring_front(&pane.window, self.quiet);
         }
         self.follow_language();
         self.follow_schema();
+        // After the lines of the schema of the host are made: a line named before they came is
+        // found among them.
+        self.follow_settings_view();
         self.follow_text_values();
         self.follow_navigation();
         self.follow_look_values();
@@ -2541,7 +2585,8 @@ impl Running {
         let view = &self.session.editor.kept().settings_view;
         let setup = (&self.text, &self.inputs.look);
         let mut shown = false;
-        if view.asked != self.settings_seen {
+        let fresh = view.asked != self.settings_seen;
+        if fresh || std::mem::take(&mut self.settings_replay) {
             self.settings_seen = view.asked;
             if let Some(page) = view.page {
                 config.show_page(page, setup);
@@ -2549,14 +2594,21 @@ impl Running {
             if let Some(words) = &view.search {
                 config.search_for(words, setup);
             }
-            self.config_goto = view.name.clone();
+            if fresh {
+                self.config_goto = view.name.clone();
+            }
             shown = true;
         }
         if let Some(name) = self.config_goto.take() {
-            // Kept for the schema of the host, tried again at each image without painting nor
-            // waking the loop: it is painted once the line is found or the schema came.
-            if !config.go_to(&name, setup, &self.session) && self.session.settings.schema_pending()
-            {
+            // Kept for the schema of the host and until the window made its lines of it again,
+            // tried again at each image without painting nor waking the loop: it is painted once
+            // the line is found, or once the lines of the schema are made and it is not there.
+            let found = config.go_to(&name, setup, &self.session);
+            let lines = (
+                self.session.settings.schema_pending(),
+                config.schema_moved(&self.session),
+            );
+            if goes_to_later(found, lines) {
                 self.config_goto = Some(name);
             } else {
                 shown = true;
@@ -5258,25 +5310,21 @@ impl Running {
             return false;
         };
         let bars = config.bars();
-        let before = (config.page_id(), config.searched().len());
+        // The words searched before the event, in a room kept from one event to the next.
+        let searched = &mut self.settings_searched;
+        searched.clear();
+        searched.push_str(config.searched());
+        let page_before = config.page_id();
         let intent = config.event(event, (&self.text, &self.inputs.look), &self.session);
         // A page chosen in its list, a search typed: the window shows them at once, kept by the
-        // command that opens it on them.
+        // command that opens it on them (one that never brings it to the front: it is there).
         let page = config.page_id();
-        let asked = match (page != before.0, config.searched().len() != before.1) {
-            (true, _) if config.searched().is_empty() => {
-                page.map(|page| command::SettingsOpenArgs {
-                    page: Some(crate::config::page_name(page).to_owned()),
-                    ..command::SettingsOpenArgs::default()
-                })
-            }
-            (_, true) | (true, _) => Some(command::SettingsOpenArgs {
-                search: Some(config.searched().to_owned()),
-                ..command::SettingsOpenArgs::default()
-            }),
-            _ => None,
-        };
+        let asked = settings_asked(
+            (page_before, page),
+            (self.settings_searched.as_str(), config.searched()),
+        );
         if let Some(args) = asked {
+            self.settings_from_itself = true;
             self.send(
                 command::commands::SettingsOpenCommand::REF.name,
                 Box::new(args),
@@ -7942,6 +7990,9 @@ impl App {
             config: None,
             settings_pane: None,
             settings_seen: 0,
+            settings_replay: false,
+            settings_searched: String::new(),
+            settings_from_itself: false,
             config_goto: None,
             config_press: self.options.open.clone(),
             proxy: self.proxy.clone(),
@@ -12835,6 +12886,44 @@ fn api_name(api: ApiPath) -> &'static str {
 mod tests {
     use super::*;
     use t3dd_controls::widgets::test_kit::canvas as test_canvas;
+
+    /// A line of the settings named before the schema of the host came is gone to later: while
+    /// the schema has not come, and once it came while the window has not made its lines of it
+    /// (the window follows what is asked after it made them); found, or not there once the lines
+    /// are made, it is gone to no more.
+    /// A search of the window of settings typed over another of the same length is kept: the
+    /// words are compared, not their length; a page chosen is kept by its name; nothing moved,
+    /// nothing asked.
+    #[test]
+    fn a_search_of_the_settings_of_the_same_length_is_kept() {
+        let general = Some(crate::sample_data::PageId::General);
+        let Some(asked) = settings_asked((general, general), ("fog", "fox")) else {
+            panic!("another search of the same length is asked");
+        };
+        assert_eq!(asked.search.as_deref(), Some("fox"));
+        let shortcuts = Some(crate::sample_data::PageId::Shortcuts);
+        let Some(asked) = settings_asked((general, shortcuts), ("", "")) else {
+            panic!("a page chosen is asked");
+        };
+        assert_eq!(
+            asked.page.as_deref(),
+            Some(crate::config::page_name(
+                crate::sample_data::PageId::Shortcuts
+            ))
+        );
+        assert!(settings_asked((general, general), ("fog", "fog")).is_none());
+    }
+
+    #[test]
+    fn a_line_named_before_the_schema_is_gone_to_once_its_lines_are_made() {
+        assert!(goes_to_later(false, (true, false)), "the schema not come");
+        assert!(
+            goes_to_later(false, (false, true)),
+            "come, its lines not made yet"
+        );
+        assert!(!goes_to_later(false, (false, false)), "no such line");
+        assert!(!goes_to_later(true, (true, true)), "found");
+    }
 
     /// The editor's own bubbles show by default, on macOS as elsewhere, until the engine opens
     /// those of the system (`editor.tooltip.host`, `own`; the answer of the maintainer of
