@@ -158,12 +158,13 @@ impl CountCurve {
             let zero = row_of(0.0, (rect, line), range).round() as i64;
             canvas.fill(rect.x, zero, rect.w, look.edge, look.border);
         }
+        // Every place of the ring read is written first in this drawing: what it held is let be.
+        let thick_line = line.max(1);
         let mut spans = std::mem::take(&mut self.spans);
-        spans.clear();
-        spans.resize(line.max(1) as usize, (0, 0));
+        spans.resize(thick_line as usize, (0, 0));
         let mut thick = Thick {
             spans: &mut spans,
-            line: line.max(1),
+            line: thick_line,
             first: None,
             last: 0,
         };

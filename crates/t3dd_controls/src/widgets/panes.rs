@@ -363,10 +363,11 @@ impl PaneSplit {
             };
             let spec = Self::spec(edge, look, rect);
             let boundary = (edge.along(rect).0 + self.first(edge, look, rect)) as f64;
-            let held_before = self.sashes[edge.index()].holds();
-            let intent = self.sashes[edge.index()].event(event, look, (hit, &spec), boundary);
-            if !held_before && self.sashes[edge.index()].holds() {
-                self.dragged[edge.index()] = false;
+            let index = edge.index();
+            let held_before = self.sashes[index].holds();
+            let intent = self.sashes[index].event(event, look, (hit, &spec), boundary);
+            if !held_before && self.sashes[index].holds() {
+                self.dragged[index] = false;
             }
             let (Intent::Changed(moved) | Intent::Committed(moved)) = intent else {
                 continue;
@@ -380,20 +381,20 @@ impl PaneSplit {
                 let Some(share) = Self::share_at(edge, look, rect, at) else {
                     return SplitIntent::None;
                 };
-                self.shares[edge.index()] = share;
-                self.dragged[edge.index()] = true;
+                self.shares[index] = share;
+                self.dragged[index] = true;
                 return SplitIntent::Changed(edge, share);
             }
-            let released = held_before && !self.sashes[edge.index()].holds();
-            if released && !std::mem::take(&mut self.dragged[edge.index()]) {
+            let released = held_before && !self.sashes[index].holds();
+            if released && !self.dragged[index] {
                 // Pressed and let go without a move: the boundary drawn, held to the least side
                 // of a pane, is not the share kept, which nothing changed.
                 return SplitIntent::None;
             }
             // Let go after a move, or stepped: the share where it lands, or the one kept with no
             // room.
-            let share = Self::share_at(edge, look, rect, at).unwrap_or(self.shares[edge.index()]);
-            self.shares[edge.index()] = share;
+            let share = Self::share_at(edge, look, rect, at).unwrap_or(self.shares[index]);
+            self.shares[index] = share;
             return SplitIntent::Committed(edge, share);
         }
         SplitIntent::None
