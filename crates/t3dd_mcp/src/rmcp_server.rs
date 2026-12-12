@@ -45,7 +45,7 @@ use crate::server::{
     fetch, give_back, request_revision, served, watch, zero_waits,
 };
 use crate::settings::McpSettings;
-use crate::subscriptions::WatchPace;
+use crate::subscriptions::{Give, WatchPace};
 
 /// The identifier of the `ping` the adapter sends `rmcp` once the input ended: answered after
 /// every message before it was taken by `rmcp`. Its answer goes to no client. A client that
@@ -218,33 +218,24 @@ async fn cancel_out_of_lock(host: Arc<dyn McpHost>, job: String) {
     let _cancelled = tokio::task::spawn_blocking(move || cancel_job(host.as_ref(), &job)).await;
 }
 
-/// Gives back, on the thread that calls it (never one of `rmcp`), the subscriptions of the engine
-/// `server` let go ([`McpServer::take_gives`]), out of its lock.
-fn give_due(server: &Mutex<McpServer>) {
-    let (gives, host) = {
-        let mut server = lock(server);
-        let gives = server.take_gives();
-        if gives.is_empty() {
-            return;
-        }
-        (gives, server.host())
-    };
-    give_back(host.as_ref(), &gives);
+/// The subscriptions of the engine the server let go and its host
+/// ([`McpServer::due_gives`]), taken under its lock, to give back out of it.
+type Due = Option<(Vec<Give>, Arc<dyn McpHost>)>;
+
+/// Gives back `due` on the thread that calls it (never one of `rmcp`), out of the lock.
+fn give_due(due: Due) {
+    if let Some((gives, host)) = due {
+        give_back(host.as_ref(), &gives);
+    }
 }
 
-/// Gives back the subscriptions of the engine `server` let go, on a thread of blocking, out of
-/// `rmcp`'s thread and of the lock; no thread when it let go none. Whatever becomes of the task
-/// that waits for it, the thread gives them back.
-async fn give_out_of_lock(server: &Mutex<McpServer>) {
-    let (gives, host) = {
-        let mut server = lock(server);
-        let gives = server.take_gives();
-        if gives.is_empty() {
-            return;
-        }
-        (gives, server.host())
-    };
-    let _given = tokio::task::spawn_blocking(move || give_back(host.as_ref(), &gives)).await;
+/// Gives back `due` on a thread of blocking, out of `rmcp`'s thread and of the lock; no thread
+/// when there is none. Whatever becomes of the task that waits for it, the thread gives them
+/// back.
+async fn give_out_of_lock(due: Due) {
+    if due.is_some() {
+        let _given = tokio::task::spawn_blocking(move || give_due(due)).await;
+    }
 }
 
 /// A `notifications/cancelled` of the request `id`, whoever took it (`rmcp`, or the adapter
@@ -254,14 +245,14 @@ async fn give_out_of_lock(server: &Mutex<McpServer>) {
 /// end.
 async fn cancel_request(server: &Mutex<McpServer>, serving: &Arc<Serving>, id: &Value) {
     let _serving = serving.enter();
-    let (job, host) = {
+    let (job, host, due) = {
         let mut server = lock(server);
-        (server.cancel(id), server.host())
+        (server.cancel(id), server.host(), server.due_gives())
     };
     if let Some(job) = job {
         cancel_out_of_lock(host, job).await;
     }
-    give_out_of_lock(server).await;
+    give_out_of_lock(due).await;
 }
 
 /// Serves `call`, a read of the host the adapter took from a request of the resources (a
@@ -287,8 +278,12 @@ async fn serve_ours(
         let answered = served(host.as_ref(), &call, place);
         let mut out = Vec::new();
         // A read of events launches no job: nothing to cancel.
-        let _no_job = ended(&mut lock(&ending), &call, answered, &mut out);
-        give_due(&ending);
+        let due = {
+            let mut server = lock(&ending);
+            let _no_job = ended(&mut server, &call, answered, &mut out);
+            server.due_gives()
+        };
+        give_due(due);
         (call, out)
     })
     .await
@@ -351,18 +346,18 @@ impl Drop for ServiceEnd {
         // the engine is given back now, on a thread of blocking (on this one out of a runtime);
         // what a call still out takes is given back by the thread that made it. At the own end
         // of the service, nothing is held any more.
-        let (gives, host) = {
+        let due = {
             let mut server = lock(&self.server);
             server.cancel_every_call();
             server.close_subscriptions(&mut Vec::new());
-            (server.take_gives(), server.host())
+            server.due_gives()
         };
-        if !gives.is_empty() {
+        if due.is_some() {
             match tokio::runtime::Handle::try_current() {
                 Ok(runtime) => {
-                    let _giving = runtime.spawn_blocking(move || give_back(host.as_ref(), &gives));
+                    let _giving = runtime.spawn_blocking(move || give_due(due));
                 }
-                Err(_) => give_back(host.as_ref(), &gives),
+                Err(_) => give_due(due),
             }
         }
         for task in [&self.running, &self.relay, &self.watcher]
@@ -426,8 +421,12 @@ async fn watch_events(
             // What it took in the engine is kept on this thread, even when the watcher is gone
             // with its connection; given back at once when nothing follows its topic any more.
             if read.took() {
-                lock(&settling).settle(&mut read);
-                give_due(&settling);
+                let due = {
+                    let mut server = lock(&settling);
+                    server.settle(&mut read);
+                    server.due_gives()
+                };
+                give_due(due);
             }
             (read, answered)
         });
@@ -1142,20 +1141,15 @@ pub async fn serve_rmcp(
                             let opens = server.open_subscriptions() > 0
                                 || matches!(&work, Some(Work::Call(call)) if call.opened().is_some());
                             // An unsubscription lets go what it held in the engine.
-                            let gives = server.take_gives();
-                            let giving = (!gives.is_empty()).then(|| (gives, server.host()));
-                            (work, opens, giving)
+                            (work, opens, server.due_gives())
                         };
                         // Given back out of the loop and of the lock, counted among what is
                         // served until its end.
-                        if let Some((gives, host)) = giving {
+                        if giving.is_some() {
                             let in_service = serving.enter();
                             service_end.serve(async move {
                                 let _in_service = in_service;
-                                let _given = tokio::task::spawn_blocking(move || {
-                                    give_back(host.as_ref(), &gives);
-                                })
-                                .await;
+                                give_out_of_lock(giving).await;
                             });
                         }
                         if watcher.is_none() && opens {
@@ -1305,8 +1299,12 @@ pub async fn serve_rmcp(
         watching.await.map_err(io::Error::other)?;
     }
     let mut ends = Vec::new();
-    lock(&server).close_subscriptions(&mut ends);
-    give_out_of_lock(&server).await;
+    let due = {
+        let mut server = lock(&server);
+        server.close_subscriptions(&mut ends);
+        server.due_gives()
+    };
+    give_out_of_lock(due).await;
     let _told = tell(&lines, &mut ends).await;
     // Should `rmcp` have stopped of itself (a write it refused, the `ping` it never took, or
     // its end before the answer to the `ping`), the requests it left unanswered are answered

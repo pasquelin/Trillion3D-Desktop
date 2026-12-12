@@ -460,12 +460,16 @@ pub(crate) fn watch(host: &dyn McpHost, pace: &WatchPace, read: &mut WatchRead) 
 /// another's in the new one); their answers go nowhere, and a panic of the host stops nothing but
 /// these.
 pub(crate) fn give_back(host: &dyn McpHost, gives: &[Give]) {
-    for give in gives {
+    if gives.is_empty() {
+        return;
+    }
+    let Ok(now) = catch_unwind(AssertUnwindSafe(|| host.generation())) else {
+        return;
+    };
+    for give in gives.iter().filter(|give| give.generation == now) {
         let _given = catch_unwind(AssertUnwindSafe(|| {
-            if host.generation() == give.generation {
-                let args = json!({"subscription": give.number}).to_string();
-                let _unheard = host.call(&HostCall::new(EVENT_UNSUBSCRIBE, &args));
-            }
+            let args = json!({"subscription": give.number}).to_string();
+            let _unheard = host.call(&HostCall::new(EVENT_UNSUBSCRIBE, &args));
         }));
     }
 }
@@ -1051,6 +1055,14 @@ impl McpServer {
         self.subscriptions.take_gives()
     }
 
+    /// The subscriptions of the engine to give back now ([`McpServer::take_gives`]), with the
+    /// host to give them to, out of the lock: `None` when there is none.
+    #[cfg(feature = "rmcp")]
+    pub(crate) fn due_gives(&mut self) -> Option<(Vec<Give>, Arc<dyn McpHost>)> {
+        let gives = self.take_gives();
+        (!gives.is_empty()).then(|| (gives, self.host()))
+    }
+
     /// Keeps what the takes of the read that watches, `read`, brought, as soon as its call of
     /// the host ended, on the thread that made it: kept even when the task that waits for the
     /// read is gone with its connection.
@@ -1237,52 +1249,45 @@ impl McpServer {
     /// launched alone, to cancel (none for a call its connection lost:
     /// [`Self::cancel_every_call`]).
     pub(crate) fn complete(&mut self, call: &PreparedCall, answered: Option<Value>) -> Completion {
-        let Reply::Opening(opening) = &call.reply else {
-            return self.complete_call(call, answered, false, None);
+        let opening = match &call.reply {
+            Reply::Opening(opening) => Some(opening),
+            _ => None,
         };
         // A `resources/subscribe` withdrawn while its first read was out opens nothing.
-        let withdrawn = opening.stream == Stream::Subscribed
-            && opening
-                .uris
-                .first()
-                .is_some_and(|(uri, _)| self.subscriptions.withdrawn(uri));
-        // What it took in the engine is kept, however it ends: given back below when nothing
-        // names its topic once it ended.
-        let refused = answered.as_ref().and_then(|answered| {
+        let withdrawn = opening.is_some_and(|opening| {
+            opening.stream == Stream::Subscribed
+                && opening
+                    .uris
+                    .first()
+                    .is_some_and(|(uri, _)| self.subscriptions.withdrawn(uri))
+        });
+        // What an opening took in the engine is kept, however it ends: given back once it ended
+        // when nothing names its topic; the refusal of the engine at a bound refuses it.
+        let refused = opening.and(answered.as_ref()).and_then(|answered| {
             self.subscriptions
                 .adopt(answered["taken"].as_array().map_or(&[], Vec::as_slice))
         });
-        let completion = self.complete_call(call, answered, withdrawn, refused);
-        self.subscriptions.opened(opening.key);
-        completion
-    }
-
-    /// [`McpServer::complete`] of `call`, once what an opening took in the engine is kept: the
-    /// refusal of the engine at a bound, `refused`, refuses that opening.
-    fn complete_call(
-        &mut self,
-        call: &PreparedCall,
-        answered: Option<Value>,
-        withdrawn: bool,
-        refused: Option<RpcError>,
-    ) -> Completion {
         let (cancelled, lost) = self.end(call);
-        if cancelled {
-            return Completion::Cancelled(
+        let completion = if cancelled {
+            Completion::Cancelled(
                 answered
                     .as_ref()
                     .filter(|_| !lost)
                     .and_then(pending_job)
                     .map(str::to_owned),
-            );
+            )
+        } else if let Some(refused) = refused {
+            Completion::Answer(Err(refused))
+        } else {
+            Completion::Answer(match answered {
+                Some(answered) => self.finish(call, answered, withdrawn),
+                None => Err(call_failed()),
+            })
+        };
+        if let Some(opening) = opening {
+            self.subscriptions.opened(opening.key);
         }
-        if let Some(refused) = refused {
-            return Completion::Answer(Err(refused));
-        }
-        Completion::Answer(match answered {
-            Some(answered) => self.finish(call, answered, withdrawn),
-            None => Err(call_failed()),
-        })
+        completion
     }
 
     /// The outcome of `call` from what the host `answered`: for a tool, the job it launched

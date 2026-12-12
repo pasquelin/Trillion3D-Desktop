@@ -102,12 +102,19 @@ pub(crate) fn read_args(topic: &str, after: Option<u64>) -> String {
 /// The refusal of what would pass the bound `setting`, at `limit`.
 pub(crate) fn past_bound(setting: SettingRef, limit: u32) -> RpcError {
     let name = name_of(setting);
-    let mut error = RpcError::new(
-        INVALID_PARAMS,
+    bound_refused(
         format!("past {name}, {limit}: close a subscription first, or name fewer resources"),
-    );
+        &Value::from(name),
+        &Value::from(limit),
+    )
+}
+
+/// The refusal `-32602` of what would pass a bound, said by `message`: the bound `setting` and
+/// its value `limit` in its data, whoever holds the bound (this server, or the engine).
+fn bound_refused(message: impl Into<String>, setting: &Value, limit: &Value) -> RpcError {
+    let mut error = RpcError::new(INVALID_PARAMS, message);
     error.data = Some(
-        json!({"code": codes::LIMIT_EXCEEDED.as_str(), "setting": name,
+        json!({"code": codes::LIMIT_EXCEEDED.as_str(), "setting": setting,
                              "limit": limit}),
     );
     error
@@ -138,7 +145,7 @@ pub(crate) fn take_in(host: &dyn McpHost, topics: &[Box<str>]) -> Vec<Value> {
         let generation = host.generation();
         // Past a bound of the engine the subscription of the client is refused whole: the
         // topics after are not taken, and what it took is given back.
-        let refused = past_engine_bound(&envelope).is_some();
+        let refused = at_engine_bound(&envelope);
         taken.push(json!({"topic": &**topic, "generation": generation, "envelope": envelope}));
         if refused {
             break;
@@ -152,25 +159,27 @@ pub(crate) fn take_in(host: &dyn McpHost, topics: &[Box<str>]) -> Vec<Value> {
 /// the connection), when `envelope`, an answer of `event.subscribe`, is one: `-32602`, the code
 /// of the engine, the setting it names and its value, as a bound of this server is refused.
 fn past_engine_bound(envelope: &Value) -> Option<RpcError> {
-    let error = &envelope["error"];
-    if error["code"] != codes::LIMIT_EXCEEDED.as_str() {
+    if !at_engine_bound(envelope) {
         return None;
     }
-    let mut refused = RpcError::new(
-        INVALID_PARAMS,
+    let error = &envelope["error"];
+    Some(bound_refused(
         error["message"]
             .as_str()
             .unwrap_or("past a bound of the subscriptions of the engine"),
-    );
-    refused.data = Some(json!({"code": codes::LIMIT_EXCEEDED.as_str(),
-                               "setting": error["details"]["setting"],
-                               "limit": error["details"]["most"]}));
-    Some(refused)
+        &error["details"]["setting"],
+        &error["details"]["most"],
+    ))
+}
+
+/// Whether `envelope`, an answer of `event.subscribe`, is a refusal of the engine at a bound.
+fn at_engine_bound(envelope: &Value) -> bool {
+    envelope["error"]["code"] == codes::LIMIT_EXCEEDED.as_str()
 }
 
 /// A subscription of the engine to give back: its number, and the generation of the registry
 /// that gave it (a registry of another generation never knew it).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Give {
     pub(crate) number: u64,
     pub(crate) generation: u64,
@@ -226,7 +235,7 @@ impl Opening {
         let taken = take_in(host, &self.takes);
         let refused = taken
             .last()
-            .is_some_and(|last| past_engine_bound(&last["envelope"]).is_some());
+            .is_some_and(|last| at_engine_bound(&last["envelope"]));
         let levels = if refused {
             Value::Array(Vec::new())
         } else {
@@ -457,6 +466,9 @@ pub(crate) struct Subscriptions {
     openings: Vec<(u64, Vec<Box<str>>)>,
     /// The key of the last opening.
     last_opening: u64,
+    /// A new generation took subscriptions of the engine away: the reads that watch look for
+    /// the topics followed to take again, until none is left and no opening is out.
+    retake: bool,
     /// The subscriptions of the engine to give back, out of the loop and of any lock.
     gives: Vec<Give>,
 }
@@ -477,6 +489,7 @@ impl Default for Subscriptions {
             generation: 0,
             openings: Vec::new(),
             last_opening: 0,
+            retake: false,
             gives: Vec::new(),
         }
     }
@@ -692,16 +705,23 @@ impl Subscriptions {
     /// it is out. Its key, and the topics the server holds no subscription of the engine for,
     /// to take with that read.
     pub(crate) fn opening(&mut self, uris: &[(String, Box<str>)]) -> (u64, Vec<Box<str>>) {
-        let mut takes: Vec<Box<str>> = Vec::new();
-        for (_, topic) in uris {
-            if !self.holds(topic) && !takes.contains(topic) {
-                takes.push(topic.clone());
-            }
-        }
+        let takes = self.unheld(uris.iter().map(|(_, topic)| topic));
         self.last_opening += 1;
         let topics = uris.iter().map(|(_, topic)| topic.clone()).collect();
         self.openings.push((self.last_opening, topics));
         (self.last_opening, takes)
+    }
+
+    /// The topics of `topics`, once each, the server holds no subscription of the engine for:
+    /// those to take. Nothing allocated when it holds them all.
+    fn unheld<'a>(&self, topics: impl Iterator<Item = &'a Box<str>>) -> Vec<Box<str>> {
+        let mut takes: Vec<Box<str>> = Vec::new();
+        for topic in topics {
+            if !self.holds(topic) && !takes.contains(topic) {
+                takes.push(topic.clone());
+            }
+        }
+        takes
     }
 
     /// The opening `key` ended, however it ended (opened, refused, cancelled, failed): its
@@ -734,6 +754,8 @@ impl Subscriptions {
             }
             self.seen(generation);
             if generation < self.generation {
+                // Its topic, followed, is taken again by the next read that watches.
+                self.retake = true;
                 continue;
             }
             if self.holds(topic) {
@@ -757,6 +779,7 @@ impl Subscriptions {
         if generation > self.generation {
             self.generation = generation;
             self.held.retain(|held| held.generation >= generation);
+            self.retake = true;
         }
     }
 
@@ -815,13 +838,15 @@ impl Subscriptions {
             return None;
         }
         // The topics followed that hold no subscription of the engine: none but after a new
-        // generation, and nothing allocated then.
-        let mut takes: Vec<Box<str>> = Vec::new();
-        for watch in self.watches() {
-            if !self.holds(&watch.topic) && !takes.contains(&watch.topic) {
-                takes.push(watch.topic.clone());
-            }
-        }
+        // generation, looked for only then, until a read finds none left.
+        let takes = if self.retake {
+            let takes = self.unheld(self.watches().map(|watch| &watch.topic));
+            // An opening still out may open a topic the new generation took away.
+            self.retake = !takes.is_empty() || !self.openings.is_empty();
+            takes
+        } else {
+            Vec::new()
+        };
         let wait_ms = if self.waits {
             u64::try_from(period.as_millis()).unwrap_or(u64::MAX)
         } else {

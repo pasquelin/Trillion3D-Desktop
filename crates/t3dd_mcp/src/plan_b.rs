@@ -931,8 +931,7 @@ pub fn serve_lines_on(
     // Every thread ended: what the server still holds in the engine is given back here, on the
     // caller's thread, before it returns, whatever the end (the input, its failure, that of the
     // output); at the end of the input, the group gave back what the last turns let go.
-    let mut ends = Vec::new();
-    server.close_subscriptions(&mut ends);
+    server.close_subscriptions(&mut Vec::new());
     give_back(host.as_ref(), &server.take_gives());
     looped
 }
