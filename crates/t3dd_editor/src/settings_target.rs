@@ -275,7 +275,7 @@ impl LineGesture {
 
     /// Whether a call of the line is in flight or waits.
     pub(crate) const fn busy(&self) -> bool {
-        self.in_flight || self.waiting.is_some() || self.then.is_some()
+        self.in_flight || self.waits()
     }
 
     /// Its value goes to the file of its level, in a save of several lines: in flight until the

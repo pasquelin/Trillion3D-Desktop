@@ -463,34 +463,6 @@ impl SettingsAsk {
     }
 }
 
-/// Fixed (structure): the questions to the host the window keeps for its next events at most: a
-/// dry run of the values waiting, the provenance a bubble asks, and room for a choice made since.
-const ASKED_MOST: usize = 4;
-
-/// Keeps `asked` for the next events in `queue`: a dry run joins the one waiting; the same
-/// question is kept once; past [`ASKED_MOST`], the oldest question that is no dry run goes.
-fn ask(queue: &mut std::collections::VecDeque<SettingsAsk>, asked: SettingsAsk) {
-    if let SettingsAsk::Foresee(values) = &asked
-        && let Some(SettingsAsk::Foresee(waiting)) = queue
-            .iter_mut()
-            .find(|waiting| matches!(waiting, SettingsAsk::Foresee(_)))
-    {
-        waiting.extend(values.iter().cloned());
-        return;
-    }
-    if queue.contains(&asked) {
-        return;
-    }
-    queue.push_back(asked);
-    if queue.len() > ASKED_MOST
-        && let Some(oldest) = queue
-            .iter()
-            .position(|waiting| !matches!(waiting, SettingsAsk::Foresee(_)))
-    {
-        queue.remove(oldest);
-    }
-}
-
 /// The menu of a line, open at a right click on it, and its lines.
 #[derive(Debug)]
 struct LineMenu {
@@ -718,9 +690,11 @@ pub(crate) struct Config {
     /// The words of the tooltip of what the pointer is over, when they are composed (where a value
     /// goes, what a button takes back): written in place.
     tip_words: (String, String),
-    /// What the pointer asked the host meanwhile (what a button would bring back): played with
-    /// the event.
-    asked: std::collections::VecDeque<SettingsAsk>,
+    /// The dry runs asked of the values waiting, not sent yet: one question, played with an event.
+    dry_runs: Vec<(String, String)>,
+    /// The provenance the pointer asked meanwhile (what a button would bring back), the last
+    /// bubble's: played with an event.
+    origin_asked: Option<String>,
     /// The menu of a line, while it is open.
     menu: Option<LineMenu>,
     /// What the pointer is over that has a tooltip: its identity and its rectangle.
@@ -917,7 +891,8 @@ impl Config {
             target_buttons: [ButtonState::default(); TARGET_COUNT],
             target_words: TARGETS.map(|target| target_label(target, language)),
             tip_words: (String::new(), String::new()),
-            asked: std::collections::VecDeque::new(),
+            dry_runs: Vec::new(),
+            origin_asked: None,
             menu: None,
             tip: None,
             conflict: None,
@@ -1764,11 +1739,7 @@ impl Config {
         self.search.set(before.search.text());
         self.asking = before.asking;
         // The dry runs asked of the values carried, not sent yet, go on.
-        for asked in before.asked {
-            if matches!(asked, SettingsAsk::Foresee(_)) {
-                ask(&mut self.asked, asked);
-            }
-        }
+        self.dry_runs.extend(before.dry_runs);
         (self.nav, self.scroll, self.offset) = (before.nav, before.scroll, before.offset);
         self.show(text, look);
         if let Some(held) = before.conflict {
@@ -1890,7 +1861,7 @@ impl Config {
                         &[&source_words(position, language), value],
                     ),
                     None if fresh || said => {
-                        ask(&mut self.asked, SettingsAsk::Origin(row.name.to_string()));
+                        self.origin_asked = Some(row.name.to_string());
                     }
                     None => {}
                 }
@@ -2431,8 +2402,7 @@ impl Config {
         }
         self.colour_before = None;
         // A dry run asked for a value that waited goes with it.
-        self.asked
-            .retain(|asked| !matches!(asked, SettingsAsk::Foresee(_)));
+        self.dry_runs.clear();
         for row in &mut self.rows {
             row.staged = None;
             row.kept.foreseen = None;
@@ -2459,7 +2429,7 @@ impl Config {
         self.read_skipped(session);
         // What the pointer asked the host meanwhile goes with an event that asks nothing else.
         if intent == ConfigIntent::None
-            && let Some(asked) = self.asked.pop_front()
+            && let Some(asked) = self.take_asked()
         {
             return ConfigIntent::Settings(asked);
         }
@@ -3055,15 +3025,22 @@ impl Config {
             return;
         }
         row.kept.foreseen = Some(words.clone());
-        let value = (row.name.to_string(), words);
-        ask(&mut self.asked, SettingsAsk::Foresee(vec![value]));
+        self.dry_runs.push((row.name.to_string(), words));
+    }
+
+    /// The next question to the host the window keeps for an event: the dry runs waiting, all in
+    /// one, before the provenance a bubble asked.
+    fn take_asked(&mut self) -> Option<SettingsAsk> {
+        if self.dry_runs.is_empty() {
+            return self.origin_asked.take().map(SettingsAsk::Origin);
+        }
+        Some(SettingsAsk::Foresee(std::mem::take(&mut self.dry_runs)))
     }
 
     /// The target changed: every value waiting is foreseen again where it goes now.
     fn foresee_again(&mut self) {
         // What waited to be foreseen for the target before goes first.
-        self.asked
-            .retain(|asked| !matches!(asked, SettingsAsk::Foresee(_)));
+        self.dry_runs.clear();
         for row in &mut self.rows {
             row.kept.foreseen = None;
         }
@@ -3422,8 +3399,7 @@ impl Config {
             row.staged = Some(value);
         }
         self.foresee(index);
-        self.asked
-            .pop_front()
+        self.take_asked()
             .map_or(ConfigIntent::None, ConfigIntent::Settings)
     }
 

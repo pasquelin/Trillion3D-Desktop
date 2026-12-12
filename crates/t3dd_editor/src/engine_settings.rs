@@ -1081,8 +1081,7 @@ impl EngineSettings {
                 SettingValue::Choice(rank) => line.choices.get(usize::from(*rank)).copied(),
                 _ => None,
             }
-        });
-        let chosen = chosen?;
+        })?;
         TARGETS
             .into_iter()
             .find(|target| target_words(*target) == chosen)
@@ -1747,8 +1746,6 @@ impl EngineSettings {
         }
         line.version = event.version;
         line.answered_by = event.invocation;
-        // The target chosen in the window gives way to a newer one of the host, once read.
-        let target = Some(key) == self.target_key;
         let changed = event.source != t3dd_settings::Source::Declared;
         let given = Given::of(event.source.as_str());
         // A platform is named by the position a reading gives, not by the event.
@@ -1778,9 +1775,8 @@ impl EngineSettings {
                 }
             }
         }
-        if target {
-            self.target_from_host(key);
-        }
+        // The target chosen in the window gives way to a newer one of the host, once read.
+        self.target_from_host(key);
     }
 
     /// Reads the lines `keys` again, by one `setting.get`; nothing for none.
