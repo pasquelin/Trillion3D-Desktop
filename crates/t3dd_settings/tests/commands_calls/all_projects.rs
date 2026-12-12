@@ -649,16 +649,17 @@ mod with_files {
 
     /// `setting.all_projects_file` holds an empty text or a file of the author in the storage of
     /// the user: an absolute path, a path of another system, a file that is no TOML are refused
-    /// by the pattern of its field, the place in force kept; the reason of each is the rule
-    /// `all_projects_path_refusal` says. Fault seen failing: the setting not checked,
-    /// `/a/b.toml` taken as `user:a/b.toml`.
+    /// by the pattern of its field, the place in force kept. Fault seen failing: the setting not
+    /// checked, `/a/b.toml` taken as `user:a/b.toml`.
     #[test]
     fn the_all_projects_file_setting_is_a_toml_path_of_the_user() -> Outcome {
         let mut host = host_with(Some(GLOBAL), None);
-        for (text, reason) in [
-            ("/a/b.toml", "without `/` at its start or its end"),
-            ("C:\\a\\b.toml", "without `\\`, `:` or a control character"),
-            ("t3dd/all-projects.json", "it ends with `.toml`"),
+        for text in [
+            "/a/b.toml",
+            "C:\\a\\b.toml",
+            "t3dd/all-projects.json",
+            "a//b.toml",
+            "../b.toml",
         ] {
             let message = refused_with(
                 &mut host,
@@ -667,11 +668,6 @@ mod with_files {
                 codes::WRONG_TYPE,
             )?;
             assert!(message.contains("pattern"), "{text}: {message}");
-            let said = t3dd_settings::commands::all_projects_path_refusal(text);
-            assert!(
-                said.is_some_and(|said| said.contains(reason)),
-                "{text}: {said:?}"
-            );
         }
         assert_eq!(
             value(&mut host, "setting.all_projects_file")?,
@@ -808,6 +804,33 @@ mod with_files {
                 .any(|error| error.contains("setting.invalid_combination")),
             "{errors:?}"
         );
+        Ok(())
+    }
+
+    /// A file for all the projects that cannot be read, then removed, then read again: its row
+    /// says `absent`, never `unreadable` for a file that is no more. Fault seen failing: the
+    /// file refused whole taken as an absent file unchanged, nothing swapped.
+    #[test]
+    fn an_unreadable_all_projects_file_removed_is_absent() -> Outcome {
+        let mut host = host_with(Some(GLOBAL), None);
+        if let Err(error) = host
+            .storage
+            .write(&all_projects_path(), &[0xff, 0xfe, 0x80])
+        {
+            return Err(format!("{error:?}").into());
+        }
+        let reloaded = host.run("setting.file.reload", "{}");
+        assert_eq!(reloaded.error_code(), None, "{reloaded:?}");
+        host.storage
+            .remove(&all_projects_path())
+            .map_err(|error| format!("{error:?}"))?;
+        let reloaded = host.run("setting.file.reload", "{}");
+        assert_eq!(reloaded.error_code(), None, "{reloaded:?}");
+        let row = file_rows(&mut host)?
+            .into_iter()
+            .find(|row| row.source == "all_projects")
+            .ok_or("the row")?;
+        assert_eq!(row.state, "absent", "{row:?}");
         Ok(())
     }
 

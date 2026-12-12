@@ -351,14 +351,15 @@ pub struct CommandLineSetting {
 pub struct FreezeReport {
     /// The warnings and the errors that do not stop the start.
     pub notes: Vec<Note>,
-    /// The errors of the files, each at its place, with the path of its file and the layer it
-    /// feeds, carried from where the error is born: what a host reads the layer of a refusal
-    /// from, never from a text.
+    /// The errors of the files, each at its place: the faults of their reading, the lines
+    /// refused at the cap of every list or by the judgment of a set, each with the path of its
+    /// file and the layer it feeds, carried from where the error is born: what a host reads the
+    /// layer of a refusal from, never from a text.
     pub file_errors: Vec<(Box<str>, FileLayer, FileError)>,
 }
 
-/// The lines refused at the cap of every list, each with the file it is written in and the
-/// layer that file feeds.
+/// The lines refused, at the cap of every list or by the judgment of a set, each with the file it
+/// is written in (empty for a value a command or the command line gave) and the layer it feeds.
 pub(crate) type RefusedLines = Vec<(Box<str>, FileLayer, FileError)>;
 
 /// Whether the profile of the host is a shipped game.
@@ -729,7 +730,7 @@ fn check_declaration(
     {
         return Err(SettingsError::AllProjectsNotAdmitted(name));
     }
-    if setting.sources == crate::decl::SourceSet::of(&[Source::AllProjects]) {
+    if setting.sources.writable() == crate::decl::SourceSet::of(&[Source::AllProjects]) {
         return Err(SettingsError::AllProjectsAlone(name));
     }
     match setting.takes_effect {

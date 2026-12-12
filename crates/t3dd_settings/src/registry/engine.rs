@@ -1419,7 +1419,12 @@ impl SettingsRegistry {
             if let Some(at) = kept.global_said
                 && at < self.all_projects_errors.len()
             {
-                self.all_projects_errors.remove(at);
+                let removed = self.all_projects_errors.remove(at);
+                debug_assert_eq!(
+                    removed.key,
+                    Some(kept.key),
+                    "the refusal of a line of the file for all the projects lies at its place"
+                );
             }
             let everywhere = !kept.line.is_own();
             self.put_line(kept.key, kept.ctx, kept.line, kept.entry, kept.file);
@@ -4578,16 +4583,15 @@ impl SettingsRegistry {
         // its reading and its check, each at its place in its file, then those the judgment
         // takes out.
         let before = self.judging.errors.len();
-        if let Some(context) = self.context(ctx)
-            && !errors.is_empty()
-        {
+        if !errors.is_empty() {
+            // The file and the layer of the context when it is there; otherwise no file, the
+            // session's layer: the refusals are kept all the same.
+            let context = self.context(ctx);
             let path = context
-                .own
-                .origin
-                .as_ref()
+                .and_then(|context| context.own.origin.as_ref())
                 .map(|origin| origin.path.clone())
                 .unwrap_or_default();
-            let layer = context.name.own_layer();
+            let layer = context.map_or(FileLayer::Session, |context| context.name.own_layer());
             self.judging
                 .errors
                 .extend(errors.into_iter().map(|error| (path.clone(), layer, error)));

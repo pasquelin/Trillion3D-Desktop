@@ -385,9 +385,10 @@ pub struct WriteOutcome {
     pub version: Option<u64>,
     /// A dry run: nothing was written, and no version is taken.
     pub dry_run: bool,
-    /// The lines of other sources that the judgment of the change refused, each with the
-    /// path of its file (`docs/design/reglages.md`, amendment 19, point 47 (c)). Empty in the
-    /// common case, and then nothing is allocated.
+    /// The lines of other sources refused at the cap of every list or by the judgment of the
+    /// change, each with the path of its file and the layer it feeds
+    /// (`docs/design/reglages.md`, amendment 19, point 47 (c); amendment 49, point 14). Empty in
+    /// the common case, and then nothing is allocated.
     pub refused: Vec<(Box<str>, FileLayer, FileError)>,
 }
 
@@ -396,9 +397,9 @@ pub struct WriteOutcome {
 pub struct ClearOutcome {
     /// The entries removed.
     pub removed: u32,
-    /// The lines the judgment of the change refused, each with the path of its file
-    /// (`docs/design/reglages.md`, amendment 19, point 47 (c)). Empty in the common case, and
-    /// then nothing is allocated.
+    /// The lines refused at the cap of every list or by the judgment of the change, each with the
+    /// path of its file and the layer it feeds (`docs/design/reglages.md`, amendment 19, point
+    /// 47 (c); amendment 49, point 14). Empty in the common case, and then nothing is allocated.
     pub refused: Vec<(Box<str>, FileLayer, FileError)>,
 }
 
@@ -414,9 +415,10 @@ pub struct SwapOutcome {
     pub errors: Vec<FileError>,
     /// How many of `errors`, at their head, come from the reading of the file.
     pub read_errors: usize,
-    /// The lines the judgment of the swap refused, each with the path of its file, which may
-    /// be another file than the one swapped in (`docs/design/reglages.md`, amendment 19,
-    /// point 47 (c)). Empty in the common case, and then nothing is allocated.
+    /// The lines refused at the cap of every list or by the judgment of the swap, each with the
+    /// path of its file, which may be another file than the one swapped in, and the layer it
+    /// feeds (`docs/design/reglages.md`, amendment 19, point 47 (c); amendment 49, point 14).
+    /// Empty in the common case, and then nothing is allocated.
     pub refused: Vec<(Box<str>, FileLayer, FileError)>,
 }
 

@@ -126,6 +126,12 @@ impl SourceSet {
         self.0 & source.bit() != 0
     }
 
+    /// The sources of the set a file or a command writes: the default taken out.
+    #[must_use]
+    pub const fn writable(self) -> Self {
+        Self(self.0 & !Source::Declared.bit())
+    }
+
     /// Whether the set holds a source other than the default: otherwise the setting is a
     /// constant, not a setting.
     pub const fn has_writable_source(self) -> bool {

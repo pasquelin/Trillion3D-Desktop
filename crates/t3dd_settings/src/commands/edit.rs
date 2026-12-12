@@ -149,6 +149,10 @@ pub(crate) struct FileWork {
     /// meanwhile, 0 at the start or not, the file is not taken in (`docs/design/reglages.md`,
     /// amendment 18, point 13).
     pub(crate) pending: u64,
+    /// Whether the registry holds the file refused whole, no text of it: read again, it is
+    /// swapped whatever it gives, an absent file included, never taken as unchanged
+    /// (`docs/design/reglages.md`, amendment 49, point 20).
+    pub(crate) held_unreadable: bool,
     /// The values the registry holds for it, copied at S2 when it holds a file, which a text read
     /// is compared to rather than taking every setting as changed: the file for all the projects,
     /// values only, a few dozen lines (`docs/design/reglages.md`, amendments 26 point 12 and
@@ -180,6 +184,7 @@ impl FileWork {
             swaps: true,
             pending: 0,
             held_source: None,
+            held_unreadable: false,
         }
     }
 
@@ -204,6 +209,7 @@ impl FileWork {
         Self {
             held_source,
             held: work.held.filter(|_| text_held),
+            held_unreadable: !text_held,
             ..work
         }
     }
@@ -731,8 +737,11 @@ fn run_work(
         // edited to the same text is not written, but is swapped against the text read: a line
         // the registry refused before and admits now is taken back.
         let edited = !file.change.reads_again() && !file.change.removes();
-        let unchanged =
-            file.change.reads_again() && text.is_none() && held == file.held && file.pending == 0;
+        let unchanged = file.change.reads_again()
+            && text.is_none()
+            && held == file.held
+            && file.pending == 0
+            && !file.held_unreadable;
         if !file.swaps || unchanged {
             prepared.push(None);
             continue;
