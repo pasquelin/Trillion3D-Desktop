@@ -29,7 +29,7 @@ pub(crate) enum DocumentAsk {
     None,
     /// What they show changed: drawn again.
     Changed,
-    /// The tab of this rank chosen: by its command (`editor.document.choose`).
+    /// The tab of this rank chosen: by its command (`editor.document.set_chosen`).
     Choose(usize),
     /// The tab of this rank closed: by its command (`editor.document.close`).
     Close(usize),

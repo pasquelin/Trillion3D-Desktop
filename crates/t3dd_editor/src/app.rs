@@ -1046,6 +1046,9 @@ struct Running {
     /// applies it, and the one not sent yet (one call an image, the last, as the camera's).
     sash_echo: Option<(Edge, f64)>,
     sash_to: Option<(Edge, f64)>,
+    /// The side of the tiles of the file browser its slider was dragged to, in points, not sent
+    /// yet (one call an image, the last).
+    files_tile_to: Option<f64>,
     /// The last ask of `editor.project.open` taken, and the thread that reads its folder off the
     /// images, with where it answers, while it reads.
     project_seen: u64,
@@ -1053,6 +1056,9 @@ struct Running {
     /// The count of the writes of what is kept ([`crate::session::Editor::kept_version`]) the
     /// window last showed.
     kept_followed: u64,
+    /// What the palette showed (the category shown, the categories folded) when its commands were
+    /// last sent: sent again only when it moved.
+    palette_sent: Option<(Option<usize>, u32)>,
     /// What the essay of the calls log compares at each image of the self-test: what was kept and
     /// the count of the edits of the world at the image before; the calls applied since; whether
     /// a gesture given up was put back since (the one exception). The copy is made only while the
@@ -1672,6 +1678,11 @@ impl Running {
         // The size a handle between the zones was dragged to: one call an image, the last.
         if let Some((edge, size)) = self.sash_to.take() {
             self.call_step(Action::LayoutSize(edge, size), Source::Mouse);
+        }
+        // The side the slider of the tiles of the file browser was dragged to, the same way.
+        if let Some(tile) = self.files_tile_to.take() {
+            let grid = self.session.editor.kept().files_grid;
+            self.call_step(Action::FilesView(grid, tile), Source::Mouse);
         }
         // The lines each place was scrolled by since: one call an image, the place shown
         // following what the command will keep.
@@ -3090,19 +3101,24 @@ impl Running {
     /// The categories of the palette folded or opened by their heads, as the panel shows them
     /// at once: kept by their commands, one call each that changed.
     fn take_palette_folds(&mut self) {
+        // What the palette shows, sent once: a move of the pointer before the boundary applied
+        // it sends nothing again.
+        let shown = (self.inputs.shelves.shown(), self.inputs.shelves.folded());
+        if self.palette_sent == Some(shown) {
+            return;
+        }
+        self.palette_sent = Some(shown);
         // The one category shown, kept by its command.
-        let shown = self.inputs.shelves.shown();
-        if shown != self.session.editor.kept().fields.palette {
-            let words = panels::rank_words(shown, panels::ALL_WORD);
+        if shown.0 != self.session.editor.kept().fields.palette {
+            let words = panels::rank_words(shown.0, panels::ALL_WORD);
             self.set_field("palette.category".to_owned(), words, None);
         }
         let place = PanelId::Palette.index();
         let kept = self.session.editor.kept().folds.folded_at(place);
-        let shown = self.inputs.shelves.folded();
-        let changed = kept ^ shown;
+        let changed = kept ^ shown.1;
         if changed != 0 {
-            self.fold_sections(place, changed & shown, false);
-            self.fold_sections(place, changed & !shown, true);
+            self.fold_sections(place, changed & shown.1, false);
+            self.fold_sections(place, changed & !shown.1, true);
         }
     }
 
@@ -4571,13 +4587,19 @@ impl Running {
             }
             // The way the files show, kept by its command; the browser shows it after.
             widgets::BarIntent::View(grid) => {
-                let tile = self.session.editor.kept().files_tile;
+                // The side of the tiles not sent yet is the one kept with the view.
+                let tile = self
+                    .files_tile_to
+                    .take()
+                    .unwrap_or(self.session.editor.kept().files_tile);
                 self.call(Action::FilesView(grid, tile), Source::Button);
             }
+            // The tiles take the side at once; the command keeps it, one call an image, the last
+            // side, as a handle between two zones.
             widgets::BarIntent::Tile(side) => {
-                let grid = self.session.editor.kept().files_grid;
-                let points = side as f64 / self.scale();
-                self.call(Action::FilesView(grid, points), Source::Mouse);
+                self.inputs.files_tile = Some(side);
+                self.files_tile_to = Some(side as f64 / self.scale());
+                self.woken = true;
             }
             widgets::BarIntent::None => {}
         }
@@ -7901,9 +7923,11 @@ impl App {
             gesture_to: GestureMoves::default(),
             sash_echo: None,
             sash_to: None,
+            files_tile_to: None,
             project_seen: 0,
             project_reading: None,
             kept_before: None,
+            palette_sent: None,
             // Followed at the first boundary whatever was written.
             kept_followed: u64::MAX,
             calls_since: 0,
