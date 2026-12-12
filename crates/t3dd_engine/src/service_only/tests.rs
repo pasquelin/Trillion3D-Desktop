@@ -4,13 +4,13 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
-use t3dd_base::TickIndex;
+use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::test_support::{
     Heard, envelope_json, interface_person, interface_person_numbered,
 };
 use t3dd_command::{
-    CallRequest, CallSource, CallTicket, EVENT_PAYLOAD_WORDS, InvocationId, MAIN_TRACK,
-    OutboundWaker, Registry, Status, TopicId,
+    CallRequest, CallSource, CallTicket, EVENT_PAYLOAD_WORDS, InvocationId, OutboundWaker,
+    Registry, Status, TopicId,
 };
 use t3dd_settings::{EntryValue, FactSet, RegistrySettings, SettingValue, Source};
 use t3dd_tasks::ServiceClass;
@@ -541,7 +541,7 @@ fn emitted_while_asleep(
         for _ in 0..count {
             let _emitted = commands.emit(
                 topic,
-                MAIN_TRACK,
+                TrackId::MAIN,
                 TickIndex(0),
                 InvocationId::NONE,
                 [1; EVENT_PAYLOAD_WORDS],
@@ -596,7 +596,7 @@ fn an_event_emitted_out_of_a_lot_wakes_the_loop_for_a_waiting_read() {
     // One event emitted and sorted before: the read waits past it.
     let _first = commands.emit(
         watch.topic,
-        MAIN_TRACK,
+        TrackId::MAIN,
         TickIndex(0),
         InvocationId::NONE,
         [1; EVENT_PAYLOAD_WORDS],
@@ -690,7 +690,7 @@ fn emitted_without_rest(
         let emit = || {
             commands.emit(
                 topic,
-                MAIN_TRACK,
+                TrackId::MAIN,
                 TickIndex(0),
                 InvocationId::NONE,
                 [1; EVENT_PAYLOAD_WORDS],
@@ -779,7 +779,7 @@ impl OutboundWaker for ReEmitter {
         if let Some(commands) = self.commands.upgrade() {
             let _emitted = commands.emit(
                 self.topic,
-                MAIN_TRACK,
+                TrackId::MAIN,
                 TickIndex(0),
                 InvocationId::NONE,
                 [1; EVENT_PAYLOAD_WORDS],
@@ -821,7 +821,7 @@ fn an_emitter_without_end_lets_the_loop_drain_the_journal() {
     // The first event: its pass, in the lot `run_until` opens with, starts the chain.
     let _first = commands.emit(
         topic,
-        MAIN_TRACK,
+        TrackId::MAIN,
         TickIndex(0),
         InvocationId::NONE,
         [1; EVENT_PAYLOAD_WORDS],

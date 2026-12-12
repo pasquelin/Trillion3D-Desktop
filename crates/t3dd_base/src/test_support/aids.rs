@@ -20,9 +20,6 @@ pub fn scattered(state: &mut u64) -> u64 {
     *state
 }
 
-/// The track of the tests of every crate: the main one, the track of a host of the tests.
-pub const TEST_TRACK: crate::TrackId = crate::TrackId::MAIN;
-
 /// Numbers the folders of the tests of a process apart, mixed into the name of each.
 static FOLDERS: AtomicU64 = AtomicU64::new(0);
 

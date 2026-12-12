@@ -8,11 +8,11 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    Inert, Latch, TRACK, ask, closed, commands, journal_lines_after, open_thread, prepared_host,
-    present, scheduler, serve, serve_until, switch_and_serve, until, world,
+    Inert, Latch, ask, closed, commands, journal_lines_after, open_thread, prepared_host, present,
+    scheduler, serve, serve_until, switch_and_serve, until, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::EngineError;
+use t3dd_base::{EngineError, TrackId};
 use t3dd_command::Registry;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
@@ -192,7 +192,7 @@ fn kept_after(
     let mut host = prepared_host(&[present], false, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -570,7 +570,7 @@ fn a_value_kept_after_the_end_of_the_host_drops_caught() -> Outcome {
     let mut host = prepared_host(&[&P_LATE_KEEPER], false, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

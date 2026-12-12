@@ -9,11 +9,10 @@ use std::time::Instant;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 /// The track of the tests, read by every case.
-pub use t3dd_base::test_support::TEST_TRACK as TRACK;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock,
-    NanoDuration, Nanos,
+    NanoDuration, Nanos, TrackId,
 };
 use t3dd_collections::ContentHash;
 /// The result of `name` called with `args`, read as `T`.
@@ -1279,7 +1278,7 @@ pub fn launched(
     commands: &Arc<Registry>,
 ) -> Outcome<(ModuleHost, World)> {
     let mut world = world()?;
-    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
+    world.install_settings(service.registry_mut().track_born(TrackId::MAIN, None, None))?;
     let mut host = prepared_host(present, all_on, scheduler, commands)?;
     let set_count = service.registry().set_count();
     host.launch_recipe(launch_target(&world)?, set_count)?;
@@ -1295,7 +1294,7 @@ pub fn installed(
 ) -> Outcome<(ModuleHost, World)> {
     let (mut host, mut world) = launched(present, true, service, scheduler, commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

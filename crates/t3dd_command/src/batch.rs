@@ -11,6 +11,7 @@ use core::sync::atomic::Ordering;
 use std::borrow::Cow;
 
 use serde_json::Value;
+use t3dd_base::TrackId;
 use t3dd_reflect::{Reflect, ValueToSerde, value_as};
 
 use crate::codes;
@@ -327,7 +328,7 @@ impl Registry {
         let mut refused = |error: CommandError| {
             let mut envelope = Box::new(Envelope::new(
                 source.next_invocation(),
-                request.track.unwrap_or(crate::gate::MAIN_TRACK),
+                request.track.unwrap_or(TrackId::MAIN),
                 source.origin,
                 source.author,
             ));
@@ -482,11 +483,7 @@ fn check_step(
         ));
     }
     let confirm = registry.admit(id, decl, grants, true)?;
-    registry.check_available(
-        decl,
-        crate::gate::MAIN_TRACK,
-        crate::ids::InvocationId::NONE,
-    )?;
+    registry.check_available(decl, TrackId::MAIN, crate::ids::InvocationId::NONE)?;
     if !step.args.contains(STEP_KEY) {
         crate::gate::read_args(decl, &step.args)?;
     }

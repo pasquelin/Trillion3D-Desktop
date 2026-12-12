@@ -7,7 +7,7 @@
 use std::net::Shutdown;
 use t3dd_base::test_support::Outcome;
 
-use t3dd_command::MAIN_TRACK;
+use t3dd_base::TrackId;
 
 use super::*;
 
@@ -368,7 +368,7 @@ fn a_call_again_with_both_keys_equal_is_busy() -> Outcome {
 
 #[test]
 fn a_boundary_call_again_after_a_resume_is_applied_once() -> Outcome {
-    let main = MAIN_TRACK.to_raw();
+    let main = TrackId::MAIN.to_raw();
     let (registry, _main, _other) = two_tracks(main + 1)?;
     let mut stepped = Stepped::open_on(registry, LinkSettings::default())?;
     let start = Instant::now();
@@ -859,7 +859,7 @@ fn a_joined_call_waits_its_own_bound_then_hears_its_first_runs_still() -> Outcom
     );
     // Called again with a wait of its own, which nobody answers: it waits it, then hears that its
     // first call runs still, worth retrying after the delay `busy` advises.
-    let advised = format!(" in {} ms ", registry.retry_after_ms(MAIN_TRACK));
+    let advised = format!(" in {} ms ", registry.retry_after_ms(TrackId::MAIN));
     let runs_still = |answer: &[u8]| -> Outcome<bool> {
         let answer = text(answer)?;
         Ok(answer.contains(r#""code":"command.timeout""#)

@@ -1476,7 +1476,7 @@ pub(crate) fn fingerprint(
     let track = args
         .track
         .and_then(|track| u16::try_from(track).ok())
-        .map_or(t3dd_command::MAIN_TRACK, TrackId::from_raw);
+        .map_or(TrackId::MAIN, TrackId::from_raw);
     let fingerprint = registry
         .simulation_fingerprint(track)
         .ok_or_else(|| refusal_error(registry, &format!("@{track}"), &Refusal::UnknownTrack))?;

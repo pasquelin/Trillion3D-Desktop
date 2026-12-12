@@ -76,13 +76,15 @@ impl BoundaryHook for RecordingHook {
 /// author is `linked_agent`'s, which none of these tests reads.
 fn agent(number: u32, player: u32) -> CallSource {
     let mut source = linked_agent(number);
-    source.bindings.set(MAIN_TRACK, PlayerId::from_raw(player));
+    source
+        .bindings
+        .set(TrackId::MAIN, PlayerId::from_raw(player));
     source
 }
 
 /// A track of `players` players, its first boundary passed (what a first call makes is made).
 fn track_of(registry: &Registry, players: u32) -> Outcome<Track> {
-    let mut track = Track::open(registry, MAIN_TRACK)?;
+    let mut track = Track::open(registry, TrackId::MAIN)?;
     {
         let table = track.world.resource::<PlayerTable>().ok_or("players")?;
         for _ in 1..players {
@@ -280,7 +282,7 @@ fn player_removal_unread_fails_the_call() -> Outcome {
     envelope.args = Some(Box::new(MoveArgs { dx: 1 }));
     envelope.result = Some(Box::new(crate::commands::PlayerList::default()));
     registry
-        .track(MAIN_TRACK)
+        .track(TrackId::MAIN)
         .ok_or("the track")?
         .inbound
         .push(envelope)
@@ -409,7 +411,7 @@ type RankedCall = (u32, SourceId, bool, u32);
 /// The records of `tick` on the main track, by rank.
 fn ranks_at(registry: &Registry, tick: u64) -> Vec<RankedCall> {
     let mut ranks: Vec<RankedCall> = registry
-        .calls_page(MAIN_TRACK, 0, usize::MAX)
+        .calls_page(TrackId::MAIN, 0, usize::MAX)
         .calls
         .iter()
         .filter(|call| call.tick == tick)
@@ -657,12 +659,13 @@ fn sent_calls_allocate_nothing() -> Outcome {
 /// (or, `through_sink` false, by its boundary), the last by its boundary.
 fn drawn_on_a_fresh_track(through_sink: bool) -> Outcome<Vec<StableId>> {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN_TRACK)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let tick = TickIndex(track.tick);
     let mut drawn: Vec<StableId> = if through_sink {
-        let mut sink = track
-            .commands
-            .sent_calls(&registry, tick, MAIN_TRACK, &mut track.history);
+        let mut sink =
+            track
+                .commands
+                .sent_calls(&registry, tick, TrackId::MAIN, &mut track.history);
         (0..3).map(|_| sink.ids().next()).collect()
     } else {
         (0..3).map(|_| track.commands.ids.next()).collect()
@@ -779,7 +782,7 @@ impl BoundedService {
             builder.stop_command(&GI_STOP);
             Ok(())
         })?;
-        let mut main = Track::open(&registry, MAIN_TRACK)?;
+        let mut main = Track::open(&registry, TrackId::MAIN)?;
         let mut lent = TestWorld::lent(&main.limits);
         let mut global = registry.open_global().ok_or("a range of identities")?;
         counted_pass(&registry, &mut global, &mut main, &mut lent, TickIndex(0));
@@ -1556,16 +1559,16 @@ fn a_stop_held_behind_a_full_table_wakes_the_main_track_at_its_due() -> Outcome 
     assert!(service.registry.stop_waits_for_the_read());
     let table_full = service
         .registry
-        .track(MAIN_TRACK)
+        .track(TrackId::MAIN)
         .is_some_and(|main| main.table_full.load(Ordering::Relaxed));
     assert!(table_full, "the table of the main track is full");
-    assert!(!service.registry.calls_waiting(MAIN_TRACK));
+    assert!(!service.registry.calls_waiting(TrackId::MAIN));
     service.until_the_stop_is_due();
     // The due past: the main track is woken by its mark as it is, its table full or not, once.
     let before = super::global_service::wakes_of(&wakes);
     assert_eq!(service.registry.stop_due_or_wake(), None);
     assert!(
-        service.registry.calls_waiting(MAIN_TRACK),
+        service.registry.calls_waiting(TrackId::MAIN),
         "the lot that judges the stop is asked for"
     );
     assert_eq!(super::global_service::wakes_of(&wakes), before + 1);
@@ -1663,7 +1666,7 @@ fn a_stop_waits_for_the_reads_before_it() -> Outcome {
         "the stop waits for the reads before it"
     );
     assert!(
-        service.registry.calls_waiting(MAIN_TRACK),
+        service.registry.calls_waiting(TrackId::MAIN),
         "the next lot is asked for"
     );
     service.pass();
@@ -1711,7 +1714,7 @@ fn a_stop_passes_reads_before_it_that_node_2_never_plays() -> Outcome {
             return Ok(());
         }
         assert!(
-            service.registry.calls_waiting(MAIN_TRACK),
+            service.registry.calls_waiting(TrackId::MAIN),
             "the next lot is asked for"
         );
         service.until_the_stop_is_due();

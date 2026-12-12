@@ -10,7 +10,7 @@ mod asleep;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use t3dd_base::test_support::{TEST_TRACK, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TickIndex, TrackId};
@@ -1369,7 +1369,7 @@ fn a_module_installed_before_the_conductor_gets_its_handles() {
         let board = OutputBoard::new(wait.wake_handle(), scheduler.clock(), 4, &board_settings);
         let mut installed_world = world();
         let installed = install(&mut ServiceContext {
-            track: TEST_TRACK,
+            track: TrackId::MAIN,
             world: &mut installed_world,
             output: Some(&board),
         });
@@ -1417,7 +1417,7 @@ fn install_without_conductor_gets_no_board() {
     within(|| {
         let mut world = world();
         let installed = install(&mut ServiceContext {
-            track: TEST_TRACK,
+            track: TrackId::MAIN,
             world: &mut world,
             output: None,
         });

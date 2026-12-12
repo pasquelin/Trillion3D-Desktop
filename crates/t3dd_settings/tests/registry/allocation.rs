@@ -3,7 +3,6 @@
 //! its buffer at step 1c without allocating, a changed list included, with fake worlds; an
 //! import of lists in the session allocates nothing either.
 
-use t3dd_base::test_support::TEST_TRACK;
 use t3dd_base::{ColorSpace, HostProfile, ModuleName, TickIndex, TrackId};
 use t3dd_reflect::Reflect;
 use t3dd_settings::test_support::PROJECT_FILE_PATH;
@@ -171,7 +170,7 @@ fn settings_task_allocates_nothing_in_steady_state() {
         prepare_source(&SourceSnapshot::default(), platform(1.0)).snapshot,
         prepare_source(&SourceSnapshot::default(), user(1.0)).snapshot,
     ];
-    let tracks = [TEST_TRACK, TrackId::from_raw(1)];
+    let tracks = [TrackId::MAIN, TrackId::from_raw(1)];
     let mut worlds: Vec<PublishedCopies> = tracks
         .iter()
         .zip(["main", "preview"])
@@ -487,7 +486,7 @@ fn a_session_import_of_a_list_allocates_nothing_in_the_task() {
 #[test]
 fn nothing_changes_nothing_is_done() {
     let mut registry = freeze(builder(HostProfile::Development));
-    registry.track_born(TEST_TRACK, None, None);
+    registry.track_born(TrackId::MAIN, None, None);
     let mut batch = SettingsBatch::new();
     let mut out = VersionOut::new();
     for _ in 0..3 {
@@ -539,7 +538,7 @@ fn a_dry_run_of_a_text_copies_only_what_it_resolves_and_frees_nothing_in_the_tas
         panic!("the label is declared: {error}");
     }
     let mut registry = freeze(start);
-    let born = registry.track_born(TEST_TRACK, Some(name_key("main")), None);
+    let born = registry.track_born(TrackId::MAIN, Some(name_key("main")), None);
     assert!(born.refused().is_empty(), "{:?}", born.refused());
     let mut batch = SettingsBatch::new();
     let mut out = VersionOut::new();

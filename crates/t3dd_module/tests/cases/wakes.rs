@@ -3,9 +3,10 @@
 //! still prepares, run no lot. (A switch undone by the shortcut: `generations.rs`.)
 
 use super::common::{
-    Latch, Latched, Log, TRACK, Witness, ask, behind, closed, commands, launch_in_force,
-    launch_target, prepared_host, present, scheduler, serve_only, until, witness, world,
+    Latch, Latched, Log, Witness, ask, behind, closed, commands, launch_in_force, launch_target,
+    prepared_host, present, scheduler, serve_only, until, witness, world,
 };
+use t3dd_base::TrackId;
 use t3dd_base::test_support::Outcome;
 use t3dd_module::{ModuleHost, ModuleState, PresentModule, ServeReport, ServiceContext};
 
@@ -47,7 +48,7 @@ fn an_ordinary_switch_on_runs_two_lots() -> Outcome {
     let mut world = world()?;
     launch_in_force(&mut host, &world)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -92,7 +93,7 @@ fn a_recipe_given_back_while_one_is_due_wakes_the_node() -> Outcome {
     let launch = host.launch_recipe(launch_target(&world)?, 0)?;
     host.graphs_in_force(launch.generation());
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

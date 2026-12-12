@@ -2692,7 +2692,7 @@ impl Registry {
             // keeps a deposit from waking the track. The stop was put in its place through an
             // open main track, so the track is found; closed since, no boundary reads it.
             STOP_HELD => {
-                if let Some(main) = self.track(crate::gate::MAIN_TRACK) {
+                if let Some(main) = self.track(TrackId::MAIN) {
                     self.wake_service_for(main);
                 }
             }

@@ -6,10 +6,9 @@ use core::sync::atomic::Ordering;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use t3dd_base::test_support::Outcome;
-use t3dd_base::test_support::TEST_TRACK;
 
 use crate::clock::SimInstant;
-use t3dd_base::TickIndex;
+use t3dd_base::{TickIndex, TrackId};
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::settings::EcsSpatialSettings;
@@ -215,7 +214,8 @@ impl Bench {
         systems: &[StepSystem],
         copies: Option<PublishedCopies>,
     ) -> Outcome<Self> {
-        let copies = copies.unwrap_or_else(|| registry().track_born(TEST_TRACK, "publish_world"));
+        let copies =
+            copies.unwrap_or_else(|| registry().track_born(TrackId::MAIN, "publish_world"));
         Self::with_copies(world, template, systems, Some(copies))
     }
 
@@ -320,7 +320,7 @@ impl Bench {
     /// Puts the version `version` makes for the track in its mailbox, due at its next step.
     fn deliver(&mut self, mut version: SettingsVersion) -> Outcome {
         let delta = version
-            .take_delta(PublishTarget::Track(TEST_TRACK))
+            .take_delta(PublishTarget::Track(TrackId::MAIN))
             .ok_or("a buffer for the track")?;
         let at = TickIndex(self.next);
         if self.lot()?.mailbox.push(delta, at).is_err() {
@@ -364,7 +364,7 @@ fn born_with_threads(threads: u64) -> Outcome<PublishedCopies> {
     let mut registry = registry();
     // No version when the value is already the default.
     let _ = registry.write("frame.publish.threads", threads);
-    Ok(registry.track_born(TEST_TRACK, "publish_world"))
+    Ok(registry.track_born(TrackId::MAIN, "publish_world"))
 }
 
 /// The ordinary template, its publication of `cases` cases: as many as the threads a test sets,
@@ -454,7 +454,7 @@ fn a_row_born_before_the_first_step_is_published() -> Outcome {
 fn a_complete_step_replaces_the_state() -> Outcome {
     use crate::interp::{CpuInterpolation, DisplayInstant, InterpolationMode};
     let account = t3dd_alloc::declare_account("test.frame.publish.consumer")?;
-    let mut consumer = CpuInterpolation::new(TEST_TRACK, account, 4, 8);
+    let mut consumer = CpuInterpolation::new(TrackId::MAIN, account, 4, 8);
     let mut out = t3dd_alloc::FrameBuffer::new(account, 4);
     // A first world of two entities followed, the first step of its graph.
     let mut world = world(SMALL_L1D)?;
@@ -811,7 +811,7 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
         (GlobalPlacement::DECL, &sheared),
     ]))?;
     let (node, feed) = bound_node(&world, 1)?;
-    let mut slot = FrameSlot::new(TEST_TRACK, 4);
+    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
     // Node 9 plays in the step `tick` of the world; the node 10 that runs next is that of the
     // step `later` versions on: its own when `later` is 0. What it planned at, and the rows
     // node 10 handed over sheared.
@@ -865,7 +865,7 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
     world.destroy_now(gone[0])?;
     let _ = row_of(&mut world, 1)?;
     let cursor = feed.cursor();
-    let mut fresh = FrameSlot::new(TEST_TRACK, 4);
+    let mut fresh = FrameSlot::new(TrackId::MAIN, 4);
     let _ = publish(&mut world, &mut fresh, 4, 10)?;
     assert_eq!(fresh.publication().transforms().used(), 0, "nothing given");
     assert_eq!(fresh.publication().sets().used(), 0, "nothing given");
@@ -911,7 +911,7 @@ fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
             let Some(later) = handed else {
                 return Ok(None);
             };
-            let mut slot = FrameSlot::new(TEST_TRACK, 4);
+            let mut slot = FrameSlot::new(TrackId::MAIN, 4);
             let step = VersionRange::starting(WorldVersion(version + later), 2);
             let _ = feed.hand_over(Some(&mut slot), Some(step))?;
             slot.close_tick(crate::clock::SimClock::default())
@@ -1050,7 +1050,7 @@ fn a_publication_refused_its_room_moves_its_cursor_without_work() -> Outcome {
         };
     })?;
     let version = handed?;
-    let mut slot = FrameSlot::new(TEST_TRACK, 4);
+    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
     let step = t3dd_ecs::change::VersionRange {
         start: version,
         end: WorldVersion(version.0 + 2),
@@ -1164,7 +1164,7 @@ fn publish_reads_its_settings_at_the_first_step() -> Outcome {
     let _ = write_threads(&mut registry, 2)?;
     let _ = write_tolerance(&mut registry, 0.005)?;
     let mut world = world(SMALL_L1D)?;
-    world.install_settings(registry.track_born(TEST_TRACK, "publish_world"))?;
+    world.install_settings(registry.track_born(TrackId::MAIN, "publish_world"))?;
     let _ = row_of(&mut world, ENTITIES)?;
     let child = sheared_pair(&mut world, 1.001)?;
     let blocks = blocks_of(&world)?;
@@ -1179,7 +1179,7 @@ fn publish_reads_its_settings_at_the_first_step() -> Outcome {
     let mut world = self::world(SMALL_L1D)?;
     let _ = row_of(&mut world, ENTITIES)?;
     let child = sheared_pair(&mut world, 1.001)?;
-    let copies = self::registry().track_born(TEST_TRACK, "publish_world");
+    let copies = self::registry().track_born(TrackId::MAIN, "publish_world");
     let mut bench = Bench::new(world, StepTemplate::ordinary(), &[], Some(copies))?;
     let first = bench.step(|_| Ok(()))?;
     assert!(first.of(child).ok_or("the child")?.has(flags::SHEARED));
@@ -1193,7 +1193,7 @@ fn a_world_without_publish_settings_fails_its_first_step() -> Outcome {
     let _ = row_of(&mut world, ENTITIES)?;
     // The copies of the tolerance of the shear alone: none of `frame.publish`.
     let copies =
-        TrialSettings::of(&[("ecs", EcsSpatialSettings::DECL)]).track_born(TEST_TRACK, "bare");
+        TrialSettings::of(&[("ecs", EcsSpatialSettings::DECL)]).track_born(TrackId::MAIN, "bare");
     let mut bench = Bench::with_copies(world, StepTemplate::ordinary(), &[], Some(copies))?;
     // A lot without a step, a pause, publishes nothing: it does not fail for the copy.
     let paused = bench.launch(0, |_| Ok(()))?;
@@ -1237,7 +1237,7 @@ fn a_full_index_hands_nothing_over() -> Outcome {
     // A slot whose index has no room left: node 10 refuses the step before it hands the
     // publication over, so the cursor stays and the next publication gives those rows again.
     let outcome = bench.launch(1, |lot| {
-        let mut full = crate::ring::FrameSlot::new(TEST_TRACK, 1);
+        let mut full = crate::ring::FrameSlot::new(TrackId::MAIN, 1);
         full.restart(TickIndex(0));
         full.close_tick(crate::clock::SimClock::default())
             .map_err(|_| "a slot of one step")?;
@@ -1316,7 +1316,7 @@ fn publish_settings_read_once_per_change() -> Outcome {
     let mut world = world(SMALL_L1D)?;
     let entities = row_of(&mut world, ENTITIES)?;
     let mut registry = registry();
-    let copies = registry.track_born(TEST_TRACK, "publish_world");
+    let copies = registry.track_born(TrackId::MAIN, "publish_world");
     let mut bench = Bench::new(world, cased(3), &drifting(), Some(copies))?;
     let _ = bench.step(|_| Ok(()))?;
     assert_eq!(bench.feed.generation(), 1, "read at the first step");

@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use super::common::{
-    Gate, Log, TRACK, Witness, ask, board_registry, call, closed, command_settings, host_facts,
+    Gate, Log, Witness, ask, board_registry, call, closed, command_settings, host_facts,
     prepare_and_attach, prepared_host, present, result, said_host, scheduler, serve, serve_until,
     switch_and_serve, values, witness, world,
 };
@@ -173,7 +173,7 @@ fn module_status_reads_the_host() -> Outcome {
     // (`docs/design/core.md` amendment 51 point 3b (d)).
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -355,7 +355,7 @@ fn module_switch_plans_and_refusals_through_the_gate() -> Outcome {
     // The dry run reads the state the host published: its pass applies the request first.
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -457,7 +457,7 @@ fn module_describe_says_the_last_cause() -> Outcome {
     let (mut host, commands) = said_host(&[&P_CAUSED], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -592,7 +592,7 @@ fn gate_says_off_only_after_the_state_is_gone() -> Outcome {
     );
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

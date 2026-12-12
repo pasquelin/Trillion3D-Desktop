@@ -1,7 +1,6 @@
 //! Writes: one function for every path, its refusals named, its answer read back
 //! (`docs/design/reglages.md` §3.8).
 
-use t3dd_base::test_support::TEST_TRACK;
 use t3dd_base::{ColorSpace, HostProfile, ModuleName, TrackId};
 use t3dd_reflect::{Admitted, NumericRange};
 use t3dd_settings::{
@@ -43,7 +42,7 @@ fn only_changed_fields_flagged() {
     // A world holds its copy of the shadow settings; one field written: its buffer marks that
     // field, and no other, when the world applies it.
     let mut registry = freeze(builder(HostProfile::Development));
-    let track = TEST_TRACK;
+    let track = TrackId::MAIN;
     let mut copies = registry.track_born(track, None, None);
     let shadow = &crate::sets::SHADOW_SET;
     let (_, version, _) = run(
@@ -99,7 +98,7 @@ fn every_buffer_applied_is_cleared_at_the_next_clear() {
     // Clears with no buffer between them, then a buffer after each: each buffer's mark is there
     // until the clear after it, and gone after it, however many clears found nothing to clear.
     let mut registry = freeze(builder(HostProfile::Development));
-    let track = TEST_TRACK;
+    let track = TrackId::MAIN;
     let mut copies = registry.track_born(track, None, None);
     let shadow = &crate::sets::SHADOW_SET;
     let marked = |copies: &t3dd_settings::PublishedCopies| {
@@ -735,7 +734,7 @@ fn former_values_leave_to_be_freed_off_the_frame() {
     // shape (compiled off the frame, by the compiler of the task that reads the files). The
     // answers, the entries replaced, the values published and the names read all go to
     // `released_*`, which the service batch empties off the frame.
-    let tracks = [TEST_TRACK, TrackId::from_raw(1)];
+    let tracks = [TrackId::MAIN, TrackId::from_raw(1)];
     for track in tracks {
         registry.track_born(track, None, None);
     }

@@ -348,7 +348,7 @@ mod tests {
             FactSet::new(),
             None,
         )?;
-        let track = t3dd_base::test_support::TEST_TRACK;
+        let track = TrackId::MAIN;
         let parsed = file_with_values(
             registry.decl_index(),
             file_origin(FileLayer::Scene(track), "scenes/probe.toml"),

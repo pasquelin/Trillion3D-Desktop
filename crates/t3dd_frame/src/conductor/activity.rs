@@ -58,7 +58,8 @@ use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::CacheAligned;
 use t3dd_base::{
-    EngineError, ErrorCode, HasErrorCode, ModuleName, MonotonicClock, NameKey, Nanos, message,
+    EngineError, ErrorCode, HasErrorCode, ModuleName, MonotonicClock, NameKey, Nanos, TrackId,
+    message,
 };
 use t3dd_collections::{BoundedQueue, NameId};
 use t3dd_command::{EVENT_PAYLOAD_WORDS, InvocationId, Registry};
@@ -478,7 +479,7 @@ impl Board {
         };
         registry.emit(
             topic,
-            t3dd_command::MAIN_TRACK,
+            TrackId::MAIN,
             t3dd_base::TickIndex(0),
             InvocationId::NONE,
             words,

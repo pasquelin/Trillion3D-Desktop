@@ -7,15 +7,15 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use t3dd_command::HostFacts;
 
-use t3dd_base::{HostKind, HostProfile, IdSource, ModuleName, Nanos, TickIndex};
+use t3dd_base::{HostKind, HostProfile, IdSource, ModuleName, Nanos, TickIndex, TrackId};
 use t3dd_collections::NameId;
 use t3dd_collections::SequencedRing;
 use t3dd_command::test_support::{HeldJobs, OneResource, ResourceList, test_command_settings};
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRecordEntry, CallRequest, CallSource,
     CallTicket, CommandSettingsChanged, CommandSettingsValues, Envelope, GlobalInput,
-    HistoryBounds, HistoryStore, InvocationId, MAIN_TRACK, MemoryStorage, OpenDocuments,
-    PlayLimits, PlayerTable, Registry, RegistryBuilder, StoragePath, StorageRoot, TrackCommands,
+    HistoryBounds, HistoryStore, InvocationId, MemoryStorage, OpenDocuments, PlayLimits,
+    PlayerTable, Registry, RegistryBuilder, StoragePath, StorageRoot, TrackCommands,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{
@@ -696,7 +696,7 @@ impl Host {
             core::num::NonZeroU32::new(HostFacts::for_tests().steps_per_second)
                 .ok_or("a rate of steps")?,
         );
-        let main = commands.open_track(MAIN_TRACK, &limits)?;
+        let main = commands.open_track(TrackId::MAIN, &limits)?;
         let mut players = PlayerTable::new(&limits)?;
         players.add(true);
         let world = MainWorld {
@@ -794,7 +794,7 @@ impl Host {
                 steps: &mut self.history,
                 tick: TickIndex(self.tick),
                 opens_step: true,
-                track: MAIN_TRACK,
+                track: TrackId::MAIN,
                 budget: self.budget,
                 play_limits: self.limits,
                 commands: &mut self.main,
@@ -931,7 +931,7 @@ impl Host {
             .lent
             .0
             .registry_mut()
-            .track_born(MAIN_TRACK, None, None);
+            .track_born(TrackId::MAIN, None, None);
     }
 
     /// The jobs spawned of `name`.

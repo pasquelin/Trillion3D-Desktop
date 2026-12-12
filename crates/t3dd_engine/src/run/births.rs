@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use t3dd_base::{ErrorCode, HasErrorCode, NameKey, TickIndex, TrackId};
 use t3dd_collections::{BoundedQueue, ContentHash, NameId};
-use t3dd_command::{InvocationId, MAIN_TRACK, Registry};
+use t3dd_command::{InvocationId, Registry};
 use t3dd_ecs::{EcsRules, WorldId};
 use t3dd_frame::conductor::{ServiceBundle, TrackRemoval};
 use t3dd_frame::service::TrackBirth;
@@ -507,6 +507,12 @@ fn closed(commands: &Registry, track: TrackId, refused: Option<ErrorCode>) {
 /// Emits `words` on the topic `name` of the main track, when the registry declares it.
 fn tell(commands: &Registry, name: &str, words: [u64; t3dd_command::EVENT_PAYLOAD_WORDS]) {
     if let Some(topic) = commands.topic(name) {
-        let _told = commands.emit(topic, MAIN_TRACK, TickIndex(0), InvocationId::NONE, words);
+        let _told = commands.emit(
+            topic,
+            TrackId::MAIN,
+            TickIndex(0),
+            InvocationId::NONE,
+            words,
+        );
     }
 }

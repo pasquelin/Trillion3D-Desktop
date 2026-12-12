@@ -10,7 +10,6 @@ use t3dd_frame::ring::FrameSlot;
 use t3dd_math::{Quat, Vec3, WorldPosition};
 
 /// The track of the tests, read by every case.
-pub use t3dd_base::test_support::TEST_TRACK as TRACK;
 
 /// The account of the buffers of the tests.
 pub fn account() -> MemoryAccount {

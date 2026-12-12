@@ -7,7 +7,7 @@
 //! again.
 //!
 //! A lot: S1 (`begin_lot`, `apply_waiting`, `start_due_saves`); the boundary « commands only »
-//! of the main track (`apply_surface_writes` on `MAIN_TRACK`, no simulation) and the reads of
+//! of the main track (`apply_surface_writes` on `TrackId::MAIN`, no simulation) and the reads of
 //! node 2; S2 (`apply_global_writes`, the lent state presenting `SettingsService` and
 //! `SchedulerHandle`); `close_pass`, `give_back_version`, the changed sets put in force;
 //! `free_released`, `service_storage`; then the scheduler's side: its topics and the facts it
@@ -39,12 +39,12 @@ use std::thread::Thread;
 use std::time::Duration;
 
 use t3dd_alloc::{PressureWatcher, pressure};
-use t3dd_base::{MonotonicClock, NanoDuration, Nanos, Rate, TickIndex, US_PER_SECOND};
+use t3dd_base::{MonotonicClock, NanoDuration, Nanos, Rate, TickIndex, TrackId, US_PER_SECOND};
 use t3dd_collections::SequencedRing;
 use t3dd_command::{
-    BoundaryBudget, BoundaryInput, CallRecordEntry, CallSource, GlobalCommands, MAIN_TRACK,
-    NoDocuments, PlayLimits, Registry, ServiceWaker, TrackCommands, WorldAccess, WorldRead,
-    apply_global_writes, apply_surface_writes, boundary_read_count, play_boundary_reads,
+    BoundaryBudget, BoundaryInput, CallRecordEntry, CallSource, GlobalCommands, NoDocuments,
+    PlayLimits, Registry, ServiceWaker, TrackCommands, WorldAccess, WorldRead, apply_global_writes,
+    apply_surface_writes, boundary_read_count, play_boundary_reads,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
@@ -381,7 +381,7 @@ impl ServiceOnlyLoop {
                 // Each lot is a step of the commands of the main track: the ranks of its calls
                 // start again at each lot, as they did.
                 opens_step: true,
-                track: MAIN_TRACK,
+                track: TrackId::MAIN,
                 budget: self.budget,
                 play_limits: self.play,
                 commands: &mut self.main,

@@ -2882,7 +2882,7 @@ impl FrameConductor {
         #[cfg(test)]
         if core::mem::take(&mut self.refuse_next_ring) {
             // The refusal of a ring of too few slots: `setting.out_of_range`, as a ring asks it.
-            FrameRing::new(t3dd_base::test_support::TEST_TRACK, 0, 0, self.ring_order)?;
+            FrameRing::new(TrackId::MAIN, 0, 0, self.ring_order)?;
         }
         let master = self.master_rate();
         let (order, now) = (self.ring_order, self.last_now);

@@ -36,7 +36,7 @@ use mio::{Events, Interest, Token, Waker};
 use t3dd_base::TrackId;
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Envelope, InPlace, InvocationId,
-    MAIN_TRACK, NearestWait, Registry, Status, codes as command_codes,
+    NearestWait, Registry, Status, codes as command_codes,
 };
 
 use crate::announce::{AnnouncedTransport, HostAnnouncement};
@@ -656,7 +656,7 @@ impl Connection {
     /// the call that waits, whose answer comes to it. Called again once that one is answered, it
     /// finds the answer kept.
     fn refuse_call_again(&mut self, registry: &Registry, id: u64, most: u64) {
-        let busy = Envelope::call_again_waits(registry.retry_after_ms(MAIN_TRACK));
+        let busy = Envelope::call_again_waits(registry.retry_after_ms(TrackId::MAIN));
         self.answer_short(registry, id, &busy, most);
     }
 
@@ -689,7 +689,7 @@ impl Connection {
         invocation: InvocationId,
         most: u64,
     ) {
-        let runs = Envelope::first_runs_still(invocation, registry.retry_after_ms(MAIN_TRACK));
+        let runs = Envelope::first_runs_still(invocation, registry.retry_after_ms(TrackId::MAIN));
         self.answer_short(registry, id, &runs, most);
     }
 

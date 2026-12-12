@@ -4,8 +4,7 @@
 //! world; the rings of queues of events, read by cursor, their losses counted.
 
 use t3dd_base::test_support::Outcome;
-use t3dd_base::test_support::TEST_TRACK;
-use t3dd_base::{HostKind, TickIndex};
+use t3dd_base::{HostKind, TickIndex, TrackId};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::test_support::step_versions;
 use t3dd_ecs::{EcsError, EventOutbox, SystemId, World, WorldSeed};
@@ -360,7 +359,7 @@ fn settings_copies_are_applied_at_their_version() -> Outcome {
         FactSet::new(),
         None,
     )?;
-    let track = TEST_TRACK;
+    let track = TrackId::MAIN;
     let mut world = world(4096)?;
     world.install_settings(registry.track_born(track, None, None))?;
     let read = |world: &World| -> Result<(SettingValue, bool), EcsError> {
@@ -560,7 +559,7 @@ fn settings_copies_allocate_nothing() -> Outcome {
         FactSet::new(),
         None,
     )?;
-    let track = TEST_TRACK;
+    let track = TrackId::MAIN;
     let mut world = world(4096)?;
     world.install_settings(registry.track_born(track, None, None))?;
     // A version of the settings for the track, a count and a text: made by the registry, off

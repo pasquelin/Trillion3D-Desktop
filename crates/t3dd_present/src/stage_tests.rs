@@ -11,11 +11,10 @@ use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use t3dd_base::test_support::TEST_TRACK;
 use t3dd_base::test_support::until_within;
 use t3dd_base::{
     HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, NanoDuration, Nanos,
-    Rate,
+    Rate, TrackId,
 };
 use t3dd_command::test_support::{Heard, test_registry_builder};
 use t3dd_command::{Capabilities, HostFacts};
@@ -363,7 +362,7 @@ impl Bench {
         self.host.graphs_in_force(wanted);
         self.host.serve(
             &mut ServiceContext {
-                track: TEST_TRACK,
+                track: TrackId::MAIN,
                 world: &mut self.world,
                 output: Some(&self.board),
             },
@@ -787,7 +786,7 @@ impl Drop for Bench {
         }
         self.host.stop_all(
             &mut ServiceContext {
-                track: TEST_TRACK,
+                track: TrackId::MAIN,
                 world: &mut self.world,
                 output: Some(&self.board),
             },

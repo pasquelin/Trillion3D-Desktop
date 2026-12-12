@@ -22,7 +22,7 @@ fn start(registry: &Registry) -> Outcome<crate::ids::JobId> {
 fn background_job_never_takes_frame_time() -> Outcome {
     let registry = registry()?;
     let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, MAIN_TRACK)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let _job = start(&registry)?;
     let report = track.step(&registry);
     assert_eq!(report.applied, 0, "a job is never applied by a boundary");
@@ -1289,7 +1289,7 @@ static CLOSING_SET: CommandSet = CommandSet {
 fn life_end_applied_at_a_boundary_erases_the_point_before_it_is_posted() -> Outcome {
     for answers in BOTH {
         let (storage, registry, runner) = life(answers)?;
-        let mut track = Track::open(&registry, MAIN_TRACK)?;
+        let mut track = Track::open(&registry, TrackId::MAIN)?;
         let asked = registry
             .call(&mut interface(), CallRequest::json("ck.run", "{}"))
             .ready()
@@ -1418,7 +1418,7 @@ fn cancelled_job_waiting_on_its_storage_waits_for_its_answer() -> Outcome {
 fn reserved_place_is_hidden_until_its_start() -> Outcome {
     let registry = registry()?;
     let _runner = held_jobs(&registry);
-    let place = registry.reserve_job(MAIN_TRACK)?;
+    let place = registry.reserve_job(TrackId::MAIN)?;
     let id = place.id();
     // Neither listed nor known: a job that never started is not shown.
     assert!(registry.job_info(id).is_none());
@@ -3099,7 +3099,7 @@ fn a_resume_answers_busy_while_the_one_place_is_taken() -> Outcome {
     // marked nor read.
     assert_eq!(
         refused.error,
-        Some(registry.busy(MAIN_TRACK)),
+        Some(registry.busy(TrackId::MAIN)),
         "{refused:?}"
     );
     assert_eq!(storage.begun(), begun);
@@ -3498,7 +3498,7 @@ fn a_panicking_resumed_command_gives_its_one_place_back() -> Outcome {
 #[test]
 fn a_resumed_command_applied_at_a_boundary_ends_once() -> Outcome {
     let (storage, registry, runner) = life_with(Answers::AtOnce, &one_place())?;
-    let mut track = Track::open(&registry, MAIN_TRACK)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let path = left_closing_run(&registry, &runner, &storage)?;
     let mut heard = crate::test_support::listen(
         &registry,
@@ -4646,7 +4646,7 @@ fn a_paused_resume_cancelled_as_its_first_point_goes_to_disk_never_says_resumed(
 #[test]
 fn life_resume_from_elsewhere_of_a_track_job_is_applied_by_its_track() -> Outcome {
     let (storage, registry, runner) = life(Answers::AtRelease)?;
-    let mut track = Track::open(&registry, MAIN_TRACK)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let job = registry
         .call(&mut interface(), CallRequest::json("ck.run", "{}"))
         .ready()

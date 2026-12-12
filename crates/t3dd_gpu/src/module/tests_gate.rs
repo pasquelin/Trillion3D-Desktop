@@ -13,8 +13,8 @@ use std::thread::ThreadId;
 use std::time::Instant;
 use t3dd_base::test_support::Outcome;
 
-use t3dd_base::ModuleName;
-use t3dd_base::test_support::{TEST_TRACK, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::{ModuleName, TrackId};
 use t3dd_ecs::World;
 use t3dd_module::{ChangeCause, ModuleHost, PresentModule, ServeReport, ServiceContext};
 use t3dd_settings::SettingSetValue;
@@ -351,7 +351,7 @@ impl Hosted {
     /// One service point.
     fn serve(&mut self) -> ServeReport {
         let mut ctx = ServiceContext {
-            track: TEST_TRACK,
+            track: TrackId::MAIN,
             world: &mut self.world,
             output: None,
         };
@@ -373,7 +373,7 @@ impl Hosted {
     fn stop(&mut self) {
         let Self { host, world, .. } = self;
         let mut ctx = ServiceContext {
-            track: TEST_TRACK,
+            track: TrackId::MAIN,
             world,
             output: None,
         };

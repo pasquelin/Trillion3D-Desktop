@@ -6,7 +6,6 @@
 //! source that arrives, changes, loses a line or goes, a platform that starts or stops
 //! applying, a selector that changes its profile, a birth.
 
-use t3dd_base::test_support::TEST_TRACK;
 use t3dd_base::{HostProfile, ModuleName, TrackId};
 use t3dd_reflect::{FieldDesc, NumericRange, Reflect, Unit};
 use t3dd_settings::test_support::PROJECT_FILE_PATH;
@@ -321,7 +320,7 @@ fn a_line_of_a_scene_is_judged_in_its_world() {
     // does not.
     let mut registry = freeze(judged_builder());
     let probe = registry.decl_index().clone();
-    let main = TEST_TRACK;
+    let main = TrackId::MAIN;
     registry.track_born(main, Some(name_key("main")), None);
     run(
         &mut registry,
@@ -574,7 +573,7 @@ fn an_unchanged_line_refused_after_another_goes() {
     assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.1));
     assert_eq!(value(&registry, SLOWDOWN), SettingValue::Float(1.25));
     // The same for a scene of a world.
-    let main = TEST_TRACK;
+    let main = TrackId::MAIN;
     registry.track_born(main, Some(name_key("main")), None);
     let mut scene_held = SourceSnapshot::default();
     let place = (FileLayer::Scene(main), "scenes/main.toml");
@@ -1265,7 +1264,7 @@ fn a_keyed_line_is_judged_in_its_world_and_not_when_masked() {
     // session, the same line is not judged.
     let mut registry = freeze(rule_builder());
     let probe = rule_names();
-    let main = TEST_TRACK;
+    let main = TrackId::MAIN;
     registry.track_born(main, Some(name_key("main")), None);
     let line = [("gate.level.sun", SettingValue::Unsigned(9))];
     assert_eq!(
@@ -1479,7 +1478,7 @@ fn a_common_line_refused_in_one_world_says_where() {
     // low bound of 1.5, right in common where the high bound is 2, is wrong in `main`: its line
     // leaves everywhere, and the refusal names the world (point 47 (f)).
     let mut registry = freeze(rule_builder());
-    let main = TEST_TRACK;
+    let main = TrackId::MAIN;
     registry.track_born(main, Some(name_key("main")), None);
     registry.track_born(TrackId::from_raw(1), Some(name_key("second")), None);
     run(
@@ -1623,7 +1622,7 @@ fn a_dry_run_of_a_common_value_is_judged_in_each_world() {
     // and inside a pass (`docs/design/reglages.md`, amendment 19, point 58 (b)).
     let mut registry = freeze(judged_builder());
     let probe = registry.decl_index().clone();
-    let main = TEST_TRACK;
+    let main = TrackId::MAIN;
     let lines = [("lane.high", SettingValue::Float(1.5))];
     let born = registry.track_born(
         main,

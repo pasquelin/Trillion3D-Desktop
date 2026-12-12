@@ -5806,7 +5806,7 @@ mod tests {
         let Ok((mut registry, _)) = start.freeze() else {
             panic!("the registry freezes");
         };
-        let track = t3dd_base::test_support::TEST_TRACK;
+        let track = TrackId::MAIN;
         let Ok(main) = NameKey::new("main") else {
             panic!("a name");
         };

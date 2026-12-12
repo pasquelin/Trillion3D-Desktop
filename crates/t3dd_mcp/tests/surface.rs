@@ -2675,7 +2675,7 @@ impl EventHost {
             for word in 0..count {
                 held.registry.emit(
                     topic,
-                    t3dd_command::MAIN_TRACK,
+                    t3dd_base::TrackId::MAIN,
                     t3dd_base::TickIndex(word),
                     t3dd_command::InvocationId::NONE,
                     [word; t3dd_command::EVENT_PAYLOAD_WORDS],

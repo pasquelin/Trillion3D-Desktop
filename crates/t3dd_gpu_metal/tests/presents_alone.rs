@@ -30,8 +30,10 @@ mod apple {
     use core::time::Duration;
     use std::sync::Arc;
 
-    use t3dd_base::test_support::{TEST_TRACK, TEST_WAIT_LIMIT};
-    use t3dd_base::{FrameIndex, HostKind, HostSet, KnownModule, MonotonicClock, NanoDuration};
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
+    use t3dd_base::{
+        FrameIndex, HostKind, HostSet, KnownModule, MonotonicClock, NanoDuration, TrackId,
+    };
     use t3dd_command::test_support::test_registry_builder;
     use t3dd_command::{Capabilities, HostFacts};
     use t3dd_ecs::World;
@@ -89,7 +91,7 @@ mod apple {
         host.graphs_in_force(wanted);
         host.serve(
             &mut ServiceContext {
-                track: TEST_TRACK,
+                track: TrackId::MAIN,
                 world,
                 output: None,
             },
@@ -290,7 +292,7 @@ mod apple {
         drop(window);
         host.stop_all(
             &mut ServiceContext {
-                track: TEST_TRACK,
+                track: TrackId::MAIN,
                 world: &mut world,
                 output: None,
             },

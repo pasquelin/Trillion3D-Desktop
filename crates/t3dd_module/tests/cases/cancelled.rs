@@ -3,9 +3,10 @@
 //! that no pass played gets its answer: `switch_races.rs`.)
 
 use super::common::{
-    CAUSE_FAILURE, Heard, Latch, Latched, TRACK, UNCHANGED, ask, closed, head_of, history, present,
+    CAUSE_FAILURE, Heard, Latch, Latched, UNCHANGED, ask, closed, head_of, history, present,
     said_host, scheduler, serve_only, until, world,
 };
+use t3dd_base::TrackId;
 use t3dd_base::test_support::Outcome;
 use t3dd_module::{ChangeCause, PresentModule, ServiceContext, codes};
 
@@ -27,7 +28,7 @@ fn the_stop_of_the_host_records_the_failure_kept_for_a_preparation() -> Outcome 
     let (mut host, commands) = said_host(&[&P_STOPPED], false, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

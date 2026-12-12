@@ -65,8 +65,8 @@ t3dd_platform = { path = "../t3dd_platform", features = ["test-support"] }
 # (`t3dd_frame::test_support::OnDemandStage`).
 t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
 # The bound of a wait of the tests (`t3dd_base::test_support::TEST_WAIT_LIMIT`), in `src/tests.rs`,
-# opened by the option alone; the track of the tests and the wait for a fact
-# (`t3dd_base::test_support::TEST_TRACK`, `until_within`), in `tests/presents_alone.rs` and
+# opened by the option alone; the wait for a fact
+# (`t3dd_base::test_support::until_within`), in `tests/presents_alone.rs` and
 # `tests/readiness.rs`, built with the debug assertions only.
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_module = { path = "../t3dd_module", features = ["test-support"] }

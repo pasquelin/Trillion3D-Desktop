@@ -7,9 +7,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use t3dd_base::test_support::Outcome;
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::test_support::TEST_TRACK;
 use t3dd_base::{
-    EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock,
+    EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId,
 };
 use t3dd_command::test_support::{CommandGate, Heard};
 use t3dd_command::{CallRequest, HostFacts, Registry, Status};
@@ -219,7 +218,7 @@ fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
     prepare(&mut host, &scheduler, &commands, &[], (&|_| true, clock))?;
     let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
-        track: TEST_TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -282,7 +281,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, &settings)?;
     let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
-        track: TEST_TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -389,7 +388,7 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, &settings)?;
     let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
-        track: TEST_TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -659,9 +658,9 @@ fn running_with_window_of(
     )?;
     let mut service = input_settings()?;
     let mut world = test_world(types_of(&host))?;
-    world.install_settings(service.registry_mut().track_born(TEST_TRACK, None, None))?;
+    world.install_settings(service.registry_mut().track_born(TrackId::MAIN, None, None))?;
     let mut ctx = ServiceContext {
-        track: TEST_TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -753,7 +752,7 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
         mut lease,
     } = running_with_window(&P_RULES_LENDER, &LENT_TO_RULES)?;
     let mut ctx = ServiceContext {
-        track: TEST_TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -861,7 +860,7 @@ fn background_keep_writes_presses_after_focus_loss() -> Outcome {
         mut lease,
     } = running_with_window(&P_BACKGROUND_LENDER, &LENT_TO_BACKGROUND)?;
     let mut ctx = ServiceContext {
-        track: TEST_TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -947,7 +946,7 @@ fn input_off_costs_nothing() -> Outcome {
     prepare(&mut host, &scheduler, &commands, &[], (&|_| false, clock))?;
     let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
-        track: TEST_TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1034,7 +1033,7 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     let (mut host, registry) = host_with_commands(&P_WITH_KIT, &scheduler, &[])?;
     let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
-        track: TEST_TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1215,7 +1214,7 @@ fn running_with(
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, settings)?;
     let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext {
-        track: TEST_TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1265,7 +1264,7 @@ fn a_full_queue_says_what_passed_and_warns() -> Outcome {
     assert_eq!(envelope.status, Status::Unchanged);
     assert!(envelope.warnings.codes().contains(&codes::RING_FULL));
     let mut ctx = ServiceContext {
-        track: TEST_TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1292,7 +1291,7 @@ fn preparation_reads_the_inject_settings() -> Outcome {
         );
     }
     let mut ctx = ServiceContext {
-        track: TEST_TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1635,7 +1634,7 @@ fn text_argument_bound_reads_its_two_bounds() -> Outcome {
         codes::MISSING_ARGUMENT.as_str()
     );
     let mut ctx = ServiceContext {
-        track: TEST_TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1843,7 +1842,7 @@ fn device_events_follow_attach_and_detach() -> Outcome {
     drop(lease);
     drop(rings);
     let mut ctx = ServiceContext {
-        track: TEST_TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -1956,7 +1955,7 @@ fn ring_overflow_reported_once_per_interval() -> Outcome {
     let mut rings = rings_left(&OVERFLOWS_RINGS)?;
     let mut heard = Heard::of(&commands, &["input.ring_overflowed"])?;
     let mut ctx = ServiceContext {
-        track: TEST_TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -2067,7 +2066,7 @@ fn a_deferred_overflow_is_told_at_its_due() -> Outcome {
     let mut rings = rings_left(&DEFERRED_RINGS)?;
     let mut heard = Heard::of(&commands, &["input.ring_overflowed"])?;
     let mut ctx = ServiceContext {
-        track: TEST_TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -2216,7 +2215,7 @@ fn no_overflow_waiting_no_due() -> Outcome {
     );
     assert_eq!(report.due, None, "the overflow said, nothing waits");
     let mut ctx = ServiceContext {
-        track: TEST_TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -2248,7 +2247,7 @@ fn window_ring_opened_only_when_taken() -> Outcome {
         prepare(&mut host, &scheduler, &commands, &[], (&only_input, clock))?;
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext {
-            track: TEST_TRACK,
+            track: TrackId::MAIN,
             world: &mut world,
             output: None,
         };

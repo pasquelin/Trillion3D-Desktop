@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 
-use t3dd_base::test_support::{TEST_TRACK, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_base::{
-    HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, TickIndex,
+    HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, TickIndex, TrackId,
 };
 use t3dd_command::test_support::{CommandGate, Heard};
 use t3dd_command::{CallRequest, Capabilities, Envelope, HostFacts, Plan, Registry, Status};
@@ -124,7 +124,7 @@ pub(crate) fn new_world(host: &ModuleHost) -> Outcome<World> {
 /// service points. An installation that failed is the error.
 fn installed<'w>(host: &mut ModuleHost, world: &'w mut World) -> Outcome<ServiceContext<'w>> {
     let mut ctx = ServiceContext {
-        track: TEST_TRACK,
+        track: TrackId::MAIN,
         world,
         output: None,
     };
@@ -1995,7 +1995,7 @@ mod objects_served {
                 value,
             )?;
             let mut ctx = ServiceContext {
-                track: TEST_TRACK,
+                track: TrackId::MAIN,
                 world: &mut self.world,
                 output: None,
             };
@@ -2006,7 +2006,7 @@ mod objects_served {
         /// A lot of service of the main track: the modules served in it.
         fn lot(&mut self) -> u32 {
             let mut ctx = ServiceContext {
-                track: TEST_TRACK,
+                track: TrackId::MAIN,
                 world: &mut self.world,
                 output: None,
             };
@@ -2029,7 +2029,7 @@ mod objects_served {
             } = self;
             drop(device);
             let mut ctx = ServiceContext {
-                track: TEST_TRACK,
+                track: TrackId::MAIN,
                 world: &mut world,
                 output: None,
             };
@@ -4422,7 +4422,7 @@ mod objects_served {
         } = running;
         drop(device);
         let mut ctx = ServiceContext {
-            track: TEST_TRACK,
+            track: TrackId::MAIN,
             world: &mut world,
             output: None,
         };

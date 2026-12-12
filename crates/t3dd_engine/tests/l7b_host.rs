@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName};
+use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName, TrackId};
 use t3dd_command::test_support::{
     Heard, KeptAnswers, answer_json, envelope_json, interface_person,
 };
@@ -3085,7 +3085,7 @@ fn refused_past_a_boundary(registry: &Registry, write: u32) -> Result<bool, Stri
         };
         // Before the write: read after a refusal, a boundary in flight could have lowered its
         // mark and read the whole queue, and the track would look awake.
-        let asleep = !registry.calls_waiting(t3dd_command::MAIN_TRACK);
+        let asleep = !registry.calls_waiting(TrackId::MAIN);
         if write_taken(registry, write)? {
             return Ok(false);
         }
@@ -4211,7 +4211,7 @@ fn emitted_out_of_a_lot(registry: &Registry, topic: &str) -> Result<(), String> 
         .ok_or_else(|| format!("{topic} is declared"))?;
     let _emitted = registry.emit(
         id,
-        t3dd_command::MAIN_TRACK,
+        TrackId::MAIN,
         t3dd_base::TickIndex(0),
         t3dd_command::InvocationId::NONE,
         [1; t3dd_command::EVENT_PAYLOAD_WORDS],

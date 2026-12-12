@@ -69,7 +69,6 @@ mod declared {
     use crate::decl::{Applied, CommandDecl, HandlerResult, JobStep, Plan};
     use crate::envelope::Status;
     use crate::error::{CommandError, built};
-    use crate::gate::MAIN_TRACK;
     use crate::history::{OpenDocuments, UndoRequest, selective_blocked, unknown_document};
     use crate::ids::{DocumentId, JobId, StepNumber};
     use crate::persist::{self, StoragePath};
@@ -123,7 +122,7 @@ mod declared {
     pub(crate) fn track_of(track: Option<u32>) -> TrackId {
         track
             .and_then(|track| u16::try_from(track).ok())
-            .map_or(MAIN_TRACK, TrackId::from_raw)
+            .map_or(TrackId::MAIN, TrackId::from_raw)
     }
 
     /// The size of a page asked: `default` when 0, at most `max`.

@@ -1702,7 +1702,7 @@ mod tests {
     use std::num::NonZeroUsize;
 
     use t3dd_base::test_support::Outcome;
-    use t3dd_base::{HostKind, HostProfile, ModuleName};
+    use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
     use t3dd_collections::SequencedRing;
 
     use super::{BoardEntry, DeclaredNames, ModuleBoard, ModuleDemand};
@@ -1983,7 +1983,7 @@ mod tests {
         assert_eq!(counts.not_lent.load(Ordering::Acquire), 1);
         let mut world = test_world()?;
         let mut ctx = crate::contract::ServiceContext {
-            track: t3dd_base::test_support::TEST_TRACK,
+            track: TrackId::MAIN,
             world: &mut world,
             output: None,
         };
@@ -2024,10 +2024,7 @@ mod tests {
             builder.add_set(ModuleName("ecs"), EcsAuthoritySettings::DECL)?;
             Ok(())
         })?;
-        let (main, other) = (
-            t3dd_base::test_support::TEST_TRACK,
-            super::TrackId::from_raw(1),
-        );
+        let (main, other) = (TrackId::MAIN, super::TrackId::from_raw(1));
         for track in [main, other] {
             let _copies = service.registry_mut().track_born(track, None, None);
         }
@@ -2145,7 +2142,7 @@ mod tests {
         let board = host.board();
         let mut world = test_world()?;
         let mut ctx = crate::contract::ServiceContext {
-            track: t3dd_base::test_support::TEST_TRACK,
+            track: TrackId::MAIN,
             world: &mut world,
             output: None,
         };
@@ -2220,7 +2217,7 @@ mod tests {
         };
         drop(host.board.request("systemic", off)?);
         let mut ctx = crate::contract::ServiceContext {
-            track: t3dd_base::test_support::TEST_TRACK,
+            track: TrackId::MAIN,
             world: &mut world,
             output: None,
         };
