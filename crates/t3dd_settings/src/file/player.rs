@@ -135,6 +135,7 @@ impl KeptEntries {
 /// The source a file of `layer` feeds, for the check of its entries.
 pub(crate) fn source_of(layer: FileLayer) -> Source {
     match layer {
+        FileLayer::AllProjects => Source::AllProjects,
         FileLayer::Project | FileLayer::EngineProfiles | FileLayer::ProjectProfiles => {
             Source::Project
         }

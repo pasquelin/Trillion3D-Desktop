@@ -20,8 +20,7 @@ use crate::commands::answer::{
     refusal_error, reload_text, target_text,
 };
 use crate::commands::forms::{
-    Cleared, FactArg, FactsResult, NamedValue, NamesArgs, SaveArgs, SaveTarget, SetArgs,
-    SettingState, Written,
+    Cleared, FactArg, FactsResult, NamedValue, NamesArgs, SaveArgs, SetArgs, SettingState, Written,
 };
 use crate::commands::observe::{
     Aim, Said, derived_reads_of, limit_texts, outweighing_lines, outweighing_texts, states_of,
@@ -263,9 +262,15 @@ pub(crate) fn file_write_lines(
     )
 }
 
+/// The start of the line of a plan that says a stronger position masks the value written: the
+/// position follows it, as the provenance writes it. Public for a client of the dry run until the
+/// plan carries the masking position in a form of its own (`docs/design/reglages.md`, amendment
+/// 50), then private again.
+pub const MASKED_PLAN: &str = "masked by the ";
+
 /// The line of a plan that says a stronger position masks the value written.
 fn masked_line(registry: &SettingsRegistry, position: Position) -> String {
-    format!("masked by the {}", position_text(registry, position))
+    format!("{MASKED_PLAN}{}", position_text(registry, position))
 }
 
 /// The lines of a plan that say what other settings of its set do to `value`, the value of
@@ -489,9 +494,10 @@ fn before_and_after(
                 let before = registry.effective(key, address)?;
                 let after = match source {
                     // The registry poses no entry of a file of the author: resolved here.
-                    Source::Project => first_row(registry, key, address).and_then(|row| {
-                        written_in_file(registry, (key, &row), (given, value), source)
-                    }),
+                    Source::Project | Source::AllProjects => first_row(registry, key, address)
+                        .and_then(|row| {
+                            written_in_file(registry, (key, &row), (given, value), source)
+                        }),
                     _ => write_request(registry, given, value, source)
                         .ok()
                         .and_then(|request| registry.try_write(&request).ok())
@@ -527,11 +533,7 @@ fn saved_value(row: &ProvenanceRow, args: &SaveArgs) -> Option<SettingValue> {
     if args.keep_in_session {
         return None;
     }
-    let to = match args.to {
-        SaveTarget::User => Source::User,
-        SaveTarget::Project => Source::Project,
-        SaveTarget::Platform => Source::Platform,
-    };
+    let to = args.to.source();
     let of_session = |candidate: &&Candidate| {
         matches!(
             candidate.position,
@@ -715,7 +717,7 @@ pub(crate) fn clear(
                 refused: lines,
             })) => {
                 removed += count;
-                refused_keys.extend(lines.iter().filter_map(|(_, error)| error.key));
+                refused_keys.extend(lines.iter().filter_map(|(_, _, error)| error.key));
                 let index = service.registry().decl_index();
                 refused.extend(
                     lines

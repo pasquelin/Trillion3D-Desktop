@@ -579,7 +579,7 @@ fn tracks_refusals(initial: u16, limit: u16) -> Vec<t3dd_settings::FileError> {
         Ok((_, report)) => report
             .file_errors
             .into_iter()
-            .map(|(_, error)| error)
+            .map(|(_, _, error)| error)
             .filter(|error| error.code == t3dd_settings::codes::INVALID_COMBINATION)
             .collect(),
         Err(error) => panic!("the registry freezes: {error}"),

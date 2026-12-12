@@ -221,6 +221,43 @@
 ///     }
 /// }
 ///
+/// mod all_projects_on_a_simulation_setting_refused {
+///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.settings", default)]
+///     #[settings(domain = "demo", group = none)]
+///     pub struct DemoSettings {
+///         /// Gravity on.
+///         #[setting(default = true, machine = none, origin = "reasoning: a rule", scope = track,
+///                   sources = "project, session", writer = author, simulation)]
+///         gravity: bool,
+///     }
+/// }
+///
+/// mod all_projects_on_a_registry_setting_refused {
+///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+///     #[reflect(name = "setting.demo_settings", default)]
+///     #[settings(domain = "setting", group = none)]
+///     pub struct DemoSettings {
+///         /// The longest list.
+///         #[reflect(range(1..=64), unit = "count(items)")]
+///         #[setting(default = 8, machine = none, origin = "reasoning: a test",
+///                   sources = "project, session", writer = author)]
+///         longest: u32,
+///     }
+/// }
+///
+/// mod all_projects_on_a_tooling_setting_refused {
+///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+///     #[reflect(name = "dev.demo_settings", default)]
+///     #[settings(domain = "dev", group = none)]
+///     pub struct DemoSettings {
+///         /// Check the values written in code.
+///         #[setting(default = true, machine = none, origin = "reasoning: a test",
+///                   sources = "project, session", writer = author)]
+///         check: bool,
+///     }
+/// }
+///
 /// mod choice_with_fields_refused {
 ///     #[derive(Clone, Copy, t3dd_settings::SettingChoice)]
 ///     pub enum Mode {
@@ -244,6 +281,17 @@
 /// assert_eq!(domain_outside_the_grammar_refused::DemoSettings::DECL.settings.len(), 1);
 /// assert_eq!(rate_without_unit_refused::DemoSettings::DECL.settings.len(), 1);
 /// assert_eq!(group_with_a_dot_refused::DemoSettings::DECL.settings.len(), 1);
+/// // Without the source written, the rule of the derivation does not add it to them either: a
+/// // setting of the simulation, of the registry or of the tooling never comes from the file for
+/// // all the projects (`docs/design/reglages.md`, amendment 26, point 7).
+/// for decl in [
+///     all_projects_on_a_simulation_setting_refused::DemoSettings::DECL,
+///     all_projects_on_a_registry_setting_refused::DemoSettings::DECL,
+///     all_projects_on_a_tooling_setting_refused::DemoSettings::DECL,
+/// ] {
+///     assert!(!decl.settings[0].sources.contains(t3dd_settings::Source::AllProjects));
+///     assert!(decl.settings[0].sources.contains(t3dd_settings::Source::Project));
+/// }
 /// assert!(
 ///     !build_setting_with_a_source_refused::DemoSettings::DECL.settings[0]
 ///         .sources
@@ -350,6 +398,57 @@ mod editor_settings_refuse_project_source {
     //!               scope = user, sources = "project, user", writer = player,
     //!               only_in = development)]
     //!     dock_left: bool,
+    //! }
+    //! ```
+}
+
+mod all_projects_on_a_simulation_setting_refused {
+    //! The file for all the projects on a setting of the simulation: two people in one game
+    //! would see two worlds (`docs/design/reglages.md`, amendment 26, point 7):
+    //!
+    //! ```compile_fail
+    //! #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.settings", default)]
+    //! #[settings(domain = "demo", group = none)]
+    //! struct DemoSettings {
+    //!     /// Gravity on.
+    //!     #[setting(default = true, machine = none, origin = "reasoning: a rule", scope = track,
+    //!               sources = "all_projects, project, session", writer = author, simulation)]
+    //!     gravity: bool,
+    //! }
+    //! ```
+}
+
+mod all_projects_on_a_registry_setting_refused {
+    //! The file for all the projects on a setting of the registry itself, which says how the
+    //! files are read:
+    //!
+    //! ```compile_fail
+    //! #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "setting.demo_settings", default)]
+    //! #[settings(domain = "setting", group = none)]
+    //! struct DemoSettings {
+    //!     /// The longest list.
+    //!     #[reflect(range(1..=64), unit = "count(items)")]
+    //!     #[setting(default = 8, machine = none, origin = "reasoning: a test",
+    //!               sources = "all_projects, project, session", writer = author)]
+    //!     longest: u32,
+    //! }
+    //! ```
+}
+
+mod all_projects_on_a_tooling_setting_refused {
+    //! The file for all the projects on a setting of the tooling, whose hosts never read it:
+    //!
+    //! ```compile_fail
+    //! #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "dev.demo_settings", default)]
+    //! #[settings(domain = "dev", group = none)]
+    //! struct DemoSettings {
+    //!     /// Check the values written in code.
+    //!     #[setting(default = true, machine = none, origin = "reasoning: a test",
+    //!               sources = "all_projects, project, session", writer = author)]
+    //!     check: bool,
     //! }
     //! ```
 }

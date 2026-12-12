@@ -1,12 +1,13 @@
 //! A slider: a rounded rail, filled with the accent up to a round thumb. A press on it moves the
 //! thumb there and drags it; the release ends the gesture, one step of undo. The arrows step it
 //! when the caller gives it the keys. The caller pairs it with the field of its number, read and
-//! typed, at its end.
+//! typed, at its end, or with its readout ([`Slider::draw_readout`]): its value, then its unit.
 
-use super::number::on_step;
-use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
+use super::number::{on_step, write_unit};
+use super::{Cursor, Event, Intent, Key, Look, Rect, draw_readout, paint};
 use crate::canvas::Canvas;
 use crate::numbers::{BACKWARD_F64, HALF, HALF_WIDE, HALVES};
+use crate::text::Text;
 
 /// What a slider moves over.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -17,9 +18,27 @@ pub struct SliderSpec {
     pub max: f64,
     /// The step the value lands on (none when zero).
     pub step: f64,
+    /// The unit its readout writes after the value (none when empty): words the caller keeps, in
+    /// the language of the interface.
+    pub unit: &'static str,
 }
 
 impl SliderSpec {
+    /// A slider from `min` to `max`, landing on `step`, without unit.
+    pub const fn new(min: f64, max: f64, step: f64) -> Self {
+        Self {
+            min,
+            max,
+            step,
+            unit: "",
+        }
+    }
+
+    /// The same, its readout writing `unit` after the value.
+    pub const fn unit(self, unit: &'static str) -> Self {
+        Self { unit, ..self }
+    }
+
     /// The value at `t` of the way, on the step.
     fn at(&self, t: f64) -> f64 {
         let value = self.min + t.clamp(0.0, 1.0) * (self.max - self.min);
@@ -182,6 +201,45 @@ impl Slider {
             (center as f32, middle),
             look.slider_thumb as f32 * HALF,
             accent,
+        );
+    }
+
+    /// Draws the readout of a slider of `spec` in the middle of `row`, ending at its end: `words`
+    /// (its value, written by the caller) muted, digits of one width, then, if it has one, a space
+    /// and its unit, muted in the style of a value: the space lies between the value and the unit;
+    /// the three within the row, the value cut with an ellipsis first. The slider writes its unit; the panel that places it never does.
+    pub fn draw_readout(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        row: Rect,
+        spec: &SliderSpec,
+        words: &str,
+    ) {
+        let value = write_unit(canvas, text, row, (look.value_style, look.muted), spec.unit);
+        draw_readout(canvas, text, look, row, value.right(), words);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Rect;
+    use super::super::test_kit::{canvas, changed_box, look, text};
+    use super::{Slider, SliderSpec};
+
+    #[test]
+    fn a_readout_keeps_its_value_and_its_unit_within_its_row() {
+        let (look, text) = (look(1.0), text(1.0));
+        // A row narrower than a readout: the value gives way, never the row.
+        let row = Rect::new(100, 0, 40, look.control);
+        assert!(row.w < look.readout_width);
+        let spec = SliderSpec::new(0.0, 1.0, 0.01).unit("ms");
+        let blank = canvas(200, 40);
+        let mut sheet = canvas(200, 40);
+        Slider::draw_readout(&mut sheet, (&text, &look), row, &spec, "0.25");
+        let changed = changed_box(&blank, &sheet);
+        assert!(
+            changed.is_some_and(|changed| changed.within(&row)),
+            "{changed:?} out of {row:?}"
         );
     }
 }
