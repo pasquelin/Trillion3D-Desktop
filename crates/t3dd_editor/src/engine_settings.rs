@@ -168,17 +168,14 @@ pub(crate) enum Given {
     Default,
     /// A level the window writes at.
     Level(Level),
-    /// The file of the platform of this name, and the whole position (an entry of its own, the
-    /// rule of a default).
-    Platform { name: Box<str>, position: Box<str> },
+    /// The file of a platform, its whole position (its name, an entry of its own, the rule of a
+    /// default): its name read from it ([`Self::platform`]).
+    Platform(Box<str>),
     /// The table of settings of a scene.
     Scene,
-    /// A level of quality: the profile its selector of this name chose, and the whole position
-    /// (the source the selector is set in).
-    Profile {
-        selector: Box<str>,
-        position: Box<str>,
-    },
+    /// A level of quality: the profile a selector chose, its whole position (the selector, the
+    /// source it is set in): its selector read from it ([`Self::selector`]).
+    Profile(Box<str>),
     /// Another position, in the host's words: a value imposed by a world.
     Other(Box<str>),
 }
@@ -193,15 +190,9 @@ impl Given {
         match GivenWords::of(position) {
             GivenWords::Default => Self::Default,
             GivenWords::Level(level) => Self::Level(level),
-            GivenWords::Platform(name) => Self::Platform {
-                name: Box::from(name),
-                position: Box::from(position),
-            },
+            GivenWords::Platform(_) => Self::Platform(Box::from(position)),
             GivenWords::Scene => Self::Scene,
-            GivenWords::Profile(selector) => Self::Profile {
-                selector: Box::from(selector),
-                position: Box::from(position),
-            },
+            GivenWords::Profile(_) => Self::Profile(Box::from(position)),
             GivenWords::Other(words) => Self::Other(Box::from(words)),
         }
     }
@@ -212,8 +203,8 @@ impl Given {
         match (self, GivenWords::of(position)) {
             (Self::Default, GivenWords::Default) | (Self::Scene, GivenWords::Scene) => true,
             (Self::Level(level), GivenWords::Level(now)) => *level == now,
-            (Self::Platform { position: was, .. }, GivenWords::Platform(_))
-            | (Self::Profile { position: was, .. }, GivenWords::Profile(_))
+            (Self::Platform(was), GivenWords::Platform(_))
+            | (Self::Profile(was), GivenWords::Profile(_))
             | (Self::Other(was), GivenWords::Other(_)) => **was == *position,
             _ => false,
         }
@@ -222,7 +213,21 @@ impl Given {
     /// The name of the platform that gives the value, if a platform does.
     pub(crate) fn platform(&self) -> Option<&str> {
         match self {
-            Self::Platform { name, .. } => Some(name),
+            Self::Platform(position) => match GivenWords::of(position) {
+                GivenWords::Platform(name) => Some(name),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The selector whose profile gives the value, if a profile does.
+    pub(crate) fn selector(&self) -> Option<&str> {
+        match self {
+            Self::Profile(position) => match GivenWords::of(position) {
+                GivenWords::Profile(selector) => Some(selector),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -1669,10 +1674,10 @@ impl EngineSettings {
     /// from… » of the menu of its line, §3.4): `setting.platform.clear`, its file named.
     pub(crate) fn remove_from_platform(&mut self, name: &str) -> Result<(), Refusal> {
         let key = self.key(name).ok_or(Refusal::Unknown)?;
-        let Some(Given::Platform { name: platform, .. }) = self.given(key) else {
+        let Some(platform) = self.given(key).and_then(Given::platform) else {
             return Err(Refusal::Fixed);
         };
-        let args = serde_json::json!({"platform": &**platform, "names": [name]}).to_string();
+        let args = serde_json::json!({"platform": platform, "names": [name]}).to_string();
         self.forget_said(key);
         self.call("setting.platform.clear", args, Asked::Settled(key));
         Ok(())
@@ -1971,23 +1976,24 @@ impl EngineSettings {
             self.version += 1;
         }
         let changed = event.source != t3dd_settings::Source::Declared;
-        let given = Given::of(event.source.as_str());
+        // What gives the value, compared in place: made (allocated) only when it moved.
+        let source = event.source.as_str();
         // A platform is named by the position a reading gives, not by the event.
         let value = event
             .new
             .as_ref()
             .and_then(|value| fitted(line.kind, value))
-            .filter(|_| !matches!(given, Given::Platform { .. }));
+            .filter(|_| !matches!(GivenWords::of(source), GivenWords::Platform(_)));
         match value {
             Some(value) => {
                 // The window's own write comes back as an event too: no new reading for it.
                 if line.value.as_ref() != Some(&value)
                     || line.changed != changed
-                    || line.given != given
+                    || !line.given.is(source)
                 {
                     line.value = Some(value);
                     line.changed = changed;
-                    line.given = given;
+                    line.given = Given::of(source);
                     // Its provenance was read for the value before.
                     line.live.origin = None;
                     self.version += 1;
@@ -4517,8 +4523,12 @@ mod tests {
         // Asked again, brought within the same limit: the note names the new value at once.
         settings.send(key, &Step::Write(Level::Trial, SettingValue::Unsigned(128)));
         assert_eq!(asked(&settings).as_deref(), Some("128"));
+        // An event of the window's own call: what it asked is still what the limit brought.
+        let own = event_of(&settings, VERSIONED, (12, WINDOW_CALL), 16);
+        settings.changed_by(&own, true);
+        assert_eq!(asked(&settings).as_deref(), Some("128"));
         // Another writer gives the value: what the window asked is no longer said.
-        let teammate = event_of(&settings, VERSIONED, (12, OTHER_CALL), 16);
+        let teammate = event_of(&settings, VERSIONED, (13, OTHER_CALL), 16);
         settings.changed_by(&teammate, false);
         assert_eq!(asked(&settings), None);
     }

@@ -2747,7 +2747,7 @@ impl Running {
                 {
                     pane.stale = true;
                 }
-                followed = config.asked_by_follow();
+                followed = config.take_asked();
             }
             (None, false) => {}
         }

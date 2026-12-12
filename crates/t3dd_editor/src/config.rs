@@ -2144,7 +2144,9 @@ impl Config {
                         &settings_origin::readable(value, crate::labels::decimal_sign()),
                     ],
                 ),
-                None if fresh || said => {
+                // Asked only when the provenance is not read: one read that says nothing comes
+                // back is not asked again at each reading of the values.
+                None if (fresh || said) && session.settings.origin(key).is_none() => {
                     self.origin_asked = Some(row.name.to_string());
                 }
                 None => {}
@@ -2167,12 +2169,6 @@ impl Config {
         } else if (TIP_LEVEL..TIP_LOCK).contains(&id) {
             self.mark_tip(id, index(TIP_LEVEL), session, true);
         }
-    }
-
-    /// What reading the values again asked of the host (the provenance of a bubble open whose
-    /// value moved): played by the editor once it followed the window.
-    pub(crate) fn asked_by_follow(&mut self) -> Option<SettingsAsk> {
-        self.origin_asked.take().map(SettingsAsk::Origin)
     }
 
     /// Places the items the view shows, whole or in part, in [`Self::visible`], from the top of
@@ -3322,9 +3318,9 @@ impl Config {
             .retain(|(waiting, _)| waiting.as_str() != &*row.name);
     }
 
-    /// The next question to the host the window keeps for an event: the dry runs waiting, all in
-    /// one, before the provenance a bubble asked.
-    fn take_asked(&mut self) -> Option<SettingsAsk> {
+    /// The next question to the host the window keeps, for an event or once the editor followed
+    /// it: the dry runs waiting, all in one, before the provenance a bubble asked.
+    pub(crate) fn take_asked(&mut self) -> Option<SettingsAsk> {
         if self.dry_runs.is_empty() {
             return self.origin_asked.take().map(SettingsAsk::Origin);
         }
@@ -4121,7 +4117,7 @@ impl Config {
             Control::Slider(slider, spec, value, words) => {
                 let (track, readout) = slider_parts(control, look);
                 slider.draw(canvas, look, track, spec, *value);
-                Slider::draw_readout(canvas, (text, look), readout, spec, words);
+                Slider::draw_readout(canvas, (text, look), readout, words);
             }
             Control::Text(field) => field.draw(canvas, text, look, control, ""),
             Control::Color(field) => field.draw(canvas, text, look, control),
@@ -4221,7 +4217,7 @@ fn own_width(control: &Control, (text, look): (&Text, &Look)) -> Option<i64> {
         // A setting of the engine: its field as wide as its widest value and its unit, measured
         // here, with the line, never at an image ([`measured_field`] reads it back).
         Control::SliderField(_, spec) => {
-            widths.slider.0 + look.gap + SliderField::field_width(text, look, spec, widths.field)
+            widths.slider.0 + look.gap + spec.width_holding((text, look), widths.field)
         }
         Control::Slider(..) => widths.slider.0 + look.gap + widths.slider.1,
         Control::Capture(_) => {
@@ -4342,13 +4338,14 @@ fn set_disabled(control: &mut Control, disabled: bool) {
 
 /// The slider and field of a setting of the engine of `number` (its step and its decimals: none
 /// for a whole number, `ENGINE_DECIMALS` for a decimal), between `min` and `max`, in `unit`: what
-/// is typed kept as typed, the engine checking its bounds.
+/// is typed kept as typed, the engine checking its bounds; its steps, of the rail as of the field,
+/// counted from zero, the values a person reads (amendment 5 point 8).
 fn engine_pair(number: NumberSpec, (min, max): (f64, f64), unit: &'static str) -> Control {
     let spec = NumberSpec {
         min,
         max,
         exact_typing: true,
-        ..number.unit(unit)
+        ..number.unit(unit).steps_from(0.0)
     };
     Control::SliderField(SliderField::new(min), spec)
 }
@@ -4512,7 +4509,7 @@ fn show_engine(control: &mut Control, value: &SettingValue) {
         // A slider and its field: the value, which the field holds and writes.
         (Control::SliderField(pair, _), value) => {
             if let Some(number) = value.as_float() {
-                pair.set(number);
+                pair.field.set(number);
             }
         }
         (Control::Text(field), SettingValue::Text(words)) => field.set(words),
@@ -7707,7 +7704,7 @@ mod tests {
         let Control::SliderField(pair, spec) = &config.rows[index].control else {
             return;
         };
-        let shown = written(pair.value(), spec, &look);
+        let shown = written(pair.field.value(), spec, &look);
         let read = shown.replace(look.decimal, ".");
         assert_eq!(
             read.parse::<f64>().ok(),
@@ -7756,7 +7753,7 @@ mod tests {
         crate::test_kit::settle(&mut session, &mut on.link);
         // The pointer at rest: the bubble says the provenance once it came, with no move.
         let _ = config.follow(&session);
-        assert_eq!(config.asked_by_follow(), None, "asked once");
+        assert_eq!(config.take_asked(), None, "asked once");
         let Some((_, tip)) = config.tip() else {
             panic!("its mark has a bubble");
         };

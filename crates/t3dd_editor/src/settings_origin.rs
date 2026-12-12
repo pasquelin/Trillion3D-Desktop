@@ -509,11 +509,23 @@ pub(crate) fn level_mark(given: &Given, language: Language) -> (Cow<'static, str
             (Cow::Borrowed(level_words(*level, language)), Ink::Accent)
         }
         Given::Level(level) => (Cow::Borrowed(level_words(*level, language)), Ink::Text),
-        Given::Platform { name, .. } => (named(Label::SourcePlatform, name, language), Ink::Text),
+        Given::Platform(_) => (
+            named(
+                Label::SourcePlatform,
+                given.platform().unwrap_or_default(),
+                language,
+            ),
+            Ink::Text,
+        ),
         Given::Scene => (Cow::Borrowed(Label::SourceScene.text(language)), Ink::Text),
-        Given::Profile { selector, .. } => {
-            (named(Label::SourceProfile, selector, language), Ink::Text)
-        }
+        Given::Profile(_) => (
+            named(
+                Label::SourceProfile,
+                given.selector().unwrap_or_default(),
+                language,
+            ),
+            Ink::Text,
+        ),
         Given::Other(words) => (Cow::Owned(words.to_string()), Ink::Text),
     }
 }
