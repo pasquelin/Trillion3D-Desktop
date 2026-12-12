@@ -651,6 +651,18 @@ pub(crate) fn order_set(
     Ok(AuthorWork::new(service, vec![file]))
 }
 
+/// Every file that writes profiles, with its layer: the project, then the files of profiles.
+pub(crate) fn profile_sources(
+    registry: &SettingsRegistry,
+) -> impl Iterator<Item = (FileLayer, &SourceSnapshot)> {
+    core::iter::once((FileLayer::Project, &registry.project)).chain(
+        registry
+            .profile_files
+            .iter()
+            .map(|(layer, snapshot)| (*layer, snapshot)),
+    )
+}
+
 /// A profile definition, and the file and layer that hold it: of every writing of the profile,
 /// the first by `written_rank`, the one the reader keeps (`docs/design/reglages.md`,
 /// amendment 48).
@@ -659,13 +671,7 @@ pub(crate) fn profile_def(
     selector: SettingKey,
     name: NameKey,
 ) -> Option<(&ProfileDef, FileLayer, &SourceSnapshot)> {
-    core::iter::once((FileLayer::Project, &registry.project))
-        .chain(
-            registry
-                .profile_files
-                .iter()
-                .map(|(layer, snapshot)| (*layer, snapshot)),
-        )
+    profile_sources(registry)
         .flat_map(|(layer, snapshot)| {
             snapshot
                 .profiles
@@ -1040,12 +1046,7 @@ fn users_of(registry: &SettingsRegistry, selector: SettingKey, profile: NameKey)
             ))));
         }
     }
-    let defs = registry.project.profiles.iter().chain(
-        registry
-            .profile_files
-            .iter()
-            .flat_map(|(_, file)| &file.profiles),
-    );
+    let defs = profile_sources(registry).flat_map(|(_, file)| &file.profiles);
     // Only a writing the reader keeps uses it: one it sets aside (`setting.profile_exists`)
     // extends nothing.
     let kept = |def: &ProfileDef| {
@@ -1104,13 +1105,8 @@ pub(crate) fn profile_remove(
     // From every file of the project that writes it: a writing left would be read as the
     // profile removed.
     let mut files = Vec::new();
-    let holding = core::iter::once((FileLayer::Project, &registry.project)).chain(
-        registry
-            .profile_files
-            .iter()
-            .filter(|(layer, _)| *layer == FileLayer::ProjectProfiles)
-            .map(|(layer, snapshot)| (*layer, snapshot)),
-    );
+    let holding =
+        profile_sources(registry).filter(|(layer, _)| *layer != FileLayer::EngineProfiles);
     for (layer, snapshot) in holding {
         if !snapshot
             .profiles

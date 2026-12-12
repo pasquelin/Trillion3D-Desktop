@@ -279,11 +279,6 @@ impl AuthorReading<'_, '_> {
         self.errors.push(error);
     }
 
-    /// The place of the key `name` of `table`, or of `fallback`.
-    fn key_place(&self, table: &dyn TableLike, name: &str, fallback: TextSpan) -> TextSpan {
-        key_place(table, name, fallback)
-    }
-
     /// Reads the value of `key` from `node`.
     fn value(&mut self, key: SettingKey, node: Node<'_>) -> Option<EntryValue> {
         if let Err((span, message)) = node.check(self.max_depth) {
@@ -350,7 +345,7 @@ impl AuthorReading<'_, '_> {
             let Some(node) = Node::of(item) else {
                 continue;
             };
-            let span = self.key_place(table, name, node.span());
+            let span = key_place(table, name, node.span());
             let Some(key) = self.setting(name, span, kept) else {
                 continue;
             };
@@ -441,7 +436,7 @@ impl AuthorReading<'_, '_> {
             let Some(by_name) = Node::of(item) else {
                 continue;
             };
-            let span = self.key_place(selectors, selector_name, by_name.span());
+            let span = key_place(selectors, selector_name, by_name.span());
             let Some(selector) = self.selector(selector_name, span) else {
                 continue;
             };
@@ -508,7 +503,7 @@ impl AuthorReading<'_, '_> {
             if name == ORDER {
                 parsed.platform_order = self.name_list(child);
             } else {
-                let span = self.key_place(platforms, name, child.span());
+                let span = key_place(platforms, name, child.span());
                 self.error(
                     codes::FILE_INVALID,
                     span,
@@ -581,7 +576,7 @@ impl AuthorReading<'_, '_> {
         let mut clean = true;
         for (key, _) in bounds.iter() {
             if key != MIN && key != MAX {
-                let span = self.key_place(bounds, key, fallback);
+                let span = key_place(bounds, key, fallback);
                 let message = format!("`{key}` is no bound: a bound is `min` or `max`");
                 match setting {
                     Some(setting) => {
@@ -605,7 +600,7 @@ impl AuthorReading<'_, '_> {
             let Some(child) = Node::of(item) else {
                 continue;
             };
-            let span = self.key_place(conditions, fact, child.span());
+            let span = key_place(conditions, fact, child.span());
             let test = match table_like(child) {
                 Some(bounds) => {
                     // A condition with a bound refused is refused whole: never half applied.
@@ -647,7 +642,7 @@ impl AuthorReading<'_, '_> {
             let Some(child) = Node::of(item) else {
                 continue;
             };
-            let span = self.key_place(limits, name, child.span());
+            let span = key_place(limits, name, child.span());
             let Some(key) = self.setting(name, span, &mut parsed.kept) else {
                 continue;
             };
@@ -792,7 +787,7 @@ pub fn parse_settings_file(
         if name == FORMAT_KEY || name == MERGE_CONFLICT {
             continue;
         }
-        let span = reading.key_place(root, name, node.span());
+        let span = key_place(root, name, node.span());
         if !allowed.contains(&name) {
             reading.error(
                 codes::FILE_INVALID,

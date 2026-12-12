@@ -908,25 +908,18 @@ type ProfileWriting<'r> = (&'r ProfileDef, &'r str, FileLayer);
 /// for one selector and name, the writing kept comes first, so that a search finds it. The
 /// files are borrowed: only the rows answered copy theirs.
 fn profile_defs(registry: &SettingsRegistry) -> Vec<ProfileWriting<'_>> {
-    let mut defs: Vec<ProfileWriting<'_>> =
-        core::iter::once((FileLayer::Project, &registry.project))
-            .chain(
-                registry
-                    .profile_files
-                    .iter()
-                    .map(|(layer, snapshot)| (*layer, snapshot)),
-            )
-            .flat_map(|(layer, snapshot)| {
-                let file = file_path(snapshot);
-                snapshot.profiles.iter().map(move |def| (def, file, layer))
-            })
-            .collect();
-    defs.sort_by(|(a, a_file, a_layer), (b, b_file, b_layer)| {
-        (a.selector, a.name.as_str())
-            .cmp(&(b.selector, b.name.as_str()))
-            .then_with(|| {
-                written_rank(*a_layer, a_file, a.at).cmp(&written_rank(*b_layer, b_file, b.at))
-            })
+    let mut defs: Vec<ProfileWriting<'_>> = crate::commands::project::profile_sources(registry)
+        .flat_map(|(layer, snapshot)| {
+            let file = file_path(snapshot);
+            snapshot.profiles.iter().map(move |def| (def, file, layer))
+        })
+        .collect();
+    defs.sort_by_key(|&(def, file, layer)| {
+        (
+            def.selector,
+            def.name.as_str(),
+            written_rank(layer, file, def.at),
+        )
     });
     defs
 }
