@@ -41,19 +41,19 @@ pub fn file_with_values(
     origin: FileOrigin,
     values: &[(&str, SettingValue)],
 ) -> ParsedSettingsFile {
-    let owned = values
-        .iter()
-        .map(|(name, value)| (*name, value.clone()))
-        .collect();
-    file_with_owned_values(index, origin, owned)
+    file_with_owned_values(
+        index,
+        origin,
+        values.iter().map(|(name, value)| (*name, value.clone())),
+    )
 }
 
 /// [`file_with_values`], the values moved into the file, never copied: a list of a million
 /// items, past the cap of every list.
-pub(crate) fn file_with_owned_values(
+pub(crate) fn file_with_owned_values<'a>(
     index: &DeclIndex,
     origin: FileOrigin,
-    values: Vec<(&str, SettingValue)>,
+    values: impl IntoIterator<Item = (&'a str, SettingValue)>,
 ) -> ParsedSettingsFile {
     let mut parsed = ParsedSettingsFile::new(origin);
     for (line, (name, value)) in (1..).zip(values) {
@@ -86,8 +86,9 @@ pub fn project_swap(
     made: u64,
 ) -> SettingsEntry {
     let origin = FileOrigin {
+        layer: FileLayer::Project,
+        path: Box::from(PROJECT_FILE_PATH),
         content: ContentHash::of(&made.to_le_bytes()),
-        ..file_origin(FileLayer::Project, PROJECT_FILE_PATH)
     };
     let file = file_with_values(index, origin, values);
     SettingsEntry::SwapSource(Box::new(crate::prepare_source(

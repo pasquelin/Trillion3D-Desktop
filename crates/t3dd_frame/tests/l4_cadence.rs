@@ -4,13 +4,6 @@
 //! allocation, the instant an image shows; and the rules of a stage, read from its own copies
 //! when a version changed them.
 
-/// The entry of a file of the project, shared with the tests of the graph of a step.
-#[expect(
-    dead_code,
-    reason = "the host and the commands of the tests of the graph of a step, shared whole: this program writes a file of the project only"
-)]
-#[path = "l3_cases/commands.rs"]
-mod commands;
 #[expect(
     dead_code,
     reason = "the helpers of the conductor's tests, shared whole: this program uses their registry of settings only"

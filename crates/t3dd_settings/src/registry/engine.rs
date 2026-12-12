@@ -5760,7 +5760,7 @@ mod tests {
                 FileLayer::UserProfile(id),
                 "user:profiles/player.json",
             ),
-            vec![("pin.pins", SettingValue::List(items))],
+            [("pin.pins", SettingValue::List(items))],
         );
         registry.user_born(
             id,

@@ -6,12 +6,12 @@ use std::sync::Arc;
 use t3dd_base::test_support::Outcome;
 
 use t3dd_alloc::{FrameBuffer, TrimScope};
-use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::CallSource;
 use t3dd_ecs::{TypeRegistry, World};
 use t3dd_settings::commands::{SETTING_MODULE, SettingsService, UserSettings};
-use t3dd_settings::{Address, Lookup, SettingValue, SettingsPublisher, TrackDelta, UserProfileId};
+use t3dd_settings::test_support::user_profile;
+use t3dd_settings::{Address, Lookup, SettingValue, SettingsPublisher, TrackDelta};
 use t3dd_tasks::RunInput;
 
 use super::{MainSettings, ServiceTemplate};
@@ -213,7 +213,7 @@ fn applied_settings_go_back_without_allocation() -> Outcome {
 fn user_settings_given_back_in_p1() -> Outcome {
     // A settings service of the settings of a user profile, a profile born in it.
     let mut registry = registry_of(&[(SETTING_MODULE.0, UserSettings::DECL)]);
-    let profile = UserProfileId(name_key("player"));
+    let profile = user_profile("player");
     let _copies = registry.user_born(profile, None);
     let service = test_settings_service(registry);
     let setting = "setting.user.follow_platform";
