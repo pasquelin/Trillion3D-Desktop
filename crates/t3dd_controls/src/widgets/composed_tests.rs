@@ -3318,8 +3318,9 @@ fn a_tree_of_twenty_thousand_rows_reads_only_those_in_view() {
         ),
         TreeIntent::Row(19_999, CHOSEN)
     );
-    let counted =
-        allocation_counter::measure(|| tree.draw(&mut canvas, (&text, &look), rect, &forest, None));
+    let counted = allocation_counter::measure(|| {
+        tree.draw(&mut canvas, (&text, &look), rect, &forest, None);
+    });
     assert_eq!(counted.count_total, 0, "{counted:?}");
 }
 

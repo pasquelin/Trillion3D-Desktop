@@ -2136,8 +2136,8 @@ pub mod commands {
         let session = session(ctx)?;
         if args.opened {
             // Only the folder the window just read: taken once.
-            project_read(&folder, session.editor.project_read.as_deref())?;
-            session.editor.project_read = None;
+            let at = project_read(&folder, &session.editor.project_read)?;
+            session.editor.project_read.remove(at);
             let most = usize::try_from(session.settings.editor().recent_projects_most)
                 .unwrap_or(usize::MAX);
             let kept = session.editor.kept_mut(writ());
@@ -2164,7 +2164,7 @@ pub mod commands {
         let folder = project_folder(args)?;
         if args.opened {
             if let Some(session) = observed(ctx) {
-                project_read(folder, session.editor.project_read.as_deref())?;
+                project_read(folder, &session.editor.project_read)?;
             }
             return Ok(plan_of(format!(
                 "the project at {folder}, read, comes first among the projects opened"
@@ -2175,11 +2175,11 @@ pub mod commands {
         )))
     }
 
-    /// Whether `folder` is the one the window just read (`read`): the one check of the call with
-    /// `opened` and of its plan; refused (`editor.not_read`) for any other, or none read.
-    fn project_read(folder: &str, read: Option<&str>) -> Result<(), CommandError> {
-        if read == Some(folder) {
-            return Ok(());
+    /// Where `folder` is among the folders the window read and no call took yet (`read`): the one
+    /// check of the call with `opened` and of its plan; refused (`editor.not_read`) for any other.
+    fn project_read(folder: &str, read: &[String]) -> Result<usize, CommandError> {
+        if let Some(at) = read.iter().position(|known| known == folder) {
+            return Ok(at);
         }
         Err(refuse(
             &codes::NOT_READ,
@@ -2590,8 +2590,9 @@ pub mod commands {
         let view = settings_view(Some(session), args)?;
         let editor = &mut session.editor;
         // Asked again while open, the window comes to the front, unless asked to stay in place
-        // (by itself): never a second one.
-        editor.settings_front = editor.kept().settings_open && !args.in_place;
+        // (by itself): never a second one. An ask of its own never takes back one from elsewhere
+        // in the same boundary.
+        editor.settings_front |= editor.kept().settings_open && !args.in_place;
         let kept = editor.kept_mut(writ());
         kept.settings_open = true;
         if let Some(view) = view {
@@ -6539,8 +6540,21 @@ mod tests {
         // Read by the window: it says it, and it comes first among the projects opened, once;
         // the folder chosen in the browser of the project before goes with it. Said again, it is
         // refused: the window said it once.
-        session.editor.project_read = Some(opened.clone());
+        // A second folder asked, read before the boundary applied the call of the first: both
+        // are taken, each once.
+        let most =
+            usize::try_from(session.settings.editor().recent_projects_most).unwrap_or(usize::MAX);
+        let other = "/another/project".to_owned();
+        session.editor.note_project_read(opened.clone(), most);
+        session.editor.note_project_read(other.clone(), most);
         assert_eq!(code_of((&mut host, &mut session), name, &read), None);
+        let read_other = format!(r#"{{"folder": "{other}", "opened": true}}"#);
+        assert_eq!(code_of((&mut host, &mut session), name, &read_other), None);
+        session
+            .editor
+            .kept_mut(crate::command::Writ::for_tests())
+            .recent_projects
+            .retain(|known| *known != other);
         assert_eq!(
             code_of((&mut host, &mut session), name, &read),
             Some(codes::NOT_READ)
@@ -6715,6 +6729,23 @@ mod tests {
         let most = session.settings.editor().scroll_unknown_most;
         assert_eq!(scroll(&mut session, -1e30), most, "an end not known");
         assert_eq!(scroll(&mut session, 1.0), most - 1.0, "back at once");
+        // Kept past an end known since (a burst of the wheel while it was not known, a section
+        // folded): a notch up goes from where it is shown, its end, as the window shows it.
+        session.editor.scroll_ends[log] = 10.0;
+        session
+            .editor
+            .kept_mut(crate::command::Writ::for_tests())
+            .scrolls[log] = 20.0;
+        assert_eq!(
+            scroll(&mut session, 1.0),
+            9.0,
+            "a notch up from the end shown"
+        );
+        assert_eq!(
+            crate::session::scrolled(20.0, 1.0, (10.0, most)),
+            9.0,
+            "the window's rule, the same"
+        );
     }
 
     /// A way of the flight is never given a sign at no place it is read by (`.`, `;`, `/`, `-`,
@@ -6796,7 +6827,7 @@ mod tests {
         for rank in 0..=most_projects {
             let folder = format!("/project/{rank}");
             let json = format!(r#"{{"folder": "{folder}", "opened": true}}"#);
-            session.editor.project_read = Some(folder);
+            session.editor.note_project_read(folder, most_projects);
             assert_eq!(
                 code_of((&mut host, &mut session), "editor.project.open", &json),
                 None

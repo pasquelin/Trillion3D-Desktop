@@ -86,7 +86,7 @@ impl FolderColumns {
     /// The farthest a column of `count` folders scrolls in `inner`.
     fn most(look: &Look, inner: Rect, count: usize) -> i64 {
         let content = count as i64 * Self::pitch(look) + TWICE * look.row_padding;
-        (content - inner.h).max(0)
+        super::scroll::most(content, inner.h)
     }
 
     /// How far `column`, of `count` folders, is scrolled in `inner`: never past its end, a column

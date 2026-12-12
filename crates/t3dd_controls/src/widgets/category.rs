@@ -17,7 +17,7 @@ use std::cell::{Ref, RefCell};
 use super::found::{Searched, digest, holds, searches};
 use super::menu::{Lines, MenuEntry, MenuItem};
 use super::paint;
-use super::scroll::{Scroller, bounded, revealed};
+use super::scroll::{Scroller, bounded, most, revealed};
 use super::section::FoldShown;
 use super::surface::Surface;
 use super::tile::{draw_greyed_line, draw_tile_line};
@@ -1054,6 +1054,6 @@ impl Shelves {
         self.over_head = over_head;
         canvas.restore(before);
         self.scroll.draw(canvas, look, body, content);
-        content.saturating_sub(body.h).max(0)
+        most(content, body.h)
     }
 }

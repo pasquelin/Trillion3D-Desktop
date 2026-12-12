@@ -2310,7 +2310,7 @@ fn tiles_within(
         .bottom()
             - rect.y
     });
-    let most = content.saturating_sub(rect.h).max(0);
+    let most = t3dd_controls::widgets::scroll_most(content, rect.h);
     note_end(paint, place, most);
     offset.clamp(0, most)
 }
@@ -3397,12 +3397,12 @@ pub(crate) fn tree(
             let source: (_, &dyn t3dd_controls::widgets::Branches) = (list, &branches);
             inputs
                 .tree
-                .draw_telling_eyes(paint.canvas, setup, source, renamed, &mut tell);
+                .draw_telling_eyes(paint.canvas, setup, source, renamed, &mut tell)
         }
         None => inputs
             .tree
             .draw(paint.canvas, setup, list, &branches, renamed),
-    }
+    };
     Ok(())
 }
 
@@ -5018,17 +5018,12 @@ pub(crate) fn files(
         collections: &paint.inputs.collections,
         open: session.editor.kept().folders_open,
     };
-    paint.inputs.folders.draw(
+    let end = paint.inputs.folders.draw(
         paint.canvas,
         (paint.text, &paint.inputs.look),
         tree,
         &branches,
         None,
-    );
-    let end = paint.inputs.folders.end(
-        &paint.inputs.look,
-        tree,
-        t3dd_controls::widgets::Branches::count(&branches),
     );
     note_end(paint, crate::session::FOLDERS_SCROLL, end);
     // The list in columns: the head of the columns, then a row per folder, its name a row of the
@@ -5084,18 +5079,13 @@ pub(crate) fn files(
             kind: folder_word,
             chosen: session.editor.kept().folder,
         };
-        paint.inputs.files_list.draw_columns(
+        // The list notes its own end on the place it shares with the tiles.
+        let end = paint.inputs.files_list.draw_columns(
             paint.canvas,
             (paint.text, &look),
             lines,
             &branches,
             (&columns, &spans),
-        );
-        // The list notes its own end on the place it shares with the tiles.
-        let end = paint.inputs.files_list.end(
-            &look,
-            lines,
-            t3dd_controls::widgets::Branches::count(&branches),
         );
         note_end(paint, PanelId::Files.index(), end);
     }

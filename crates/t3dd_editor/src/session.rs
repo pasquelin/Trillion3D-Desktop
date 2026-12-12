@@ -349,9 +349,11 @@ pub(crate) struct Editor {
     /// the window follows, never a choice of the person: `editor.scroll.move` keeps a place
     /// within it ([`scrolled`]).
     pub(crate) scroll_ends: [f32; SCROLL_PLACES],
-    /// The folder of a project the window just read, until `editor.project.open` with `opened`
-    /// takes it: the one folder that call admits. Set by the window alone, never by a command.
-    pub(crate) project_read: Option<String>,
+    /// The folders of projects the window read, each until `editor.project.open` with `opened`
+    /// takes it: the only folders that call admits. Several when a read ends before the boundary
+    /// applied the call of the one before ([`Self::note_project_read`]). Noted by the window alone,
+    /// never by a command.
+    pub(crate) project_read: Vec<String>,
     /// How many times what is kept was written (a command, a world carried over): none, nothing
     /// was written and a file may give it back ([`Self::restore_kept`]); what follows it
     /// compares this count, never what is kept ([`Self::kept_version`]).
@@ -452,13 +454,14 @@ pub(crate) struct SettingsView {
 /// the file browser, then the library of the welcome.
 pub(crate) const SCROLL_PLACES: usize = PANEL_COUNT + 2;
 
-/// A place scrolled down `at` lines, then by `lines` lines of the wheel (up for a positive count),
-/// kept within its top and `end` ([`Editor::scroll_ends`]), or `unknown_most` while its end is not
-/// known (`editor.scroll_unknown_most`): **the one rule** the command and the window that shows it
-/// at once read.
+/// A place kept `at` lines down, scrolled by `lines` lines of the wheel (up for a positive count)
+/// from where it is shown ([`scroll_shown`]: at its end when kept past it), kept within its top and
+/// `end` ([`Editor::scroll_ends`]), or `unknown_most` while its end is not known
+/// (`editor.scroll_unknown_most`): **the one rule** the command and the window that shows it at
+/// once read, both from the place shown, so that a notch is never lost nor the view jumps.
 pub(crate) fn scrolled(at: f32, lines: f32, (end, unknown_most): (f32, f32)) -> f32 {
     let end = if end.is_finite() { end } else { unknown_most };
-    (at - lines).clamp(0.0, end.max(0.0))
+    (scroll_shown(at, end) - lines).clamp(0.0, end.max(0.0))
 }
 
 /// `pixels` scrolled, in lines of the wheel (a line, a `control` high), never above the top: the
@@ -565,7 +568,7 @@ impl Editor {
             windows_front: [false; WINDOW_KINDS],
             log_cleared: false,
             scroll_ends: [f32::INFINITY; SCROLL_PLACES],
-            project_read: None,
+            project_read: Vec::new(),
             version: 0,
         }
     }
@@ -586,6 +589,14 @@ impl Editor {
     fn write(&mut self) -> &mut Kept {
         self.version = self.version.wrapping_add(1);
         &mut self.kept
+    }
+
+    /// Notes `folder`, read by the window, for `editor.project.open` with `opened` to take: the
+    /// oldest not taken forgotten past `most` (`editor.recent_projects_most`, one at least).
+    pub(crate) fn note_project_read(&mut self, folder: String, most: usize) {
+        self.project_read.push(folder);
+        let past = self.project_read.len().saturating_sub(most.max(1));
+        self.project_read.drain(..past);
     }
 
     /// How many times what is kept was written: what follows it reads it again only when this
