@@ -11,6 +11,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
+use t3dd_command::test_support::KeptAnswers;
 use t3dd_command::{
     BoundaryBudget, BoundaryHook, CallOrigin, CallRequest, CallSource, CallTicket, ChangeRoute,
     CommandError, CommandId, DateTarget, Envelope, InvocationId, PlayArgs, PlayLimits, PlayStamp,
@@ -88,7 +89,7 @@ struct Bench {
     now: u64,
     /// The answers taken from the outbound queue while looking for another one: node 2 plays
     /// its reads in parallel, so their answers come out in any order, and none is lost.
-    answers: Vec<Envelope>,
+    answers: KeptAnswers,
 }
 
 impl Bench {
@@ -110,7 +111,7 @@ impl Bench {
             registry,
             source: calls_source(),
             now,
-            answers: Vec::new(),
+            answers: KeptAnswers::default(),
         }
     }
 
@@ -196,7 +197,7 @@ impl Bench {
         let steps = self.rig.conductor.track_steps(track);
         for _ in 0..LOTS_TO_ANSWER {
             self.step();
-            if let Some(answer) = self.answer_if_any(invocation) {
+            if let Some(answer) = self.answers.take(&self.registry, invocation) {
                 return answer;
             }
             assert!(
@@ -210,29 +211,17 @@ impl Bench {
         panic!("no answer to {invocation} in {LOTS_TO_ANSWER} lots");
     }
 
-    /// The answer to `invocation`, among those the boundary gave back.
+    /// The answer to `invocation`, among those the boundary gave back, whatever order they came
+    /// out in.
     fn answer(&mut self, invocation: InvocationId) -> Box<Envelope> {
-        self.answer_if_any(invocation)
+        self.answers
+            .take(&self.registry, invocation)
             .unwrap_or_else(|| panic!("no answer to {invocation}"))
     }
 
-    /// The answer to `invocation`, among those the boundary gave back, if it gave one, whatever
-    /// order they came out in: the answers to other calls met on the way are kept for their turn.
-    fn answer_if_any(&mut self, invocation: InvocationId) -> Option<Box<Envelope>> {
-        if let Some(at) = self
-            .answers
-            .iter()
-            .position(|envelope| envelope.invocation == invocation)
-        {
-            return Some(Box::new(self.answers.swap_remove(at)));
-        }
-        while let Some(envelope) = self.registry.take_outbound() {
-            if envelope.invocation == invocation {
-                return Some(envelope);
-            }
-            self.answers.push(*envelope);
-        }
-        None
+    /// Whether the boundary gave back no answer to `invocation` yet.
+    fn unanswered(&mut self, invocation: InvocationId) -> bool {
+        self.answers.take(&self.registry, invocation).is_none()
     }
 
     /// The deadline of the reads in the world of `track`, at home.
@@ -737,12 +726,12 @@ fn reads_over_budget_wait_next_step() {
         // wait, in the table, in their order.
         bench.step();
         assert_eq!(bench.answer(reads[0]).status, Status::Done);
-        assert!(bench.answer_if_any(reads[1]).is_none());
+        assert!(bench.unanswered(reads[1]));
         // Step 2 ranges nothing new, and its deadline is spent too: the read at the head plays,
         // though that boundary ranged nothing, and only it.
         bench.step();
         assert_eq!(bench.answer(reads[1]).status, Status::Done);
-        assert!(bench.answer_if_any(reads[2]).is_none());
+        assert!(bench.unanswered(reads[2]));
         // A budget without limit, applied at step 3, read at the boundary of step 4: step 3,
         // still spent, plays the head; step 4 every read left.
         settings.write(
@@ -753,7 +742,7 @@ fn reads_over_budget_wait_next_step() {
         );
         bench.step();
         assert_eq!(bench.answer(reads[2]).status, Status::Done);
-        assert!(bench.answer_if_any(reads[3]).is_none());
+        assert!(bench.unanswered(reads[3]));
         bench.step();
         // The workers of node 2 play them at once: their answers come out in any order.
         for read in &reads[3..] {
@@ -871,7 +860,7 @@ fn a_read_left_keeps_the_track_awake() {
         let read = bench.call(track, "tally.total.get", "{}");
         for _ in 0..STEPS_TO_SLEEP {
             bench.step();
-            assert!(bench.answer_if_any(read).is_none());
+            assert!(bench.unanswered(read));
             assert!(!asleep(&bench, track), "asleep with a read left");
         }
     });
@@ -928,7 +917,7 @@ fn a_track_sleeps_while_its_answers_wait_for_room() {
             bench.rig.conductor.track_steps(track),
             steps.map(|steps| steps + 1)
         );
-        while let Some(answer) = bench.registry.take_outbound() {
+        for answer in bench.answers.take_all(&bench.registry) {
             assert_eq!(answer.status, Status::Done);
             answered.push(answer.invocation);
         }
@@ -1013,7 +1002,7 @@ fn calls_behind_a_full_table(paused: bool) {
             if answered.len() == calls.len() {
                 break;
             }
-            while let Some(answer) = bench.registry.take_outbound() {
+            for answer in bench.answers.take_all(&bench.registry) {
                 assert_eq!(answer.status, Status::Done);
                 answered.push(answer.invocation);
             }
@@ -1048,7 +1037,7 @@ fn a_dated_action_waits_for_the_lot_that_opens_its_step() {
         bench.step();
         assert_eq!(bench.rig.conductor.track_steps(track), Some(0));
         assert_eq!(bench.tally(track), 6);
-        assert!(bench.answer_if_any(action).is_none());
+        assert!(bench.unanswered(action));
         // Running again: the lot that opens step 0 plays it there.
         bench.rig.sim_mut(track).resume(Nanos(bench.now));
         bench.step();

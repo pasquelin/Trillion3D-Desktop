@@ -305,8 +305,8 @@ fn a_read_left_by_a_lot_is_played_at_the_next_without_a_new_read() {
     use std::sync::Arc;
 
     use t3dd_base::NanoDuration;
-    use t3dd_command::test_support::interface_person;
-    use t3dd_command::{CallRequest, Status};
+    use t3dd_command::CallRequest;
+    use t3dd_command::test_support::{KeptAnswers, interface_person};
 
     let mut test_host = host(&[]);
     let commands = Arc::clone(test_host.host.commands());
@@ -316,13 +316,9 @@ fn a_read_left_by_a_lot_is_played_at_the_next_without_a_new_read() {
     // Two reads of the boundary: the first is begun whatever the budget, the second waits.
     let first = t3dd_command::test_support::queued(commands.call(&mut source, request()));
     let left = t3dd_command::test_support::queued(commands.call(&mut source, request()));
-    let answered = |wanted: t3dd_command::InvocationId| {
-        let mut found = false;
-        while let Some(envelope) = commands.take_outbound() {
-            found |= envelope.invocation == wanted && envelope.status != Status::Pending;
-        }
-        found
-    };
+    let mut answers = KeptAnswers::default();
+    let mut answered =
+        |wanted: t3dd_command::InvocationId| answers.take_final(&commands, wanted).is_some();
     let service_loop = test_host.host.service_loop();
     let budget = service_loop.lot_budget;
     // A lot whose budget is spent at once: both reads are ranged, the first played whatever
