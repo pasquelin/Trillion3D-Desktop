@@ -1180,7 +1180,8 @@ mod shell_tests {
     }
 
     /// With no grace after the end, what the bench wrote before it ended is still given: its
-    /// last line names the file of its result.
+    /// last line names the file of its result. Read up to the mark of the end, whatever the
+    /// load of the machine (the order of the worst case is proved in `process`).
     #[test]
     fn nothing_read_before_the_end_is_lost() -> Result<()> {
         let root = repository()?;

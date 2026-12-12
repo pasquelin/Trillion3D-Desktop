@@ -591,13 +591,14 @@ pub struct BenchSettings {
               sources = "project, session", writer = author)]
     pub noise_iqr_permille: u32,
 
-    /// How long `dev.bench.run` still reads what a bench writes on its error stream once the
-    /// bench was seen ended, before it gives what was read and answers: a program the bench left
-    /// running, which holds the stream, never holds the run. 0: what was read already is given,
-    /// and the run answers at once. Read by the tool alone, never by a bench nor a series.
+    /// How long `dev.bench.run` still reads the error stream of a bench once everything the
+    /// bench wrote before its end was read, whatever this grace: what a program the bench left
+    /// running writes then, until it lets the stream go; such a program never holds the run
+    /// longer. 0: the run answers as soon as what the bench wrote is read. Read by the tool
+    /// alone, never by a bench nor a series.
     #[reflect(range(0..=u32::MAX), unit = "ms")]
     #[setting(default = 1_000, machine = none,
-              origin = "reasoning: the last lines a bench writes are in the pipe when it ends, and passed on in far less than a second even on a loaded machine; what comes later is a program it left running, which the run does not wait for",
+              origin = "reasoning: what a bench writes before its end is always read, up to the mark the tool writes once it saw it ended; what comes later is a program it left running, which a second is enough to hear out and which the run does not wait for longer",
               sources = "project", writer = author)]
     pub read_after_end_ms: u32,
 

@@ -130,7 +130,7 @@ format = "t3dd.settings.v1"
 | `dev.bench.cooldown_seconds` | the pause for the chip to cool after the builds of a bench, before its wait. A bench run by [`dev.bench.run`](#run-a-bench-devbenchrun) is given it by its variable of the machine side, `T3DD_BENCH_COOLDOWN_SECONDS`; a bench run by hand reads only that variable. Not read by a series | `60` | `0` to `4294967295` | project, session |
 | `dev.bench.clock_step_changes` | the changes of the clock a bench reads for its step, in every process of a run: read by `prep-ecs`, by the measured programs of `prep-memoire`, `prep-pistes` and `prep-temps-rationnel`, by the probe of the benches of the commands, and as the default of their own count by `prep-frame-attente` and `prep-reglages-lecture`; the probe of `prep-ordonnanceur` keeps its own count. A bench run by [`dev.bench.run`](#run-a-bench-devbenchrun) is given it by its variable of the machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`; a bench run by hand reads only that variable. Never read by a series | `1000` | `1` to `1000000` | project, session |
 | `dev.bench.noise_iqr_permille` | the factor of the noise rule of every verdict a bench gives, in thousandths of the larger interquartile range of the two values: a gap is read only past it; read once by each process of a bench, and written in the rule of each result. A bench run by [`dev.bench.run`](#run-a-bench-devbenchrun) is given it by its variable of the machine side, `T3DD_BENCH_NOISE_IQR_PERMILLE`; a bench run by hand reads only that variable. Never read by a series | `2000` | `1` to `100000` | project, session |
-| `dev.bench.read_after_end_ms` | how long `dev.bench.run` still reads what a bench writes on its error stream once the bench was seen ended, before it gives what was read and answers: a program the bench left running, which holds the stream, never holds the run. `0`: what was read already is given, and the run answers at once. Read by the tool alone | `1000` | `0` to `4294967295` | project |
+| `dev.bench.read_after_end_ms` | how long `dev.bench.run` still reads the error stream of a bench once everything the bench wrote before its end was read, whatever this grace: what a program the bench left running writes then, until it lets the stream go; such a program never holds the run longer. `0`: the run answers as soon as what the bench wrote is read. Read by the tool alone | `1000` | `0` to `4294967295` | project |
 | `dev.bench.end_look_ms` | how often `dev.bench.run` looks whether the bench ended while its error stream says nothing: how late the end of a bench whose stream a program it left running still holds is seen, before the grace of `dev.bench.read_after_end_ms`. Never `0`, which would look without a pause. Read by the tool alone | `100` | `1` to `4294967295` | project |
 | `dev.bench.*` | the other settings of the machine side of a series and of the benches (see [Run a series](#run-a-series-devbuild_timerun_series) and [Run a bench](#run-a-bench-devbenchrun)) | those of the benches | those of the benches | project, session |
 | `dev.conformity.threads` | the threads of `dev.conformity.check`, `0` for one per core, never more than the cores | `0` | `0` to `4294967295` | project, session |
@@ -740,9 +740,11 @@ What a run does, in order:
    variable of the temporary folder under it; otherwise absolute, its personal paths hidden,
    quoted), or with the status of the bench. The end of the bench decides: while its error
    stream says nothing, the run looks whether the bench ended every `dev.bench.end_look_ms`;
-   once it was seen ended, the stream is still read for `dev.bench.read_after_end_ms`, then what
-   was read until then is given and the run answers, so that a program the bench left running,
-   which holds the stream, never holds the run. A refusal and a usage error are said by what the bench said of itself last, from
+   once it was seen ended, the tool writes a mark on the stream and reads it up to the mark, so
+   that everything the bench wrote before its end is given, however loaded the machine; past the
+   mark, the stream is still read for at most `dev.bench.read_after_end_ms`, then the run
+   answers, so that a program the bench left running, which holds the stream, never holds the
+   run. A refusal and a usage error are said by what the bench said of itself last, from
    its last line `<name>: …` to the end of its output, over several lines when it writes several
    (the changes of a tree, before the reason); any other end (a failure, a panic, Cargo that
    could not build it) by the end of the output from the last line of the bench or the last
