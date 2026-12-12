@@ -663,15 +663,17 @@ mod tests {
         "\n",
     );
 
-    /// The group of processes of `pid`, as `ps` gives it.
+    /// The group of processes of `pid`, as `ps` gives it, read through a file as the stop reads
+    /// the processes (`bench_runner::output_through_file`): never held by a program that
+    /// inherited a pipe.
     #[cfg(unix)]
     fn group_of(pid: u32) -> Option<String> {
-        let out = Command::new("ps")
-            .args(["-o", "pgid=", "-p", &pid.to_string()])
-            .output()
-            .ok()?;
-        let text = String::from_utf8(out.stdout).ok()?;
-        Some(text.trim().to_owned()).filter(|group| !group.is_empty())
+        bench_runner::output_through_file(
+            "ps",
+            Command::new("ps").args(["-o", "pgid=", "-p", &pid.to_string()]),
+        )
+        .ok()
+        .filter(|group| !group.is_empty())
     }
 
     /// What `run` gives with a builder of the workspace of the tests, its directory of logs

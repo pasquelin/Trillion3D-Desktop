@@ -127,7 +127,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -1898,9 +1898,12 @@ static NEXT_OUTPUT_FILE: AtomicUsize = AtomicUsize::new(0);
 /// The start of the name of a file [`OutputFile`] takes in the temporary folder.
 const OUTPUT_FILE_PREFIX: &str = "bench-runner-output";
 
-/// Fixed (structure): how many names [`OutputFile::create`] tries before it gives up, each with the
-/// next number: a name already taken is one an earlier process of the same number left behind,
-/// so the next one is all but always free; past them, the reading goes through pipes.
+/// Fixed (structure): how many names [`OutputFile::create`] tries before it gives up, each with
+/// the next number. A name already taken is one an earlier process of the same number left
+/// behind, so the next one is all but always free; past them, the reading goes through pipes.
+/// Any finite bound does: it only keeps a folder full of such names from being tried without
+/// end, and its value changes no result, the reading being the same through files or pipes; 8
+/// is far above the one or two names a leftover file ever costs.
 const OUTPUT_FILE_ATTEMPTS: usize = 8;
 
 /// A new file of the temporary folder that receives a stream of a program. It is removed as
@@ -1913,13 +1916,14 @@ struct OutputFile {
 }
 
 impl OutputFile {
-    /// A new file whose name ends with `stream`, never one that exists: a name taken makes it try
-    /// the next number, at most [`OUTPUT_FILE_ATTEMPTS`] times; the first other error is given.
-    fn create(stream: &str) -> std::io::Result<Self> {
+    /// A new file of `folder` whose name ends with `stream`, never one that exists: a name taken
+    /// makes it try the next number, at most [`OUTPUT_FILE_ATTEMPTS`] times; the first other
+    /// error is given.
+    fn create(folder: &Path, stream: &str) -> std::io::Result<Self> {
         let mut taken = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
         for _ in 0..OUTPUT_FILE_ATTEMPTS {
             let number = NEXT_OUTPUT_FILE.fetch_add(1, Ordering::Relaxed);
-            let path = env::temp_dir().join(format!(
+            let path = folder.join(format!(
                 "{OUTPUT_FILE_PREFIX}-{}-{number}-{stream}",
                 std::process::id()
             ));
@@ -1977,9 +1981,20 @@ impl Drop for OutputFile {
 /// in the same instant inherits that side and keeps the reading waiting for as long as it runs
 /// (rust-lang/rust#95584). When the temporary folder takes no file (missing, read-only, full),
 /// the reading goes through pipes ([`output_of`]): it never depends on that folder.
-fn output_through_file(program: &str, command: &mut Command) -> Result<String, String> {
-    let (Ok(mut output), Ok(mut errors)) = (OutputFile::create("out"), OutputFile::create("err"))
-    else {
+pub fn output_through_file(program: &str, command: &mut Command) -> Result<String, String> {
+    output_through_file_in(&env::temp_dir(), program, command)
+}
+
+/// [`output_through_file`], its files in `folder`: a test gives a folder that takes no file.
+fn output_through_file_in(
+    folder: &Path,
+    program: &str,
+    command: &mut Command,
+) -> Result<String, String> {
+    let (Ok(mut output), Ok(mut errors)) = (
+        OutputFile::create(folder, "out"),
+        OutputFile::create(folder, "err"),
+    ) else {
         return output_of(program, command);
     };
     let status = command
@@ -1989,9 +2004,15 @@ fn output_through_file(program: &str, command: &mut Command) -> Result<String, S
         .status()
         .map_err(|e| format!("{program}: {e}"))?;
     if !status.success() {
-        return Err(format!("{program}: {status}: {}", errors.text(program)?));
+        return Err(failed(program, status, &errors.text(program)?));
     }
     output.text(program)
+}
+
+/// The error of `program` that ended with `status`, having written `errors` on its error stream:
+/// the one form of [`collect`] and [`output_through_file`].
+fn failed(program: &str, status: ExitStatus, errors: &str) -> String {
+    format!("{program}: {status}: {errors}")
 }
 
 /// Every process, from one `ps` read in the C locale, through a file
@@ -2471,10 +2492,10 @@ fn collect(program: &str, child: Result<Child, String>) -> Result<String, String
         .wait_with_output()
         .map_err(|e| format!("{program}: {e}"))?;
     if !output.status.success() {
-        return Err(format!(
-            "{program}: {}: {}",
+        return Err(failed(
+            program,
             output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            String::from_utf8_lossy(&output.stderr).trim(),
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
@@ -4774,7 +4795,9 @@ mod tests {
 
     /// Fixed (test): how long the program a test leaves holding an output sleeps, in seconds: far
     /// past any reading that does not wait for it, so that still running it proves the reading
-    /// did not wait. Stopped by the test once it looked.
+    /// did not wait. Stopped by the test once it looked. Written here, not taken from the
+    /// `LEFT_RUNNING_SECONDS` of the tests of `xtask`: `xtask` depends on this crate, never the
+    /// other way, so this crate cannot reach it.
     #[cfg(unix)]
     const HOLDER_SLEEP_SECONDS: u64 = 120;
 
@@ -4836,6 +4859,46 @@ mod tests {
         assert!(
             still_running,
             "the reading waited for the program that held the output"
+        );
+    }
+
+    /// A program that fails through files is said with its status and its error stream, in the
+    /// form of a reading through pipes.
+    #[cfg(unix)]
+    #[test]
+    fn a_failure_read_through_files_says_the_error_stream() {
+        let failing = output_through_file(
+            "sh",
+            Command::new("sh").args(["-c", "echo refused >&2; exit 3"]),
+        );
+        assert!(
+            failing.as_ref().is_err_and(|e| e.ends_with(": refused")),
+            "{failing:?}"
+        );
+    }
+
+    /// A temporary folder that takes no file sends the reading back to pipes: the output and
+    /// the error stream of the program are read all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_takes_no_file_reads_through_pipes() {
+        let folder = scratch("no-file");
+        let missing = folder.join("missing");
+        let printed = output_through_file_in(
+            &missing,
+            "sh",
+            Command::new("sh").args(["-c", "echo listed"]),
+        );
+        let failing = output_through_file_in(
+            &missing,
+            "sh",
+            Command::new("sh").args(["-c", "echo refused >&2; exit 3"]),
+        );
+        let _ = fs::remove_dir_all(&folder);
+        assert_eq!(printed, Ok("listed".to_owned()));
+        assert!(
+            failing.as_ref().is_err_and(|e| e.ends_with(": refused")),
+            "{failing:?}"
         );
     }
 
