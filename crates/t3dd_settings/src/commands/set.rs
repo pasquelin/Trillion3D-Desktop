@@ -1052,7 +1052,7 @@ pub mod commands {
     #[command(name = "setting.all_projects.set", effect = persist, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = all_projects_set_prepare,
-              applied_at_boundary = all_projects_written_apply,
+              applied_at_boundary = written_apply,
               checked_by = project_set_check,
               example(args = r#"{"name":"editor.growth","value":"100"}"#),
               errors = ALL_PROJECTS_SET)]
@@ -1098,20 +1098,12 @@ pub mod commands {
         author_work!(ctx, args, crate::commands::project::all_projects_set)
     }
 
-    fn all_projects_written_apply(
-        _args: &ProjectSetArgs,
-        result: &mut FileWritten,
-        ctx: &mut EditCtx<'_>,
-    ) -> Result<JobStep, CommandError> {
-        files::written_apply(result, ctx)
-    }
-
     /// Remove values from the file for all the projects (shown « Global »): by name, by prefix,
     /// or all.
     #[command(name = "setting.all_projects.clear", effect = persist, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = all_projects_clear_prepare,
-              applied_at_boundary = all_projects_clear_apply, checked_by = file_clear_check,
+              applied_at_boundary = project_clear_apply, checked_by = file_clear_check,
               example(args = r#"{"names":["editor.growth"]}"#),
               errors = ALL_PROJECTS_CLEAR)]
     fn all_projects_clear(
@@ -1147,14 +1139,6 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<Prepared, CommandError> {
         author_work!(ctx, args, crate::commands::project::all_projects_clear)
-    }
-
-    fn all_projects_clear_apply(
-        _args: &NamesArgs,
-        result: &mut FileWritten,
-        ctx: &mut EditCtx<'_>,
-    ) -> Result<JobStep, CommandError> {
-        files::written_apply(result, ctx)
     }
 
     /// The setting a write of `value` to `name` in `source` names, and what it does to it, for a

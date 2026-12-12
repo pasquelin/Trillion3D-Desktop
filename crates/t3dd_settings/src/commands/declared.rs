@@ -8,13 +8,14 @@
 //! `FileLimits::default()`, which the readers of the files take when no registry is there,
 //! reads the defaults of `setting.file_max_depth` and `setting.file_max_bytes` from here.
 
-use t3dd_base::ModuleName;
+use t3dd_base::{HostProfile, ModuleName};
+use t3dd_command::{StoragePath, StorageRoot};
 use t3dd_reflect::Reflect;
 
 use crate::Settings;
 use crate::commands::edit::project_path_refusal;
 use crate::commands::forms::PATH_CHARS;
-use crate::decl::{CombinationError, SettingDecl, SettingSetDecl, SettingSetValue};
+use crate::decl::{CombinationError, SettingDecl, SettingSetDecl, SettingSetValue, Source};
 use crate::fact::FactView;
 use crate::file::{FileLimits, PLAYER_FILE_NAME};
 use crate::registry::{SettingsBuilder, SettingsError};
@@ -33,6 +34,26 @@ pub const DEV_USER_FOLDER: &str = "t3dd/projects";
 /// all the projects on this computer (shown « Global », `setting.all_projects_file`), beside the
 /// folder of the files of the user per project (`docs/design/reglages.md`, amendment 26).
 pub const ALL_PROJECTS_FILE_NAME: &str = "t3dd/all-projects.toml";
+
+/// The path of the file for all the projects that `text`, the value of
+/// `setting.all_projects_file`, names under the root `user`, whatever the profile of the host:
+/// how a path is known as that file. None when the text is empty (no such source) or no path of
+/// the storage.
+pub(crate) fn all_projects_path(text: &str) -> Option<StoragePath> {
+    if text.is_empty() {
+        return None;
+    }
+    StoragePath::new(StorageRoot::User, text)
+}
+
+/// The place of the file for all the projects on a host of `profile`: the path `text` names, on a
+/// host that has that source ([`Source::read_by`]); none on any other.
+pub fn all_projects_place(profile: HostProfile, text: &str) -> Option<StoragePath> {
+    if !Source::AllProjects.read_by(profile) {
+        return None;
+    }
+    all_projects_path(text)
+}
 
 /// The fact the places of the files of the user follow: the folder of configuration the system
 /// gives, absent when it gives none.

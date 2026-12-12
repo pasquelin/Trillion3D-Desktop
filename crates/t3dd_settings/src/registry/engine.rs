@@ -6,7 +6,7 @@
 use core::cmp::Reverse;
 use core::fmt::Write as _;
 
-use t3dd_base::{HostProfile, NameKey, NanoDuration, Nanos, TickIndex, TrackId};
+use t3dd_base::{NameKey, NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_reflect::{Admitted, Reflect, ReflectError, check_bounds, resolve};
 
 use crate::address::{Address, UserProfileId, split_address};
@@ -2786,10 +2786,10 @@ impl SettingsRegistry {
         // kept entries), leaves to be freed off the frame.
         let (layer, shape_changed, moved) =
             (prepared.layer, prepared.shape_changed, prepared.moved);
-        // The file for all the projects is read by a host of development alone: on any other,
-        // it is never swapped in, so that no reading makes it enter (`docs/design/reglages.md`,
+        // The file for all the projects, on a host without that source (`Source::read_by`), is
+        // never swapped in, so that no reading makes it enter (`docs/design/reglages.md`,
         // amendment 26, point 5). Nothing of it is posed; the refusal is its one error.
-        if layer == FileLayer::AllProjects && self.profile != HostProfile::Development {
+        if layer == FileLayer::AllProjects && !Source::AllProjects.read_by(self.profile) {
             out.released_prepared.push(prepared);
             let errors = vec![FileError::at_start(
                 codes::ALL_PROJECTS_ABSENT,

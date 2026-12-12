@@ -350,6 +350,15 @@ impl Written<'_> {
             name,
         )
     }
+
+    /// The text the setting `name` takes from what is written so far, taken as it is: no copy
+    /// of its own; none when it is empty.
+    fn text(&self, name: &str) -> Option<Box<str>> {
+        match self.value(name) {
+            Some(SettingValue::Text(text)) if !text.is_empty() => Some(text),
+            _ => None,
+        }
+    }
 }
 
 /// The limits of a file of settings before the freeze, as the sources written so far set them
@@ -377,35 +386,25 @@ fn player_place(
     written: &Written<'_>,
     context: DefaultContext,
 ) -> Option<UserFilePlace> {
-    // The text the value holds, taken as it is: no copy of its own.
-    let text = |name| match written.value(name) {
-        Some(SettingValue::Text(text)) if !text.is_empty() => Some(text),
-        _ => None,
-    };
     if context.profile == HostProfile::ShippedGame {
-        let file = text("setting.user_file")?;
+        let file = written.text("setting.user_file")?;
         return StoragePath::new(StorageRoot::User, &file).map(UserFilePlace::at);
     }
     // Empty where the system gives no folder of configuration, or where an author says none:
     // no place.
-    let folder = text("setting.dev_user_dir")?;
+    let folder = written.text("setting.dev_user_dir")?;
     let identity = project.file_name()?.to_str()?;
     UserFilePlace::development(&folder, identity)
 }
 
 /// The place of the file for all the projects of the person: `setting.all_projects_file` under the
-/// root `user`, for a host of development alone; none for any other host, or when the setting is
-/// empty (no such source: nothing read).
+/// root `user`, on a host that has that source (`Source::read_by`); none on any other host, or
+/// when the setting is empty (no such source: nothing read).
 fn all_projects_place(written: &Written<'_>, context: DefaultContext) -> Option<StoragePath> {
-    if context.profile != HostProfile::Development {
-        return None;
-    }
-    match written.value("setting.all_projects_file") {
-        Some(SettingValue::Text(text)) if !text.is_empty() => {
-            StoragePath::new(StorageRoot::User, &text)
-        }
-        _ => None,
-    }
+    t3dd_settings::commands::all_projects_place(
+        context.profile,
+        &written.text("setting.all_projects_file")?,
+    )
 }
 
 /// Applies `facts` to the registry, after its freeze: the derived defaults that read them
@@ -732,9 +731,9 @@ fn freeze(
         reader.check_project(&project)?;
         reader.project_files(&mut files);
         reader.session_files(&launched.read.files, &mut files);
-        // The file for all the projects, on a host of development alone: its place comes from
-        // the session, so it is known once the files of the session are read; it goes before
-        // the files of the project, under the same limits (docs/design/reglages.md,
+        // The file for all the projects, on a host that has that source: its place comes from
+        // the session, so it is known once the files of the session are read; it is read under
+        // the same limits, and the freeze ranks it under the project (docs/design/reglages.md,
         // amendment 26, point 5).
         all_projects = all_projects_place(
             &Written {

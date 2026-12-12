@@ -1398,18 +1398,22 @@ fn file_row(source: &str, snapshot: &SourceSnapshot) -> Option<FileRow> {
 
 /// The row of a file read from `origin`, which gave `entries` entries.
 fn origin_row(source: &str, origin: &crate::source::FileOrigin, entries: usize) -> FileRow {
-    let format = match crate::commands::files::file_format(&origin.path, origin.layer) {
-        Ok(crate::file::SettingsFileFormat::Json) => "json",
-        _ => "toml",
-    };
     FileRow {
         source: String::from(source),
         path: String::from(&*origin.path),
-        format: String::from(format),
+        format: String::from(format_word(&origin.path, origin.layer)),
         fingerprint: origin.content.to_string(),
         entries: t3dd_base::noise::saturated_u32(entries),
         state: String::from(FILE_READ),
         errors: Vec::new(),
+    }
+}
+
+/// The word of the format of the file at `path` that feeds `layer`, on its row.
+fn format_word(path: &str, layer: crate::source::FileLayer) -> &'static str {
+    match crate::commands::files::file_format(path, layer) {
+        Ok(crate::file::SettingsFileFormat::Json) => "json",
+        _ => "toml",
     }
 }
 
@@ -1437,11 +1441,13 @@ fn all_projects_row(registry: &SettingsRegistry) -> Option<FileRow> {
             .collect();
         return Some(row);
     }
-    let path = crate::commands::edit::all_projects_place(registry).ok()?;
+    let path = crate::commands::edit::all_projects_place(registry)
+        .ok()?
+        .to_text();
     Some(FileRow {
         source: String::from(source),
-        path: path.to_text(),
-        format: String::from("toml"),
+        format: String::from(format_word(&path, crate::source::FileLayer::AllProjects)),
+        path,
         fingerprint: String::new(),
         entries: 0,
         state: String::from(FILE_ABSENT),

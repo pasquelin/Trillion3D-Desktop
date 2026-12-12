@@ -183,11 +183,19 @@ impl FileWork {
         }
     }
 
-    /// The same file, a text changed on the disk compared to `held`, the source the registry
-    /// holds for it: only the settings whose entry differs are changed.
-    pub(crate) fn comparing_to(mut self, held: &SourceSnapshot) -> Self {
-        self.held_source = Some(held.clone());
-        self
+    /// The file for all the projects at `path`, as the registry holds it: a text changed on the
+    /// disk is compared to that source, so that only the settings whose entry differs are
+    /// changed.
+    pub(crate) fn all_projects(
+        registry: &SettingsRegistry,
+        path: StoragePath,
+        change: FileChange,
+    ) -> Self {
+        let held = &registry.all_projects;
+        Self {
+            held_source: Some(held.clone()),
+            ..Self::of(FileLayer::AllProjects, path, Some(held), change)
+        }
     }
 
     /// The same file, written without the registry taking it in.
@@ -310,33 +318,32 @@ impl AuthorWork {
     }
 }
 
-/// The path of the file for all the projects, as `setting.all_projects_file` names it under the
-/// root `user`, whatever the profile of the host: how a path a call names is known as that file.
-/// None when the setting is empty (no source), its set is not declared, or its text is no path
-/// of the storage.
-pub(crate) fn all_projects_path(registry: &SettingsRegistry) -> Option<StoragePath> {
-    let settings = registry
+/// The text of `setting.all_projects_file` as the registry runs it; empty when its set is not
+/// declared (no such source).
+fn all_projects_text(registry: &SettingsRegistry) -> &str {
+    registry
         .current(FileSettings::DECL, None)
-        .and_then(|set| t3dd_reflect::value_as::<FileSettings>(set))?;
-    if settings.all_projects_file.is_empty() {
-        return None;
-    }
-    StoragePath::new(t3dd_command::StorageRoot::User, &settings.all_projects_file)
+        .and_then(|set| t3dd_reflect::value_as::<FileSettings>(set))
+        .map_or("", |settings| &settings.all_projects_file)
 }
 
-/// The file for all the projects where this host has that source: a host of development whose
-/// `setting.all_projects_file` names a file (`docs/design/reglages.md`, amendment 26, points 5
-/// and 8). A build without the files of the author refuses first (`setting.author_files_absent`),
-/// then a host without the source (`setting.all_projects_absent`, its profile named): nothing is
-/// written, read or swapped.
+/// Whether `path` is the file for all the projects, as `setting.all_projects_file` names it,
+/// whatever the profile of the host: how a path a call names is known as that file.
+pub(crate) fn is_all_projects_path(registry: &SettingsRegistry, path: &StoragePath) -> bool {
+    crate::commands::declared::all_projects_path(all_projects_text(registry)).as_ref() == Some(path)
+}
+
+/// The file for all the projects where this host has that source: a host whose profile reads it
+/// (`Source::read_by`) and whose `setting.all_projects_file` names a file
+/// (`docs/design/reglages.md`, amendment 26, points 5 and 8). A build without the files of the
+/// author refuses first (`setting.author_files_absent`), then a host without the source
+/// (`setting.all_projects_absent`, its profile named): nothing is written, read or swapped.
 pub(crate) fn all_projects_place(registry: &SettingsRegistry) -> Result<StoragePath, CommandError> {
     if !cfg!(feature = "author-files") {
         return Err(author_files_absent());
     }
-    if registry.profile != t3dd_base::HostProfile::Development {
-        return Err(all_projects_absent(registry));
-    }
-    all_projects_path(registry).ok_or_else(|| all_projects_absent(registry))
+    crate::commands::declared::all_projects_place(registry.profile, all_projects_text(registry))
+        .ok_or_else(|| all_projects_absent(registry))
 }
 
 /// A path written `root:path` by a call.
@@ -722,17 +729,22 @@ fn run_work(
             }
             Some((now, content)) => {
                 let parsed = parse(file, now, content, &context, index)?;
+                // The source compared to: the text read before, or the one the registry holds,
+                // borrowed as it is.
+                let read_before;
+                let none = SourceSnapshot::default();
                 let old = match (against_read, read) {
                     (true, Some(read)) => {
-                        prepare_source(
-                            &SourceSnapshot::default(),
+                        read_before = prepare_source(
+                            &none,
                             parse(file, &read.text, read.content, &context, index)?,
                         )
-                        .snapshot
+                        .snapshot;
+                        &read_before
                     }
-                    _ => file.held_source.clone().unwrap_or_default(),
+                    _ => file.held_source.as_ref().unwrap_or(&none),
                 };
-                prepare_source(&old, parsed)
+                prepare_source(old, parsed)
             }
             None => PreparedSource::empty(file.layer),
         };

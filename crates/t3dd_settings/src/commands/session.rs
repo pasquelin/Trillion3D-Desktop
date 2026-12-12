@@ -20,8 +20,7 @@ use crate::commands::answer::{
     refusal_error, reload_text, target_text,
 };
 use crate::commands::forms::{
-    Cleared, FactArg, FactsResult, NamedValue, NamesArgs, SaveArgs, SaveTarget, SetArgs,
-    SettingState, Written,
+    Cleared, FactArg, FactsResult, NamedValue, NamesArgs, SaveArgs, SetArgs, SettingState, Written,
 };
 use crate::commands::observe::{
     Aim, Said, derived_reads_of, limit_texts, outweighing_lines, outweighing_texts, states_of,
@@ -528,12 +527,7 @@ fn saved_value(row: &ProvenanceRow, args: &SaveArgs) -> Option<SettingValue> {
     if args.keep_in_session {
         return None;
     }
-    let to = match args.to {
-        SaveTarget::User => Source::User,
-        SaveTarget::Project => Source::Project,
-        SaveTarget::Platform => Source::Platform,
-        SaveTarget::AllProjects => Source::AllProjects,
-    };
+    let to = args.to.source();
     let of_session = |candidate: &&Candidate| {
         matches!(
             candidate.position,

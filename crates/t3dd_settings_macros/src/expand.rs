@@ -59,10 +59,21 @@ const SIMULATION_NOT_ALL_PROJECTS: &str = "a simulation setting never comes from
 /// amendment 26, point 7).
 const ALL_PROJECTS_WITHOUT_PROJECT: &[&str] = &["editor.", "controls.look."];
 
+/// Why the setting `name` never comes from the file for all the projects, when it never does: a
+/// setting of the registry, of the tooling or of the simulation. The one rule that both refuses
+/// the source written and keeps it from being given by default.
+fn all_projects_refusal(name: &str, simulation: bool) -> Option<&'static str> {
+    NEVER_ALL_PROJECTS
+        .iter()
+        .find(|(start, _)| name.starts_with(start))
+        .map(|(_, why)| *why)
+        .or(simulation.then_some(SIMULATION_NOT_ALL_PROJECTS))
+}
+
 /// Whether the setting `name` takes the file for all the projects though its declaration does not
 /// write it: the rule of the derivation, by its whole name. A setting that admits `project`, or a
-/// preference of the editor, does; never a setting of the simulation, one fixed by the build,
-/// nor one of the registry or of the tooling.
+/// preference of the editor, does; never one fixed by the build, nor one `all_projects_refusal`
+/// refuses.
 fn takes_all_projects_by_default(
     name: &str,
     written: &[SourceWord],
@@ -74,12 +85,9 @@ fn takes_all_projects_by_default(
             .iter()
             .any(|start| name.starts_with(start));
     wanted
-        && !simulation
         && !built
         && !written.contains(&SourceWord::AllProjects)
-        && !NEVER_ALL_PROJECTS
-            .iter()
-            .any(|(start, _)| name.starts_with(start))
+        && all_projects_refusal(name, simulation).is_none()
 }
 
 /// The segment of the name of a setting per key that each key replaces (`journal.level.*`).
@@ -578,12 +586,7 @@ fn check_field(
                 }
             }
             if sources.value.contains(&SourceWord::AllProjects) {
-                let never = NEVER_ALL_PROJECTS
-                    .iter()
-                    .find(|(start, _)| name.starts_with(start))
-                    .map(|(_, why)| *why)
-                    .or(attrs.simulation.map(|_| SIMULATION_NOT_ALL_PROJECTS));
-                if let Some(why) = never {
+                if let Some(why) = all_projects_refusal(name, attrs.simulation.is_some()) {
                     refusals.at(
                         sources.span,
                         format!("the setting `{name}` takes the source `all_projects`: {why}"),

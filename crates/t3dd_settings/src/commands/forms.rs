@@ -9,6 +9,7 @@
 //! an agent never takes the second for an instruction.
 
 pub(crate) use crate::commands::declared::PAGE_SIZE_MAX;
+use crate::decl::Source;
 
 // The bounds of the arguments below are limits of the protocol, written once each: what a call
 // may carry, not settings of behaviour (`docs/design/reglages.md`, amendment 18, point 15).
@@ -700,6 +701,18 @@ pub enum SaveTarget {
     /// The file for all the projects of the person, on this computer (shown « Global »): a host
     /// of development alone (`docs/design/reglages.md`, amendment 26).
     AllProjects,
+}
+
+impl SaveTarget {
+    /// The source the file of this target feeds.
+    pub(crate) const fn source(self) -> Source {
+        match self {
+            Self::User => Source::User,
+            Self::Project => Source::Project,
+            Self::Platform => Source::Platform,
+            Self::AllProjects => Source::AllProjects,
+        }
+    }
 }
 
 /// The arguments of `setting.save`.

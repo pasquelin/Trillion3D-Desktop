@@ -77,6 +77,14 @@ impl Source {
             .find(|source| source.as_str() == text)
     }
 
+    /// Whether a host of `profile` has this source: the file for all the projects is read by a
+    /// host of development alone (`docs/design/reglages.md`, amendment 26, point 5); every other
+    /// source, by any host. The one place of that rule: the start, the freeze, the swap and the
+    /// commands ask it here.
+    pub const fn read_by(self, profile: HostProfile) -> bool {
+        !matches!(self, Self::AllProjects) || matches!(profile, HostProfile::Development)
+    }
+
     const fn bit(self) -> u8 {
         1 << self as u8
     }

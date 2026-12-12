@@ -176,19 +176,14 @@ fn project_file(
     ))
 }
 
-/// The work on the file for all the projects, as the registry holds it; made when absent. Refused
-/// where this host has no such source (`all_projects_place`), before anything is judged.
+/// The work on the file for all the projects at `place`, as the registry holds it; made when
+/// absent. `place` comes from `all_projects_place`, asked before anything is judged.
 fn all_projects_file(
     registry: &SettingsRegistry,
+    place: StoragePath,
     change: Vec<FileEdit>,
-) -> Result<FileWork, CommandError> {
-    Ok(FileWork::of(
-        FileLayer::AllProjects,
-        all_projects_place(registry)?,
-        Some(&registry.all_projects),
-        edits(change, true),
-    )
-    .comparing_to(&registry.all_projects))
+) -> FileWork {
+    FileWork::all_projects(registry, place, edits(change, true))
 }
 
 /// The snapshot of the platform file `platform`, which must exist.
@@ -315,7 +310,7 @@ pub(crate) fn all_projects_set(
     service: &mut SettingsService,
     args: &ProjectSetArgs,
 ) -> Result<AuthorWork, CommandError> {
-    all_projects_place(service.registry())?;
+    let place = all_projects_place(service.registry())?;
     let (key, value) = checked_value(
         service.registry_mut(),
         &args.name,
@@ -327,12 +322,13 @@ pub(crate) fn all_projects_set(
     let section = section_of(registry, key);
     let file = all_projects_file(
         registry,
+        place,
         vec![FileEdit::Set {
             section,
             key,
             value,
         }],
-    )?;
+    );
     let aim = Aim::Direct(Position::direct(Source::AllProjects, false));
     Ok(AuthorWork::new(service, vec![file]).writes(vec![key], aim))
 }
@@ -343,7 +339,7 @@ pub(crate) fn all_projects_clear(
     args: &NamesArgs,
 ) -> Result<AuthorWork, CommandError> {
     let registry = service.registry();
-    all_projects_place(registry)?;
+    let place = all_projects_place(registry)?;
     let keys = keys_in(
         registry,
         &registry.all_projects,
@@ -359,7 +355,7 @@ pub(crate) fn all_projects_clear(
         })
         .collect();
     let held = held_in(&registry.all_projects, &keys);
-    let file = all_projects_file(registry, change)?;
+    let file = all_projects_file(registry, place, change);
     let aim = Aim::Cleared(Position::direct(Source::AllProjects, false));
     Ok(AuthorWork::new(service, vec![file]).writes(held, aim))
 }
@@ -1290,15 +1286,14 @@ pub(crate) fn save_to_file(
     service: &mut SettingsService,
     args: &SaveArgs,
 ) -> Result<AuthorWork, CommandError> {
-    let source = match args.to {
-        SaveTarget::Platform => Source::Platform,
-        SaveTarget::Project => Source::Project,
-        SaveTarget::AllProjects => {
-            all_projects_place(service.registry())?;
-            Source::AllProjects
-        }
-        // `setting.save {to: user}` poses at S2 (`player.rs`), never here.
-        SaveTarget::User => return Err(crate::commands::session::internal()),
+    // `setting.save {to: user}` poses at S2 (`player.rs`), never here.
+    if args.to == SaveTarget::User {
+        return Err(crate::commands::session::internal());
+    }
+    let source = args.to.source();
+    let all_projects = match args.to {
+        SaveTarget::AllProjects => Some(all_projects_place(service.registry())?),
+        _ => None,
     };
     let keys = session_keys(service.registry(), args)?;
     let mut entries = Vec::with_capacity(keys.len());
@@ -1349,10 +1344,10 @@ pub(crate) fn save_to_file(
             value,
         })
         .collect();
-    let file = match (platform, source) {
+    let file = match (platform, all_projects) {
         (Some(platform), _) => platform_file(registry, platform, change)?,
-        (None, Source::AllProjects) => all_projects_file(registry, change)?,
-        (None, _) => project_file(registry, change)?,
+        (None, Some(place)) => all_projects_file(registry, place, change),
+        (None, None) => project_file(registry, change)?,
     };
     let aim = registry
         .posed_in(source, platform)

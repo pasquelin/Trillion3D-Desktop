@@ -258,19 +258,12 @@ impl Reader<'_> {
         );
     }
 
-    /// The file for all the projects of the person, at `path` under the root `user`, read for a
-    /// host of development alone, before the files of the project: `out` gets it first. A file
-    /// that is not there gives nothing; its faults are said, never a stop.
+    /// The file for all the projects of the person, at `path` under the root `user`, read on a
+    /// host that has that source. Its place among the files read does not matter: the freeze
+    /// ranks every file by its source. A file that is not there gives nothing; its faults are
+    /// said, never a stop.
     pub fn all_projects_file(&self, path: &StoragePath, out: &mut FilesRead) {
-        let mut read = FilesRead::default();
-        self.read(
-            FileLayer::AllProjects,
-            path,
-            SettingsFileFormat::Toml,
-            &mut read,
-        );
-        out.parsed.splice(0..0, read.parsed);
-        out.unreadable.splice(0..0, read.unreadable);
+        self.read(FileLayer::AllProjects, path, SettingsFileFormat::Toml, out);
     }
 
     /// The file of the player, at `place`, under the root `user`.

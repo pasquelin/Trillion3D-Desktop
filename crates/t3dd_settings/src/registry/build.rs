@@ -524,9 +524,10 @@ impl SettingsBuilder {
         if let Some(error) = self.error {
             return Err(error);
         }
-        // The file for all the projects is read by a host of development alone: given to any
-        // other, it is refused whole, never posed (`docs/design/reglages.md`, amendment 26).
-        if self.profile != HostProfile::Development
+        // The file for all the projects, given to a host without that source
+        // (`Source::read_by`), is refused whole, never posed (`docs/design/reglages.md`,
+        // amendment 26).
+        if !Source::AllProjects.read_by(self.profile)
             && self
                 .files
                 .iter()

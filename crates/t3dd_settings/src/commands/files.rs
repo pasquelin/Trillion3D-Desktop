@@ -143,7 +143,7 @@ pub(crate) fn all_projects_path_admitted(
     registry: &SettingsRegistry,
     path: &StoragePath,
 ) -> Result<(), CommandError> {
-    if crate::commands::edit::all_projects_path(registry).as_ref() == Some(path) {
+    if crate::commands::edit::is_all_projects_path(registry, path) {
         crate::commands::edit::all_projects_place(registry)?;
     }
     Ok(())
@@ -172,7 +172,7 @@ pub(crate) fn layer_of(
     // The file for all the projects, by the path its setting names, whatever the profile of
     // the host: a call that names it on a host without that source is refused, never read as
     // another file (`docs/design/reglages.md`, amendment 26, point 5).
-    if crate::commands::edit::all_projects_path(registry).as_ref() == Some(path) {
+    if crate::commands::edit::is_all_projects_path(registry, path) {
         return FileLayer::AllProjects;
     }
     if place.is_some_and(|place| place.file() == path) {
@@ -1179,15 +1179,7 @@ fn known_files(
     if let Ok(path) = crate::commands::edit::all_projects_place(registry)
         && only.is_none_or(|only| *only == path)
     {
-        files.push(
-            FileWork::of(
-                FileLayer::AllProjects,
-                path,
-                Some(&registry.all_projects),
-                FileChange::Reload,
-            )
-            .comparing_to(&registry.all_projects),
-        );
+        files.push(FileWork::all_projects(registry, path, FileChange::Reload));
     }
     if let Some(place) = place.filter(|place| only.is_none_or(|only| only == place.file())) {
         let mut user = FileWork::of(
