@@ -1351,7 +1351,37 @@ pub mod commands {
         }) {
             admitted?;
         }
-        file_plan(summary)
+        let mut plan = file_plan(summary)?;
+        table_line(
+            &mut plan,
+            ctx,
+            (&args.selector, &args.profile),
+            Some(args.file.as_deref()),
+        );
+        Ok(plan)
+    }
+
+    /// Adds to `plan` the table of the profile a call goes to, read on the service the batch
+    /// lends at S2 (a dry run); nothing at the gate, where no service is lent
+    /// (`docs/design/reglages.md`, amendment 48).
+    fn table_line(
+        plan: &mut Plan,
+        ctx: &ObserveCtx<'_>,
+        (selector, profile): (&str, &str),
+        new_in: Option<Option<&str>>,
+    ) {
+        #[cfg(feature = "author-files")]
+        if let Ok(Some(line)) = ctx.with_module_state::<SettingsService, _>(|service| {
+            crate::commands::project::profile_table_line(
+                service.registry(),
+                (selector, profile),
+                new_in,
+            )
+        }) {
+            plan.changes.push(line);
+        }
+        #[cfg(not(feature = "author-files"))]
+        let _ = (plan, ctx, selector, profile, new_in);
     }
 
     fn profile_create_prepare(
@@ -1433,12 +1463,14 @@ pub mod commands {
     #[plan]
     fn profile_clear_plan(
         args: &ProfileClearArgs,
-        _ctx: &ObserveCtx<'_>,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        file_plan(format!(
+        let mut plan = file_plan(format!(
             "clears the profile {} of {}",
             args.profile, args.selector
-        ))
+        ))?;
+        table_line(&mut plan, ctx, (&args.selector, &args.profile), None);
+        Ok(plan)
     }
 
     fn profile_clear_prepare(

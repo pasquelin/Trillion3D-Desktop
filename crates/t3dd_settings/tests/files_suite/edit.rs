@@ -153,14 +153,14 @@ format = "t3dd.settings.v1"
         &[
             FileEdit::Set {
                 section: FileSection::Profile {
-                    selector: Box::from("shadow_budget"),
+                    selector: setting_key(&index, "render.shadow_level"),
                     name: name_key("tiny"),
                 },
                 key: cascades,
                 value: EntryValue::Value(SettingValue::Unsigned(1)),
             },
             FileEdit::SetProfileLinks {
-                selector: Box::from("shadow_budget"),
+                selector: setting_key(&index, "render.shadow_level"),
                 name: name_key("tiny"),
                 extends: Some(small),
                 after: Vec::new(),
@@ -570,7 +570,6 @@ fn every_edit_settles_its_conflicts() {
         )
     };
     let base = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 4\n\n[profiles.shadow_budget.small]\n\"shadow.cascades\" = 2\n";
-    let budget = || Box::from("shadow_budget");
     let cases = [
         // `setting.project.clear` is a removal.
         (
@@ -603,7 +602,7 @@ fn every_edit_settles_its_conflicts() {
             "shadow.cascades",
             FileEdit::Set {
                 section: FileSection::Profile {
-                    selector: budget(),
+                    selector: level,
                     name: name_key("small"),
                 },
                 key: cascades,
@@ -650,7 +649,7 @@ fn every_edit_settles_its_conflicts() {
             "profiles.shadow_budget.small",
             "extends",
             FileEdit::SetProfileLinks {
-                selector: budget(),
+                selector: level,
                 name: name_key("small"),
                 extends: Some(name_key("medium")),
                 after: Vec::new(),
@@ -660,7 +659,7 @@ fn every_edit_settles_its_conflicts() {
             "profiles.shadow_budget.small",
             "shadow.cascades",
             FileEdit::RemoveProfile {
-                selector: budget(),
+                selector: level,
                 name: name_key("small"),
             },
         ),
@@ -670,7 +669,7 @@ fn every_edit_settles_its_conflicts() {
             "profiles.shadow_budget",
             "small",
             FileEdit::RemoveProfile {
-                selector: budget(),
+                selector: level,
                 name: name_key("small"),
             },
         ),
@@ -766,7 +765,7 @@ theirs = "{}"
     let edited = edit_settings_file(
         text,
         &[FileEdit::RemoveProfile {
-            selector: Box::from("shadow_budget"),
+            selector: setting_key(&index, "render.shadow_level"),
             name: name_key("high"),
         }],
         &index,

@@ -419,26 +419,9 @@ impl AuthorReading<'_, '_> {
         Some(names)
     }
 
-    /// The selector a table `[profiles.<selector>]` names: a setting that selects, by its
-    /// name, or by the group or the free profile it selects.
+    /// The selector a table `[profiles.<selector>]` names ([`selector_of_table`]).
     fn selector(&mut self, name: &str, span: TextSpan) -> Option<SettingKey> {
-        let index = self.values.index();
-        if let Lookup::Found { key, .. } = index.lookup(name)
-            && self.values.is_selector(key)
-        {
-            return Some(key);
-        }
-        let found = (0..index.len())
-            .filter_map(|at| u32::try_from(at).ok().map(SettingKey))
-            .find(|key| {
-                index.decl(*key).is_some_and(|decl| match decl.selects {
-                    Some(
-                        crate::decl::Selects::Group(selected)
-                        | crate::decl::Selects::Free(selected),
-                    ) => selected == name,
-                    None => false,
-                })
-            });
+        let found = selector_of_table(self.values.index(), name);
         if found.is_none() {
             self.error(
                 codes::UNKNOWN,
@@ -843,6 +826,88 @@ pub fn parse_settings_file(
     parsed
 }
 
+/// The selector the key of a table `[profiles.<key>]` names: a setting that selects, by its
+/// name (or a former one), or by the group or the free profile it selects. The reader and the
+/// edit resolve it alike (`docs/design/reglages.md`, amendment 48).
+fn selector_of_table(index: &DeclIndex, name: &str) -> Option<SettingKey> {
+    if let Lookup::Found { key, .. } = index.lookup(name)
+        && index.decl(key).is_some_and(|decl| decl.selects.is_some())
+    {
+        return Some(key);
+    }
+    (0..index.len())
+        .filter_map(|at| u32::try_from(at).ok().map(SettingKey))
+        .find(|key| selected_name(index, *key) == Some(name))
+}
+
+/// The group or the free profile the selector `key` selects: the key a new table of its
+/// profiles is written under, `[profiles.<group>.<name>]`, the form the design shows.
+pub(crate) fn selected_name(index: &DeclIndex, key: SettingKey) -> Option<&'static str> {
+    match index.decl(key)?.selects? {
+        crate::decl::Selects::Group(selected) | crate::decl::Selects::Free(selected) => {
+            Some(selected)
+        }
+    }
+}
+
+/// The keys of the tables `[profiles.<key>]` that name `selector` and hold its profile `name`,
+/// the first written first: the reader keeps that one when the file holds the profile under
+/// two names of its selector, and says the other (`setting.profile_exists`).
+fn profile_tables(
+    document: &DocumentMut,
+    index: &DeclIndex,
+    selector: SettingKey,
+    name: NameKey,
+) -> Vec<String> {
+    let Some(selectors) = document.get(PROFILES).and_then(Item::as_table_like) else {
+        return Vec::new();
+    };
+    // Only a name the selector can have is resolved: its name, a former one, its group.
+    let named = |key: &str| {
+        key == index.name(selector)
+            || selected_name(index, selector) == Some(key)
+            || index
+                .decl(selector)
+                .is_some_and(|decl| decl.renamed_from.contains(&key))
+    };
+    let mut held: Vec<(isize, String)> = selectors
+        .iter()
+        .filter(|(key, _)| named(key) && selector_of_table(index, key) == Some(selector))
+        .filter_map(|(key, item)| {
+            let profile = item.as_table_like()?.get(name.as_str())?;
+            // The header of the profile, else that of its selector; a table no header opens
+            // (dotted keys, inline) after those that one opens, in the order the file holds.
+            let written = profile
+                .as_table()
+                .and_then(Table::position)
+                .or_else(|| item.as_table().and_then(Table::position))
+                .unwrap_or(isize::MAX);
+            Some((written, String::from(key)))
+        })
+        .collect();
+    held.sort_by_key(|(written, _)| *written);
+    held.into_iter().map(|(_, key)| key).collect()
+}
+
+/// The path of the table of the profile `name` of `selector` an edit writes in: the table the
+/// file holds it in, under either name of its selector, the one the reader keeps when it holds
+/// two; a new table under the name of the group otherwise (`docs/design/reglages.md`,
+/// amendment 48). Never the table the reader sets aside.
+fn profile_path(
+    document: &DocumentMut,
+    index: &DeclIndex,
+    selector: SettingKey,
+    name: NameKey,
+) -> [String; 3] {
+    let key = profile_tables(document, index, selector, name)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| {
+            String::from(selected_name(index, selector).unwrap_or_else(|| index.name(selector)))
+        });
+    [String::from(PROFILES), key, String::from(name.as_str())]
+}
+
 /// A section of a file of the author, for an edit.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum FileSection {
@@ -850,22 +915,25 @@ pub enum FileSection {
     Values,
     /// `[select]`.
     Select,
-    /// `[profiles.<selector>.<name>]`.
+    /// `[profiles.<selector>.<name>]`: the table the file holds the profile in, under either
+    /// name of its selector, or a new one under the name of its group (amendment 48).
     Profile {
-        /// The selector, as the table names it.
-        selector: Box<str>,
+        /// The selector.
+        selector: SettingKey,
         /// The profile.
         name: NameKey,
     },
 }
 
 impl FileSection {
-    /// The path of its table.
-    fn path(&self) -> Vec<&str> {
+    /// The path of its table in `document`.
+    fn path(&self, document: &DocumentMut, index: &DeclIndex) -> Vec<String> {
         match self {
-            Self::Values => vec![VALUES],
-            Self::Select => vec![SELECT],
-            Self::Profile { selector, name } => vec![PROFILES, selector, name.as_str()],
+            Self::Values => vec![String::from(VALUES)],
+            Self::Select => vec![String::from(SELECT)],
+            Self::Profile { selector, name } => {
+                Vec::from(profile_path(document, index, *selector, *name))
+            }
         }
     }
 }
@@ -924,8 +992,8 @@ pub enum FileEdit {
     },
     /// Sets the parent and the predecessors of a profile, creating it when it is absent.
     SetProfileLinks {
-        /// The selector, as the table names it.
-        selector: Box<str>,
+        /// The selector.
+        selector: SettingKey,
         /// The profile.
         name: NameKey,
         /// Its parent.
@@ -933,10 +1001,10 @@ pub enum FileEdit {
         /// The free profiles it comes after.
         after: Vec<NameKey>,
     },
-    /// Removes a profile.
+    /// Removes a profile, under every name of its selector the file holds it by.
     RemoveProfile {
-        /// The selector, as the table names it.
-        selector: Box<str>,
+        /// The selector.
+        selector: SettingKey,
         /// The profile.
         name: NameKey,
     },
@@ -1032,18 +1100,19 @@ fn remove_held(table: &mut Table, index: &DeclIndex, key: SettingKey) -> Vec<Str
 
 /// The table of the section `path`, created when `create`. A section written as an inline
 /// table (`values = { … }`) is refused by name: it reads, but an edit keeps a table.
-fn section_table<'d>(
+fn section_table<'d, S: AsRef<str>>(
     document: &'d mut DocumentMut,
-    path: &[&str],
+    path: &[S],
     create: bool,
 ) -> Result<Option<&'d mut Table>, SettingsFileError> {
     let mut at: &Table = document.as_table();
     for (rank, part) in path.iter().enumerate() {
+        let part = part.as_ref();
         match at.get(part) {
             None => break,
             Some(Item::Table(inner)) => at = inner,
             Some(_) => {
-                let section = path[..=rank].join(".");
+                let section = joined(&path[..=rank]);
                 return Err(SettingsFileError::Invalid(FileError::unplaced(
                     codes::FILE_INVALID,
                     format!(
@@ -1092,13 +1161,25 @@ fn settle_conflicts(document: &mut DocumentMut, section: &str, names: Option<&[&
     }
 }
 
+/// The name of the section `path`, its tables joined by `.`, as a merge keeps it.
+fn joined<S: AsRef<str>>(path: &[S]) -> String {
+    let mut section = String::new();
+    for (rank, part) in path.iter().enumerate() {
+        if rank > 0 {
+            section.push('.');
+        }
+        section.push_str(part.as_ref());
+    }
+    section
+}
+
 /// Puts `value` as the entry of `key` in the section `path`, under the name the section holds
 /// it by already (its name or a former one), and settles the conflicts kept on either name.
-fn set_entry(
+fn set_entry<S: AsRef<str>>(
     document: &mut DocumentMut,
     index: &DeclIndex,
     key: SettingKey,
-    path: &[&str],
+    path: &[S],
     value: Value,
 ) -> Result<(), SettingsFileError> {
     let table = section_table(document, path, true)?.ok_or_else(|| value_error(index, key))?;
@@ -1106,7 +1187,7 @@ fn set_entry(
     put_value(table, &name, value);
     settle_conflicts(
         document,
-        &path.join("."),
+        &joined(path),
         Some(&[name.as_str(), index.name(key)]),
     );
     Ok(())
@@ -1114,11 +1195,11 @@ fn set_entry(
 
 /// Removes the entries of `key` from the section `path`, under any of its names, and settles
 /// the conflicts kept on them.
-fn remove_entry(
+fn remove_entry<S: AsRef<str>>(
     document: &mut DocumentMut,
     index: &DeclIndex,
     key: SettingKey,
-    path: &[&str],
+    path: &[S],
 ) -> Result<(), SettingsFileError> {
     let former = match section_table(document, path, false)? {
         Some(table) => remove_held(table, index, key),
@@ -1126,7 +1207,7 @@ fn remove_entry(
     };
     let mut names = vec![index.name(key)];
     names.extend(former.iter().map(String::as_str));
-    settle_conflicts(document, &path.join("."), Some(&names));
+    settle_conflicts(document, &joined(path), Some(&names));
     Ok(())
 }
 
@@ -1145,10 +1226,12 @@ fn apply(
             value,
         } => {
             let value = toml_of(values, *key, value)?;
-            set_entry(document, index, *key, &section.path(), value)?;
+            let path = section.path(document, index);
+            set_entry(document, index, *key, &path, value)?;
         }
         FileEdit::Remove { section, key } => {
-            remove_entry(document, index, *key, &section.path())?;
+            let path = section.path(document, index);
+            remove_entry(document, index, *key, &path)?;
         }
         FileEdit::SetLimit { key, min, max } => {
             let mut bounds = toml_edit::InlineTable::new();
@@ -1204,10 +1287,10 @@ fn apply(
             extends,
             after,
         } => {
-            let path = [PROFILES, &**selector, name.as_str()];
+            let path = profile_path(document, index, *selector, *name);
             let table =
                 section_table(document, &path, true)?.ok_or_else(|| SettingsFileError::Value {
-                    name: selector.clone(),
+                    name: Box::from(index.name(*selector)),
                 })?;
             match extends {
                 Some(parent) => put_value(table, EXTENDS, Value::from(parent.as_str())),
@@ -1221,18 +1304,26 @@ fn apply(
                 let list: toml_edit::Array = after.iter().map(|name| name.as_str()).collect();
                 put_value(table, AFTER, Value::Array(list));
             }
-            settle_conflicts(document, &path.join("."), Some(&[EXTENDS, AFTER]));
+            settle_conflicts(document, &joined(&path), Some(&[EXTENDS, AFTER]));
         }
         FileEdit::RemoveProfile { selector, name } => {
-            if let Some(table) = section_table(document, &[PROFILES, &**selector], false)? {
-                table.remove(name.as_str());
+            // Under every name of its selector: a table left would be read as the profile.
+            let mut held = profile_tables(document, index, *selector, *name);
+            if held.is_empty() {
+                // No table holds it: the conflicts a merge kept on it under the name a new
+                // table takes are still settled.
+                let [_, key, _] = profile_path(document, index, *selector, *name);
+                held.push(key);
             }
-            // The conflicts in the profile, and the one on the profile itself: kept when one
-            // side did not hold it as a table, or by an earlier merge.
-            let section = [PROFILES, &**selector, name.as_str()].join(".");
-            settle_conflicts(document, &section, None);
-            let selector_section = [PROFILES, &**selector].join(".");
-            settle_conflicts(document, &selector_section, Some(&[name.as_str()]));
+            for key in held {
+                if let Some(table) = section_table(document, &[PROFILES, &key], false)? {
+                    table.remove(name.as_str());
+                }
+                // The conflicts in the profile, and the one on the profile itself: kept when
+                // one side did not hold it as a table, or by an earlier merge.
+                settle_conflicts(document, &joined(&[PROFILES, &key, name.as_str()]), None);
+                settle_conflicts(document, &joined(&[PROFILES, &key]), Some(&[name.as_str()]));
+            }
         }
     }
     Ok(())

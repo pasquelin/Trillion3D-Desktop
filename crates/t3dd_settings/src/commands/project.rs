@@ -650,17 +650,22 @@ pub(crate) fn order_set(
     Ok(AuthorWork::new(service, vec![file]))
 }
 
+/// The definition of the profile `name` of `selector` a file holds: the first written, the
+/// one the reader keeps when the file holds it twice, under two names of its selector
+/// (`docs/design/reglages.md`, amendment 48).
+fn first_written(defs: &[ProfileDef], selector: SettingKey, name: NameKey) -> Option<&ProfileDef> {
+    defs.iter()
+        .filter(|def| def.selector == selector && def.name == name)
+        .min_by_key(|def| def.at)
+}
+
 /// A profile definition, and the file and layer that hold it.
 pub(crate) fn profile_def(
     registry: &SettingsRegistry,
     selector: SettingKey,
     name: NameKey,
 ) -> Option<(&ProfileDef, FileLayer, &SourceSnapshot)> {
-    let in_project = registry
-        .project
-        .profiles
-        .iter()
-        .find(|def| def.selector == selector && def.name == name)
+    let in_project = first_written(&registry.project.profiles, selector, name)
         .map(|def| (def, FileLayer::Project, &registry.project));
     in_project.or_else(|| {
         [FileLayer::ProjectProfiles, FileLayer::EngineProfiles]
@@ -668,12 +673,7 @@ pub(crate) fn profile_def(
             .find_map(|wanted| {
                 registry.profile_files.iter().find_map(|(layer, snapshot)| {
                     (*layer == wanted)
-                        .then(|| {
-                            snapshot
-                                .profiles
-                                .iter()
-                                .find(|def| def.selector == selector && def.name == name)
-                        })
+                        .then(|| first_written(&snapshot.profiles, selector, name))
                         .flatten()
                         .map(|def| (def, *layer, snapshot))
                 })
@@ -741,6 +741,35 @@ fn profile_file<'r>(
     Ok((FileLayer::ProjectProfiles, path, held))
 }
 
+/// The line of the plan of a write of a profile that names its table (`docs/design/reglages.md`,
+/// amendment 48): the file and the line of the table the reader keeps, or the new table a
+/// write makes, under the name of the group of its selector, in the file `new_in` names (the
+/// default file of profiles when it names none); `new_in` is `None` for a call that never makes
+/// one. `None` when the call is refused: its answer says why.
+pub(crate) fn profile_table_line(
+    registry: &SettingsRegistry,
+    (selector, profile): (&str, &str),
+    new_in: Option<Option<&str>>,
+) -> Option<String> {
+    let (key, _, name) = selector_named(registry, selector, profile).ok()?;
+    if let Some((def, layer, snapshot)) = profile_def(registry, key, name)
+        && layer != FileLayer::EngineProfiles
+    {
+        let path = crate::commands::files::path_of(snapshot)?;
+        return Some(format!(
+            "{path}, line {}: the table of the profile {}",
+            def.at.line,
+            name.as_str()
+        ));
+    }
+    let (_, path, _) = profile_file(registry, selector, new_in?).ok()?;
+    let group = crate::file::selected_name(registry.decl_index(), key)?;
+    Some(format!(
+        "{path}: a new table [profiles.{group}.{}]",
+        name.as_str()
+    ))
+}
+
 /// The values of a profile given by a call, each checked as a file reads it, within the group
 /// of its selector.
 fn profile_values(
@@ -774,7 +803,7 @@ fn profile_values(
         }
         change.push(FileEdit::Set {
             section: FileSection::Profile {
-                selector: Box::from(selector_name),
+                selector,
                 name: profile,
             },
             key,
@@ -827,7 +856,7 @@ pub(crate) fn profile_create(
     let (layer, path, held) = profile_file(registry, &args.selector, args.file.as_deref())?;
     let held = held.cloned();
     let mut change = vec![FileEdit::SetProfileLinks {
-        selector: Box::from(args.selector.as_str()),
+        selector,
         name: profile,
         extends,
         after,
@@ -872,7 +901,7 @@ pub(crate) fn profile_set(
         Vec::new()
     };
     let mut change = vec![FileEdit::SetProfileLinks {
-        selector: Box::from(args.selector.as_str()),
+        selector,
         name: profile,
         extends,
         after,
@@ -884,7 +913,7 @@ pub(crate) fn profile_set(
             .filter(|(key, _)| !keys.contains(key))
             .map(|(key, value)| FileEdit::Set {
                 section: FileSection::Profile {
-                    selector: Box::from(args.selector.as_str()),
+                    selector,
                     name: profile,
                 },
                 key,
@@ -956,7 +985,7 @@ pub(crate) fn profile_clear(
         .iter()
         .map(|key| FileEdit::Remove {
             section: FileSection::Profile {
-                selector: Box::from(args.selector.as_str()),
+                selector,
                 name: profile,
             },
             key: *key,
@@ -1059,7 +1088,7 @@ pub(crate) fn profile_remove(
         ));
     }
     let change = vec![FileEdit::RemoveProfile {
-        selector: Box::from(args.selector.as_str()),
+        selector,
         name: profile,
     }];
     let file = FileWork::of(layer, path, Some(snapshot), edits(change, false));

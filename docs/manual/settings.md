@@ -105,6 +105,16 @@ instance, chosen in the project, in a platform file or by the player. A profile 
 another one. Profiles are written in `settings/profiles/*.toml` or in the project file, under
 `[profiles.<selector>.<name>]`.
 
+The selector in that header may be written two ways, and both read the same: by the group it
+chooses (`[profiles.calls_tier.high]`, the usual form) or by the full name of the setting, in
+quotes (`[profiles."calls.tier".high]`). The commands that edit a profile
+(`setting.profile.set`, `setting.profile.clear`) write in the table the file already holds,
+whichever form it uses, and keep its comments; a new profile is written under the name of the
+group. If a file holds the same profile twice, once in each form, only the first one counts
+(`setting.profile.check` reports the second as `setting.profile_exists`): the commands write in
+that first one and never in the one ignored, and `setting.profile.remove` removes both. A dry
+run names the table it would write: its file and line, or the new table.
+
 A **platform file** applies when its `[match]` conditions hold on the machine: an operating
 system, an amount of memory, a number of cores. It may set values and narrow the device's
 limits (`[limits]`). The project lists its platform files in `[platforms] order`; the later

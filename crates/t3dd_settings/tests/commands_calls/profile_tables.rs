@@ -1,0 +1,196 @@
+//! The table of a profile an edit writes in (`docs/design/reglages.md`, amendment 48): a file
+//! may name the selector of a profile by the name of the setting (`[profiles."calls.tier".high]`)
+//! or by the group it chooses (`[profiles.calls_tier.high]`), and both read; an edit finds the
+//! table the file holds under either name, the first written when it holds both, the one the
+//! reader keeps, and writes there; a new table is written under the name of the group.
+
+use t3dd_command::Status;
+
+use crate::host::{Host, Outcome, PROJECT_FILE, Start, project_path, value};
+use crate::surface::plan_changes;
+
+/// A profile of the tier under the name of its group, with comments around it.
+const BY_GROUP: &str = "format = \"t3dd.settings.v1\"\n\n# The tiers of the project.\n[profiles.calls_tier.high]   # the strong machines\n# Kept high.\n\"calls.quality\" = 6\n\"calls.detail\" = 5\n";
+
+/// The same profile under the name of its selector.
+const BY_SETTING: &str = "format = \"t3dd.settings.v1\"\n\n# The tiers of the project.\n[profiles.\"calls.tier\".high]   # the strong machines\n# Kept high.\n\"calls.quality\" = 6\n\"calls.detail\" = 5\n";
+
+/// The profile `high` written twice, under the name of its group first (line 6): the reader
+/// keeps that one and says the second (`setting.profile_exists`). Another profile of the tier
+/// comes before both, under the name of the setting: the file names that selector table first.
+const BOTH: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.\"calls.tier\".low]\n\"calls.quality\" = 1\n\n[profiles.calls_tier.high]\n\"calls.quality\" = 6\n\n[profiles.\"calls.tier\".high]\n\"calls.quality\" = 2\n";
+
+/// The call that writes the quality of the profile `high`.
+const SET_HIGH: &str =
+    r#"{"selector":"calls.tier","profile":"high","values":[{"name":"calls.quality","value":"7"}]}"#;
+
+/// A host on the project `text`, the profile `high` chosen in the session.
+fn chosen_high(text: &'static str) -> Host {
+    let mut host = Host::new(Start {
+        project: Some(text),
+        ..Start::default()
+    });
+    let chosen = host.run("setting.set", r#"{"name":"calls.tier","value":"high"}"#);
+    assert_eq!(chosen.status, Status::Done, "{chosen:?}");
+    host
+}
+
+/// The text of the project file.
+fn project_text(host: &Host) -> Result<String, &'static str> {
+    host.file(&project_path(PROJECT_FILE))
+        .ok_or("the project file")
+}
+
+/// The count of the tables of profiles a text holds.
+fn profile_tables(text: &str) -> usize {
+    text.lines()
+        .filter(|line| line.starts_with("[profiles."))
+        .count()
+}
+
+/// `setting.profile.set` writes in the table the file holds, under either name of its selector:
+/// the value read back is the new one, no second table appears, the comments stay. Fault seen
+/// failing: the table of the group form missed, a second `[profiles."calls.tier".high]` written
+/// at the end, the old value kept by the reader. Fault posed for the name of the setting (the
+/// old code passed it): a new table always written under the name of the group.
+#[test]
+fn a_profile_set_writes_in_its_table_under_either_name() -> Outcome {
+    for text in [BY_GROUP, BY_SETTING] {
+        let mut host = chosen_high(text);
+        let set = host.run("setting.profile.set", SET_HIGH);
+        assert_eq!(set.status, Status::Done, "{set:?}");
+        let written = project_text(&host)?;
+        assert_eq!(profile_tables(&written), 1, "{written}");
+        assert_eq!(
+            written,
+            text.replace("= 6", "= 7"),
+            "only the value changes"
+        );
+        assert_eq!(value(&mut host, "calls.quality")?, "7", "{written}");
+    }
+    Ok(())
+}
+
+/// `setting.profile.clear` removes the value from the table the file holds, under either name:
+/// the value of the profile goes, the comments and the other value stay. Fault seen failing:
+/// the table of the group form missed, the value kept.
+#[test]
+fn a_profile_clear_removes_from_its_table_under_either_name() -> Outcome {
+    for text in [BY_GROUP, BY_SETTING] {
+        let mut host = chosen_high(text);
+        let cleared = host.run(
+            "setting.profile.clear",
+            r#"{"selector":"calls.tier","profile":"high","names":["calls.detail"]}"#,
+        );
+        assert_eq!(cleared.status, Status::Done, "{cleared:?}");
+        let written = project_text(&host)?;
+        assert_eq!(
+            written,
+            text.replace("\"calls.detail\" = 5\n", ""),
+            "{written}"
+        );
+        assert_eq!(value(&mut host, "calls.quality")?, "6");
+    }
+    Ok(())
+}
+
+/// A file that holds the profile under both names: the write goes to the table the reader
+/// keeps, the first written, never to the one it sets aside. Faults seen failing: the value
+/// written in the second table, which the reader ignores, the first value kept; the table
+/// taken in the order the file names its selector tables, not in the order of its lines.
+#[test]
+fn a_profile_written_twice_is_edited_where_the_reader_reads_it() -> Outcome {
+    let mut host = chosen_high(BOTH);
+    assert_eq!(value(&mut host, "calls.quality")?, "6");
+    let set = host.run("setting.profile.set", SET_HIGH);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let written = project_text(&host)?;
+    assert_eq!(written, BOTH.replacen("= 6", "= 7", 1), "{written}");
+    assert_eq!(value(&mut host, "calls.quality")?, "7");
+    Ok(())
+}
+
+/// `setting.profile.remove` removes the profile under every name the file holds it by: no table
+/// set aside comes back as the profile. Fault seen failing: the table of the group form left,
+/// read again as the profile removed.
+#[test]
+fn a_profile_removed_leaves_no_table_under_another_name() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(BOTH),
+        ..Start::default()
+    });
+    let removed = host.run(
+        "setting.profile.remove",
+        r#"{"selector":"calls.tier","profile":"high"}"#,
+    );
+    assert_eq!(removed.status, Status::Done, "{removed:?}");
+    let written = project_text(&host)?;
+    assert!(!written.contains(".high]"), "{written}");
+    assert_eq!(
+        profile_tables(&written),
+        1,
+        "the profile low stays: {written}"
+    );
+    let described = host.run(
+        "setting.profile.describe",
+        r#"{"selector":"calls.tier","profile":"high"}"#,
+    );
+    assert_ne!(described.status, Status::Done, "{described:?}");
+    Ok(())
+}
+
+/// A new table is written under the name of the group its selector chooses, as the design shows
+/// it. Fault seen failing: `[profiles."calls.tier".top]`.
+#[test]
+fn a_new_profile_is_written_under_the_name_of_its_group() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some("format = \"t3dd.settings.v1\"\n"),
+        ..Start::default()
+    });
+    let created = host.run(
+        "setting.profile.create",
+        r#"{"selector":"calls.tier","profile":"top","file":"project:settings/project.toml","values":[{"name":"calls.quality","value":"3"}]}"#,
+    );
+    assert_eq!(created.status, Status::Done, "{created:?}");
+    let written = project_text(&host)?;
+    assert!(
+        written.contains("[profiles.calls_tier.top]\n\"calls.quality\" = 3\n"),
+        "{written}"
+    );
+    Ok(())
+}
+
+/// The dry run of a write of a profile names the table it writes: the file and the line of the
+/// table the reader keeps, or the new table. Faults seen failing: a plan that names no table;
+/// the line of the table set aside (the first the file names by its selector tables).
+#[test]
+fn the_dry_run_of_a_profile_write_names_its_table() -> Outcome {
+    let mut host = chosen_high(BOTH);
+    let plan = plan_changes(&host.run_dry("setting.profile.set", SET_HIGH));
+    assert!(
+        plan.iter()
+            .any(|line| line
+                == "project:settings/project.toml, line 6: the table of the profile high"),
+        "{plan:?}"
+    );
+    let plan = plan_changes(&host.run_dry(
+        "setting.profile.clear",
+        r#"{"selector":"calls.tier","profile":"high","all":true}"#,
+    ));
+    assert!(
+        plan.iter()
+            .any(|line| line
+                == "project:settings/project.toml, line 6: the table of the profile high"),
+        "{plan:?}"
+    );
+    let plan = plan_changes(&host.run_dry(
+        "setting.profile.create",
+        r#"{"selector":"calls.tier","profile":"top"}"#,
+    ));
+    assert!(
+        plan.iter().any(|line| line
+            == "project:settings/profiles/calls.tier.toml: a new table [profiles.calls_tier.top]"),
+        "{plan:?}"
+    );
+    Ok(())
+}
