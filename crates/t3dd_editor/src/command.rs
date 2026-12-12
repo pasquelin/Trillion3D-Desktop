@@ -6576,12 +6576,12 @@ mod tests {
             )
         };
         for refused in [
-            json(&undo, "⌘J", true),
-            json(&undo, "⌘⌘?!", false),
-            json(&undo, "⌘X", false),
-            json(&back, "⌘↑", false),
-            json(&back, "⇧↑", false),
-            json(&back, ".", false),
+            json(undo, "⌘J", true),
+            json(undo, "⌘⌘?!", false),
+            json(undo, "⌘X", false),
+            json(back, "⌘↑", false),
+            json(back, "⇧↑", false),
+            json(back, ".", false),
         ] {
             let planned = dry_code_of((&mut host, &mut session), name, &refused);
             assert_eq!(planned, Some(codes::BAD_KEYS), "{refused}, planned");
@@ -6592,13 +6592,12 @@ mod tests {
             );
         }
         assert_eq!(
-            dry_code_of((&mut host, &mut session), name, &json(&undo, "", true)),
+            dry_code_of((&mut host, &mut session), name, &json(undo, "", true)),
             None
         );
     }
 
     /// The declaration of the command `name`.
-
     fn decl(name: &str) -> &'static t3dd_command::CommandDecl {
         match commands::SET.commands.iter().find(|decl| decl.name == name) {
             Some(decl) => decl,
