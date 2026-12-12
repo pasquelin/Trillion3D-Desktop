@@ -426,26 +426,44 @@ impl ImagePane {
     }
 
     /// Copies the image scaled before to `shown`, each pixel the nearest of it: a copy only, while
-    /// the size moves. No allocation.
+    /// the size moves. No allocation, and no division by pixel: along a row, the column of the
+    /// image steps by the whole and the rest of the ratio of the two widths (an integer
+    /// differential analyser), the same column as the division would give.
     fn copy_nearest(&self, canvas: &mut Canvas, shown: Rect) {
-        let (from_w, from_h) = (
-            i64::from(self.scaled.width()),
-            i64::from(self.scaled.height()),
-        );
-        if from_w == 0 || from_h == 0 || shown.w <= 0 || shown.h <= 0 {
+        let (Ok(from_w), Ok(from_h), Ok(to_w), Ok(to_h)) = (
+            usize::try_from(self.scaled.width()),
+            usize::try_from(self.scaled.height()),
+            usize::try_from(shown.w),
+            usize::try_from(shown.h),
+        ) else {
+            return;
+        };
+        if from_w == 0 || from_h == 0 || to_w == 0 || to_h == 0 {
             return;
         }
+        let (whole, part) = (from_w / to_w, from_w % to_w);
         let pixels = self.scaled.pixels();
-        for y in 0..shown.h {
-            // Within the image scaled: `y` is below `shown.h`, so the row is below `from_h`.
-            let row = (y * from_h / shown.h) * from_w;
-            let Some((left, line)) = canvas.span_mut(shown.y + y, shown.x, shown.w) else {
+        for (y, at_y) in (0..to_h).zip(shown.y..) {
+            // `y` is below the height shown, so the row is below the image's height.
+            let start = y * from_h / to_h * from_w;
+            let Some(source) = pixels.get(start..start + from_w) else {
                 continue;
             };
-            for (x, pixel) in (left - shown.x..).zip(line.iter_mut()) {
-                let at = usize::try_from(row + x * from_w / shown.w).unwrap_or(0);
-                if let Some(source) = pixels.get(at) {
-                    *pixel = *source;
+            let Some((left, line)) = canvas.span_mut(at_y, shown.x, shown.w) else {
+                continue;
+            };
+            // The clip keeps `left` at or after `shown.x`: the pixels of the row it skips.
+            let skipped = usize::try_from(left - shown.x).unwrap_or(0) * from_w;
+            let (mut column, mut rest) = (skipped / to_w, skipped % to_w);
+            for pixel in line {
+                if let Some(kept) = source.get(column) {
+                    *pixel = *kept;
+                }
+                column += whole;
+                rest += part;
+                if rest >= to_w {
+                    rest -= to_w;
+                    column += 1;
                 }
             }
         }
@@ -779,6 +797,48 @@ mod tests {
         });
         assert_eq!(counted.count_total, 0, "{counted:?}");
         assert_eq!(canvas.pixel(80, 45), Some(rgb(9, 99, 199)));
+    }
+
+    /// The copy made while the size moves takes, for each pixel, the pixel of the image scaled
+    /// before that the division of its place by the ratio of the sizes gives, the row cut on its
+    /// left by the clip included: the stepping along a row never drifts from it.
+    #[test]
+    fn a_copy_while_the_size_moves_takes_the_nearest_pixel_of_each() {
+        let (text, look) = (text(1.0), look(1.0));
+        let (width, height) = (37usize, 23usize);
+        let image: Vec<u8> = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .flat_map(|(x, y)| [(x * 7) as u8, (y * 11) as u8, 3, 255])
+            .collect();
+        let mut pane = ImagePane::new();
+        assert_eq!(pane.show((37, 23), &image), Ok(()));
+        let mut canvas = filled_canvas(160, 90, rgb(0, 0, 0));
+        pane.draw(
+            &mut canvas,
+            (&text, &look),
+            Rect::new(0, 0, 37, 23),
+            (Icon::Cube, ""),
+        );
+        let scaled = pane.scaled.pixels().to_vec();
+        for (to_w, to_h) in [(100, 60), (20, 9), (37, 23), (74, 5), (1, 1), (150, 3)] {
+            let mut canvas = filled_canvas(160, 90, rgb(0, 0, 0));
+            let shown = Rect::new(5, 4, to_w, to_h);
+            let before = canvas.clip_to((13, 0, 160, 90));
+            pane.copy_nearest(&mut canvas, shown);
+            canvas.restore(before);
+            for y in 0..to_h {
+                for x in 0..to_w {
+                    let painted = canvas.pixel(shown.x + x, shown.y + y);
+                    let wanted = if shown.x + x < 13 {
+                        rgb(0, 0, 0)
+                    } else {
+                        let (column, row) = (x * 37 / to_w, y * 23 / to_h);
+                        scaled[usize::try_from(row * 37 + column).unwrap_or(0)]
+                    };
+                    assert_eq!(painted, Some(wanted), "{to_w}×{to_h} at {x}, {y}");
+                }
+            }
+        }
     }
 
     /// While the size of the pane moves, the image is only copied from its scaling before, never

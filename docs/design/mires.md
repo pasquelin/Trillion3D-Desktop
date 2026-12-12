@@ -858,7 +858,7 @@ Ce design n'écrit pas le panneau : l'éditeur existe (l'aperçu d'alors, devenu
 du 2026-12-03, §15), et son design `editeur.md` en possède le code. **Demande à `editeur.md`** (§15) : un panneau
 des mires (la liste, « regarder », « juger », le dernier verdict et ses chiffres, les images fautives
 d'une partie rouge) qui n'appelle que les commandes du §9, et la mire `editor-cadence` jouée dans l'hôte de
-l'éditeur, en plein écran. **Amendement 1 (2026-12-03, en brouillon, à valider par le mainteneur)** : ce
+l'éditeur, en plein écran. **Amendement 1 (2026-12-03, validé par le mainteneur, questionnaire du 2026-12-12 (DEC-315))** : ce
 panneau prend la forme du **calibreur de mires** (§15, amendement 1) : un sous-menu `Outils › Débogage`, un
 onglet où plusieurs mires jouent côte à côte, chacune dans son programme, et qui suivent en direct tout réglage
 du moteur changé dans la fenêtre Réglages ; ses temps 0 à 4 vivent dans l'éditeur tel qu'il est, le temps 5
@@ -1117,7 +1117,7 @@ tout lot qui touche le rythme, la présentation ou la soumission après `present
 
 ### Amendement 1 — Le calibreur de mires dans l'éditeur (2026-12-03, repris après sa conformité)
 
-> **Écrit par l'architecte en brouillon, à valider par le mainteneur : capacité neuve.** Aucun bloc
+> **Écrit par l'architecte (capacité neuve) ; validé par le mainteneur, questionnaire du 2026-12-12 (DEC-315).** Aucun bloc
 > « Validation » n'est touché. Cet amendement se valide à part du reste de ce design : le mainteneur
 > peut valider les mires sans le calibreur, ou le calibreur avec elles. **Sa seule question (A1.13), garder
 > l'aperçu de l'éditeur ou non, est tranchée le 2026-12-03** : l'aperçu devient l'éditeur et reste ; les
@@ -1426,7 +1426,7 @@ Ce design ne modifie aucun autre design. Ce qu'il leur demande, à trancher par 
 | `eclairage.md` (P3) | le banc de calibration de T-RND-28 prend FLIP dans `t3dd_test_scenes::measure` (un seul endroit) ; nommer `direct-light` et son lot |
 | `niveaux-de-rendu.md` (P3) | les niveaux nommés listables par commande ; aucune mire ne se joue en `auto` |
 | `interface-de-jeu.md` (P3b) | écrire deux courtes lignes de texte sur l'image d'un hôte de développement qui n'est pas l'éditeur, pour les deux phrases d'une mire en mode regarder |
-| `editeur.md` | le panneau des mires (§9, « Dans l'éditeur ») : **le calibreur de l'amendement 1** (en brouillon, à valider par le mainteneur) ; la part éditeur de ses temps 0 à 4 (lot `calibreur-apercu`, ses commandes `preview.*` d'aujourd'hui et ses fichiers), à reprendre sous les noms et à la place que `editeur.md` donne à l'éditeur (accord du 2026-12-03) ; et, pour le temps 5 et la forme définitive : le sous-menu `Outils › Débogage`, l'onglet Calibreur et ses volets, un programme par mire, son image renvoyée par la surface partagée de T-EDI-1, aucun programme de mire qui survive à l'éditeur, la règle de A1.2 E (tout réglage du moteur changé en direct depuis la fenêtre Réglages, qui écrit aussitôt), la lecture des comptes hors de la boucle de l'éditeur (abonnement ou requête) et son essai d'allocation, d'où viennent les lignes du sous-menu sans programme lancé quand le calibreur est fermé, ses commandes et ses lots ; `editor-cadence` en plein écran et son lot ; que `bench/editeur-au-repos` et `bench/editeur-vue-3d` jouent le monde d'`editor-cadence` |
+| `editeur.md` | le panneau des mires (§9, « Dans l'éditeur ») : **le calibreur de l'amendement 1** (validé par le mainteneur, questionnaire du 2026-12-12 (DEC-315)) ; la part éditeur de ses temps 0 à 4 (lot `calibreur-apercu`, ses commandes `preview.*` d'aujourd'hui et ses fichiers), à reprendre sous les noms et à la place que `editeur.md` donne à l'éditeur (accord du 2026-12-03) ; et, pour le temps 5 et la forme définitive : le sous-menu `Outils › Débogage`, l'onglet Calibreur et ses volets, un programme par mire, son image renvoyée par la surface partagée de T-EDI-1, aucun programme de mire qui survive à l'éditeur, la règle de A1.2 E (tout réglage du moteur changé en direct depuis la fenêtre Réglages, qui écrit aussitôt), la lecture des comptes hors de la boucle de l'éditeur (abonnement ou requête) et son essai d'allocation, d'où viennent les lignes du sous-menu sans programme lancé quand le calibreur est fermé, ses commandes et ses lots ; `editor-cadence` en plein écran et son lot ; que `bench/editeur-au-repos` et `bench/editeur-vue-3d` jouent le monde d'`editor-cadence` |
 | `gpu.md` (amendement 1) | que l'exemple `p2-image-d-essai` accepte `--set nom=valeur` (`reglages.md` §3.12) et le chemin de son fichier de sortie, pour qu'une image d'essai ouverte dans le calibreur suive les réglages de la carte ; à relire à la fusion de `gpu-L3`, qui écrit l'exemple |
 | `ombres.md`, `lumiere-indirecte.md`, `ciel-et-atmosphere.md`, `image-finale.md` (P3c) | nommer leurs mires du §3.7 et leurs lots ; `image-finale.md` : sa mesure de stabilité (O-18) se range dans `measure` |
 | `peau-et-yeux.md`, `cheveux-et-tissu.md` (P3d) | nommer les mires des personnages (peau, yeux, cheveux, tissu) et leurs lots, sur ce contrat |

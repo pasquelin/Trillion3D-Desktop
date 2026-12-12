@@ -2058,7 +2058,7 @@ recevant une image des mêmes côtés : prouvé par des essais.
   les bords nets dont une image d'essai est faite ; le triangle n'en fait aucune et garde la moyenne.
 
 **6. Les essais**, chacun vu rouge avec sa faute posée, puis vert (`cargo test -p t3dd_controls`,
-454 verts et 2 ignorés après la conformité) :
+469 verts et 2 ignorés à la reprise du lot) :
 
 | Essai | Fichier | La faute qu'il voit (posée, vue rouge) |
 |---|---|---|
@@ -2078,7 +2078,10 @@ recevant une image des mêmes côtés : prouvé par des essais.
 | `an_image_of_the_wrong_length_is_refused` | `image_pane.rs` | une image trop courte acceptée |
 | `a_pane_unchanged_is_not_drawn_again_and_a_new_image_allocates_nothing` | `image_pane.rs` | une image neuve des mêmes côtés ne rend pas le volet à redessiner ; l'image copiée dans une mémoire neuve (une allocation) |
 | `an_image_prepared_is_only_copied_when_drawn` | `image_pane.rs` | `prepare` qui ne met rien à l'échelle |
-| `the_ring_keeps_its_most_values_the_newest_last` | `count_curve.rs` | l'anneau qui tient plus que sa taille |
+| `while_the_size_moves_the_image_is_copied_and_scaled_once_at_rest` | `image_pane.rs` | chaque taille d'un redimensionnement mise à l'échelle |
+| `a_copy_while_the_size_moves_takes_the_nearest_pixel_of_each` | `image_pane.rs` | la copie d'une ligne coupée à gauche par la découpe qui repart de la première colonne de l'image |
+| `every_value_is_kept_in_places_joined_two_by_two` | `count_curve.rs` | une réunion qui ne double pas les valeurs d'une place (la place d'après une réunion ne garde qu'une valeur) |
+| `an_old_peak_stays_after_many_joinings` | `count_curve.rs` | une réunion qui ne garde que la plus haute de la seconde place |
 | `the_curve_follows_the_newest_value` | `count_curve.rs` | la plus neuve posée au début de la boîte |
 | `the_curve_holds_in_its_box` | `count_curve.rs` | le dessin sans découpe, la hauteur plus grande que la boîte |
 | `a_peak_between_two_columns_is_never_lost` | `count_curve.rs` | une seule valeur gardée par colonne de pixels (le pic perdu) |
@@ -2179,8 +2182,23 @@ valeurs en dur n'admet que les sortes `math`, `format`, `standard` et `structure
 réglage, et la doc de `PaneSplit::new` le dit ; chaque conversion `as` qui reste porte sa phrase
 d'invariant ; le tableau de `widgets.rs` cite `prepare`, `set_layout`, `set_share` et `focus` ; la doc
 des deux modules dit qu'un « volet » est ici une part d'un onglet, pas une fenêtre du système
-(`t3dd_editor/src/panes.rs`). Le lot attend, pour sa fusion, l'accord du mainteneur sur `mires.md`
-amendement 1 (dit par la conformité, porté par l'agent qui conduit).
+(`t3dd_editor/src/panes.rs`). Le lot attendait, pour sa fusion, l'accord du mainteneur sur `mires.md`
+amendement 1 (dit par la conformité, porté par l'agent qui conduit) : il est donné, questionnaire du
+2026-12-12 (DEC-315).
+
+**Repris à la reprise du lot (2026-12-12).** `develop` fusionné dans la branche (les amendements 16 et
+17 gardés à leur place, après celui-ci ; aucun composant de L3 ni de L2b n'est réécrit ici : ce lot
+n'emploie ni `Slider`, ni `SliderField`, ni les mots d'une ligne de propriété). Le numéro 15 relu libre
+sur toutes les branches (14 sur `lot/doublons-28-petits`, 16 et 17 sur `develop`). **La copie faite
+pendant un redimensionnement ne divise plus par pixel** : le long d'une ligne, la colonne de l'image
+avance du quotient et du reste du rapport des deux largeurs (un analyseur différentiel en entiers, la
+méthode des tracés de lignes à pas entiers : une addition et, quand le reste déborde, un pas de plus ;
+« Digital differential analyzer (graphics algorithm) », Wikipédia, lu le 2026-12-12), la même colonne
+que la division donnerait, une seule division par ligne ; une division de 64 bits par pixel coûtait de
+l'ordre de dix millions de divisions par image pour un volet de tout un écran de 4 112 × 2 658 pixels.
+Essai `a_copy_while_the_size_moves_takes_the_nearest_pixel_of_each` (chaque pixel égal à celui que
+donne la division, six tailles, la ligne coupée à gauche par la découpe ; rouge quand le reste de la
+première colonne coupée est oublié).
 
 **8. Ce que cet amendement touche.** Le §3.5 gagne trois composants à sa liste (`PaneSplit`, `ImagePane`,
 `CountCurve`) ; le §9 gagne les cinq lignes du point 4 ; la ligne `composants-calibreur` du §14.2 garde
