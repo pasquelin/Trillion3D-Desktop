@@ -2718,46 +2718,8 @@ pub mod commands {
         _result: &mut NoResult,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let keys = args.keys.trim();
         let boost = session(ctx)?.settings.followed().navigation.now().boost_key;
-        let action = bound_action(&args.action)?;
-        // Both would leave the client believing the place holds the keys it gave.
-        if args.default && !keys.is_empty() {
-            return Err(refuse(
-                &codes::BAD_KEYS,
-                t3dd_base::message!("keys and their default both given: one or the other"),
-            ));
-        }
-        let held = if args.default {
-            super::Held::Default
-        } else if keys.is_empty() {
-            super::Held::Given(None)
-        } else {
-            // Keys no press makes would leave the place unplayable.
-            let combination = super::read_combination(keys).ok_or_else(|| {
-                refuse(
-                    &codes::BAD_KEYS,
-                    t3dd_base::message!("these keys write no combination a key pressed makes"),
-                )
-            })?;
-            // A row of the menus of the system plays them first: the place would never play.
-            if crate::sysmenu::kept_by_bar(combination).is_some() {
-                return Err(refuse(
-                    &codes::BAD_KEYS,
-                    t3dd_base::message!("a row of the menus of the system keeps these keys"),
-                ));
-            }
-            // Shift and Option held while it flies would make them another key.
-            if !super::may_hold(action, combination, boost) {
-                return Err(refuse(
-                    &codes::BAD_KEYS,
-                    t3dd_base::message!(
-                        "a way of the flight takes a key alone: a letter, or a key of a name"
-                    ),
-                ));
-            }
-            super::Held::Given(Some(combination))
-        };
+        let (action, held) = shortcut_held(args, boost)?;
         let slot = usize::try_from(args.slot).unwrap_or(usize::MAX);
         let changed = session(ctx)?.shortcuts.set(action, slot, held);
         Ok(if changed {
@@ -2767,14 +2729,79 @@ pub mod commands {
         })
     }
     #[plan]
-    fn shortcut_set_plan(args: &ShortcutArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        bound_action(&args.action)?;
-        Ok(plan_of(format!(
-            "the place {slot} of the shortcut of {name} takes {keys}",
-            slot = args.slot,
-            name = args.action,
-            keys = args.keys
-        )))
+    fn shortcut_set_plan(args: &ShortcutArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let boost = observed(ctx).map_or_else(crate::settings::BoostKey::default, |session| {
+            session.settings.followed().navigation.now().boost_key
+        });
+        // Judged as the call judges, by the one rule.
+        let (_, held) = shortcut_held(args, boost)?;
+        let (slot, name) = (args.slot, &args.action);
+        Ok(plan_of(match held {
+            super::Held::Default => {
+                format!("the place {slot} of the shortcut of {name} takes back its keys by default")
+            }
+            super::Held::Given(None) => {
+                format!("the place {slot} of the shortcut of {name} empties")
+            }
+            super::Held::Given(Some(_)) => format!(
+                "the place {slot} of the shortcut of {name} takes {keys}",
+                keys = args.keys.trim()
+            ),
+        }))
+    }
+
+    /// The action `args` names and what the place of its shortcut is to hold, `boost` the key of
+    /// the boost of a flight: **the one rule** the call and its plan judge by. Refused for no
+    /// action of that name (`editor.unknown_name`); for keys given with their default, keys no
+    /// press makes, keys a row of the menus of the system keeps, and for a way of the flight
+    /// keys with Command, Control or the key of the boost, or a sign at no place it is read by
+    /// (`editor.bad_keys`).
+    fn shortcut_held(
+        args: &ShortcutArgs,
+        boost: crate::settings::BoostKey,
+    ) -> Result<(super::Action, super::Held), CommandError> {
+        let keys = args.keys.trim();
+        let action = bound_action(&args.action)?;
+        // Both would leave the client believing the place holds the keys it gave.
+        if args.default && !keys.is_empty() {
+            return Err(refuse(
+                &codes::BAD_KEYS,
+                t3dd_base::message!("keys and their default both given: one or the other"),
+            ));
+        }
+        if args.default {
+            return Ok((action, super::Held::Default));
+        }
+        if keys.is_empty() {
+            return Ok((action, super::Held::Given(None)));
+        }
+        // Keys no press makes would leave the place unplayable.
+        let combination = super::read_combination(keys).ok_or_else(|| {
+            refuse(
+                &codes::BAD_KEYS,
+                t3dd_base::message!("these keys write no combination a key pressed makes"),
+            )
+        })?;
+        // A row of the menus of the system plays them first: the place would never play.
+        if crate::sysmenu::kept_by_bar(combination).is_some() {
+            return Err(refuse(
+                &codes::BAD_KEYS,
+                t3dd_base::message!("a row of the menus of the system keeps these keys"),
+            ));
+        }
+        // A way of the flight is read by the place of its key, never with Command, Control nor
+        // the key of the boost (the speed).
+        if !super::may_hold(action, combination, boost) {
+            return Err(refuse(
+                &codes::BAD_KEYS,
+                t3dd_base::message!(
+                    "a way of the flight takes no keys with Command, Control nor the key of the \
+                     boost (editor.navigation.boost_key), and a key at a place it reads: a \
+                     letter, a digit, the comma, or a key of a name"
+                ),
+            ));
+        }
+        Ok((action, super::Held::Given(Some(combination))))
     }
 
     /// Plays `edit` backwards (`undo`) or again: the edit as it now stands (an entity made
@@ -4000,7 +4027,7 @@ fn pressed(logical: &Key, modifiers: ModifiersState) -> Option<Combination> {
 /// ([`Label::ShortcutKeyAlone`]) names that rule.
 pub(crate) fn may_hold(
     action: Action,
-    (_, mods): Combination,
+    (key, mods): Combination,
     boost: crate::settings::BoostKey,
 ) -> bool {
     use crate::settings::BoostKey;
@@ -4008,49 +4035,57 @@ pub(crate) fn may_hold(
         BoostKey::Shift => mods.shift,
         BoostKey::Alt => mods.alt,
     };
-    action.context() != KeyContext::Flight || !(mods.command || mods.control || boosted)
+    // A sign at no place of the table is never read by its place: it would never fly.
+    let placed = match key {
+        t3dd_controls::widgets::Key::Letter(sign) => {
+            PLACE_SIGNS.iter().any(|(.., known)| *known == sign)
+        }
+        _ => true,
+    };
+    action.context() != KeyContext::Flight || (placed && !(mods.command || mods.control || boosted))
 }
 
-/// Fixed (structure): the sign of each key at a place of the keyboard a way of the flight is read
-/// by, as the reference layout writes it: the letters, the digits, the comma.
-const PLACE_SIGNS: [(KeyCode, char); 37] = [
-    (KeyCode::KeyA, 'a'),
-    (KeyCode::KeyB, 'b'),
-    (KeyCode::KeyC, 'c'),
-    (KeyCode::KeyD, 'd'),
-    (KeyCode::KeyE, 'e'),
-    (KeyCode::KeyF, 'f'),
-    (KeyCode::KeyG, 'g'),
-    (KeyCode::KeyH, 'h'),
-    (KeyCode::KeyI, 'i'),
-    (KeyCode::KeyJ, 'j'),
-    (KeyCode::KeyK, 'k'),
-    (KeyCode::KeyL, 'l'),
-    (KeyCode::KeyM, 'm'),
-    (KeyCode::KeyN, 'n'),
-    (KeyCode::KeyO, 'o'),
-    (KeyCode::KeyP, 'p'),
-    (KeyCode::KeyQ, 'q'),
-    (KeyCode::KeyR, 'r'),
-    (KeyCode::KeyS, 's'),
-    (KeyCode::KeyT, 't'),
-    (KeyCode::KeyU, 'u'),
-    (KeyCode::KeyV, 'v'),
-    (KeyCode::KeyW, 'w'),
-    (KeyCode::KeyX, 'x'),
-    (KeyCode::KeyY, 'y'),
-    (KeyCode::KeyZ, 'z'),
-    (KeyCode::Digit0, '0'),
-    (KeyCode::Digit1, '1'),
-    (KeyCode::Digit2, '2'),
-    (KeyCode::Digit3, '3'),
-    (KeyCode::Digit4, '4'),
-    (KeyCode::Digit5, '5'),
-    (KeyCode::Digit6, '6'),
-    (KeyCode::Digit7, '7'),
-    (KeyCode::Digit8, '8'),
-    (KeyCode::Digit9, '9'),
-    (KeyCode::Comma, ','),
+/// Fixed (structure): each key at a place of the keyboard a way of the flight is read by, its name
+/// on the keyboard (`KeyQ`, as the tables of the menus write it) and its sign, as the reference
+/// layout writes it: the letters, the digits, the comma. **The one table** of the places.
+const PLACE_SIGNS: [(KeyCode, &str, char); 37] = [
+    (KeyCode::KeyA, "KeyA", 'a'),
+    (KeyCode::KeyB, "KeyB", 'b'),
+    (KeyCode::KeyC, "KeyC", 'c'),
+    (KeyCode::KeyD, "KeyD", 'd'),
+    (KeyCode::KeyE, "KeyE", 'e'),
+    (KeyCode::KeyF, "KeyF", 'f'),
+    (KeyCode::KeyG, "KeyG", 'g'),
+    (KeyCode::KeyH, "KeyH", 'h'),
+    (KeyCode::KeyI, "KeyI", 'i'),
+    (KeyCode::KeyJ, "KeyJ", 'j'),
+    (KeyCode::KeyK, "KeyK", 'k'),
+    (KeyCode::KeyL, "KeyL", 'l'),
+    (KeyCode::KeyM, "KeyM", 'm'),
+    (KeyCode::KeyN, "KeyN", 'n'),
+    (KeyCode::KeyO, "KeyO", 'o'),
+    (KeyCode::KeyP, "KeyP", 'p'),
+    (KeyCode::KeyQ, "KeyQ", 'q'),
+    (KeyCode::KeyR, "KeyR", 'r'),
+    (KeyCode::KeyS, "KeyS", 's'),
+    (KeyCode::KeyT, "KeyT", 't'),
+    (KeyCode::KeyU, "KeyU", 'u'),
+    (KeyCode::KeyV, "KeyV", 'v'),
+    (KeyCode::KeyW, "KeyW", 'w'),
+    (KeyCode::KeyX, "KeyX", 'x'),
+    (KeyCode::KeyY, "KeyY", 'y'),
+    (KeyCode::KeyZ, "KeyZ", 'z'),
+    (KeyCode::Digit0, "Digit0", '0'),
+    (KeyCode::Digit1, "Digit1", '1'),
+    (KeyCode::Digit2, "Digit2", '2'),
+    (KeyCode::Digit3, "Digit3", '3'),
+    (KeyCode::Digit4, "Digit4", '4'),
+    (KeyCode::Digit5, "Digit5", '5'),
+    (KeyCode::Digit6, "Digit6", '6'),
+    (KeyCode::Digit7, "Digit7", '7'),
+    (KeyCode::Digit8, "Digit8", '8'),
+    (KeyCode::Digit9, "Digit9", '9'),
+    (KeyCode::Comma, "Comma", ','),
 ];
 
 /// The sign of the key at the place `code` ([`PLACE_SIGNS`]), if it is a letter, a digit or the
@@ -4058,8 +4093,8 @@ const PLACE_SIGNS: [(KeyCode, char); 37] = [
 fn sign_at(code: KeyCode) -> Option<char> {
     PLACE_SIGNS
         .iter()
-        .find(|(known, _)| *known == code)
-        .map(|(_, sign)| *sign)
+        .find(|(known, ..)| *known == code)
+        .map(|(.., sign)| *sign)
 }
 
 /// The key at the place `physical` of the keyboard, as a way of the flight holds it: the sign of
@@ -4219,17 +4254,12 @@ pub(crate) fn combination_words(combination: Combination) -> String {
 }
 
 /// The sign, in small case, of the key at the place of the keyboard named `name` (`KeyQ`,
-/// `Digit1`, `Comma`), if it is a letter, a digit or the comma.
+/// `Digit1`, `Comma`), if it is a letter, a digit or the comma ([`PLACE_SIGNS`]).
 pub(crate) fn place_sign(name: &str) -> Option<char> {
-    if name == "Comma" {
-        return Some(',');
-    }
-    let rest = name
-        .strip_prefix("Key")
-        .or_else(|| name.strip_prefix("Digit"))?;
-    let mut chars = rest.chars();
-    let first = chars.next()?.to_ascii_lowercase();
-    chars.next().is_none().then_some(first)
+    PLACE_SIGNS
+        .iter()
+        .find(|(_, known, _)| *known == name)
+        .map(|(.., sign)| *sign)
 }
 
 impl KeyMatch {
@@ -6499,7 +6529,76 @@ mod tests {
         assert_eq!(scroll(&mut session, 1e30), 0.0, "its top");
     }
 
+    /// A way of the flight is never given a sign at no place it is read by (`.`, `;`, `/`, `-`,
+    /// `[`): it would never fly. A letter, a digit, the comma and a key of a name are taken.
+    #[test]
+    fn a_way_of_the_flight_is_never_given_a_sign_it_cannot_read_by_its_place() {
+        use crate::settings::BoostKey;
+        use t3dd_controls::widgets::{Key, Mods};
+
+        let back = FLY_WAYS[1].1;
+        let alone = |key| (key, Mods::NONE);
+        for sign in ['.', ';', '/', '-', '['] {
+            assert!(
+                !may_hold(back, alone(Key::Letter(sign)), BoostKey::Shift),
+                "{sign}"
+            );
+        }
+        for key in [
+            Key::Letter('j'),
+            Key::Letter('7'),
+            Key::Letter(','),
+            Key::Up,
+            Key::Space,
+        ] {
+            assert!(may_hold(back, alone(key), BoostKey::Shift), "{key:?}");
+        }
+        assert!(
+            may_hold(Action::Undo, alone(Key::Letter('.')), BoostKey::Shift),
+            "the rule is the flight's alone"
+        );
+    }
+
+    /// The plan of `editor.shortcut.set` judges as the call judges, by one rule: keys with their
+    /// default, keys no press makes, keys a row of the menus of the system keeps, a way of the
+    /// flight given Command or the key of the boost, are refused by the dry run with the code the
+    /// call answers; a place given its keys by default is planned as such.
+    #[test]
+    fn the_plan_of_a_shortcut_refuses_what_the_call_refuses() {
+        let (mut host, mut session) = opened();
+        let name = "editor.shortcut.set";
+        let undo = binding_name(bound_rank(Action::Undo).unwrap_or(usize::MAX)).unwrap_or_default();
+        let back =
+            binding_name(bound_rank(FLY_WAYS[1].1).unwrap_or(usize::MAX)).unwrap_or_default();
+        let json = |action: &str, keys: &str, default: bool| {
+            format!(
+                r#"{{"action": "{action}", "slot": 0, "keys": "{keys}", "default": {default}}}"#
+            )
+        };
+        for refused in [
+            json(&undo, "⌘J", true),
+            json(&undo, "⌘⌘?!", false),
+            json(&undo, "⌘X", false),
+            json(&back, "⌘↑", false),
+            json(&back, "⇧↑", false),
+            json(&back, ".", false),
+        ] {
+            let planned = dry_code_of((&mut host, &mut session), name, &refused);
+            assert_eq!(planned, Some(codes::BAD_KEYS), "{refused}, planned");
+            assert_eq!(
+                code_of((&mut host, &mut session), name, &refused),
+                planned,
+                "{refused}"
+            );
+        }
+        assert_eq!(
+            dry_code_of((&mut host, &mut session), name, &json(&undo, "", true)),
+            None
+        );
+    }
+
     /// The declaration of the command `name`.
+
     fn decl(name: &str) -> &'static t3dd_command::CommandDecl {
         match commands::SET.commands.iter().find(|decl| decl.name == name) {
             Some(decl) => decl,
