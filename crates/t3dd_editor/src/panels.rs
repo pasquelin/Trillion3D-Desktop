@@ -350,8 +350,9 @@ pub(crate) fn list_name(place: u8) -> Option<String> {
     Some(named.to_owned())
 }
 
-/// Fixed (format): the digits of a colour written `#rrggbb`, and their base.
+/// Fixed (format): the digits of a colour written `#rrggbb`.
 const HEX_DIGITS: usize = 6;
+/// Fixed (format): the base of the digits of a colour written `#rrggbb`.
 const HEX_BASE: u32 = 16;
 
 /// The sections folded, per panel, and the family of the recent documents of the welcome past

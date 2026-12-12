@@ -426,8 +426,8 @@ impl Shelves {
         self.heads.len()
     }
 
-    /// The categories folded, a bit each, the first category's the lowest (a category past
-    /// [`FOLDS_KEPT`] is never said folded): what the host keeps of them.
+    /// The categories folded, a bit each, the first category's the lowest (a category past the
+    /// bits of the word is never said folded): what the host keeps of them.
     pub fn folded(&self) -> u32 {
         self.heads
             .iter()

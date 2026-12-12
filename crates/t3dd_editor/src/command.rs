@@ -4897,7 +4897,11 @@ struct Counted {
 /// The counts kept from one read to the next, taken out and put back by a read that holds the log
 /// shared ([`Log::kept_count`]).
 #[derive(Default)]
-struct CountKept(std::cell::Cell<[Counted; 2]>);
+struct CountKept(std::cell::Cell<[Counted; COUNTS_KEPT]>);
+
+/// Fixed (structure): the counts of the log kept, one without words searched (the status bar),
+/// one with (the panel): neither counts the other again at each image.
+const COUNTS_KEPT: usize = 2;
 
 impl std::fmt::Debug for CountKept {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
