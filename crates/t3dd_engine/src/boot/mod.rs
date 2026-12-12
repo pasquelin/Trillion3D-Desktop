@@ -393,6 +393,21 @@ fn player_place(
     UserFilePlace::development(&folder, identity)
 }
 
+/// The place of the file for all the projects of the person: `setting.all_projects_file` under the
+/// root `user`, for a host of development alone; none for any other host, or when the setting is
+/// empty (no such source: nothing read).
+fn all_projects_place(written: &Written<'_>, context: DefaultContext) -> Option<StoragePath> {
+    if context.profile != HostProfile::Development {
+        return None;
+    }
+    match written.value("setting.all_projects_file") {
+        Some(SettingValue::Text(text)) if !text.is_empty() => {
+            StoragePath::new(StorageRoot::User, &text)
+        }
+        _ => None,
+    }
+}
+
 /// Applies `facts` to the registry, after its freeze: the derived defaults that read them
 /// follow.
 pub(crate) fn apply_facts(registry: &mut SettingsRegistry, facts: FactSet) {
@@ -705,6 +720,7 @@ fn freeze(
         profile: launch.profile,
     };
     let mut files = FilesRead::default();
+    let all_projects;
     let place = {
         let reader = Reader {
             storage: &*storage,
@@ -716,6 +732,22 @@ fn freeze(
         reader.check_project(&project)?;
         reader.project_files(&mut files);
         reader.session_files(&launched.read.files, &mut files);
+        // The file for all the projects, on a host of development alone: its place comes from
+        // the session, so it is known once the files of the session are read; it goes before
+        // the files of the project, under the same limits (docs/design/reglages.md,
+        // amendment 26, point 5).
+        all_projects = all_projects_place(
+            &Written {
+                launched: &launched,
+                files: &files.parsed,
+                index: builder.decl_index(),
+                facts: &machine.facts,
+            },
+            context,
+        );
+        if let Some(path) = &all_projects {
+            reader.all_projects_file(path, &mut files);
+        }
         let written = Written {
             launched: &launched,
             files: &files.parsed,
@@ -771,22 +803,28 @@ fn freeze(
         said(refused.at, &refused.message);
         refused.write_further(&mut said);
     }
-    if let Some((path, why)) = refused_files.first() {
-        if file_settings.strict_files {
-            return Err(error::file(path, why));
-        }
-        for (path, why) in &refused_files {
-            // The standard output belongs to the server: what the start says goes to the
-            // standard error, and to the journal, which an agent reads.
-            eprintln!("warning: {path}: {why}");
-            t3dd_journal::journal!(
-                warn,
-                "engine",
-                "a file of settings is refused, the host starts without it: {}: {}",
-                path.clone(),
-                why.clone()
-            );
-        }
+    // A fault of the file for all the projects never stops a start, strict or not: the CI never
+    // reads it, and a file of the person must not keep any of its projects from opening
+    // (docs/design/reglages.md, amendment 26, point 4).
+    let all_projects_text = all_projects.as_ref().map(StoragePath::to_text);
+    if file_settings.strict_files
+        && let Some((path, why)) = refused_files
+            .iter()
+            .find(|(path, _)| all_projects_text.as_deref() != Some(path.as_str()))
+    {
+        return Err(error::file(path, why));
+    }
+    for (path, why) in &refused_files {
+        // The standard output belongs to the server: what the start says goes to the standard
+        // error, and to the journal, which an agent reads.
+        eprintln!("warning: {path}: {why}");
+        t3dd_journal::journal!(
+            warn,
+            "engine",
+            "a file of settings is refused, the host starts without it: {}: {}",
+            path.clone(),
+            why.clone()
+        );
     }
     // Past the refusals of a strict start, which stops before: a file of the player that is no
     // file of settings is set aside, and the host starts on the other sources.

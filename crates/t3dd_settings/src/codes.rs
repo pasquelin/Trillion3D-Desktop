@@ -85,6 +85,10 @@ t3dd_base::error_codes! {
     pub ARGUMENT_INVALID = "setting.argument_invalid";
     /// A build that reads no author file (`setting.author_files` is off).
     pub AUTHOR_FILES_ABSENT = "setting.author_files_absent";
+    /// A command aimed at the source for all the projects (shown « Global ») where it does not
+    /// exist: a host of another profile than development, or `setting.all_projects_file` empty.
+    /// Nothing is written, read or swapped.
+    pub ALL_PROJECTS_ABSENT = "setting.all_projects_absent";
     /// The value of a `simulation` setting of a track that does not decide is imposed by the
     /// track that does (DEC-136).
     pub IMPOSED_BY_AUTHORITY = "setting.imposed_by_authority";
@@ -133,6 +137,16 @@ pub mod warnings {
 /// Fixed (format): what a build without the files of the author says of them, with
 /// [`AUTHOR_FILES_ABSENT`], wherever it refuses one: an argument, a command, a file.
 pub(crate) const AUTHOR_FILES_ABSENT_TEXT: &str = "this build reads no author file (setting.author_files = false); the player file is the only settings file";
+
+/// What a host without the source for all the projects says of it, with
+/// [`ALL_PROJECTS_ABSENT`], wherever a command, a swap or the freeze refuses it: its profile
+/// named (`docs/design/reglages.md`, amendment 26, point 8).
+pub(crate) fn all_projects_absent_text(profile: t3dd_base::HostProfile) -> String {
+    format!(
+        "this host reads no all-projects file: its profile is {}, not development, or setting.all_projects_file is empty",
+        profile.as_str()
+    )
+}
 
 #[cfg(test)]
 mod tests {

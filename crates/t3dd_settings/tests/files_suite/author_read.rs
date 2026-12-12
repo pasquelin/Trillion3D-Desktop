@@ -343,7 +343,7 @@ fn an_author_file_refuses_by_build_then_by_source() {
     );
     assert_eq!(
         &*parsed.errors[1].message,
-        "`shadow.label` takes no value from the session: it comes from project, user"
+        "`shadow.label` takes no value from the session: it comes from all_projects, project, user"
     );
     assert_eq!(parsed.values.len(), 1);
 }

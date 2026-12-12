@@ -34,6 +34,54 @@ const EDITOR_FAMILY: &str = "editor";
 /// The sources the family of the editor refuses: those of the versioned project.
 const EDITOR_REFUSED_SOURCES: &[SourceWord] =
     &[SourceWord::Project, SourceWord::Platform, SourceWord::Scene];
+/// The beginnings of the names of the settings that never come from the file for all the
+/// projects (`docs/design/reglages.md`, amendment 26, point 7), each with why: the settings of the
+/// registry itself say how the files are read, and those of the tooling run on hosts that never
+/// read that file.
+const NEVER_ALL_PROJECTS: &[(&str, &str)] = &[
+    (
+        "setting.",
+        "a setting of the registry itself never comes from the all-projects file: it says how \
+         the files are read",
+    ),
+    (
+        "dev.",
+        "a setting of the tooling never comes from the all-projects file: the hosts of the \
+         tooling never read it",
+    ),
+];
+/// Why a setting of the simulation never comes from the file for all the projects.
+const SIMULATION_NOT_ALL_PROJECTS: &str = "a simulation setting never comes from the \
+                                           all-projects file: two people in one game would see \
+                                           two worlds";
+/// The beginnings of the names of the settings that take the file for all the projects without
+/// the project: the preferences of the editor, its first use (`docs/design/reglages.md`,
+/// amendment 26, point 7).
+const ALL_PROJECTS_WITHOUT_PROJECT: &[&str] = &["editor.", "controls.look."];
+
+/// Whether the setting `name` takes the file for all the projects though its declaration does not
+/// write it: the rule of the derivation, by its whole name. A setting that admits `project`, or a
+/// preference of the editor, does; never a setting of the simulation, one fixed by the build,
+/// nor one of the registry or of the tooling.
+fn takes_all_projects_by_default(
+    name: &str,
+    written: &[SourceWord],
+    simulation: bool,
+    built: bool,
+) -> bool {
+    let wanted = written.contains(&SourceWord::Project)
+        || ALL_PROJECTS_WITHOUT_PROJECT
+            .iter()
+            .any(|start| name.starts_with(start));
+    wanted
+        && !simulation
+        && !built
+        && !written.contains(&SourceWord::AllProjects)
+        && !NEVER_ALL_PROJECTS
+            .iter()
+            .any(|(start, _)| name.starts_with(start))
+}
+
 /// The segment of the name of a setting per key that each key replaces (`journal.level.*`).
 const KEY_SEGMENT: &str = "*";
 /// The name of the constant that holds the declaration of the set.
@@ -527,6 +575,19 @@ fn check_field(
                              (setting.not_per_track)"
                         ),
                     ),
+                }
+            }
+            if sources.value.contains(&SourceWord::AllProjects) {
+                let never = NEVER_ALL_PROJECTS
+                    .iter()
+                    .find(|(start, _)| name.starts_with(start))
+                    .map(|(_, why)| *why)
+                    .or(attrs.simulation.map(|_| SIMULATION_NOT_ALL_PROJECTS));
+                if let Some(why) = never {
+                    refusals.at(
+                        sources.span,
+                        format!("the setting `{name}` takes the source `all_projects`: {why}"),
+                    );
                 }
             }
             if family == EDITOR_FAMILY {
@@ -1386,11 +1447,22 @@ fn setting_decl(field: &SettingField) -> TokenStream {
             };
             quote!(#s::DefaultOrigin::#variant(#text))
         });
-    let sources = attrs
+    let written: &[SourceWord] = attrs
         .sources
-        .iter()
-        .flat_map(|sources| sources.value.iter())
+        .as_ref()
+        .map_or(&[], |sources| sources.value.as_slice());
+    let built = matches!(
+        attrs.takes_effect.as_ref().map(|effect| &effect.value),
+        Some(TakesEffectAttr::Build { .. })
+    );
+    let by_default =
+        takes_all_projects_by_default(&field.name, written, attrs.simulation.is_some(), built)
+            .then_some(&SourceWord::AllProjects);
+    let sources = by_default
+        .into_iter()
+        .chain(written)
         .map(|source| match source {
+            SourceWord::AllProjects => quote!(#s::Source::AllProjects),
             SourceWord::Project => quote!(#s::Source::Project),
             SourceWord::Platform => quote!(#s::Source::Platform),
             SourceWord::Scene => quote!(#s::Source::Scene),

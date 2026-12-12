@@ -546,9 +546,29 @@ pub(crate) fn list(
     service: &SettingsService,
     by_name: &[SettingKey],
     args: &ListArgs,
-) -> ListResult {
+) -> Result<ListResult, CommandError> {
     let registry = service.registry();
     let index = registry.decl_index();
+    // The source whose values alone are listed: named, and, for the file for all the projects,
+    // a source this host has (`docs/design/reglages.md`, amendment 26, point 8).
+    let winning = match args.winning_source.as_deref() {
+        None => None,
+        Some(text) => {
+            let source = Source::named(text).ok_or_else(|| {
+                failure(
+                    t3dd_command::codes::INVALID_ARGUMENTS,
+                    format!(
+                        "{text}: a source is one of {}",
+                        crate::decl::SourceSet::of(Source::ALL)
+                    ),
+                )
+            })?;
+            if source == Source::AllProjects {
+                crate::commands::edit::all_projects_place(registry)?;
+            }
+            Some(source)
+        }
+    };
     // The order of the names frozen once: the page starts after the cursor, found by halves,
     // and stops past the prefix.
     let keys = page_keys(
@@ -581,6 +601,9 @@ pub(crate) fn list(
         let Some(resolved) = registry.resolved_at(key, Ctx::Common) else {
             continue;
         };
+        if winning.is_some_and(|source| resolved.position.source() != source) {
+            continue;
+        }
         // A value at the position of its default is its default: nothing to compute.
         if args.changed_only
             && (matches!(resolved.position, Position::Default { .. })
@@ -603,7 +626,7 @@ pub(crate) fn list(
             pending: registry.pending.iter().any(|held| held.key == key),
         });
     }
-    ListResult { rows, next }
+    Ok(ListResult { rows, next })
 }
 
 /// The keys of `by_name` (every key, in the order of the names) after `cursor` and under
@@ -1385,7 +1408,45 @@ fn origin_row(source: &str, origin: &crate::source::FileOrigin, entries: usize) 
         format: String::from(format),
         fingerprint: origin.content.to_string(),
         entries: t3dd_base::noise::saturated_u32(entries),
+        state: String::from(FILE_READ),
+        errors: Vec::new(),
     }
+}
+
+/// Fixed (format): the state of a file the registry read, on its row.
+const FILE_READ: &str = "read";
+
+/// Fixed (format): the state of the file for all the projects not written yet, on its row.
+const FILE_ABSENT: &str = "absent";
+
+/// The row of the file for all the projects, where this host has that source: read, with the
+/// faults of its reading, or absent, at the place its first write makes it
+/// (`docs/design/reglages.md`, amendment 26, point 8). None where the source does not exist.
+fn all_projects_row(registry: &SettingsRegistry) -> Option<FileRow> {
+    let source = Source::AllProjects.as_str();
+    if let Some(mut row) = file_row(source, &registry.all_projects) {
+        row.errors = registry
+            .all_projects_errors
+            .iter()
+            .map(|error| {
+                format!(
+                    "line {}, column {}: {}: {}",
+                    error.at.line, error.at.column, error.code, error.message
+                )
+            })
+            .collect();
+        return Some(row);
+    }
+    let path = crate::commands::edit::all_projects_place(registry).ok()?;
+    Some(FileRow {
+        source: String::from(source),
+        path: path.to_text(),
+        format: String::from("toml"),
+        fingerprint: String::new(),
+        entries: 0,
+        state: String::from(FILE_ABSENT),
+        errors: Vec::new(),
+    })
 }
 
 /// `setting.file.list`: the files the registry read, each with its source, its path and the
@@ -1394,6 +1455,7 @@ fn origin_row(source: &str, origin: &crate::source::FileOrigin, entries: usize) 
 pub(crate) fn file_list(service: &SettingsService) -> FileList {
     let registry = service.registry();
     let mut files = Vec::new();
+    files.extend(all_projects_row(registry));
     files.extend(file_row(Source::Project.as_str(), &registry.project));
     for platform in &registry.platforms {
         files.extend(file_row(Source::Platform.as_str(), &platform.snapshot));

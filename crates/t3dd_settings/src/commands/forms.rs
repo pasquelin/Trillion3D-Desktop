@@ -94,6 +94,11 @@ pub struct ListArgs {
     pub changed_only: bool,
     /// Only the settings whose value waits for a reload.
     pub pending_only: bool,
+    /// Only the settings whose effective value comes from this source (`default`,
+    /// `all_projects`, `project`, `platform`, `scene`, `user`, `session`): a value of a profile
+    /// counts as the source that chooses it.
+    #[reflect(length(1..=SOURCE_CHARS))]
+    pub winning_source: Option<String>,
     /// The name to start after, from the `next` of a former page.
     #[reflect(length(1..=SETTING_NAME_CHARS))]
     pub cursor: Option<String>,
@@ -692,6 +697,9 @@ pub enum SaveTarget {
     Project,
     /// The file of a platform.
     Platform,
+    /// The file for all the projects of the person, on this computer (shown « Global »): a host
+    /// of development alone (`docs/design/reglages.md`, amendment 26).
+    AllProjects,
 }
 
 /// The arguments of `setting.save`.
@@ -1160,6 +1168,15 @@ pub struct FileRow {
     pub fingerprint: String,
     /// The entries it holds.
     pub entries: u32,
+    /// Whether it was read (`read`), or the registry holds no text of it (`absent`): the file for
+    /// all the projects of a host of development is listed even before it is written.
+    #[reflect(trusted)]
+    pub state: String,
+    /// The faults of its reading the registry keeps, each with its line and its column: those of
+    /// the file for all the projects, whose faults never stop a start; empty for the other files,
+    /// whose faults the start and `setting.file.check {path}` say.
+    #[reflect(untrusted)]
+    pub errors: Vec<String>,
 }
 
 /// The files read.
@@ -1325,8 +1342,8 @@ pub struct ExportResult {
 #[reflect(name = "setting.diff_side", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DiffSide {
-    /// A source of the registry: `effective`, `default`, `project`, `user`, `session`, or
-    /// `platform:<name>`.
+    /// A source of the registry: `effective`, `default`, `all_projects`, `project`, `user`,
+    /// `session`, or `platform:<name>`.
     #[reflect(length(1..=SOURCE_CHARS))]
     pub source: Option<String>,
     /// A file of settings, as `root:path`.

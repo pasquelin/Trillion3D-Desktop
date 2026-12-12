@@ -19,7 +19,7 @@ use crate::source::{
 };
 use crate::value::SettingValue;
 
-/// The position that gives a value: one of the twelve of a resolution, or the value imposed
+/// The position that gives a value: one of the fourteen of a resolution, or the value imposed
 /// on a world by the world that decides.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Position {

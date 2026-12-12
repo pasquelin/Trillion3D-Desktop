@@ -27,6 +27,9 @@ pub struct FilePosition {
 /// Which source of the registry a file feeds.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum FileLayer {
+    /// The file of the person for all the projects on this computer, outside every project
+    /// (`setting.all_projects_file`): values and choices of profiles only.
+    AllProjects,
     /// `settings/project.toml`.
     Project,
     /// `settings/platforms/<name>.toml`.

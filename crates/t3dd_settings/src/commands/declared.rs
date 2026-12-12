@@ -29,6 +29,11 @@ pub const SETTING_MODULE: ModuleName = ModuleName("setting");
 /// already written there are found by it.
 pub const DEV_USER_FOLDER: &str = "t3dd/projects";
 
+/// Fixed (format): the file, in the storage of the user, that holds the values of the person for
+/// all the projects on this computer (shown « Global », `setting.all_projects_file`), beside the
+/// folder of the files of the user per project (`docs/design/reglages.md`, amendment 26).
+pub const ALL_PROJECTS_FILE_NAME: &str = "t3dd/all-projects.toml";
+
 /// The fact the places of the files of the user follow: the folder of configuration the system
 /// gives, absent when it gives none.
 const USER_CONFIG_DIR: &str = "os.user_config_dir";
@@ -112,6 +117,19 @@ pub struct FileSettings {
               takes_effect = reload(resource("settings_files"),
                                     reason = "read when the files of settings are loaded"))]
     pub dev_user_dir: String,
+
+    /// The file of the values of the person for all the projects on this computer (shown
+    /// « Global »), a path in the user's storage, outside every project; read by a host of
+    /// development alone. Empty: no such source, nothing read nor written. Its place comes from
+    /// the session alone: a project never moves the file of a person, and the file cannot say
+    /// where it is itself.
+    #[setting(default = derived(all_projects_file_rule, reads = ["os.user_config_dir"]),
+              origin = "fact: os.user_config_dir: outside every project, one file for all the \
+                        projects of the person",
+              sources = "session", writer = author, admin,
+              takes_effect = reload(resource("settings_files"),
+                                    reason = "read when the files of settings are loaded"))]
+    pub all_projects_file: String,
 
     /// The player's file, in JSON, a path in the user's storage. Empty when the system has no
     /// configuration folder: nothing of the player is then written.
@@ -241,6 +259,15 @@ fn dev_user_dir_rule(view: &FactView<'_>) -> SettingValue {
     ))
 }
 
+/// `setting.all_projects_file`: the file for all the projects in the storage of the user when the
+/// system gives a folder of configuration; nothing otherwise, and then there is no such source.
+fn all_projects_file_rule(view: &FactView<'_>) -> SettingValue {
+    SettingValue::Text(Box::from(
+        view.text(USER_CONFIG_DIR)
+            .map_or("", |_| ALL_PROJECTS_FILE_NAME),
+    ))
+}
+
 /// `setting.user_file`: the file of the player at the root of the storage of the user, which
 /// the host maps to the folder of configuration the system gives; nothing when it gives none.
 fn user_file_rule(view: &FactView<'_>) -> SettingValue {
@@ -289,6 +316,14 @@ mod tests {
             FileSettings::USER_FILE.decl(),
             FileSettings::FACTS_OVERRIDE.decl(),
         ]);
+    }
+
+    /// The place of the file for all the projects decides where values come from: an agent that
+    /// moved it would make every project of the person read another file
+    /// (`docs/design/reglages.md`, amendment 26, point 6).
+    #[test]
+    fn the_all_projects_file_setting_is_marked_admin() {
+        all_marked_admin(&[FileSettings::ALL_PROJECTS_FILE.decl()]);
     }
 
     /// The limits under which the files of settings are read, and the schema the author's files

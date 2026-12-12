@@ -1,7 +1,8 @@
 //! What each command that edits a file of the author validates and changes, at S2, before its
 //! job (`docs/design/reglages.md` §9, amendment 16, point 8): `setting.project.set` and
 //! `clear`, `setting.platform.*` that write, `setting.profile.*` that write, and
-//! `setting.save {to: project|platform}`. Each gives the work its job carries out
+//! `setting.save {to: project|platform|all_projects}`, `setting.all_projects.set` and `clear`
+//! (the file for all the projects, `docs/design/reglages.md`, amendment 26). Each gives the work its job carries out
 //! (`edit.rs`); a build without the files of the author has none of them.
 
 use t3dd_base::NameKey;
@@ -12,8 +13,8 @@ use crate::codes;
 use crate::commands::answer::{failure, read_value, refusal_error};
 pub(crate) use crate::commands::edit::PLATFORMS_FOLDER;
 use crate::commands::edit::{
-    AUTHOR_EXTENSION, AuthorWork, FileChange, FileWork, PROFILES_FOLDER, PROJECT_FILE, name_key,
-    storage_path,
+    AUTHOR_EXTENSION, AuthorWork, FileChange, FileWork, PROFILES_FOLDER, PROJECT_FILE,
+    all_projects_place, name_key, storage_path,
 };
 use crate::commands::forms::{
     ConditionArg, FactArg, MatchClearArgs, MatchSetArgs, NamesArgs, OrderArgs, PlatformArgs,
@@ -175,6 +176,21 @@ fn project_file(
     ))
 }
 
+/// The work on the file for all the projects, as the registry holds it; made when absent. Refused
+/// where this host has no such source (`all_projects_place`), before anything is judged.
+fn all_projects_file(
+    registry: &SettingsRegistry,
+    change: Vec<FileEdit>,
+) -> Result<FileWork, CommandError> {
+    Ok(FileWork::of(
+        FileLayer::AllProjects,
+        all_projects_place(registry)?,
+        Some(&registry.all_projects),
+        edits(change, true),
+    )
+    .comparing_to(&registry.all_projects))
+}
+
 /// The snapshot of the platform file `platform`, which must exist.
 fn platform_snapshot(
     registry: &SettingsRegistry,
@@ -289,6 +305,62 @@ pub(crate) fn project_clear(
     let held = held_in(&registry.project, &keys);
     let file = project_file(registry, change)?;
     let aim = Aim::Cleared(Position::direct(Source::Project, false));
+    Ok(AuthorWork::new(service, vec![file]).writes(held, aim))
+}
+
+/// `setting.all_projects.set`: a value of the file for all the projects, or the choice of a
+/// profile (`docs/design/reglages.md`, amendment 26, point 8). Where this host has no such
+/// source, refused before the value is read.
+pub(crate) fn all_projects_set(
+    service: &mut SettingsService,
+    args: &ProjectSetArgs,
+) -> Result<AuthorWork, CommandError> {
+    all_projects_place(service.registry())?;
+    let (key, value) = checked_value(
+        service.registry_mut(),
+        &args.name,
+        &args.value,
+        Source::AllProjects,
+        Posed::InFile(None),
+    )?;
+    let registry = service.registry();
+    let section = section_of(registry, key);
+    let file = all_projects_file(
+        registry,
+        vec![FileEdit::Set {
+            section,
+            key,
+            value,
+        }],
+    )?;
+    let aim = Aim::Direct(Position::direct(Source::AllProjects, false));
+    Ok(AuthorWork::new(service, vec![file]).writes(vec![key], aim))
+}
+
+/// `setting.all_projects.clear`: values removed from the file for all the projects.
+pub(crate) fn all_projects_clear(
+    service: &mut SettingsService,
+    args: &NamesArgs,
+) -> Result<AuthorWork, CommandError> {
+    let registry = service.registry();
+    all_projects_place(registry)?;
+    let keys = keys_in(
+        registry,
+        &registry.all_projects,
+        &args.names,
+        args.prefix.as_deref(),
+        args.all,
+    )?;
+    let change = keys
+        .iter()
+        .map(|key| FileEdit::Remove {
+            section: section_of(registry, *key),
+            key: *key,
+        })
+        .collect();
+    let held = held_in(&registry.all_projects, &keys);
+    let file = all_projects_file(registry, change)?;
+    let aim = Aim::Cleared(Position::direct(Source::AllProjects, false));
     Ok(AuthorWork::new(service, vec![file]).writes(held, aim))
 }
 
@@ -1211,7 +1283,9 @@ pub(crate) fn profile_remove(
     Ok(AuthorWork::new(service, files))
 }
 
-/// `setting.save {to: project|platform}`: values of the session moved to a file of the author.
+/// `setting.save {to: project|platform|all_projects}`: values of the session moved to a file of
+/// the author, or to the file for all the projects. Where this host has no such source, refused
+/// before anything is judged: the values stay in the session.
 pub(crate) fn save_to_file(
     service: &mut SettingsService,
     args: &SaveArgs,
@@ -1219,6 +1293,10 @@ pub(crate) fn save_to_file(
     let source = match args.to {
         SaveTarget::Platform => Source::Platform,
         SaveTarget::Project => Source::Project,
+        SaveTarget::AllProjects => {
+            all_projects_place(service.registry())?;
+            Source::AllProjects
+        }
         // `setting.save {to: user}` poses at S2 (`player.rs`), never here.
         SaveTarget::User => return Err(crate::commands::session::internal()),
     };
@@ -1271,9 +1349,10 @@ pub(crate) fn save_to_file(
             value,
         })
         .collect();
-    let file = match platform {
-        Some(platform) => platform_file(registry, platform, change)?,
-        None => project_file(registry, change)?,
+    let file = match (platform, source) {
+        (Some(platform), _) => platform_file(registry, platform, change)?,
+        (None, Source::AllProjects) => all_projects_file(registry, change)?,
+        (None, _) => project_file(registry, change)?,
     };
     let aim = registry
         .posed_in(source, platform)

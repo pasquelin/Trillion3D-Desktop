@@ -111,6 +111,9 @@ pub enum SettingsError {
         /// The rule it breaks.
         fault: KeySetFault,
     },
+    /// A file for all the projects given to a host of another profile than development, which
+    /// never reads one (`docs/design/reglages.md`, amendment 26, point 5): nothing of it posed.
+    AllProjectsAbsent(HostProfile),
 }
 
 /// The rule a set of keys breaks (`docs/design/reglages.md`, amendment 20).
@@ -193,6 +196,7 @@ impl SettingsError {
             Self::NotSimulation(_) => Some(codes::SOURCE_NOT_ALLOWED),
             Self::KeyDefaultRefused { refusal, .. } => refusal.code(),
             Self::BadName(_) | Self::Duplicate(_) | Self::OutsideDomain(_) => Some(codes::UNKNOWN),
+            Self::AllProjectsAbsent(_) => Some(codes::ALL_PROJECTS_ABSENT),
             _ => None,
         }
     }
@@ -287,6 +291,9 @@ impl fmt::Display for SettingsError {
                 write_refusal(f, refusal, &[])
             }
             Self::BadKeySet { keys, fault } => write!(f, "the set of keys `{keys}`: {fault}"),
+            Self::AllProjectsAbsent(profile) => {
+                f.write_str(&codes::all_projects_absent_text(*profile))
+            }
         }
     }
 }
@@ -517,6 +524,16 @@ impl SettingsBuilder {
         if let Some(error) = self.error {
             return Err(error);
         }
+        // The file for all the projects is read by a host of development alone: given to any
+        // other, it is refused whole, never posed (`docs/design/reglages.md`, amendment 26).
+        if self.profile != HostProfile::Development
+            && self
+                .files
+                .iter()
+                .any(|file| file.origin.layer == FileLayer::AllProjects)
+        {
+            return Err(SettingsError::AllProjectsAbsent(self.profile));
+        }
         let context = DefaultContext {
             host: self.host,
             profile: self.profile,
@@ -709,6 +726,8 @@ impl SettingsRegistry {
             user_origin: None,
             user_refused_lists: Vec::new(),
             session_list_files: Vec::new(),
+            all_projects: SourceSnapshot::default(),
+            all_projects_errors: Vec::new(),
             project: SourceSnapshot::default(),
             platforms: Vec::new(),
             applying: Vec::new(),
@@ -1157,6 +1176,9 @@ impl SettingsRegistry {
         for file in files {
             let mut prepared = prepare_source(&SourceSnapshot::default(), file);
             self.validate_snapshot(prepared.layer, &mut prepared.snapshot, &mut prepared.errors);
+            if prepared.layer == FileLayer::AllProjects {
+                self.all_projects_errors.clone_from(&prepared.errors);
+            }
             if !prepared.errors.is_empty() {
                 // Each error keeps the file it comes from: two files may err at the same place.
                 let path = prepared
@@ -1196,6 +1218,7 @@ impl SettingsRegistry {
                 }));
             }
             match prepared.layer {
+                FileLayer::AllProjects => self.all_projects = snapshot,
                 FileLayer::Project => self.project = snapshot,
                 FileLayer::Platform(name) => {
                     if self.platforms.iter().any(|held| held.name == name) {
@@ -1702,6 +1725,7 @@ pub fn value_before_freeze(
             .iter()
             .filter(|file| {
                 let source = match file.origin.layer {
+                    FileLayer::AllProjects => Source::AllProjects,
                     FileLayer::Project => Source::Project,
                     FileLayer::User => Source::User,
                     FileLayer::Session => Source::Session,
@@ -1736,6 +1760,7 @@ fn layer_rank(layer: FileLayer) -> u8 {
     /// The layers, in the order files are installed: the rank of each is its place.
     #[derive(Clone, Copy)]
     enum Rank {
+        AllProjects,
         Project,
         Platform,
         EngineProfiles,
@@ -1746,6 +1771,7 @@ fn layer_rank(layer: FileLayer) -> u8 {
         Session,
     }
     (match layer {
+        FileLayer::AllProjects => Rank::AllProjects,
         FileLayer::Project => Rank::Project,
         FileLayer::Platform(_) => Rank::Platform,
         FileLayer::EngineProfiles => Rank::EngineProfiles,

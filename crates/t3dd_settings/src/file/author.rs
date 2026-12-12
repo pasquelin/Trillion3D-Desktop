@@ -75,11 +75,19 @@ fn sections_of(layer: FileLayer) -> &'static [&'static str] {
         FileLayer::Project => &[VALUES, SELECT, PLATFORMS, PROFILES],
         FileLayer::Platform(_) => &[MATCH, VALUES, SELECT, LIMITS],
         FileLayer::EngineProfiles | FileLayer::ProjectProfiles => &[PROFILES],
-        FileLayer::User | FileLayer::UserProfile(_) | FileLayer::Scene(_) | FileLayer::Session => {
-            &[VALUES, SELECT]
-        }
+        FileLayer::AllProjects
+        | FileLayer::User
+        | FileLayer::UserProfile(_)
+        | FileLayer::Scene(_)
+        | FileLayer::Session => &[VALUES, SELECT],
     }
 }
+
+/// Why a section of the file for all the projects is refused: the profiles and the platforms are
+/// the project's, and a file of the person that defined them would change what the choices of the
+/// project mean (`docs/design/reglages.md`, amendment 26, point 4).
+const ALL_PROJECTS_SECTIONS: &str =
+    "the all-projects file holds values and choices of profiles only";
 
 /// A span of `toml_edit`, or none.
 pub(crate) fn span_of(range: Option<core::ops::Range<usize>>) -> TextSpan {
@@ -814,11 +822,12 @@ pub fn parse_settings_file(
         }
         let span = key_place(root, name, node.span());
         if !allowed.contains(&name) {
-            reading.error(
-                codes::FILE_INVALID,
-                span,
-                format!("`{name}` is no section of this file"),
-            );
+            let message = if layer == FileLayer::AllProjects {
+                format!("`{name}`: {ALL_PROJECTS_SECTIONS}")
+            } else {
+                format!("`{name}` is no section of this file")
+            };
+            reading.error(codes::FILE_INVALID, span, message);
             continue;
         }
         match name {

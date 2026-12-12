@@ -1,6 +1,8 @@
 //! The files of settings read at the start (docs/design/reglages.md §3.11 and §3.20):
-//! `settings/project.toml`, `settings/platforms/*.toml` and `settings/profiles/*.toml` of the
-//! folder of the project, the file of the player, the files of `--settings-file` and the file of
+//! the file for all the projects of the person on a host of development (shown « Global »,
+//! `setting.all_projects_file`, docs/design/reglages.md amendment 26), `settings/project.toml`,
+//! `settings/platforms/*.toml` and `settings/profiles/*.toml` of the folder of the project, the
+//! file of the player, the files of `--settings-file` and the file of
 //! `setting.facts_override`. Every file goes through the storage of the host, by a logical path,
 //! with the limits of the files; nothing of the facade touches the file system itself. What cannot
 //! be read is said after the freeze, which knows `setting.strict_files`.
@@ -254,6 +256,21 @@ impl Reader<'_> {
             "the name of the file is not a name the storage reads",
             out,
         );
+    }
+
+    /// The file for all the projects of the person, at `path` under the root `user`, read for a
+    /// host of development alone, before the files of the project: `out` gets it first. A file
+    /// that is not there gives nothing; its faults are said, never a stop.
+    pub fn all_projects_file(&self, path: &StoragePath, out: &mut FilesRead) {
+        let mut read = FilesRead::default();
+        self.read(
+            FileLayer::AllProjects,
+            path,
+            SettingsFileFormat::Toml,
+            &mut read,
+        );
+        out.parsed.splice(0..0, read.parsed);
+        out.unreadable.splice(0..0, read.unreadable);
     }
 
     /// The file of the player, at `place`, under the root `user`.

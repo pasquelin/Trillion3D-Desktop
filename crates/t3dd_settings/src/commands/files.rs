@@ -135,6 +135,20 @@ impl FileRead {
     }
 }
 
+/// Refuses a call that names, by `path`, the file for all the projects on a host without that
+/// source (`setting.all_projects_absent`, after `setting.author_files_absent` in a build without
+/// the files of the author): nothing is read nor swapped (`docs/design/reglages.md`,
+/// amendment 26, points 5 and 8). Any other path passes.
+pub(crate) fn all_projects_path_admitted(
+    registry: &SettingsRegistry,
+    path: &StoragePath,
+) -> Result<(), CommandError> {
+    if crate::commands::edit::all_projects_path(registry).as_ref() == Some(path) {
+        crate::commands::edit::all_projects_place(registry)?;
+    }
+    Ok(())
+}
+
 /// The source the file `path` feeds: the one the registry gives it when it reads it (a file of
 /// the author, of the player, of a user profile), otherwise the one of its folder
 /// (`settings/project.toml`, the project; `settings/platforms/<name>.toml`, a platform;
@@ -154,6 +168,12 @@ pub(crate) fn layer_of(
     });
     if let Some((layer, _)) = held {
         return layer;
+    }
+    // The file for all the projects, by the path its setting names, whatever the profile of
+    // the host: a call that names it on a host without that source is refused, never read as
+    // another file (`docs/design/reglages.md`, amendment 26, point 5).
+    if crate::commands::edit::all_projects_path(registry).as_ref() == Some(path) {
+        return FileLayer::AllProjects;
     }
     if place.is_some_and(|place| place.file() == path) {
         return FileLayer::User;
@@ -639,6 +659,11 @@ fn source_values(
                 .collect()
         }
         "project" => entries(&registry.project, &mut texts),
+        // Where this host has no such source, refused: never read as empty in silence.
+        "all_projects" => {
+            crate::commands::edit::all_projects_place(registry)?;
+            entries(&registry.all_projects, &mut texts)
+        }
         "user" => dense(&registry.user, &mut texts),
         "session" => dense(&registry.session, &mut texts),
         other => {
@@ -650,7 +675,7 @@ fn source_values(
                     failure(
                         t3dd_command::codes::INVALID_ARGUMENTS,
                         format!(
-                            "{other}: a source is `effective`, `default`, `project`, `user`, `session` or `{PLATFORM_SOURCE}<name>`"
+                            "{other}: a source is `effective`, `default`, `all_projects`, `project`, `user`, `session` or `{PLATFORM_SOURCE}<name>`"
                         ),
                     )
                 })?;
@@ -878,9 +903,10 @@ pub(crate) fn check_prepare(
         let place = published_place(ctx);
         let read = ctx
             .with_module_state::<SettingsService, _>(|service| {
-                FileRead::of(service, vec![path], place.as_ref(), None)
+                all_projects_path_admitted(service.registry(), &path)?;
+                Ok::<_, CommandError>(FileRead::of(service, vec![path], place.as_ref(), None))
             })
-            .map_err(|_| no_service())?;
+            .map_err(|_| no_service())??;
         return Ok(Prepared::Job(Box::new(read)));
     }
     result.findings = ctx
@@ -1148,6 +1174,21 @@ fn known_files(
             add(FileLayer::UserProfile(id), &context.own);
         }
     }
+    // The file for all the projects, where this host has that source: read even when the
+    // registry holds no text of it yet, as the file of the player is.
+    if let Ok(path) = crate::commands::edit::all_projects_place(registry)
+        && only.is_none_or(|only| *only == path)
+    {
+        files.push(
+            FileWork::of(
+                FileLayer::AllProjects,
+                path,
+                Some(&registry.all_projects),
+                FileChange::Reload,
+            )
+            .comparing_to(&registry.all_projects),
+        );
+    }
     if let Some(place) = place.filter(|place| only.is_none_or(|only| only == place.file())) {
         let mut user = FileWork::of(
             FileLayer::User,
@@ -1197,6 +1238,9 @@ pub(crate) fn reload_work(
     // A user profile that never had a file is not read: its starting values stay, and the
     // write due makes its file (`docs/design/reglages.md`, amendment 18, point 13).
     let wanted = args.path.as_deref().map(storage_path).transpose()?;
+    if let Some(wanted) = &wanted {
+        all_projects_path_admitted(service.registry(), wanted)?;
+    }
     let files = known_files(service, place, wanted.as_ref());
     if let Some(path) = &args.path
         && files.is_empty()
@@ -1217,6 +1261,7 @@ pub(crate) fn migrate_work(
     place: Option<&UserFilePlace>,
 ) -> Result<AuthorWork, CommandError> {
     let path = storage_path(args.path.as_deref().unwrap_or_default())?;
+    all_projects_path_admitted(service.registry(), &path)?;
     let known = known_files(service, place, Some(&path)).into_iter().next();
     let file = match known {
         Some(mut file) => {

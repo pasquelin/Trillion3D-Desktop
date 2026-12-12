@@ -28,6 +28,10 @@ impl FieldIndex {
 pub enum Source {
     /// The default of the declaration, in the code.
     Declared,
+    /// The file of the person for all the projects on this computer (shown « Global »), kept
+    /// outside every project, read by a host of development only (`docs/design/reglages.md`,
+    /// amendment 26).
+    AllProjects,
     /// `settings/project.toml` of the project.
     Project,
     /// The platform files whose conditions hold, in the order the project writes.
@@ -41,9 +45,10 @@ pub enum Source {
 }
 
 impl Source {
-    /// The six sources, from the weakest to the strongest.
+    /// The seven sources, from the weakest to the strongest.
     pub const ALL: &[Source] = &[
         Self::Declared,
+        Self::AllProjects,
         Self::Project,
         Self::Platform,
         Self::Scene,
@@ -55,12 +60,21 @@ impl Source {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Declared => "default",
+            Self::AllProjects => "all_projects",
             Self::Project => "project",
             Self::Platform => "platform",
             Self::Scene => "scene",
             Self::User => "user",
             Self::Session => "session",
         }
+    }
+
+    /// The source named `text`, as `as_str` writes it; none for another text.
+    pub fn named(text: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|source| source.as_str() == text)
     }
 
     const fn bit(self) -> u8 {

@@ -208,6 +208,15 @@ pub(crate) fn author_files_absent() -> CommandError {
     settings_file_error(&crate::file::SettingsFileError::author_files_absent())
 }
 
+/// The refusal of a command aimed at the source for all the projects where this host has none
+/// (`docs/design/reglages.md`, amendment 26, point 8): its profile named.
+pub(crate) fn all_projects_absent(registry: &SettingsRegistry) -> CommandError {
+    failure(
+        codes::ALL_PROJECTS_ABSENT,
+        codes::all_projects_absent_text(registry.profile),
+    )
+}
+
 /// Reads the value `text` of the setting `target` (`name`, `name@world`…), written as on the
 /// command line: JSON when it is JSON, a plain text otherwise, `auto` for the rule of a derived
 /// default. Its kind, its width and its bounds are the reader of the reflection's; the rest
@@ -290,6 +299,12 @@ pub(crate) fn position_text(registry: &SettingsRegistry, position: Position) -> 
                         || String::from("platform"),
                         |state| format!("platform {}", state.name),
                     ),
+                // The file for all the projects lies outside the project: its path is said, so
+                // that a person finds the file of a value that is not the project's.
+                Source::AllProjects => registry.all_projects.origin.as_ref().map_or_else(
+                    || String::from(source.as_str()),
+                    |origin| format!("{}, {}", source.as_str(), origin.path),
+                ),
                 other => String::from(other.as_str()),
             };
             if addressed {

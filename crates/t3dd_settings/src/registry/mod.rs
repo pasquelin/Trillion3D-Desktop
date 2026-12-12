@@ -1,10 +1,10 @@
 //! The registry: one owner, held by the conductor and moved into the settings task when work
-//! waits (`docs/design/reglages.md` §3.1, §3.10). Six sources, one rule of composition for the
+//! waits (`docs/design/reglages.md` §3.1, §3.10). Seven sources, one rule of composition for the
 //! profiles, the limits of the device, the derived defaults, the provenance, the versions.
 //!
 //! The values live densely: one resolved value per setting for the common context, and one
 //! per setting of each scope for each live world, output or user profile. A resolution walks
-//! at most twelve positions, then the limits. Nothing is done when nothing changes.
+//! at most fourteen positions, then the limits. Nothing is done when nothing changes.
 
 mod build;
 mod engine;
@@ -277,6 +277,12 @@ pub struct SettingsRegistry {
     /// store by key keeps no path. Made at the freeze, kept up to date at each swap of the
     /// session.
     pub(crate) session_list_files: Vec<(SettingKey, Box<str>)>,
+    /// The file of the person for all the projects (shown « Global »): empty on a host that
+    /// is not of development, or without the file (`docs/design/reglages.md`, amendment 26).
+    pub(crate) all_projects: SourceSnapshot,
+    /// The faults of the last reading of the file for all the projects, which never stop a
+    /// start: `setting.file.list` says them on its row.
+    pub(crate) all_projects_errors: Vec<crate::source::FileError>,
     pub(crate) project: SourceSnapshot,
     pub(crate) platforms: Vec<PlatformState>,
     /// The platforms that apply, by index, in the order of the project.
@@ -844,6 +850,13 @@ impl SettingsRegistry {
         if profile(Source::Platform, visit)
             || direct(Source::Project, false, self.project.get(key), visit)
             || profile(Source::Project, visit)
+            || direct(
+                Source::AllProjects,
+                false,
+                self.all_projects.get(key),
+                visit,
+            )
+            || profile(Source::AllProjects, visit)
             || profile(Source::Declared, visit)
         {
             return;

@@ -3,6 +3,10 @@
 //! `setting.platform.*`, `setting.profile.*` that write, `setting.save {to: project|platform}`,
 //! `setting.file.migrate`, `setting.file.reload`.
 //!
+//! The file for all the projects (shown « Global », `setting.all_projects.*`, `setting.save {to:
+//! all_projects}`) goes the same way, under the root `user`, on a host of development alone
+//! (`docs/design/reglages.md`, amendment 26): it names no schema.
+//!
 //! 1. **At S2, the preparation**: the full validation by the registry (§3.8), the list of the
 //!    changes, the hash of the content the registry holds for each file and the settings it
 //!    holds, the settings `setting.*` of the moment. It takes the compiler of the profiles: one
@@ -42,8 +46,10 @@ use t3dd_command::{
 use crate::address::{Address, UserProfileId};
 use crate::codes;
 use crate::commands::answer::{
-    ValueTexts, author_files_absent, catalog, failure, no_service, settings_file_error,
+    ValueTexts, all_projects_absent, author_files_absent, catalog, failure, no_service,
+    settings_file_error,
 };
+use crate::commands::declared::FileSettings;
 use crate::commands::forms::{FileWritten, PATH_BYTES, SettingState};
 use crate::commands::observe::{Aim, Said, written_states_of};
 use crate::commands::service::SettingsService;
@@ -54,8 +60,8 @@ use crate::file::{
 };
 use crate::index::{DeclIndex, SettingKey};
 use crate::own::{LIST_ITEMS_MOST, RegistrySettings};
-use crate::registry::ProfileCompiler;
 use crate::registry::types::{ClearRequest, ClearWhat, ReplyOutcome, SettingTarget, SettingsEntry};
+use crate::registry::{ProfileCompiler, SettingsRegistry};
 use crate::source::{
     EntryValue, FileLayer, ParsedSettingsFile, PreparedSource, SourceSnapshot, prepare_source,
 };
@@ -143,6 +149,11 @@ pub(crate) struct FileWork {
     /// meanwhile, 0 at the start or not, the file is not taken in (`docs/design/reglages.md`,
     /// amendment 18, point 13).
     pub(crate) pending: u64,
+    /// The source the registry holds for it, copied at S2, when the work compares a text changed
+    /// on the disk to it rather than taking every setting as changed: the file for all the
+    /// projects, values only, a few dozen lines (`docs/design/reglages.md`, amendment 26,
+    /// point 12, and the amendment of this lot).
+    pub(crate) held_source: Option<SourceSnapshot>,
 }
 
 impl FileWork {
@@ -168,7 +179,15 @@ impl FileWork {
             change,
             swaps: true,
             pending: 0,
+            held_source: None,
         }
+    }
+
+    /// The same file, a text changed on the disk compared to `held`, the source the registry
+    /// holds for it: only the settings whose entry differs are changed.
+    pub(crate) fn comparing_to(mut self, held: &SourceSnapshot) -> Self {
+        self.held_source = Some(held.clone());
+        self
     }
 
     /// The same file, written without the registry taking it in.
@@ -289,6 +308,35 @@ impl AuthorWork {
         self.warnings.push(code);
         self
     }
+}
+
+/// The path of the file for all the projects, as `setting.all_projects_file` names it under the
+/// root `user`, whatever the profile of the host: how a path a call names is known as that file.
+/// None when the setting is empty (no source), its set is not declared, or its text is no path
+/// of the storage.
+pub(crate) fn all_projects_path(registry: &SettingsRegistry) -> Option<StoragePath> {
+    let settings = registry
+        .current(FileSettings::DECL, None)
+        .and_then(|set| t3dd_reflect::value_as::<FileSettings>(set))?;
+    if settings.all_projects_file.is_empty() {
+        return None;
+    }
+    StoragePath::new(t3dd_command::StorageRoot::User, &settings.all_projects_file)
+}
+
+/// The file for all the projects where this host has that source: a host of development whose
+/// `setting.all_projects_file` names a file (`docs/design/reglages.md`, amendment 26, points 5
+/// and 8). A build without the files of the author refuses first (`setting.author_files_absent`),
+/// then a host without the source (`setting.all_projects_absent`, its profile named): nothing is
+/// written, read or swapped.
+pub(crate) fn all_projects_place(registry: &SettingsRegistry) -> Result<StoragePath, CommandError> {
+    if !cfg!(feature = "author-files") {
+        return Err(author_files_absent());
+    }
+    if registry.profile != t3dd_base::HostProfile::Development {
+        return Err(all_projects_absent(registry));
+    }
+    all_projects_path(registry).ok_or_else(|| all_projects_absent(registry))
 }
 
 /// A path written `root:path` by a call.
@@ -484,8 +532,11 @@ fn edited(
     match read {
         Some(read) => crate::file::edit_settings_file(&read.text, edits, index),
         None if create => {
-            let directive =
-                schema.map(|schema| crate::file::schema_directive(&file.path.relative, schema));
+            // The file for all the projects names no schema: the schema is a project's, and that
+            // file is no project's (`docs/design/reglages.md`, amendment 26, point 4).
+            let directive = schema
+                .filter(|_| file.layer != FileLayer::AllProjects)
+                .map(|schema| crate::file::schema_directive(&file.path.relative, schema));
             crate::file::new_settings_file(directive.as_deref(), edits, index)
         }
         None => Err(SettingsFileError::not_found(&file.path)),
@@ -679,7 +730,7 @@ fn run_work(
                         )
                         .snapshot
                     }
-                    _ => SourceSnapshot::default(),
+                    _ => file.held_source.clone().unwrap_or_default(),
                 };
                 prepare_source(&old, parsed)
             }
@@ -699,7 +750,11 @@ fn run_work(
                 continue;
             }
         } else {
-            widen(&mut source, file);
+            // Compared to the source the registry holds, the changes are those of its entries;
+            // otherwise every setting it held is taken as changed.
+            if file.held_source.is_none() {
+                widen(&mut source, file);
+            }
             on_disk |= file.held.is_some()
                 && held != file.held
                 && !matches!(file.change, FileChange::Reload)

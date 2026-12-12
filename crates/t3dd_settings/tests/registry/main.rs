@@ -2,6 +2,7 @@
 //! and limits, the scopes per world, per output and per user, the facts and the synthetic
 //! machines, the values imposed by an authority, the settings task in a steady state.
 
+mod all_projects;
 mod allocation;
 mod caused;
 mod imposed;

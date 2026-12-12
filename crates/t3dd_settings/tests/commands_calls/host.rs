@@ -351,6 +351,21 @@ pub enum PickChoice {
     Gamma,
 }
 
+/// The module of a setting of the simulation.
+pub const SIM_MODULE: ModuleName = ModuleName("sim");
+
+/// A setting of the simulation, per world: what the file for all the projects never gives
+/// (`docs/design/reglages.md`, amendment 26, point 7).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "sim.settings", version = 1, default)]
+#[settings(domain = "sim", group = none)]
+pub struct SimSettings {
+    /// Whether the worlds fall.
+    #[setting(default = true, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, session", writer = author, simulation)]
+    pub gravity: bool,
+}
+
 /// The module of the value and its floor.
 pub const FLOOR_MODULE: ModuleName = ModuleName("floor");
 
@@ -484,6 +499,32 @@ pub struct Start {
     pub choices: bool,
     /// Whether the host declares a value and its floor (`FloorSettings`).
     pub floored: bool,
+    /// Whether the host declares a setting of the simulation (`SimSettings`).
+    pub simulated: bool,
+    /// The profile of the host; development when not said.
+    pub profile: Option<HostProfile>,
+    /// Whether the system gives a folder of configuration (`os.user_config_dir`): the place of
+    /// the file for all the projects (`setting.all_projects_file`) follows it.
+    pub config_folder: bool,
+    /// The text of the file for all the projects, in that folder: read before the freeze by a
+    /// host of development, as the facade reads it; left unread by any other.
+    pub all_projects: Option<&'static str>,
+}
+
+/// The folder of configuration the system of the tests gives.
+pub const CONFIG_FOLDER: &str = "/home/person/.config";
+
+/// The file for all the projects in the storage of the user, where its setting puts it by
+/// default.
+#[cfg(feature = "author-files")]
+pub fn all_projects_path() -> StoragePath {
+    match StoragePath::new(
+        StorageRoot::User,
+        t3dd_settings::commands::ALL_PROJECTS_FILE_NAME,
+    ) {
+        Some(path) => path,
+        None => panic!("the file for all the projects has a path"),
+    }
 }
 
 /// Where the profiles of the engine of the tests are read from.
@@ -501,8 +542,15 @@ impl Host {
 
     fn try_new(start: Start) -> Result<Self, Box<dyn std::error::Error>> {
         let storage = Arc::new(MemoryStorage::new());
-        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        let profile = start.profile.unwrap_or(HostProfile::Development);
+        let mut builder = SettingsBuilder::new(&[], HostKind::Game, profile);
         declare_sets(&mut builder)?;
+        if start.config_folder || start.all_projects.is_some() {
+            builder.add_facts(t3dd_settings::FactSet::new().with(
+                t3dd_settings::fact_names::USER_CONFIG_DIR,
+                t3dd_settings::FactValue::Text(Box::from(CONFIG_FOLDER)),
+            ));
+        }
         builder.add_set(CALLS_MODULE, CallSettings::DECL)?;
         builder.add_set(CALLS_MODULE, TierSettings::DECL)?;
         builder.add_set(DUO_MODULE, DuoSettings::DECL)?;
@@ -520,6 +568,9 @@ impl Host {
         }
         if start.floored {
             builder.add_set(FLOOR_MODULE, FloorSettings::DECL)?;
+        }
+        if start.simulated {
+            builder.add_set(SIM_MODULE, SimSettings::DECL)?;
         }
         // The files of the author, read as the facade reads them at the start; a build
         // without them has none.
@@ -548,8 +599,20 @@ impl Host {
             }
             // The index read once for every file.
             let index = builder.decl_index().clone();
-            for (layer, relative, text) in files {
-                let path = project_path(relative);
+            let mut files: Vec<(FileLayer, StoragePath, &str)> = files
+                .into_iter()
+                .map(|(layer, relative, text)| (layer, project_path(relative), text))
+                .collect();
+            if let Some(text) = start.all_projects {
+                if profile == HostProfile::Development {
+                    files.insert(0, (FileLayer::AllProjects, all_projects_path(), text));
+                } else {
+                    // Written where it lies, never read: the facade reads it for a host of
+                    // development alone.
+                    t3dd_settings::test_support::put_text(&storage, &all_projects_path(), text);
+                }
+            }
+            for (layer, path, text) in files {
                 storage
                     .write(&path, text.as_bytes())
                     .map_err(|error| error.path)?;

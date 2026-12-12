@@ -42,7 +42,8 @@ pub(crate) use answer::refusal_text;
 pub use catalog::{MANIFEST_ORIGIN_PREFIX, SchemaBytes, SettingsCatalog, settings_manual};
 pub(crate) use declared::follow_platform_decl;
 pub use declared::{
-    DEV_USER_FOLDER, FileSettings, SETTING_MODULE, SETTING_SETS, UserSettings, declare_sets,
+    ALL_PROJECTS_FILE_NAME, DEV_USER_FOLDER, FileSettings, SETTING_MODULE, SETTING_SETS,
+    UserSettings, declare_sets,
 };
 // What `setting.pending.list` answers, which the test aids read (`test_support::pending_rows`).
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]

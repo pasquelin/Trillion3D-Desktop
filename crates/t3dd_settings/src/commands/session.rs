@@ -489,9 +489,10 @@ fn before_and_after(
                 let before = registry.effective(key, address)?;
                 let after = match source {
                     // The registry poses no entry of a file of the author: resolved here.
-                    Source::Project => first_row(registry, key, address).and_then(|row| {
-                        written_in_file(registry, (key, &row), (given, value), source)
-                    }),
+                    Source::Project | Source::AllProjects => first_row(registry, key, address)
+                        .and_then(|row| {
+                            written_in_file(registry, (key, &row), (given, value), source)
+                        }),
                     _ => write_request(registry, given, value, source)
                         .ok()
                         .and_then(|request| registry.try_write(&request).ok())
@@ -531,6 +532,7 @@ fn saved_value(row: &ProvenanceRow, args: &SaveArgs) -> Option<SettingValue> {
         SaveTarget::User => Source::User,
         SaveTarget::Project => Source::Project,
         SaveTarget::Platform => Source::Platform,
+        SaveTarget::AllProjects => Source::AllProjects,
     };
     let of_session = |candidate: &&Candidate| {
         matches!(

@@ -6,7 +6,7 @@
 use core::cmp::Reverse;
 use core::fmt::Write as _;
 
-use t3dd_base::{NameKey, NanoDuration, Nanos, TickIndex, TrackId};
+use t3dd_base::{HostProfile, NameKey, NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_reflect::{Admitted, Reflect, ReflectError, check_bounds, resolve};
 
 use crate::address::{Address, UserProfileId, split_address};
@@ -1613,6 +1613,10 @@ impl SettingsRegistry {
                 source: Source::Project,
                 ..
             } => (Line::Project, self.project.get(key)?.origin),
+            Position::Direct {
+                source: Source::AllProjects,
+                ..
+            } => (Line::AllProjects, self.all_projects.get(key)?.origin),
             Position::Profile { selector, .. } => {
                 let name = match self.info(selector)?.decl.selects? {
                     Selects::Group(_) => match self
@@ -1740,6 +1744,11 @@ impl SettingsRegistry {
                 let path = path_of(&taken, self.project.origin.as_ref());
                 (taken, path, 0)
             }
+            Line::AllProjects => {
+                let taken = sorted_pose(&mut self.all_projects.values, key, None)?;
+                let path = path_of(&taken, self.all_projects.origin.as_ref());
+                (taken, path, 0)
+            }
             // A value of a profile names the file of its profile.
             Line::Profile(selector, name) => {
                 let profile = self.book.profile_mut(selector, name)?;
@@ -1791,6 +1800,7 @@ impl SettingsRegistry {
                 .get_mut(at)
                 .and_then(|held| sorted_pose(&mut held.snapshot.values, key, Some(entry))),
             Line::Project => sorted_pose(&mut self.project.values, key, Some(entry)),
+            Line::AllProjects => sorted_pose(&mut self.all_projects.values, key, Some(entry)),
             Line::Profile(selector, name) => {
                 if let Some(profile) = self.book.profile_mut(selector, name) {
                     profile.put(
@@ -1867,6 +1877,7 @@ impl SettingsRegistry {
             keys_only,
         };
         match layer {
+            FileLayer::AllProjects => Some(common(Source::AllProjects, false)),
             FileLayer::Project => Some(common(Source::Project, false)),
             FileLayer::User => Some(common(Source::User, false)),
             FileLayer::Session => Some(common(Source::Session, true)),
@@ -2775,6 +2786,23 @@ impl SettingsRegistry {
         // kept entries), leaves to be freed off the frame.
         let (layer, shape_changed, moved) =
             (prepared.layer, prepared.shape_changed, prepared.moved);
+        // The file for all the projects is read by a host of development alone: on any other,
+        // it is never swapped in, so that no reading makes it enter (`docs/design/reglages.md`,
+        // amendment 26, point 5). Nothing of it is posed; the refusal is its one error.
+        if layer == FileLayer::AllProjects && self.profile != HostProfile::Development {
+            out.released_prepared.push(prepared);
+            let errors = vec![FileError::at_start(
+                codes::ALL_PROJECTS_ABSENT,
+                codes::all_projects_absent_text(self.profile),
+            )];
+            return SwapOutcome {
+                changed: 0,
+                posed: 0,
+                read_errors: errors.len(),
+                errors,
+                refused: Vec::new(),
+            };
+        }
         let mut snapshot = core::mem::take(&mut prepared.snapshot);
         let mut errors = core::mem::take(&mut prepared.errors);
         let shape = prepared.shape.take();
@@ -2815,6 +2843,11 @@ impl SettingsRegistry {
         // when a file of platform or of profiles comes in.
         let mut reshape = shape_changed;
         let ctx = match layer {
+            FileLayer::AllProjects => {
+                let former = core::mem::replace(&mut self.all_projects, snapshot);
+                out.released_sources.push(former);
+                Ctx::Common
+            }
             FileLayer::Project => {
                 let former = core::mem::replace(&mut self.project, snapshot);
                 out.released_sources.push(former);
@@ -3013,6 +3046,9 @@ impl SettingsRegistry {
         refused.sort_by(|(a, first), (b, second)| {
             (a, first.at.line, first.at.column).cmp(&(b, second.at.line, second.at.column))
         });
+        if layer == FileLayer::AllProjects {
+            self.all_projects_errors.clone_from(&errors);
+        }
         SwapOutcome {
             changed: count,
             posed,
@@ -3025,6 +3061,7 @@ impl SettingsRegistry {
     /// The entry `layer` holds for `key` now, before a swap replaces it.
     fn layer_entry(&self, layer: FileLayer, key: SettingKey) -> Option<&SourceEntry> {
         match layer {
+            FileLayer::AllProjects => self.all_projects.get(key),
             FileLayer::Project => self.project.get(key),
             FileLayer::Platform(name) => self
                 .platforms
@@ -3059,15 +3096,7 @@ impl SettingsRegistry {
         snapshot: &mut SourceSnapshot,
         errors: &mut Vec<FileError>,
     ) {
-        let source = match layer {
-            FileLayer::Project | FileLayer::EngineProfiles | FileLayer::ProjectProfiles => {
-                Source::Project
-            }
-            FileLayer::Platform(_) => Source::Platform,
-            FileLayer::User | FileLayer::UserProfile(_) => Source::User,
-            FileLayer::Scene(_) => Source::Scene,
-            FileLayer::Session => Source::Session,
-        };
+        let source = crate::file::source_of(layer);
         // The file of a world or of a user profile poses only the settings of its scope.
         let only = match layer {
             FileLayer::Scene(_) => Some((Scope::Track, codes::NOT_PER_TRACK)),
@@ -4918,6 +4947,8 @@ enum Place {
     PlatformProfile,
     Project,
     ProjectProfile,
+    AllProjects,
+    AllProjectsProfile,
     DeclaredProfile,
     Default,
 }
@@ -4936,6 +4967,7 @@ fn place_of(position: Position) -> Place {
             (Source::Scene, _) => Place::Scene,
             (Source::Platform, _) => Place::Platform,
             (Source::Project, _) => Place::Project,
+            (Source::AllProjects, _) => Place::AllProjects,
             (Source::Declared, _) => Place::Default,
         },
         Position::Profile { source, .. } => match source {
@@ -4944,6 +4976,7 @@ fn place_of(position: Position) -> Place {
             Source::Scene => Place::SceneProfile,
             Source::Platform => Place::PlatformProfile,
             Source::Project => Place::ProjectProfile,
+            Source::AllProjects => Place::AllProjectsProfile,
             Source::Declared => Place::DeclaredProfile,
         },
         Position::Default { .. } => Place::Default,
@@ -5431,6 +5464,8 @@ enum Line {
     Platform(usize),
     /// The entry of the file of the project.
     Project,
+    /// The entry of the file for all the projects.
+    AllProjects,
     /// The value of the profile of this selector, by its name (none for a free one).
     Profile(SettingKey, Option<t3dd_collections::NameId>),
 }
