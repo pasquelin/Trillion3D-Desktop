@@ -4547,6 +4547,9 @@ fn engine_pair((min, max): (f64, f64), whole: bool, unit: &'static str) -> Contr
 /// to reach any value a person reads, few enough for each step to be a move of the pointer.
 const RAIL_STEPS: f64 = 100.0;
 
+/// Fixed (math): the base of a « nice » step, a power of ten (decimal numbers are written in it).
+const NICE_BASE: f64 = 10.0;
+
 /// Fixed (math): the factors of a « nice » step, each from the geometric middle between it and the
 /// one below (the square roots of 2, 10 and 50), the largest first.
 const NICE_FACTORS: [(f64, f64); 3] = [
@@ -4563,7 +4566,7 @@ fn rail_step((min, max): (f64, f64), whole: bool) -> (f64, usize) {
     let span = (max - min).abs();
     let step = if span.is_finite() && span > 0.0 {
         let raw = span / RAIL_STEPS;
-        let power = 10_f64.powf(raw.log10().floor());
+        let power = NICE_BASE.powf(raw.log10().floor());
         let factor = NICE_FACTORS
             .into_iter()
             .find_map(|(from, factor)| (raw / power >= from).then_some(factor))

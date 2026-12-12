@@ -29,6 +29,10 @@ use crate::engine_settings::Given;
 use crate::labels::{Label, Language};
 use crate::settings_target::Level;
 
+/// Fixed (structure): the values a limit writes, its least and its greatest (an end left empty
+/// when the limit has none).
+const LIMIT_ENDS: usize = 2;
+
 /// When a new value of a setting takes effect, as its declaration says it
 /// (`x-t3dd-takes-effect`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -533,7 +537,7 @@ fn limit_words(least: &str, most: &str, language: Language) -> String {
     let (least, most) = (readable(least, sign), readable(most, sign));
     let (least, most) = (least.as_ref(), most.as_ref());
     let mut words = String::new();
-    let (label, values): (Label, [&str; 2]) = match (least.is_empty(), most.is_empty()) {
+    let (label, values): (Label, [&str; LIMIT_ENDS]) = match (least.is_empty(), most.is_empty()) {
         (false, false) => (Label::LimitBetween, [least, most]),
         (false, true) => (Label::LimitAtLeast, [least, ""]),
         _ => (Label::LimitAtMost, [most, ""]),
@@ -558,7 +562,7 @@ pub(crate) fn readable(value: &str, sign: char) -> Cow<'_, str> {
             if sign == '.' {
                 Cow::Owned(words)
             } else {
-                Cow::Owned(words.replace('.', sign.encode_utf8(&mut [0; 4])))
+                Cow::Owned(words.replace('.', sign.encode_utf8(&mut [0; char::MAX_LEN_UTF8])))
             }
         }
         _ => Cow::Borrowed(value),
