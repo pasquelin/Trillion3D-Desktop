@@ -923,6 +923,11 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
         cargo_arguments: vec!["--package".to_owned(), "leaf".to_owned()],
         failed_log_lines: crate::settings::BuildTimeSettings::default().shown_log_lines(),
         log_read_chunk_bytes: crate::settings::BuildTimeSettings::default().log_chunk()?,
+        stop_reads: crate::settings::BuildTimeSettings::default().stop_tries()?,
+        stop_read_pause: crate::settings::BuildTimeSettings::default().stop_read_pause(),
+        stop_rounds: crate::settings::BuildTimeSettings::default().stop_round_count()?,
+        #[cfg(unix)]
+        frozen_poll: crate::settings::BuildTimeSettings::default().frozen_poll()?,
     };
     let arguments = replay_arguments(&options, Some("leaf"), "target/b", None);
     assert_eq!(arguments["mode"], "incremental");

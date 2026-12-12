@@ -87,5 +87,10 @@ pub(super) fn options(measure: Measure) -> Result<Options> {
         cargo_arguments: Vec::new(),
         failed_log_lines: settings.shown_log_lines(),
         log_read_chunk_bytes: settings.log_chunk()?,
+        stop_reads: settings.stop_tries()?,
+        stop_read_pause: settings.stop_read_pause(),
+        stop_rounds: settings.stop_round_count()?,
+        #[cfg(unix)]
+        frozen_poll: settings.frozen_poll()?,
     })
 }
