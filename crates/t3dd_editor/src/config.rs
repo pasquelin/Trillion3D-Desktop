@@ -776,6 +776,10 @@ pub(crate) struct Config {
     /// The provenance the pointer asked meanwhile (what a button would bring back), the last
     /// bubble's: played with an event.
     origin_asked: Option<String>,
+    /// What the bubble open of a mark or of a button that takes a value back was last composed
+    /// for, read again: its identity, the count of the provenance of its line, the level it takes
+    /// back. Composed again only when it moved.
+    tip_said: Option<(u64, u32, Option<Level>)>,
     /// The menu of a line, while it is open.
     menu: Option<LineMenu>,
     /// What the pointer is over that has a tooltip: its identity and its rectangle.
@@ -978,6 +982,7 @@ impl Config {
             tip_words: (String::new(), String::new()),
             dry_runs: Vec::new(),
             origin_asked: None,
+            tip_said: None,
             menu: None,
             tip: None,
             conflict: None,
@@ -1480,7 +1485,10 @@ impl Config {
                 self.skipped = Some(index);
                 continue;
             }
-            if row.staged.is_none() {
+            // A line in a gesture (its rail dragged) keeps what the gesture shows: the host's
+            // value comes once it is let go.
+            let held = matches!(&row.control, Control::SliderField(pair, _) if pair.is_held());
+            if row.staged.is_none() && !held {
                 read_row(row, session);
             }
         }
@@ -2162,7 +2170,24 @@ impl Config {
         let Some((id, _)) = self.tip else {
             return;
         };
+        if !(TIP_BACK..TIP_LOCK).contains(&id) {
+            return;
+        }
         let index = |from: u64| usize::try_from(id - from).unwrap_or(usize::MAX);
+        let from = if (TIP_BACK..TIP_LEVEL).contains(&id) {
+            TIP_BACK
+        } else {
+            TIP_LEVEL
+        };
+        // Composed again only when what it says moved: its provenance, the level it takes back.
+        let said = self.rows.get(index(from)).and_then(|row| match row.source {
+            Source::Engine(key) => Some((id, session.settings.origin_count(key), row.kept.back)),
+            _ => None,
+        });
+        if said.is_none() || said == self.tip_said {
+            return;
+        }
+        self.tip_said = said;
         if (TIP_BACK..TIP_LEVEL).contains(&id) && !self.back_tip(index(TIP_BACK), session, true) {
             // The button has no bubble any more (its value is the default now).
             self.tip = None;
@@ -4486,6 +4511,7 @@ fn show_value(control: &mut Control, value: &Value) {
         (Control::Toggle(_, on), Value::Bool(now)) => *on = *now,
         (Control::Choice(_, _, chosen), Value::Choice(rank)) => *chosen = usize::from(*rank),
         (Control::Number(field, _), Value::Number(number)) => field.set(*number),
+        (Control::SliderField(pair, _), Value::Number(number)) => pair.field.set(*number),
         (Control::Slider(_, _, shown, words), Value::Number(number)) => {
             *shown = *number;
             write_slider_words(words, *number);
@@ -7664,6 +7690,47 @@ mod tests {
         let refused = LineNote::Refused(Box::from("no"));
         let said = line_note(Some(&refused), Some(&state), Language::English);
         assert!(said.is_some_and(|((words, ..), _)| !words.contains("4 now")));
+    }
+
+    /// A slider of the engine dragged keeps the value of the drag while the host's value moves;
+    /// a value waiting for Apply is shown again in its slider and its field.
+    #[test]
+    fn a_slider_dragged_keeps_its_value_while_the_host_moves_it_and_a_value_waiting_is_shown_again()
+    {
+        // The faults: the host's value put in the field under a drag; a value waiting for Apply
+        // shown back at its least value once the window is made again.
+        let (_host, mut session, mut on) = opened();
+        let text = crate::test_kit::text(1.0);
+        let look = crate::test_kit::look(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::General);
+        let turn = "editor.key_turn";
+        let (index, line) = seen_line(&mut config, PageId::General, turn, setup);
+        let control = config.own_control(index, line.row);
+        let (rail, _) =
+            SliderField::parts(&look, control, measured_field(&config.rows[index], &look));
+        let at = (rail.x as f32 + rail.w as f32 / 2.0, rail.centre().1 as f32);
+        let _ = config.event(Event::Down(at, Mods::default()), setup, &session);
+        let value = |config: &Config| match &config.rows[index].control {
+            Control::SliderField(pair, _) => pair.field.value(),
+            other => panic!("a slider and its field: {other:?}"),
+        };
+        let dragged = value(&config);
+        // Another writer moves it meanwhile: the drag keeps its value.
+        assert_eq!(session.settings.set(turn, "0.5"), Ok(()));
+        crate::test_kit::settle(&mut session, &mut on.link);
+        assert!(config.follow(&session));
+        assert_eq!(value(&config), dragged);
+        // A value waiting, shown again in a slider and its field.
+        let mut pair = engine_pair(
+            NumberSpec::new(ENGINE_STEP, ENGINE_DECIMALS),
+            (0.0, 1.0),
+            "",
+        );
+        show_value(&mut pair, &Value::Number(0.75));
+        assert!(matches!(&pair, Control::SliderField(pair, _) if pair.field.value() == 0.75));
+        assert_eq!(session.settings.reset(turn), Ok(()));
+        crate::test_kit::settle(&mut session, &mut on.link);
     }
 
     /// The value a slider of the engine writes is the one its field shows: dragged, on its step

@@ -180,8 +180,13 @@ pub(crate) struct Live {
     pub(crate) limit: Option<Limit>,
     /// The last number the window wrote of it: what a limit brought within it was.
     pub(crate) asked: Option<SettingValue>,
-    /// Its whole provenance, once asked; gone when its value moves.
-    pub(crate) origin: Option<Origin>,
+    /// Its whole provenance, once asked; gone when its value moves ([`Self::set_origin`],
+    /// [`Self::forget_origin`]).
+    origin: Option<Origin>,
+    /// Whether its provenance is asked and not answered yet.
+    origin_asked: bool,
+    /// How many times its provenance changed.
+    origin_count: u32,
     /// What its line says of the state of its value, made again only when that state moves.
     pub(crate) note: Option<StateNote>,
     /// The reading of `setting.pending.list` that last named its value: a line that waited and
@@ -197,6 +202,8 @@ impl Default for Live {
             limit: None,
             asked: None,
             origin: None,
+            origin_asked: false,
+            origin_count: 0,
             note: None,
             pending_read: 0,
         }
@@ -271,6 +278,53 @@ impl Live {
     /// not name waits no more. Whether it moved; nothing to do for a line that did not wait.
     pub(crate) fn pending_read(&mut self, read: u64, declared: &Declared) -> bool {
         self.waiting.is_some() && self.pending_read != read && self.take_pending(None, declared)
+    }
+
+    /// Its provenance, once read.
+    pub(crate) fn origin(&self) -> Option<&Origin> {
+        self.origin.as_ref()
+    }
+
+    /// Whether its provenance is to be asked: neither read for its value nor asked already (one
+    /// question in flight, until its answer or until the value moves). Marks it asked.
+    pub(crate) fn ask_origin(&mut self) -> bool {
+        let ask = self.origin.is_none() && !self.origin_asked;
+        self.origin_asked |= ask;
+        ask
+    }
+
+    /// The question of its provenance answered, a provenance or a refusal: it may be asked again.
+    pub(crate) fn origin_answered(&mut self) {
+        self.origin_asked = false;
+    }
+
+    /// Its provenance came: `origin`. Whether it is another than the one it held, and then its
+    /// count of provenances moves (what a bubble composed from it reads, [`Self::origin_count`]).
+    pub(crate) fn set_origin(&mut self, origin: Origin) -> bool {
+        self.origin_asked = false;
+        if self.origin.as_ref() == Some(&origin) {
+            return false;
+        }
+        self.origin = Some(origin);
+        self.origin_count = self.origin_count.wrapping_add(1);
+        true
+    }
+
+    /// Its value moved: its provenance, read for the value before, goes, and is to be asked
+    /// again. Whether it held one.
+    pub(crate) fn forget_origin(&mut self) -> bool {
+        self.origin_asked = false;
+        let held = self.origin.take().is_some();
+        if held {
+            self.origin_count = self.origin_count.wrapping_add(1);
+        }
+        held
+    }
+
+    /// How many times its provenance changed: a bubble composed for one count is not composed
+    /// again for it.
+    pub(crate) fn origin_count(&self) -> u32 {
+        self.origin_count
     }
 
     /// The last number the window wrote of it becomes `asked`: what its note says of a value a

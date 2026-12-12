@@ -1232,13 +1232,7 @@ impl EngineSettings {
     /// What would give the value of `key` if the level that gives it went, and that value, once
     /// read ([`Self::ask_origin`]).
     pub(crate) fn would_return(&self, key: SettingKey) -> Option<(&str, &str)> {
-        let back = self
-            .line(key)?
-            .live
-            .origin
-            .as_ref()?
-            .would_return
-            .as_ref()?;
+        let back = self.line(key)?.live.origin()?.would_return.as_ref()?;
         Some((&back.position, &back.value))
     }
 
@@ -1251,7 +1245,13 @@ impl EngineSettings {
     /// of the device on it.
     pub(crate) fn origin(&self, key: SettingKey) -> Option<(&Origin, Option<&Limit>)> {
         let live = &self.line(key)?.live;
-        Some((live.origin.as_ref()?, live.limit.as_ref()))
+        Some((live.origin()?, live.limit.as_ref()))
+    }
+
+    /// How many times the provenance of `key` changed (read, or gone with its value): a bubble
+    /// composed for one count is not composed again for it.
+    pub(crate) fn origin_count(&self, key: SettingKey) -> u32 {
+        self.line(key).map_or(0, |line| line.live.origin_count())
     }
 
     /// What the line of `key` says of the state of its value, when the window has no note of its
@@ -1622,7 +1622,7 @@ impl EngineSettings {
     fn forget_said(&mut self, key: SettingKey) {
         self.say(key, None);
         if let Some(line) = self.lines.get_mut(key.index())
-            && line.live.origin.take().is_some()
+            && line.live.forget_origin()
         {
             self.version += 1;
         }
@@ -1726,8 +1726,15 @@ impl EngineSettings {
     /// (`setting.source.list`): what its button that takes a value back says, once answered.
     pub(crate) fn ask_origin(&mut self, name: &str) -> Result<(), Refusal> {
         let key = self.key(name).ok_or(Refusal::Unknown)?;
-        let args = serde_json::json!({ "name": name }).to_string();
-        self.call("setting.source.list", args, Asked::Origin(key, None));
+        // Asked once: neither while a question is in flight nor once it is read for this value.
+        let ask = self
+            .lines
+            .get_mut(key.index())
+            .is_some_and(|line| line.live.ask_origin());
+        if ask {
+            let args = serde_json::json!({ "name": name }).to_string();
+            self.call("setting.source.list", args, Asked::Origin(key, None));
+        }
         Ok(())
     }
 
@@ -1777,13 +1784,19 @@ impl EngineSettings {
         let trial = matches!(step, Step::Write(Level::Trial, _));
         self.call(command, args, Asked::Write(key, trial));
         // The value the window asked: what a limit of the device brought within it was. A scalar,
-        // kept with no allocation.
-        if let Step::Write(
-            _,
-            value @ (SettingValue::Signed(_) | SettingValue::Unsigned(_) | SettingValue::Float(_)),
-        ) = step
-            && let Some(line) = self.lines.get_mut(key.index())
-            && line.live.set_asked(Some(value.clone()), &line.declared)
+        // kept with no allocation; none once a value is taken back, or for a value that is no
+        // number.
+        let asked = match step {
+            Step::Write(
+                _,
+                value @ (SettingValue::Signed(_)
+                | SettingValue::Unsigned(_)
+                | SettingValue::Float(_)),
+            ) => Some(value.clone()),
+            _ => None,
+        };
+        if let Some(line) = self.lines.get_mut(key.index())
+            && line.live.set_asked(asked, &line.declared)
         {
             self.version += 1;
         }
@@ -1958,6 +1971,10 @@ impl EngineSettings {
             if line.trial_version == Some(event.version) {
                 line.other_wrote = true;
             }
+            // Another writer's: what the window asked is no longer the value of a limit.
+            if !own && line.live.set_asked(None, &line.declared) {
+                self.version += 1;
+            }
             if !self.reread.contains(&key) {
                 self.reread.push(key);
             }
@@ -1995,7 +2012,7 @@ impl EngineSettings {
                     line.changed = changed;
                     line.given = Given::of(source);
                     // Its provenance was read for the value before.
-                    line.live.origin = None;
+                    line.live.forget_origin();
                     self.version += 1;
                 }
                 // The target chosen in the window gives way to a newer one of the host, once read.
@@ -2089,7 +2106,14 @@ impl EngineSettings {
             Asked::Foresee(key, level, generation) => {
                 self.foreseen(key, (level, generation), envelope);
             }
-            Asked::Origin(key, masked) => self.originated(key, masked, envelope),
+            Asked::Origin(key, masked) => {
+                if masked.is_none()
+                    && let Some(line) = self.lines.get_mut(key.index())
+                {
+                    line.live.origin_answered();
+                }
+                self.originated(key, masked, envelope);
+            }
             Asked::Pending => {
                 if let Some(pending) = envelope.result_as::<PendingResult>() {
                     self.take_pending(pending);
@@ -2270,8 +2294,7 @@ impl EngineSettings {
                 let origin = Origin::of(row);
                 if let Some(line) = self.lines.get_mut(key.index()) {
                     let moved = line.live.take_state(&row.state, &line.declared);
-                    if moved || line.live.origin.as_ref() != Some(&origin) {
-                        line.live.origin = Some(origin);
+                    if line.live.set_origin(origin) || moved {
                         self.version += 1;
                     }
                 }
@@ -2683,7 +2706,7 @@ fn show(line: &mut Line, text: &str, source: &str) -> bool {
     let other = line.value != value || !same_given;
     // Its provenance was read for the value before.
     if other {
-        line.live.origin = None;
+        line.live.forget_origin();
     }
     let moved = other || line.changed != changed;
     line.value = value;
@@ -4531,6 +4554,57 @@ mod tests {
         let teammate = event_of(&settings, VERSIONED, (13, OTHER_CALL), 16);
         settings.changed_by(&teammate, false);
         assert_eq!(asked(&settings), None);
+    }
+
+    /// The provenance of a line is asked once: not again while its question is in flight, nor
+    /// once it is read for this value; asked again once the value moves. Fault caught: a
+    /// provenance asked again at each reading of the values while the pointer rests.
+    #[test]
+    fn a_provenance_is_asked_once_until_its_value_moves() {
+        let (_turn, mut settings, _link, key) = versioned_line();
+        let asked = |settings: &EngineSettings| {
+            settings
+                .outbox
+                .iter()
+                .filter(|(name, ..)| *name == "setting.source.list")
+                .count()
+        };
+        assert_eq!(settings.ask_origin(VERSIONED), Ok(()));
+        assert_eq!(settings.ask_origin(VERSIONED), Ok(()));
+        assert_eq!(asked(&settings), 1, "one question in flight");
+        // Answered, then the value moves: asked again.
+        if let Some(line) = settings.lines.get_mut(key.index()) {
+            line.live.origin_answered();
+        }
+        let moved = event_of(&settings, VERSIONED, (40, OTHER_CALL), 640);
+        settings.changed_by(&moved, false);
+        assert_eq!(settings.ask_origin(VERSIONED), Ok(()));
+        assert_eq!(asked(&settings), 2);
+    }
+
+    /// What the window asked is forgotten once a value of another writer comes in the same pass as
+    /// the window's, and once the window takes the value back. Fault caught: « Asked 64 » under a
+    /// value another writer gave in the same pass, or after the value was taken back.
+    #[test]
+    fn what_the_window_asked_goes_with_another_writer_of_the_same_pass_and_a_return() {
+        let (_turn, mut settings, _link, key) = versioned_line();
+        let asked =
+            |settings: &EngineSettings| settings.line(key).and_then(|line| line.live.asked.clone());
+        settings.send(key, &Step::Write(Level::Trial, SettingValue::Unsigned(64)));
+        settings.take_answered(
+            key,
+            &clamped_state(VERSIONED, "16"),
+            (Some(21), WINDOW_CALL),
+            true,
+        );
+        assert_eq!(asked(&settings), Some(SettingValue::Unsigned(64)));
+        let same_pass = event_of(&settings, VERSIONED, (21, OTHER_CALL), 16);
+        settings.changed_by(&same_pass, false);
+        assert_eq!(asked(&settings), None, "another writer of the same pass");
+        settings.send(key, &Step::Write(Level::Trial, SettingValue::Unsigned(64)));
+        assert_eq!(asked(&settings), Some(SettingValue::Unsigned(64)));
+        settings.send(key, &Step::Clear(Level::Trial));
+        assert_eq!(asked(&settings), None, "taken back");
     }
 
     /// The values that wait for a reload are taken from each reading of `setting.pending.list`: a
