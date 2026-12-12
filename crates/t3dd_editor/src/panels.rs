@@ -76,7 +76,44 @@ pub(crate) struct FieldValues {
     pub(crate) libraries: [LibraryChoice; LIBRARY_PLACES],
     /// The words of each field of a form validated: its form, its field, its words.
     pub(crate) forms: Vec<(u8, usize, String)>,
-    pub(crate) held_axes: Vec<(t3dd_ecs::EntityHandle, [bool; crate::numbers::AXES])>,
+    pub(crate) held_axes: HeldAxes,
+}
+
+/// The axes held by entity, as kept and as shown ([`FieldValues::held_axes`]).
+pub(crate) type HeldAxes = Vec<(t3dd_ecs::EntityHandle, [bool; crate::numbers::AXES])>;
+
+/// Holds the axis `axis` of `entity` in `held`, or lets it go (`on`): **the one writing** of an
+/// axis held, of what is kept and of what the properties show at once.
+pub(crate) fn hold_axis(
+    held: &mut HeldAxes,
+    (entity, axis): (t3dd_ecs::EntityHandle, usize),
+    on: bool,
+) {
+    let place = held
+        .iter()
+        .position(|(known, _)| *known == entity)
+        .unwrap_or_else(|| {
+            held.push((entity, [false; crate::numbers::AXES]));
+            held.len() - 1
+        });
+    if let Some(axis) = held.get_mut(place).and_then(|(_, axes)| axes.get_mut(axis)) {
+        *axis = on;
+    }
+}
+
+/// The axes held follow their entities: each entity named again by `renamed` (a world made again
+/// carries it over with a new handle), or forgotten when it names none (removed).
+pub(crate) fn carry_axes(
+    held: &mut HeldAxes,
+    renamed: impl Fn(t3dd_ecs::EntityHandle) -> Option<t3dd_ecs::EntityHandle>,
+) {
+    held.retain_mut(|(entity, _)| match renamed(*entity) {
+        Some(now) => {
+            *entity = now;
+            true
+        }
+        None => false,
+    });
 }
 
 /// Fixed (structure): the places a library is shown at.
@@ -240,15 +277,7 @@ impl FieldValues {
                 }
                 let held = words.parse::<bool>().map_err(|_| FieldRefusal::Unfit)?;
                 let entity = entity.ok_or(FieldRefusal::NoEntity)?;
-                let kept = &mut self.held_axes;
-                let place = kept
-                    .iter()
-                    .position(|(known, _)| *known == entity)
-                    .unwrap_or_else(|| {
-                        kept.push((entity, [false; crate::numbers::AXES]));
-                        kept.len() - 1
-                    });
-                kept[place].1[axis] = held;
+                hold_axis(&mut self.held_axes, (entity, axis), held);
             }
             _ => return Err(FieldRefusal::Unknown),
         }

@@ -361,7 +361,8 @@ impl Chart {
             low_zone: v.low_zone,
             columns_padding: v.columns_padding,
             column_least: v.column_least,
-            column_most: v.column_most,
+            // Never under the least: a handle always has a width to set.
+            column_most: v.column_most.max(v.column_least),
             right_split: v.right_split,
             left_split: v.left_split,
             rail_drag_start: v.rail_drag_start,

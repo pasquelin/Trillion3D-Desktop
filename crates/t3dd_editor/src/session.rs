@@ -457,6 +457,43 @@ pub(crate) struct SettingsView {
 /// never applied; it is no choice of the person.
 pub(crate) const PROJECTS_READ_MOST: usize = 8;
 
+/// Fixed (structure): the file the projects opened are kept in from one opening of the editor to
+/// the next, where the person's preferences lie, beside the layout and the shortcuts.
+pub(crate) const RECENT_PROJECTS_FILE: &str = "recent-projects.txt";
+
+/// Fixed (structure): the first line of the file of the projects opened: what it is and its
+/// version.
+const RECENT_PROJECTS_HEAD: &str = "trillion3d-editor-recent-projects 1";
+
+/// The words of the file of the projects opened `projects`, the most recent first: its head, then
+/// a folder a line.
+pub(crate) fn recent_projects_written(projects: &[String]) -> String {
+    let mut out = String::from(RECENT_PROJECTS_HEAD);
+    for folder in projects {
+        out.push('\n');
+        out.push_str(folder);
+    }
+    out.push('\n');
+    out
+}
+
+/// The projects opened the file `text` keeps, the most recent first, the first `most`
+/// (`editor.recent_projects_most`): or what is wrong with it (another head, an empty line).
+pub(crate) fn recent_projects_read(text: &str, most: usize) -> Result<Vec<String>, String> {
+    let mut lines = text.lines();
+    if lines.next() != Some(RECENT_PROJECTS_HEAD) {
+        return Err(format!("its first line is not « {RECENT_PROJECTS_HEAD} »"));
+    }
+    let mut projects = Vec::new();
+    for line in lines.take(most) {
+        if line.trim().is_empty() {
+            return Err("a line names no folder".to_owned());
+        }
+        projects.push(line.to_owned());
+    }
+    Ok(projects)
+}
+
 /// Fixed (structure): the places that scroll, kept: each panel, then the column of the folders of
 /// the file browser, then the library of the welcome.
 pub(crate) const SCROLL_PLACES: usize = PANEL_COUNT + 2;
@@ -630,7 +667,9 @@ impl Editor {
     /// person kept changes, so no command plays it.
     pub(crate) fn carry_chosen(&mut self, renamed: impl Fn(EntityHandle) -> Option<EntityHandle>) {
         let kept = self.write();
-        kept.chosen = kept.chosen.and_then(renamed);
+        kept.chosen = kept.chosen.and_then(&renamed);
+        // The axes held by entity follow them too; one no longer there is forgotten.
+        crate::panels::carry_axes(&mut kept.fields.held_axes, renamed);
     }
 
     /// Whether `panel` is open.
@@ -1204,6 +1243,28 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::{PanelId, PanelZone, WindowKind};
+
+    /// The projects opened are kept from one opening to the next: written, they read back in their
+    /// order, the first `editor.recent_projects_most` of them; a file of another head is refused.
+    #[test]
+    fn the_recent_projects_read_back_as_they_were_written() {
+        let projects = ["/work/Castle".to_owned(), "/work/Forest Hut".to_owned()];
+        let words = super::recent_projects_written(&projects);
+        assert_eq!(
+            super::recent_projects_read(&words, 16),
+            Ok(projects.to_vec())
+        );
+        assert_eq!(
+            super::recent_projects_read(&words, 1),
+            Ok(vec![projects[0].clone()]),
+            "the most kept"
+        );
+        assert_eq!(
+            super::recent_projects_read(&super::recent_projects_written(&[]), 4),
+            Ok(Vec::new())
+        );
+        assert!(super::recent_projects_read("another file\n/work/Castle\n", 16).is_err());
+    }
 
     /// A place is read from the rank of declaration: each list keeps that order.
     #[test]

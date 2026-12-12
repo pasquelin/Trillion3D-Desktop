@@ -201,6 +201,10 @@ struct Hover {
     rect: Rect,
 }
 
+/// Fixed (structure): the categories whose fold a host keeps, a bit each of a word
+/// ([`Shelves::folded`]): those past it are never said folded.
+const FOLDS_KEPT: usize = u32::BITS as usize;
+
 /// The state of a panel of categories, kept by the caller.
 #[derive(Clone, Debug)]
 pub struct Shelves {
@@ -422,13 +426,13 @@ impl Shelves {
         self.heads.len()
     }
 
-    /// The categories folded, a bit each, the first category's the lowest (a category past the
-    /// bits of the word is never said folded): what the host keeps of them.
+    /// The categories folded, a bit each, the first category's the lowest (a category past
+    /// [`FOLDS_KEPT`] is never said folded): what the host keeps of them.
     pub fn folded(&self) -> u32 {
         self.heads
             .iter()
             .enumerate()
-            .take(u32::BITS as usize)
+            .take(FOLDS_KEPT)
             .filter(|(_, head)| !head.open)
             .fold(0, |folded, (category, _)| folded | 1 << category)
     }

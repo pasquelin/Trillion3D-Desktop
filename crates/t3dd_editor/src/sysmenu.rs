@@ -110,7 +110,8 @@ impl Shown {
     }
 }
 
-/// The bar of menus of the system, its rows that tick, and File › Recent documents.
+/// The bar of menus of the system, its rows that tick, File › Recent documents and File › Recent
+/// projects.
 pub(crate) struct SystemMenu {
     /// Kept alive while the bar shows it.
     _bar: Menu,
@@ -134,6 +135,17 @@ pub(crate) struct SystemMenu {
     scale: f64,
     /// File › Recent documents, once built.
     recent: Option<RecentMenu>,
+    /// File › Recent projects, once built.
+    projects: Option<ProjectsMenu>,
+}
+
+/// File › Recent projects in the bar: its submenu, the place of its row in the table (its menu,
+/// its row), and the folders it lists, the most recent first: its rows are written again only
+/// when what is kept of them changes.
+struct ProjectsMenu {
+    submenu: Submenu,
+    at: (usize, usize),
+    shown: Vec<String>,
 }
 
 /// File › Recent documents in the bar: its submenu, the place of its row in the table (its menu,
@@ -150,7 +162,7 @@ struct RecentMenu {
 #[derive(Debug, PartialEq)]
 struct RecentRow {
     id: String,
-    words: &'static str,
+    words: String,
     kind: Option<(Icon, Pixel)>,
 }
 
@@ -165,18 +177,48 @@ fn recent_rows(at: (usize, usize), recent: &[usize], language: Language) -> Vec<
             let tile = document_tile(*document)?;
             Some(RecentRow {
                 id: id_of(at.0, at.1, Some(*document)),
-                words: tile.title,
+                words: tile.title.to_owned(),
                 kind: Some(tile.kind),
             })
         })
         .collect();
+    none_row(&mut rows, at, Label::RecentNone.text(language));
+    rows
+}
+
+/// With no row in `rows`, one greyed row at `at` that says so in `words`: the one writing of a
+/// list of recent rows left empty.
+fn none_row(rows: &mut Vec<RecentRow>, at: (usize, usize), words: &str) {
     if rows.is_empty() {
         rows.push(RecentRow {
             id: format!("{}.none", id_of(at.0, at.1, None)),
-            words: Label::RecentNone.text(language),
+            words: words.to_owned(),
             kind: None,
         });
     }
+}
+
+/// The rows of File › Recent projects at `at` (its menu, its row), in `language`, for the folders
+/// `projects`, the most recent first: a row each, named by the name of its folder, its identity
+/// naming its rank; or, with none, one greyed row that says so.
+fn project_rows(at: (usize, usize), projects: &[String], language: Language) -> Vec<RecentRow> {
+    let mut rows: Vec<RecentRow> = projects
+        .iter()
+        .enumerate()
+        .map(|(rank, folder)| {
+            let path = std::path::Path::new(folder);
+            let name = path.file_name().map_or_else(
+                || folder.clone(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            RecentRow {
+                id: id_of(at.0, at.1, Some(rank)),
+                words: name,
+                kind: Some((Icon::Folder, theme::chart().muted)),
+            }
+        })
+        .collect();
+    none_row(&mut rows, at, Label::RecentProjectsNone.text(language));
     rows
 }
 
@@ -196,10 +238,14 @@ fn fill_recent(submenu: &Submenu, rows: &[RecentRow], scale: f64) -> Result<(), 
             Some(kind) => {
                 let (pixels, side) = picture_pixels(kind, scale);
                 let picture = muda::Icon::from_rgba(pixels, side, side).ok();
-                let item = IconMenuItem::with_id(row.id.as_str(), row.words, true, picture, None);
+                let words = row.words.as_str();
+                let item = IconMenuItem::with_id(row.id.as_str(), words, true, picture, None);
                 submenu.append(&item)?;
             }
-            None => submenu.append(&MenuItem::with_id(row.id.as_str(), row.words, false, None))?,
+            None => {
+                let item = MenuItem::with_id(row.id.as_str(), row.words.as_str(), false, None);
+                submenu.append(&item)?;
+            }
         }
     }
     Ok(())
@@ -214,6 +260,17 @@ pub(crate) fn recent_of(event: &MenuEvent) -> Option<usize> {
     let document: usize = parts.next()?.parse().ok()?;
     let line = MENUS.get(menu)?.1.get(row)?;
     (line.row == Row::Recent && document < DOCUMENT_COUNT).then_some(document)
+}
+
+/// The rank among the projects kept a row of File › Recent projects clicked names, if `event`
+/// names one: the folder kept at that rank opens again.
+pub(crate) fn recent_project_of(event: &MenuEvent) -> Option<usize> {
+    let mut parts = event.id.0.split('.');
+    let menu: usize = parts.next()?.parse().ok()?;
+    let row: usize = parts.next()?.parse().ok()?;
+    let rank: usize = parts.next()?.parse().ok()?;
+    let line = MENUS.get(menu)?.1.get(row)?;
+    (line.row == Row::RecentProjects).then_some(rank)
 }
 
 /// Whether the row `line` has anything to do as `editor` stands: a row that plays an action while
@@ -389,6 +446,7 @@ struct Kept {
     played: Vec<Played>,
     fixed: Vec<Fixed>,
     recent: Option<RecentMenu>,
+    projects: Option<ProjectsMenu>,
 }
 
 impl Kept {
@@ -459,6 +517,19 @@ fn item_of(
             });
             return Ok(Box::new(hung));
         }
+        // The projects opened, the most recent first, by the names of their folders.
+        Row::RecentProjects => {
+            let hung = Submenu::new(words, true);
+            let projects = &editor.kept().recent_projects;
+            let rows = project_rows((menu, row), projects, language);
+            fill_recent(&hung, &rows, state.scale)?;
+            kept.projects = Some(ProjectsMenu {
+                submenu: hung.clone(),
+                at: (menu, row),
+                shown: projects.clone(),
+            });
+            return Ok(Box::new(hung));
+        }
         _ => {
             let enabled = has_work(line, editor);
             let (item, keyed): (Box<dyn IsMenuItem>, RowItem) = match line.row.ticked(editor) {
@@ -512,6 +583,7 @@ impl SystemMenu {
             shortcuts: state.shortcuts.version(),
             scale: state.scale,
             recent: kept.recent,
+            projects: kept.projects,
         })
     }
 
@@ -574,6 +646,17 @@ impl SystemMenu {
                 eprintln!("t3dd-editor: the recent documents of the bar of menus: {error}");
             }
             menu.shown = now;
+        }
+        let projects = &editor.kept().recent_projects;
+        if let Some(menu) = self.projects.as_mut()
+            && menu.shown != *projects
+        {
+            while menu.submenu.remove_at(0).is_some() {}
+            let rows = project_rows(menu.at, projects, self.language);
+            if let Err(error) = fill_recent(&menu.submenu, &rows, self.scale) {
+                eprintln!("t3dd-editor: the recent projects of the bar of menus: {error}");
+            }
+            menu.shown.clone_from(projects);
         }
         for (line, check, shown) in &mut self.ticks {
             let ticked = line.row.ticked(editor);
@@ -645,7 +728,8 @@ mod tests {
             "  Avatar (grey)",
             "  Script (grey)",
             "—",
-            "Ouvrir un projet… (grey) [Meta+KeyO]",
+            "Ouvrir un projet… [Meta+KeyO]",
+            "Projets récents",
             "Ouvrir un dossier du disque… (grey)",
             "Documents récents",
             "Importer un projet (.zip)… (grey)",
@@ -1265,6 +1349,42 @@ mod tests {
         );
     }
 
+    /// File › Recent projects lists the projects opened, the most recent first, by the names of
+    /// their folders; a click on one names its rank among the projects kept; none says so.
+    #[test]
+    fn the_recent_projects_of_the_file_menu_name_their_folders_and_none_says_so() {
+        let Some(at) = MENUS[1]
+            .1
+            .iter()
+            .position(|line| line.row == Row::RecentProjects)
+        else {
+            panic!("File lists its recent projects");
+        };
+        let projects = ["/work/Castle".to_owned(), "/work/Forest".to_owned()];
+        let rows = project_rows((1, at), &projects, Language::French);
+        let words: Vec<&str> = rows.iter().map(|row| row.words.as_str()).collect();
+        assert_eq!(words, ["Castle", "Forest"], "by the names of their folders");
+        let opened = |row: &RecentRow| {
+            recent_project_of(&MenuEvent {
+                id: muda::MenuId(row.id.clone()),
+            })
+        };
+        assert_eq!(
+            rows.iter().map(opened).collect::<Vec<_>>(),
+            [Some(0), Some(1)],
+            "each by its rank among the projects kept"
+        );
+        let none = project_rows((1, at), &[], Language::French);
+        assert_eq!(none.len(), 1);
+        assert_eq!(none[0].words, "Aucun projet récent");
+        assert_eq!(opened(&none[0]), None);
+        // A row of File › Recent documents names no project.
+        let document = MenuEvent {
+            id: muda::MenuId(id_of(1, at - 1, Some(0))),
+        };
+        assert_eq!(recent_project_of(&document), None);
+    }
+
     /// File › Recent documents lists the documents opened last, the most recent first, each with
     /// the glyph and the tint of its kind, its row naming its document, which a click on it opens
     /// again; with none, one greyed row says so and opens nothing.
@@ -1276,7 +1396,7 @@ mod tests {
         let rows = recent_rows((1, at), &[1, 0], Language::French);
         let seen = rows
             .iter()
-            .map(|row| (row.words, row.kind))
+            .map(|row| (row.words.as_str(), row.kind))
             .collect::<Vec<_>>();
         assert_eq!(
             seen,
@@ -1297,7 +1417,7 @@ mod tests {
         let none = recent_rows((1, at), &[], Language::French);
         assert_eq!(none.len(), 1);
         assert_eq!(
-            (none[0].words, none[0].kind),
+            (none[0].words.as_str(), none[0].kind),
             ("Aucun document récent", None)
         );
         assert_eq!(opened(&none[0]), None);

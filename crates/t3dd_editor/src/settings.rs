@@ -1189,8 +1189,9 @@ pub(crate) struct ChartValues {
               scope = user, sources = "user, session", writer = player)]
     pub(crate) column_least: f64,
     /// Most width of a column, and most height of the low band, that a handle between two zones
-    /// sets (`editor.layout.size.set`): past it, no screen shows the zones beside it.
-    #[reflect(range(0.0..=65536.0), unit = "count(points)", editor(title = "Most width of a column", category = "appearance"))]
+    /// sets (`editor.layout.size.set`): past it, no screen shows the zones beside it. Read never
+    /// under `editor.chart.column_least`.
+    #[reflect(range(0.0..=65536.0), unit = "count(points)", editor(title = "Most width of a column or height of the low band", category = "appearance"))]
     #[setting(default = 8192.0, machine = none, origin = "reasoning: twice the widest screen in points read today (4096); a column wider leaves no room for the document on any",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) column_most: f64,

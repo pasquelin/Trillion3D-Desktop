@@ -1,6 +1,6 @@
 //! What the editor asks the system to show (DEC-275, line 1): a question to confirm or cancel is
-//! an alert of the system, attached to the window that asks (a sheet, on macOS); a folder to open
-//! is the system's box. Each is shown at once and answers later: nothing waits for it, the images
+//! an alert of the system, attached to the window that asks (a sheet, on macOS); a file or a
+//! folder to open is the system's box. Each is shown at once and answers later: nothing waits for it, the images
 //! go on, the loop reads the answer at each of its turns ([`Pending::answer`]). While a question
 //! is open, the system keeps the input of the window it is attached to.
 //!
@@ -92,6 +92,18 @@ pub(crate) fn files(parent: &Window, title: &str) -> Pending<Option<Vec<PathBuf>
     let shown = dialog.pick_files();
     Pending(Box::pin(async move {
         shown.await.map(|all| all.iter().map(path).collect())
+    }))
+}
+
+/// Shows the system's box to choose a folder, attached to `parent`, titled `title`: the folder
+/// of a project to open. Answers the folder chosen, or `None` when it was cancelled.
+pub(crate) fn folder(parent: &Window, title: &str) -> Pending<Option<PathBuf>> {
+    let shown = AsyncFileDialog::new()
+        .set_title(title)
+        .set_parent(parent)
+        .pick_folder();
+    Pending(Box::pin(async move {
+        shown.await.map(|chosen| chosen.path().to_path_buf())
     }))
 }
 

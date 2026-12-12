@@ -40,6 +40,12 @@ pub(crate) enum Row {
     /// opened last, the most recent first, which no table lists (`crate::sysmenu`); a click on
     /// one opens it again.
     Recent,
+    /// Asks the system's box for the folder of a project, opened by `editor.project.open`.
+    OpenProject,
+    /// File › Recent projects: a row whose rows hang to its right, the projects opened, the most
+    /// recent first (`editor.recent_projects_most` of them, kept from one opening to the next); a
+    /// click on one opens it again by `editor.project.open`.
+    RecentProjects,
 }
 
 /// A row of a menu: what it does, its words and its keys, as the editor of the style has them.
@@ -199,7 +205,8 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             inert(Label::ProjectNew, "Alt+Meta+KeyN"),
             sub(Label::MenuNewFile, NEW_FILE),
             RULE,
-            inert(Label::OpenProject, "Meta+KeyO"),
+            does(Row::OpenProject, Label::OpenProject, "Meta+KeyO"),
+            does(Row::RecentProjects, Label::RecentProjects, ""),
             inert(Label::ProjectOpenFolder, ""),
             // After the rows that open, as the web editor sets it.
             does(Row::Recent, Label::HomeRecent, ""),
@@ -367,7 +374,9 @@ impl Row {
             | Self::Heading
             | Self::Separator
             | Self::Sub(_)
-            | Self::Recent => None,
+            | Self::Recent
+            | Self::OpenProject
+            | Self::RecentProjects => None,
         }
     }
 
@@ -424,10 +433,14 @@ const PROJECT_LINES: usize = 7;
 /// Fixed (structure): the line of the menu of the chooser of the project that makes one.
 const PROJECT_CREATE_LINE: usize = 4;
 
+/// Fixed (structure): the line of the menu of the chooser of the project that opens one, by the
+/// system's box of folders.
+pub(crate) const PROJECT_OPEN_LINE: usize = 5;
+
 /// The lines of the menu of the chooser of the project, as the web editor's: the project open
-/// (`project`, ticked); closing it, between two rules; making one, opening one, the list of them
-/// all. What the engine does not do yet is greyed: it opens no other project, so no recent one is
-/// listed either.
+/// (`project`, ticked); closing it, between two rules; making one, opening one (the system's box
+/// of folders, then `editor.project.open`), the list of them all. What the engine does not do yet
+/// is greyed. The projects opened before are listed in File › Recent projects.
 pub(crate) fn project_lines(language: Language, project: &str) -> [MenuEntry<'_>; PROJECT_LINES] {
     let item = |label: Label, icon: Icon, disabled: bool| {
         MenuEntry::Item(MenuItem {
@@ -447,8 +460,7 @@ pub(crate) fn project_lines(language: Language, project: &str) -> [MenuEntry<'_>
         item(Label::ProjectCloseOpen, Icon::FolderRemove, true),
         MenuEntry::Separator,
         item(Label::ProjectCreate, Icon::FolderPlus, false),
-        // The engine opens no other project yet.
-        item(Label::ProjectOpen, Icon::FolderOpen, true),
+        item(Label::ProjectOpen, Icon::FolderOpen, false),
         // No window lists the projects yet.
         item(Label::ProjectManage, Icon::FolderStack, true),
     ]
@@ -1751,8 +1763,8 @@ mod tests {
     #[test]
     fn the_menu_of_the_project_lists_the_projects_then_closing_then_making_opening_and_managing() {
         // As the web editor's: the projects (the one open ticked), a rule, close the project, a
-        // rule, make one, open one, manage them; each line with its glyph, no heading. The engine
-        // opens no other project yet: opening one is greyed, and no recent one is listed.
+        // rule, make one, open one (the system's box of folders), manage them; each line with its
+        // glyph, no heading. The projects opened before are in File › Recent projects.
         let lines = project_lines(Language::French, "sample-project");
         // A line: its words, its glyph, its tick, whether it is greyed; none for a rule.
         type Seen<'a> = Option<(&'a str, Option<Icon>, Option<bool>, bool)>;
@@ -1776,13 +1788,14 @@ mod tests {
                 Some(("Fermer le projet", Some(Icon::FolderRemove), None, true)),
                 None,
                 Some(("Créer un projet", Some(Icon::FolderPlus), None, false)),
-                Some(("Ouvrir un projet", Some(Icon::FolderOpen), None, true)),
+                Some(("Ouvrir un projet", Some(Icon::FolderOpen), None, false)),
                 Some(("Gérer les projets…", Some(Icon::FolderStack), None, true)),
             ]
         );
         let new = Some(Action::Window(WindowKind::NewDocument, true));
         assert_eq!(project_action(4), new);
-        for line in [0, 2, 5, 6] {
+        // Opening one asks the system's box, no command yet: the window plays it.
+        for line in [0, 2, PROJECT_OPEN_LINE, 6] {
             assert_eq!(project_action(line), None, "the line {line}");
         }
     }
@@ -1882,6 +1895,8 @@ mod tests {
                             | Row::Separator
                             | Row::Sub(_)
                             | Row::Recent
+                            | Row::OpenProject
+                            | Row::RecentProjects
                     ),
                     "the row {place} of the menu {menu} plays nothing"
                 );

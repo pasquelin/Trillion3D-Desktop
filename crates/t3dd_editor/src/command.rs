@@ -304,11 +304,13 @@ pub struct TabArgs {
     pub tab: u32,
 }
 
-/// The last place that folds: past the panels, the welcome ([`crate::panels::FOLD_PLACES`]).
+/// Fixed (structure): the last place that folds: past the panels, the welcome
+/// ([`crate::panels::FOLD_PLACES`]).
 const LAST_FOLD_PLACE: u64 = crate::panels::FOLD_PLACES as u64 - 1;
 
-/// The last section of a place that folds: a bit each in the mask of its place
-/// ([`crate::panels::Folds::folded_at`]).
+/// Fixed (structure): the last section of a place that folds: a bit each in the word of its place
+/// ([`crate::panels::Folds::folded_at`]); a section past it is refused at once, by the bounds of
+/// the arguments of `editor.fold.set`.
 const LAST_FOLD_SECTION: u64 = u32::BITS as u64 - 1;
 
 /// A section of a place that folds, by their numbers (a panel, by its number; past the panels,
@@ -1237,6 +1239,17 @@ pub mod commands {
         nothing(args)
     }
 
+    /// What is kept of `entity`, removed, is forgotten: chosen no more, its axes held let go.
+    fn forget_entity(editor: &mut crate::session::Editor, entity: EntityHandle) {
+        let kept = editor.kept_mut(writ());
+        if kept.chosen == Some(entity) {
+            kept.chosen = None;
+        }
+        crate::panels::carry_axes(&mut kept.fields.held_axes, |held| {
+            (held != entity).then_some(held)
+        });
+    }
+
     /// Remove the entity chosen.
     #[command(name = "editor.entity.remove", effect = control,
               errors(codes::MAKING, codes::NONE_CHOSEN, codes::GONE),
@@ -1258,7 +1271,7 @@ pub mod commands {
             .flatten()
             .ok_or_else(entity_gone)?;
         session.editor.history.record(Edit::Removed(values, entity));
-        session.editor.kept_mut(writ()).chosen = None;
+        forget_entity(&mut session.editor, entity);
         Ok(NoResult::default())
     }
     #[plan]
@@ -1876,8 +1889,8 @@ pub mod commands {
         args: &FoldArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
+        let place = fold_place(args)?;
         let folds = &mut session(ctx)?.editor.kept_mut(writ()).folds;
-        let place = usize::try_from(args.panel).unwrap_or(usize::MAX);
         if !folds.set(place, args.section, args.open) {
             return Err(unknown("place that folds", args.panel));
         }
@@ -1885,6 +1898,19 @@ pub mod commands {
     }
     #[plan]
     fn fold_set_plan(args: &FoldArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        fold_place(args)?;
+        let what = if args.open { "opens" } else { "folds" };
+        Ok(plan_of(format!(
+            "the section {section} of the place {panel} {what}",
+            section = args.section,
+            panel = args.panel
+        )))
+    }
+
+    /// The place `args` folds, among the places that fold: the one check of the call and of its
+    /// plan; refused (`editor.unknown`) for no such place. A section past the bits of a word is
+    /// refused at once by the bounds of the arguments (`LAST_FOLD_SECTION`).
+    fn fold_place(args: &FoldArgs) -> Result<usize, CommandError> {
         let place = usize::try_from(args.panel).unwrap_or(usize::MAX);
         if crate::panels::Folds::OPENING
             .open_at(place, args.section)
@@ -1892,12 +1918,7 @@ pub mod commands {
         {
             return Err(unknown("place that folds", args.panel));
         }
-        let what = if args.open { "opens" } else { "folds" };
-        Ok(plan_of(format!(
-            "the section {section} of the place {panel} {what}",
-            section = args.section,
-            panel = args.panel
-        )))
+        Ok(place)
     }
 
     /// Keep a line of a list of the row bar over the view.
@@ -2071,7 +2092,7 @@ pub mod commands {
     /// or `false`, for the entity named). The panels show it at the image. Data of example until
     /// the engine has them; never undone.
     #[command(name = "editor.field.set", effect = control, errors(codes::UNKNOWN_NAME, codes::SETTING_REFUSED, codes::GONE),
-              example(args = r#"{"field": "generation.family", "value": "1"}"#))]
+              example(args = r#"{"field": "list.generation.family", "value": "1"}"#))]
     pub(crate) fn field_set(
         args: &FieldArgs,
         ctx: &mut ControlCtx<'_>,
@@ -2127,7 +2148,7 @@ pub mod commands {
     /// engine starts on it at the next opening of the editor (it is not started again while the
     /// editor runs yet).
     #[command(name = "editor.project.open", effect = control, errors(codes::NO_NAME, codes::NOT_READ),
-              example(args = r#"{"folder": "/Users/me/Games/Castle"}"#))]
+              example(args = r#"{"folder": "Games/Castle"}"#))]
     pub(crate) fn project_open(
         args: &ProjectArgs,
         ctx: &mut ControlCtx<'_>,
@@ -2580,7 +2601,7 @@ pub mod commands {
 
     /// Open the window of settings.
     #[command(name = "editor.settings.open", effect = control, errors(codes::UNKNOWN_NAME),
-              example(args = r#"{"name": "editor.readout.per_image"}"#))]
+              example(args = r#"{"name": "general.autosave"}"#))]
     pub(crate) fn settings_open(
         args: &SettingsOpenArgs,
         ctx: &mut ControlCtx<'_>,
@@ -2739,7 +2760,7 @@ pub mod commands {
     /// by the commands of its host, `setting.set` and `setting.clear`, never by this one, which
     /// refuses its name, and a line that shows a setting is written by the setting's name.
     #[command(name = "editor.sample.set", effect = control, errors = codes::SETTING,
-              example(args = r#"{"name": "general.language", "value": "1"}"#))]
+              example(args = r#"{"name": "general.autosave", "value": "true"}"#))]
     pub(crate) fn sample_set(
         args: &SettingArgs,
         ctx: &mut ControlCtx<'_>,
@@ -2783,7 +2804,7 @@ pub mod commands {
     /// Refused for a setting of the engine (`setting.clear` of its host) and for a line that
     /// shows a setting, as `editor.sample.set`.
     #[command(name = "editor.sample.clear", effect = control, errors = codes::SETTING,
-              example(args = r#"{"name": "general.language"}"#))]
+              example(args = r#"{"name": "general.autosave"}"#))]
     pub(crate) fn sample_reset(
         args: &SettingNameArgs,
         ctx: &mut ControlCtx<'_>,
@@ -2920,9 +2941,7 @@ pub mod commands {
         Ok(match (edit, undo) {
             (Edit::Made(values, entity), true) | (Edit::Removed(values, entity), false) => {
                 swarm.remove(entity).map_err(|_| gone())?;
-                if editor.kept().chosen == Some(entity) {
-                    editor.kept_mut(writ()).chosen = None;
-                }
+                forget_entity(editor, entity);
                 if undo {
                     Edit::Made(values, entity)
                 } else {
@@ -4605,6 +4624,9 @@ pub(crate) enum Source {
     Button,
     Menu,
     Mouse,
+    /// The window itself, with no gesture of the person: what it says once it did a work off the
+    /// images (a folder of a project read).
+    Window,
 }
 
 impl Source {
@@ -4614,6 +4636,7 @@ impl Source {
             Self::Button => Label::ByButton,
             Self::Menu => Label::ByMenu,
             Self::Mouse => Label::ByMouse,
+            Self::Window => Label::ByWindow,
         }
     }
 }
@@ -6815,7 +6838,7 @@ mod tests {
 
     /// The projects opened and the collections are kept within their settings: past
     /// `editor.recent_projects_most`, the oldest project is forgotten; past
-    /// `editor.collections_most`, a collection is refused (`editor.no_name`).
+    /// `editor.collections_most`, a collection is refused (`editor.full`).
     #[test]
     fn the_projects_opened_and_the_collections_are_kept_within_their_most() {
         let (mut host, mut session) = opened();
@@ -6861,6 +6884,48 @@ mod tests {
                 .any(|declared| **declared == codes::FULL)
         );
         assert_eq!(session.editor.kept().collections.len(), most_collections);
+    }
+
+    /// Every example of every command of the editor is accepted, planned then applied: an example
+    /// a terminal copies does what it says. Each is played on a session just opened where what an
+    /// example acts on is there: a swarm of the first size, an entity made and chosen (an edit
+    /// to undo), and that edit undone before a redo.
+    #[test]
+    fn every_example_of_the_commands_of_the_editor_is_accepted() {
+        let mut refused = Vec::new();
+        for decl in commands::SET.commands {
+            for example in decl.examples {
+                let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
+                let undone: &[&str] = if decl.name == "editor.edit.redo" {
+                    &["editor.edit.undo"]
+                } else {
+                    &[]
+                };
+                for name in ["editor.entity.create"].iter().chain(undone) {
+                    assert_eq!(
+                        code_of((&mut host, &mut session), name, "{}"),
+                        None,
+                        "{name}"
+                    );
+                }
+                let planned = dry_code_of((&mut host, &mut session), decl.name, example.args);
+                // Answered at once (a read), or at the boundary.
+                let answered = match host.call_json(decl.name, example.args) {
+                    Some(envelope) => envelope.error_code(),
+                    None => {
+                        host.boundary(&mut session);
+                        match host.answer() {
+                            Some(envelope) => envelope.error_code(),
+                            None => panic!("{} answers", decl.name),
+                        }
+                    }
+                };
+                if (planned, answered) != (None, None) {
+                    refused.push((decl.name, example.args, planned, answered));
+                }
+            }
+        }
+        assert!(refused.is_empty(), "{refused:#?}");
     }
 
     /// The declaration of the command `name`.

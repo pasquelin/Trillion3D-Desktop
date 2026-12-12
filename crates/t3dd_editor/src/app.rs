@@ -1172,10 +1172,14 @@ struct Running {
     /// What the essay of the calls log compares at each image of the self-test: what was kept and
     /// the count of the edits of the world at the image before; the calls applied since; whether
     /// a gesture given up was put back since (the one exception). The copy is made only while the
-    /// self-test runs.
+    /// self-test runs. Only in a build of the self-test (the feature `self-test`).
+    #[cfg(feature = "self-test")]
     kept_before: Option<(crate::session::Kept, u64)>,
+    #[cfg(feature = "self-test")]
     calls_since: u32,
+    #[cfg(feature = "self-test")]
     given_back: bool,
+    #[cfg(feature = "self-test")]
     world_made: bool,
     /// The lines each place that scrolls ([`SCROLL_PLACES`]) was scrolled by a
     /// gesture since the last image, sent as one call an image; and how far each is scrolled as
@@ -1387,6 +1391,10 @@ struct Running {
     /// Whether the box of files of the system is asked, and the box open.
     file_asked: bool,
     picking: Option<Picking>,
+    /// Whether the system's box of the folder of a project is asked, and the box open: one at a
+    /// time.
+    project_asked: bool,
+    project_box: Option<Pending<Option<std::path::PathBuf>>>,
     /// The entity whose colour a field of the properties changes as it goes, and its colour before,
     /// while it does.
     colour_before: Option<(EntityHandle, crate::command::Rgb)>,
@@ -2557,7 +2565,10 @@ impl Running {
     /// which is to be painted).
     fn apply_calls(&mut self) -> u32 {
         let applied = self.host.boundary(&mut self.session);
-        self.calls_since = self.calls_since.saturating_add(applied);
+        #[cfg(feature = "self-test")]
+        {
+            self.calls_since = self.calls_since.saturating_add(applied);
+        }
         if self.host.reads_left() {
             self.woken = true;
         }
@@ -2633,7 +2644,10 @@ impl Running {
             self.pressed_at = None;
         }
         let put_back = given_up.put_back(&mut self.session.swarm);
-        self.given_back |= put_back.iter().any(Option::is_some);
+        #[cfg(feature = "self-test")]
+        {
+            self.given_back |= put_back.iter().any(Option::is_some);
+        }
         if self.focus.is_some_and(given_up_with_edits) {
             self.focus = None;
         }
@@ -3369,6 +3383,7 @@ impl Running {
     /// What the essay of the calls log reads at this image of the self-test ([`KeptSeen`]): what
     /// is kept and the edits of the world compared to the image before, the calls applied and the
     /// gestures put back since; counted afresh from here.
+    #[cfg(feature = "self-test")]
     fn kept_seen(&mut self) -> crate::selftest::KeptSeen {
         let now = (
             self.session.editor.kept().clone(),
@@ -3445,7 +3460,7 @@ impl Running {
                 self.send(
                     command::commands::ProjectOpenCommand::REF.name,
                     Box::new(args),
-                    Source::Mouse,
+                    Source::Window,
                 );
             }
             Err(why) => self.log_project_refused(&why),
@@ -3453,6 +3468,49 @@ impl Running {
         self.woken = true;
         // An ask that came while it read.
         self.follow_project();
+    }
+
+    /// Shows the system's box of the folder of a project asked, if one was and none is open: never
+    /// waited for. While the self-test runs (`testing`), none is shown.
+    fn follow_project_box(&mut self, testing: bool) {
+        if !std::mem::take(&mut self.project_asked) || testing || self.project_box.is_some() {
+            return;
+        }
+        let title = Label::ProjectOpen.text(self.language);
+        self.project_box = Some(asks::folder(&self.window, title));
+    }
+
+    /// Reads the folder the system's box answered, if it did: chosen, it is opened by
+    /// `editor.project.open`, read off the images; cancelled, nothing.
+    fn read_project_box(&mut self) {
+        let Some(answer) = self.project_box.as_mut().and_then(Pending::answer) else {
+            return;
+        };
+        self.project_box = None;
+        self.woken = true;
+        let Some(folder) = answer else {
+            return;
+        };
+        match folder.to_str() {
+            Some(folder) => self.open_project(folder.to_owned(), Source::Menu),
+            None => {
+                let shown = folder.display().to_string();
+                self.log_project_refused(&shown);
+            }
+        }
+    }
+
+    /// Opens the project in `folder`, asked by `source`, by its command.
+    fn open_project(&mut self, folder: String, source: Source) {
+        let args = command::ProjectArgs {
+            folder,
+            opened: false,
+        };
+        self.send(
+            command::commands::ProjectOpenCommand::REF.name,
+            Box::new(args),
+            source,
+        );
     }
 
     /// The log says the folder of a project could not be opened, and why.
@@ -4516,10 +4574,12 @@ impl Running {
 
     /// What the menu of the chooser of the project meant: a line chosen plays its command.
     fn take_project(&mut self, intent: Intent) {
-        if let Intent::Chosen(line) = intent
-            && let Some(action) = shell::project_action(line)
-        {
-            self.call(action, Source::Menu);
+        if let Intent::Chosen(line) = intent {
+            if line == shell::PROJECT_OPEN_LINE {
+                self.project_asked = true;
+            } else if let Some(action) = shell::project_action(line) {
+                self.call(action, Source::Menu);
+            }
         }
         self.layer_stale = true;
         self.woken = true;
@@ -5483,7 +5543,21 @@ impl Running {
             self.call(Action::DocumentOpen(document), Source::Menu);
             return;
         }
+        // File › Recent projects: the project of the row opens again, by its command.
+        if let Some(rank) = sysmenu::recent_project_of(event) {
+            let recent = &self.session.editor.kept().recent_projects;
+            if let Some(folder) = recent.get(rank).cloned() {
+                self.open_project(folder, Source::Menu);
+            }
+            return;
+        }
         let row = sysmenu::line_of(event).map(|line| line.row);
+        // File › Open a project: the system's box of folders.
+        if row == Some(shell::Row::OpenProject) {
+            self.project_asked = true;
+            self.woken = true;
+            return;
+        }
         // A panel in a window of its own: its row brings that window to the front.
         if let Some(shell::Row::Panel(panel)) = row
             && let Some(detached) = self.detached.iter().find(|one| one.panel == panel)
@@ -5901,7 +5975,10 @@ impl Running {
                 .position(|known| *known == entity)
                 .and_then(|place| new.get(place).copied())
         };
-        self.world_made = true;
+        #[cfg(feature = "self-test")]
+        {
+            self.world_made = true;
+        }
         let editor = &mut self.session.editor;
         let forgotten = editor.history.carry_over(renamed);
         editor.carry_chosen(renamed);
@@ -6788,17 +6865,7 @@ impl Running {
             VectorIntent::Held(axis, held) => {
                 // Shown at once, kept by its command.
                 self.set_field(format!("axis_held.{axis}"), held.to_string(), Some(entity));
-                let kept = &mut self.inputs.held_axes;
-                let index = kept
-                    .iter()
-                    .position(|(known, _)| *known == entity)
-                    .unwrap_or_else(|| {
-                        kept.push((entity, [false; crate::numbers::AXES]));
-                        kept.len() - 1
-                    });
-                if let Some(axis) = kept.get_mut(index).and_then(|(_, axes)| axes.get_mut(axis)) {
-                    *axis = held;
-                }
+                panels::hold_axis(&mut self.inputs.held_axes, (entity, axis), held);
             }
             _ => {}
         }
@@ -8084,6 +8151,16 @@ impl App {
                 &mut self.events,
             );
         }
+        // The projects opened, beside them: File › Recent projects lists them.
+        if let Some(path) = self.preferences_file(crate::session::RECENT_PROJECTS_FILE) {
+            let most = session.recent_projects_most();
+            let read = |text: &str| crate::session::recent_projects_read(text, most);
+            let named = ("the recent projects", Label::RecentProjectsUnread);
+            let log = (&mut log, language);
+            if let Some(projects) = read_kept(&path, read, named, log, &mut self.events) {
+                session.editor.restore_kept().recent_projects = projects;
+            }
+        }
         let inputs = Inputs::new();
         let system_menu = SystemMenu::install(sysmenu::MenuState {
             language,
@@ -8151,13 +8228,17 @@ impl App {
             files_tile_sent: false,
             project_seen: 0,
             project_reading: None,
+            #[cfg(feature = "self-test")]
             kept_before: None,
             palette_sent: None,
             forms_sent: SentSince::default(),
             // Followed at the first boundary whatever was written.
             kept_followed: None,
+            #[cfg(feature = "self-test")]
             calls_since: 0,
+            #[cfg(feature = "self-test")]
             given_back: false,
+            #[cfg(feature = "self-test")]
             world_made: false,
             scroll_to: [0.0; SCROLL_PLACES],
             scroll_seen: [0.0; SCROLL_PLACES],
@@ -8263,6 +8344,8 @@ impl App {
             asker: Asker::Settings,
             file_asked: false,
             picking: None,
+            project_asked: false,
+            project_box: None,
             colour_before: None,
             picker: None,
             picker_front: false,
@@ -8569,9 +8652,9 @@ impl App {
                     let speed = running
                         .tools
                         .speed_line(running.session.editor.camera.speed(), running.language);
-                    let kept = running.kept_seen();
                     test.composed(&Seen {
-                        kept,
+                        #[cfg(feature = "self-test")]
+                        kept: running.kept_seen(),
                         composed: PhysicalSize::new(running.frame.width(), running.frame.height()),
                         surface: PhysicalSize::new(surface.width, surface.height),
                         no_image_run,
@@ -11095,6 +11178,11 @@ impl App {
             let words = running.session.shortcuts.written();
             keep_file(&path, &words, "the shortcuts", &mut running.events);
         }
+        if let Some(path) = self.preferences_file(crate::session::RECENT_PROJECTS_FILE) {
+            let projects = &running.session.editor.kept().recent_projects;
+            let words = crate::session::recent_projects_written(projects);
+            keep_file(&path, &words, "the recent projects", &mut running.events);
+        }
         // The host of the engine stopped in its order: what the files of the person wait for is
         // written before it returns (`engine.stop.user_files_budget_ms`).
         let bound = running
@@ -12215,6 +12303,8 @@ impl ApplicationHandler<Wake> for App {
             running.read_answer();
             running.follow_files(testing);
             running.read_files();
+            running.follow_project_box(testing);
+            running.read_project_box();
         }
         // What the controls open over the content follows them, in windows of its own; the
         // picker of a colour too, in a window of the editor.
