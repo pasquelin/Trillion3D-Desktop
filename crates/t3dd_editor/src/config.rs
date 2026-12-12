@@ -767,7 +767,7 @@ impl Config {
                 ),
                 Kind::Slider { min, max, step } => Control::Slider(
                     Slider::default(),
-                    SliderSpec { min, max, step },
+                    SliderSpec::new(min, max, step),
                     0.0,
                     String::new(),
                 ),

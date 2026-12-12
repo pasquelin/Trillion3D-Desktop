@@ -14,11 +14,7 @@ use crate::icons::Icon;
 use crate::text::{Style, Text};
 
 /// A slider of 0 to 100 by ones.
-const PERCENT: SliderSpec = SliderSpec {
-    min: 0.0,
-    max: 100.0,
-    step: 1.0,
-};
+const PERCENT: SliderSpec = SliderSpec::new(0.0, 100.0, 1.0);
 
 #[test]
 fn a_key_at_the_end_of_a_slider_moves_nothing_and_a_step_counts_from_its_start() {
@@ -31,11 +27,7 @@ fn a_key_at_the_end_of_a_slider_moves_nothing_and_a_step_counts_from_its_start()
         "at its end"
     );
     // A step counted from the start, its error of rounding away.
-    let tenths = SliderSpec {
-        min: 0.05,
-        max: 1.0,
-        step: 0.1,
-    };
+    let tenths = SliderSpec::new(0.05, 1.0, 0.1);
     let Intent::Committed(stepped) =
         single.event(Event::Key(Key::Right, NONE), rect, &look, &tenths, 0.25)
     else {

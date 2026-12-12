@@ -1,8 +1,8 @@
 //! The plain marks of the window, each written once and placed by every panel and window: a line
-//! of words ([`Words`]), a glyph ([`Glyph`]), a glyph with its words ([`Tagged`]), a rule
-//! ([`Rule`]), a ground ([`Ground`]: of a window, of a bar, of a card), the title of a page and a
-//! value read only. Nothing outside the components draws words, a glyph, a rule or a ground
-//! itself: it places one of these.
+//! of words ([`Words`]), a glyph ([`Glyph`]), a glyph with its words ([`Tagged`]), a tag read and
+//! never played ([`Tag`]), a rule ([`Rule`]), a ground ([`Ground`]: of a window, of a bar, of a
+//! card), the title of a page and a value read only. Nothing outside the components draws words, a
+//! glyph, a tag, a rule or a ground itself: it places one of these.
 
 use super::{Look, Rect};
 use crate::canvas::{Canvas, Pixel};
@@ -111,6 +111,67 @@ mod tests {
         // « Nouvelle matière » in the web editor: 16 on 24, 600.
         assert_eq!(super::PAGE_TITLE, crate::text::Style::PageTitle);
     }
+
+    #[test]
+    fn a_tag_takes_no_event() {
+        use super::super::Rect;
+        use super::super::test_kit::{canvas, changed_box, look, text};
+        // Read from its source: a tag holds no state, and nothing of it takes an event, a key or
+        // the pointer, nor shows that it could be played.
+        let source = include_str!("marks.rs");
+        assert!(
+            source.contains("\npub struct Tag;\n"),
+            "a tag holds no state"
+        );
+        let Some((_, body)) = source.split_once("\nimpl Tag {\n") else {
+            panic!("the tag is written in this file");
+        };
+        let Some((body, _)) = body.split_once("\n}\n") else {
+            panic!("the writing of the tag ends");
+        };
+        let code: Vec<&str> = body
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect();
+        for played in ["Event", "Intent", "Cursor", "ButtonState", "self"] {
+            assert!(
+                code.iter().all(|line| !line.contains(played)),
+                "a tag knows `{played}`"
+            );
+        }
+        // The table of the components places it as drawn only.
+        let table = include_str!("../widgets.rs");
+        let Some(row) = table.lines().find(|line| line.starts_with("//! | `Tag` |")) else {
+            panic!("the tag has its row in the table of the components");
+        };
+        assert!(
+            row.ends_with("drawn only |") && !row.contains("`event"),
+            "{row}"
+        );
+        // Drawn, it covers its rectangle only, on the ground of a control.
+        let (look, text) = (look(1.0), text(1.0));
+        let width = super::Tag::width(&text, &look, "Project");
+        let rect = Rect::new(4, 4, width, super::Tag::height(&text, &look));
+        let blank = canvas(SHEET.0, SHEET.1);
+        let mut sheet = canvas(SHEET.0, SHEET.1);
+        super::Tag::draw(&mut sheet, (&text, &look), rect, ("Project", look.muted));
+        let changed = changed_box(&blank, &sheet);
+        assert!(
+            changed.is_some_and(|changed| changed.within(&rect)),
+            "{changed:?}"
+        );
+        let start = usize::try_from(rect.x + look.chip_padding / 2).unwrap_or(0);
+        let middle = usize::try_from(rect.y + rect.h / 2).unwrap_or(0);
+        let width = SHEET.0 as usize;
+        assert_eq!(
+            sheet.pixels()[middle * width + start],
+            look.surface,
+            "its ground"
+        );
+    }
+
+    /// Fixed (test): the size of the sheet a tag is drawn on, in pixels.
+    const SHEET: (u32, u32) = (120, 40);
 }
 
 /// Writes a value that is read and not changed in the middle of `rect`, in `style` and the text's
@@ -240,6 +301,48 @@ impl Tagged<'_> {
             tint,
         );
         x
+    }
+}
+
+/// A tag: short words on a ground that say what a thing is (the level a value of a setting comes
+/// from), read and never played. It has no state, takes no event and changes nothing under the
+/// pointer: a filter that plays is a [`super::Chip`]. The ground of a control, small corners, no
+/// edge; its words in the words of a field, muted or in the ink of what they name.
+pub struct Tag;
+
+impl Tag {
+    /// The width of a tag of `words`: its words and the space at each end.
+    pub fn width(text: &Text, look: &Look, words: &str) -> i64 {
+        TWICE * look.chip_padding + text.width(look.field_style, words)
+    }
+
+    /// The height of a tag: a line of its words and the space above and under it.
+    pub fn height(text: &Text, look: &Look) -> i64 {
+        TWICE * look.row_padding + text.line_height(look.field_style)
+    }
+
+    /// Draws the tag `words` in `ink` at `rect`: its ground, its words in the middle of its height,
+    /// cut with an ellipsis when they pass it.
+    pub fn draw(
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (words, ink): (&str, Pixel),
+    ) {
+        canvas.fill_rounded(
+            (rect.x, rect.y, rect.w, rect.h),
+            look.radius_small,
+            look.surface,
+        );
+        let room = rect.w - TWICE * look.chip_padding;
+        Words::write(
+            canvas,
+            text,
+            (rect.x + look.chip_padding, rect.y, rect.h),
+            (look.field_style, ink),
+            words,
+            room,
+        );
     }
 }
 
