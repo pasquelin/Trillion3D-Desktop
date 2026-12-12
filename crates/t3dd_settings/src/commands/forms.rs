@@ -9,6 +9,7 @@
 //! an agent never takes the second for an instruction.
 
 pub(crate) use crate::commands::declared::PAGE_SIZE_MAX;
+use crate::decl::Source;
 
 // The bounds of the arguments below are limits of the protocol, written once each: what a call
 // may carry, not settings of behaviour (`docs/design/reglages.md`, amendment 18, point 15).
@@ -94,12 +95,53 @@ pub struct ListArgs {
     pub changed_only: bool,
     /// Only the settings whose value waits for a reload.
     pub pending_only: bool,
+    /// Only the settings whose effective value comes from this source: a value of a profile
+    /// counts as the source that chooses it.
+    pub winning_source: Option<WinningSource>,
     /// The name to start after, from the `next` of a former page.
     #[reflect(length(1..=SETTING_NAME_CHARS))]
     pub cursor: Option<String>,
     /// The rows at most; `setting.list_page_size` when 0.
     #[reflect(range(0..=PAGE_SIZE_MAX))]
     pub limit: u32,
+}
+
+/// A source a setting may take its effective value from, as `setting.list {winning_source}`
+/// names it: a closed choice, published in the schema.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.winning_source", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WinningSource {
+    /// The default of the declaration.
+    #[default]
+    Default,
+    /// The file for all the projects of the person (shown « Global »).
+    AllProjects,
+    /// The file of the project.
+    Project,
+    /// A platform file.
+    Platform,
+    /// The scene of a world.
+    Scene,
+    /// The file of the player.
+    User,
+    /// The session.
+    Session,
+}
+
+impl WinningSource {
+    /// The source of the registry it names.
+    pub(crate) const fn source(self) -> Source {
+        match self {
+            Self::Default => Source::Declared,
+            Self::AllProjects => Source::AllProjects,
+            Self::Project => Source::Project,
+            Self::Platform => Source::Platform,
+            Self::Scene => Source::Scene,
+            Self::User => Source::User,
+            Self::Session => Source::Session,
+        }
+    }
 }
 
 /// One setting of a list.
@@ -692,6 +734,21 @@ pub enum SaveTarget {
     Project,
     /// The file of a platform.
     Platform,
+    /// The file for all the projects of the person, on this computer (shown « Global »): a host
+    /// of development alone (`docs/design/reglages.md`, amendment 26).
+    AllProjects,
+}
+
+impl SaveTarget {
+    /// The source the file of this target feeds.
+    pub(crate) const fn source(self) -> Source {
+        match self {
+            Self::User => Source::User,
+            Self::Project => Source::Project,
+            Self::Platform => Source::Platform,
+            Self::AllProjects => Source::AllProjects,
+        }
+    }
 }
 
 /// The arguments of `setting.save`.
@@ -1160,6 +1217,29 @@ pub struct FileRow {
     pub fingerprint: String,
     /// The entries it holds.
     pub entries: u32,
+    /// Whether it was read, could not be read at all, or is not written yet.
+    pub state: FileState,
+    /// The faults of its reading the registry keeps, each with its line and its column: those of
+    /// the file for all the projects, whose faults never stop a start; empty for the other files,
+    /// whose faults the start and `setting.file.check {path}` say.
+    #[reflect(untrusted)]
+    pub errors: Vec<String>,
+}
+
+/// The state of a file of `setting.file.list`: a closed choice, published in the schema.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.file_state", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FileState {
+    /// Read: its values are the registry's.
+    #[default]
+    Read,
+    /// Could not be read as settings at all (too big, not text, of a newer engine, refused by
+    /// the storage): it gives no value, its errors say why. The file for all the projects only.
+    Unreadable,
+    /// Not written yet: the file for all the projects of a host of development, listed at the
+    /// place its first write makes it.
+    Absent,
 }
 
 /// The files read.
@@ -1325,8 +1405,8 @@ pub struct ExportResult {
 #[reflect(name = "setting.diff_side", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DiffSide {
-    /// A source of the registry: `effective`, `default`, `project`, `user`, `session`, or
-    /// `platform:<name>`.
+    /// A source of the registry: `effective`, `default`, `all_projects`, `project`, `user`,
+    /// `session`, or `platform:<name>`.
     #[reflect(length(1..=SOURCE_CHARS))]
     pub source: Option<String>,
     /// A file of settings, as `root:path`.

@@ -279,7 +279,7 @@ fn invalid_combination_names_settings() {
         panic!("refused: {replies:?}");
     };
     assert_eq!(refusal.code(), Some(codes::INVALID_COMBINATION));
-    let [(path, error)] = refused.as_slice() else {
+    let [(path, _, error)] = refused.as_slice() else {
         panic!("the line written, refused: {refused:?}");
     };
     assert!(path.is_empty(), "a line of no file: {path}");

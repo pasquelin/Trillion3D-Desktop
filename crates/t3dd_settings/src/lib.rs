@@ -7,9 +7,9 @@
 //! - **The declaration** (`SettingSetDecl`, `SettingDecl`): static data, written by the
 //!   derivation `Settings` or by hand; the default is written once, in the `Default` of the
 //!   set, or as a rule on the facts of the machine (`DefaultRule::Derived`, DEC-105).
-//! - **Six sources** in a fixed order (default, project, platform, scene, user, session), one
-//!   rule for the profiles chosen in each, the limits of the device on top, the values
-//!   imposed on a world that does not decide (DEC-136); the provenance of each value.
+//! - **Seven sources** in a fixed order (default, all projects, project, platform, scene, user,
+//!   session), one rule for the profiles chosen in each, the limits of the device on top, the
+//!   values imposed on a world that does not decide (DEC-136); the provenance of each value.
 //! - **The facts** of the machine (`FactSet`), never written by an author; the derived
 //!   defaults follow them when they change; the synthetic machines prove it.
 //! - **The admitted types** (`SettingType`): scalars, rates, color spaces, name keys, texts,

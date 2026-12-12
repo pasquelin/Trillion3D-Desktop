@@ -1136,7 +1136,7 @@ mod tests {
                 refusal.code(),
                 Some(t3dd_settings::codes::INVALID_COMBINATION)
             );
-            let [(path, error)] = refused.as_slice() else {
+            let [(path, _, error)] = refused.as_slice() else {
                 panic!("{name}: the line written alone is refused: {refused:?}");
             };
             assert!(path.is_empty(), "{name}: a line of no file: {path}");

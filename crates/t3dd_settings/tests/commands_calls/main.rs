@@ -3,6 +3,7 @@
 //! service batch that lends the settings service, and the jobs of the files.
 
 mod admin_writes;
+mod all_projects;
 #[cfg(feature = "author-files")]
 mod author;
 mod choice_lists;
