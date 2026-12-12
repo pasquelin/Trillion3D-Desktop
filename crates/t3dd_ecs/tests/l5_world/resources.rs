@@ -5,15 +5,15 @@
 
 use t3dd_base::test_support::Outcome;
 use t3dd_base::test_support::TEST_TRACK;
-use t3dd_base::{HostKind, HostProfile, ModuleName, TickIndex};
+use t3dd_base::{HostKind, TickIndex};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::test_support::step_versions;
 use t3dd_ecs::{EcsError, EventOutbox, SystemId, World, WorldSeed};
 use t3dd_reflect::Reflect;
-use t3dd_settings::test_support::session_write;
+use t3dd_settings::test_support::{registry_of_sets, session_write};
 use t3dd_settings::{
-    Address, FieldIndex, PublishTarget, SettingRef, SettingValue, Settings, SettingsBatch,
-    SettingsBuilder, SettingsPublisher, TrackName, VersionOut,
+    Address, FactSet, FieldIndex, PublishTarget, SettingRef, SettingValue, Settings, SettingsBatch,
+    SettingsPublisher, TrackName, VersionOut,
 };
 use t3dd_tasks::NodeRank;
 
@@ -354,10 +354,12 @@ pub struct GameSettings {
 
 #[test]
 fn settings_copies_are_applied_at_their_version() -> Outcome {
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.add_set(ModuleName("game"), GameSettings::DECL)?;
-    builder.add_set(ModuleName("game"), ViewSettings::DECL)?;
-    let (mut registry, _) = builder.freeze()?;
+    let mut registry = registry_of_sets(
+        HostKind::Game,
+        &[("game", GameSettings::DECL), ("game", ViewSettings::DECL)],
+        FactSet::new(),
+        None,
+    )?;
     let track = TEST_TRACK;
     let mut world = world(4096)?;
     world.install_settings(registry.track_born(track, None, None))?;
@@ -552,10 +554,12 @@ fn events_allocate_nothing() -> Outcome {
 
 #[test]
 fn settings_copies_allocate_nothing() -> Outcome {
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.add_set(ModuleName("game"), GameSettings::DECL)?;
-    builder.add_set(ModuleName("game"), ViewSettings::DECL)?;
-    let (mut registry, _) = builder.freeze()?;
+    let mut registry = registry_of_sets(
+        HostKind::Game,
+        &[("game", GameSettings::DECL), ("game", ViewSettings::DECL)],
+        FactSet::new(),
+        None,
+    )?;
     let track = TEST_TRACK;
     let mut world = world(4096)?;
     world.install_settings(registry.track_born(track, None, None))?;

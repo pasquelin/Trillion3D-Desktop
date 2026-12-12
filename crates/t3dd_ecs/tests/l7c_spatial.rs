@@ -20,9 +20,11 @@ use t3dd_ecs::{
 };
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_reflect::Reflect;
-use t3dd_settings::test_support::{PROJECT_FILE_PATH, file_origin, file_with_values};
+use t3dd_settings::test_support::{
+    PROJECT_FILE_PATH, file_origin, file_with_values, registry_of_sets,
+};
 use t3dd_settings::{
-    FileLayer, PublishTarget, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry,
+    FactSet, FileLayer, PublishTarget, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry,
     SourceSnapshot, VersionOut, prepare_source,
 };
 
@@ -362,12 +364,12 @@ fn a_passes_setting_takes_effect_at_a_reload() -> Outcome {
 /// without a call of `World::apply_spatial_rules` (docs/design/ecs.md amendment 27 point 8).
 #[test]
 fn spatial_rules_follow_a_settings_version() -> Outcome {
-    let builder = {
-        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        builder.add_set(ModuleName("ecs"), EcsSpatialSettings::DECL)?;
-        builder
-    };
-    let (mut registry, _) = builder.freeze()?;
+    let mut registry = registry_of_sets(
+        HostKind::Game,
+        &[("ecs", EcsSpatialSettings::DECL)],
+        FactSet::new(),
+        None,
+    )?;
     let track = TEST_TRACK;
     let mut world = world_of(&[])?;
     world.set_propagation_costs(t3dd_ecs::spatial::PropagationCosts {

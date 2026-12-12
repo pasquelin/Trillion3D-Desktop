@@ -32,7 +32,7 @@ use std::sync::Barrier;
 use std::thread;
 use t3dd_base::test_support::TEST_TRACK;
 
-use t3dd_base::{HostKind, HostProfile, ModuleName};
+use t3dd_base::HostKind;
 use t3dd_command::{CommandError, WorldRead, with_resource};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::{
@@ -40,10 +40,10 @@ use t3dd_ecs::{
     ResourceWrite, StorageShare, SystemDecl, TestWorld, TypeRegistry, World, WorldSeed, system,
 };
 use t3dd_reflect::Reflect;
-use t3dd_settings::test_support::session_write;
+use t3dd_settings::test_support::{registry_of_sets, session_write};
 use t3dd_settings::{
-    Address, FieldIndex, PublishTarget, SettingRef, SettingValue, Settings, SettingsBatch,
-    SettingsBuilder, SettingsPublisher, TrackName, VersionOut,
+    Address, FactSet, FieldIndex, PublishTarget, SettingRef, SettingValue, Settings, SettingsBatch,
+    SettingsPublisher, TrackName, VersionOut,
 };
 use t3dd_tasks::NodeRank;
 
@@ -534,10 +534,12 @@ const LANES: u64 = 6;
 
 #[test]
 fn settings_changed_at_follows_applied_and_installed_copies() -> Outcome {
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.add_set(ModuleName("game"), GameSettings::DECL)?;
-    builder.add_set(ModuleName("game"), ViewSettings::DECL)?;
-    let (mut registry, _) = builder.freeze()?;
+    let mut registry = registry_of_sets(
+        HostKind::Game,
+        &[("game", GameSettings::DECL), ("game", ViewSettings::DECL)],
+        FactSet::new(),
+        None,
+    )?;
     let track = TEST_TRACK;
     let mut world = game_world()?;
     let born = world.settings_changed_at();

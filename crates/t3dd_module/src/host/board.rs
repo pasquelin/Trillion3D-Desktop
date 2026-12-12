@@ -1896,18 +1896,14 @@ mod tests {
         board: &ModuleBoard,
         grace_ms: u64,
     ) {
-        use t3dd_settings::{EntryValue, SettingTarget, SettingValue, SettingsEntry, Source};
-
-        service.apply(
-            WRITE_INVOCATION,
-            SettingsEntry::Write(t3dd_settings::WriteRequest {
-                target: SettingTarget::Name(Box::from("module.thread_stop_grace_ms")),
-                value: EntryValue::Value(SettingValue::Unsigned(grace_ms)),
-                source: Source::Session,
-                dry_run: false,
-            }),
-        );
-        service.close_pass(commands);
+        if let Err(said) = t3dd_settings::test_support::write_in_session(
+            service,
+            commands,
+            "module.thread_stop_grace_ms",
+            t3dd_settings::SettingValue::Unsigned(grace_ms),
+        ) {
+            panic!("the write of the pass was refused: {said}");
+        }
         board.take_missed(Some(service));
     }
 

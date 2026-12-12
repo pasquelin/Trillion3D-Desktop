@@ -1320,11 +1320,7 @@ fn auto_refused_for_an_optional_text_is_a_text_refused() {
     let text = file_of("probe.motto", &json!("auto"), false, Place::Values).to_string();
     let (parsed, _) = parse_player_file(
         &text,
-        FileOrigin {
-            layer: FileLayer::Session,
-            path: Box::from("probe"),
-            content: ContentHash::of(b""),
-        },
+        probe_origin(FileLayer::Session),
         registry.decl_index(),
         registry.registry_settings(),
         &FileLimits::default(),

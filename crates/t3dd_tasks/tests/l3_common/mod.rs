@@ -11,6 +11,7 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_base::{ModuleName, NanoDuration};
 use t3dd_tasks::test_support::{exclusive_node, played_lot};
 use t3dd_tasks::{
@@ -114,7 +115,7 @@ impl Harness {
             (self.port, &self.keep),
             (slot, band, base),
             input,
-            LIMIT,
+            TEST_WAIT_LIMIT,
         )
         .unwrap_or_else(|said| panic!("{said}"))
     }

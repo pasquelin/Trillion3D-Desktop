@@ -6,16 +6,17 @@
 //! with one set declared by hand as its derivation would write it.
 
 use t3dd_base::test_support::TEST_TRACK;
-use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey, TickIndex, TrackId};
+use t3dd_base::{HostKind, TickIndex, TrackId};
 use t3dd_frame::track::{DatedItem, DatedQueue};
 use t3dd_reflect::{
     FieldDesc, NumericRange, Reflect, ReflectError, Reflected, TypeDesc, Unit, ValueKind,
     ValueVisitor, boxed_default, copy_value, visit_composite,
 };
+use t3dd_settings::test_support::{name_key, registry_of_sets};
 use t3dd_settings::{
-    DefaultOrigin, DefaultRule, EntryValue, FieldIndex, GroupName, KindMismatch, MachineRule,
-    OnlyIn, PublishTarget, PublishedCopies, Scope, SettingDecl, SettingSetDecl, SettingSetValue,
-    SettingType, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsPublisher,
+    DefaultOrigin, DefaultRule, EntryValue, FactSet, FieldIndex, GroupName, KindMismatch,
+    MachineRule, OnlyIn, PublishTarget, PublishedCopies, Scope, SettingDecl, SettingSetDecl,
+    SettingSetValue, SettingType, SettingValue, SettingsBatch, SettingsEntry, SettingsPublisher,
     SettingsRegistry, SettingsVersion, Source, SourceSet, TakesEffect, VersionOut, Writer,
 };
 
@@ -137,17 +138,17 @@ impl SettingSetValue for TrialSettings {
 
 /// A registry with the trial's set, and two worlds born: their published copies.
 fn registry() -> (SettingsRegistry, PublishedCopies, PublishedCopies) {
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    if let Err(error) = builder.add_set(ModuleName("trial"), &TRIAL_SET) {
-        panic!("the trial's set is declared: {error}");
-    }
-    let mut registry = match builder.freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
+    let mut registry = match registry_of_sets(
+        HostKind::Game,
+        &[("trial", &TRIAL_SET)],
+        FactSet::new(),
+        None,
+    ) {
+        Ok(registry) => registry,
+        Err(error) => panic!("the registry of the trial's set freezes: {error}"),
     };
-    let name = |text| NameKey::new(text).unwrap_or_else(|error| panic!("{error:?}"));
-    let first = registry.track_born(FIRST, Some(name("first")), None);
-    let second = registry.track_born(SECOND, Some(name("second")), None);
+    let first = registry.track_born(FIRST, Some(name_key("first")), None);
+    let second = registry.track_born(SECOND, Some(name_key("second")), None);
     (registry, first, second)
 }
 

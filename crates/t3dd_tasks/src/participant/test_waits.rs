@@ -7,8 +7,13 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 
 /// Fixed (test): the bound of time of a test of the scheduler: past it, a wait fails instead of
-/// hanging.
-const LIMIT: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
+/// hanging. The value of `t3dd_base::test_support::TEST_WAIT_LIMIT`, written here: under the
+/// option `test-support` alone, which `wait_let_go` serves, the aids of `t3dd_base` are not there.
+const LIMIT: Duration = Duration::from_secs(60);
+
+// The two bounds stay one value: checked where the aids of `t3dd_base` are there.
+#[cfg(test)]
+const _: () = assert!(LIMIT.as_nanos() == t3dd_base::test_support::TEST_WAIT_LIMIT.as_nanos());
 
 /// Fixed (test): the pause between two looks of a wait: the test leaves the cores to what it
 /// waits for.
