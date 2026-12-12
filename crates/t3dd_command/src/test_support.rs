@@ -957,8 +957,8 @@ impl Heard {
     }
 
     /// Subscribes to the topics `names` of `registry`, whose host holds the one sorter and sorts
-    /// at its lots (a host without a track, docs/design/core.md amendment 64): each reading gives
-    /// what the host numbered, the test never sorts.
+    /// at its lots (every host, docs/design/core.md amendments 64 and 66): each reading gives what
+    /// the host numbered, the test never sorts.
     ///
     /// # Errors
     ///
@@ -973,10 +973,10 @@ impl Heard {
 
     /// Every event heard since [`Heard::of`] or [`Heard::sorted_by_the_host`], in order: the rank
     /// of its topic among the names heard, and its words. Built by `sorted_by_the_host`, it reads
-    /// only what the host numbered: a host without a track sorts at each lot; a host with a
-    /// conductor sorts nothing yet (`docs/design/core.md` amendment 64, lot
-    /// `conducteur-rangeur`), and its tests hear through [`Heard::of`]. An event lost (by the
-    /// queue or the ring) fails the test, and so do more than `at_most`: never cut in silence.
+    /// only what the host numbered: a host without a track sorts at each lot and at rest, a host
+    /// with a conductor at the return of each lot of service and at the end of its cycles
+    /// (`docs/design/core.md` amendments 64 to 66). An event lost (by the queue or the ring)
+    /// fails the test, and so do more than `at_most`: never cut in silence.
     pub fn all(
         &mut self,
         registry: &Registry,

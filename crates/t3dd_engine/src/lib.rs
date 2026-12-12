@@ -33,6 +33,7 @@
 
 mod boot;
 mod engine_commands;
+mod events;
 mod host;
 mod run;
 mod service_only;
