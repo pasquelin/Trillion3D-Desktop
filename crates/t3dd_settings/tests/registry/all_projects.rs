@@ -293,23 +293,40 @@ fn the_swap_refuses_an_all_projects_source_outside_development() {
     );
 }
 
+/// A setting of the simulation, per world, as the derivation declares it: it admits the project,
+/// never the file for all the projects.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "gravity.settings", version = 1, default)]
+#[settings(domain = "gravity", group = none)]
+pub struct GravitySettings {
+    /// Whether the worlds fall.
+    #[setting(default = true, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, session", writer = author, simulation)]
+    pub on: bool,
+}
+
 /// A line of a setting of the simulation in the file for all the projects is refused at its
-/// place, the rest of the file posed. Fault seen failing: the source of the simulation setting
-/// taking `all_projects`.
+/// place, the rest of the file posed. Fault seen failing: the rule of the derivation giving the
+/// simulation setting the source `all_projects`.
 #[test]
 fn simulation_setting_refuses_all_projects() {
-    let probe = names();
+    assert!(
+        !declared(GravitySettings::ON)
+            .sources
+            .contains(Source::AllProjects)
+    );
     let mut second = builder(HostProfile::Development);
+    if let Err(error) = second.add_set(t3dd_base::ModuleName("gravity"), GravitySettings::DECL) {
+        panic!("the gravity is declared: {error}");
+    }
+    let probe = second.decl_index().clone();
     second.add_source_file(file(
         &probe,
         FileLayer::AllProjects,
         GLOBAL,
         &[
             ("shadow.softness", SettingValue::Float(0.75)),
-            (
-                "frame.sim.rate_hz",
-                SettingValue::Rate(t3dd_base::Rate::new_const(30, 1)),
-            ),
+            ("gravity.on", SettingValue::Bool(false)),
         ],
     ));
     let (registry, report) = match second.freeze() {
@@ -326,10 +343,7 @@ fn simulation_setting_refuses_all_projects() {
         value(&registry, "shadow.softness"),
         SettingValue::Float(0.75)
     );
-    assert_eq!(
-        source_of(&registry, "frame.sim.rate_hz"),
-        Some(Source::Declared)
-    );
+    assert_eq!(value(&registry, "gravity.on"), SettingValue::Bool(true));
 }
 
 /// Preferences of the editor, of the look of the controls, and a setting of a module, as the
