@@ -521,13 +521,13 @@ pub fn run(
         status,
         mark_missed,
     } = read?;
-    if let Some(waited) = mark_missed {
+    if mark_missed {
         process::say(
             progress,
             &format!(
                 "warning: the end of what the bench wrote was not seen within {} ms \
                  (dev.bench.end_mark_wait_ms): its last lines may be missing",
-                waited.as_millis()
+                asked.end.mark_wait.as_millis()
             ),
         )?;
     }

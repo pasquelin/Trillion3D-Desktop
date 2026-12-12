@@ -732,8 +732,7 @@ mod tests {
             let group_file = directory.path().join("group");
             let child_file = directory.path().join("child");
             let child_part = directory.path().join("child.part");
-            let mut child =
-                test_support::StopsWhenDropped(vec![child_file.clone(), child_part.clone()]);
+            let mut child = test_support::StopsWhenDropped(vec![child_file.clone(), child_part]);
             let options = crate::build_time::fixture::options(crate::build_time::Measure::Cold)?;
             let outcome = builder_in(&directory, &options, |builder| {
                 // A stand-in for Cargo: says its group, starts a child far longer than the limit,
@@ -761,14 +760,9 @@ mod tests {
                 // Stopped before it said its child: too slow a machine for this limit. A child it
                 // started, stopped with it, is waited for until gone; then its number, maybe
                 // another's already, is not stopped.
-                let started = fs::read_to_string(&child_part).unwrap_or_default();
-                assert!(
-                    started.trim().is_empty()
-                        || test_support::waits_for_end(started.trim(), STOPPED_CHILD_WAIT),
-                    "the child of the stand-in ({}) still runs",
-                    started.trim()
-                );
-                child.disarm();
+                if let Err(started) = child.waits_gone(STOPPED_CHILD_WAIT) {
+                    panic!("the child of the stand-in ({started}) still runs");
+                }
                 assert!(
                     limit < STAND_IN_LAST_LIMIT_SECONDS,
                     "the stand-in did not say its child within {limit} s"
@@ -781,12 +775,10 @@ mod tests {
             assert_eq!(Some(group.trim().to_owned()), group_of(std::process::id()));
             let grandchild = grandchild.trim();
             assert!(!grandchild.is_empty(), "the stand-in said its child");
-            assert!(
-                test_support::waits_for_end(grandchild, STOPPED_CHILD_WAIT),
-                "the child of the stand-in ({grandchild}) still runs"
-            );
-            // Gone: its number may already be another process's.
-            child.disarm();
+            // Gone, then disarmed: its number may already be another process's.
+            if let Err(still) = child.waits_gone(STOPPED_CHILD_WAIT) {
+                panic!("the child of the stand-in ({still}) still runs");
+            }
             return Ok(());
         }
     }

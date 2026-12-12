@@ -1767,24 +1767,15 @@ mod tests {
             }
             // Stopped, with what it started: the build script, if the trial reached it, is gone
             // without having woken; then its number, maybe another's already, is not stopped.
-            let said = std::fs::read_to_string(&sleeping);
-            let started = said
-                .as_ref()
-                .ok()
-                .cloned()
-                .or_else(|| std::fs::read_to_string(&part).ok())
-                .unwrap_or_default();
-            let started = started.trim();
-            assert!(
-                started.is_empty() || test_support::waits_for_end(started, SLEEPER_END_WAIT),
-                "the build script stopped with its trial ({started}) still runs"
-            );
-            sleeper.disarm();
+            let said = sleeping.exists();
+            if let Err(started) = sleeper.waits_gone(SLEEPER_END_WAIT) {
+                panic!("the build script stopped with its trial ({started}) still runs");
+            }
             assert!(
                 !woke.exists(),
                 "the build script stopped with its trial woke"
             );
-            if said.is_ok() {
+            if said {
                 return Ok(());
             }
             // Stopped before the script said its number: too slow a machine for this limit.

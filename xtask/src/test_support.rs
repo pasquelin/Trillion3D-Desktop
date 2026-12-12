@@ -157,12 +157,22 @@ pub fn process_exists(pid: &str) -> bool {
 /// `longest` is only the bound of a defect, set far above any wait a passing test makes.
 #[cfg(unix)]
 pub fn waits_for_end(pid: &str, longest: std::time::Duration) -> bool {
+    waits_until(longest, PROCESS_LOOK_EVERY, || !process_exists(pid))
+}
+
+/// Waits until `holds` does, looking again every `every`, at most `longest`: whether it held.
+#[cfg(unix)]
+pub fn waits_until(
+    longest: std::time::Duration,
+    every: std::time::Duration,
+    mut holds: impl FnMut() -> bool,
+) -> bool {
     let started = std::time::Instant::now();
-    while process_exists(pid) {
+    while !holds() {
         if started.elapsed() >= longest {
             return false;
         }
-        std::thread::sleep(PROCESS_LOOK_EVERY);
+        std::thread::sleep(every);
     }
     true
 }
@@ -170,7 +180,7 @@ pub fn waits_for_end(pid: &str, longest: std::time::Duration) -> bool {
 /// Stops, when it is dropped, however the test ends, the process whose number one of `files`
 /// holds, the first that can be read: what a test started and a defect left running does not
 /// outlive it. A process already ended, or a number never written, is nothing to stop. Disarmed
-/// once the test saw the process gone: its number may then be another's.
+/// once seen gone ([`StopsWhenDropped::waits_gone`]): its number may then be another's.
 #[cfg(unix)]
 pub struct StopsWhenDropped(pub Vec<PathBuf>);
 
@@ -178,21 +188,40 @@ pub struct StopsWhenDropped(pub Vec<PathBuf>);
 impl StopsWhenDropped {
     /// Stops nothing when dropped: the process it named is gone, and its number may be given to
     /// another process.
-    pub fn disarm(&mut self) {
+    fn disarm(&mut self) {
         self.0.clear();
+    }
+
+    /// The number of the process it names, from the first of its files that can be read;
+    /// `None` when none holds one.
+    fn number(&self) -> Option<String> {
+        self.0
+            .iter()
+            .find_map(|file| fs::read_to_string(file).ok())
+            .map(|number| number.trim().to_owned())
+            .filter(|number| !number.is_empty())
+    }
+
+    /// Waits, at most `longest`, until the process it names is gone, then disarms: `Ok` once
+    /// gone, or when no number was written; the number still running otherwise, kept armed.
+    pub fn waits_gone(&mut self, longest: std::time::Duration) -> std::result::Result<(), String> {
+        match self.number() {
+            Some(number) if !waits_for_end(&number, longest) => Err(number),
+            _ => {
+                self.disarm();
+                Ok(())
+            }
+        }
     }
 
     /// Stops the process it names now, and nothing when dropped.
     fn stop_now(&mut self) {
-        if let Some(number) = self.0.iter().find_map(|file| fs::read_to_string(file).ok()) {
-            let number = number.trim();
-            if !number.is_empty() {
-                let _stopped = process::Command::new("kill")
-                    .args(["-KILL", "--", number])
-                    .stdout(process::Stdio::null())
-                    .stderr(process::Stdio::null())
-                    .status();
-            }
+        if let Some(number) = self.number() {
+            let _stopped = process::Command::new("kill")
+                .args(["-KILL", "--", &number])
+                .stdout(process::Stdio::null())
+                .stderr(process::Stdio::null())
+                .status();
         }
         self.disarm();
     }
