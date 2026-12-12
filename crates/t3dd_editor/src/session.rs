@@ -434,12 +434,16 @@ pub(crate) struct SettingsView {
 }
 
 /// Fixed (structure): the places that scroll, kept: each panel, then the column of the folders of
-/// the file browser.
-pub(crate) const SCROLL_PLACES: usize = PANEL_COUNT + 1;
+/// the file browser, then the library of the welcome.
+pub(crate) const SCROLL_PLACES: usize = PANEL_COUNT + 2;
 
 /// Fixed (structure): the place of the column of the folders of the file browser among the places
 /// that scroll.
 pub(crate) const FOLDERS_SCROLL: usize = PANEL_COUNT;
+
+/// Fixed (structure): the place of the library of the welcome (the centre with no document open)
+/// among the places that scroll.
+pub(crate) const WELCOME_SCROLL: usize = PANEL_COUNT + 1;
 
 /// The panels open at the opening, by [`PanelId::index`]: the palette, the tree, the properties
 /// and the files; not the log.

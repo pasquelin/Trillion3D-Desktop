@@ -1118,6 +1118,8 @@ struct Running {
     properties: PropertyTexts,
     /// How far the panel of the game setup is scrolled down.
     game_scroll: panels::Scroll,
+    /// How far the panel of the generation is scrolled down.
+    generation_scroll: panels::Scroll,
     /// How far the panel of the quality of the rendering is scrolled, and the room of its words.
     quality: panels::QualityTexts,
     texts: Texts,
@@ -1614,6 +1616,7 @@ impl Running {
             let lines = std::mem::take(&mut self.scroll_to[place]);
             if lines != 0.0 {
                 self.scroll_seen[place] = (self.scroll_seen[place] - lines).max(0.0);
+                self.show_scroll(place, self.scroll_seen[place]);
                 let number = t3dd_base::noise::saturated_u32(place);
                 self.call_step(Action::ScrollPanel(number, lines), Source::Mouse);
             }
@@ -3037,24 +3040,49 @@ impl Running {
     /// The places that scroll show how far they are scrolled as kept, when a command moved one
     /// (a terminal): not after their own gesture, which they show already.
     fn follow_scrolls(&mut self) {
-        let control = self.inputs.look.control;
         let kept = self.session.editor.kept().scrolls;
         for place in 0..crate::session::SCROLL_PLACES {
             if kept[place] == self.scroll_seen[place] || self.scroll_to[place] != 0.0 {
                 continue;
             }
             self.scroll_seen[place] = kept[place];
-            let offset = (f64::from(kept[place]) * control as f64).round() as i64;
-            match PanelId::of(t3dd_base::noise::saturated_u32(place)) {
+            self.show_scroll(place, kept[place]);
+        }
+    }
+
+    /// The place `place` that scrolls shown scrolled down by `lines` lines (a line, a control
+    /// high): the one rule after a gesture and after a command. The log and the history read what
+    /// is kept when they are painted.
+    fn show_scroll(&mut self, place: usize, lines: f32) {
+        let offset = (f64::from(lines) * self.inputs.look.control as f64).round() as i64;
+        match place {
+            crate::session::FOLDERS_SCROLL => self.inputs.folders.scroll_to(offset),
+            crate::session::WELCOME_SCROLL => self.inputs.documents.start.offset = offset,
+            _ => match PanelId::of(t3dd_base::noise::saturated_u32(place)) {
                 Some(PanelId::Properties) => self.properties.scroll.offset = offset,
                 Some(PanelId::GameSetup) => self.game_scroll.offset = offset,
                 Some(PanelId::Quality) => self.quality.scroll.offset = offset,
+                Some(PanelId::Generation) => self.generation_scroll.offset = offset,
                 Some(PanelId::Palette) => self.inputs.shelves.scroll_to(offset),
-                Some(PanelId::Files) => self.inputs.files_list.scroll_to(offset),
-                None => self.inputs.folders.scroll_to(offset),
-                Some(_) => continue,
-            }
-            self.layer_stale = true;
+                Some(PanelId::Files) => {
+                    self.inputs.files_list.scroll_to(offset);
+                    self.inputs.files_tiles_offset = offset;
+                }
+                Some(PanelId::Library) => self.inputs.library.offset = offset,
+                Some(PanelId::Log | PanelId::History) => {}
+                Some(_) | None => return,
+            },
+        }
+        self.layer_stale = true;
+        self.woken = true;
+    }
+
+    /// The wheel turned `lines` lines (up for a positive count) over the place `place` that
+    /// scrolls and is drawn from what is kept: sent at the next image ([`Self::play_gesture_moves`]),
+    /// shown then.
+    fn wheel_place(&mut self, place: usize, lines: f32) {
+        if let Some(sum) = self.scroll_to.get_mut(place) {
+            *sum += lines;
             self.woken = true;
         }
     }
@@ -4903,7 +4931,11 @@ impl Running {
             log: &self.log,
             tree_rows: &mut self.tree_rows,
             properties: &mut self.properties,
-            scrolls: (&mut self.quality, &mut self.game_scroll),
+            scrolls: (
+                &mut self.quality,
+                &mut self.game_scroll,
+                &mut self.generation_scroll,
+            ),
             items,
             view: (self.zones.view.w, self.zones.view.h),
         };
@@ -6075,7 +6107,7 @@ impl Running {
                 let intent = self.inputs.files_tiles.event(
                     event,
                     (&self.text, &self.inputs.look),
-                    (rect, 0),
+                    (rect, self.inputs.files_tiles_offset),
                     (widgets::TileLay::Grid(side), count),
                 );
                 let used = self.inputs.files_tiles != before || intent != widgets::TileIntent::None;
@@ -6649,16 +6681,16 @@ impl Running {
                 let side = inputs.files_tile.unwrap_or(inputs.look.tile.0);
                 let count = self.file_rows.tiles();
                 let lay = (widgets::TileLay::Grid(side), count);
-                inputs.files_tiles.cursor_at(setup, (rect, 0), lay, point)
+                inputs
+                    .files_tiles
+                    .cursor_at(setup, (rect, inputs.files_tiles_offset), lay, point)
             }
             Hit::LibraryTiles(place) => {
                 let count = self.library_count(place);
                 let side = crate::theme::px(crate::theme::chart().library_tile, self.scale());
                 let lay = (widgets::TileLay::Grid(side), count);
-                inputs
-                    .library_at(place)
-                    .tiles
-                    .cursor_at(setup, (rect, 0), lay, point)
+                let view = inputs.library_at(place);
+                view.tiles.cursor_at(setup, (rect, view.offset), lay, point)
             }
             // The faces of the status bar keep the arrow, as a bar of the system's (those that
             // overhang it too).
@@ -7154,7 +7186,11 @@ impl Running {
             log: &self.log,
             tree_rows: &mut self.tree_rows,
             properties: &mut self.properties,
-            scrolls: (&mut self.quality, &mut self.game_scroll),
+            scrolls: (
+                &mut self.quality,
+                &mut self.game_scroll,
+                &mut self.generation_scroll,
+            ),
             items: &mut items,
             view: (zones.view.w, zones.view.h),
         };
@@ -7226,7 +7262,11 @@ struct PanelSources<'a> {
     tree_rows: &'a mut TreeRows,
     properties: &'a mut PropertyTexts,
     /// How far the quality (with the room of its words) and the game setup are scrolled.
-    scrolls: (&'a mut panels::QualityTexts, &'a mut panels::Scroll),
+    scrolls: (
+        &'a mut panels::QualityTexts,
+        &'a mut panels::Scroll,
+        &'a mut panels::Scroll,
+    ),
     items: &'a mut String,
     /// The size of the view, in pixels.
     view: (i64, i64),
@@ -7259,7 +7299,7 @@ fn paint_panel(
 ) -> Result<(), String> {
     match panel {
         PanelId::Palette => panels::palette(paint, rect, &from.session.editor),
-        PanelId::Generation => panels::generation(paint, rect, from.folds),
+        PanelId::Generation => panels::generation(paint, rect, from.folds, from.scrolls.2),
         PanelId::Library => panels::library(paint, rect, from.session),
         PanelId::Files => {
             let project = (from.project.0, &mut *from.project.1);
@@ -7729,6 +7769,7 @@ impl App {
             file_rows: panels::FileRows::default(),
             properties: PropertyTexts::new(),
             game_scroll: panels::Scroll::default(),
+            generation_scroll: panels::Scroll::default(),
             quality: panels::QualityTexts::default(),
             texts: Texts {
                 readout: readout::Words::with_room(READOUT_BYTES),
@@ -8535,26 +8576,54 @@ impl App {
         };
         let lines = lines_moved(delta, (running.screen(), running.wheel_points()));
         let step = (lines * running.inputs.look.control as f32) as i64;
-        let over = |zone: Option<Rect>| zone.is_some_and(|rect| rect.contains_exact(cursor));
         // The panel the wheel scrolls whole, if any: the one open in the right column's second
         // half under the pointer, or the one of the window of its own the wheel turns in.
         let scrolled = match running.apart {
             Some(panel) => Some(Some(panel)),
-            None => over(running.zones.right_bottom)
-                .then(|| running.session.editor.open_in(PanelZone::RightBottom)),
+            None => running
+                .zones
+                .zone_at(cursor)
+                .map(|zone| running.session.editor.open_in(zone)),
         };
-        if let Some(under) = scrolled.filter(|under| {
+        let hit = running.ui.at(cursor);
+        // The log and the history, and the tiles of the file browser and of a library, scroll by
+        // their command, drawn from what is kept: the history back from its end.
+        let tiles = match hit {
+            Some(Hit::FileTiles) => Some(PanelId::Files.index()),
+            Some(Hit::LibraryTiles(crate::ui::LibraryPlace::Band)) => {
+                Some(PanelId::Library.index())
+            }
+            Some(Hit::LibraryTiles(crate::ui::LibraryPlace::Start)) => {
+                Some(crate::session::WELCOME_SCROLL)
+            }
+            _ => None,
+        };
+        if let Some(place) = tiles {
+            running.wheel_place(place, lines);
+        } else if let Some(Some(panel @ (PanelId::Log | PanelId::History))) = scrolled {
+            let lines = if panel == PanelId::History {
+                -lines
+            } else {
+                lines
+            };
+            running.wheel_place(panel.index(), lines);
+        } else if let Some(under) = scrolled.filter(|under| {
             under.is_none_or(|panel| {
                 matches!(
                     panel,
-                    PanelId::GameSetup | PanelId::Quality | PanelId::Properties
+                    PanelId::GameSetup
+                        | PanelId::Quality
+                        | PanelId::Properties
+                        | PanelId::Generation
                 )
             })
         }) {
-            // The properties, the game setup or the quality scroll, no further down than their end.
+            // The properties, the game setup, the quality or the generation scroll, no further
+            // down than their end.
             let scroll = match under {
                 Some(PanelId::GameSetup) => &mut running.game_scroll,
                 Some(PanelId::Quality) => &mut running.quality.scroll,
+                Some(PanelId::Generation) => &mut running.generation_scroll,
                 _ => &mut running.properties.scroll,
             };
             let before = scroll.offset;

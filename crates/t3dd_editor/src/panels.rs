@@ -1029,7 +1029,12 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
         };
         (label, is_done)
     }));
-    let skip = (done + undone + 1).saturating_sub(shown);
+    // Scrolled back from its end by the lines kept (`editor.scroll.move`), no further than its
+    // first row.
+    let back = editor.kept().scrolls[PanelId::History.index()].round() as usize;
+    let skip = (done + undone + 1)
+        .saturating_sub(shown)
+        .saturating_sub(back);
     let look = paint.inputs.look;
     for (rank, (label, is_done)) in (0..).zip(rows.skip(skip)) {
         // The row of the edits done that many: the scene stands on the row of all of them.
@@ -2155,7 +2160,7 @@ const GENERATION_SECTIONS: [Label; 2] = [Label::GenModel, Label::GenParameters];
 /// schema declares, here of example), the generation launched from the panel and how far it has
 /// got; at the foot, the button that generates. The engine generates nothing yet: the lists, the
 /// model and the button do nothing, and their tooltips say so.
-pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
+pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll: &mut Scroll) {
     let panel = PanelId::Generation;
     // Without a key in use, what stands in the way is said first, and nothing else is drawn.
     if !crate::sample_data::ACCOUNTS
@@ -2178,7 +2183,8 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
     // The foot keeps the button in view under the sections (§3.1, rule 7).
     let foot_height = control + crate::numbers::TWICE * inset;
     let (area, foot) = body.split_bottom(foot_height);
-    let mut lines = Lines::new(paint, (panel, area), 0, "");
+    scroll.end_seen = false;
+    let mut lines = Lines::new(paint, (panel, area), scroll.offset, "");
     for (section, title) in (0..).zip(GENERATION_SECTIONS) {
         let open = folds.open(panel, section);
         if !lines.head(paint, (section, title, ""), open, None) {
@@ -2217,6 +2223,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
             );
         }
     }
+    scroll.end_seen = lines.ended();
     // The button that generates fills the foot, as the web editor's.
     let words = paint.word(Label::Generate);
     let button = Rect {
@@ -2233,6 +2240,24 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
         (words, ButtonKind::Primary),
         &state,
     );
+}
+
+/// `offset`, the pixels `count` tiles `side` large laid in `rect` are scrolled down, kept within
+/// their end: no further than the last line of tiles shows at the foot of `rect`.
+fn tiles_within(paint: &Paint<'_>, (rect, side): (Rect, i64), count: usize, offset: i64) -> i64 {
+    let Some(last) = count.checked_sub(1) else {
+        return 0;
+    };
+    let look = paint.inputs.look;
+    let end = t3dd_controls::widgets::Tiles::place(
+        paint.text,
+        &look,
+        (rect, 0),
+        TileLay::Grid(side),
+        last,
+    )
+    .bottom();
+    offset.clamp(0, (end - rect.bottom()).max(0))
 }
 
 /// The state of a button the engine cannot play yet: greyed, its bubble saying why.
@@ -2589,7 +2614,9 @@ pub(crate) fn library_tiles_event(
         view.tiles.chosen = view
             .picked
             .and_then(|document| recent.iter().position(|one| *one == document));
-        let intent = view.tiles.event(event, (text, &look), (rect, 0), lay);
+        let intent = view
+            .tiles
+            .event(event, (text, &look), (rect, view.offset), lay);
         view.picked = view.tiles.chosen.and_then(|rank| recent.get(rank).copied());
         if view.picked.is_some() {
             view.template = None;
@@ -2601,7 +2628,9 @@ pub(crate) fn library_tiles_event(
         }
     } else {
         view.tiles.chosen = library_tile(view, found.0, found.1);
-        let _ = view.tiles.event(event, (text, &look), (rect, 0), lay);
+        let _ = view
+            .tiles
+            .event(event, (text, &look), (rect, view.offset), lay);
         view.template = library_template(view, view.tiles.chosen, found);
         if view.template.is_some() {
             view.picked = None;
@@ -2795,10 +2824,13 @@ pub(crate) fn library_browser(
             view.tiles.chosen = view
                 .picked
                 .and_then(|document| recent.iter().position(|one| *one == document));
+            let wanted = paint.inputs.library_at(place).offset;
+            let offset = tiles_within(paint, (tiles, side), shown, wanted);
+            paint.inputs.library_at_mut(place).offset = offset;
             paint.inputs.library_at(place).tiles.draw(
                 paint.canvas,
                 (paint.text, &look),
-                (tiles, 0),
+                (tiles, offset),
                 (TileLay::Grid(side), &specs[..shown]),
                 None,
             );
@@ -2809,10 +2841,13 @@ pub(crate) fn library_browser(
         paint.note(tiles, Hit::LibraryTiles(place));
         let view = paint.inputs.library_at_mut(place);
         view.tiles.chosen = library_tile(view, searched, language);
+        let wanted = paint.inputs.library_at(place).offset;
+        let offset = tiles_within(paint, (tiles, side), count, wanted);
+        paint.inputs.library_at_mut(place).offset = offset;
         paint.inputs.library_at(place).tiles.draw(
             paint.canvas,
             (paint.text, &look),
-            (tiles, 0),
+            (tiles, offset),
             (TileLay::Grid(side), &specs[..count]),
             None,
         );
@@ -4552,10 +4587,12 @@ fn files_as_tiles(
     paint.note(list, Hit::FileTiles);
     let look = paint.inputs.look;
     let side = paint.inputs.files_tile.unwrap_or(look.tile.0);
+    let offset = tiles_within(paint, (list, side), count, paint.inputs.files_tiles_offset);
+    paint.inputs.files_tiles_offset = offset;
     paint.inputs.files_tiles.draw(
         paint.canvas,
         (paint.text, &look),
-        (list, 0),
+        (list, offset),
         (TileLay::Grid(side), &specs[..count]),
         None,
     );
@@ -5111,7 +5148,11 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
     let shown = usize::try_from((area.h / row).max(0)).unwrap_or(0);
     let glyph = look.glyph_row;
     let newest = log.lines().rev().filter(|line| line.shown(filter, search));
-    for (rank, line) in (0..).zip(newest.take(shown)) {
+    // Scrolled down to older lines by the lines kept (`editor.scroll.move`), the oldest last.
+    let count = kept().count();
+    let down = editor.kept().scrolls[PanelId::Log.index()].round() as usize;
+    let down = down.min(count.saturating_sub(shown));
+    for (rank, line) in (0..).zip(newest.skip(down).take(shown)) {
         let y = area.y + rank * row;
         let x = area.x + inset;
         let tagged = t3dd_controls::widgets::Tagged {
@@ -6005,7 +6046,7 @@ mod tests {
                     let state = (&self.session.samples, &self.folds, &mut self.quality);
                     quality(&mut paint, rect, state, self.drawn);
                 }
-                PanelId::Generation => generation(&mut paint, rect, &self.folds),
+                PanelId::Generation => generation(&mut paint, rect, &self.folds, &mut self.scroll),
                 PanelId::Files => {
                     let (project, rows, count) = &mut self.files;
                     files(&mut paint, rect, (project, rows), &self.session, count);
@@ -7068,6 +7109,58 @@ mod tests {
         };
         let glyphed = t3dd_controls::widgets::TreeRow::name_rect(&look, line, &glyphed);
         assert!(glyphed.x > look.row_padding);
+    }
+
+    /// The history and the generation drawn scrolled as kept (`editor.scroll.move`): the history
+    /// back from its end shows other steps, no further than its first; the generation scrolled
+    /// down shows another image, no further down than its end.
+    #[test]
+    fn the_history_and_the_generation_are_drawn_scrolled_as_kept() {
+        use crate::history::Edit;
+        let mut bench = FoldBench::new();
+        for shown in (0..200).map(|step| step % 2 == 0) {
+            bench
+                .session
+                .editor
+                .history
+                .record(Edit::Shown(EntityHandle::DANGLING, shown));
+        }
+        let mut drawn = |bench: &mut FoldBench, panel: PanelId, lines: f32| {
+            bench
+                .session
+                .editor
+                .kept_mut(crate::command::Writ::for_tests())
+                .scrolls[panel.index()] = lines;
+            // On a clean ground: a corner laid over what was there mixes with it.
+            let (width, height) = (bench.canvas.width(), bench.canvas.height());
+            bench
+                .canvas
+                .fill(0, 0, i64::from(width), i64::from(height), [0; 4]);
+            bench.paint(panel);
+            bench.canvas.bytes().to_vec()
+        };
+        let end = drawn(&mut bench, PanelId::History, 0.0);
+        let back = drawn(&mut bench, PanelId::History, 20.0);
+        assert!(end != back, "back from its end, other steps");
+        let first = drawn(&mut bench, PanelId::History, 10_000.0);
+        let past = drawn(&mut bench, PanelId::History, 20_000.0);
+        let differ = first.iter().zip(&past).position(|(a, b)| a != b);
+        assert!(
+            differ.is_none(),
+            "its first row: {differ:?} of {}",
+            first.len()
+        );
+        let top = drawn(&mut bench, PanelId::Generation, 0.0);
+        bench.scroll.offset = 3 * bench.inputs.look.control;
+        let (width, height) = (bench.canvas.width(), bench.canvas.height());
+        bench
+            .canvas
+            .fill(0, 0, i64::from(width), i64::from(height), [0; 4]);
+        bench.paint(PanelId::Generation);
+        assert!(
+            bench.canvas.bytes() != top.as_slice(),
+            "scrolled down, another image"
+        );
     }
 
     /// The form of the parameters of the generation takes the pointer where it lays its prompt,

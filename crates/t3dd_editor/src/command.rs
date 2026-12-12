@@ -6236,6 +6236,33 @@ mod tests {
             .unwrap_or_default()
     }
 
+    /// Every place that scrolls keeps how far it is scrolled by the same command
+    /// (`editor.scroll.move {panel}`), each apart from the others: every panel but the tree of
+    /// the scene (its rows), the column of the folders of the file browser, the library of the
+    /// welcome.
+    #[test]
+    fn every_place_that_scrolls_keeps_its_own_scroll_by_the_command() {
+        let (mut host, mut session) = opened();
+        let tree = PanelId::SceneTree.index();
+        for place in (0..crate::session::SCROLL_PLACES).filter(|place| *place != tree) {
+            let lines = place as f32 + 1.0;
+            let json = format!(r#"{{"lines": -{lines}, "panel": {place}}}"#);
+            assert_eq!(
+                code_of((&mut host, &mut session), "editor.scroll.move", &json),
+                None
+            );
+        }
+        let kept = session.editor.kept().scrolls;
+        for (place, at) in kept.iter().enumerate() {
+            let wanted = if place == tree {
+                0.0
+            } else {
+                place as f32 + 1.0
+            };
+            assert_eq!(*at, wanted, "the place {place}");
+        }
+    }
+
     /// The declaration of the command `name`.
     fn decl(name: &str) -> &'static t3dd_command::CommandDecl {
         match commands::SET.commands.iter().find(|decl| decl.name == name) {

@@ -401,6 +401,9 @@ pub(crate) struct LibraryView {
     pub(crate) recent: bool,
     pub(crate) recent_folded: bool,
     pub(crate) picked: Option<usize>,
+    /// How far its tiles are scrolled down, in pixels, as kept (`editor.scroll.move`), within
+    /// their end once drawn.
+    pub(crate) offset: i64,
 }
 
 impl LibraryView {
@@ -478,6 +481,9 @@ pub(crate) struct Inputs {
     pub(crate) files_grid: bool,
     pub(crate) files_tile: Option<i64>,
     pub(crate) files_tiles: widgets::Tiles,
+    /// How far the tiles of the file browser are scrolled down, in pixels, as kept, within their
+    /// end once drawn.
+    pub(crate) files_tiles_offset: i64,
     /// The bar of the log: its menus of filters, its search.
     pub(crate) log_bar: widgets::LogBar,
     /// The menu of the chooser of the project.
@@ -636,6 +642,7 @@ impl Inputs {
             files_grid: false,
             files_tile: None,
             files_tiles: widgets::Tiles::default(),
+            files_tiles_offset: 0,
             log_bar: widgets::LogBar::new(SEARCH_BYTES),
             project_menu: widgets::MenuButton::default(),
             folders: widgets::ScrolledTree::default(),
