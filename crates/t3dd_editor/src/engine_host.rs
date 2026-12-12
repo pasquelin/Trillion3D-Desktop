@@ -636,6 +636,9 @@ pub(crate) struct EngineHostLink {
     /// The settings a test wrote in the file of the player, cleared when its link goes.
     #[cfg(test)]
     written_user: Vec<String>,
+    /// Every call sent, but the dry runs, in its order, with its arguments: what a test replays.
+    #[cfg(test)]
+    sent: Vec<(String, String)>,
 }
 
 impl std::fmt::Debug for EngineHostLink {
@@ -673,6 +676,8 @@ impl EngineHostLink {
             written: Vec::new(),
             #[cfg(test)]
             written_user: Vec::new(),
+            #[cfg(test)]
+            sent: Vec::new(),
         })
     }
 
@@ -696,6 +701,8 @@ impl EngineHostLink {
         {
             written.push(named.clone());
         }
+        #[cfg(test)]
+        self.sent.push((name.to_owned(), args.to_owned()));
         self.commands
             .call(&mut self.source, CallRequest::json(name, args))
     }
@@ -713,6 +720,12 @@ impl EngineHostLink {
     #[cfg(test)]
     pub(crate) fn json_of(&self, envelope: &Envelope) -> serde_json::Value {
         envelope.json_value(&self.commands)
+    }
+
+    /// Every call this link sent, but the dry runs, in its order, with its arguments.
+    #[cfg(test)]
+    pub(crate) fn sent(&self) -> &[(String, String)] {
+        &self.sent
     }
 
     /// Lowers the permit of the wake: what comes from now on wakes the loop again. Called before
@@ -767,6 +780,11 @@ impl EngineHostLink {
     #[cfg(test)]
     pub(crate) fn read_schema_now(&mut self) -> Result<crate::engine_settings::Schema, String> {
         crate::engine_settings::read_schema(&self.commands, &mut self.source)
+    }
+
+    /// The source of the window's calls, as an event names the call that caused it.
+    pub(crate) fn source_word(&self) -> u64 {
+        self.source.id().to_word()
     }
 
     /// The topic `setting.changed`, by its number: an event of another topic carries no value.

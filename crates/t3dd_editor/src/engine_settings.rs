@@ -1292,6 +1292,7 @@ impl EngineSettings {
         let mut lost = false;
         // Only `setting.changed` carries a value: the other topics' words read as none.
         let changed = link.changed_topic();
+        let own = link.source_word();
         let limit =
             usize::try_from(self.followed.engine_host.now().events_per_read).unwrap_or(usize::MAX);
         while let Some(read) = link.read_events(limit) {
@@ -1301,6 +1302,11 @@ impl EngineSettings {
                 break;
             }
             for record in &read.events {
+                // The window's own calls: their answers hold the states, and an event of a lot is
+                // sorted after the answers of the next one may have gone out, older than them.
+                if record.invocation.0 == own {
+                    continue;
+                }
                 if Some(t3dd_command::TopicId(record.topic)) == changed
                     && let Some(event) = SettingChangedEvent::from_words(&record.payload)
                     && event.target.is_none()
@@ -1437,10 +1443,17 @@ impl EngineSettings {
         } else {
             &[]
         };
+        let mut read_back = false;
         for state in states {
             if state.target.is_empty() && state.name == self.line_name(key.0) {
                 self.take_state(key, state);
+                read_back = true;
             }
+        }
+        // A write that reads nothing back (a value moved to the player's file): its line read again.
+        if !read_back && envelope.error.is_none() {
+            let args = serde_json::json!({ "names": [self.line_name(key.0)] }).to_string();
+            self.call("setting.get", args, Asked::Read);
         }
         if let Some(note) = note {
             self.say(key, Some(note));

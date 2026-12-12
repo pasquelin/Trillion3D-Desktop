@@ -1,1 +1,672 @@
-//! tests
+//! The tests of where the window of settings keeps a value (docs/design/editeur-reglages.md §14,
+//! lot L2), each named with the fault it catches. Those that write a file start a host of their
+//! own on a folder of their own (`TestFolder`): the host the tests share keeps its project as it
+//! is.
+
+use super::*;
+use crate::engine_host::EngineHostLink;
+use crate::engine_settings::{EngineSettings, Given, LineNote, Refusal};
+use crate::test_kit::{HostTurn, PATIENCE, TestFolder, host_turn};
+use t3dd_command::{CallTicket, Envelope, Status};
+use t3dd_settings::SettingKey;
+
+/// The start of every file of settings of a project.
+const HEAD: &str = "format = \"t3dd.settings.v1\"\n[values]\n";
+
+/// A setting of the engine the session, the player's file and the project all take: a number.
+const PAGE_SIZE: &str = "setting.list_page_size";
+
+/// A setting of the engine the session and the project take: a number.
+const STEPS: &str = "history.max_steps";
+
+/// A preference of the editor: the player's file and the session take it, never the project.
+const LOG_LINES: &str = "editor.log_lines";
+
+/// A host of its own on a folder of its own, the window's settings on it: the link goes first
+/// (the host stops), then the folder, then the turn.
+struct Alone {
+    settings: EngineSettings,
+    link: EngineHostLink,
+    folder: TestFolder,
+    _turn: HostTurn,
+}
+
+impl Alone {
+    /// A host on a project whose file of settings holds `values` (lines of `name = value`).
+    fn on(values: &str) -> Self {
+        let mut turn = host_turn();
+        let folder = turn.alone_on(Some(&format!("{HEAD}{values}")));
+        let (link, settings) = start(&folder);
+        Self {
+            settings,
+            link,
+            folder,
+            _turn: turn,
+        }
+    }
+
+    /// The host stopped, then started again on the same folder: what the files hold, nothing of the
+    /// session.
+    fn restart(self) -> Self {
+        let Self {
+            settings,
+            mut link,
+            folder,
+            _turn,
+        } = self;
+        link.keep_what_a_test_wrote();
+        drop(link);
+        drop(settings);
+        let (link, settings) = start(&folder);
+        Self {
+            settings,
+            link,
+            folder,
+            _turn,
+        }
+    }
+
+    /// Waits until the window has nothing in flight.
+    fn quiet(&mut self) {
+        let link = &mut self.link;
+        assert!(
+            self.settings
+                .serve_until(link, PATIENCE, |settings| !settings.waits()),
+            "the host answers"
+        );
+    }
+
+    /// The key of `name`.
+    fn key(&self, name: &str) -> SettingKey {
+        match self.settings.key(name) {
+            Some(key) => key,
+            None => panic!("{name} has a line"),
+        }
+    }
+
+    /// The value of `name` in words, as the window holds it.
+    fn words(&self, name: &str) -> String {
+        match self.settings.value(self.key(name)) {
+            Some(SettingValue::Unsigned(number)) => number.to_string(),
+            Some(SettingValue::Signed(number)) => number.to_string(),
+            other => format!("{other:?}"),
+        }
+    }
+
+    /// What gives the value of `name`.
+    fn given(&self, name: &str) -> Given {
+        self.settings
+            .given(self.key(name))
+            .cloned()
+            .unwrap_or(Given::Other)
+    }
+
+    /// The file of settings of the project, as the disk holds it.
+    fn project_file(&self) -> String {
+        std::fs::read_to_string(self.project_path()).unwrap_or_default()
+    }
+
+    /// Where the file of settings of the project lies.
+    fn project_path(&self) -> std::path::PathBuf {
+        self.folder.project().join("settings/project.toml")
+    }
+
+    /// Every file of the person's folder (the player's file of this project), as text, together.
+    fn person_files(&self) -> String {
+        files_under(&self.folder.user())
+            .iter()
+            .filter_map(|file| std::fs::read_to_string(file).ok())
+            .collect()
+    }
+
+    /// The answer of `name` with `args`, called straight on the link once the window is quiet
+    /// (its end, for a call that starts a job), as JSON.
+    fn call(&mut self, name: &str, args: &str) -> serde_json::Value {
+        self.quiet();
+        let envelope = answer_of(&mut self.link, name, args);
+        self.link.json_of(&envelope)
+    }
+
+    /// How many previous versions of the file of the project are kept (`backup.list`).
+    fn previous_versions(&mut self) -> usize {
+        let listed = self.call("backup.list", r#"{"path":"project:settings/project.toml"}"#);
+        listed
+            .pointer("/result/copies")
+            .and_then(serde_json::Value::as_array)
+            .map_or(0, Vec::len)
+    }
+}
+
+/// A host started on `folder`, its link and the window's settings on it, the first page read.
+fn start(folder: &TestFolder) -> (EngineHostLink, EngineSettings) {
+    let (mut link, served) = match folder.start(&[]) {
+        Ok(joined) => joined,
+        Err(why) => panic!("the host starts: {why}"),
+    };
+    let mut settings = EngineSettings::of_host(served.follows);
+    settings.read_schema_now(&mut link);
+    assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+    (link, settings)
+}
+
+/// The answer of `name` with `args` on `link`: the end of its job when it starts one.
+fn answer_of(link: &mut EngineHostLink, name: &str, args: &str) -> Box<Envelope> {
+    let asked = match link.call(name, args) {
+        CallTicket::Ready(envelope) if envelope.status != Status::Pending => return envelope,
+        CallTicket::Ready(envelope) => envelope.invocation,
+        CallTicket::Queued(asked) => asked,
+    };
+    let mut came = None;
+    let answered = crate::test_kit::until(PATIENCE, || {
+        while let Some(envelope) = link.next_answer() {
+            if envelope.invocation == asked && envelope.status != Status::Pending {
+                came = Some(envelope);
+            }
+        }
+        came.is_some()
+    });
+    match came {
+        Some(envelope) if answered => envelope,
+        _ => panic!("{name} answers"),
+    }
+}
+
+/// Every file under `folder`, its sub-folders included.
+fn files_under(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    files
+}
+
+/// The lines of `after` that are not those of `before`, at their place: the lines a write changed.
+fn changed_lines<'a>(before: &str, after: &'a str) -> Vec<&'a str> {
+    let was: Vec<&str> = before.lines().collect();
+    let now: Vec<&str> = after.lines().collect();
+    let common = was.len().max(now.len());
+    (0..common)
+        .filter(|at| was.get(*at) != now.get(*at))
+        .filter_map(|at| now.get(at).copied())
+        .collect()
+}
+
+/// The target placed on a line goes to the nearest level the line takes, the stronger ones first,
+/// and says when it is not the one the target means. Fault caught: a value written at another level
+/// in silence, or a value placed weaker than asked when a stronger level takes it.
+#[test]
+fn a_choice_the_line_does_not_take_goes_to_the_nearest_level_and_says_it() {
+    let engine = Admits::of(["project", "user", "session"]);
+    let preference = Admits::of(["user", "session"]);
+    let project_alone = Admits::of(["project"]);
+    let session_alone = Admits::of(["session"]);
+    let placed =
+        |chosen, admits| place(chosen, admits).map(|placed| (placed.level, placed.as_chosen));
+    // Auto: an engine setting in the project, a preference in Global, which is not there yet: the
+    // player's file of this project, said.
+    assert_eq!(
+        placed(SaveTarget::Auto, engine),
+        Some((Level::Project, true))
+    );
+    assert_eq!(
+        placed(SaveTarget::Auto, preference),
+        Some((Level::Player, false))
+    );
+    // With Global: the preference goes there, as meant.
+    let with_global = Admits::of(["all_projects", "user", "session"]);
+    assert_eq!(
+        placed(SaveTarget::Auto, with_global),
+        Some((Level::AllProjects, true))
+    );
+    // This project: the project for the engine, the player's file for a preference, as meant.
+    assert_eq!(
+        placed(SaveTarget::Project, engine),
+        Some((Level::Project, true))
+    );
+    assert_eq!(
+        placed(SaveTarget::Project, preference),
+        Some((Level::Player, true))
+    );
+    // Global asked of a setting that has it not: the nearest stronger level, said.
+    assert_eq!(
+        placed(SaveTarget::AllProjects, engine),
+        Some((Level::Project, false))
+    );
+    // The trial of a setting only the project takes: the project, said.
+    assert_eq!(
+        placed(SaveTarget::Trial, project_alone),
+        Some((Level::Project, false))
+    );
+    assert_eq!(
+        placed(SaveTarget::Project, session_alone),
+        Some((Level::Trial, false))
+    );
+    // A setting no level of the window takes: none.
+    assert_eq!(placed(SaveTarget::Auto, Admits::of(["platform"])), None);
+}
+
+/// A gesture keeps one call in flight, the last value waiting in its place, and moves the value to
+/// its file once, after the last value is answered. Fault caught: the values queued and all sent,
+/// or the keeping sent before the last value (the file holding a value before the last).
+#[test]
+fn a_gesture_keeps_one_value_in_flight_and_its_end_after_the_last() {
+    let mut gesture = LineGesture::default();
+    let value = |number: u64| Step::Write(Level::Trial, SettingValue::Unsigned(number));
+    assert_eq!(gesture.give(value(1)), Some(value(1)), "the first is sent");
+    for number in 2..10 {
+        assert_eq!(gesture.give(value(number)), None, "waits");
+    }
+    assert_eq!(gesture.end(Level::Project), None, "kept after the last");
+    assert_eq!(gesture.answered(), Some(value(9)), "the last, alone");
+    assert_eq!(gesture.answered(), Some(Step::Save(Level::Project)));
+    assert_eq!(gesture.answered(), None, "once");
+    // A value taken back ends what the gesture was to keep.
+    assert_eq!(gesture.give(value(1)), Some(value(1)));
+    assert_eq!(gesture.end(Level::Project), None);
+    assert_eq!(gesture.give(Step::Clear(Level::Trial)), None);
+    assert_eq!(gesture.answered(), Some(Step::Clear(Level::Trial)));
+    assert_eq!(gesture.answered(), None, "nothing kept");
+}
+
+/// A drag gives many values to the session, then its end writes the project file once, one
+/// previous version kept. Fault caught: a write of the file per value (as many previous versions,
+/// the true ones pushed out).
+#[test]
+fn a_drag_writes_the_project_file_once_with_one_previous_version() {
+    let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
+    for steps in 60..90 {
+        assert_eq!(host.settings.set(STEPS, &steps.to_string()), Ok(()));
+        host.settings.send_calls(&mut host.link);
+    }
+    assert_eq!(host.settings.write(STEPS, "90"), Ok(Level::Project));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    assert_eq!(host.words(STEPS), "90");
+    assert_eq!(
+        host.given(STEPS),
+        Given::Level(Level::Project),
+        "out of the session"
+    );
+    assert!(host.project_file().contains(&format!("\"{STEPS}\" = 90")));
+    assert_eq!(
+        host.previous_versions(),
+        1,
+        "one write, one previous version"
+    );
+}
+
+/// Every setting but one the build fixes is written by the window, at a level its schema takes; one
+/// only the project takes goes to the project file. Fault caught: a setting that takes neither the
+/// session nor the player's file left without a write (greyed « only the files of the project »).
+#[test]
+fn every_setting_but_a_build_one_is_written_by_the_window() {
+    let mut host = Alone::on("");
+    let names: Vec<String> = host.settings.names().map(str::to_owned).collect();
+    let mut project_alone = None;
+    for name in &names {
+        let key = host.key(name);
+        if host.settings.greyed(key) == Some(crate::labels::Label::SetFixedByBuild) {
+            assert_eq!(
+                host.settings.placed(key),
+                None,
+                "{name}: fixed by the build"
+            );
+            continue;
+        }
+        let Some(placed) = host.settings.placed(key) else {
+            // Only a platform or a scene takes it: said, never written in silence.
+            assert!(host.settings.greyed(key).is_some(), "{name}");
+            continue;
+        };
+        assert!(host.settings.settable(key), "{name} written by the window");
+        if placed.level == Level::Project
+            && host
+                .settings
+                .placed_for(key, SaveTarget::Trial)
+                .map(|placed| placed.level)
+                == Some(Level::Project)
+            && matches!(host.settings.value(key), Some(SettingValue::Bool(_)))
+        {
+            project_alone.get_or_insert_with(|| name.clone());
+        }
+    }
+    let Some(name) = project_alone else {
+        panic!("a switch only the project takes");
+    };
+    let Some(SettingValue::Bool(now)) = host.settings.value(host.key(&name)).cloned() else {
+        panic!("{name} is a switch");
+    };
+    assert_eq!(
+        host.settings.write(&name, &(!now).to_string()),
+        Ok(Level::Project)
+    );
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    assert!(
+        host.project_file()
+            .contains(&format!("\"{name}\" = {}", !now)),
+        "{name} in the project: {}",
+        host.project_file()
+    );
+}
+
+/// « This project » for a preference of the editor writes the player's file of this project, out
+/// of the project; the project's file is not touched. Fault caught: T-EDI-6 broken, a preference
+/// written in the versioned project.
+#[test]
+fn an_editor_preference_for_one_project_never_enters_the_versioned_project() {
+    let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
+    assert_eq!(host.settings.choose_target(SaveTarget::Project), Ok(()));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    assert_eq!(host.settings.target(), SaveTarget::Project);
+    let before = host.project_file();
+    assert_eq!(host.settings.write(LOG_LINES, "77"), Ok(Level::Player));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    assert_eq!(host.words(LOG_LINES), "77");
+    assert_eq!(host.given(LOG_LINES), Given::Level(Level::Player));
+    assert_eq!(host.project_file(), before, "the project is not touched");
+    // The player's file is written after its delay; the stop of the host writes what waits.
+    let host = host.restart();
+    assert_eq!(host.words(LOG_LINES), "77", "kept for this project");
+    assert!(
+        host.person_files().contains(LOG_LINES),
+        "in the person's folder"
+    );
+}
+
+/// With no target chosen, a setting of the engine goes to this project, and a preference of the
+/// editor, Global not being there yet, to the player's file of this project, which its line says.
+/// Fault caught: a target by default other than the maintainer's choice.
+#[test]
+fn an_engine_setting_goes_to_this_project_without_choosing() {
+    let mut host = Alone::on("");
+    assert_eq!(host.settings.target(), SaveTarget::Auto);
+    assert_eq!(host.settings.write(STEPS, "321"), Ok(Level::Project));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    assert!(host.project_file().contains(&format!("\"{STEPS}\" = 321")));
+    assert_eq!(host.given(STEPS), Given::Level(Level::Project));
+    let preference = host.settings.placed(host.key(LOG_LINES));
+    assert_eq!(
+        preference.map(|placed| (placed.level, placed.as_chosen)),
+        Some((Level::Player, host.settings.has_all_projects())),
+        "a preference goes to Global, or says it goes to the player's file"
+    );
+}
+
+/// The target chosen in the window lives in the session and goes when the window closes; reopened,
+/// it starts from « auto ». Fault caught: a choice of target that outlives the window.
+#[test]
+fn the_chosen_target_is_gone_when_the_window_closes() {
+    let mut host = Alone::on("");
+    assert_eq!(host.settings.choose_target(SaveTarget::Trial), Ok(()));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    assert_eq!(host.settings.target(), SaveTarget::Trial);
+    assert_eq!(
+        host.given(SAVE_TARGET),
+        Given::Level(Level::Trial),
+        "in the session"
+    );
+    host.settings.forget_target();
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    assert_eq!(host.settings.target(), SaveTarget::Auto);
+    assert_eq!(host.given(SAVE_TARGET), Given::Default);
+}
+
+/// A value of the trial stays in the session: no file is written, and it is gone once the editor
+/// starts again. Fault caught: a trial that leaks into a file.
+#[test]
+fn trial_values_are_gone_after_a_restart() {
+    let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
+    assert_eq!(host.settings.choose_target(SaveTarget::Trial), Ok(()));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    let before = host.project_file();
+    assert_eq!(host.settings.write(STEPS, "55"), Ok(Level::Trial));
+    assert_eq!(host.settings.write(LOG_LINES, "55"), Ok(Level::Trial));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    assert_eq!(host.words(STEPS), "55");
+    assert_eq!(host.given(STEPS), Given::Level(Level::Trial));
+    assert_eq!(host.project_file(), before, "no file written");
+    let host = host.restart();
+    assert_eq!(host.words(STEPS), "50", "the project's value again");
+    assert_eq!(host.words(LOG_LINES), "64", "its default again");
+    assert!(
+        !host.person_files().contains(LOG_LINES),
+        "nothing in the person's file"
+    );
+}
+
+/// The button of a line takes its value back from the level that gives it, one level at a time,
+/// and says before which value comes back. Fault caught: a return that skips a level (every value
+/// taken back at once), or that does not say which value comes back.
+#[test]
+fn one_click_goes_back_to_the_level_below_and_says_which() {
+    let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
+    assert_eq!(host.settings.set(STEPS, "60"), Ok(()));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    assert_eq!(host.given(STEPS), Given::Level(Level::Trial));
+    for (back, value, then) in [
+        ("project", "50", Given::Level(Level::Project)),
+        ("default", "1000", Given::Default),
+    ] {
+        assert_eq!(host.settings.ask_origin(STEPS), Ok(()));
+        host.settings.send_calls(&mut host.link);
+        host.quiet();
+        let key = host.key(STEPS);
+        assert_eq!(
+            host.settings.would_return(key),
+            Some((back, value)),
+            "said before the click"
+        );
+        assert!(host.settings.put_back(STEPS).is_ok());
+        host.settings.send_calls(&mut host.link);
+        host.quiet();
+        assert_eq!(host.words(STEPS), value, "one level back");
+        assert_eq!(host.given(STEPS), then);
+    }
+    assert!(!host.project_file().contains(STEPS), "out of the project");
+    assert_eq!(
+        host.settings.put_back(STEPS),
+        Err(Refusal::Fixed),
+        "at its default"
+    );
+}
+
+/// « Put in the project » moves a value of the trial to the project: one write, and the session no
+/// longer holds it. Fault caught: a value moved that stays in the trial too (lost at the close all
+/// the same), or a file written twice.
+#[test]
+fn a_trial_value_put_in_the_project_leaves_the_session() {
+    let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
+    assert_eq!(host.settings.set(STEPS, "70"), Ok(()));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    assert_eq!(host.settings.move_to(STEPS, Level::Project), Ok(()));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    assert_eq!(host.given(STEPS), Given::Level(Level::Project));
+    assert!(host.project_file().contains(&format!("\"{STEPS}\" = 70")));
+    assert_eq!(host.previous_versions(), 1);
+}
+
+/// A value changed in the window changes one line of the project file: its comments, its order
+/// and its other lines kept. Fault caught: a file written again whole, or put in another order.
+#[test]
+fn a_value_changed_in_the_window_is_a_one_line_diff() {
+    let mut host = Alone::on(&format!(
+        "# The team's choices.\n\"{PAGE_SIZE}\" = 40\n# The history.\n\"{STEPS}\" = 50 # kept\n\"engine.stop.user_files_budget_ms\" = 900\n"
+    ));
+    let before = host.project_file();
+    assert_eq!(host.settings.write(PAGE_SIZE, "41"), Ok(Level::Project));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    let after = host.project_file();
+    assert_eq!(before.lines().count(), after.lines().count(), "{after}");
+    assert_eq!(
+        changed_lines(&before, &after),
+        [format!("\"{PAGE_SIZE}\" = 41")]
+    );
+}
+
+/// The project file changed on the disk by a teammate since the host read it: a value written in
+/// the window goes into the file as it is now, the teammate's lines kept, and the line says the
+/// file had changed. Fault caught: a teammate's work written over from the copy read before.
+#[test]
+fn a_project_file_changed_on_disk_is_never_overwritten() {
+    let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
+    let teammate =
+        format!("{HEAD}\"{STEPS}\" = 99\n# Theirs.\n\"engine.stop.user_files_budget_ms\" = 900\n");
+    if let Err(error) = std::fs::write(host.project_path(), &teammate) {
+        panic!("the teammate writes: {error}");
+    }
+    assert_eq!(host.settings.write(PAGE_SIZE, "41"), Ok(Level::Project));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    let after = host.project_file();
+    for theirs in teammate.lines() {
+        assert!(
+            after.lines().any(|line| line == theirs),
+            "{theirs} kept: {after}"
+        );
+    }
+    assert!(after.contains(&format!("\"{PAGE_SIZE}\" = 41")));
+    assert_eq!(
+        host.settings.note(host.key(PAGE_SIZE)),
+        Some(&LineNote::ChangedOnDisk),
+        "said on the line"
+    );
+}
+
+/// The project file cannot be written (its folder read only, as a tool of versions may leave it):
+/// the line says the value was not written, and the log has it too. Fault caught: a write that
+/// fails in silence.
+#[test]
+fn a_project_file_that_cannot_be_written_says_so_on_the_line() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
+    let folder = host.folder.project().join("settings");
+    let set = |mode: u32| {
+        if let Err(error) = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode))
+        {
+            panic!("the folder of the settings: {error}");
+        }
+    };
+    set(0o555);
+    let file = host.project_path();
+    let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444));
+    assert_eq!(host.settings.write(STEPS, "51"), Ok(Level::Project));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    set(0o755);
+    let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644));
+    let note = host.settings.note(host.key(STEPS)).cloned();
+    assert!(
+        matches!(note, Some(LineNote::Refused(ref why)) if !why.is_empty()),
+        "said on the line: {note:?}"
+    );
+    assert!(
+        host.settings
+            .take_refused()
+            .any(|(name, _)| &*name == STEPS),
+        "and in the log"
+    );
+    assert!(
+        host.project_file().contains(&format!("\"{STEPS}\" = 50")),
+        "the file as it was"
+    );
+}
+
+/// The gestures of the window are calls of the host's commands: played again on a host on the
+/// same project, they give the same files. Fault caught: a gesture that writes outside the
+/// commands, and does not replay.
+#[test]
+fn a_session_of_settings_replays_the_same_files() {
+    let values = format!("\"{STEPS}\" = 50\n\"{PAGE_SIZE}\" = 40\n");
+    let (written, sent) = {
+        let mut host = Alone::on(&values);
+        for steps in 60..70 {
+            assert_eq!(host.settings.set(STEPS, &steps.to_string()), Ok(()));
+            host.settings.send_calls(&mut host.link);
+        }
+        assert_eq!(host.settings.write(STEPS, "70"), Ok(Level::Project));
+        assert_eq!(host.settings.write(PAGE_SIZE, "42"), Ok(Level::Project));
+        host.settings.send_calls(&mut host.link);
+        host.quiet();
+        assert!(host.settings.put_back(PAGE_SIZE).is_ok());
+        host.settings.send_calls(&mut host.link);
+        host.quiet();
+        (host.project_file(), host.link.sent().to_vec())
+    };
+    assert!(written.contains(&format!("\"{STEPS}\" = 70")), "{written}");
+    let mut again = Alone::on(&values);
+    for (name, args) in &sent {
+        let _ = answer_of(&mut again.link, name, args);
+    }
+    assert_eq!(again.project_file(), written);
+}
+
+/// A value written for the project under a value of the player: the dry run says it, before
+/// anything is written, with the value that masks it, and its button takes that value back. Global
+/// not being there yet, the player's file stands for the level over the one written. Fault caught:
+/// a setting without effect in silence.
+#[test]
+fn a_project_value_under_a_player_value_says_so_before() {
+    let mut host = Alone::on(&format!("\"{PAGE_SIZE}\" = 40\n"));
+    let user = host.call(
+        "setting.user.set",
+        &serde_json::json!({"name": PAGE_SIZE, "value": "12"}).to_string(),
+    );
+    assert_eq!(user.pointer("/status"), Some(&serde_json::json!("done")));
+    let before = host.project_file();
+    assert_eq!(host.settings.foresee(PAGE_SIZE, "30"), Ok(()));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    assert_eq!(host.project_file(), before, "a dry run writes nothing");
+    let key = host.key(PAGE_SIZE);
+    let Some(LineNote::Masked {
+        written, by, value, ..
+    }) = host.settings.note(key).cloned()
+    else {
+        panic!("said before: {:?}", host.settings.note(key));
+    };
+    assert_eq!((written, &*by, &*value), (Level::Project, "user", "12"));
+    // The window says it under the line, with the button that takes the masking value back.
+    let (_, session) = crate::test_kit::opened_on(
+        std::mem::replace(&mut host.settings, crate::test_kit::settings()),
+        0,
+    );
+    let text = crate::test_kit::loaded();
+    let look = crate::test_kit::look(1.0);
+    let config = crate::config::Config::open(
+        &session,
+        (crate::labels::Language::English, &look, &text),
+        crate::ui::Rect::new(0, 0, 3000, 2000),
+        None,
+    );
+    let said = config.note_of(PAGE_SIZE);
+    assert_eq!(
+        said,
+        Some((
+            "Player sets 12 here: the value written will not apply.",
+            "Remove it"
+        )),
+    );
+}

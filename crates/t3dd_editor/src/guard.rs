@@ -639,7 +639,11 @@ fn the_third_guard_fails_on_a_file_it_cannot_read() {
 
 /// The files whose texts are not the words of the window, each with its reason: the guard of the
 /// texts shown reads every other source of the editor.
-const TEXTS_ASIDE: [(&str, &str); 7] = [
+const TEXTS_ASIDE: [(&str, &str); 8] = [
+    (
+        "settings_target/tests.rs",
+        "the tests of where the window keeps a value: the files of settings they write",
+    ),
     (
         "selftest.rs",
         "the self-test: what it reports goes to the terminal",

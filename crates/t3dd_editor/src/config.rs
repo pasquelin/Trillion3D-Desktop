@@ -324,7 +324,7 @@ mod said {
         title: Cow<'static, str>,
         help: Help,
         /// Its note: its words, those of its button (none when empty), and whether it warns.
-        note: Option<(String, &'static str, bool)>,
+        note: Option<super::NoteWords>,
         /// Its parts, at the top left of the line ([`SettingLine::lay`]).
         line: SettingLine,
         /// The width its parts were laid at; none until they are laid, and once what measures
@@ -343,7 +343,7 @@ mod said {
         pub(super) fn noted(
             title: Cow<'static, str>,
             help: Help,
-            note: Option<(String, &'static str, bool)>,
+            note: Option<super::NoteWords>,
         ) -> Self {
             Self {
                 title,
@@ -416,6 +416,9 @@ fn note_words<'a>(words: &'a str, action: &'a str, warns: bool, look: &Look) -> 
         wrap: true,
     }
 }
+
+/// The words of the note of a line, those of its button (none when empty), and whether it warns.
+type NoteWords = (String, &'static str, bool);
 
 /// What the button of the note of a line does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1732,6 +1735,13 @@ impl Config {
         self.show(text, look);
     }
 
+    /// The words of the note of the line named `name` and those of its button, if it has one.
+    #[cfg(test)]
+    pub(crate) fn note_of(&self, name: &str) -> Option<(&str, &str)> {
+        let row = self.rows.iter().find(|row| row.name == name)?;
+        row.said.note().map(|(words, action, _)| (words, action))
+    }
+
     /// The tooltip of what the pointer is over: where it is, and what it says.
     pub(crate) fn tip(&self) -> Option<(Rect, widgets::Tip<'_>)> {
         let (id, rect) = self.tip?;
@@ -1794,7 +1804,7 @@ impl Config {
             crate::labels::fill(
                 name,
                 Label::TipPutBack.text(language),
-                &[&level_words(level, language)],
+                &[level_words(level, language)],
             );
             explains.clear();
             match session.settings.would_return(key) {
@@ -3948,10 +3958,7 @@ fn source_words(position: &str, language: Language) -> Cow<'static, str> {
 
 /// What the note `note` says in `language`: its words, those of its button, whether it warns, and
 /// what its button does; none for a value masked whose value is not read yet.
-fn note_said(
-    note: &LineNote,
-    language: Language,
-) -> Option<((String, &'static str, bool), Option<NoteAct>)> {
+fn note_said(note: &LineNote, language: Language) -> Option<(NoteWords, Option<NoteAct>)> {
     let mut words = String::new();
     match note {
         LineNote::Masked {
@@ -4675,6 +4682,66 @@ mod tests {
         session.settings.forget_target();
         crate::test_kit::settle(&mut session, &mut on.link);
         assert_eq!(session.settings.target(), SaveTarget::Auto);
+    }
+
+    /// A line whose value the trial gives offers, at a right click, to put it in the project, and
+    /// its button says, once the host is asked, which level it takes the value back from and what
+    /// comes back (docs/design/editeur-reglages.md §3.4, lot L2). Fault caught: a value of the
+    /// trial that cannot be kept from the window, or a button that takes a value back without saying
+    /// which.
+    #[test]
+    fn a_line_of_the_trial_offers_the_project_and_its_button_says_what_comes_back() {
+        let (_host, mut session, mut on) = opened();
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let setup = (&text, &look);
+        let name = "setting.list_page_size";
+        assert_eq!(session.settings.set(name, "77"), Ok(()));
+        crate::test_kit::settle(&mut session, &mut on.link);
+        let mut config = window(&session, setup, PageId::Project);
+        let (index, _) = shown_line(&mut config, PageId::Project, &|row| row.name == name, setup);
+        assert_eq!(config.rows[index].back, Some(Level::Trial));
+        let Some(rect) = config
+            .visible
+            .iter()
+            .find_map(|(item, rect)| (*item == Item::Row(index)).then_some(*rect))
+        else {
+            panic!("{name} is seen");
+        };
+        let line = config.line_at(index, rect);
+        let mods = Mods::default();
+        // Its menu, at a right click on it: « Put in the project », chosen by the keys.
+        let at = Rect::middle(line.label);
+        let _ = config.event(Event::Secondary(at, mods), setup, &session);
+        assert!(config.surface(setup).is_some(), "its menu opens");
+        let _ = config.event(Event::Key(Key::Down, mods), setup, &session);
+        let chosen = config.event(Event::Key(Key::Enter, mods), setup, &session);
+        assert_eq!(
+            chosen,
+            ConfigIntent::Settings(SettingsAsk::MoveTo(name.to_owned(), Level::Project))
+        );
+        assert!(config.surface(setup).is_none(), "closed once chosen");
+        // Its button: what it takes the value back from, then, the host asked once, what comes back.
+        let reset = Rect::middle(line.reset);
+        let asked = config.event(Event::Move(reset, mods), setup, &session);
+        assert_eq!(
+            asked,
+            ConfigIntent::Settings(SettingsAsk::Origin(name.to_owned()))
+        );
+        let Some((_, tip)) = config.tip() else {
+            panic!("its button has a tooltip");
+        };
+        assert_eq!(tip.name, "Retirer la valeur : Essai");
+        assert_eq!(tip.explains, "", "nothing said before the host answers");
+        assert_eq!(session.settings.ask_origin(name), Ok(()));
+        crate::test_kit::settle(&mut session, &mut on.link);
+        let _ = config.follow(&session);
+        let again = config.event(Event::Move(reset, mods), setup, &session);
+        assert_eq!(again, ConfigIntent::None, "asked once");
+        let Some((_, tip)) = config.tip() else {
+            panic!("its button has a tooltip");
+        };
+        assert_eq!(tip.explains, "Revient : Défaut (100)");
     }
 
     /// The theme, the density, the accent and the reduced motion are set by the window: each line

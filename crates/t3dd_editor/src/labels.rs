@@ -5038,6 +5038,12 @@ mod tests {
             Label::EntitiesChosen,
             Label::RefusedMost,
             Label::ShortcutTaken,
+            Label::NoteGoesInstead,
+            Label::NoteMasked,
+            Label::NoteRefused,
+            Label::TipPutBack,
+            Label::TipComesBack,
+            Label::MenuRemoveFromPlatform,
         ] {
             let holes = label.text(Language::French).matches("{}").count();
             for (language, _) in LANGUAGES {
