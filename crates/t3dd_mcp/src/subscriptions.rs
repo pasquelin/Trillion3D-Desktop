@@ -737,16 +737,28 @@ impl Subscriptions {
         self.give_unnamed();
     }
 
-    /// The rank of `topic` among the subscriptions of the engine the server holds, kept in the
-    /// order of their topics: `Err` with the rank where it would go when it holds none.
-    fn held_rank(&self, topic: &str) -> Result<usize, usize> {
-        self.held.binary_search_by(|held| (*held.topic).cmp(topic))
-    }
-
     /// Whether the server holds a subscription of the engine for `topic` (or the engine
     /// declined it for good).
     fn holds(&self, topic: &str) -> bool {
-        self.held_rank(topic).is_ok()
+        held_rank(&self.held, topic).is_ok()
+    }
+
+    /// Holds the subscription `number` of the engine (`None`: a refusal held for good) of the
+    /// registry `generation` for `topic`: a subscription taken replaces a refusal held, and one
+    /// for a topic held already (two openings took it together) is given back.
+    fn hold(&mut self, topic: &str, number: Option<u64>, generation: u64) {
+        let rank = match held_rank(&self.held, topic) {
+            Ok(rank) => rank,
+            Err(rank) => return self.held.insert(rank, held_of(topic, number, generation)),
+        };
+        let Some(number) = number else { return };
+        let held = &mut self.held[rank];
+        if held.number.is_some() {
+            self.gives.push(Give { number, generation });
+        } else {
+            held.number = Some(number);
+            held.generation = generation;
+        }
     }
 
     /// Whether `number` is a subscription of the engine the server holds for its clients, in the
@@ -816,26 +828,8 @@ impl Subscriptions {
                 continue;
             }
             match taken_of(&take["envelope"]) {
-                Taken::Held(number) => match self.held_rank(topic) {
-                    Ok(rank) => {
-                        let held = &mut self.held[rank];
-                        match held.number {
-                            Some(_) => self.gives.push(Give { number, generation }),
-                            None => {
-                                held.number = Some(number);
-                                held.generation = generation;
-                            }
-                        }
-                    }
-                    Err(rank) => self
-                        .held
-                        .insert(rank, held_of(topic, Some(number), generation)),
-                },
-                Taken::Declined => {
-                    if let Err(rank) = self.held_rank(topic) {
-                        self.held.insert(rank, held_of(topic, None, generation));
-                    }
-                }
+                Taken::Held(number) => self.hold(topic, Some(number), generation),
+                Taken::Declined => self.hold(topic, None, generation),
                 Taken::Bound(error) => {
                     // Never held: followed (a read that watches met it), it is asked again.
                     self.retake = true;
@@ -880,7 +874,7 @@ impl Subscriptions {
             .flat_map(|subscription| subscription.watches.iter().map(|watch| &watch.topic))
             .chain(openings.iter().flat_map(|(_, topics)| topics.iter()));
         for topic in named {
-            if let Ok(rank) = held.binary_search_by(|held| (*held.topic).cmp(topic)) {
+            if let Ok(rank) = held_rank(held, topic) {
                 held[rank].named = true;
             }
         }
@@ -1192,6 +1186,12 @@ impl Watch {
 
 /// The subscription of the engine held for `topic`, of `number`, in the registry of
 /// `generation`.
+/// The rank of `topic` among the subscriptions of the engine `held`, kept in the order of their
+/// topics: `Err` with the rank where it would go when none is for it.
+fn held_rank(held: &[Held], topic: &str) -> Result<usize, usize> {
+    held.binary_search_by(|held| (*held.topic).cmp(topic))
+}
+
 fn held_of(topic: &str, number: Option<u64>, generation: u64) -> Held {
     Held {
         topic: Box::from(topic),

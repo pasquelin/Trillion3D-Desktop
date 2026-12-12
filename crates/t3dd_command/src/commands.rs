@@ -1428,22 +1428,14 @@ mod declared {
         most: u32,
     ) -> CommandError {
         // A place given back meanwhile leaves none full: the first topic asked is named.
-        let full = registry
-            .topic_decls()
-            .enumerate()
-            .find(|(rank, (_, held))| {
-                *held >= most && topics.iter().any(|topic| usize::from(topic.0) == *rank)
-            })
-            .map(|(_, (decl, _))| decl.name)
-            .or_else(|| {
-                topics.first().and_then(|first| {
-                    registry
-                        .topic_decls()
-                        .nth(usize::from(first.0))
-                        .map(|(decl, _)| decl.name)
-                })
-            })
-            .unwrap_or_default();
+        let decl_of =
+            |topic: &crate::events::TopicId| registry.topic_decls().nth(usize::from(topic.0));
+        let full = topics
+            .iter()
+            .filter_map(decl_of)
+            .find(|(_, held)| *held >= most)
+            .or_else(|| topics.first().and_then(decl_of))
+            .map_or("", |(decl, _)| decl.name);
         let setting = "event.max_subscriptions";
         CommandError::built(
             codes::LIMIT_EXCEEDED,

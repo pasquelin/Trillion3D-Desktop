@@ -269,8 +269,10 @@ const NEEDS_CONFIRMATION: &str = "command.needs_confirmation";
 /// arguments the catalogue knows (`args` of `command.call`, `steps[].args` of
 /// `command.run_batch`), never in data (amendment 30, point 6).
 const WAIT_ARGUMENT: &str = "wait_ms";
-/// Fixed (format): the argument of `event.unsubscribe` that names the subscription to end.
-const UNSUBSCRIBED: &str = "subscription";
+/// Fixed (format): where the arguments of `event.unsubscribe` name the subscription to end,
+/// called directly, and through `command.call` (its `args`).
+const UNSUBSCRIBED_AT: &str = "/subscription";
+const UNSUBSCRIBED_UNDER_CALL_AT: &str = "/args/subscription";
 /// Fixed (format): a number the engine never gives a subscription (it numbers them from one in
 /// each registry): what an agent's end of a subscription this server holds asks instead.
 const NO_SUBSCRIPTION: u64 = 0;
@@ -1163,7 +1165,7 @@ impl McpServer {
 
     /// The arguments `args` (written of `arguments`) of the tool `name`, which calls `inner`
     /// through `command.call`: the same, unless they end a subscription of the engine this
-    /// server holds for its clients (amendment 81 point 10). The agent and the server share
+    /// server holds for its clients (amendment 81 point 11). The agent and the server share
     /// one connection to the engine, whose numbers the engine cannot tell apart: such a call
     /// asks the end of [`NO_SUBSCRIPTION`] instead, which the engine answers as it answers any
     /// number unknown to the connection (`command.not_found`), never giving back the
@@ -1176,24 +1178,22 @@ impl McpServer {
         arguments: &Value,
         args: String,
     ) -> String {
-        let (called, nested) = match (name, inner) {
-            (EVENT_UNSUBSCRIBE, _) => (arguments, false),
-            (CALL_BY_NAME, Some(EVENT_UNSUBSCRIBE)) => (&arguments["args"], true),
+        let at = match (name, inner) {
+            (EVENT_UNSUBSCRIBE, _) => UNSUBSCRIBED_AT,
+            (CALL_BY_NAME, Some(EVENT_UNSUBSCRIBE)) => UNSUBSCRIBED_UNDER_CALL_AT,
             _ => return args,
         };
-        let held = called[UNSUBSCRIBED]
-            .as_u64()
+        let held = arguments
+            .pointer(at)
+            .and_then(Value::as_u64)
             .is_some_and(|number| self.subscriptions.holds_number(number));
         if !held {
             return args;
         }
         let mut masked = arguments.clone();
-        let target = if nested {
-            &mut masked["args"]
-        } else {
-            &mut masked
-        };
-        target[UNSUBSCRIBED] = Value::from(NO_SUBSCRIPTION);
+        if let Some(number) = masked.pointer_mut(at) {
+            *number = Value::from(NO_SUBSCRIPTION);
+        }
         masked.to_string()
     }
 

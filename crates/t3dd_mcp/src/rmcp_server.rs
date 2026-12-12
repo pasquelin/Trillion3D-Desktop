@@ -1158,7 +1158,7 @@ pub async fn serve_rmcp(
                             let in_service = serving.enter();
                             service_end.serve(async move {
                                 let _in_service = in_service;
-                                given(Some(giving)).await;
+                                let _given = giving.await;
                             });
                         }
                         if watcher.is_none() && opens {
