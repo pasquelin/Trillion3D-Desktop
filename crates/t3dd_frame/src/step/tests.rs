@@ -7,8 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use t3dd_base::{
-    HostKind, HostProfile, ModuleName, MonotonicClock, NameKey, NanoDuration, Rate, TickIndex,
-    TrackId,
+    HostKind, HostProfile, ModuleName, MonotonicClock, NanoDuration, Rate, TickIndex, TrackId,
 };
 use t3dd_command::{CallRequest, CallSource, CallTicket};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
@@ -17,6 +16,7 @@ use t3dd_ecs::{
     AuthorityCheck, Component, ComponentSet, EcsError, Query, ReflectedValues, TypeRegistry, World,
     WorldId, component_set, system,
 };
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{
     DeclaredKey, PublishTarget, SettingValue, SettingsBatch, SettingsBuilder, SettingsPublisher,
     SettingsRegistry, TrackDelta, VersionOut,
@@ -31,6 +31,18 @@ use t3dd_topology::CpuTopology;
 /// The facts of the tests, shared with the tests of integration.
 #[path = "../../tests/l2_common/facts.rs"]
 pub(crate) mod facts;
+
+/// The settings of the tests and their registry, shared with the tests of integration: how the
+/// commands of the boundary of the tests read a setting of a world, and the registry the tests
+/// of the publication make versions with.
+#[expect(
+    dead_code,
+    reason = "the settings of the tests of the conductor, shared whole: the tests of the crate read a setting of a world and use the registry only"
+)]
+#[path = "../../tests/l2_common/settings.rs"]
+pub(crate) mod settings;
+
+use settings::{as_u32, world_value};
 
 /// What the tests of the trim share with the tests of integration: entities of one store,
 /// chunks emptied, the account of the lanes of the slots.
@@ -371,7 +383,7 @@ fn families_with(solve_passes: Option<FamilyPasses>) -> Outcome<Families> {
         declare_test_family(
             &mut families,
             ModuleName("frame_test"),
-            NameKey::new(name)?,
+            name_key(name),
             cadence,
             passes,
         )?;
@@ -407,9 +419,7 @@ impl Versions {
 
     /// The copies of the world of `track`.
     fn born(&mut self, world: &mut World, track: TrackId) -> Outcome {
-        let copies = self
-            .registry
-            .track_born(track, Some(NameKey::new("crowd")?), None);
+        let copies = settings::born(&mut self.registry, track, "crowd");
         world.install_settings(copies)?;
         Ok(())
     }
@@ -888,7 +898,7 @@ fn family_registry() -> Outcome<SettingsRegistry> {
     builder.declare_keys(
         "frame_families",
         &[DeclaredKey::with_default(
-            NameKey::new("frame_test_crowd")?,
+            name_key("frame_test_crowd"),
             t3dd_settings::key_default!(FRAME_MODULE, CROWD_BUDGET_PERMILLE),
         )],
     );

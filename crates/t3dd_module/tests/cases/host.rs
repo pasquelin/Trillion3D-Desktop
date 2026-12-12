@@ -732,7 +732,7 @@ fn capabilities_follow_the_installed_modules() -> Outcome {
     // `gpu` withheld by its installation: `audio_device` alone joins the kind of host.
     assert_eq!(
         commands.capabilities(),
-        Capabilities::WINDOW.union(Capabilities::AUDIO_DEVICE)
+        Capabilities::WINDOW.with(Capabilities::AUDIO_DEVICE)
     );
     switch_and_serve(&mut host, &mut ctx, "withholding", false)?;
     assert_eq!(commands.capabilities(), Capabilities::WINDOW);

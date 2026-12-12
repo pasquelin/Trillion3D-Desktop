@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use t3dd_base::{Nanos, Rate, TrackId};
 use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, OutputId};
+use t3dd_settings::test_support::name_key;
 
-use super::settings::key;
 use super::{ImageProbe, Probe, Rig, TestStage, idle_service, image_graph, locked};
 
 /// The stages of a try with long images, under a track at 120 Hz: for the tests in simulated
@@ -77,14 +77,14 @@ pub fn long_stages(stages: Stages) -> LongStages {
     };
     let declared_first = (stages == Stages::MasterDeclaredSecond).then(|| {
         let graph = image_graph(&rig.scheduler, &quick);
-        rig.add_stage(key("wall"), TestStage::new(graph, 144, start))
+        rig.add_stage(name_key("wall"), TestStage::new(graph, 144, start))
     });
     let graph = image_graph(&rig.scheduler, first);
     let master = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 144, start));
     let wall = declared_first.or_else(|| {
         second.map(|images| {
             let graph = image_graph(&rig.scheduler, images);
-            rig.add_stage(key("wall"), TestStage::new(graph, 60, start))
+            rig.add_stage(name_key("wall"), TestStage::new(graph, 60, start))
         })
     });
     if stages == Stages::MasterDeclaredSecond {
@@ -146,7 +146,7 @@ pub fn recorded(settings: &FrameSettings) -> Recorded {
     let graph = image_graph(&rig.scheduler, &long);
     let mut recording = TestStage::new(graph, 60, start);
     recording.every_step = true;
-    let recorder = rig.add_stage(key("recording"), recording);
+    let recorder = rig.add_stage(name_key("recording"), recording);
     let limit = rig
         .conductor
         .tracks()

@@ -41,16 +41,6 @@ impl HostKind {
     /// Fixed (structure): every host.
     pub const ALL: [HostKind; 4] = [Self::Game, Self::Editor, Self::Tool, Self::Server];
 
-    /// The bit of the host in a `HostSet`.
-    const fn bit(self) -> u8 {
-        match self {
-            Self::Game => 1,
-            Self::Editor => 1 << 1,
-            Self::Tool => 1 << 2,
-            Self::Server => 1 << 3,
-        }
-    }
-
     /// The text form, as in the `hosts` of a manifest.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -155,42 +145,10 @@ impl fmt::Display for ShippedOutput {
     }
 }
 
-/// A set of hosts, a bit per `HostKind`: the `hosts` of the manifest of a module.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct HostSet(u8);
-
-impl HostSet {
-    /// Fixed (structure): no host.
-    pub const EMPTY: Self = Self(0);
-
-    /// The set of `hosts`.
-    pub const fn of(hosts: &[HostKind]) -> Self {
-        let mut bits = 0;
-        let mut at = 0;
-        while at < hosts.len() {
-            bits |= hosts[at].bit();
-            at += 1;
-        }
-        Self(bits)
-    }
-
-    /// Whether `host` is in the set.
-    #[inline]
-    pub const fn contains(self, host: HostKind) -> bool {
-        self.0 & host.bit() != 0
-    }
-
-    /// The set with `host` added.
-    #[inline]
-    pub const fn with(self, host: HostKind) -> Self {
-        Self(self.0 | host.bit())
-    }
-
-    /// Whether the set holds no host.
-    #[inline]
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
+crate::define_flags! {
+    /// A set of hosts, a bit per `HostKind`: the `hosts` of the manifest of a module.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct HostSet(u8) of HostKind;
 }
 
 /// One entry of the directory of every module of the engine. The directory is
@@ -220,10 +178,10 @@ mod tests {
         assert!(CLIENT.contains(HostKind::Game) && CLIENT.contains(HostKind::Editor));
         assert!(!CLIENT.contains(HostKind::Server) && !CLIENT.contains(HostKind::Tool));
         assert!(CLIENT.with(HostKind::Server).contains(HostKind::Server));
-        assert!(HostSet::EMPTY.is_empty() && !CLIENT.is_empty());
+        assert!(HostSet::NONE.is_empty() && !CLIENT.is_empty());
         assert_eq!(
             HostSet::of(&HostKind::ALL),
-            HostSet::EMPTY
+            HostSet::NONE
                 .with(HostKind::Game)
                 .with(HostKind::Editor)
                 .with(HostKind::Tool)
@@ -232,7 +190,7 @@ mod tests {
         let scene = KnownModule {
             name: ModuleName("scene"),
             extra_domains: &[],
-            hosts: HostSet::of(&HostKind::ALL),
+            hosts: HostSet::ALL,
         };
         assert_eq!(scene.name.to_string(), "scene");
         assert!(scene.hosts.contains(HostKind::Server));
@@ -295,24 +253,24 @@ mod tests {
     #[test]
     fn host_lists_are_whole() -> Outcome {
         check_keyword_list(
+            HostKind::Game,
             &HostKind::ALL,
-            4,
             |host| match host {
-                HostKind::Game => 0,
-                HostKind::Editor => 1,
-                HostKind::Tool => 2,
-                HostKind::Server => 3,
+                HostKind::Game => Some(HostKind::Editor),
+                HostKind::Editor => Some(HostKind::Tool),
+                HostKind::Tool => Some(HostKind::Server),
+                HostKind::Server => None,
             },
             HostKind::as_str,
             HostKind::parse("client"),
         )?;
         check_keyword_list(
+            HostProfile::Development,
             &HostProfile::ALL,
-            3,
             |profile| match profile {
-                HostProfile::Development => 0,
-                HostProfile::ShippedGame => 1,
-                HostProfile::Headless => 2,
+                HostProfile::Development => Some(HostProfile::ShippedGame),
+                HostProfile::ShippedGame => Some(HostProfile::Headless),
+                HostProfile::Headless => None,
             },
             HostProfile::as_str,
             HostProfile::parse("shipped"),

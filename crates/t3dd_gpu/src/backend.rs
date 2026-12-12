@@ -35,9 +35,9 @@ pub use submit::{
 pub use surface::{
     ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,
     DisplayLinkSink, FinalPath, FinalStep, FrameRateRange, HdrMetadata, LinkUpdate,
-    OutputLastWrite, PresentMode, PresentedKind, PresentedTime, RuntimeImages, SurfaceBackend,
-    SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking, SurfaceTarget,
-    SurfaceWindow, TargetTime, WindowKind, presented_history, presented_window,
+    OutputLastWrite, PresentMode, PresentModes, PresentedKind, PresentedTime, RuntimeImages,
+    SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking,
+    SurfaceTarget, SurfaceWindow, TargetTime, WindowKind, presented_history, presented_window,
     push_presented_time,
 };
 

@@ -110,6 +110,17 @@ mod tests {
 
     #[test]
     fn levels_are_ordered_and_read_back() {
+        t3dd_base::test_support::lists_every_variant(
+            JournalLevel::Trace,
+            &JournalLevel::ALL,
+            |level| match level {
+                JournalLevel::Trace => Some(JournalLevel::Debug),
+                JournalLevel::Debug => Some(JournalLevel::Info),
+                JournalLevel::Info => Some(JournalLevel::Warning),
+                JournalLevel::Warning => Some(JournalLevel::Error),
+                JournalLevel::Error => None,
+            },
+        );
         for (at, level) in JournalLevel::ALL.into_iter().enumerate() {
             assert_eq!(level.index(), at);
             assert_eq!(JournalLevel::from_text(level.as_str()), Some(level));

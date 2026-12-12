@@ -18,6 +18,7 @@ use t3dd_frame::settings::{
     FrameOutputSettings, FramePacingSettings, FramePipelineSettings, FrameSimSettings,
     FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
 };
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{SettingRef, SettingSetDecl, SettingTexts, SettingsBuilder, SettingsRegistry};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
@@ -471,7 +472,7 @@ fn phase_master_refuses_a_text_that_is_no_key() {
 #[test]
 fn phase_master_chooses_the_master_stage() {
     within(|| {
-        let side = crate::l2_common::settings::key("side");
+        let side = name_key("side");
         for (named, side_leads) in [(MAIN_OUTPUT, false), (side, true)] {
             let sets = FrameConductorSettings {
                 output: FrameOutputSettings {
