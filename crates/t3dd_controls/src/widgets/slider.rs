@@ -10,6 +10,10 @@ use crate::canvas::Canvas;
 use crate::numbers::{BACKWARD_F64, HALF, HALF_WIDE, HALVES, TWICE};
 use crate::text::Text;
 
+/// Fixed (math): how far from a whole number of steps a value may be, in steps, and still be on a
+/// step: the error of rounding of a double divided by a step, far under any step a person sets.
+const ON_STEP_SLACK: f64 = 1e-9;
+
 /// What a slider moves over.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SliderSpec {
@@ -50,6 +54,19 @@ impl SliderSpec {
     /// slider whose start is 0.001), within the ends.
     fn within(&self, value: f64) -> f64 {
         on_step(value, self.step, 0.0).clamp(self.min.min(self.max), self.max.max(self.min))
+    }
+
+    /// The value `steps` steps from `now` on the steps counted from zero: from a value on a step,
+    /// that many steps further; from a value between two (typed), the step next to it that way
+    /// counts as the first. Its rounding error is taken away by [`Self::within`].
+    fn step_from(&self, now: f64, steps: f64) -> f64 {
+        let at = now / self.step;
+        let base = if steps > 0.0 {
+            (at + ON_STEP_SLACK).floor()
+        } else {
+            (at - ON_STEP_SLACK).ceil()
+        };
+        (base + steps) * self.step
     }
 
     /// How far along `value` is, 0 to 1.
@@ -142,8 +159,13 @@ impl Slider {
                 } else {
                     BACKWARD_F64
                 };
-                // At its end, a key moves nothing: no step of undo.
-                let moved = spec.within(now + sign * step * factor);
+                // At its end, a key moves nothing: no step of undo. On a step, to the next step
+                // that way (from a value typed between two, the nearest that way).
+                let moved = if spec.step > 0.0 {
+                    spec.within(spec.step_from(now, sign * factor))
+                } else {
+                    spec.within(now + sign * step * factor)
+                };
                 (moved != now).then_some((moved, true))
             }
             _ => None,

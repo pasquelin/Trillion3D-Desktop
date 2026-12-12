@@ -17,7 +17,7 @@ use crate::text::{Style, Text};
 const PERCENT: SliderSpec = SliderSpec::new(0.0, 100.0, 1.0);
 
 #[test]
-fn a_key_at_the_end_of_a_slider_moves_nothing_and_a_step_counts_from_its_start() {
+fn a_key_at_the_end_of_a_slider_moves_nothing_and_a_step_counts_from_zero() {
     let look = crate::widgets::test_kit::look(1.0);
     let rect = Rect::new(0, 0, 200 + look.slider_thumb, look.control);
     let mut single = Slider::default();
@@ -26,14 +26,19 @@ fn a_key_at_the_end_of_a_slider_moves_nothing_and_a_step_counts_from_its_start()
         Intent::None,
         "at its end"
     );
-    // A step counted from the start, its error of rounding away.
+    // The steps of a slider count from zero, the values a person reads, whatever its start: from
+    // a value between two steps (typed), a key goes to the next step that way; from a step, one
+    // step further; the error of rounding away.
     let tenths = SliderSpec::new(0.05, 1.0, 0.1);
-    let Intent::Committed(stepped) =
-        single.event(Event::Key(Key::Right, NONE), rect, &look, &tenths, 0.25)
-    else {
-        panic!("a step");
+    let mut key = |key, now| match single.event(Event::Key(key, NONE), rect, &look, &tenths, now) {
+        Intent::Committed(stepped) => stepped,
+        other => panic!("a step: {other:?}"),
     };
-    assert_eq!(stepped, 0.35);
+    assert_eq!(key(Key::Right, 0.25), 0.3);
+    assert_eq!(key(Key::Left, 0.25), 0.2);
+    assert_eq!(key(Key::Right, 0.3), 0.4);
+    assert_eq!(key(Key::Left, 0.7), 0.6);
+    // A field of a number keeps its steps from its start (bounds and step of a value typed).
     assert_eq!(NumberSpec::new(0.1, 2).within(0.05, 1.0).snap(0.21), 0.25);
 }
 
