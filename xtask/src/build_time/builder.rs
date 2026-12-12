@@ -289,12 +289,14 @@ fn trial_step(index: usize) -> String {
 
 /// Stops the process `id` and every process it started, at any depth (the compilers Cargo
 /// runs). The build stays in the group of processes of the tool, so that Ctrl-C and a stop of
-/// the tool reach it too; its tree is read from the list of processes instead. Each process
-/// read is frozen first, and the tree read again until it holds no new one (a frozen process
-/// starts no other), then all are stopped at once.
+/// the tool reach it too; its tree is read from the list of processes instead. The process `id`
+/// is frozen at once, before anything is read, so that it starts nothing more while the list is
+/// read; each process read is frozen in turn, and the tree read again until it holds no new one
+/// (a frozen process starts no other), then all are stopped at once.
 #[cfg(unix)]
 fn stop(id: u32) {
-    let mut frozen = BTreeSet::new();
+    signal(FREEZE_SIGNAL, &[id]);
+    let mut frozen = BTreeSet::from([id]);
     // A list that cannot be read leaves the tree as far as it was read.
     while let Ok(tree) = bench_runner::process_tree(id) {
         let new: Vec<u32> = tree.into_iter().filter(|pid| frozen.insert(*pid)).collect();
@@ -303,7 +305,6 @@ fn stop(id: u32) {
         }
         signal(FREEZE_SIGNAL, &new);
     }
-    frozen.insert(id);
     signal(STOP_SIGNAL, &frozen.into_iter().collect::<Vec<_>>());
 }
 

@@ -125,10 +125,11 @@ use serde_json::{Map, Value, json};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
@@ -1890,9 +1891,65 @@ struct Process {
     program: String,
 }
 
-/// Every process, from one `ps` read in the C locale.
+/// Numbers the files [`output_through_file`] takes in the temporary folder, so that two threads
+/// of one process never share one.
+static NEXT_OUTPUT_FILE: AtomicUsize = AtomicUsize::new(0);
+
+/// The start of the name of a file [`output_through_file`] takes in the temporary folder.
+const OUTPUT_FILE_PREFIX: &str = "bench-runner-output";
+
+/// What `command` printed, trimmed, read once it ended; its error, when it cannot run or fails.
+///
+/// The output goes through a file of the temporary folder, never through a pipe: the reading
+/// then waits for the end of `command` only. A pipe is read to its end, which comes when every
+/// process that holds its writing side closed it; on a system without an atomic
+/// close-on-exec pipe (macOS), a program another thread starts in the same instant inherits
+/// that side and keeps the reading waiting for as long as it runs (rust-lang/rust#95584). The
+/// file is removed as soon as it is open where the system allows it, so that nothing is
+/// left even when this process is stopped; otherwise once read.
+fn output_through_file(program: &str, command: &mut Command) -> Result<String, String> {
+    let number = NEXT_OUTPUT_FILE.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!(
+        "{OUTPUT_FILE_PREFIX}-{}-{number}",
+        std::process::id()
+    ));
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| format!("{program}: {}: {e}", path.display()))?;
+    let removed = fs::remove_file(&path).is_ok();
+    let read = (|| {
+        let output = file.try_clone().map_err(|e| format!("{program}: {e}"))?;
+        let status = command
+            .stdin(Stdio::null())
+            .stdout(output)
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| format!("{program}: {e}"))?;
+        if !status.success() {
+            return Err(format!("{program}: {status}"));
+        }
+        let mut text = String::new();
+        file.seek(SeekFrom::Start(0))
+            .and_then(|_| file.read_to_string(&mut text))
+            .map_err(|e| format!("{program}: {e}"))?;
+        Ok(text.trim().to_owned())
+    })();
+    if !removed {
+        // A file that cannot be removed is left to the system's own cleaning of its temporary
+        // folder: what was read does not depend on it.
+        let _ = fs::remove_file(&path);
+    }
+    read
+}
+
+/// Every process, from one `ps` read in the C locale, through a file
+/// ([`output_through_file`]): a stop that reads the processes of a build is never held by a
+/// program that inherited its reading.
 fn processes() -> Result<Vec<Process>, String> {
-    let listing = output_of(
+    let listing = output_through_file(
         "ps",
         Command::new("ps")
             .args(["-Ao", "pid=,ppid=,%cpu=,comm="])
@@ -4664,6 +4721,55 @@ mod tests {
         assert_eq!(tree_below(&listing, 60), BTreeSet::from([60]));
         // Ended: nothing to stop.
         assert!(tree_below(&listing, 99).is_empty());
+    }
+
+    /// Fixed (test): how long the program a test leaves holding an output sleeps, in seconds: far
+    /// past any reading that does not wait for it, so that still running it proves the reading
+    /// did not wait. Stopped by the test once it looked.
+    #[cfg(unix)]
+    const HOLDER_SLEEP_SECONDS: u64 = 120;
+
+    /// The output of a program is read once the program ended, even while a program it left
+    /// running holds that output, as a program started by another thread holds a pipe it
+    /// inherited: proved by a condition, the holder still running when the reading answers, not
+    /// by a duration.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_holding_the_output_does_not_hold_its_reading() {
+        let folder =
+            env::temp_dir().join(format!("bench-runner-test-holder-{}", std::process::id()));
+        let number = folder.join("holder");
+        let made = fs::create_dir_all(&folder);
+        let read = output_through_file(
+            "sh",
+            Command::new("sh")
+                .arg("-c")
+                .arg(format!(
+                    "echo listed; sleep {HOLDER_SLEEP_SECONDS} & echo $! > \"$1\""
+                ))
+                .arg("sh")
+                .arg(&number),
+        );
+        let holder = fs::read_to_string(&number).unwrap_or_default();
+        let holder = holder.trim();
+        let signalled = |signal: &str| {
+            !holder.is_empty()
+                && Command::new("kill")
+                    .args([signal, "--", holder])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+        };
+        let still_running = signalled("-0");
+        let _stopped = signalled("-KILL");
+        let _ = fs::remove_dir_all(&folder);
+        assert!(made.is_ok());
+        assert_eq!(read, Ok("listed".to_owned()));
+        assert!(
+            still_running,
+            "the reading waited for the program that held the output"
+        );
     }
 
     #[test]
