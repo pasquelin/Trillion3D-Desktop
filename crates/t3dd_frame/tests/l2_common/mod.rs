@@ -808,18 +808,13 @@ impl Rig {
         source: &mut dyn t3dd_frame::conductor::ServiceSource,
         now: Nanos,
     ) {
-        let started = Instant::now();
-        loop {
-            cycle_with(&mut self.conductor, &self.scheduler, source, now);
-            if self.conductor.in_flight() == 0 {
-                return;
-            }
-            std::thread::yield_now();
-            assert!(
-                started.elapsed() < TEST_WAIT_LIMIT,
-                "the lots never came back"
-            );
-        }
+        // A cycle at each look, the thread yielded between two (a pause of nothing).
+        let back =
+            t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                cycle_with(&mut self.conductor, &self.scheduler, source, now);
+                self.conductor.in_flight() == 0
+            });
+        assert!(back, "the lots never came back");
     }
 
     /// Adds the output stage `stage` under `name`, with the graph of its image, which the
@@ -949,18 +944,14 @@ pub fn images_made(rig: &Rig, output: OutputId) -> u64 {
 /// Cycles at `now` until every lot and image is back but a held image of `held`: what `now`
 /// makes due is played, and taken back.
 pub fn settle_but_held(rig: &mut Rig, now: Nanos, held: OutputId, held_images: &ImageProbe) {
-    let started = Instant::now();
-    rig.cycle(now);
-    loop {
+    // A cycle at each look, the thread yielded between two (a pause of nothing).
+    let back = t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+        rig.cycle(now);
         let made = images_made(rig, held);
         let out = made.saturating_sub(held_images.done.load(Ordering::Acquire));
-        if rig.conductor.in_flight() as u64 <= out {
-            return;
-        }
-        assert!(started.elapsed() < TEST_WAIT_LIMIT, "lots never back");
-        std::thread::yield_now();
-        rig.cycle(now);
-    }
+        rig.conductor.in_flight() as u64 <= out
+    });
+    assert!(back, "lots never back");
 }
 
 /// A hook that holds its track at home while `holding`, waiting on `wake_on`, then plays

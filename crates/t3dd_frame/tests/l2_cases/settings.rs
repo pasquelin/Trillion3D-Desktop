@@ -3,8 +3,8 @@
 //! once, a paused track that takes its settings, and the back-pressure of a full mailbox.
 
 use core::sync::atomic::Ordering;
-use core::time::Duration;
 use std::sync::Arc;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::{ClockMode, StepMode};
@@ -141,9 +141,7 @@ fn service_due_wakes_the_conductor_once() {
         rig.ask_service(main);
         // Stopped once the second lot of service ran: a state, not a pause.
         let lots = Arc::clone(&script);
-        rig.run_until(Duration::from_secs(10), move || {
-            locked(&lots.lots).len() >= 2
-        });
+        rig.run_until(TEST_WAIT_LIMIT, move || locked(&lots.lots).len() >= 2);
         // The track fell asleep after its first lot, and the loop slept until the deadline:
         // one wake at it, which launched the second lot of service, at the deadline or after.
         assert!(matches!(
@@ -547,7 +545,7 @@ fn main_track_own_full_mailbox_never_holds_its_service_for_ever() {
         // no step empties it: the route, then the service, go on (amendment 9, point 16).
         rig.ask_service(main);
         let (lots, applying) = (Arc::clone(&script), Arc::clone(&probe));
-        rig.run_until(Duration::from_secs(10), move || {
+        rig.run_until(TEST_WAIT_LIMIT, move || {
             locked(&lots.lots).len() >= 4 && locked(&applying.applied).len() >= 3
         });
         assert!(locked(&script.lots).len() >= 4, "the service went on");

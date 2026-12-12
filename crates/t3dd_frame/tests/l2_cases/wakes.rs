@@ -6,7 +6,7 @@ use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
-use t3dd_base::test_support::TEST_TRACK;
+use t3dd_base::test_support::{TEST_TRACK, TEST_WAIT_LIMIT};
 
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::StepMode;
@@ -24,9 +24,6 @@ use crate::l2_common::{
     ImageProbe, LotSeen, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, idle_service,
     image_graph, images_made, locked, main_service, spec, wait_for, within, within_alone,
 };
-
-/// The bound of a loop of these tests: long past what each needs.
-const BOUND: Duration = Duration::from_secs(10);
 
 /// How late a lot of steps may start past its step in these tests: the precision of a park
 /// here, of the timer of 15.6 ms under Windows.
@@ -120,7 +117,7 @@ fn variable_step_track_with_a_stage_keeps_running() {
         // One step per image of the phase master: each image that comes back wakes the
         // loop, and the step leaves with the next image.
         let (counting, seen) = (Arc::clone(&probe), Arc::clone(&images));
-        rig.run_until(BOUND, move || {
+        rig.run_until(TEST_WAIT_LIMIT, move || {
             counting.count_of(track) >= 30 && seen.images_count() >= 30
         });
         assert!(probe.count_of(track) >= 30, "the steps went on");
@@ -184,7 +181,7 @@ fn stage_faster_than_steps_keeps_its_rate() {
         stage.catch_up = true;
         rig.add_stage(MAIN_OUTPUT, stage);
         let counting = Arc::clone(&probe);
-        rig.run_until(BOUND, move || counting.count_of(track) >= 10);
+        rig.run_until(TEST_WAIT_LIMIT, move || counting.count_of(track) >= 10);
         // Eight images a step at those cadences: each image that comes back wakes the loop
         // in time for the next, not at the next step.
         let (steps, made) = (probe.count_of(track), images.images_count());
@@ -207,7 +204,7 @@ fn paused_tracks_never_stop_a_redrawing_stage() {
         stage.redraw = true;
         rig.add_stage(MAIN_OUTPUT, stage);
         let seen = Arc::clone(&images);
-        rig.run_until(BOUND, move || seen.images_count() >= 30);
+        rig.run_until(TEST_WAIT_LIMIT, move || seen.images_count() >= 30);
         assert!(
             images.images_count() >= 30,
             "the stage redrew, every track paused"
@@ -259,7 +256,7 @@ fn returned_lot_wakes_the_conductor_in_run() {
         }
         let started = Instant::now();
         let counting = Arc::clone(&waiting);
-        rig.run_until(BOUND, move || counting.count_of(a) >= 1);
+        rig.run_until(TEST_WAIT_LIMIT, move || counting.count_of(a) >= 1);
         // The lot of the awaited track came back after 20 ms: it woke the loop, the hook was
         // asked again, and the waiting track played well before the deadline of 250 ms.
         let first: Option<LotSeen> = locked(&waiting.lots).first().copied();
@@ -316,7 +313,9 @@ fn held_service_sleeps_instead_of_spinning() {
         let cycles = rig.conductor.status().cycles;
         let before = main_probe.count_of(main);
         let counting = Arc::clone(&main_probe);
-        rig.run_until(BOUND, move || counting.count_of(main) >= before + 20);
+        rig.run_until(TEST_WAIT_LIMIT, move || {
+            counting.count_of(main) >= before + 20
+        });
         let status = rig.conductor.status();
         assert!(main_probe.count_of(main) >= before + 20);
         let spent = status.cycles - cycles;
@@ -396,7 +395,7 @@ fn waits_per_image(tracks: u16) -> Result<f64, String> {
     probe.spin_ns.store(300_000, Ordering::Release);
     images.spin_ns.store(2 * MS, Ordering::Release);
     let seen = Arc::clone(&images);
-    rig.run_until(BOUND, move || seen.images_count() >= 240);
+    rig.run_until(TEST_WAIT_LIMIT, move || seen.images_count() >= 240);
     let made = images.images_count();
     assert!(made >= 240);
     // The steps keep their time all along.
@@ -462,7 +461,7 @@ fn long_images_try(stages: Stages) -> Result<(), String> {
     long.spin_ns.store(30 * MS, Ordering::Release);
     let origin = (Instant::now(), rig.scheduler.clock().now());
     let counting = Arc::clone(&probe);
-    rig.run_until(BOUND, move || counting.count_of(track) >= 40);
+    rig.run_until(TEST_WAIT_LIMIT, move || counting.count_of(track) >= 40);
     assert!(probe.count_of(track) >= 40);
     // Never blocked for want of a slot; the master never skips a step.
     let blocked = rig.conductor.status().slot_blocked;
@@ -528,7 +527,7 @@ fn every_step_try(settings: &FrameSettings) -> ConductorStatus {
     } = recorded(settings);
     long.spin_ns.store(30 * MS, Ordering::Release);
     let counting = Arc::clone(&probe);
-    rig.run_until(BOUND, move || counting.count_of(track) >= 40);
+    rig.run_until(TEST_WAIT_LIMIT, move || counting.count_of(track) >= 40);
     assert!(probe.count_of(track) >= 40, "the track goes on");
     assert_eq!(
         rig.conductor.steps_skipped(recorder),
@@ -584,7 +583,9 @@ fn the_returns_of_a_long_master_go_back() {
         script.ask_again.store(true, Ordering::Release);
         rig.ask_service(main);
         let versions = Arc::clone(&script);
-        rig.run_until(BOUND, move || locked(&versions.versions).len() >= 20);
+        rig.run_until(TEST_WAIT_LIMIT, move || {
+            locked(&versions.versions).len() >= 20
+        });
         assert_eq!(
             locked(&script.versions).len(),
             20,

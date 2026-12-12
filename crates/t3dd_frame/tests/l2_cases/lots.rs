@@ -542,13 +542,11 @@ fn a_second_run_starts_again() {
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.twice", Rate::whole(120), false, &probe, service);
         let counting = Arc::clone(&probe);
-        rig.run_until(Duration::from_secs(10), move || {
-            counting.count_of(track) >= 3
-        });
+        rig.run_until(TEST_WAIT_LIMIT, move || counting.count_of(track) >= 3);
         let first = probe.count_of(track);
         assert!(first >= 3);
         let counting = Arc::clone(&probe);
-        rig.run_until(Duration::from_secs(10), move || {
+        rig.run_until(TEST_WAIT_LIMIT, move || {
             counting.count_of(track) >= first + 3
         });
         assert!(probe.count_of(track) >= first + 3, "the second run played");
@@ -678,9 +676,7 @@ fn a_stop_asked_before_run_is_kept() {
         }
         assert!(probe.count_of(track) <= 1, "it returned at once");
         let counting = Arc::clone(&probe);
-        rig.run_until(Duration::from_secs(10), move || {
-            counting.count_of(track) >= 3
-        });
+        rig.run_until(TEST_WAIT_LIMIT, move || counting.count_of(track) >= 3);
         assert!(probe.count_of(track) >= 3, "the next run played");
     });
 }

@@ -8,8 +8,7 @@ use core::cell::Cell;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::Arc;
-use std::time::Instant;
-use t3dd_base::test_support::TEST_TRACK;
+use t3dd_base::test_support::{TEST_TRACK, TEST_WAIT_LIMIT, until_within};
 
 use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
 use t3dd_frame::commands::StatusBoard;
@@ -202,11 +201,10 @@ fn host_driven_images_allocate_nothing() {
                 {
                     panic!("{error}");
                 }
-                let started = Instant::now();
-                while rig.conductor.lots_back() < rig.conductor.in_flight() {
-                    std::thread::yield_now();
-                    assert!(started.elapsed() < Duration::from_secs(10), "the lots back");
-                }
+                let back = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                    rig.conductor.lots_back() >= rig.conductor.in_flight()
+                });
+                assert!(back, "the lots back");
             }
         };
         play(&mut rig, 200);
@@ -347,13 +345,12 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
         probe.hold.store(true, Ordering::Release);
         images.hold.store(true, Ordering::Release);
         now += STEP_120;
-        let started = Instant::now();
-        rig.cycle(Nanos(now));
-        while rig.conductor.in_flight() < 2 {
-            assert!(started.elapsed() < Duration::from_secs(10), "nothing out");
-            std::thread::yield_now();
+        // A cycle at each look, the thread yielded between two (a pause of nothing).
+        let out = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
             rig.cycle(Nanos(now));
-        }
+            rig.conductor.in_flight() >= 2
+        });
+        assert!(out, "nothing out");
         assert!(rig.conductor.in_flight_of(track));
         let slots = rig.conductor.pipeline_slots(track).map(|(_, slots)| slots);
         // A second stage while they are out: one slot more in the ring.
@@ -493,16 +490,17 @@ fn a_service_lot_back_after_an_adding_allocates_nothing() {
         script.hold.store(true, Ordering::Release);
         rig.ask_service(main);
         let before = service_lots(&rig, main);
-        let started = Instant::now();
-        while service_lots(&rig, main) == before || !rig.conductor.in_flight_of(main) {
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "no lot of service"
-            );
-            std::thread::yield_now();
+        // A step further and a cycle after each look that misses it, the thread yielded between
+        // two (a pause of nothing).
+        let out = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            if service_lots(&rig, main) != before && rig.conductor.in_flight_of(main) {
+                return true;
+            }
             now += STEP_120;
             rig.cycle(Nanos(now));
-        }
+            false
+        });
+        assert!(out, "no lot of service");
         assert!(
             rig.conductor.main_service_load().is_none(),
             "the state is out"
@@ -565,16 +563,17 @@ fn a_service_lot_back_with_its_lists_allocates_nothing() {
         script.hold.store(true, Ordering::Release);
         rig.ask_service(main);
         let before = service_lots(&rig, main);
-        let started = Instant::now();
-        while service_lots(&rig, main) == before || !rig.conductor.in_flight_of(main) {
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "no lot of service"
-            );
-            std::thread::yield_now();
+        // A step further and a cycle after each look that misses it, the thread yielded between
+        // two (a pause of nothing).
+        let out = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            if service_lots(&rig, main) != before && rig.conductor.in_flight_of(main) {
+                return true;
+            }
             now += STEP_120;
             rig.cycle(Nanos(now));
-        }
+            false
+        });
+        assert!(out, "no lot of service");
         // Stages while it is out, past the first room of the spare lists.
         for name in ["late_a", "late_b", "late_c", "late_d"] {
             let graph = image_graph(&rig.scheduler, &Arc::new(ImageProbe::default()));
