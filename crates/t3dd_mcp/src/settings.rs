@@ -215,12 +215,13 @@ impl std::fmt::Display for OutOfBounds {
 impl std::error::Error for OutOfBounds {}
 
 /// Fixed (structure): the threads of blocking the executor that serves MCP on `rmcp` holds
-/// besides one per call served at once, one for each of the four tasks of the server that
+/// besides one per call served at once, one for each of the five tasks of the server that
 /// block: the reading of the standard input, the writing on the standard output, the reading of
 /// the catalogue with the `job.cancel` and the calls whose wait is set to zero (amendment 30,
-/// point 10), and the read that watches the topics of the open subscriptions (amendment 32
-/// point 18).
-const FIXED_BLOCKING_THREADS: usize = 4;
+/// point 10), the read that watches the topics of the open subscriptions (amendment 32
+/// point 18), and the giving back of the subscriptions of the engine the clients let go, which
+/// may run beside a `job.cancel` (amendment 81 point 10).
+const FIXED_BLOCKING_THREADS: usize = 5;
 
 /// Fixed (structure): the threads of the group of calls of the plan B besides one per call
 /// served at once: one, for what holds no place (a call whose waits were made waits of 0, a
@@ -659,8 +660,9 @@ impl McpSettings {
     /// 10): one per call served at once (`mcp.concurrent_calls`), one for the reading of the
     /// standard input, one for its writing on the standard output, one for the reading of the
     /// catalogue and the `job.cancel`, one for the read that watches the events of the
-    /// subscriptions. The tool builds its executor `current_thread` with this many
-    /// (`max_blocking_threads`), as the tests do.
+    /// subscriptions, one for the giving back of the subscriptions of the engine (beside a
+    /// `job.cancel`, amendment 81 point 10). The tool builds its executor `current_thread` with
+    /// this many (`max_blocking_threads`), as the tests do.
     pub fn blocking_threads(&self) -> usize {
         usize::try_from(self.concurrent_calls)
             .unwrap_or(usize::MAX)

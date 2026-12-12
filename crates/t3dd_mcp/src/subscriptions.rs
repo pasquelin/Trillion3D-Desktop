@@ -367,8 +367,9 @@ pub(crate) struct WatchRead {
     pub(crate) period: Duration,
     /// The numbering of the events it reads ([`Subscriptions::epoch`]).
     epoch: u64,
-    /// The topics followed the server holds no subscription of the engine for (a new
-    /// generation took them away): taken before the read ([`WatchRead::take`]).
+    /// The topics followed the server holds no subscription of the engine for, when something
+    /// asked to look for them ([`Subscriptions::retake`]): taken before the read
+    /// ([`WatchRead::take`]).
     takes: Vec<Box<str>>,
     /// What those takes gave ([`take_in`]), until the server keeps it.
     taken: Vec<Value>,
@@ -517,8 +518,11 @@ pub(crate) struct Subscriptions {
     openings: Vec<(u64, Vec<Box<str>>)>,
     /// The key of the last opening.
     last_opening: u64,
-    /// A new generation took subscriptions of the engine away: the reads that watch look for
-    /// the topics followed to take again, until none is left and no opening is out.
+    /// The next read that watches looks, once, for the topics followed that hold no
+    /// subscription of the engine, and takes them first. Raised by its three causes: a new
+    /// generation (or a take of a registry gone), a take that did not hold (a refusal that may
+    /// pass, a bound, a call of the host that panicked or was not made), an opening that ended
+    /// with a topic unheld.
     retake: bool,
     /// The subscriptions of the engine to give back, out of the loop and of any lock.
     gives: Vec<Give>,
@@ -762,12 +766,13 @@ impl Subscriptions {
     }
 
     /// Whether `number` is a subscription of the engine the server holds for its clients, in the
-    /// registry of the generation it knows: an agent's own `event.unsubscribe` of it is answered
-    /// as of a number unknown to its connection, never given back from under the server.
-    pub(crate) fn holds_number(&self, number: u64) -> bool {
+    /// registry of `generation`, the host's now (the generation the server knows may lag behind
+    /// it): an agent's own `event.unsubscribe` of it is answered as of a number unknown to its
+    /// connection, never given back from under the server.
+    pub(crate) fn holds_number(&self, number: u64, generation: u64) -> bool {
         self.held
             .iter()
-            .any(|held| held.number == Some(number) && held.generation == self.generation)
+            .any(|held| held.number == Some(number) && held.generation == generation)
     }
 
     /// An opening of the resources `uris` starts its first read: their topics stay held while
@@ -891,12 +896,15 @@ impl Subscriptions {
         });
     }
 
-    /// Keeps what the takes of the read that watches, `read`, brought, once: a bound met there
-    /// refuses no one (its topic is followed already), and is asked again at a read after; what
-    /// no subscription names any more (the server closed meanwhile) is given
-    /// back.
+    /// Keeps what the takes of the read that watches, `read`, brought, once: a refusal that may
+    /// pass or a bound met there refuses no one (its topic is followed already), and is asked
+    /// again at a read after, as are takes that brought nothing (the host panicked, or the read
+    /// was not made); what no subscription names any more (the server closed meanwhile) is
+    /// given back.
     pub(crate) fn settle(&mut self, read: &mut WatchRead) {
         if read.taken.is_empty() {
+            // Asked, and nothing came back: asked again.
+            self.retake |= !read.takes.is_empty();
             return;
         }
         let taken = std::mem::take(&mut read.taken);
@@ -928,10 +936,10 @@ impl Subscriptions {
         if topics.is_empty() {
             return None;
         }
-        // The topics followed that hold no subscription of the engine: none but after a new
-        // generation, a refusal that may pass, or an opening that ended with a topic unheld;
-        // looked for once then. A take that does not hold, or such an opening, asks again
-        // ([`Subscriptions::adopt`], [`Subscriptions::opened`]).
+        // The topics followed that hold no subscription of the engine, looked for once when one
+        // of the three causes of `retake` raised it; lowered here, raised again by a take that
+        // does not hold ([`Subscriptions::adopt`], [`Subscriptions::settle`]) or an opening
+        // that ends with a topic unheld ([`Subscriptions::opened`]).
         let takes = if self.retake {
             self.retake = false;
             self.unheld(self.watches().map(|watch| &watch.topic))
@@ -1184,14 +1192,14 @@ impl Watch {
     }
 }
 
-/// The subscription of the engine held for `topic`, of `number`, in the registry of
-/// `generation`.
 /// The rank of `topic` among the subscriptions of the engine `held`, kept in the order of their
 /// topics: `Err` with the rank where it would go when none is for it.
 fn held_rank(held: &[Held], topic: &str) -> Result<usize, usize> {
     held.binary_search_by(|held| (*held.topic).cmp(topic))
 }
 
+/// The subscription of the engine held for `topic`, of `number`, in the registry of
+/// `generation`.
 fn held_of(topic: &str, number: Option<u64>, generation: u64) -> Held {
     Held {
         topic: Box::from(topic),
@@ -1642,7 +1650,7 @@ pub(crate) mod tests {
         let mut read = subscriptions.next_watch(Duration::ZERO).ok_or("a read")?;
         read.taken = vec![take("job.finished", 1, subscribed(5))];
         subscriptions.watched(&mut read, None, &mut Vec::new());
-        assert!(subscriptions.holds_number(5));
+        assert!(subscriptions.holds_number(5, 1));
         assert!(takes_of_next_read(&mut subscriptions)?.is_empty());
         // For good: held without a number, not asked again.
         let mut subscriptions = watching(&["job.finished"], &[0])?;
@@ -1676,7 +1684,7 @@ pub(crate) mod tests {
                 .adopt(&[take("job.finished", 1, subscribed(7))])
                 .is_none()
         );
-        assert!(subscriptions.holds_number(7));
+        assert!(subscriptions.holds_number(7, 1));
         assert!(subscriptions.take_gives().is_empty());
         subscriptions.opened(first);
         // Nothing names it: given back once.
@@ -1686,7 +1694,7 @@ pub(crate) mod tests {
         let declined = take("job.progress", 1, refusal("command.unavailable", false));
         subscriptions.adopt(&[declined]);
         subscriptions.adopt(&[take("job.progress", 1, subscribed(8))]);
-        assert!(subscriptions.holds_number(8));
+        assert!(subscriptions.holds_number(8, 1));
         assert!(subscriptions.take_gives().is_empty());
         Ok(())
     }
@@ -1744,10 +1752,54 @@ pub(crate) mod tests {
         assert_eq!(read.takes.len(), 1);
         read.taken = vec![take("job.finished", 2, subscribed(9))];
         subscriptions.watched(&mut read, None, &mut Vec::new());
-        assert!(subscriptions.holds_number(9));
+        assert!(subscriptions.holds_number(9, 2));
         assert!(subscriptions.take_gives().is_empty());
         assert!(!subscriptions.retake, "looked for once");
         assert!(takes_of_next_read(&mut subscriptions)?.is_empty());
+        Ok(())
+    }
+
+    /// A host whose `event.subscribe` panics; any other call reads an empty page.
+    struct PanicsAtTake;
+
+    /// What [`PanicsAtTake`] does at a take.
+    fn fail_the_take() -> Vec<u8> {
+        panic!("the host of the test fails this take")
+    }
+
+    impl McpHost for PanicsAtTake {
+        fn generation(&self) -> u64 {
+            1
+        }
+
+        fn catalog(&self) -> Vec<u8> {
+            br#"{"commands": []}"#.to_vec()
+        }
+
+        fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
+            if call.name == EVENT_SUBSCRIBE {
+                return fail_the_take();
+            }
+            events_page(&[], 0).to_string().into_bytes()
+        }
+    }
+
+    /// A take of the read that watches whose call of the host panics brings nothing back: the
+    /// topic is asked again at the next read, not left without a subscription of the engine.
+    /// Fault posed: `retake` lowered before the take, raised by nothing that came back → the
+    /// topic followed keeps nothing until a new generation.
+    #[test]
+    fn a_take_that_panics_is_asked_again() -> Result<(), String> {
+        let mut subscriptions = watching(&["job.finished"], &[0])?;
+        subscriptions.seen(1);
+        let pace = WatchPace::default();
+        let mut read = subscriptions.next_watch(Duration::ZERO).ok_or("a read")?;
+        assert_eq!(read.takes.len(), 1);
+        let answered = crate::server::watch(&PanicsAtTake, &pace, &mut read);
+        assert!(answered.is_none(), "the panic is the failure of the read");
+        subscriptions.watched(&mut read, answered.as_ref(), &mut Vec::new());
+        assert!(!subscriptions.holds("job.finished"));
+        assert_eq!(takes_of_next_read(&mut subscriptions)?, ["job.finished"]);
         Ok(())
     }
 }

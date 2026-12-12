@@ -1170,7 +1170,8 @@ impl McpServer {
     /// asks the end of [`NO_SUBSCRIPTION`] instead, which the engine answers as it answers any
     /// number unknown to the connection (`command.not_found`), never giving back the
     /// subscription the resources of a client rely on (amendment 36 point 1). One look among
-    /// the subscriptions held, for `event.unsubscribe` alone.
+    /// the subscriptions held, in the registry of the generation of the host now, for
+    /// `event.unsubscribe` alone.
     fn not_from_under(
         &self,
         name: &str,
@@ -1186,7 +1187,11 @@ impl McpServer {
         let held = arguments
             .pointer(at)
             .and_then(Value::as_u64)
-            .is_some_and(|number| self.subscriptions.holds_number(number));
+            .is_some_and(|number| {
+                // The generation of the host now: the one the server knows may lag behind it.
+                self.subscriptions
+                    .holds_number(number, self.host.generation())
+            });
         if !held {
             return args;
         }

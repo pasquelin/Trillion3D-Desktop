@@ -1420,33 +1420,35 @@ mod declared {
     }
 
     /// The refusal of a subscription one of whose `topics` holds `most` subscriptions already
-    /// (`event.max_subscriptions`): the topic it found full first, named in the text and in the
-    /// details with the setting and its value; built on the refusal only, off the frame.
+    /// (`event.max_subscriptions`): the topic found full, named in the text and in the details
+    /// (`topic`) with the setting and its value; built on the refusal only, off the frame. A
+    /// place given back between the refusal and this look leaves none full: no topic is named
+    /// then (the text says one was full), never one that was not.
     fn topic_full(
         registry: &Registry,
         topics: &[crate::events::TopicId],
         most: u32,
     ) -> CommandError {
-        // A place given back meanwhile leaves none full: the first topic asked is named.
-        let decl_of =
-            |topic: &crate::events::TopicId| registry.topic_decls().nth(usize::from(topic.0));
         let full = topics
             .iter()
-            .filter_map(decl_of)
+            .filter_map(|topic| registry.topic_decls().nth(usize::from(topic.0)))
             .find(|(_, held)| *held >= most)
-            .or_else(|| topics.first().and_then(decl_of))
-            .map_or("", |(decl, _)| decl.name);
+            .map(|(decl, _)| decl.name);
         let setting = "event.max_subscriptions";
-        CommandError::built(
-            codes::LIMIT_EXCEEDED,
-            &crate::error::BUILT,
-            format!("the topic {full} holds {most} subscriptions, the most {setting} allows"),
-            vec![
-                ("topic", t3dd_base::BuiltDetail::Text(full.to_owned())),
-                ("setting", t3dd_base::BuiltDetail::Text(setting.to_owned())),
-                ("most", t3dd_base::BuiltDetail::Unsigned(u64::from(most))),
-            ],
-        )
+        let mut details = vec![
+            ("setting", t3dd_base::BuiltDetail::Text(setting.to_owned())),
+            ("most", t3dd_base::BuiltDetail::Unsigned(u64::from(most))),
+        ];
+        let text = match full {
+            Some(full) => {
+                details.push(("topic", t3dd_base::BuiltDetail::Text(full.to_owned())));
+                format!("the topic {full} holds {most} subscriptions, the most {setting} allows")
+            }
+            None => format!(
+                "a topic asked was full, at {most} subscriptions, the most {setting} allows"
+            ),
+        };
+        CommandError::built(codes::LIMIT_EXCEEDED, &crate::error::BUILT, text, details)
     }
 
     /// What `event.subscribe` would change. The plan refuses a subscription of no topic, as the
