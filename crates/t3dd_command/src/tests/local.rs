@@ -485,12 +485,12 @@ fn the_ring_turns_and_every_kept_entry_reads_back() -> Outcome {
     let mut log = crate::endpoint::ArgsLog::default();
     let mut written = Vec::new();
     let mut total = 0;
-    let mut round = 0;
+    let mut round: i32 = 0;
     // Three turns of calls of sizes that do not divide the ring.
     while total < 3 * SMALL_RING {
         let args = DragArgs {
             label: "l".repeat(usize::try_from(round % 23)?),
-            ..drag(i32::try_from(round)?)
+            ..drag(round)
         };
         let reference = log.write_with(SMALL_RING, &args, true);
         let bytes = canonical(&args)?;

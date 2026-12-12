@@ -319,6 +319,10 @@ pub struct ReserveCounts {
 /// back.
 #[derive(Default)]
 pub(crate) struct EnvelopeReserve {
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call is what crosses the queues: kept whole, it goes out again without an allocation"
+    )]
     kept: Vec<Box<Envelope>>,
     /// `command.local.envelope_reserve`, as the gate last read it for a call of this source.
     pub(crate) most: u32,
