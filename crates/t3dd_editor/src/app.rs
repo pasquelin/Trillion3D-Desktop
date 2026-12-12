@@ -5875,7 +5875,7 @@ impl Running {
                 Ok(())
             }
         };
-        self.sent_settings(asked.name(), sent);
+        self.sent_settings(asked.name().unwrap_or_default(), sent);
     }
 
     /// What the window sent to the host for the setting `name` is sent in this turn, an answer

@@ -268,6 +268,11 @@ impl LineGesture {
         self.keep
     }
 
+    /// Whether a step waits behind the call in flight: a value given since, or what follows it.
+    pub(crate) const fn waits(&self) -> bool {
+        self.waiting.is_some() || self.then.is_some()
+    }
+
     /// Whether a call of the line is in flight or waits.
     pub(crate) const fn busy(&self) -> bool {
         self.in_flight || self.waiting.is_some() || self.then.is_some()

@@ -839,3 +839,134 @@ fn a_project_value_under_a_player_value_says_so_before() {
         )),
     );
 }
+
+/// A value applied while the provenance of what masks it is still to come keeps its note: the
+/// value that masks it comes to it. The order is forced: the dry run answered, Apply, then the
+/// provenance read. Fault caught: Apply moving the generation of the dry runs of a note carried
+/// on, the value never said, the warning never shown.
+#[test]
+fn a_value_applied_before_the_provenance_keeps_its_warning() {
+    let mut host = Alone::on(&format!("\"{PAGE_SIZE}\" = 40\n"));
+    let user = host.call(
+        "setting.user.set",
+        &serde_json::json!({"name": PAGE_SIZE, "value": "12"}).to_string(),
+    );
+    assert_eq!(user.pointer("/status"), Some(&serde_json::json!("done")));
+    assert_eq!(host.settings.foresee(PAGE_SIZE, "30"), Ok(()));
+    host.settings.send_calls(&mut host.link);
+    let key = host.key(PAGE_SIZE);
+    let link = &mut host.link;
+    // Stopped at the answer of the dry run: the provenance it asks is sent, not yet read.
+    assert!(host.settings.serve_until(link, PATIENCE, |settings| {
+        matches!(settings.note(key), Some(LineNote::Masked { .. }))
+    }));
+    assert_eq!(host.settings.write(PAGE_SIZE, "30"), Ok(Level::Project));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    let Some(LineNote::Masked { by, value, .. }) = host.settings.note(key).cloned() else {
+        panic!("the warning stays: {:?}", host.settings.note(key));
+    };
+    assert_eq!(
+        (&*by, &*value),
+        ("user", "12"),
+        "the value that masks it said"
+    );
+}
+
+/// « Put in the project » of a value of the trial a teammate changed since the window's own
+/// write: the value the line shows goes into the project, as it is, no other writer said. Fault
+/// caught: the version of an old write of the trial kept, a change before the move taken for one
+/// after it.
+#[test]
+fn a_trial_value_a_teammate_changed_is_put_in_the_project_as_shown() {
+    let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
+    assert_eq!(host.settings.set(STEPS, "70"), Ok(()));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    let mut teammate = match host.link.beside() {
+        Ok(link) => link,
+        Err(why) => panic!("a second writer: {why}"),
+    };
+    let _ = answer_of(
+        &mut teammate,
+        "setting.set",
+        &serde_json::json!({"name": STEPS, "value": "75"}).to_string(),
+    );
+    let key = host.key(STEPS);
+    let link = &mut host.link;
+    assert!(host.settings.serve_until(link, PATIENCE, |settings| {
+        settings.value(key) == Some(&SettingValue::Unsigned(75))
+    }));
+    assert_eq!(host.settings.move_to(STEPS, Level::Project), Ok(()));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    assert_eq!(host.settings.note(key), None, "no other writer said");
+    assert!(host.project_file().contains(&format!("\"{STEPS}\" = 75")));
+    teammate.keep_what_a_test_wrote();
+}
+
+/// The same value applied twice, a teammate's trial come and gone between: the second write of
+/// the trial changes nothing (the effective value is already the window's), has no version, and is
+/// kept as written. The order is forced: the teammate's two changes read before the second Apply.
+/// Fault caught: the version of the first gesture's write of the trial kept, a change before the
+/// second gesture taken for another writer's after it.
+#[test]
+fn the_same_value_applied_again_is_kept_as_written() {
+    let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
+    assert_eq!(host.settings.write(STEPS, "60"), Ok(Level::Project));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    let mut teammate = match host.link.beside() {
+        Ok(link) => link,
+        Err(why) => panic!("a second writer: {why}"),
+    };
+    let key = host.key(STEPS);
+    let set = serde_json::json!({"name": STEPS, "value": "65"}).to_string();
+    let clear = serde_json::json!({"names": [STEPS]}).to_string();
+    for (call, args, shown) in [("setting.set", &set, 65), ("setting.clear", &clear, 60)] {
+        let _ = answer_of(&mut teammate, call, args);
+        let link = &mut host.link;
+        assert!(host.settings.serve_until(link, PATIENCE, |settings| {
+            settings.value(key) == Some(&SettingValue::Unsigned(shown))
+        }));
+    }
+    assert_eq!(host.settings.write(STEPS, "60"), Ok(Level::Project));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    assert_eq!(host.settings.note(key), None, "no other writer said");
+    assert_eq!(host.given(STEPS), Given::Level(Level::Project));
+    assert!(host.project_file().contains(&format!("\"{STEPS}\" = 60")));
+    teammate.keep_what_a_test_wrote();
+}
+
+/// Two targets chosen one after the other, the answer of the first read while the second waits
+/// behind it: the window holds the second. The order is forced: A sent, B waiting, A answered.
+/// Fault caught: the host's answer of an older choice taken over the newer one.
+#[test]
+fn a_target_chosen_after_another_holds_while_the_first_answers() {
+    let mut host = Alone::on("");
+    assert_eq!(host.settings.choose_target(SaveTarget::Project), Ok(()));
+    host.settings.send_calls(&mut host.link);
+    assert_eq!(host.settings.choose_target(SaveTarget::Trial), Ok(()));
+    let key = host.key(SAVE_TARGET);
+    let Some(project) = host
+        .settings
+        .choices(key)
+        .iter()
+        .position(|choice| *choice == target_words(SaveTarget::Project))
+        .and_then(|rank| u16::try_from(rank).ok())
+    else {
+        panic!("the choice of the project");
+    };
+    let link = &mut host.link;
+    assert!(host.settings.serve_until(link, PATIENCE, |settings| {
+        settings.value(key) == Some(&SettingValue::Choice(project))
+    }));
+    assert_eq!(
+        host.settings.target(),
+        SaveTarget::Trial,
+        "the newer choice"
+    );
+    host.quiet();
+    assert_eq!(host.settings.target(), SaveTarget::Trial);
+}

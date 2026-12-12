@@ -1036,6 +1036,7 @@ impl EngineSettings {
         self.gesture(key, |line| {
             line.gesture.restart();
             line.kept = None;
+            line.trial_version = None;
         });
     }
 
@@ -1067,9 +1068,13 @@ impl EngineSettings {
     /// The target chosen at the head of the window: the one the window chose, at once; else
     /// `editor.settings.save_target` as the host holds it; « auto » until its line is read.
     pub(crate) fn target(&self) -> SaveTarget {
-        if let Some(chosen) = self.chosen {
-            return chosen;
-        }
+        self.chosen
+            .or_else(|| self.host_target())
+            .unwrap_or_default()
+    }
+
+    /// The target `editor.settings.save_target` gives as the host holds it, once its line is read.
+    fn host_target(&self) -> Option<SaveTarget> {
         let chosen = self.key(SAVE_TARGET).and_then(|key| {
             let line = self.line(key)?;
             match line.value.as_ref()? {
@@ -1077,10 +1082,10 @@ impl EngineSettings {
                 _ => None,
             }
         });
+        let chosen = chosen?;
         TARGETS
             .into_iter()
-            .find(|target| Some(target_words(*target)) == chosen)
-            .unwrap_or_default()
+            .find(|target| target_words(*target) == chosen)
     }
 
     /// Whether the host has the source Global: a line admits it, and the window offers it.
@@ -1166,11 +1171,18 @@ impl EngineSettings {
         if let Some(LineNote::Masked { kept, .. }) = &mut foreseen {
             *kept = true;
         }
+        // A note of a value masked carried on keeps its dry run's generation: the value of what
+        // masks it, read meanwhile, still comes to it; another dry run asked is forgotten.
+        let carried = foreseen.is_some();
         self.forget_said(key);
         self.say(key, foreseen);
         self.restart(key);
         if let Some(line) = self.lines.get_mut(key.index()) {
-            line.forget_foresee();
+            if carried {
+                line.foresee_next = None;
+            } else {
+                line.forget_foresee();
+            }
         }
         if level == Level::Trial || !session {
             self.give(key, Step::Write(level, value));
@@ -1241,6 +1253,14 @@ impl EngineSettings {
         if envelope.error.is_some() {
             let (_, keys) = self.saving.remove(at);
             for key in keys {
+                // Applied again meanwhile: its new gesture goes on, the refusal is not its.
+                if self
+                    .line(key)
+                    .is_some_and(|line| line.gesture.keeping().is_some())
+                {
+                    self.next_step(key, false);
+                    continue;
+                }
                 // A refusal reads nothing back.
                 let _ = self.written(key, envelope);
                 self.next_step(key, true);
@@ -1301,7 +1321,10 @@ impl EngineSettings {
         let (_, keys) = self.saving.remove(at);
         let mut reread = Vec::new();
         for key in keys {
-            if let Some(line) = self.lines.get_mut(key.index()) {
+            // Applied again meanwhile: what it keeps now is the new gesture's.
+            if let Some(line) = self.lines.get_mut(key.index())
+                && line.gesture.keeping().is_none()
+            {
                 line.kept = None;
             }
             if self.written(key, envelope) {
@@ -1468,6 +1491,9 @@ impl EngineSettings {
         };
         let args = serde_json::json!({"platform": &**platform, "names": [name]}).to_string();
         self.forget_said(key);
+        if let Some(line) = self.lines.get_mut(key.index()) {
+            line.sent_trial = false;
+        }
         self.call("setting.platform.clear", args, Asked::Settled(key));
         Ok(())
     }
@@ -1488,8 +1514,11 @@ impl EngineSettings {
         let value = line.value.clone().ok_or(Refusal::Unfit)?;
         self.forget_said(key);
         if from == Level::Trial {
+            // The value moved is the one the line shows now, of its version: a change since is
+            // another writer's.
             self.gesture(key, |line| {
                 line.kept = Some(value);
+                line.trial_version = Some(line.version);
                 line.gesture.end(to);
             });
             self.keep_ready();
@@ -1718,11 +1747,8 @@ impl EngineSettings {
         }
         line.version = event.version;
         line.answered_by = event.invocation;
-        // The target chosen in the window gives way to a newer one of the host (as
-        // [`Self::target_from_host`], the line still held).
-        if Some(key) == self.target_key {
-            self.chosen = None;
-        }
+        // The target chosen in the window gives way to a newer one of the host, once read.
+        let target = Some(key) == self.target_key;
         let changed = event.source != t3dd_settings::Source::Declared;
         let given = Given::of(event.source.as_str());
         // A platform is named by the position a reading gives, not by the event.
@@ -1752,6 +1778,9 @@ impl EngineSettings {
                 }
             }
         }
+        if target {
+            self.target_from_host(key);
+        }
     }
 
     /// Reads the lines `keys` again, by one `setting.get`; nothing for none.
@@ -1774,7 +1803,13 @@ impl EngineSettings {
     /// The line `key` took a value of the host's, or the host refused a write of it: for the line
     /// of the target, the host's value holds over the one the window chose.
     fn target_from_host(&mut self, key: SettingKey) {
-        if Some(key) == self.target_key {
+        if Some(key) != self.target_key {
+            return;
+        }
+        // A newer choice of the window waits behind the call answered: it stays, unless the host
+        // holds it already.
+        let waits = self.line(key).is_some_and(|line| line.gesture.waits());
+        if !waits || self.host_target() == self.chosen {
             self.chosen = None;
         }
     }
@@ -2010,19 +2045,26 @@ impl EngineSettings {
         let Some(line) = self.lines.get_mut(key.index()) else {
             return;
         };
-        if let Some(version) = version {
-            if newer(version, line.version) {
-                return;
+        match version {
+            Some(version) => {
+                if newer(version, line.version) {
+                    return;
+                }
+                line.version = version;
+                // The call that gave the value: an event of its version from another call is
+                // read again.
+                line.answered_by = call;
+                if line.sent_trial {
+                    line.trial_version = Some(version);
+                }
             }
-            line.version = version;
-            if line.sent_trial {
-                line.trial_version = Some(version);
-            }
+            // A write of the trial that changed nothing (the value was already the effective
+            // one): the line's version is the one it holds the window's value at.
+            None if line.sent_trial => line.trial_version = Some(line.version),
+            None => {}
         }
-        // The call that gave the value: an event of its version from another call is read again.
-        line.answered_by = call;
-        self.target_from_host(key);
         self.take_state(key, state);
+        self.target_from_host(key);
     }
 
     /// The line of `key` shows `state`, the value the host gives it now: in place, a scalar with
