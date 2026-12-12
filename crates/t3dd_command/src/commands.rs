@@ -1431,7 +1431,7 @@ mod declared {
     ) -> CommandError {
         let full = topics
             .iter()
-            .filter_map(|topic| registry.topic_decls().nth(usize::from(topic.0)))
+            .filter_map(|topic| registry.topic_decl(*topic))
             .find(|(_, held)| *held >= most)
             .map(|(decl, _)| decl.name);
         let setting = "event.max_subscriptions";

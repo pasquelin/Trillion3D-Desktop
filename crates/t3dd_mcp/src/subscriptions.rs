@@ -900,11 +900,17 @@ impl Subscriptions {
     /// pass or a bound met there refuses no one (its topic is followed already), and is asked
     /// again at a read after, as are takes that brought nothing (the host panicked, or the read
     /// was not made); what no subscription names any more (the server closed meanwhile) is
-    /// given back.
+    /// given back. Once only: its takes are settled with it, so that a second pass (the server
+    /// on `rmcp` settles on the thread of the read, then again as the read is watched) finds
+    /// nothing to settle and raises nothing.
     pub(crate) fn settle(&mut self, read: &mut WatchRead) {
+        if read.takes.is_empty() {
+            return;
+        }
+        read.takes.clear();
         if read.taken.is_empty() {
             // Asked, and nothing came back: asked again.
-            self.retake |= !read.takes.is_empty();
+            self.retake = true;
             return;
         }
         let taken = std::mem::take(&mut read.taken);
@@ -1782,6 +1788,26 @@ pub(crate) mod tests {
             }
             events_page(&[], 0).to_string().into_bytes()
         }
+    }
+
+    /// The server on `rmcp` settles the takes of a read that watches twice: on the thread of the
+    /// read ([`Subscriptions::settle`]), then as the read is watched. After a take that held, the
+    /// second pass raises nothing: the topics are looked for once, not again at the next read.
+    /// Fault posed: the second pass reads the takes asked and nothing kept → `retake` raised
+    /// after each take that held, a search more at the next read.
+    #[test]
+    fn a_take_settled_twice_on_rmcp_looks_once() -> Result<(), String> {
+        let mut subscriptions = watching(&["job.finished"], &[0])?;
+        subscriptions.seen(1);
+        let mut read = subscriptions.next_watch(Duration::ZERO).ok_or("a read")?;
+        assert_eq!(read.takes.len(), 1);
+        read.taken = vec![take("job.finished", 1, subscribed(4))];
+        // The two passes of the server on `rmcp`.
+        subscriptions.settle(&mut read);
+        subscriptions.watched(&mut read, Some(&events_page(&[], 0)), &mut Vec::new());
+        assert!(subscriptions.holds_number(4, 1));
+        assert!(!subscriptions.retake, "looked for once");
+        Ok(())
     }
 
     /// A take of the read that watches whose call of the host panics brings nothing back: the
