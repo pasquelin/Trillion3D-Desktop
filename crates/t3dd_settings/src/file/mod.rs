@@ -50,8 +50,6 @@ use crate::own::RegistrySettings;
 use crate::source::{FileError, FilePosition};
 
 #[cfg(feature = "author-files")]
-pub(crate) use author::selected_name;
-#[cfg(feature = "author-files")]
 pub use author::{
     FileEdit, FileSection, edit_settings_file, merge_conflicts, migrate_settings_file,
     new_settings_file, parse_settings_file, schema_directive,

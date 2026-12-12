@@ -11,7 +11,7 @@ use crate::decl::{GroupName, Selects};
 use crate::index::SettingKey;
 use crate::registry::types::Note;
 use crate::registry::{SettingsRegistry, sorted_get};
-use crate::source::{EntryValue, FileLayer, FilePosition, ProfileDef, ValueOrigin};
+use crate::source::{EntryValue, FileLayer, FilePosition, ProfileDef, SourceSnapshot, ValueOrigin};
 
 /// A value of a profile.
 #[derive(Clone, Debug, PartialEq)]
@@ -153,6 +153,12 @@ pub(crate) fn written_rank(
     )
 }
 
+/// The path of a file as the registry read it, the one `written_rank` orders by; empty for a
+/// source without one.
+pub(crate) fn file_path(snapshot: &SourceSnapshot) -> &str {
+    snapshot.origin.as_ref().map_or("", |origin| &*origin.path)
+}
+
 impl SettingsRegistry {
     /// Compiles every profile of every file of the author; the notes say what was refused.
     pub(crate) fn compile_profiles(&mut self) -> Vec<Note> {
@@ -175,7 +181,7 @@ impl SettingsRegistry {
     fn compile_from(
         &mut self,
         (project, project_path): (&[ProfileDef], &str),
-        files: &[(FileLayer, crate::source::SourceSnapshot)],
+        files: &[(FileLayer, SourceSnapshot)],
     ) -> Vec<Note> {
         let mut notes = Vec::new();
         let mut written: Vec<Written<'_>> = project
@@ -187,7 +193,7 @@ impl SettingsRegistry {
             })
             .collect();
         for (layer, snapshot) in files {
-            let path = snapshot.origin.as_ref().map_or("", |origin| &*origin.path);
+            let path = file_path(snapshot);
             written.extend(snapshot.profiles.iter().map(|def| Written {
                 def,
                 layer: *layer,

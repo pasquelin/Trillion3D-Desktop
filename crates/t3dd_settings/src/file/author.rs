@@ -4,6 +4,8 @@
 //! keeps the comments and the order of the author and changes one line per value; their
 //! creation in TOML 1.0, the directive of the schema on the first line; their migration.
 
+use core::borrow::Borrow;
+
 use t3dd_base::NameKey;
 use t3dd_reflect::{TextSpan, ValueEvent};
 use toml_edit::{
@@ -851,29 +853,28 @@ pub(crate) fn selected_name(index: &DeclIndex, key: SettingKey) -> Option<&'stat
 }
 
 /// The keys of the tables `[profiles.<key>]` that name `selector` and hold its profile `name`,
-/// the first written first: the reader keeps that one when the file holds the profile under
-/// two names of its selector, and says the other (`setting.profile_exists`).
-fn profile_tables(
-    document: &DocumentMut,
+/// each with the place it is written at: the reader keeps the first when the file holds the
+/// profile under two names of its selector, and says the other (`setting.profile_exists`).
+fn profile_tables<'d>(
+    document: &'d DocumentMut,
     index: &DeclIndex,
     selector: SettingKey,
     name: NameKey,
-) -> Vec<String> {
-    let Some(selectors) = document.get(PROFILES).and_then(Item::as_table_like) else {
-        return Vec::new();
-    };
+) -> impl Iterator<Item = (isize, &'d str)> {
+    let selectors = document.get(PROFILES).and_then(Item::as_table_like);
     // Only a name the selector can have is resolved: its name, a former one, its group.
-    let named = |key: &str| {
+    let named = move |key: &str| {
         key == index.name(selector)
             || selected_name(index, selector) == Some(key)
             || index
                 .decl(selector)
                 .is_some_and(|decl| decl.renamed_from.contains(&key))
     };
-    let mut held: Vec<(isize, String)> = selectors
-        .iter()
-        .filter(|(key, _)| named(key) && selector_of_table(index, key) == Some(selector))
-        .filter_map(|(key, item)| {
+    selectors
+        .into_iter()
+        .flat_map(|selectors| selectors.iter())
+        .filter(move |(key, _)| named(key) && selector_of_table(index, key) == Some(selector))
+        .filter_map(move |(key, item)| {
             let profile = item.as_table_like()?.get(name.as_str())?;
             // The header of the profile, else that of its selector; a table no header opens
             // (dotted keys, inline) after those that one opens, in the order the file holds.
@@ -882,11 +883,8 @@ fn profile_tables(
                 .and_then(Table::position)
                 .or_else(|| item.as_table().and_then(Table::position))
                 .unwrap_or(isize::MAX);
-            Some((written, String::from(key)))
+            Some((written, key))
         })
-        .collect();
-    held.sort_by_key(|(written, _)| *written);
-    held.into_iter().map(|(_, key)| key).collect()
 }
 
 /// The path of the table of the profile `name` of `selector` an edit writes in: the table the
@@ -900,12 +898,16 @@ fn profile_path(
     name: NameKey,
 ) -> [String; 3] {
     let key = profile_tables(document, index, selector, name)
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| {
-            String::from(selected_name(index, selector).unwrap_or_else(|| index.name(selector)))
-        });
-    [String::from(PROFILES), key, String::from(name.as_str())]
+        .min_by_key(|(written, _)| *written)
+        .map_or_else(
+            || selected_name(index, selector).unwrap_or_else(|| index.name(selector)),
+            |(_, key)| key,
+        );
+    [
+        String::from(PROFILES),
+        String::from(key),
+        String::from(name.as_str()),
+    ]
 }
 
 /// A section of a file of the author, for an edit.
@@ -1034,14 +1036,14 @@ fn toml_of(
 
 /// The table at `path` under `root`, created when `create`: the tables on the way are
 /// implicit, so that the file shows one header, `[profiles.<selector>.<name>]`.
-fn table_at<'d, S: AsRef<str>>(
+fn table_at<'d, S: Borrow<str>>(
     root: &'d mut Table,
     path: &[S],
     create: bool,
 ) -> Option<&'d mut Table> {
     let mut at = root;
     for (rank, part) in path.iter().enumerate() {
-        let part = part.as_ref();
+        let part = part.borrow();
         if !at.contains_key(part) {
             if !create {
                 return None;
@@ -1100,19 +1102,19 @@ fn remove_held(table: &mut Table, index: &DeclIndex, key: SettingKey) -> Vec<Str
 
 /// The table of the section `path`, created when `create`. A section written as an inline
 /// table (`values = { … }`) is refused by name: it reads, but an edit keeps a table.
-fn section_table<'d, S: AsRef<str>>(
+fn section_table<'d, S: Borrow<str>>(
     document: &'d mut DocumentMut,
     path: &[S],
     create: bool,
 ) -> Result<Option<&'d mut Table>, SettingsFileError> {
     let mut at: &Table = document.as_table();
     for (rank, part) in path.iter().enumerate() {
-        let part = part.as_ref();
+        let part = part.borrow();
         match at.get(part) {
             None => break,
             Some(Item::Table(inner)) => at = inner,
             Some(_) => {
-                let section = joined(&path[..=rank]);
+                let section = path[..=rank].join(".");
                 return Err(SettingsFileError::Invalid(FileError::unplaced(
                     codes::FILE_INVALID,
                     format!(
@@ -1161,21 +1163,9 @@ fn settle_conflicts(document: &mut DocumentMut, section: &str, names: Option<&[&
     }
 }
 
-/// The name of the section `path`, its tables joined by `.`, as a merge keeps it.
-fn joined<S: AsRef<str>>(path: &[S]) -> String {
-    let mut section = String::new();
-    for (rank, part) in path.iter().enumerate() {
-        if rank > 0 {
-            section.push('.');
-        }
-        section.push_str(part.as_ref());
-    }
-    section
-}
-
 /// Puts `value` as the entry of `key` in the section `path`, under the name the section holds
 /// it by already (its name or a former one), and settles the conflicts kept on either name.
-fn set_entry<S: AsRef<str>>(
+fn set_entry<S: Borrow<str>>(
     document: &mut DocumentMut,
     index: &DeclIndex,
     key: SettingKey,
@@ -1187,7 +1177,7 @@ fn set_entry<S: AsRef<str>>(
     put_value(table, &name, value);
     settle_conflicts(
         document,
-        &joined(path),
+        &path.join("."),
         Some(&[name.as_str(), index.name(key)]),
     );
     Ok(())
@@ -1195,7 +1185,7 @@ fn set_entry<S: AsRef<str>>(
 
 /// Removes the entries of `key` from the section `path`, under any of its names, and settles
 /// the conflicts kept on them.
-fn remove_entry<S: AsRef<str>>(
+fn remove_entry<S: Borrow<str>>(
     document: &mut DocumentMut,
     index: &DeclIndex,
     key: SettingKey,
@@ -1207,7 +1197,7 @@ fn remove_entry<S: AsRef<str>>(
     };
     let mut names = vec![index.name(key)];
     names.extend(former.iter().map(String::as_str));
-    settle_conflicts(document, &joined(path), Some(&names));
+    settle_conflicts(document, &path.join("."), Some(&names));
     Ok(())
 }
 
@@ -1304,11 +1294,13 @@ fn apply(
                 let list: toml_edit::Array = after.iter().map(|name| name.as_str()).collect();
                 put_value(table, AFTER, Value::Array(list));
             }
-            settle_conflicts(document, &joined(&path), Some(&[EXTENDS, AFTER]));
+            settle_conflicts(document, &path.join("."), Some(&[EXTENDS, AFTER]));
         }
         FileEdit::RemoveProfile { selector, name } => {
             // Under every name of its selector: a table left would be read as the profile.
-            let mut held = profile_tables(document, index, *selector, *name);
+            let mut held: Vec<String> = profile_tables(document, index, *selector, *name)
+                .map(|(_, key)| String::from(key))
+                .collect();
             if held.is_empty() {
                 // No table holds it: the conflicts a merge kept on it under the name a new
                 // table takes are still settled.
@@ -1321,8 +1313,12 @@ fn apply(
                 }
                 // The conflicts in the profile, and the one on the profile itself: kept when
                 // one side did not hold it as a table, or by an earlier merge.
-                settle_conflicts(document, &joined(&[PROFILES, &key, name.as_str()]), None);
-                settle_conflicts(document, &joined(&[PROFILES, &key]), Some(&[name.as_str()]));
+                settle_conflicts(document, &[PROFILES, &key, name.as_str()].join("."), None);
+                settle_conflicts(
+                    document,
+                    &[PROFILES, &key].join("."),
+                    Some(&[name.as_str()]),
+                );
             }
         }
     }

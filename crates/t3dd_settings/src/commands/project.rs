@@ -28,7 +28,7 @@ use crate::fact::FactValue;
 use crate::file::{FileEdit, FileSection};
 use crate::index::SettingKey;
 use crate::registry::SettingsRegistry;
-use crate::registry::profiles::written_rank;
+use crate::registry::profiles::{file_path, written_rank};
 use crate::registry::types::{Position, Refusal};
 use crate::source::{ConditionTest, EntryValue, FileLayer, ProfileDef, SourceSnapshot};
 use crate::value::SettingValue;
@@ -673,18 +673,7 @@ pub(crate) fn profile_def(
                 .filter(move |def| def.selector == selector && def.name == name)
                 .map(move |def| (def, layer, snapshot))
         })
-        .min_by(|(a, a_layer, a_file), (b, b_layer, b_file)| {
-            written_rank(*a_layer, file_path(a_file), a.at).cmp(&written_rank(
-                *b_layer,
-                file_path(b_file),
-                b.at,
-            ))
-        })
-}
-
-/// The path of a file as the registry read it; empty for a source without one.
-fn file_path(snapshot: &SourceSnapshot) -> &str {
-    snapshot.origin.as_ref().map_or("", |origin| &*origin.path)
+        .min_by_key(|&(def, layer, snapshot)| written_rank(layer, file_path(snapshot), def.at))
 }
 
 /// The selector named by a call, which must be one, and the profile.
@@ -757,7 +746,7 @@ pub(crate) fn profile_table_line(
     (selector, profile): (&str, &str),
     new_in: Option<Option<&str>>,
 ) -> Option<String> {
-    let (key, _, name) = selector_named(registry, selector, profile).ok()?;
+    let (key, selects, name) = selector_named(registry, selector, profile).ok()?;
     if let Some((def, layer, snapshot)) = profile_def(registry, key, name)
         && layer != FileLayer::EngineProfiles
     {
@@ -769,7 +758,7 @@ pub(crate) fn profile_table_line(
         ));
     }
     let (_, path, _) = profile_file(registry, selector, new_in?).ok()?;
-    let group = crate::file::selected_name(registry.decl_index(), key)?;
+    let (Selects::Group(group) | Selects::Free(group)) = selects;
     Some(format!(
         "{path}: a new table [profiles.{group}.{}]",
         name.as_str()
