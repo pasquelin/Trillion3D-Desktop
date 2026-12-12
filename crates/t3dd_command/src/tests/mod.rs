@@ -791,6 +791,18 @@ impl Track {
     }
 }
 
+/// What a test reads when no envelope came out for a call.
+pub(crate) const NO_ANSWER: &str = "no envelope for the call";
+
+/// The first answer to `call`, or the one message every test reads when none came out.
+pub(crate) fn answer_to(
+    answers: &mut KeptAnswers,
+    registry: &Registry,
+    call: crate::ids::InvocationId,
+) -> Result<Box<Envelope>, &'static str> {
+    answers.take(registry, call).ok_or(NO_ANSWER)
+}
+
 /// Every envelope waiting for its caller.
 #[expect(
     clippy::vec_box,
