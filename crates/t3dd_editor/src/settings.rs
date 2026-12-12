@@ -38,7 +38,51 @@ pub(crate) const SETTING_SETS: &[(&SettingSetDecl, &TypeDesc)] = &[
     (ChartLightValues::DECL, ChartLightValues::TYPE_DESC),
     (ChartCompactValues::DECL, ChartCompactValues::TYPE_DESC),
     (EngineHostSettings::DECL, EngineHostSettings::TYPE_DESC),
+    (
+        SettingsWindowSettings::DECL,
+        SettingsWindowSettings::TYPE_DESC,
+    ),
 ];
+
+/// Where the window of settings keeps a value it writes, as chosen at its head
+/// (`editor.settings.save_target`, docs/design/editeur-reglages.md §3.4, §9).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "editor.save_target", version = 1, default)]
+pub(crate) enum WindowTarget {
+    /// By the setting: a setting of the engine or of a module in this project, a preference of the
+    /// editor in Global (the choice of the maintainer, 2026-12-03).
+    #[default]
+    Auto,
+    /// Global: for the person, in all their projects, on this machine; never in a project nor in a
+    /// game shipped.
+    AllProjects,
+    /// This project: in the project for a setting of the engine; in the file of the player of this
+    /// project, out of the project, for a preference of the editor (T-EDI-6).
+    Project,
+    /// A trial: the session, lost at the close of the editor.
+    Trial,
+}
+
+/// The window of settings (`editor.settings.*`).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "editor.settings_window_settings",
+    version = 1,
+    default,
+    editor(title = "Window of settings", category = "general")
+)]
+#[settings(domain = "editor.settings", group = none)]
+pub(crate) struct SettingsWindowSettings {
+    /// Where the window keeps a value it writes: `auto` (a setting of the engine in this project, a
+    /// preference of the editor in Global), `all_projects` (Global), `project` (this project),
+    /// `trial` (the session, lost at the close). A choice made in the window lives in the session
+    /// and goes when the window closes.
+    #[reflect(editor(title = "Where values are kept", category = "general"))]
+    #[setting(default = WindowTarget::Auto, machine = none,
+              origin = "reasoning: the choices of the maintainer (questionnaire of 2026-12-03): a setting of the engine or of a module in this project, a preference of the editor in Global",
+              scope = user, sources = "user, session", writer = author)]
+    pub(crate) save_target: WindowTarget,
+}
 
 /// The settings of the editor of the domain `editor`: the size of the swarm, the keys of the
 /// camera, the wheel of the tree, the log, the language of the window.
