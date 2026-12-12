@@ -241,11 +241,10 @@ pub(crate) const PANICS_READ_AT_MOST: usize = 8;
 pub(crate) fn wait_until(done: impl Fn() -> bool, what: &str, within: std::time::Duration) {
     /// Fixed (test): the pause between two looks of a test that waits.
     const LOOK: std::time::Duration = std::time::Duration::from_millis(1);
-    let began = std::time::Instant::now();
-    while !done() {
-        assert!(began.elapsed() < within, "{what} within {within:?}");
-        std::thread::sleep(LOOK);
-    }
+    assert!(
+        t3dd_base::test_support::until_within(within, LOOK, &mut || done()),
+        "{what} within {within:?}"
+    );
 }
 
 /// A worker of `scheduler` panics, a task posted that panics; returns once the panic is counted

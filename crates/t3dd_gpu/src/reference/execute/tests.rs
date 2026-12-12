@@ -24,9 +24,6 @@ use crate::tape::recorder::{PassHeader, PassRegion};
 
 /// Fixed (test): the deadline of a wait that times out.
 const DEADLINE: Duration = Duration::from_millis(60);
-/// Fixed (test): the deadline of a wait a value reached ends long before; a lost wake
-/// fails the test instead of holding it.
-const PATIENCE: Duration = Duration::from_secs(5);
 /// Fixed (test): the main native queue of the reference.
 const MAIN: NativeQueue = NativeQueue(0);
 /// The header of a pass of these tests, on the main queue, region 0 of the upload ring.
@@ -173,7 +170,7 @@ fn a_value_reached_wakes_the_wait() {
     let reference = reference(&device);
     let value = reference.simulate_submission(MAIN);
     let armed = [NativeWait { queue: MAIN, value }];
-    let patience = NanoDuration::from_duration(PATIENCE);
+    let patience = NanoDuration::from_duration(t3dd_base::test_support::TEST_WAIT_LIMIT);
     let started = Instant::now();
     let outcome = thread::scope(|scope| {
         let waiting = scope.spawn(|| reference.wait_any(&armed, patience));
@@ -186,7 +183,10 @@ fn a_value_reached_wakes_the_wait() {
         waiting.join()
     });
     assert!(matches!(outcome, Ok(WaitOutcome::Reached)));
-    assert!(started.elapsed() < PATIENCE, "woken by the value reached");
+    assert!(
+        started.elapsed() < t3dd_base::test_support::TEST_WAIT_LIMIT,
+        "woken by the value reached"
+    );
 }
 
 /// Fixed (test): the deadline of a wait a cut ends.

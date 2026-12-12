@@ -271,9 +271,7 @@ impl TokenWait {
 mod tests {
     use super::*;
     use crate::test_kit::until;
-
-    /// Fixed (time): how long a test waits for a thread, at most, on a machine under load.
-    const PATIENCE: Duration = Duration::from_secs(20);
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// Fixed (time): a bound of one wait short enough for a test that waits it out.
     const SHORT: Duration = Duration::from_millis(5);
@@ -282,7 +280,7 @@ mod tests {
     /// a core burnt. A thread waiting is woken by the one that gives the token back, once.
     #[test]
     fn a_waiter_is_woken_by_the_token_given_back() {
-        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let wait = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
         let joined = wait.join();
         let seen = wait.word();
         let giver = {
@@ -294,9 +292,9 @@ mod tests {
             })
         };
         let began = Instant::now();
-        let waited = wait.wait(joined.waiter(), seen, began + PATIENCE, || false);
+        let waited = wait.wait(joined.waiter(), seen, began + TEST_WAIT_LIMIT, || false);
         assert_eq!(waited, Waited::GivenBack);
-        assert!(began.elapsed() < PATIENCE, "the wake was lost");
+        assert!(began.elapsed() < TEST_WAIT_LIMIT, "the wake was lost");
         assert!(giver.join().is_ok());
         assert_eq!(wait.waiting.load(Ordering::SeqCst), 0);
         assert!(!joined.waiter.waits.load(Ordering::SeqCst));
@@ -305,13 +303,13 @@ mod tests {
     /// A token given back between the read of the word and the wait: no park at all.
     #[test]
     fn a_token_given_back_before_the_wait_is_not_waited_for() {
-        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let wait = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
         let joined = wait.join();
         let seen = wait.word();
         wait.give_back();
         let began = Instant::now();
         assert_eq!(
-            wait.wait(joined.waiter(), seen, began + PATIENCE, || false),
+            wait.wait(joined.waiter(), seen, began + TEST_WAIT_LIMIT, || false),
             Waited::GivenBack
         );
         assert!(began.elapsed() < SHORT * 100);
@@ -326,37 +324,42 @@ mod tests {
         let seen = wait.word();
         let began = Instant::now();
         assert_eq!(
-            wait.wait(joined.waiter(), seen, began + PATIENCE, || false),
+            wait.wait(joined.waiter(), seen, began + TEST_WAIT_LIMIT, || false),
             Waited::Bound
         );
         let waited = began.elapsed();
-        assert!(waited >= SHORT && waited < PATIENCE, "{waited:?}");
-        let long = Arc::new(TokenWait::new(PATIENCE));
+        assert!(waited >= SHORT && waited < TEST_WAIT_LIMIT, "{waited:?}");
+        let long = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
         let long_joined = long.join();
         let began = Instant::now();
         assert_eq!(
             long.wait(long_joined.waiter(), long.word(), began + SHORT, || false),
             Waited::Bound
         );
-        assert!(began.elapsed() < PATIENCE);
+        assert!(began.elapsed() < TEST_WAIT_LIMIT);
         let began = Instant::now();
         assert_eq!(
             long.wait(long_joined.waiter(), long.word(), began, || false),
             Waited::Bound
         );
-        assert!(began.elapsed() < PATIENCE, "a deadline past waited");
+        assert!(began.elapsed() < TEST_WAIT_LIMIT, "a deadline past waited");
     }
 
     /// The fault: a thread asked to end or to lend as the token was given back sent again before
     /// it gave way. Asked something else, it gives way first, the token given back or not.
     #[test]
     fn a_wait_gives_way_before_it_sends_again() {
-        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let wait = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
         let joined = wait.join();
         let seen = wait.word();
         wait.give_back();
         assert_eq!(
-            wait.wait(joined.waiter(), seen, Instant::now() + PATIENCE, || true),
+            wait.wait(
+                joined.waiter(),
+                seen,
+                Instant::now() + TEST_WAIT_LIMIT,
+                || true
+            ),
             Waited::GaveWay { reserved: false }
         );
     }
@@ -364,7 +367,7 @@ mod tests {
     /// A thread asked to end or to lend, woken for it, gives way at once.
     #[test]
     fn a_wait_gives_way_when_the_thread_is_asked_something_else() {
-        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let wait = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
         let asked = Arc::new(AtomicBool::new(false));
         let (ready, ready_end) = std::sync::mpsc::sync_channel(1);
         let waiting = {
@@ -374,13 +377,13 @@ mod tests {
                 let seen = wait.word();
                 let _ = ready.send(());
                 let began = Instant::now();
-                let waited = wait.wait(joined.waiter(), seen, began + PATIENCE, || {
+                let waited = wait.wait(joined.waiter(), seen, began + TEST_WAIT_LIMIT, || {
                     asked.load(Ordering::Acquire)
                 });
                 (waited, began.elapsed())
             })
         };
-        assert!(ready_end.recv_timeout(PATIENCE).is_ok());
+        assert!(ready_end.recv_timeout(TEST_WAIT_LIMIT).is_ok());
         let thread = waiting.thread().clone();
         asked.store(true, Ordering::Release);
         thread.unpark();
@@ -388,26 +391,31 @@ mod tests {
             panic!("the waiting thread stopped");
         };
         assert!(matches!(waited, Waited::GaveWay { .. }), "{waited:?}");
-        assert!(took < PATIENCE, "{took:?}");
+        assert!(took < TEST_WAIT_LIMIT, "{took:?}");
     }
 
     /// A wake given to a thread that leaves would be lost with it: leaving passes a wake on to a
     /// thread that waits, which, the word not moved, sleeps on.
     #[test]
     fn a_thread_that_leaves_passes_a_wake_on() {
-        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let wait = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
         let leaving = wait.join();
         let seen = wait.word();
         let waiting = {
             let wait = Arc::clone(&wait);
             std::thread::spawn(move || {
                 let joined = wait.join();
-                let waited = wait.wait(joined.waiter(), seen, Instant::now() + PATIENCE, || false);
+                let waited = wait.wait(
+                    joined.waiter(),
+                    seen,
+                    Instant::now() + TEST_WAIT_LIMIT,
+                    || false,
+                );
                 (waited, joined)
             })
         };
         assert!(
-            until(PATIENCE, || wait.raised() == [false, true]),
+            until(TEST_WAIT_LIMIT, || wait.raised() == [false, true]),
             "the other thread waits"
         );
         drop(leaving);
@@ -419,7 +427,7 @@ mod tests {
     /// A thread that leaves, its place dropped, is no longer woken, and gives back no token.
     #[test]
     fn a_thread_that_leaves_is_forgotten() {
-        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let wait = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
         let first = wait.join();
         let second = wait.join();
         assert_eq!(wait.threads_count(), 2);
@@ -439,15 +447,19 @@ mod tests {
     fn a_token_given_back_wakes_one_thread_at_most() {
         /// Fixed (count): the threads that wait.
         const THREADS: usize = 3;
-        let wait = Arc::new(TokenWait::new(PATIENCE));
+        let wait = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
         let seen = wait.word();
         let threads: Vec<_> = (0..THREADS)
             .map(|_| {
                 let wait = Arc::clone(&wait);
                 std::thread::spawn(move || {
                     let joined = wait.join();
-                    let waited =
-                        wait.wait(joined.waiter(), seen, Instant::now() + PATIENCE, || false);
+                    let waited = wait.wait(
+                        joined.waiter(),
+                        seen,
+                        Instant::now() + TEST_WAIT_LIMIT,
+                        || false,
+                    );
                     // Its place kept: a thread that leaves passes a wake on.
                     (waited, joined)
                 })
@@ -464,8 +476,8 @@ mod tests {
                     .iter()
                     .all(|waiter| waiter.waits.load(Ordering::SeqCst))
         };
-        assert!(until(PATIENCE, all_wait), "all wait");
-        let all_done = until(PATIENCE, || {
+        assert!(until(TEST_WAIT_LIMIT, all_wait), "all wait");
+        let all_done = until(TEST_WAIT_LIMIT, || {
             let before = wait.woken();
             wait.give_back();
             let woken = wait.woken() - before;

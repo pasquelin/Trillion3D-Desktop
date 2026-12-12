@@ -15,8 +15,17 @@ use t3dd_settings::SettingRef;
 
 /// How long a test waits for a fact (a line written, an answer, a thread ended) before it
 /// fails: wide, it never decides a success (that is the fact seen); a fault that keeps the fact
-/// from coming fails the test instead of holding it, and a core with it.
+/// from coming fails the test instead of holding it, and a core with it. Not the common bound of
+/// a wait of the tests (`t3dd_base::test_support::TEST_WAIT_LIMIT`, 60 s): the waits the tests
+/// hold ([`LONG_WAIT_MS`]) are cut by the settings to 50 s, and the wait for a fact must end
+/// first, so that a test fails on its own fact, never on the end of a wait it holds.
 pub const FACT_WAIT: Duration = Duration::from_secs(30);
+
+// The wait for a fact ends before a held wait is cut by the settings.
+const _: () = assert!(
+    FACT_WAIT.as_millis() < t3dd_command::settings::defaults::JOB_WAIT_MAX_MS as u128
+        && FACT_WAIT.as_millis() < t3dd_command::settings::defaults::EVENT_READ_WAIT_MAX_MS as u128
+);
 
 /// A wait a test asks (`job.wait`, `event.read`) and never sees end at its deadline: ten
 /// minutes, above every default bound of the waits. The settings cut it to their bound

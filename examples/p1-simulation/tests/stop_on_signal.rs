@@ -36,6 +36,8 @@ const STOPPED: &str = "t3dd-signal-test: stopped in order";
 /// Fixed (test): the longest a child may take to play its first image, or to end once told,
 /// far above what it takes on a loaded machine; past it, the child is killed and the test fails.
 const BOUND: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
+/// Fixed (test): the pause between two looks at a child that should end.
+const LOOK: Duration = Duration::from_millis(5);
 /// Fixed (test): the delay the child that hangs is given between the signal and its forced exit
 /// (`engine.stop.second_signal_exit_ms`).
 const FORCE_AFTER_MS: &str = "--set=engine.stop.second_signal_exit_ms=300";
@@ -237,18 +239,15 @@ impl Spawned {
 
     /// How the child ended, within `BOUND`.
     fn ended(&mut self) -> ExitStatus {
-        let start = Instant::now();
-        loop {
-            match self.child.try_wait() {
-                Ok(Some(status)) => return status,
-                Ok(None) => {}
-                Err(error) => panic!("the child is waited for: {error}"),
-            }
-            if start.elapsed() > BOUND {
-                panic!("the child did not end within {BOUND:?} of the signal");
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        let child = &mut self.child;
+        let mut status = None;
+        let _ended = t3dd_base::test_support::until_within(BOUND, LOOK, &mut || {
+            status = child
+                .try_wait()
+                .unwrap_or_else(|error| panic!("the child is waited for: {error}"));
+            status.is_some()
+        });
+        status.unwrap_or_else(|| panic!("the child did not end within {BOUND:?} of the signal"))
     }
 }
 

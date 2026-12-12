@@ -2869,16 +2869,12 @@ mod objects_served {
         Ok(())
     }
 
-    /// Fixed (test): how long a test waits for the watcher to ask the service, far past what a
-    /// wake of a thread takes, so that only a service never asked fails it.
-    const ASK_BOUND: Duration = Duration::from_secs(5);
-
     /// Fixed (test): the pause between two readings of whether the service is asked.
     const ASK_PAUSE: Duration = Duration::from_millis(1);
 
-    /// Whether a lot of service is asked before `ASK_BOUND` passes.
+    /// Whether a lot of service is asked before `TEST_WAIT_LIMIT` passes.
     fn asked_in_time(running: &ServingHost) -> bool {
-        t3dd_base::test_support::until_within(ASK_BOUND, ASK_PAUSE, &mut || running.asked())
+        t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, ASK_PAUSE, &mut || running.asked())
     }
 
     #[test]
@@ -2938,7 +2934,7 @@ mod objects_served {
         // Reached: the watcher wakes it.
         realization.simulate_progress(main, value);
         assert!(t3dd_base::test_support::until_within(
-            ASK_BOUND,
+            TEST_WAIT_LIMIT,
             ASK_PAUSE,
             &mut || woken.load(Ordering::SeqCst)
         ));

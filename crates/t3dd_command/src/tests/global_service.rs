@@ -10,7 +10,7 @@ use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::jobs::JobState;
 use crate::persist::{FileWrite, MemoryStorage, StoragePath, StorageRoot};
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, until_within};
 
 /// A state a module publishes with the registry: frozen, nothing that changes.
 struct FrozenLabel {
@@ -4723,13 +4723,18 @@ fn a_job_from_elsewhere_during_an_opening_is_applied_by_the_track_born() -> Outc
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let (born, job) = std::thread::scope(|scope| {
         let asked = scope.spawn(|| {
-            while !inbound.opening.load(std::sync::atomic::Ordering::SeqCst) {
-                std::thread::yield_now();
-            }
-            let job = registry
-                .call(&mut interface(), CallRequest::json("gi.track.run", "{}"))
-                .ready()
-                .and_then(|envelope| envelope.job);
+            // Bounded: an opening that never comes fails the test (no job), never holds it.
+            let opening = until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut || {
+                inbound.opening.load(std::sync::atomic::Ordering::SeqCst)
+            });
+            let job = opening
+                .then(|| {
+                    registry
+                        .call(&mut interface(), CallRequest::json("gi.track.run", "{}"))
+                        .ready()
+                        .and_then(|envelope| envelope.job)
+                })
+                .flatten();
             inbound
                 .answering
                 .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);

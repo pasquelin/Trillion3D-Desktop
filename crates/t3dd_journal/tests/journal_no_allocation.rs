@@ -7,7 +7,6 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Barrier;
-use std::time::Instant;
 
 use t3dd_base::ArgValue;
 use t3dd_journal::{
@@ -17,7 +16,7 @@ use t3dd_journal::{
 
 mod common;
 use common::fix_the_budget;
-use t3dd_base::test_support::TEST_RUN_LIMIT;
+use t3dd_base::test_support::{TEST_RUN_LIMIT, until_within};
 
 /// The records written by every thread together.
 const RECORDS: u64 = 1_000_000;
@@ -60,14 +59,12 @@ impl RecordObserver for Counter {
 
 /// Waits until the service delivered `count` records of `writer`; fails past the deadline.
 fn wait_delivered(writer: usize, count: u64) {
-    let started = Instant::now();
-    while DELIVERED.per_writer[writer].load(Ordering::Relaxed) < count {
-        assert!(
-            started.elapsed() < TEST_RUN_LIMIT,
-            "writer {writer} waits for record {count}"
-        );
-        std::thread::yield_now();
-    }
+    assert!(
+        until_within(TEST_RUN_LIMIT, core::time::Duration::ZERO, &mut || {
+            DELIVERED.per_writer[writer].load(Ordering::Relaxed) >= count
+        }),
+        "writer {writer} waits for record {count}"
+    );
 }
 
 /// The one site of the test: the warm-up and the counted writes go through it, so that the
@@ -93,14 +90,17 @@ fn journal_writes_and_drains_allocate_nothing() {
         let drainer = scope.spawn(|| {
             // Warming up: the history, the site's rank, every ring adopted.
             warmed.wait();
-            let started = Instant::now();
-            while (0..writers)
-                .any(|writer| DELIVERED.per_writer[writer].load(Ordering::Relaxed) == 0)
-            {
-                if started.elapsed() > TEST_RUN_LIMIT {
-                    return u64::MAX;
+            // A drain between two looks, kept in the fact waited for.
+            let warmed_up = until_within(TEST_RUN_LIMIT, core::time::Duration::ZERO, &mut || {
+                let delivered = (0..writers)
+                    .all(|writer| DELIVERED.per_writer[writer].load(Ordering::Relaxed) > 0);
+                if !delivered {
+                    drain();
                 }
-                drain();
+                delivered
+            });
+            if !warmed_up {
+                return u64::MAX;
             }
             let counted = allocation_counter::measure(|| {
                 while draining.load(Ordering::Acquire) {

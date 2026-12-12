@@ -635,9 +635,9 @@ pub(crate) mod tests {
     use crate::retire::tests::{SurfaceProbe, device, device_probing_surfaces, reference};
     use crate::settings::metal::PresentedTimes;
     use crate::submit::tests::service_point;
-    use crate::surface::present::tests::BOUND;
     use crate::tape::cut::{AccessMask, Layout, StageMask};
     use crate::watch::tests::scheduler;
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// Fixed (test): the side of the surfaces and outputs of the tests, in pixels.
     pub(crate) const SIDE: u32 = 4;
@@ -1171,7 +1171,7 @@ pub(crate) mod tests {
                 let _ = sender.send((recreated.map_err(|error| error.code()), surface));
             }),
         )?;
-        let (recreated, mut surface) = receiver.recv_timeout(BOUND)?;
+        let (recreated, mut surface) = receiver.recv_timeout(TEST_WAIT_LIMIT)?;
         assert_eq!(recreated, Ok(()), "a recreation on a frame worker");
         assert_eq!(surface.extent(), [SIDE, SIDE]);
         // The image of the former chain still taken is retired: refused, never presented.

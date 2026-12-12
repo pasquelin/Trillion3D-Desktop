@@ -1213,6 +1213,7 @@ mod measure_tests {
     use t3dd_topology::CpuTopology;
 
     use t3dd_base::NanoDuration;
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     use super::{LENGTH_ASKED, LENGTH_SETTLED, lock};
     use crate::fixed::TaskTraits;
@@ -1380,7 +1381,7 @@ mod measure_tests {
                 let info = allocation_counter::measure(|| throttle.close(shared, epoch));
                 let _ = sender.send(info.count_total);
             });
-            let closed = receiver.recv_timeout(Duration::from_secs(5)).ok();
+            let closed = receiver.recv_timeout(TEST_WAIT_LIMIT).ok();
             drop(held);
             closed
         });
@@ -1441,7 +1442,7 @@ mod measure_tests {
                 throttle.wait_measure(shared);
                 let _ = sender.send(());
             });
-            let ended = receiver.recv_timeout(Duration::from_secs(10)).is_ok();
+            let ended = receiver.recv_timeout(TEST_WAIT_LIMIT).is_ok();
             if !ended {
                 // Let the waiter go, so that the test ends and says what it saw.
                 throttle.close(shared, epoch);

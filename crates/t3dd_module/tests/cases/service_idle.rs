@@ -256,7 +256,7 @@ fn a_switch_on_waiting_for_an_earlier_thread_costs_no_spin() -> Outcome {
         &mut host,
         &mut ctx,
         &mut service,
-        Duration::from_secs(5),
+        TEST_WAIT_LIMIT,
         &mut |host, _| host.board().state_of(name) == Some(ModuleState::On),
     );
     assert_eq!(host.board().state_of(name), Some(ModuleState::On));
@@ -327,7 +327,7 @@ fn a_held_offer_past_its_wait_is_refused_on_time() -> Outcome {
         &mut host,
         &mut ctx,
         &mut service,
-        Duration::from_secs(5),
+        TEST_WAIT_LIMIT,
         &mut |_, report| report.failed > 0,
     );
     let took = waited.elapsed();

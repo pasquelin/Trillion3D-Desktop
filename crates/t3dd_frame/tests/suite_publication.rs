@@ -29,7 +29,7 @@ mod trial;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::CallRequest;
@@ -1684,9 +1684,9 @@ fn at(start: Nanos, step: u64) -> Nanos {
 
 /// Cycles at `now` until every lot and image is back but the held images of `held`.
 fn settle_but_held_by(rig: &mut Rig, now: Nanos, held: &[&View]) {
-    let started = std::time::Instant::now();
     rig.cycle(now);
-    loop {
+    // A cycle between two looks, kept in the fact waited for.
+    let back = until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut || {
         let out: u64 = held
             .iter()
             .map(|view| {
@@ -1694,13 +1694,14 @@ fn settle_but_held_by(rig: &mut Rig, now: Nanos, held: &[&View]) {
                     .saturating_sub(view.probe.done.load(Ordering::Acquire))
             })
             .sum();
-        if rig.conductor.in_flight() as u64 <= out {
-            return;
+        let back = rig.conductor.in_flight() as u64 <= out;
+        if !back {
+            std::thread::yield_now();
+            rig.cycle(now);
         }
-        assert!(started.elapsed() < TEST_WAIT_LIMIT, "lots never back");
-        std::thread::yield_now();
-        rig.cycle(now);
-    }
+        back
+    });
+    assert!(back, "lots never back");
 }
 
 #[test]

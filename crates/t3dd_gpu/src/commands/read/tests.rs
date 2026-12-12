@@ -13,10 +13,6 @@ use crate::settings::watch::{GpuReadbackSettings, WatchOptions};
 use crate::submit::tests::service_point;
 use crate::tape::format::{BufferTexels, TextureCopy};
 
-/// Fixed (structure): how long a read of the tests may wait; the reference reaches its values
-/// at the end of each submission.
-const TEST_WAIT: Duration = Duration::from_secs(5);
-
 /// A texture of `width` × `height` texels of `rgba8_unorm` made with `usage`, holding `texels`,
 /// sent through a background region of `device` and copied off the image.
 fn texture_holding(
@@ -78,7 +74,7 @@ pub(crate) fn texture_sent(
 
 /// The instant a read of the tests waits until.
 fn later() -> Instant {
-    Instant::now() + TEST_WAIT
+    Instant::now() + t3dd_base::test_support::TEST_WAIT_LIMIT
 }
 
 #[test]

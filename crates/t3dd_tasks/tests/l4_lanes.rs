@@ -21,6 +21,7 @@ use l4_common::{one_level, until, within};
 use l4_runs::{held_run, held_run_config};
 use released::Released;
 use t3dd_base::NanoDuration;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Counter, LaneReading, LaneSpec, NoThreads, Scheduler,
     SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits,
@@ -401,8 +402,10 @@ fn long_element(_ctx: &TaskContext<'_>, payload: TaskPayload) {
     // The first holds until the other task is posted: the test never races the lane.
     if payload.0[0] == 0 {
         FIRST_IN.store(true, Ordering::Release);
+        // Half the bound of the wait of the test around it: a first never let go lets the worker
+        // go first, and the message read is the test's own.
         let _went = t3dd_base::test_support::until_within(
-            Duration::from_secs(10),
+            TEST_WAIT_LIMIT / 2,
             Duration::from_millis(1),
             &mut || FIRST_GO.load(Ordering::Acquire),
         );
@@ -588,9 +591,9 @@ fn a_lane_element_that_panics_is_taken_up_as_the_application() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// The bound of the wait of an element of the limiter for the other: shorter than the wait of
-/// the test, so that two that never meet fail with its message.
-const MEETING: Duration = Duration::from_secs(10);
+/// The bound of the wait of an element of the limiter for the other: half the wait of the test
+/// (`TEST_WAIT_LIMIT`), so that two that never meet fail with its message.
+const MEETING: Duration = Duration::from_secs(TEST_WAIT_LIMIT.as_secs() / 2);
 /// The elements of the limiter that began, those that saw the other one begun, those that ended.
 static MET_BEGUN: AtomicU32 = AtomicU32::new(0);
 static MET: AtomicU32 = AtomicU32::new(0);

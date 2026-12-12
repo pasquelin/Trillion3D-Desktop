@@ -1807,15 +1807,20 @@ fn a_participant_that_only_launches_lets_replaced_graphs_go() {
         ));
         harness.reinstall(replaced, spec());
         // From here it only launches runs: never a pump, never a wait.
-        let started = Instant::now();
-        while DROPPED_UNPUMPED.load(Ordering::Acquire) == 0 {
-            let ticket = launch(&mut harness.me, other, Band::Frame);
-            assert_eq!(ended(&harness.me, ticket), Some(RunOutcome::Done));
-            assert!(
-                started.elapsed() < TEST_RUN_LIMIT,
-                "a graph replaced was held by a participant that only launches"
-            );
-        }
+        // A launch between two looks, kept in the fact waited for.
+        let dropped =
+            t3dd_base::test_support::until_within(TEST_RUN_LIMIT, Duration::ZERO, &mut || {
+                let dropped = DROPPED_UNPUMPED.load(Ordering::Acquire) > 0;
+                if !dropped {
+                    let ticket = launch(&mut harness.me, other, Band::Frame);
+                    assert_eq!(ended(&harness.me, ticket), Some(RunOutcome::Done));
+                }
+                dropped
+            });
+        assert!(
+            dropped,
+            "a graph replaced was held by a participant that only launches"
+        );
     });
 }
 

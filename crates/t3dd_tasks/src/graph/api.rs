@@ -742,11 +742,18 @@ mod tests {
             run_once(&mut me, slot, Band::Frame);
         }
         install_in(&scheduler, slot, blocks_then_finish());
-        let started = std::time::Instant::now();
-        while RETIRED.load(Ordering::Acquire) == 0 {
-            run_once(&mut me, slot, Band::Frame);
-            assert!(started.elapsed() < core::time::Duration::from_secs(10));
-        }
+        // A run between two looks, kept in the fact waited for.
+        assert!(t3dd_base::test_support::until_within(
+            t3dd_base::test_support::TEST_WAIT_LIMIT,
+            core::time::Duration::ZERO,
+            &mut || {
+                let retired = RETIRED.load(Ordering::Acquire) > 0;
+                if !retired {
+                    run_once(&mut me, slot, Band::Frame);
+                }
+                retired
+            }
+        ));
         let wakes = &scheduler.shared.graphs.retire_wakes;
         let before = wakes.load(Ordering::Relaxed);
         for _ in 0..1_000 {

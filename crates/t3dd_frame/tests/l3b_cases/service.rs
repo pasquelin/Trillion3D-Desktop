@@ -7,7 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 
 use t3dd_base::{NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_command::Registry;
@@ -231,8 +231,8 @@ fn serve_now(rig: &mut Rig, main: TrackId) {
 /// the first cycle past `due` that finds the main track `main` at home, and each cycle before
 /// it sleeps to `due` at the latest.
 fn opens_on_time(rig: &mut Rig, main: TrackId, due: Nanos) {
-    let started = std::time::Instant::now();
-    loop {
+    // A cycle at each look, kept in the fact waited for.
+    let left = until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut || {
         let home = !rig.conductor.in_flight_of(main);
         let lots = rig.conductor.status().service_due_lots;
         let now = rig.scheduler.clock().now();
@@ -240,19 +240,16 @@ fn opens_on_time(rig: &mut Rig, main: TrackId, due: Nanos) {
         if rig.conductor.status().service_due_lots > lots {
             assert!(now >= due, "the lot of service left before its deadline");
             rig.settle(now);
-            return;
+            return true;
         }
         assert!(
             !(home && now >= due),
             "the lot of service did not leave at its deadline"
         );
         assert!(report.deadline.is_some_and(|deadline| deadline <= due));
-        assert!(
-            started.elapsed() < TEST_WAIT_LIMIT,
-            "the deadline never came"
-        );
-        std::thread::yield_now();
-    }
+        false
+    });
+    assert!(left, "the deadline never came");
 }
 
 #[test]
@@ -381,9 +378,10 @@ pub(crate) fn service_held(
 ) -> ServiceGraph {
     let hold = Arc::clone(hold);
     service_with_node(rig, template, 0, main, move |_, _| {
-        while hold.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
+        // Bounded: a hold never let go lets the worker go, and the test fails on its own wait.
+        let _let_go = until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut || {
+            !hold.load(Ordering::Acquire)
+        });
         Ok(ExclusiveOutcome::Continue)
     })
 }

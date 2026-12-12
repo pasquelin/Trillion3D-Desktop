@@ -4,6 +4,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::test_support::{
     Heard, envelope_json, interface_person, interface_person_numbered,
@@ -505,10 +506,6 @@ fn a_waiting_event_read_is_served_before_its_deadline() {
     served_at_its_wake(&test, &mut reader, &watch.woken);
 }
 
-/// The longest a thread of a test waits for what the loop does: past it, the test fails, never
-/// hangs.
-const BOUND: std::time::Duration = std::time::Duration::from_secs(10);
-
 /// How often a thread of a test looks at what it waits for.
 const LOOK: std::time::Duration = std::time::Duration::from_millis(1);
 
@@ -516,17 +513,16 @@ const LOOK: std::time::Duration = std::time::Duration::from_millis(1);
 /// sorted the one before, most of them.
 const BURST: usize = 32;
 
-/// Waits, `BOUND` at most, for the loop of `state` asleep.
+/// Waits, `TEST_WAIT_LIMIT` at most, for the loop of `state` asleep.
 fn once_asleep(state: &crate::host::HostState) {
-    let start = std::time::Instant::now();
-    while !state.asleep.load(Ordering::Acquire) && start.elapsed() < BOUND {
-        std::thread::sleep(LOOK);
-    }
+    let _asleep = until_within(TEST_WAIT_LIMIT, LOOK, &mut || {
+        state.asleep.load(Ordering::Acquire)
+    });
 }
 
 /// Emits `count` events of `topic` on `commands` from a thread of its own, once the loop of
-/// `state` is asleep, one `LOOK` apart: an emitter out of any lot. Then it waits, `BOUND` at
-/// most, for its `count` events numbered past `after`; past it, it wakes the loop by `waker`
+/// `state` is asleep, one `LOOK` apart: an emitter out of any lot. Then it waits, `TEST_WAIT_LIMIT`
+/// at most, for its `count` events numbered past `after`; past it, it wakes the loop by `waker`
 /// with a mark, so that the test ends, and says the loop was never woken for them (`missed`).
 fn emitted_while_asleep(
     commands: &Arc<Registry>,
@@ -548,11 +544,10 @@ fn emitted_while_asleep(
             );
             std::thread::sleep(LOOK);
         }
-        let start = std::time::Instant::now();
-        while numbered_past(&commands, topic, after) < count && start.elapsed() < BOUND {
-            std::thread::sleep(LOOK);
-        }
-        if numbered_past(&commands, topic, after) < count {
+        let came = until_within(TEST_WAIT_LIMIT, LOOK, &mut || {
+            numbered_past(&commands, topic, after) >= count
+        });
+        if !came {
             told.store(true, Ordering::SeqCst);
             waker.wake();
         }

@@ -1944,7 +1944,7 @@ fn adoption_and_mark_in_one_hold_resume_each_point_once() -> Outcome {
                 let _ = heir.step_job(task);
             }
         });
-        gap_seen.recv_timeout(std::time::Duration::from_secs(10))?;
+        gap_seen.recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT)?;
         // The end of another resume of this registry gives the folder back at that moment,
         // on its own thread: only once nothing of it is marked.
         let (given, given_seen) = std::sync::mpsc::channel::<()>();

@@ -3,6 +3,7 @@
 //! editor would (a click) is taken from it (`t3dd_controls::widgets::test_kit`, opened by the
 //! option `test-support`), never written again here.
 
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_controls::settings::{LookValues, TextValues};
 use t3dd_controls::text::Text;
 use t3dd_controls::widgets::Look;
@@ -144,7 +145,7 @@ pub(crate) fn settle(
 ) {
     let quiet = |session: &mut crate::session::Session,
                  link: &mut crate::engine_host::EngineHostLink| {
-        until(PATIENCE, || {
+        until(TEST_WAIT_LIMIT, || {
             session.serve_settings(link);
             !session.settings.waits()
         })
@@ -154,11 +155,6 @@ pub(crate) fn settle(
     assert!(quiet(session, link), "the host answers the fence");
     session.serve_settings(link);
 }
-
-/// Fixed (time): how long a test waits for what the host of the engine does on its own thread
-/// (an answer, a copy of a set followed) before it says a fault: far past what a loaded machine
-/// takes, never a time a test measures.
-pub(crate) const PATIENCE: core::time::Duration = core::time::Duration::from_secs(30);
 
 /// The value the file of the project of the host of the tests gives a setting, which
 /// `the_window_reads_the_value_of_the_project_file` reads.
@@ -253,11 +249,11 @@ impl TestFolder {
     > {
         crate::engine_host::HostStart::begin(
             crate::engine_host::arguments(&self.project(), given, &self.facts()),
-            (PATIENCE, PATIENCE),
+            (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),
             &crate::engine_settings::FOLLOWED,
             crate::engine_host::HostWake::new(),
         )
-        .join(PATIENCE)
+        .join(TEST_WAIT_LIMIT)
         .map_err(|absent| absent.why)
     }
 }

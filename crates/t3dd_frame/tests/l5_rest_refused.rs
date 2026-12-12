@@ -18,7 +18,7 @@ mod l5_common;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings};
 use t3dd_frame::idle::drains_refused;
@@ -53,17 +53,15 @@ static HELPED_AT: AtomicU64 = AtomicU64::new(0);
 
 /// Holds its place in the reserve of tasks until a token or the release of all lets it end.
 fn hold(_: &TaskContext<'_>, _: TaskPayload) {
-    let started = Instant::now();
-    while !ALL_RELEASED.load(Ordering::Acquire)
-        && TOKENS
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
-                left.checked_sub(1)
-            })
-            .is_err()
-    {
-        assert!(started.elapsed() < TEST_WAIT_LIMIT, "never released");
-        std::thread::yield_now();
-    }
+    let released = until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut || {
+        ALL_RELEASED.load(Ordering::Acquire)
+            || TOKENS
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
+    });
+    assert!(released, "never released");
     ENDED.fetch_add(1, Ordering::AcqRel);
 }
 

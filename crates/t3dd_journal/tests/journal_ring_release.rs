@@ -6,9 +6,9 @@
 //! One test in its own process: it counts the rings given back.
 
 use core::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 use t3dd_journal::{any_ring_pending, drain, journal, register_current_thread, set_journal_file};
 
 /// The threads born and ended while a drain runs beside them.
@@ -17,19 +17,18 @@ const LIVES: u32 = 200;
 /// Drains, as the loop does, only when a ring asks for it, until `rings` more rings were given
 /// back: they come back by the mark of their thread's end alone. Fails past the deadline.
 fn drain_until_released(rings: u32) {
-    let started = Instant::now();
     let mut released = 0;
-    while released < rings {
-        assert!(
-            started.elapsed() < TEST_WAIT_LIMIT,
-            "{released} of {rings} rings given back; a ring asks for a drain: {}",
-            any_ring_pending()
-        );
+    let came = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
         if any_ring_pending() {
             released += drain().rings_released;
         }
-        std::thread::yield_now();
-    }
+        released >= rings
+    });
+    assert!(
+        came,
+        "{released} of {rings} rings given back; a ring asks for a drain: {}",
+        any_ring_pending()
+    );
     assert_eq!(released, rings);
 }
 

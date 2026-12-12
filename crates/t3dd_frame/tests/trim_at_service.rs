@@ -14,8 +14,7 @@ mod l2_common;
 
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
-use std::time::Instant;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 
 use t3dd_alloc::{FrameBuffer, TrimScope};
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
@@ -180,18 +179,12 @@ fn add_trimmed_track(
 /// Plays one lot of service of `track` that trims, at `now`, until it came back.
 fn trim_once(rig: &mut Rig, track: TrackId, now: Nanos) {
     let mut facade = TrimOnce { track: Some(track) };
-    let started = Instant::now();
-    loop {
+    // A cycle at each look, kept in the fact waited for.
+    let back = until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut || {
         l2_common::cycle_with(&mut rig.conductor, &rig.scheduler, &mut facade, now);
-        if facade.track.is_none() && rig.conductor.in_flight() == 0 {
-            return;
-        }
-        std::thread::yield_now();
-        assert!(
-            started.elapsed() < TEST_WAIT_LIMIT,
-            "the lot of the trim never came back"
-        );
-    }
+        facade.track.is_none() && rig.conductor.in_flight() == 0
+    });
+    assert!(back, "the lot of the trim never came back");
 }
 
 /// Plays one lot of service of `track` without the trim, at `now`, until it came back.

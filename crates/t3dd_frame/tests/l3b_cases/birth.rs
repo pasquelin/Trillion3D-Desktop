@@ -7,8 +7,7 @@
 //! (`docs/design/frame.md` amendment 46), once its lot is home, its place free for a birth.
 
 use std::sync::Arc;
-use std::time::Instant;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 
 use t3dd_base::{NanoDuration, PlayerId, Rate, TrackId};
 use t3dd_command::{PlayerTable, Registry};
@@ -513,9 +512,12 @@ fn authority_switch_never_loses_the_track() {
         // then the mode is refused again, and the graphs that come back are brought again.
         drop(held);
         facade.graphs = Some((track, *back));
-        let started = Instant::now();
         let mut step = 6;
-        while rig.conductor.track_steps(track) == before {
+        // A settle between two looks, kept in the fact waited for.
+        let played = until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut || {
+            if rig.conductor.track_steps(track) != before {
+                return true;
+            }
             rig.settle_with(
                 &mut facade,
                 start.saturating_add(NanoDuration(step * STEP_120)),
@@ -531,11 +533,9 @@ fn authority_switch_never_loses_the_track() {
             {
                 facade.graphs = Some((track, *again));
             }
-            assert!(
-                started.elapsed() < TEST_WAIT_LIMIT,
-                "the track never played again"
-            );
-        }
+            false
+        });
+        assert!(played, "the track never played again");
         assert_eq!(rig.conductor.track_slots(track).cloned(), slots);
         assert_eq!(
             rig.home_lot(track).world.authority_check(),

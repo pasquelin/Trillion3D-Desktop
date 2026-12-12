@@ -1101,10 +1101,6 @@ const ABSENCE_WAIT: Duration = Duration::from_millis(300);
 #[derive(Clone, Default)]
 struct Jobs(Arc<(Mutex<JobsSeen>, Condvar)>);
 
-/// How long a held call of the tests waits for its release before it answers anyway: wide,
-/// it only counts when a test fails.
-const HELD_WAIT: Duration = Duration::from_secs(30);
-
 impl Jobs {
     fn seen(&self) -> MutexGuard<'_, JobsSeen> {
         self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1127,7 +1123,7 @@ impl Jobs {
 
     /// Waits (bounded) until `done` holds of what the host saw; an error when it never does.
     fn until(&self, done: impl Fn(&JobsSeen) -> bool) -> Result<MutexGuard<'_, JobsSeen>, String> {
-        match self.until_within(HELD_WAIT, done) {
+        match self.until_within(FACT_WAIT, done) {
             (seen, true) => Ok(seen),
             (_, false) => Err("what the test waited for never came".to_owned()),
         }
@@ -1211,7 +1207,7 @@ impl McpHost for Jobs {
             "release.now" => {
                 // It waits (bounded) for a call to be held, then releases it: a server that
                 // served the calls one after the other would see none.
-                let (mut seen, saw_a_wait) = self.until_within(HELD_WAIT, |seen| seen.holding > 0);
+                let (mut seen, saw_a_wait) = self.until_within(FACT_WAIT, |seen| seen.holding > 0);
                 self.release(&mut seen);
                 done(json!({"saw_a_wait": saw_a_wait}))
             }
@@ -1220,9 +1216,9 @@ impl McpHost for Jobs {
             }
             held @ ("job.wait" | "bake.hold") => {
                 let bound = if held == "job.wait" {
-                    Duration::from_millis(wait_of(call.args)).min(HELD_WAIT)
+                    Duration::from_millis(wait_of(call.args)).min(FACT_WAIT)
                 } else {
-                    HELD_WAIT
+                    FACT_WAIT
                 };
                 self.seen().holding += 1;
                 self.0.1.notify_all();
@@ -1646,7 +1642,7 @@ fn http_a_cancel_during_the_call_cancels_the_job_it_launched() -> Outcome {
     );
     assert_eq!(reply.status, 202);
     host.release(&mut host.seen());
-    let called = called_within(&calling, HELD_WAIT)?;
+    let called = called_within(&calling, FACT_WAIT)?;
     let reply = answered_http(finish_http(&mut server, called), &mut server);
     // No answer to a cancelled call; the job it launched is cancelled.
     assert_eq!(
@@ -1683,7 +1679,7 @@ fn http_holds_the_bound_of_concurrent_calls() -> Outcome {
     assert!(!reached, "a second call ran past mcp.concurrent_calls");
     host.release(&mut host.seen());
     for calling in [first, second] {
-        let called = called_within(&calling, HELD_WAIT)?;
+        let called = called_within(&calling, FACT_WAIT)?;
         let reply = answered_http(finish_http(&mut server, called), &mut server);
         assert_eq!(reply.status, 200);
     }
@@ -1889,12 +1885,12 @@ fn http_a_call_cancelled_while_it_waits_for_its_place_leaves_at_once() -> Outcom
     );
     assert_eq!(reply.status, 202);
     // Its thread comes back while the place is still held, the host never called.
-    let called = called_within(&second, HELD_WAIT)?;
+    let called = called_within(&second, FACT_WAIT)?;
     assert_eq!(host.seen().holding, 1);
     let reply = answered_http(finish_http(&mut server, called), &mut server);
     assert_eq!(reply.status, 202);
     host.release(&mut host.seen());
-    let called = called_within(&first, HELD_WAIT)?;
+    let called = called_within(&first, FACT_WAIT)?;
     assert_eq!(
         answered_http(finish_http(&mut server, called), &mut server).status,
         200
@@ -1921,7 +1917,7 @@ fn http_past_the_bound_a_wait_does_not_wait() -> Outcome {
     let HttpStep::Call(waiting) = answer_http(&mut server, &post(wait.as_bytes())) else {
         return Err("a call to serve without the server".into());
     };
-    let called = called_within(&call_in_thread(waiting), HELD_WAIT)?;
+    let called = called_within(&call_in_thread(waiting), FACT_WAIT)?;
     let reply = answered_http(finish_http(&mut server, called), &mut server);
     let answer: Value = serde_json::from_slice(&reply.body)?;
     assert_eq!(
@@ -1930,7 +1926,7 @@ fn http_past_the_bound_a_wait_does_not_wait() -> Outcome {
         "{answer}"
     );
     host.release(&mut host.seen());
-    let called = called_within(&first, HELD_WAIT)?;
+    let called = called_within(&first, FACT_WAIT)?;
     assert_eq!(
         answered_http(finish_http(&mut server, called), &mut server).status,
         200
@@ -2365,7 +2361,7 @@ impl HeldCatalogue {
             let (_readings, waited) = host
                 .0
                 .1
-                .wait_timeout_while(readings, HELD_WAIT, |readings| !done(readings))
+                .wait_timeout_while(readings, FACT_WAIT, |readings| !done(readings))
                 .unwrap_or_else(PoisonError::into_inner);
             if waited.timed_out() {
                 return Err(format!("{what}: never seen"));
@@ -2406,7 +2402,7 @@ impl McpHost for HeldCatalogue {
         let _let_go = self
             .0
             .1
-            .wait_timeout_while(readings, HELD_WAIT, |readings| readings.held)
+            .wait_timeout_while(readings, FACT_WAIT, |readings| readings.held)
             .unwrap_or_else(PoisonError::into_inner);
         catalogue_of(&["session.info"])
     }
@@ -5417,7 +5413,7 @@ fn cancelled_then_broken(served: Served) -> Outcome<CancelledThenBroken> {
     let witness = call_latest(
         2,
         "job.wait",
-        json!({"id": "1v1", "wait_ms": HELD_WAIT.as_millis()}),
+        json!({"id": "1v1", "wait_ms": FACT_WAIT.as_millis()}),
     );
     match served {
         Served::PlanB => {

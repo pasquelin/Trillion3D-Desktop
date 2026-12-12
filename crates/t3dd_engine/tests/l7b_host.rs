@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName, TrackId};
 use t3dd_command::test_support::{
     Heard, KeptAnswers, answer_json, envelope_json, interface_person,
@@ -1165,18 +1166,15 @@ fn ecs_rules_reach_every_world() {
 /// Fixed (test): how often the driver of a running engine reads its state.
 const DRIVER_LOOK: std::time::Duration = std::time::Duration::from_millis(2);
 
-/// Fixed (test): the longest the engine may rest — every worker of service asleep — while the
-/// driver of a running engine waits for a rest, an answer or an effect it owes, past which the
-/// driver fails. A wake lost leaves the engine at rest for good: any bound finds it, and this one
-/// only decides how long such a failure takes. Never what the test measures.
-const DRIVER_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
-
 /// Fixed (test): the longest a wait of the driver lasts whatever the engine does, past which it
-/// fails: a worker of service that never sleeps again, which no rest of `DRIVER_LIMIT` would
+/// fails: a worker of service that never sleeps again, which no rest of `TEST_WAIT_LIMIT` would
 /// ever end. Far past what a machine under load holds the workers of service from their cores.
 const DRIVER_HANG: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// How long a wait of the driver has lasted, counted in the time the engine rested.
+/// How long a wait of the driver has lasted, counted in the time the engine rested: past the
+/// bound of a wait of the tests (`TEST_WAIT_LIMIT`) of rest — every worker of service asleep —
+/// the driver fails. A wake lost leaves the engine at rest for good: any bound finds it, and this
+/// one only decides how long such a failure takes. Never what the test measures.
 ///
 /// The work a call waits for — the writing of a file, a preparation, the pump of the scheduler
 /// that tells its topics — runs on the workers of service, at the class `task.service_class`
@@ -1184,12 +1182,12 @@ const DRIVER_HANG: std::time::Duration = std::time::Duration::from_secs(600);
 /// machine under load, the system may keep them from a core for tens of seconds, the engine
 /// owing nothing meanwhile. The time a worker of service is awake — at work, or woken and waiting
 /// for a core — is the machine's; only the time none of them is, the engine with nothing left to
-/// do, counts against `DRIVER_LIMIT`.
+/// do, counts against `TEST_WAIT_LIMIT`.
 ///
 /// Only the workers of service are read: the conductor, the workers of the frame and the
 /// timekeeper are not. A timekeeper woken by its due keeps its bit of a sleeper until it gets a
 /// core: a dated work it holds back meanwhile counts as rest, and a wait that owes such a work
-/// alone may fail after `DRIVER_LIMIT` on a machine under load.
+/// alone may fail after `TEST_WAIT_LIMIT` on a machine under load.
 struct Patience {
     /// When the wait began.
     began: std::time::Instant,
@@ -1213,7 +1211,7 @@ impl Patience {
         }
     }
 
-    /// Whether the wait is spent: the engine of `registry` rested `DRIVER_LIMIT` since it began,
+    /// Whether the wait is spent: the engine of `registry` rested `TEST_WAIT_LIMIT` since it began,
     /// or it lasted `DRIVER_HANG`. The time since the last look counts as rest only when the
     /// engine rested at both ends of it.
     fn spent(&mut self, registry: &Registry) -> bool {
@@ -1224,7 +1222,7 @@ impl Patience {
         }
         self.rested_at_last_look = rests;
         self.looked = now;
-        self.rested > DRIVER_LIMIT || now.duration_since(self.began) > DRIVER_HANG
+        self.rested > TEST_WAIT_LIMIT || now.duration_since(self.began) > DRIVER_HANG
     }
 
     /// What a spent wait says of itself.
@@ -2952,9 +2950,10 @@ fn tight_queues() -> Project {
 /// `engine.stop` asked again until the run ends, so that the test fails rather than hangs.
 /// Whether the run was held.
 fn run_held(registry: &Registry, driven: &AtomicBool, ended: &AtomicBool) -> bool {
-    while !driven.load(Ordering::Acquire) && !ended.load(Ordering::Acquire) {
-        std::thread::sleep(DRIVER_LOOK);
-    }
+    // Bounded: a driver that never ends leaves the run to the patience below, which holds it.
+    let _driven = t3dd_base::test_support::until_within(DRIVER_HANG, DRIVER_LOOK, &mut || {
+        driven.load(Ordering::Acquire) || ended.load(Ordering::Acquire)
+    });
     let mut patience = Patience::new();
     while !ended.load(Ordering::Acquire) {
         if patience.spent(registry) {

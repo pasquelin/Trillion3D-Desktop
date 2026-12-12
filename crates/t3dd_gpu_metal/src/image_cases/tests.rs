@@ -18,11 +18,10 @@ use t3dd_gpu::{
 };
 
 use crate::table::widen;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_metal_bridge as bridge;
 
-use crate::tests::{
-    AFTER_COPY, PATIENCE, buffer_desc, images, metal, open, reach, read_ticket, serve_until,
-};
+use crate::tests::{AFTER_COPY, buffer_desc, images, metal, open, reach, read_ticket, serve_until};
 
 /// The bytes of the buffer an image fills: enough that the card is still at it when the next
 /// image claims its cases, and that the feedback of an image, which frees its reserve after its
@@ -518,7 +517,7 @@ fn epoch_advances_every_service_point_under_load() {
         );
     }
     card.reach(first + u64::from(RETIRING_IMAGES));
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
     while released < RETIRING_IMAGES {
         assert!(
             Instant::now() < deadline,
@@ -570,7 +569,7 @@ fn leaked_guard_stalls_and_is_reported() {
     let mut image = 0_u32;
     // When the hold was first said: the images go on for `LEAK_WINDOW` after it.
     let mut said_at: Option<Instant> = None;
-    while began.elapsed() < PATIENCE
+    while began.elapsed() < TEST_WAIT_LIMIT
         && said_at.is_none_or(|at| at.elapsed() < LEAK_WINDOW || image < 2)
     {
         card.reach((first + u64::from(image) + 1).saturating_sub(KEPT_IN_FLIGHT));

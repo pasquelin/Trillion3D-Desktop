@@ -7,8 +7,9 @@
 
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
-use t3dd_base::test_support::TEST_RUN_LIMIT;
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::{HasErrorCode, ModuleName};
@@ -382,15 +383,15 @@ fn a_node_left_in_the_inbox_of_a_thread_gone_is_not_counted_as_run() {
             let ticket = me
                 .run_graph_owned(slot, Band::Frame, VersionBase(0), Box::new(Empty), port)
                 .unwrap_or_else(|refused| panic!("the run was refused: {}", refused.error));
-            let started = std::time::Instant::now();
-            while scheduler.status().inbox_waiting == 0 {
-                assert!(
-                    started.elapsed() < TEST_RUN_LIMIT,
-                    "the bound task never came to the inbox"
-                );
-                std::thread::yield_now();
-            }
+            assert!(
+                until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                    scheduler.status().inbox_waiting > 0
+                }),
+                "the bound task never came to the inbox"
+            );
             leave();
+            // The wait of the run itself, which parks until its last node wakes it: bounded by the
+            // bound of the whole test (`in_turn`).
             loop {
                 match me.wait(ticket) {
                     Ok(RunWait::Finished(_)) => break,
@@ -398,16 +399,12 @@ fn a_node_left_in_the_inbox_of_a_thread_gone_is_not_counted_as_run() {
                     Err(error) => panic!("the wait failed: {error}"),
                 }
             }
-            let back = loop {
-                if let Some(back) = kept.take() {
-                    break back;
-                }
-                assert!(
-                    started.elapsed() < TEST_RUN_LIMIT,
-                    "the port never received the run"
-                );
-                std::thread::yield_now();
-            };
+            let mut back = None;
+            let _came = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                back = back.take().or_else(|| kept.take());
+                back.is_some()
+            });
+            let back = back.unwrap_or_else(|| panic!("the port never received the run"));
             assert_eq!(
                 back.outcome,
                 RunOutcome::Failed {

@@ -3107,8 +3107,9 @@ impl FollowedSets {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_kit::{PATIENCE, host_turn};
+    use crate::test_kit::host_turn;
     use std::time::Duration;
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// The words of the setting `name` written by the window are read back, once the host answers.
     fn holds(
@@ -3117,7 +3118,7 @@ mod tests {
         name: &str,
         value: &SettingValue,
     ) -> bool {
-        settings.serve_until(link, PATIENCE, |settings| {
+        settings.serve_until(link, TEST_WAIT_LIMIT, |settings| {
             settings
                 .key(name)
                 .and_then(|key| settings.value(key))
@@ -3173,7 +3174,7 @@ mod tests {
     ) {
         let mut turn = host_turn();
         let (mut settings, mut link) = turn.settings();
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        assert!(settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| !settings.waits()));
         let Some(key) = settings.key(VERSIONED) else {
             panic!("{VERSIONED} has a line");
         };
@@ -3292,9 +3293,11 @@ mod tests {
             Err(why) => panic!("the host starts: {why}"),
         };
         let mut settings = EngineSettings::of_host(served.follows);
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
-            !settings.schema_pending() && !settings.waits()
-        }));
+        assert!(
+            settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| {
+                !settings.schema_pending() && !settings.waits()
+            })
+        );
         let Some(key) = settings.key(VERSIONED) else {
             panic!("{VERSIONED} has a line");
         };
@@ -3309,7 +3312,7 @@ mod tests {
             CallTicket::Queued(asked) => asked,
         };
         let mut came = None;
-        let done = crate::test_kit::until(PATIENCE, || {
+        let done = crate::test_kit::until(TEST_WAIT_LIMIT, || {
             while let Some(envelope) = link.next_answer() {
                 if envelope.invocation == asked {
                     came = Some(envelope);
@@ -3615,12 +3618,12 @@ mod tests {
     fn a_write_the_host_refuses_is_said() {
         let mut turn = host_turn();
         let (mut settings, mut link) = turn.settings();
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        assert!(settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| !settings.waits()));
         // A text past the length the host takes: the window does not bound it, the host does.
         let name = "controls.text.mono_family";
         let long = "x".repeat(TOO_LONG);
         assert_eq!(settings.set(name, &long), Ok(()));
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        assert!(settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| !settings.waits()));
         let refused: Vec<(Box<str>, Box<str>)> = settings.take_refused().collect();
         assert!(
             refused
@@ -3639,7 +3642,7 @@ mod tests {
     fn a_setting_of_the_player_alone_is_written_in_its_file() {
         let mut turn = host_turn();
         let (mut settings, mut link) = turn.settings();
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        assert!(settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| !settings.waits()));
         let found = (0..settings.lines.len())
             .filter_map(|rank| u32::try_from(rank).ok())
             .map(SettingKey)
@@ -3724,7 +3727,7 @@ mod tests {
             "another caller of the host reads what the window wrote"
         );
         assert!(
-            window.serve_until(&mut window_link, PATIENCE, |settings| settings
+            window.serve_until(&mut window_link, TEST_WAIT_LIMIT, |settings| settings
                 .editor()
                 .log_lines
                 == 16 + 1),
@@ -3845,7 +3848,10 @@ mod tests {
         };
         let mut window = EngineSettings::of_host(served.follows);
         window.read_schema_now(&mut window_link);
-        assert!(window.serve_until(&mut window_link, PATIENCE, |settings| !settings.waits()));
+        assert!(
+            window.serve_until(&mut window_link, TEST_WAIT_LIMIT, |settings| !settings
+                .waits())
+        );
         let mut agent_link = match window_link.beside() {
             Ok(link) => link,
             Err(why) => panic!("a source of calls: {why}"),
@@ -3899,16 +3905,18 @@ mod tests {
                 asked.push(invocation);
             }
         }
-        let answered = crate::test_kit::until(PATIENCE, || {
+        let answered = crate::test_kit::until(TEST_WAIT_LIMIT, || {
             while let Some(answer) = agent_link.next_answer() {
                 asked.retain(|invocation| *invocation != answer.invocation);
             }
             asked.is_empty()
         });
         assert!(answered, "the writes are answered");
-        assert!(window.serve_until(&mut window_link, PATIENCE, |settings| {
-            !settings.waits() && settings.value(key).is_some_and(|value| *value != declared)
-        }));
+        assert!(
+            window.serve_until(&mut window_link, TEST_WAIT_LIMIT, |settings| {
+                !settings.waits() && settings.value(key).is_some_and(|value| *value != declared)
+            })
+        );
         // The burst: one return of them all, in one pass of the host, more events than its queue
         // holds before the sorter takes them.
         let names: Vec<&str> = switches
@@ -3920,7 +3928,7 @@ mod tests {
             panic!("the return is answered by the host");
         };
         assert!(
-            crate::test_kit::until(PATIENCE, || {
+            crate::test_kit::until(TEST_WAIT_LIMIT, || {
                 std::iter::from_fn(|| agent_link.next_answer())
                     .any(|answer| answer.invocation == burst)
             }),
@@ -3940,7 +3948,7 @@ mod tests {
         let _ = agent_link.call("setting.set", &args);
         let changed = agent_link.changed_topic();
         let mut burst_seen = false;
-        let sorted = crate::test_kit::until(PATIENCE, || {
+        let sorted = crate::test_kit::until(TEST_WAIT_LIMIT, || {
             while agent_link.next_answer().is_some() {}
             let mut marker_seen = false;
             while let Some(read) = agent_link.read_events(usize::MAX) {
@@ -3968,7 +3976,10 @@ mod tests {
         );
         // Read by the window only now, at one wake; what it asks again is then answered.
         window.serve(&mut window_link);
-        assert!(window.serve_until(&mut window_link, PATIENCE, |settings| !settings.waits()));
+        assert!(
+            window.serve_until(&mut window_link, TEST_WAIT_LIMIT, |settings| !settings
+                .waits())
+        );
         assert_eq!(window.value(key), Some(&declared));
     }
 
@@ -3987,9 +3998,11 @@ mod tests {
         let Some(key) = window.key(name) else {
             panic!("{name} has a line");
         };
-        assert!(window.serve_until(&mut window_link, PATIENCE, |settings| {
-            settings.value(key).is_some()
-        }));
+        assert!(
+            window.serve_until(&mut window_link, TEST_WAIT_LIMIT, |settings| {
+                settings.value(key).is_some()
+            })
+        );
         assert_eq!(agent.set(name, "7"), Ok(()));
         agent.serve(&mut agent_link);
         assert!(
@@ -4015,7 +4028,7 @@ mod tests {
     fn the_open_settings_window_at_rest_asks_no_image_and_no_call() {
         let mut turn = host_turn();
         let (mut settings, mut link) = turn.settings();
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        assert!(settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| !settings.waits()));
         let version = settings.version();
         for _ in 0..100 {
             assert!(!settings.serve(&mut link), "nothing moved at rest");
@@ -4030,7 +4043,7 @@ mod tests {
     fn a_value_answered_updates_its_line_without_allocating() {
         let mut turn = host_turn();
         let (mut settings, mut link) = turn.settings();
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        assert!(settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| !settings.waits()));
         let name = "history.max_steps";
         let Some(key) = settings.key(name) else {
             panic!("{name} has a line");
@@ -4039,7 +4052,7 @@ mod tests {
         let envelope = {
             let _ = link.call("setting.set", &args);
             let mut answered = None;
-            let came = crate::test_kit::until(PATIENCE, || {
+            let came = crate::test_kit::until(TEST_WAIT_LIMIT, || {
                 answered = link.next_answer();
                 answered.is_some()
             });
@@ -4079,23 +4092,25 @@ mod tests {
         // Stopped at once, before its schema came to the window: waited for.
         assert!(settings.schema_pending());
         assert_eq!(
-            settings.stop_wait(Some(&mut link), PATIENCE),
+            settings.stop_wait(Some(&mut link), TEST_WAIT_LIMIT),
             std::time::Duration::from_millis(5_123 + 7_321),
             "the budget the host resolves, the margin of the command line"
         );
         assert_eq!(settings.unreadable(), None, "the schema is read");
         assert!(settings.len() > 0, "its lines made");
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        assert!(settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| !settings.waits()));
         assert_eq!(
             settings.set("editor.engine_host.stop_margin_ms", "1234"),
             Ok(())
         );
         assert_eq!(settings.set(STOP_BUDGET, "2345"), Ok(()));
         let wanted = std::time::Duration::from_millis(1_234 + 2_345);
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
-            !settings.waits() && settings.stop_bound_now() == wanted
-        }));
-        assert_eq!(settings.stop_wait(Some(&mut link), PATIENCE), wanted);
+        assert!(
+            settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| {
+                !settings.waits() && settings.stop_bound_now() == wanted
+            })
+        );
+        assert_eq!(settings.stop_wait(Some(&mut link), TEST_WAIT_LIMIT), wanted);
         assert_eq!(
             link.stop_bound(),
             Some(wanted),
@@ -4177,13 +4192,13 @@ mod tests {
     fn a_write_that_moves_nothing_leaves_the_window_still() {
         let mut turn = host_turn();
         let (mut settings, mut link) = turn.settings();
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        assert!(settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| !settings.waits()));
         let name = "history.max_steps";
         assert_eq!(settings.set(name, "321"), Ok(()));
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        assert!(settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| !settings.waits()));
         let version = settings.version();
         assert_eq!(settings.set(name, "321"), Ok(()));
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        assert!(settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| !settings.waits()));
         assert_eq!(
             settings.version(),
             version,
@@ -4199,7 +4214,7 @@ mod tests {
     fn a_value_given_while_another_is_in_flight_waits_without_allocating() {
         let mut turn = host_turn();
         let (mut settings, mut link) = turn.settings();
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        assert!(settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| !settings.waits()));
         let name = "history.max_steps";
         let Some(key) = settings.key(name) else {
             panic!("{name} has a line");
@@ -4211,9 +4226,11 @@ mod tests {
             assert_eq!(settings.set(name, "500"), Ok(()));
         });
         assert_eq!(counted.count_total, 0, "a value waiting allocated");
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
-            !settings.waits() && settings.value(key) == Some(&SettingValue::Unsigned(500))
-        }));
+        assert!(
+            settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| {
+                !settings.waits() && settings.value(key) == Some(&SettingValue::Unsigned(500))
+            })
+        );
     }
 
     /// A write never waits for its answer: the host busy for [`SLOW_HOST_MS`] (the lot of
@@ -4224,12 +4241,20 @@ mod tests {
         let mut turn = host_turn();
         let (mut window, mut window_link) = turn.settings();
         let (mut agent, mut agent_link) = turn.settings();
-        assert!(window.serve_until(&mut window_link, PATIENCE, |settings| !settings.waits()));
-        assert!(agent.serve_until(&mut agent_link, PATIENCE, |settings| !settings.waits()));
+        assert!(
+            window.serve_until(&mut window_link, TEST_WAIT_LIMIT, |settings| !settings
+                .waits())
+        );
+        assert!(
+            agent.serve_until(&mut agent_link, TEST_WAIT_LIMIT, |settings| !settings
+                .waits())
+        );
         // Another writer: once its answer is out, the host follows the set it wrote, slowly.
         FOLLOW_DELAY_MS.store(SLOW_HOST_MS, Ordering::Relaxed);
         assert_eq!(agent.set("editor.log_lines", "13"), Ok(()));
-        let answered = agent.serve_until(&mut agent_link, PATIENCE, |settings| !settings.waits());
+        let answered = agent.serve_until(&mut agent_link, TEST_WAIT_LIMIT, |settings| {
+            !settings.waits()
+        });
         let name = "history.max_steps";
         assert_eq!(window.set(name, "321"), Ok(()));
         let started = std::time::Instant::now();
@@ -4262,7 +4287,7 @@ mod tests {
      {
         let mut turn = host_turn();
         let (mut settings, mut link) = turn.settings();
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        assert!(settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| !settings.waits()));
         assert_eq!(
             settings.set("no.such.setting", "true"),
             Err(Refusal::Unknown)
@@ -4302,10 +4327,12 @@ mod tests {
         );
         assert_eq!(settings.set("editor.key_turn", "0.25"), Ok(()));
         assert_eq!(settings.set("editor.log_lines", "16"), Ok(()));
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
-            let editor = settings.editor();
-            (editor.key_turn, editor.log_lines) == (0.25, 16)
-        }));
+        assert!(
+            settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| {
+                let editor = settings.editor();
+                (editor.key_turn, editor.log_lines) == (0.25, 16)
+            })
+        );
         assert_eq!(
             settings.set(
                 "editor.most_boxes",
@@ -4326,25 +4353,33 @@ mod tests {
         let version = settings.text_version();
         assert_eq!(settings.set("editor.log_lines", "16"), Ok(()));
         assert!(
-            settings.serve_until(&mut link, PATIENCE, |settings| settings.editor().log_lines
+            settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| settings
+                .editor()
+                .log_lines
                 == 16)
         );
         assert_eq!(settings.text_version(), version, "another setting written");
         assert_eq!(settings.set("controls.text.size_body", "20"), Ok(()));
         assert!(
-            settings.serve_until(&mut link, PATIENCE, |settings| settings.text().size_body
+            settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| settings
+                .text()
+                .size_body
                 == 20.0)
         );
         assert_eq!(settings.text_version(), version + 1);
         assert_eq!(settings.set("controls.text.mono_family", "Menlo"), Ok(()));
         assert!(
-            settings.serve_until(&mut link, PATIENCE, |settings| settings.text().mono_family
+            settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| settings
+                .text()
+                .mono_family
                 == "Menlo")
         );
         assert_eq!(settings.reset("controls.text.size_body"), Ok(()));
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
-            settings.text().size_body == TextValues::default().size_body
-        }));
+        assert!(
+            settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| {
+                settings.text().size_body == TextValues::default().size_body
+            })
+        );
     }
 
     /// The bounds of the caches of the text are bounds of the memory of the machine, not a taste
@@ -4388,7 +4423,9 @@ mod tests {
             Ok(())
         );
         assert!(
-            settings.serve_until(&mut link, PATIENCE, |settings| settings.text().size_body
+            settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| settings
+                .text()
+                .size_body
                 == size)
         );
         densities.apply(settings.text());
@@ -4411,14 +4448,18 @@ mod tests {
         let version = settings.followed().look.version();
         assert_eq!(settings.set("editor.log_lines", "16"), Ok(()));
         assert!(
-            settings.serve_until(&mut link, PATIENCE, |settings| settings.editor().log_lines
+            settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| settings
+                .editor()
+                .log_lines
                 == 16)
         );
         assert_eq!(settings.followed().look.version(), version, "another set");
         assert_eq!(settings.set("controls.look.accent", "16711680"), Ok(()));
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
-            settings.followed().look.now().accent == 16_711_680
-        }));
+        assert!(
+            settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| {
+                settings.followed().look.now().accent == 16_711_680
+            })
+        );
         assert_eq!(settings.followed().look.version(), version + 1);
     }
 
@@ -4435,9 +4476,11 @@ mod tests {
         assert!(followed.reduce_motion(true) && !followed.reduce_motion(false));
         let version = followed.look_version();
         assert_eq!(settings.set("editor.look.theme", "2"), Ok(()));
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
-            settings.followed().look_version() > version
-        }));
+        assert!(
+            settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| {
+                settings.followed().look_version() > version
+            })
+        );
         let followed = settings.followed();
         assert_eq!(followed.look_values(true), chart, "a dark system");
         let light = t3dd_controls::variants::LightValues::default();
@@ -4448,12 +4491,14 @@ mod tests {
         );
         assert_eq!(settings.set("editor.look.density", "1"), Ok(()));
         let compact = t3dd_controls::variants::CompactValues::default();
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
-            settings.followed().look_values(true).control == compact.control
-        }));
+        assert!(
+            settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| {
+                settings.followed().look_values(true).control == compact.control
+            })
+        );
         assert_eq!(settings.set("editor.look.reduce_motion", "2"), Ok(()));
         assert!(
-            settings.serve_until(&mut link, PATIENCE, |settings| !settings
+            settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| !settings
                 .followed()
                 .reduce_motion(true)),
             "off by hand wins"
@@ -4480,12 +4525,15 @@ mod tests {
         // The margin waits for the next launch of the host (`reload(host)`): the window shows the
         // value written, the editor runs the one it started with.
         let margin = settings.key("editor.present.display_margin_ms");
-        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
-            let followed = settings.followed();
-            followed.navigation.now().boost_key == crate::settings::BoostKey::Alt
-                && followed.system_buttons.now().pointer_recalls == 3
-                && margin.and_then(|key| settings.value(key)) == Some(&SettingValue::Unsigned(6))
-        }));
+        assert!(
+            settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| {
+                let followed = settings.followed();
+                followed.navigation.now().boost_key == crate::settings::BoostKey::Alt
+                    && followed.system_buttons.now().pointer_recalls == 3
+                    && margin.and_then(|key| settings.value(key))
+                        == Some(&SettingValue::Unsigned(6))
+            })
+        );
         let head = crate::system_buttons::FullScreenSettings::of(
             settings.followed().full_screen.now(),
             settings.followed().system_buttons.now(),

@@ -251,9 +251,10 @@ fn rest_once(scheduler: &Scheduler) -> bool {
     })
 }
 
-/// How long `rest_once` waits for the workers to rest: shorter than the bound of a whole test
-/// (`TEST_WAIT_LIMIT`), so that a test that waits for them fails with its own message.
-const REST_LIMIT: Duration = Duration::from_secs(30);
+/// How long `rest_once` waits for the workers to rest: half the bound of the wait for a fact
+/// (`TEST_WAIT_LIMIT`) that `rested` runs inside, so that a test that waits for them fails with
+/// its own message, not the one of the wait around it.
+const REST_LIMIT: Duration = Duration::from_secs(TEST_WAIT_LIMIT.as_secs() / 2);
 
 /// `rest_once`, for an `until` that waits for something else: never what it waits for, and
 /// failed at once, with its own message, when the workers never came back to rest.

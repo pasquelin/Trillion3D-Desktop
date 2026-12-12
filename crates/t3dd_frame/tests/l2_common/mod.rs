@@ -862,11 +862,11 @@ impl Rig {
         let ended = Arc::new(AtomicBool::new(false));
         let seen = Arc::clone(&ended);
         let stopper = std::thread::spawn(move || {
-            let started = Instant::now();
             // Looked at each millisecond: `done` takes the locks the workers record under.
-            while !done() && !seen.load(Ordering::Acquire) && started.elapsed() < bound {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            let _came =
+                t3dd_base::test_support::until_within(bound, Duration::from_millis(1), &mut || {
+                    done() || seen.load(Ordering::Acquire)
+                });
             if !seen.load(Ordering::Acquire) {
                 stop.request();
             }

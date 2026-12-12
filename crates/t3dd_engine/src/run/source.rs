@@ -1753,14 +1753,12 @@ mod tests {
         /// The wakes counted once `at_least` came, or once the wait for them passed.
         fn wakes(&self, at_least: u64) -> u64 {
             let wait = if at_least == 0 { NO_WAKE_WAIT } else { MARGIN };
-            let began = Instant::now();
-            loop {
-                let wakes = self.wakes.load(Ordering::SeqCst);
-                if (at_least > 0 && wakes >= at_least) || began.elapsed() >= wait {
-                    return wakes;
-                }
-                std::thread::sleep(LOOK);
-            }
+            let mut wakes = 0;
+            let _came = until_within(wait, LOOK, &mut || {
+                wakes = self.wakes.load(Ordering::SeqCst);
+                at_least > 0 && wakes >= at_least
+            });
+            wakes
         }
     }
 
@@ -1791,10 +1789,6 @@ mod tests {
         _alone: MutexGuard<'static, ()>,
     }
 
-    /// Fixed (test): how long the band of service of a scheduler just started may take to
-    /// serve a first task, on a machine other checks load.
-    const FIRST_SERVICE: Duration = Duration::from_secs(30);
-
     /// Waits until the band of service of `scheduler` serves a task: its workers may be busy
     /// at their birth; the timings of a test start once they serve.
     fn serves_its_band(scheduler: &t3dd_tasks::Scheduler) {
@@ -1809,7 +1803,7 @@ mod tests {
         wait_until(
             || served.load(Ordering::SeqCst),
             "the band of service serves",
-            FIRST_SERVICE,
+            TEST_WAIT_LIMIT,
         );
     }
 
@@ -2018,16 +2012,9 @@ mod tests {
         /// Waits until `bits` are up on the board, within the delay of the post again and the
         /// margin; whether they came.
         fn raised(&self, bits: ModuleDemand, within: Duration) -> bool {
-            let began = Instant::now();
-            loop {
-                if self.services.board.demand().contains(bits) {
-                    return true;
-                }
-                if began.elapsed() >= within {
-                    return false;
-                }
-                std::thread::sleep(LOOK);
-            }
+            until_within(within, LOOK, &mut || {
+                self.services.board.demand().contains(bits)
+            })
         }
 
         /// The delay of the post again and the margin.
@@ -2195,14 +2182,14 @@ mod tests {
     /// whether it came within `SETTING_BOUND`.
     fn runs_until_the_limit(engine: &mut super::super::LocalEngine) -> bool {
         let commands = commands_of(engine);
-        let began = Instant::now();
-        while page_length(&commands) != Some(LIST_LIMIT) {
-            if began.elapsed() >= SETTING_BOUND {
-                return false;
+        // A short run between two looks, kept in the fact waited for.
+        until_within(SETTING_BOUND, Duration::ZERO, &mut || {
+            let reached = page_length(&commands) == Some(LIST_LIMIT);
+            if !reached {
+                run_a_little(engine);
             }
-            run_a_little(engine);
-        }
-        true
+            reached
+        })
     }
 
     /// A host with a conductor and no module applies a setting of the foundation written in
@@ -2751,17 +2738,19 @@ mod tests {
         };
         drop(board.request("graphed", switch));
         // Node S3 prepares the module, then builds the recipe of the set with it.
-        let began = Instant::now();
+        // A lot of the settings between two looks, kept in the fact waited for.
         let mut at = 1;
-        while !board.demand().contains(ModuleDemand::RECIPE_READY) {
-            assert!(
-                began.elapsed() < FIRST_SERVICE,
-                "the recipe of the set is built"
-            );
-            let _report = harness.settings_lot(at, None);
-            at += 1;
-            std::thread::sleep(LOOK);
-        }
+        assert!(
+            until_within(TEST_WAIT_LIMIT, LOOK, &mut || {
+                let built = board.demand().contains(ModuleDemand::RECIPE_READY);
+                if !built {
+                    let _report = harness.settings_lot(at, None);
+                    at += 1;
+                }
+                built
+            }),
+            "the recipe of the set is built"
+        );
         assert!(
             board.wanted_generation() > wanted,
             "the set with the module"
@@ -3037,17 +3026,16 @@ mod tests {
             t3dd_tasks::TaskTraits::default(),
             Box::new(move |_context| {
                 holding.store(true, Ordering::SeqCst);
-                let began = Instant::now();
-                while !release.load(Ordering::SeqCst) && began.elapsed() < FIRST_SERVICE {
-                    std::thread::sleep(LOOK);
-                }
+                let _freed = until_within(TEST_WAIT_LIMIT, LOOK, &mut || {
+                    release.load(Ordering::SeqCst)
+                });
             }),
         );
         assert!(posted.is_ok(), "the task that holds the service is posted");
         wait_until(
             || held.load(Ordering::SeqCst),
             "the worker of service held",
-            FIRST_SERVICE,
+            TEST_WAIT_LIMIT,
         );
         let trial = Arc::new(ApplyTrial::default());
         harness.services.trial.apply = Some(Arc::clone(&trial));
@@ -3055,10 +3043,7 @@ mod tests {
         harness.services.task_values.put(SchedulerConfig::default());
         board.raise(ModuleDemand::TASK_VALUES);
         harness.lot_back();
-        let began = Instant::now();
-        while trial.applied() < 1 && began.elapsed() < FIRST_SERVICE {
-            std::thread::sleep(LOOK);
-        }
+        let _applied = until_within(TEST_WAIT_LIMIT, LOOK, &mut || trial.applied() >= 1);
         freed.store(true, Ordering::SeqCst);
         assert!(
             held.load(Ordering::SeqCst),
@@ -3396,10 +3381,6 @@ mod tests {
         );
     }
 
-    /// Fixed (test): the longest a stop that awaits nothing may take, on a machine other checks
-    /// load; past it, the stop is held and the test fails, it never hangs.
-    const STOP_AT_MOST: Duration = Duration::from_secs(30);
-
     /// A stop when no thread plays the service (`task.service_workers` at 0, and the conductor
     /// refused to play what is left) awaits neither the task of the pump nor the application of
     /// `task.*` it finds posted, which nothing would ever end: it says so, lowers the flag of the
@@ -3419,13 +3400,13 @@ mod tests {
             let _sent = done.send((posted, held, crate::tasks::upkeep::pump_posted()));
         });
         let applying = applying
-            .recv_timeout(STOP_AT_MOST)
+            .recv_timeout(TEST_WAIT_LIMIT)
             .unwrap_or_else(|_| panic!("the facade did not start"));
-        let Ok((posted, held, left)) = ended.recv_timeout(STOP_AT_MOST) else {
+        let Ok((posted, held, left)) = ended.recv_timeout(TEST_WAIT_LIMIT) else {
             // Let the stop held go, so that the tests after it run.
             applying.give_back();
             crate::tasks::upkeep::trial_posted_ended();
-            panic!("the stop awaited a task nobody plays, past {STOP_AT_MOST:?}");
+            panic!("the stop awaited a task nobody plays, past {TEST_WAIT_LIMIT:?}");
         };
         assert!(
             posted && held,
@@ -4196,7 +4177,7 @@ mod tests {
         wait_until(
             || panics() != before_panic,
             "the panic of the worker",
-            FIRST_SERVICE,
+            TEST_WAIT_LIMIT,
         );
         assert_eq!(
             harness.counter.wakes(0),

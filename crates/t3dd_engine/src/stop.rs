@@ -264,10 +264,12 @@ mod tests {
     use crate::service_only::test_host::host;
 
     /// Fixed (test): the longest a test waits for what another thread does.
-    const BOUND: Duration = Duration::from_secs(10);
-    /// Fixed (test): the budget of the writes of the stop, in milliseconds, above `BOUND`: the
+    const BOUND: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
+    /// Fixed (test): the budget of the writes of the stop, in milliseconds, twice `BOUND`: the
     /// stop never gives up a write the test holds less than `BOUND`.
-    const STOP_BUDGET: &str = "--set=engine.stop.user_files_budget_ms=60000";
+    const STOP_BUDGET: &str = "--set=engine.stop.user_files_budget_ms=120000";
+    // The budget of the writes of the stop stays above the bound of a wait.
+    const _: () = assert!(BOUND.as_millis() < 120_000);
 
     /// A panic of a worker under `task.panic.on_system = stop` that comes during the stop of a
     /// host without a track — while the stop waits for a file of the player being written — is

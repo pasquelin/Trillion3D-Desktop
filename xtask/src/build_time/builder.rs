@@ -1380,7 +1380,7 @@ mod tests {
         let early = waiting.recv_timeout(FROZEN_BUILD_LOOK);
         assert!(early.is_err(), "{early:?}");
         assert_eq!(signal(STOP_SIGNAL, &[id]), BTreeSet::from([id]));
-        let ended = waiting.recv_timeout(FROZEN_BUILD_END_WAIT);
+        let ended = waiting.recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT);
         assert!(matches!(ended, Ok(Ok(()))), "{ended:?}");
         let status = build
             .0
@@ -1399,11 +1399,6 @@ mod tests {
     /// end: short beside [`FROZEN_BUILD_LOOK`].
     #[cfg(unix)]
     const FROZEN_BUILD_LOOK_AGAIN: Duration = Duration::from_millis(10);
-
-    /// Fixed (test): the bound of the wait for the end of a build the test ended: the bound of a
-    /// defect, never reached.
-    #[cfg(unix)]
-    const FROZEN_BUILD_END_WAIT: Duration = Duration::from_secs(30);
 
     #[test]
     #[cfg(unix)]
