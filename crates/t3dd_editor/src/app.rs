@@ -11973,8 +11973,7 @@ impl ApplicationHandler<Wake> for App {
                     let entities = running.session.swarm.entities();
                     self.self_test = Some(SelfTest::new(size, scale, entities, now));
                     // Built without the essay of the calls log: said, never passed over in silence.
-                    #[cfg(not(feature = "self-test"))]
-                    {
+                    if !cfg!(feature = "self-test") {
                         let words = Label::SelfTestWithoutCallsLog.text(running.language);
                         eprintln!("t3dd-editor: {words}");
                         running
