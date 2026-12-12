@@ -7,6 +7,8 @@
 //! A write of the user source marks the file of its profile to write, `setting.user_save_delay_ms`
 //! later; a replayed call marks nothing (`docs/design/frame.md`, amendment 7, point 7).
 
+use std::collections::HashSet;
+
 use t3dd_base::ErrorCode;
 use t3dd_command::{CommandError, InvocationId, ObserveCtx, Plan};
 
@@ -21,7 +23,10 @@ use crate::commands::forms::{
     Cleared, FactArg, FactsResult, NamedValue, NamesArgs, SaveArgs, SaveTarget, SetArgs,
     SettingState, Written,
 };
-use crate::commands::observe::{derived_reads_of, limit_texts, states_of, target_of};
+use crate::commands::observe::{
+    Aim, Said, derived_reads_of, limit_texts, outweighing_lines, outweighing_texts, states_of,
+    target_of, written_states_of,
+};
 use crate::commands::service::SettingsService;
 use crate::decl::{DefaultRule, Source, TakesEffect};
 use crate::fact::{FactSet, FactView};
@@ -29,8 +34,8 @@ use crate::file::read_command_line;
 use crate::index::{Lookup, SettingKey};
 use crate::registry::SettingsRegistry;
 use crate::registry::types::{
-    Candidate, ClearOutcome, ClearRequest, ClearWhat, Position, ProvenanceRow, ReplyOutcome,
-    SettingTarget, SettingsEntry, WriteOutcome, WriteRequest, WriteStatus,
+    Candidate, ClearOutcome, ClearRequest, ClearWhat, Outweighing, Position, ProvenanceRow,
+    ReplyOutcome, SettingTarget, SettingsEntry, WriteOutcome, WriteRequest, WriteStatus,
 };
 use crate::source::EntryValue;
 use crate::value::SettingValue;
@@ -79,6 +84,21 @@ pub(crate) fn written(
         Some(DefaultRule::Derived { reads, .. }) => derived_reads_of(reads),
         _ => Vec::new(),
     };
+    // What the other settings of its set do to the value read back (amendment 45).
+    let outweighing = ctx.map_or_else(Outweighing::default, |ctx| {
+        registry.outweighing(key, ctx, &outcome.value)
+    });
+    let (outweighed_by, outweighs) = outweighing_texts(registry, &mut texts, &outweighing);
+    // A stronger position names what masks the value; otherwise, the setting that acts in its
+    // place.
+    let masked_by = match &outcome.masked_by {
+        Some((position, value)) => Some(format!(
+            "{}: {}",
+            position_text(registry, *position),
+            texts.value(key, value)
+        )),
+        None => outweighed_by.clone(),
+    };
     Written {
         state: SettingState {
             name: String::from(registry.name(key)),
@@ -94,15 +114,11 @@ pub(crate) fn written(
             clamped: outcome.clamped,
             derived_reads,
             module_on: !outcome.module_off,
+            outweighed_by,
+            outweighs,
         },
         version: outcome.version,
-        masked_by: outcome.masked_by.as_ref().map(|(position, value)| {
-            format!(
-                "{}: {}",
-                position_text(registry, *position),
-                texts.value(key, value)
-            )
-        }),
+        masked_by,
         refused: outcome
             .refused
             .iter()
@@ -111,17 +127,23 @@ pub(crate) fn written(
     }
 }
 
-/// The typed warnings of a write (`docs/design/reglages.md` §3.8).
-pub(crate) fn warnings_of(outcome: &WriteOutcome) -> impl Iterator<Item = ErrorCode> {
-    [
-        (outcome.masked_by.is_some(), codes::warnings::MASKED),
-        (outcome.pending.is_some(), codes::warnings::PENDING_RELOAD),
-        (outcome.module_off, codes::warnings::MODULE_OFF),
-        (outcome.lost_at_close, codes::warnings::LOST_AT_CLOSE),
-        (outcome.clamped, codes::warnings::CLAMPED),
-    ]
-    .into_iter()
-    .filter_map(|(said, code)| said.then_some(code))
+/// The typed warnings of a write (`docs/design/reglages.md` §3.8), `state` the state it reads
+/// back: masked by a stronger position or by another setting of its set, and acting in place
+/// of another (amendment 45).
+pub(crate) fn warnings_of(
+    outcome: &WriteOutcome,
+    state: &SettingState,
+) -> impl Iterator<Item = ErrorCode> {
+    Said::of(state, outcome.masked_by.is_some()).codes().chain(
+        [
+            (outcome.pending.is_some(), codes::warnings::PENDING_RELOAD),
+            (outcome.module_off, codes::warnings::MODULE_OFF),
+            (outcome.lost_at_close, codes::warnings::LOST_AT_CLOSE),
+            (outcome.clamped, codes::warnings::CLAMPED),
+        ]
+        .into_iter()
+        .filter_map(|(said, code)| said.then_some(code)),
+    )
 }
 
 /// A write of `args` to `source`, in the pass: the outcome, or the refusal.
@@ -191,11 +213,14 @@ pub(crate) fn write_plan(
             ));
         }
     }
-    if let Some((position, _)) = &outcome.masked_by {
-        changes.push(format!(
-            "masked by the {}",
-            position_text(registry, *position)
-        ));
+    match &outcome.masked_by {
+        Some((position, _)) => changes.push(masked_line(registry, *position)),
+        None => changes.extend(left_lines(
+            registry,
+            &mut texts,
+            (key, address),
+            &outcome.value,
+        )),
     }
     let summary = match outcome.status {
         WriteStatus::Unchanged => format!("{}: stays {before}", args.name),
@@ -206,6 +231,65 @@ pub(crate) fn write_plan(
         changes,
         ..Plan::default()
     })
+}
+
+/// What the plan of a write of `value` to `name` in the file of the author `source` says of
+/// the value it leaves (`docs/design/reglages.md` §3.8, amendment 45), nothing posed: masked by
+/// a stronger position than the file, or else outweighed by another setting of its set, or
+/// outweighing one. Nothing for a value the call refuses: its refusal says it.
+pub(crate) fn file_write_lines(
+    registry: &SettingsRegistry,
+    name: &str,
+    value: &str,
+    source: Source,
+) -> Vec<String> {
+    let Ok((key, address)) = target_of(registry, name) else {
+        return Vec::new();
+    };
+    let Some(row) = first_row(registry, key, address) else {
+        return Vec::new();
+    };
+    if let Some(stronger) = stronger_than(&row, source, |_| false) {
+        return vec![masked_line(registry, stronger.position)];
+    }
+    let Some(after) = written_in_file(registry, (key, &row), (name, value), source) else {
+        return Vec::new();
+    };
+    left_lines(
+        registry,
+        &mut ValueTexts::new(registry.decl_index()),
+        (key, address),
+        &after,
+    )
+}
+
+/// The line of a plan that says a stronger position masks the value written.
+fn masked_line(registry: &SettingsRegistry, position: Position) -> String {
+    format!("masked by the {}", position_text(registry, position))
+}
+
+/// The lines of a plan that say what other settings of its set do to `value`, the value of
+/// `key` at `address` the call leaves, masked by nothing stronger (`outweighing_lines`); none
+/// for an address that names no live context.
+fn left_lines(
+    registry: &SettingsRegistry,
+    texts: &mut ValueTexts<'_>,
+    (key, address): (SettingKey, crate::Address),
+    value: &SettingValue,
+) -> Vec<String> {
+    registry.context_of(address).map_or_else(Vec::new, |ctx| {
+        let outweighing = registry.outweighing(key, registry.ctx_for(key, ctx), value);
+        outweighing_lines(registry, texts, &outweighing)
+    })
+}
+
+/// The first row of the provenance of `key` at `address`: that of the address itself.
+fn first_row(
+    registry: &SettingsRegistry,
+    key: SettingKey,
+    address: crate::Address,
+) -> Option<ProvenanceRow> {
+    registry.provenance(key, address)?.rows.into_iter().next()
 }
 
 /// Fixed (text): how a plan says that a call writes settings marked `admin`.
@@ -405,9 +489,9 @@ fn before_and_after(
                 let before = registry.effective(key, address)?;
                 let after = match source {
                     // The registry poses no entry of a file of the author: resolved here.
-                    Source::Project => {
-                        written_in_file(registry, (key, address), (given, value), source)
-                    }
+                    Source::Project => first_row(registry, key, address).and_then(|row| {
+                        written_in_file(registry, (key, &row), (given, value), source)
+                    }),
                     _ => write_request(registry, given, value, source)
                         .ok()
                         .and_then(|request| registry.try_write(&request).ok())
@@ -417,10 +501,7 @@ fn before_and_after(
             })
             .collect();
     }
-    let Some(row) = registry
-        .provenance(key, crate::Address::Common)
-        .and_then(|provenance| provenance.rows.into_iter().next())
-    else {
+    let Some(row) = first_row(registry, key, crate::Address::Common) else {
         return Vec::new();
     };
     let after = match change {
@@ -473,7 +554,7 @@ fn saved_value(row: &ProvenanceRow, args: &SaveArgs) -> Option<SettingValue> {
 /// refuses too.
 fn written_in_file(
     registry: &SettingsRegistry,
-    (key, address): (SettingKey, crate::Address),
+    (key, row): (SettingKey, &ProvenanceRow),
     (given, value): (&str, &str),
     source: Source,
 ) -> Option<SettingValue> {
@@ -484,8 +565,7 @@ fn written_in_file(
         value,
     )
     .ok()?;
-    let row = registry.provenance(key, address)?.rows.into_iter().next()?;
-    if let Some(stronger) = stronger_than(&row, source, |_| false) {
+    if let Some(stronger) = stronger_than(row, source, |_| false) {
         return Some(stronger.value.clone());
     }
     match entry {
@@ -611,11 +691,22 @@ pub(crate) fn clear(
     call: InvocationId,
     args: &NamesArgs,
     source: Source,
-) -> Result<Cleared, CommandError> {
+) -> Result<(Cleared, Said), CommandError> {
     let requests = clear_requests(service.registry(), args, source)?;
     try_clears(service.registry(), &requests, |_, _| {})?;
+    // The settings the clear removes an entry of, read before it: what it says is said of them
+    // alone (`docs/design/reglages.md`, amendment 45). Each request names each key once; two
+    // requests may meet (a name and its former name), found by a set, never by a walk.
+    let mut cleared: Vec<(SettingKey, crate::Address)> = Vec::new();
+    let mut seen: HashSet<(SettingKey, crate::Address)> = HashSet::new();
+    for request in &requests {
+        let reached = service.registry().cleared_keys(request);
+        cleared.extend(reached.into_iter().filter(|held| seen.insert(*held)));
+    }
     let mut removed = 0;
     let mut refused = Vec::new();
+    // The settings whose lines the judgment of the clear refused: nothing more said of them.
+    let mut refused_keys: HashSet<SettingKey> = HashSet::new();
     for request in requests {
         let name = String::from(clear_name(&request));
         match service.apply_call(call, SettingsEntry::Clear(request)) {
@@ -624,6 +715,7 @@ pub(crate) fn clear(
                 refused: lines,
             })) => {
                 removed += count;
+                refused_keys.extend(lines.iter().filter_map(|(_, error)| error.key));
                 let index = service.registry().decl_index();
                 refused.extend(
                     lines
@@ -640,15 +732,39 @@ pub(crate) fn clear(
     let registry = service.registry();
     let mut texts = ValueTexts::new(registry.decl_index());
     let mut states = Vec::new();
+    let mut said = Said::default();
+    let aim = Aim::Cleared(Position::direct(source, false));
+    // The names in their order, then the keys the prefix alone reaches; each row read once. A
+    // name the clear held nothing of still reads back, and says nothing.
+    let mut read: HashSet<(SettingKey, crate::Address)> = HashSet::new();
     for name in &args.names {
-        let (key, address) = target_of(registry, name)?;
-        states_of(registry, &mut texts, key, address, name, &mut states)?;
+        let target = target_of(registry, name)?;
+        if !read.insert(target) {
+            continue;
+        }
+        if seen.contains(&target) {
+            let of_key = written_states_of(registry, &mut texts, target, aim, &mut states)?;
+            if !refused_keys.contains(&target.0) {
+                said = said.and(of_key);
+            }
+        } else {
+            states_of(registry, &mut texts, target.0, target.1, name, &mut states)?;
+        }
     }
-    Ok(Cleared {
-        removed,
-        states,
-        refused,
-    })
+    for held in cleared.into_iter().filter(|held| read.insert(*held)) {
+        let of_key = written_states_of(registry, &mut texts, held, aim, &mut states)?;
+        if !refused_keys.contains(&held.0) {
+            said = said.and(of_key);
+        }
+    }
+    Ok((
+        Cleared {
+            removed,
+            states,
+            refused,
+        },
+        said,
+    ))
 }
 
 /// The entries each of `requests` would remove, nothing removed, the first refusal answered:

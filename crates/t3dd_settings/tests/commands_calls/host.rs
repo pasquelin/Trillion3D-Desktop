@@ -24,8 +24,8 @@ use t3dd_settings::commands::{
 use t3dd_settings::file::UserFilePlace;
 use t3dd_settings::test_support::{interned, name_key};
 use t3dd_settings::{
-    CombinationError, DeclaredKey, FactView, KeyedSetting, SettingChoice, SettingDecl, SettingList,
-    SettingSetDecl, SettingSetValue, SettingValue, Settings, SettingsBuilder,
+    CombinationError, DeclaredKey, FactView, FieldIndex, KeyedSetting, SettingChoice, SettingDecl,
+    SettingList, SettingSetDecl, SettingSetValue, SettingValue, Settings, SettingsBuilder,
 };
 
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -351,6 +351,35 @@ pub enum PickChoice {
     Gamma,
 }
 
+/// The module of the value and its floor.
+pub const FLOOR_MODULE: ModuleName = ModuleName("floor");
+
+/// A value and the least value that acts, as `task.service_class` and its floor: a value under
+/// the floor is posed, and the floor acts in its place (`docs/design/reglages.md`,
+/// amendment 45).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "floor.settings", version = 1, default)]
+#[settings(domain = "floor", group = none, outweighs = floor_outweighs)]
+pub struct FloorSettings {
+    /// The value asked.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 4, machine = none, origin = "reasoning: a test",
+              sources = "project, platform, user, session", writer = player)]
+    pub wanted: u32,
+    /// The least value that acts.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 2, machine = none, origin = "reasoning: a test",
+              sources = "project, platform, user, session", writer = player)]
+    pub least: u32,
+}
+
+/// `floor.least` acts in place of a `floor.wanted` under it.
+fn floor_outweighs(set: &dyn SettingSetValue, field: FieldIndex) -> Option<FieldIndex> {
+    let (wanted, least) = (FloorSettings::WANTED.field, FloorSettings::LEAST.field);
+    let whole = |field| set.read(field).as_unsigned();
+    (field == wanted && whole(wanted)? < whole(least)?).then_some(least)
+}
+
 /// The module of the lists of choices.
 pub const PICK_MODULE: ModuleName = ModuleName("pick");
 
@@ -453,6 +482,8 @@ pub struct Start {
     pub marked: bool,
     /// Whether the host declares the lists of choices (`PickSettings`).
     pub choices: bool,
+    /// Whether the host declares a value and its floor (`FloorSettings`).
+    pub floored: bool,
 }
 
 /// Where the profiles of the engine of the tests are read from.
@@ -486,6 +517,9 @@ impl Host {
         }
         if start.choices {
             builder.add_set(PICK_MODULE, PickSettings::DECL)?;
+        }
+        if start.floored {
+            builder.add_set(FLOOR_MODULE, FloorSettings::DECL)?;
         }
         // The files of the author, read as the facade reads them at the start; a build
         // without them has none.

@@ -33,6 +33,7 @@ pub(crate) struct SetAttrs {
     pub(crate) domain: Option<LitStr>,
     pub(crate) group: Option<GroupAttr>,
     pub(crate) check: Option<Path>,
+    pub(crate) outweighs: Option<Path>,
 }
 
 /// How the default of a setting is made.
@@ -549,8 +550,10 @@ impl SetAttrs {
                     set_once(&mut read.group, group_value(&meta)?, &meta)
                 } else if meta.path.is_ident("check") {
                     set_once(&mut read.check, meta.value()?.parse()?, &meta)
+                } else if meta.path.is_ident("outweighs") {
+                    set_once(&mut read.outweighs, meta.value()?.parse()?, &meta)
                 } else {
-                    Err(meta.error("a set takes `domain`, `group` and `check`"))
+                    Err(meta.error("a set takes `domain`, `group`, `check` and `outweighs`"))
                 }
             })?;
         }

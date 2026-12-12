@@ -205,6 +205,7 @@ pub static SHADOW_SET: SettingSetDecl = SettingSetDecl {
     ],
     new_default: |_| Box::new(ShadowSettings::default()),
     check: None,
+    outweighs: None,
 };
 
 settings_set!(ShadowSettings, SHADOW_SET, "shadow.settings", SHADOW_FIELDS, [
@@ -267,6 +268,7 @@ pub static LEVEL_SET: SettingSetDecl = SettingSetDecl {
     ],
     new_default: |_| Box::new(LevelSettings::default()),
     check: None,
+    outweighs: None,
 };
 
 settings_set!(LevelSettings, LEVEL_SET, "render.levels", LEVEL_FIELDS, [
@@ -413,6 +415,7 @@ pub static FRAME_SET: SettingSetDecl = SettingSetDecl {
     ],
     new_default: |_| Box::new(FrameSettings::default()),
     check: None,
+    outweighs: None,
 };
 
 settings_set!(FrameSettings, FRAME_SET, "frame.settings", FRAME_FIELDS, [
@@ -494,6 +497,7 @@ pub static THROTTLE_SET: SettingSetDecl = SettingSetDecl {
     ],
     new_default: |_| Box::new(ThrottleSettings::default()),
     check: Some(throttle_valid),
+    outweighs: None,
 };
 
 settings_set!(ThrottleSettings, THROTTLE_SET, "task.throttle", THROTTLE_FIELDS, [
@@ -563,6 +567,7 @@ pub static ACCESS_SET: SettingSetDecl = SettingSetDecl {
     ],
     new_default: |_| Box::new(AccessSettings::default()),
     check: None,
+    outweighs: None,
 };
 
 settings_set!(AccessSettings, ACCESS_SET, "ui_access.settings", ACCESS_FIELDS, [
@@ -623,6 +628,7 @@ pub static AUDIO_SET: SettingSetDecl = SettingSetDecl {
     }],
     new_default: |_| Box::new(AudioSettings::default()),
     check: None,
+    outweighs: None,
 };
 
 settings_set!(AudioSettings, AUDIO_SET, "audio.settings", AUDIO_FIELDS, [
