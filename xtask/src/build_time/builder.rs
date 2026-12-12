@@ -189,7 +189,11 @@ impl Builder<'_> {
         command.stderr(Stdio::from(log));
         let start = Instant::now();
         let child = command.spawn();
-        let waited = child.and_then(|child| wait_within(child, limit, self.options.stop_reads));
+        let tries = Tries {
+            attempts: self.options.stop_reads,
+            pause: self.options.stop_read_pause,
+        };
+        let waited = child.and_then(|child| wait_within(child, limit, tries));
         let elapsed = start.elapsed();
         let (status, stopped) = waited.map_err(process::spawn_error(&command))?;
         if stopped {
@@ -294,11 +298,28 @@ fn trial_step(index: usize) -> String {
 #[cfg(any(unix, windows))]
 type ReadProcesses<'a> = &'a mut dyn FnMut() -> std::result::Result<ProcessList, String>;
 
-/// One reading of the processes by `read`, tried up to `attempts` times
-/// (`dev.build_time.stop_reads`); none when every try failed.
+/// How the stop of a build reads the processes: how many times it tries each reading
+/// (`dev.build_time.stop_reads`), and the pause between two tries
+/// (`dev.build_time.stop_read_pause_ms`).
+#[derive(Clone, Copy, Debug)]
+struct Tries {
+    attempts: NonZeroU32,
+    pause: Duration,
+}
+
+/// One reading of the processes by `read`, tried up to `tries.attempts` times, a pause of
+/// `tries.pause` between two tries, none after the last; none when every try failed.
 #[cfg(any(unix, windows))]
-fn read_trying(attempts: NonZeroU32, read: ReadProcesses<'_>) -> Option<ProcessList> {
-    (0..attempts.get()).find_map(|_| read().ok())
+fn read_trying(tries: Tries, read: ReadProcesses<'_>) -> Option<ProcessList> {
+    for attempt in 0..tries.attempts.get() {
+        if attempt > 0 {
+            thread::sleep(tries.pause);
+        }
+        if let Ok(list) = read() {
+            return Some(list);
+        }
+    }
+    None
 }
 
 /// Stops the process `id` and every process it started, at any depth (the compilers Cargo
@@ -308,10 +329,10 @@ fn read_trying(attempts: NonZeroU32, read: ReadProcesses<'_>) -> Option<ProcessL
 /// read; each process read is frozen in turn, and the tree read again until it holds no new one
 /// (a frozen process starts no other), then all are stopped at once. No signal goes to a number
 /// the system may have given again to another process (`docs/design/workspace.md`, amendment
-/// 43). Each reading is tried up to `attempts` times.
+/// 43). Each reading is tried as `tries` says.
 #[cfg(unix)]
-fn stop(id: u32, attempts: NonZeroU32) {
-    stop_tree(id, attempts, &mut ProcessList::read, &mut signal);
+fn stop(id: u32, tries: Tries) {
+    stop_tree(id, tries, &mut ProcessList::read, &mut signal);
 }
 
 /// [`stop`], reading the processes by `read` and sending each signal by `send`.
@@ -329,17 +350,21 @@ fn stop(id: u32, attempts: NonZeroU32) {
 #[cfg(unix)]
 fn stop_tree(
     id: u32,
-    attempts: NonZeroU32,
+    tries: Tries,
     read: ReadProcesses<'_>,
-    send: &mut dyn FnMut(&str, &[u32]),
+    send: &mut dyn FnMut(&str, &[u32]) -> bool,
 ) {
-    send(FREEZE_SIGNAL, &[id]);
     let mut frozen = BTreeSet::new();
-    // The numbers of the frozen, the build first, kept beside them.
-    let mut frozen_numbers = BTreeSet::from([id]);
+    // The numbers the freeze reached, the build first when it did, kept beside the frozen: only
+    // they hold the numbers of their children. A freeze whose `kill` failed reached none for
+    // sure: its numbers wait for the confirmation of two readings.
+    let mut frozen_numbers = BTreeSet::new();
+    if send(FREEZE_SIGNAL, &[id]) {
+        frozen_numbers.insert(id);
+    }
     let mut before: Option<ProcessList> = None;
     let last = loop {
-        let Some(now) = read_trying(attempts, read) else {
+        let Some(now) = read_trying(tries, read) else {
             break None;
         };
         let new: BTreeSet<ProcessStart> = now
@@ -360,16 +385,22 @@ fn stop_tree(
         }
         if !to_freeze.is_empty() {
             let numbers: Vec<u32> = to_freeze.iter().map(|p| p.pid).collect();
-            send(FREEZE_SIGNAL, &numbers);
-            frozen_numbers.extend(numbers);
+            if send(FREEZE_SIGNAL, &numbers) {
+                frozen_numbers.extend(numbers);
+            }
             frozen.extend(to_freeze);
         }
         before = Some(now);
     };
     let to_end = match last {
         Some(now) => now.still_as_seen(&frozen),
-        None => frozen,
+        // Without a reading, only the processes the freeze reached: their numbers are held.
+        None => frozen
+            .into_iter()
+            .filter(|p| frozen_numbers.contains(&p.pid))
+            .collect(),
     };
+    // The end of the build is sent whatever: a failure leaves nothing more to do.
     send(STOP_SIGNAL, &ended(id, &to_end));
 }
 
@@ -389,29 +420,30 @@ const FREEZE_SIGNAL: &str = "-STOP";
 #[cfg(unix)]
 const STOP_SIGNAL: &str = "-KILL";
 
-/// Sends `signal` to the processes `ids`.
+/// Sends `signal` to the processes `ids`: whether `kill` reached them all (it fails when one of
+/// them could not be signalled, or when it could not run).
 #[cfg(unix)]
-fn signal(signal: &str, ids: &[u32]) {
-    // A process that cannot be signalled has ended: what it ran is over.
-    let _ = Command::new("kill")
+fn signal(signal: &str, ids: &[u32]) -> bool {
+    Command::new("kill")
         .arg(signal)
         .arg("--")
         .args(ids.iter().map(u32::to_string))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// Stops the process `id` and the processes it started. Windows has no signal that freezes a
 /// process: the tree is read once, each link of a child to its parent confirmed by their times of
 /// creation (`bench_runner::ProcessList::read`), and all are ended at once by one `taskkill`. The
 /// process `id` is always ended: the tool holds it open, and Windows gives no other process the
-/// number of a process held open. The reading is tried up to `attempts` times.
+/// number of a process held open. The reading is tried as `tries` says.
 #[cfg(windows)]
-fn stop(id: u32, attempts: NonZeroU32) {
+fn stop(id: u32, tries: Tries) {
     // A list that cannot be read leaves the process `id` alone to end.
-    let tree = read_trying(attempts, &mut ProcessList::read)
+    let tree = read_trying(tries, &mut ProcessList::read)
         .map(|now| now.tree_below(id))
         .unwrap_or_default();
     // A process that cannot be stopped has ended: its build is over.
@@ -430,14 +462,14 @@ fn stop(id: u32, attempts: NonZeroU32) {
 
 /// No tool stops a process from outside on this system: the limit is not kept.
 #[cfg(not(any(unix, windows)))]
-fn stop(_id: u32, _attempts: NonZeroU32) {}
+fn stop(_id: u32, _tries: Tries) {}
 
 /// Waits for `child` to end; with a `limit`, stops it once the limit is past, each reading of the
-/// processes tried up to `stop_reads` times. Gives its status, and whether it was stopped.
+/// processes tried as `tries` says. Gives its status, and whether it was stopped.
 fn wait_within(
     mut child: Child,
     limit: Option<Duration>,
-    stop_reads: NonZeroU32,
+    tries: Tries,
 ) -> io::Result<(ExitStatus, bool)> {
     let Some(limit) = limit else {
         return child.wait().map(|status| (status, false));
@@ -446,7 +478,7 @@ fn wait_within(
     let (ended, ending) = mpsc::channel::<()>();
     let watch = thread::spawn(move || match ending.recv_timeout(limit) {
         Err(RecvTimeoutError::Timeout) => {
-            stop(id, stop_reads);
+            stop(id, tries);
             true
         }
         Ok(()) | Err(RecvTimeoutError::Disconnected) => false,
@@ -766,21 +798,38 @@ mod tests {
         .filter(|group| !group.is_empty())
     }
 
-    /// How many times the stops of the tests try each reading: the default of
-    /// `dev.build_time.stop_reads`.
+    /// Fixed (test): how many times the stops of the tests try each reading.
     #[cfg(unix)]
-    fn tries() -> NonZeroU32 {
-        crate::settings::BuildTimeSettings::default()
-            .stop_tries()
-            .unwrap_or(NonZeroU32::MIN)
+    const TRIES: NonZeroU32 = match NonZeroU32::new(3) {
+        Some(tries) => tries,
+        None => NonZeroU32::MIN,
+    };
+
+    /// The tries of the stops of the tests: [`TRIES`], without a pause.
+    #[cfg(unix)]
+    fn tries() -> Tries {
+        Tries {
+            attempts: TRIES,
+            pause: Duration::ZERO,
+        }
+    }
+
+    /// [`stop_with_refusal`], every freeze reaching its processes.
+    #[cfg(unix)]
+    fn stop_of(listings: &[Option<&str>]) -> (Vec<(String, Vec<u32>)>, usize) {
+        stop_with_refusal(listings, None)
     }
 
     /// The signals [`stop_tree`] sends when it reads `listings`, one listing a reading, the last
     /// one again once they are used (each written as the listing of `ps` the stop reads, `None` a
     /// reading that fails), for the build numbered 10, each reading tried [`tries`] times; and
-    /// how many readings it made.
+    /// how many readings it made. A freeze sent to the number `refused` fails, as a `kill` that
+    /// could not signal one of its numbers.
     #[cfg(unix)]
-    fn stop_of(listings: &[Option<&str>]) -> (Vec<(String, Vec<u32>)>, usize) {
+    fn stop_with_refusal(
+        listings: &[Option<&str>],
+        refused: Option<u32>,
+    ) -> (Vec<(String, Vec<u32>)>, usize) {
         let mut readings = listings.iter().copied();
         let mut last = None;
         let mut count = 0;
@@ -793,6 +842,7 @@ mod tests {
         let mut sent = Vec::new();
         stop_tree(10, tries(), &mut read, &mut |signal, ids| {
             sent.push((signal.to_owned(), ids.to_vec()));
+            !(signal == FREEZE_SIGNAL && refused.is_some_and(|number| ids.contains(&number)))
         });
         (sent, count)
     }
@@ -930,8 +980,59 @@ mod tests {
                 sent(STOP_SIGNAL, &[10, 42]),
             ]
         );
-        assert_eq!(readings, 1 + tries().get() as usize);
+        assert_eq!(readings, 1 + TRIES.get() as usize);
     }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_child_of_a_freeze_that_failed_waits_for_its_confirmation() {
+        // The freeze of 42 fails: its child 43, first seen at the second reading, is not held by
+        // it, and is frozen only once the third reading confirms it.
+        let (signals, readings) = stop_with_refusal(
+            &[Some(BUILD_AND_COMPILER), Some(BUILD_AND_GRANDCHILD)],
+            Some(42),
+        );
+        assert_eq!(
+            signals,
+            [
+                sent(FREEZE_SIGNAL, &[10]),
+                sent(FREEZE_SIGNAL, &[42]),
+                sent(FREEZE_SIGNAL, &[43]),
+                sent(STOP_SIGNAL, &[10, 42, 43]),
+            ]
+        );
+        assert_eq!(readings, 4);
+        // Without a reading after it, a process whose freeze failed gets no end.
+        let (signals, _) = stop_with_refusal(&[Some(BUILD_AND_COMPILER), None], Some(42));
+        assert_eq!(signals.last(), Some(&sent(STOP_SIGNAL, &[10])));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_reading_waits_its_pause_between_two_tries() {
+        let pause = Duration::from_millis(PAUSE_OF_THE_TEST_MS);
+        let tries = Tries {
+            attempts: TRIES,
+            pause,
+        };
+        let mut failures = 2;
+        let started = Instant::now();
+        let read = read_trying(tries, &mut || {
+            if failures > 0 {
+                failures -= 1;
+                return Err(String::from("no listing"));
+            }
+            ProcessList::from_listing(BUILD_AND_COMPILER)
+        });
+        assert!(read.is_some());
+        // Two failures, two pauses: never less.
+        assert!(started.elapsed() >= pause * 2, "{:?}", started.elapsed());
+    }
+
+    /// Fixed (test): the pause between two tries of the test of the pause, in milliseconds: long
+    /// enough to be seen, short beside the test.
+    #[cfg(unix)]
+    const PAUSE_OF_THE_TEST_MS: u64 = 20;
 
     #[test]
     #[cfg(unix)]
@@ -941,7 +1042,7 @@ mod tests {
             signals,
             [sent(FREEZE_SIGNAL, &[10]), sent(STOP_SIGNAL, &[10])]
         );
-        assert_eq!(readings, tries().get() as usize);
+        assert_eq!(readings, TRIES.get() as usize);
     }
 
     /// What `run` gives with a builder of the workspace of the tests, its directory of logs

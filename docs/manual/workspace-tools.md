@@ -124,7 +124,8 @@ format = "t3dd.settings.v1"
 | `dev.build_time.cargo_color` | the color of the timed builds | `never` | — | project, session |
 | `dev.build_time.results_dir` | the folder of the files of a series | `bench/resultats/brut/temps-de-build/<date>/` | `1` to `4096` characters | project, session |
 | `dev.build_time.trial_timeout_seconds` | the longest time of a timed build, `0` for none | `0` | `0` to `4294967295` | project, session |
-| `dev.build_time.stop_reads` | how many times the stop of a timed build past its longest time (`dev.build_time.trial_timeout_seconds`) tries each reading of the list of the processes before it gives that reading up: a reading that fails is tried again; when every try fails, the processes already frozen are ended as they are, their numbers held. Never `0`, which would read nothing. Read by the tool alone | `3` | `1` to `4294967295` | project |
+| `dev.build_time.stop_reads` | how many times the stop of a timed build past its longest time (`dev.build_time.trial_timeout_seconds`) tries each reading of the list of the processes before it gives that reading up, a pause of `dev.build_time.stop_read_pause_ms` between two tries: a reading that fails is tried again; when every try fails, the processes the freeze reached are ended as they are, their numbers held. Never `0`, which would read nothing. Read by the tool alone | `3` | `1` to `4294967295` | project |
+| `dev.build_time.stop_read_pause_ms` | the pause, in milliseconds, between two tries of a reading of the processes by the stop of a timed build (`dev.build_time.stop_reads`): the time for a refusal of the system to pass. `0`: tried again at once. Read by the tool alone | `1000` | `0` to `4294967295` | project |
 | `dev.build_time.trials` | the timed builds of a measure | `5` | `1` to `4294967295` | project, session |
 | `dev.build_time.failed_log_lines` | the lines of its log the error of a failed build shows | `20` | `0` to `4294967295` | project |
 | `dev.build_time.log_read_chunk_bytes` | the pieces in which the end of a log is read: a cost, never a result | `8192` | `1` to `4294967295` | project |
@@ -609,7 +610,7 @@ that shows it when its parent is already frozen (its number cannot go to another
 else once two readings in a row show it with the same start time; the reading made just before
 the end confirms the frozen ones. A process whose number now shows another start time (the
 system gave the number to another program) gets no signal. A reading that fails is tried again,
-up to `dev.build_time.stop_reads` times.
+up to `dev.build_time.stop_reads` times, after a pause of `dev.build_time.stop_read_pause_ms`.
 
 To publish a result, take it from its folder and commit it under `bench/resultats/P1/`.
 

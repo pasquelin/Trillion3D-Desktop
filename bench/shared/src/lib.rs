@@ -2449,31 +2449,36 @@ const START_FIELD: usize = 22;
 /// Fields are counted from 1, as `proc_pid_stat(5)` counts them.
 pub const STAT_FIRST_FIELD_AFTER_NAME: usize = 3;
 
-/// The number of the process (field 1) of a line of `/proc/<pid>/stat`, and its fields after the
-/// name of the program, the first of them field [`STAT_FIRST_FIELD_AFTER_NAME`]. The name, field
-/// 2, is between parentheses and may hold spaces and parentheses itself: the fields after it are
-/// read from the last `)`. None for a text without a number before a name between parentheses.
-/// The one reading of such a line, for the stop of a tree and for a bench that reads the time of
-/// a process.
-pub fn stat_fields_after_name(text: &str) -> Option<(u32, std::str::SplitWhitespace<'_>)> {
-    let (head, tail) = text.rsplit_once(')')?;
-    let pid = head
-        .split_once('(')
-        .and_then(|(pid, _)| pid.trim().parse::<u32>().ok())?;
-    Some((pid, tail.split_whitespace()))
+/// The number of the process (field 1) of a line of `/proc/<pid>/stat`, read as the system wrote
+/// it, in bytes, and its fields after the name of the program, the first of them field
+/// [`STAT_FIRST_FIELD_AFTER_NAME`]. The name, field 2, is between parentheses and may hold any
+/// byte, spaces, parentheses and bytes that are not text included: the line is cut at its last
+/// `)`, and only the number, before the first `(`, and what follows the name are read as text.
+/// None for a line without a number before a name between parentheses. The one reading of such a
+/// line, for the stop of a tree and for a bench that reads the time of a process.
+pub fn stat_fields_after_name(line: &[u8]) -> Option<(u32, std::str::SplitWhitespace<'_>)> {
+    let name_start = line.iter().position(|&byte| byte == b'(')?;
+    let name_end = line.iter().rposition(|&byte| byte == b')')?;
+    let pid = std::str::from_utf8(line.get(..name_start)?)
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()?;
+    let after_name = std::str::from_utf8(line.get(name_end.checked_add(1)?..)?).ok()?;
+    (name_start < name_end).then(|| (pid, after_name.split_whitespace()))
 }
 
 /// The processes `folder` shows, a folder by number each holding its `stat` file, as Linux shows
-/// them under `/proc`: each read in one reading of its own file, with its parent and its start
-/// together. A process that ends between the listing of the folder and the reading of its file
-/// is not listed.
+/// them under `/proc`: each read in one reading of its own file, in bytes, with its parent and
+/// its start together. A process that ends between the listing of the folder and the reading of
+/// its file is not listed.
 #[cfg(any(target_os = "linux", test))]
 fn proc_lineage(folder: &Path) -> Result<Vec<Lineage>, String> {
     let entries = fs::read_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let mut members = Vec::new();
-    // One path and one text, reused for every process.
+    // One path and one buffer, reused for every process.
     let mut path = folder.to_path_buf();
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| format!("{}: {e}", folder.display()))?;
         let name = entry.file_name();
@@ -2482,24 +2487,24 @@ fn proc_lineage(folder: &Path) -> Result<Vec<Lineage>, String> {
         }
         path.push(&name);
         path.push("stat");
-        text.clear();
+        bytes.clear();
         // A file that no longer reads is a process that ended since the folder was listed.
-        let read = File::open(&path).and_then(|mut file| file.read_to_string(&mut text));
+        let read = File::open(&path).and_then(|mut file| file.read_to_end(&mut bytes));
         path.pop();
         path.pop();
         if read.is_ok() {
-            members.push(stat_lineage(&text)?);
+            members.push(stat_lineage(&bytes)?);
         }
     }
     Ok(members)
 }
 
-/// The process `/proc/<pid>/stat` describes in `text` ([`stat_fields_after_name`]).
+/// The process `/proc/<pid>/stat` describes in `line` ([`stat_fields_after_name`]).
 #[cfg(any(target_os = "linux", test))]
-fn stat_lineage(text: &str) -> Result<Lineage, String> {
-    let unread = || unread_line(text.trim());
+fn stat_lineage(line: &[u8]) -> Result<Lineage, String> {
+    let unread = || unread_line(String::from_utf8_lossy(line).trim());
     // The fields are walked once, in order: the parent comes before the start.
-    let (pid, mut fields) = stat_fields_after_name(text).ok_or_else(unread)?;
+    let (pid, mut fields) = stat_fields_after_name(line).ok_or_else(unread)?;
     let ppid = fields
         .nth(PARENT_FIELD - STAT_FIRST_FIELD_AFTER_NAME)
         .and_then(|f| f.parse::<u32>().ok())
@@ -2548,6 +2553,11 @@ const WINDOWS_LISTING: &str = "Get-CimInstance Win32_Process | ForEach-Object { 
      $_.ProcessId, $_.ParentProcessId, $(if ($_.CreationDate) { \
      $_.CreationDate.ToFileTimeUtc() } else { 0 }) }";
 
+/// Fixed (standard): the mark of the order of the bytes that may open a text of Unicode, which
+/// Windows PowerShell writes at the head of an output in UTF-8.
+#[cfg(any(windows, test))]
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
 /// The processes of `listing`, the text of `WINDOWS_LISTING`. Windows gives no other parent to
 /// a process whose parent ended: the number of the parent stays, and may name a later process
 /// given that number. A parent created after its child is such a stranger, and the child is then
@@ -2556,7 +2566,10 @@ const WINDOWS_LISTING: &str = "Get-CimInstance Win32_Process | ForEach-Object { 
 /// known (0 is a time the system did not give).
 #[cfg(any(windows, test))]
 fn windows_lineage(listing: &str) -> Result<Vec<Lineage>, String> {
+    // PowerShell may open its output with a mark of the order of the bytes.
     let read: Vec<(u32, u32, u64)> = listing
+        .strip_prefix(BYTE_ORDER_MARK)
+        .unwrap_or(listing)
         .lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
@@ -5322,6 +5335,16 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_of_the_order_of_the_bytes_does_not_hide_the_first_process_on_windows() {
+        let read = windows_lineage("\u{feff}10 4 100\r\n40 10 150\r\n");
+        assert!(read.is_ok(), "{:?}", read.as_ref().err());
+        assert_eq!(
+            tree_below(&read.unwrap_or_default(), 10),
+            BTreeSet::from([10, 40])
+        );
+    }
+
+    #[test]
     fn a_time_of_creation_not_given_never_unlinks_a_parent_on_windows() {
         // 4 has no time (0): its child 10 keeps it. 20 has no time: its parent 10 keeps it, even
         // created later than the 0 it reads.
@@ -5348,12 +5371,33 @@ mod tests {
 
     #[test]
     fn a_stat_file_is_read_from_the_last_parenthesis_of_its_name() {
-        let read = stat_lineage(&stat_text(42, "my ) (odd) S 9 9 prog", 7, 123_456));
+        let read = stat_lineage(stat_text(42, "my ) (odd) S 9 9 prog", 7, 123_456).as_bytes());
         assert!(read.is_ok(), "{:?}", read.as_ref().err());
         let read = read.map(|p| (p.start.pid, p.ppid, p.start.started));
         assert_eq!(read, Ok((42, 7, "123456".to_owned())));
-        assert!(stat_lineage("42 (cut) S 7").is_err());
-        assert!(stat_lineage("no name at all").is_err());
+        assert!(stat_lineage(b"42 (cut) S 7").is_err());
+        assert!(stat_lineage(b"no name at all").is_err());
+        assert!(stat_lineage(b"42 ) S (").is_err());
+    }
+
+    /// The `stat` line of [`stat_text`], the program named by bytes that are not text.
+    fn stat_bytes_not_text(pid: u32, ppid: u32, start: u64) -> Vec<u8> {
+        stat_text(pid, "a\u{1}b", ppid, start)
+            .into_bytes()
+            .into_iter()
+            .map(|byte| if byte == 1 { NOT_TEXT_BYTE } else { byte })
+            .collect()
+    }
+
+    /// Fixed (test): a byte that never opens nor continues a character of UTF-8.
+    const NOT_TEXT_BYTE: u8 = 0xFF;
+
+    #[test]
+    fn a_stat_line_whose_name_is_not_text_is_read() {
+        let line = stat_bytes_not_text(42, 7, 99);
+        assert!(std::str::from_utf8(&line).is_err());
+        let read = stat_lineage(&line).map(|p| (p.start.pid, p.ppid, p.start.started));
+        assert_eq!(read, Ok((42, 7, "99".to_owned())));
     }
 
     #[test]
@@ -5371,13 +5415,17 @@ mod tests {
         // A folder of a process that ended before its file was read.
         let ended = fs::create_dir_all(folder.join("44"));
         assert!(ended.is_ok(), "{ended:?}");
+        // A program named by bytes that are not text.
+        let odd = fs::create_dir_all(folder.join("45"))
+            .and_then(|()| fs::write(folder.join("45/stat"), stat_bytes_not_text(45, 43, 502)));
+        assert!(odd.is_ok(), "{odd:?}");
         let read = proc_lineage(&folder);
         assert!(read.is_ok(), "{:?}", read.as_ref().err());
         let read = read.unwrap_or_default();
-        assert_eq!(tree_below(&read, 42), BTreeSet::from([42, 43]));
+        assert_eq!(tree_below(&read, 42), BTreeSet::from([42, 43, 45]));
         let mut starts: Vec<_> = read.iter().map(|p| p.start.started.clone()).collect();
         starts.sort();
-        assert_eq!(starts, ["1", "500", "501"]);
+        assert_eq!(starts, ["1", "500", "501", "502"]);
     }
 
     #[test]

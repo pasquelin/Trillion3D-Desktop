@@ -132,9 +132,10 @@ fn cpu_step_ms() -> Result<f64, Stop> {
 #[cfg(target_os = "linux")]
 fn cpu_time(pid: u32, step_ms: f64) -> Result<CpuTime, Stop> {
     let path = format!("/proc/{pid}/stat");
-    let stat =
-        std::fs::read_to_string(&path).map_err(|error| Stop::Failed(format!("{path}: {error}")))?;
-    let ticks = proc_stat_ticks(&stat).ok_or_else(|| Stop::Failed(format!("{path}: {stat:?}")))?;
+    // Read in bytes: the name of the program may hold bytes that are not text.
+    let stat = std::fs::read(&path).map_err(|error| Stop::Failed(format!("{path}: {error}")))?;
+    let ticks = proc_stat_ticks(&stat)
+        .ok_or_else(|| Stop::Failed(format!("{path}: {:?}", String::from_utf8_lossy(&stat))))?;
     Ok(CpuTime {
         ms: ticks as f64 * step_ms,
         step_ms,
@@ -154,7 +155,7 @@ fn cpu_time(pid: u32, _step_ms: f64) -> Result<CpuTime, Stop> {
 /// fields 14 and 15, read past the name as `bench_runner` reads such a line
 /// ([`bench_runner::stat_fields_after_name`]).
 #[cfg(any(test, target_os = "linux"))]
-fn proc_stat_ticks(stat: &str) -> Option<u64> {
+fn proc_stat_ticks(stat: &[u8]) -> Option<u64> {
     let (_, fields) = bench_runner::stat_fields_after_name(stat)?;
     let mut fields = fields.skip(PROC_UTIME_FIELD - bench_runner::STAT_FIRST_FIELD_AFTER_NAME);
     let utime: u64 = fields.next()?.parse().ok()?;
@@ -444,8 +445,11 @@ mod tests {
     /// read past its brackets, spaces in it or not.
     #[test]
     fn the_ticks_of_a_process_are_read_from_its_stat() {
-        let stat = "4242 (t3dd editor) S 1 4242 4242 0 -1 4194560 900 0 0 0 125 37 0 0 20 0 9";
+        let stat = b"4242 (t3dd editor) S 1 4242 4242 0 -1 4194560 900 0 0 0 125 37 0 0 20 0 9";
         assert_eq!(proc_stat_ticks(stat), Some(162));
-        assert_eq!(proc_stat_ticks("4242 (t3dd"), None);
+        assert_eq!(proc_stat_ticks(b"4242 (t3dd"), None);
+        // A name that is not text.
+        let odd = b"4242 (t3dd \xFF) S 1 4242 4242 0 -1 4194560 900 0 0 0 125 37 0 0 20 0 9";
+        assert_eq!(proc_stat_ticks(odd), Some(162));
     }
 }

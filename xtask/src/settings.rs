@@ -15,6 +15,7 @@
 use std::fs;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::Path;
+use std::time::Duration;
 
 use t3dd_base::{HostKind, HostProfile, ModuleName};
 use t3dd_collections::ContentHash;
@@ -185,6 +186,11 @@ impl BuildTimeSettings {
         NonZeroU32::new(self.stop_reads).ok_or_else(|| out_of_bounds(Self::STOP_READS))
     }
 
+    /// The pause between two tries of a reading of the processes by the stop of a timed build.
+    pub fn stop_read_pause(&self) -> Duration {
+        Duration::from_millis(u64::from(self.stop_read_pause_ms))
+    }
+
     /// The pieces in which the end of a log is read, never empty.
     pub fn log_chunk(&self) -> crate::error::Result<NonZeroU64> {
         NonZeroU64::new(u64::from(self.log_read_chunk_bytes))
@@ -256,14 +262,24 @@ pub struct BuildTimeSettings {
 
     /// How many times the stop of a timed build past its longest time
     /// (`dev.build_time.trial_timeout_seconds`) tries each reading of the list of the processes
-    /// before it gives that reading up: a reading that fails is tried again; when every try
-    /// fails, the processes already frozen are ended as they are, their numbers held. Never 0,
-    /// which would read nothing. Read by the tool alone, never by a bench nor a series.
+    /// before it gives that reading up, a pause of `dev.build_time.stop_read_pause_ms` between two
+    /// tries: a reading that fails is tried again; when every try fails, the processes the freeze
+    /// reached are ended as they are, their numbers held. Never 0, which would read nothing. Read
+    /// by the tool alone, never by a bench nor a series.
     #[reflect(range(STOP_READS_LEAST..=u32::MAX), unit = "count(readings)")]
     #[setting(default = 3, machine = none,
-              origin = "reasoning: a reading of the processes fails only by a passing fault of the system (a program that cannot start, a file that cannot be made); a second and a third try outlast such a fault, and each costs a few milliseconds beside a stop that ends a build",
+              origin = "reasoning: a reading of the processes fails when the system refuses for a moment to start a program or to make a file (EAGAIN, a table of processes or of files full); bash tries a fork refused so again, after a pause; three tries, two pauses, outlast such a moment without holding a stop long",
               sources = "project", writer = author)]
     pub stop_reads: u32,
+
+    /// The pause, in milliseconds, between two tries of a reading of the processes by the stop of
+    /// a timed build (`dev.build_time.stop_reads`): the time for a refusal of the system to pass.
+    /// 0: tried again at once. Read by the tool alone, never by a bench nor a series.
+    #[reflect(range(0..=u32::MAX), unit = "ms")]
+    #[setting(default = 1_000, machine = none,
+              origin = "reasoning: bash pauses a second before it tries again a fork the system refused for a moment (EAGAIN), the time for programs to end and give back their places; a stop that already passed its limit waits that once more at most twice",
+              sources = "project", writer = author)]
+    pub stop_read_pause_ms: u32,
 }
 
 /// The rule of the load the other programs may take while a bench or a series runs: one core
@@ -1039,11 +1055,13 @@ mod tests {
         let settings = super::BuildTimeSettings {
             trials: 0,
             log_read_chunk_bytes: 0,
+            stop_reads: 0,
             ..super::BuildTimeSettings::default()
         };
         for refused in [
             settings.timed_builds().err().map(|error| error.to_string()),
             settings.log_chunk().err().map(|error| error.to_string()),
+            settings.stop_tries().err().map(|error| error.to_string()),
         ] {
             assert!(
                 refused
@@ -1053,7 +1071,11 @@ mod tests {
             );
         }
         let defaults = super::BuildTimeSettings::default();
-        assert!(defaults.timed_builds().is_ok() && defaults.log_chunk().is_ok());
+        assert!(
+            defaults.timed_builds().is_ok()
+                && defaults.log_chunk().is_ok()
+                && defaults.stop_tries().is_ok()
+        );
     }
 
     /// An empty list of the machine side gives no name, never one empty name.
@@ -1114,9 +1136,11 @@ mod tests {
                 build_time.trials,
                 build_time.failed_log_lines,
                 build_time.log_read_chunk_bytes,
-                build_time.trial_timeout_seconds
+                build_time.trial_timeout_seconds,
+                build_time.stop_reads,
+                build_time.stop_read_pause_ms
             ),
-            (5, 20, 8_192, 0)
+            (5, 20, 8_192, 0, 3, 1_000)
         );
         let graph: CrateGraphSettings = resolved.set();
         assert_eq!(

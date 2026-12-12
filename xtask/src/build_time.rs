@@ -267,6 +267,9 @@ pub struct Options {
     /// How many times the stop of a build past `trial_timeout` tries each reading of the
     /// processes (`dev.build_time.stop_reads`).
     pub stop_reads: NonZeroU32,
+    /// The pause between two tries of a reading of the processes by that stop
+    /// (`dev.build_time.stop_read_pause_ms`).
+    pub stop_read_pause: Duration,
 }
 
 /// The arguments of `dev.build_time.measure` that ask for the measure `options` describe, every
