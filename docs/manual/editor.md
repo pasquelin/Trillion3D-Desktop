@@ -305,9 +305,10 @@ module in this project (`settings/project.toml`, for the whole team, versioned w
 preference of the editor in Global (for you, in all your projects, on this machine). This project
 keeps a preference of the editor in the file of the player of this project, out of the project: a
 preference never enters the versioned project. Trial keeps the value in the session, lost when the
-editor closes. A line the session does not hold is greyed while Trial is chosen, and says why: a trial never falls back to a file. Global shows once the engine has its source; until then a preference of the editor
-goes to the file of the player of this project, and the tooltip of its line says so, as it says for
-any line where a value goes elsewhere than the target means (the nearest level the setting takes).
+editor closes. A line the session does not hold is greyed while Trial is chosen, and says why: a trial never falls back to a file. Global is the file `<folder of configuration>/t3dd/all-projects.toml` of the person (the setting
+`setting.all_projects_file`), read by a host of development only, never by a game shipped. A tooltip
+says where a value goes when it is elsewhere than the target means (the nearest level the setting
+takes).
 The target chosen lives in the session and goes when the window closes. A target kept in a file
 (`editor.settings.save_target` in Global, or in the file of the player of this project) is the one
 the window opens on: it starts from Auto only when no file keeps another.
@@ -328,7 +329,8 @@ setting and why. Only a setting the build fixes, or one only a platform or a sce
 and says which.
 
 The button at the end of a line takes the value back from the level that gives it, one level at a
-time (`setting.clear`, `setting.project.clear`, `setting.user.clear`); its tooltip says which
+time (`setting.clear`, `setting.project.clear`, `setting.all_projects.clear`, `setting.user.clear`);
+its tooltip says which
 level, and, once the host answered `setting.source.list`, which value comes back. A right click on
 a line opens its menu: « Put in the project » for a value of the trial or of Global, « Put in
 Global » for a value of the trial, « Remove from the platform <name> » for a value of a platform, the platform named as

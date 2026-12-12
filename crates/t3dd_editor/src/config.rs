@@ -4781,11 +4781,8 @@ mod tests {
             );
             assert!((rect.y + rect.h / 2 - line).abs() <= 1, "on its line");
         }
-        assert_eq!(
-            world.target_shown(1),
-            session.settings.has_all_projects(),
-            "Global shows with its source"
-        );
+        assert!(session.settings.has_all_projects(), "the host has Global");
+        assert!(world.target_shown(1), "Global shows with its source");
         assert_eq!(world.target(), WindowTarget::Auto, "auto at the opening");
         let trial = TARGETS
             .iter()

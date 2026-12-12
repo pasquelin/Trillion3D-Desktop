@@ -3140,6 +3140,33 @@ mod tests {
         );
     }
 
+    /// The macro gives Global (`all_projects`) to every setting of the editor and of the look of
+    /// the controls the window writes, as the host's schema says it. Fault caught: a preference of
+    /// the editor that cannot go to Global (Auto falling back to the player's file of one project).
+    #[test]
+    fn every_preference_of_the_editor_and_of_the_look_takes_all_projects() {
+        let mut turn = host_turn();
+        let (settings, _link) = turn.settings();
+        let mut seen = 0;
+        for key in settings.keys() {
+            let Some(line) = settings.line(key) else {
+                continue;
+            };
+            let preference =
+                line.name.starts_with("editor.") || line.name.starts_with("controls.look");
+            if !preference || line.build {
+                continue;
+            }
+            seen += 1;
+            assert!(
+                line.admits.level(Level::AllProjects),
+                "{} takes Global",
+                line.name
+            );
+        }
+        assert!(seen > 0, "preferences read");
+    }
+
     /// The guard of the commands of the window: what it calls to read and write a setting is a
     /// command `setting.*` of the host, the same a terminal, MCP or UTCP calls; no source of the
     /// editor names a command of its own that writes a setting. Fault caught: a write outside the

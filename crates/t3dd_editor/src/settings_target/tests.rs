@@ -129,11 +129,43 @@ impl Alone {
 
     /// How many previous versions of the file of the project are kept (`backup.list`).
     fn previous_versions(&mut self) -> usize {
-        let listed = self.call("backup.list", r#"{"path":"project:settings/project.toml"}"#);
+        self.versions_of("project:settings/project.toml")
+    }
+
+    /// How many previous versions of the file at the logical path `path` are kept.
+    fn versions_of(&mut self, path: &str) -> usize {
+        let args = serde_json::json!({ "path": path }).to_string();
+        let listed = self.call("backup.list", &args);
         listed
             .pointer("/result/copies")
             .and_then(serde_json::Value::as_array)
             .map_or(0, Vec::len)
+    }
+
+    /// The file of Global the host reads, its logical path and its text, as `setting.file.list`
+    /// names it.
+    fn all_projects_file(&mut self) -> (String, String) {
+        let listed = self.call("setting.file.list", "{}");
+        let files = listed
+            .pointer("/result/files")
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let found = files.iter().find(|file| {
+            file.get("source").and_then(serde_json::Value::as_str) == Some("all_projects")
+        });
+        let path = found
+            .and_then(|file| file.get("path"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        // Its root `user:` is the person's folder of configuration, given to the host as a fact.
+        let text = path
+            .strip_prefix("user:")
+            .map(|relative| self.folder.user().join(relative))
+            .and_then(|file| std::fs::read_to_string(file).ok())
+            .unwrap_or_default();
+        (path, text)
     }
 }
 
@@ -571,11 +603,12 @@ fn an_engine_setting_goes_to_this_project_without_choosing() {
     host.quiet();
     assert!(host.project_file().contains(&format!("\"{STEPS}\" = 321")));
     assert_eq!(host.given(STEPS), Given::Level(Level::Project));
+    assert!(host.settings.has_all_projects(), "the host has Global");
     let preference = host.settings.placed(host.key(LOG_LINES));
     assert_eq!(
         preference.map(|placed| (placed.level, placed.as_chosen)),
-        Some((Level::Player, host.settings.has_all_projects())),
-        "a preference goes to Global, or says it goes to the player's file"
+        Some((Level::AllProjects, true)),
+        "a preference goes to Global"
     );
 }
 
@@ -1068,4 +1101,184 @@ fn a_value_the_program_gives_writes_no_file() {
         !host.person_files().contains(project),
         "nor the person's file"
     );
+}
+
+/// The project's value wins over the person's Global one (Default < Global < Project); the button
+/// of the line takes the value back one level at a time, the project's then Global's
+/// (`setting.all_projects.clear`). Fault caught: a hierarchy upside down, or a button that skips
+/// Global.
+#[test]
+fn a_project_value_beats_the_all_projects_one() {
+    let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
+    let global = host.call(
+        "setting.all_projects.set",
+        &serde_json::json!({"name": STEPS, "value": "80"}).to_string(),
+    );
+    assert_eq!(
+        global.pointer("/status"),
+        Some(&serde_json::json!("done")),
+        "{global}"
+    );
+    assert_eq!(host.settings.ask_origin(STEPS), Ok(()));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    assert_eq!(host.words(STEPS), "50", "the project wins");
+    assert_eq!(host.given(STEPS), Given::Level(Level::Project));
+    let back = host.settings.would_return(host.key(STEPS));
+    assert_eq!(
+        back.map(|(position, value)| (Level::of_position(position), value)),
+        Some((Some(Level::AllProjects), "80")),
+        "Global comes back: {back:?}"
+    );
+    for (value, given) in [
+        ("80", Given::Level(Level::AllProjects)),
+        ("1000", Given::Default),
+    ] {
+        assert!(host.settings.put_back(STEPS).is_ok());
+        host.settings.send_calls(&mut host.link);
+        host.quiet();
+        assert_eq!(host.words(STEPS), value);
+        assert_eq!(host.given(STEPS), given);
+    }
+    let (_, text) = host.all_projects_file();
+    assert!(!text.contains(STEPS), "out of Global: {text}");
+}
+
+/// A value written in Global under a value of the project: the dry run says it before anything is
+/// written, with the project's value, and the button of the note writes the value for this
+/// project instead. Fault caught: a value of Global without effect in silence.
+#[test]
+fn an_all_projects_value_under_a_project_value_says_so_before() {
+    let mut host = Alone::on(&format!("\"{STEPS}\" = 8\n"));
+    assert_eq!(
+        host.settings.choose_target(WindowTarget::AllProjects),
+        Ok(())
+    );
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    let before = host.all_projects_file().1;
+    assert_eq!(host.settings.foresee(STEPS, "12"), Ok(()));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    assert_eq!(
+        host.all_projects_file().1,
+        before,
+        "a dry run writes nothing"
+    );
+    let key = host.key(STEPS);
+    let Some(LineNote::Masked {
+        written, by, value, ..
+    }) = host.settings.note(key).cloned()
+    else {
+        panic!("said before: {:?}", host.settings.note(key));
+    };
+    assert_eq!(
+        (written, &*by, &*value),
+        (Level::AllProjects, "project", "8")
+    );
+    let settings = std::mem::replace(&mut host.settings, crate::test_kit::settings());
+    let (_, session) = crate::test_kit::opened_on(settings, 0);
+    let text = crate::test_kit::loaded();
+    let look = crate::test_kit::look(1.0);
+    let config = crate::config::Config::open(
+        &session,
+        (crate::labels::Language::English, &look, &text),
+        crate::ui::Rect::new(0, 0, 3000, 2000),
+        None,
+    );
+    assert_eq!(
+        config.note_of(STEPS),
+        Some((
+            "Project sets 8 here: the value written will not apply.",
+            "Write for this project"
+        )),
+    );
+}
+
+/// A preference of the editor applied with no target chosen goes to Global (`setting.save {to:
+/// all_projects}`), and another project of the same person opens with it. Fault caught: a
+/// preference to set again in every project.
+#[test]
+fn an_editor_preference_goes_to_all_projects_and_follows_every_project() {
+    let mut host = Alone::on("");
+    assert_eq!(host.settings.write(LOG_LINES, "77"), Ok(Level::AllProjects));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    assert_eq!(host.given(LOG_LINES), Given::Level(Level::AllProjects));
+    assert!(host.all_projects_file().1.contains(LOG_LINES), "in Global");
+    assert!(
+        !host.project_file().contains(LOG_LINES),
+        "never in the project"
+    );
+    // Another project, the same person: its host reads Global.
+    let Alone {
+        settings,
+        link,
+        folder,
+        _turn,
+    } = host;
+    drop(link);
+    drop(settings);
+    let other = TestFolder::new(None);
+    let started = crate::engine_host::HostStart::begin(
+        crate::engine_host::arguments(&other.project(), &[], &folder.facts()),
+        (PATIENCE, PATIENCE),
+        &crate::engine_settings::FOLLOWED,
+        crate::engine_host::HostWake::new(),
+    )
+    .join(PATIENCE);
+    let (mut link, served) = match started {
+        Ok(joined) => joined,
+        Err(absent) => panic!("the host of the other project starts: {}", absent.why),
+    };
+    let mut settings = EngineSettings::of_host(served.follows);
+    assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
+        !settings.schema_pending() && !settings.waits()
+    }));
+    let Some(key) = settings.key(LOG_LINES) else {
+        panic!("{LOG_LINES} has a line");
+    };
+    assert_eq!(settings.value(key), Some(&SettingValue::Unsigned(77)));
+    assert_eq!(settings.given(key), Some(&Given::Level(Level::AllProjects)));
+    drop(link);
+}
+
+/// « Put in the project » of a value of Global: written in the project, then taken out of Global,
+/// two files written, each with its previous version. Fault caught: a value of Global left in
+/// Global too, or a previous version lost.
+#[test]
+fn moving_an_all_projects_value_to_the_project_writes_two_files_each_with_its_previous_version() {
+    let mut host = Alone::on(&format!("\"{PAGE_SIZE}\" = 40\n"));
+    for value in ["80", "81"] {
+        let global = host.call(
+            "setting.all_projects.set",
+            &serde_json::json!({"name": STEPS, "value": value}).to_string(),
+        );
+        assert_eq!(
+            global.pointer("/status"),
+            Some(&serde_json::json!("done")),
+            "{global}"
+        );
+    }
+    let (path, _) = host.all_projects_file();
+    assert!(!path.is_empty(), "the host names the file of Global");
+    let (project_before, global_before) = (host.previous_versions(), host.versions_of(&path));
+    host.quiet();
+    let key = host.key(STEPS);
+    let link = &mut host.link;
+    assert!(host.settings.serve_until(link, PATIENCE, |settings| {
+        settings.given(key) == Some(&Given::Level(Level::AllProjects))
+    }));
+    assert_eq!(host.settings.move_to(STEPS, Level::Project), Ok(()));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    assert_eq!(host.given(STEPS), Given::Level(Level::Project));
+    assert!(host.project_file().contains(&format!("\"{STEPS}\" = 81")));
+    assert!(!host.all_projects_file().1.contains(STEPS), "out of Global");
+    assert_eq!(
+        host.previous_versions(),
+        project_before + 1,
+        "the project's"
+    );
+    assert_eq!(host.versions_of(&path), global_before + 1, "Global's");
 }
