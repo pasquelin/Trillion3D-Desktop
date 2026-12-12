@@ -2081,7 +2081,7 @@ mod tests {
     #[test]
     fn a_delta_of_the_settings_of_the_world_allocates_nothing() -> Outcome {
         let mut registry = registry(FactSet::new())?;
-        let track = TrackId::from_raw(0);
+        let track = t3dd_base::test_support::TEST_TRACK;
         let mut world = world_of(&EcsSettings::default())?;
         world.install_settings(registry.track_born(track, None, None))?;
         let mut held = SourceSnapshot::default();

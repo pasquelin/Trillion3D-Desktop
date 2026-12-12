@@ -1,6 +1,7 @@
 //! The types of the second pass: the rational rate, the color space, the optional form, whose
 //! empty value is a true value and never the absence of an entry.
 
+use t3dd_base::test_support::TEST_TRACK;
 use t3dd_base::{ColorSpace, HostProfile, Rate};
 use t3dd_settings::test_support::PROJECT_FILE_PATH;
 use t3dd_settings::{
@@ -16,7 +17,7 @@ use t3dd_settings::test_support::name_key;
 fn rate_setting_round_trips_exactly() {
     let mut registry = freeze(builder(HostProfile::Development));
     let film = Rate::new_const(24_000, 1_001);
-    let track = t3dd_base::TrackId::from_raw(0);
+    let track = TEST_TRACK;
     let mut copies = registry.track_born(track, None, None);
     assert!(
         write(

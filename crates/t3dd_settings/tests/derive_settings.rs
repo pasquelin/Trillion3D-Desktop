@@ -8,7 +8,8 @@ mod edge_filter;
 
 use derive_common::{registry_with_file, value};
 use edge_filter::EdgeFilter;
-use t3dd_base::{ColorSpace, HostKind, HostProfile, ModuleName, NameKey, Rate, TrackId};
+use t3dd_base::test_support::TEST_TRACK;
+use t3dd_base::{ColorSpace, HostKind, HostProfile, ModuleName, NameKey, Rate};
 use t3dd_math::Vec3;
 use t3dd_reflect::{Reflect, Reflected};
 use t3dd_settings::test_support::{atlas_edge_rule, memory_facts, name_key};
@@ -500,7 +501,7 @@ fn derived_set_applies_a_value_without_allocation() {
 #[test]
 fn derived_set_is_published_per_world() {
     let mut registry = registry(HostProfile::Development, FactSet::new());
-    let world = registry.track_born(TrackId::from_raw(0), None, None);
+    let world = registry.track_born(TEST_TRACK, None, None);
     let Some(copy) = world.get(ShadowSettings::DECL) else {
         panic!("a copy of the shadow settings");
     };

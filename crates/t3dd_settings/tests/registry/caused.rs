@@ -4,6 +4,7 @@
 //! is judged once per context it holds in; a birth without a line of its own judges nothing.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
+use t3dd_base::test_support::TEST_TRACK;
 use t3dd_settings::test_support::PROJECT_FILE_PATH;
 
 use t3dd_base::{HostProfile, ModuleName, TrackId};
@@ -267,7 +268,7 @@ fn a_birth_judges_again_what_a_line_that_leaves_makes_false() {
     // A world born with the same lines in its scene: two refusals, from its scene file, and
     // its values pass both checks.
     let mut registry = freeze(with(&[("aw", AwSettings::DECL), ("bw", BwSettings::DECL)]));
-    let world = TrackId::from_raw(0);
+    let world = TEST_TRACK;
     let scene = file(
         registry.decl_index(),
         FileLayer::Scene(world),
@@ -865,7 +866,7 @@ fn a_dry_run_of_a_global_field_is_judged_in_each_world() {
     // cap of 6 is admitted by both (`docs/design/reglages.md`, amendment 19, points 57 (a) and
     // 58 (b)).
     let mut registry = freeze(with(&[("gx", GxSettings::DECL)]));
-    let main = TrackId::from_raw(0);
+    let main = TEST_TRACK;
     let scene = file(
         registry.decl_index(),
         FileLayer::Scene(main),
@@ -1182,7 +1183,7 @@ fn capped_with(more: &[(&'static str, &'static SettingSetDecl)]) -> SettingsRegi
     let mut sets = vec![("pace", PaceSettings::DECL)];
     sets.extend_from_slice(more);
     let mut registry = freeze(with(&sets));
-    registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
+    registry.track_born(TEST_TRACK, Some(name_key("main")), None);
     run(
         &mut registry,
         vec![set("pace.cap@main", SettingValue::Unsigned(SESSION_CAP))],
@@ -1368,7 +1369,7 @@ fn a_birth_keeps_the_values_imposed_on_another_world() {
     let rate = key(&registry, "pace.rate");
     assert!(
         out.events.iter().any(|event| event.key == rate
-            && event.target == Some(t3dd_settings::PublishTarget::Track(TrackId::from_raw(0)))),
+            && event.target == Some(t3dd_settings::PublishTarget::Track(TEST_TRACK))),
         "{:?}",
         out.events
     );
@@ -1764,7 +1765,7 @@ fn a_birth_without_a_scene_aimed_at_by_the_command_line_is_judged() {
         argument: 0,
     }]);
     let mut registry = freeze(start);
-    let copies = registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
+    let copies = registry.track_born(TEST_TRACK, Some(name_key("main")), None);
     assert_eq!(
         refusals(copies.refused()),
         [(String::new(), codes::INVALID_COMBINATION, 0, 0)]
@@ -1870,7 +1871,7 @@ fn impose_on_main(registry: &mut SettingsRegistry, values: &[(&str, u64)]) {
     for (name, value) in values {
         imposed.push(key(registry, name), SettingValue::Unsigned(*value));
     }
-    if let Err(error) = registry.impose(TrackId::from_raw(0), &imposed, t3dd_base::TickIndex(0)) {
+    if let Err(error) = registry.impose(TEST_TRACK, &imposed, t3dd_base::TickIndex(0)) {
         panic!("imposed: {error}");
     }
 }
@@ -2003,7 +2004,7 @@ fn a_world_that_leaves_its_authority_keeps_nothing_of_it() {
     assert!(noted_refusals(&out).is_empty(), "{:?}", out.notes);
     assert_eq!(lean_of_main(&registry).0, Some(UNDER_THE_CAP));
     impose_on_main(&mut registry, &[("lean.rate", UNDER_THE_CAP + 1)]);
-    registry.release_imposed(TrackId::from_raw(0));
+    registry.release_imposed(TEST_TRACK);
     let (_, _, out) = run(&mut registry, vec![], 0);
     assert_eq!(noted_refusals(&out), unmended);
     assert_eq!(lean_of_main(&registry).0, Some(OVER_THE_CAP));

@@ -5,6 +5,7 @@ use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
+use t3dd_base::test_support::TEST_TRACK;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{
@@ -146,7 +147,7 @@ pub(crate) fn play(
 /// its birth to the room of its list of returns.
 pub(crate) fn step_lot(world: World) -> TrackLot {
     let rate = Rate::whole(120);
-    let track = TrackId::from_raw(0);
+    let track = TEST_TRACK;
     let mut lot = TrackLot::new(
         track,
         world,
@@ -446,7 +447,7 @@ impl Versions {
 #[test]
 fn families_and_versions_applied_allocate_nothing() -> Outcome {
     let systems = core_systems([&CROWD, &SOLVE]);
-    let track = TrackId::from_raw(0);
+    let track = TEST_TRACK;
     let mut world = world(1_000)?;
     let versions = core::cell::RefCell::new(Versions::new()?);
     versions.borrow_mut().born(&mut world, track)?;
@@ -751,7 +752,7 @@ fn written_set_holds_only_system_ranks() -> Outcome {
 #[test]
 fn full_returns_fail_the_boundary() -> Outcome {
     let (scheduler, mut me, port, keep) = scheduler()?;
-    let track = TrackId::from_raw(0);
+    let track = TEST_TRACK;
     let mut versions = Versions::new()?;
     let (bound, mut lot) = reader_lot(&scheduler, &mut versions)?;
     let slot = scheduler.reserve_graph_slot()?;
@@ -792,7 +793,7 @@ fn reader_lot(
     versions: &mut Versions,
 ) -> Outcome<(t3dd_tasks::BoundGraph, TrackLot)> {
     let mut world = world(1)?;
-    versions.born(&mut world, TrackId::from_raw(0))?;
+    versions.born(&mut world, TEST_TRACK)?;
     let systems = core_systems([&LOOK]);
     let bound = StepTemplate::ordinary()
         .assemble(&StepTarget::of(&world), &systems)?
@@ -812,7 +813,7 @@ fn arm_one(lot: &mut TrackLot, round: u32) -> Outcome {
 fn first_version_of_a_track_allocates_nothing() -> Outcome {
     let mut test = scheduler()?;
     let mut versions = Versions::new()?;
-    let track = TrackId::from_raw(0);
+    let track = TEST_TRACK;
     let (bound, lot) = reader_lot(&test.0, &mut versions)?;
     // Two lots warm the scheduler; the third, counted, meets the first version the track
     // receives, in its mailbox, which node 1 moves to the dated queue and applies.
@@ -845,7 +846,7 @@ fn first_version_of_a_track_allocates_nothing() -> Outcome {
 fn full_dated_queue_leaves_the_rest_in_the_mailbox() -> Outcome {
     let mut test = scheduler()?;
     let mut versions = Versions::new()?;
-    let track = TrackId::from_raw(0);
+    let track = TEST_TRACK;
     let (bound, mut lot) = reader_lot(&test.0, &mut versions)?;
     // The dated queue full of versions for a later step, and one more version, due now, in
     // the mailbox.
@@ -973,7 +974,7 @@ fn crowd_budget(world: &World) -> Option<u32> {
 fn family_budget_follows_its_setting() -> Outcome {
     let families = test_families()?;
     let (mut world, reads) = family_world(&families)?;
-    let track = TrackId::from_raw(0);
+    let track = TEST_TRACK;
     // No copy: the default the module declared with its family.
     family_step(&mut world, &reads, 0)?;
     assert_eq!(
@@ -1014,7 +1015,7 @@ fn family_settings_read_again_only_when_copies_change() -> Outcome {
         read: counted_passes,
     }))?;
     let (mut world, reads) = family_world(&families)?;
-    let track = TrackId::from_raw(0);
+    let track = TEST_TRACK;
     let mut versions = Versions::of(family_registry()?);
     versions.born(&mut world, track)?;
     // The copies placed after the binding: read once, at the first step.
@@ -1045,7 +1046,7 @@ fn family_settings_read_again_only_when_copies_change() -> Outcome {
 
 #[test]
 fn a_change_at_the_same_version_is_seen() -> Outcome {
-    let track = TrackId::from_raw(0);
+    let track = TEST_TRACK;
     // The families: copies placed at home and a version applied at the boundary of the next
     // step, both at the version the world holds out of a step.
     let families = test_families()?;

@@ -386,7 +386,7 @@ fn undo_and_redo_after_the_oldest_steps_left() -> Outcome {
 #[test]
 fn a_page_of_the_list_moves_no_step() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     track.history = HistoryStore::new(HistoryBounds {
         max_steps: 4,
         max_bytes: 1 << 20,
@@ -477,7 +477,7 @@ fn the_cursor_of_the_list_skips_no_step_when_the_oldest_leaves() -> Outcome {
     let mut values = settings();
     values.history_max_steps = 4;
     let registry = registry_past_bounds(&values, host(true), |_| Ok(()))?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     track.history = HistoryStore::new(HistoryBounds {
         max_steps: 4,
         max_bytes: 1 << 20,
@@ -500,7 +500,7 @@ fn the_cursor_of_the_list_skips_no_step_when_the_oldest_leaves() -> Outcome {
 #[test]
 fn a_restored_step_and_a_step_done_after_the_clear_are_both_found() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let id = document(0);
     record_on(&mut track, 1)?;
     record_on(&mut track, 2)?;
@@ -621,7 +621,7 @@ fn total_bound_trims_the_histories_of_a_track_to_their_share() -> Outcome {
         .subscribe(crate::ids::SourceId::live(1), &[trimmed])
         .ok_or("subscribed")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let (first, second) = (document(0), document(1));
     for (seq, id) in [(1, first), (2, second), (3, first), (4, second)] {
         track.history.record(
@@ -634,14 +634,14 @@ fn total_bound_trims_the_histories_of_a_track_to_their_share() -> Outcome {
         )?;
     }
     assert_eq!(track.history.total_bytes(), 4 * step_bytes);
-    let documents = registry.hold_history_share(MAIN, TickIndex(0), &mut track.history);
+    let documents = registry.hold_history_share(MAIN_TRACK, TickIndex(0), &mut track.history);
     assert_eq!(documents, 2);
     assert!(track.history.total_bytes() <= bound);
     registry.sort_events(&mut sorter);
     assert_eq!(registry.read_events(&[trimmed], 0, 16).events.len(), 2);
     // Under the bound: nothing more goes.
     assert_eq!(
-        registry.hold_history_share(MAIN, TickIndex(1), &mut track.history),
+        registry.hold_history_share(MAIN_TRACK, TickIndex(1), &mut track.history),
         0
     );
     Ok(())

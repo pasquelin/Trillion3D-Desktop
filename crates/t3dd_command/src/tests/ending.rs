@@ -5,7 +5,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT};
 
 use super::*;
 use crate::codes;
@@ -23,9 +23,6 @@ const LONG_WAIT_MS: u32 = crate::settings::defaults::JOB_WAIT_MAX_MS;
 
 /// A wait whose deadline a test meets.
 const SHORT_WAIT_MS: u32 = 1;
-
-/// How long a test looks for a fact before it fails: wide, it never decides a success.
-const FACT_WAIT: Duration = Duration::from_secs(30);
 
 /// Fixed (format): what the outcome of a place says, in its word.
 const NOT_WRITTEN: u64 = 0;
@@ -302,7 +299,7 @@ fn start(
     (place, subject): (u64, u64),
     wait_ms: u32,
 ) -> Outcome<Box<Envelope>> {
-    start_on(registry, source, (place, subject), (MAIN, wait_ms))
+    start_on(registry, source, (place, subject), (MAIN_TRACK, wait_ms))
 }
 
 /// The same, called on `track`.
@@ -334,7 +331,7 @@ fn apply(
     let topic = registry.topic(topic).ok_or("the topic")?;
     Ok(registry.emit_after_outcome(
         topic,
-        MAIN,
+        MAIN_TRACK,
         TickIndex(0),
         invocation,
         [subject, 0, 0, 0, 0, 0],
@@ -364,14 +361,14 @@ fn ended(registry: &Registry, place: u64) -> Outcome<u32> {
 /// `registry`.
 fn past_a_short_wait(registry: &Registry) -> Outcome {
     let until = registry.clock().now().0 + u64::from(SHORT_WAIT_MS) * t3dd_base::NS_PER_MS;
-    let given_up = std::time::Instant::now() + FACT_WAIT;
-    while registry.clock().now().0 <= until {
-        if std::time::Instant::now() > given_up {
-            return Err("the clock of the registry never moved".into());
-        }
-        std::thread::yield_now();
+    // No pause but a yield of the thread between two looks.
+    if t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+        registry.clock().now().0 > until
+    }) {
+        Ok(())
+    } else {
+        Err("the clock of the registry never moved".into())
     }
-    Ok(())
 }
 
 #[test]
@@ -606,7 +603,7 @@ fn an_ending_wait_ignores_another_subject() -> Outcome {
     let done = registry.topic("ender.done").ok_or("the topic")?;
     registry.emit_after_outcome(
         done,
-        MAIN,
+        MAIN_TRACK,
         TickIndex(0),
         waiting.invocation,
         [5, 0, 0, 0, 0, 0],
@@ -614,7 +611,7 @@ fn an_ending_wait_ignores_another_subject() -> Outcome {
     // Another call, its subject.
     registry.emit_after_outcome(
         done,
-        MAIN,
+        MAIN_TRACK,
         TickIndex(0),
         InvocationId::NONE,
         [2, 0, 0, 0, 0, 0],
@@ -1000,13 +997,13 @@ fn an_ending_wait_reads_past_a_page_that_holds_a_mark_of_losses() -> Outcome {
     let failed = registry.topic("ender.failed").ok_or("the topic")?;
     // One more than a queue holds: one is lost, and its mark ends the page.
     for _ in 0..=page {
-        registry.emit(failed, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+        registry.emit(failed, MAIN_TRACK, TickIndex(0), InvocationId::NONE, [0; 6]);
     }
     registry.sort_events(&mut sorter);
     let done = registry.topic("ender.done").ok_or("the topic")?;
     registry.emit_after_outcome(
         done,
-        MAIN,
+        MAIN_TRACK,
         TickIndex(0),
         waiting.invocation,
         [6, 0, 0, 0, 0, 0],

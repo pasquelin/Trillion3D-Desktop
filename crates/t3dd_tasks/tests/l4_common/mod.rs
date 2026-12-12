@@ -11,9 +11,9 @@ pub fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T
     crate::bound::within_limit(LIMIT, body)
 }
 
-/// The bound of a wait for a condition: shorter than `LIMIT`, so that a condition never met
-/// fails with its own message.
-pub const UNTIL_LIMIT: Duration = Duration::from_secs(60);
+/// The bound of a wait for a condition, the bound of a wait of the tests of every crate: shorter
+/// than `LIMIT`, so that a condition never met fails with its own message.
+pub const UNTIL_LIMIT: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 /// Waits until `done`, at most `UNTIL_LIMIT` (`poll`): whether it came.
 pub fn until(done: impl FnMut() -> bool) -> bool {

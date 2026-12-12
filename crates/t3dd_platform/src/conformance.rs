@@ -527,7 +527,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, PoisonError};
 
-    use t3dd_base::test_support::until_within;
+    use t3dd_base::test_support::{Outcome, until_within};
     use t3dd_base::{MonotonicClock, Nanos};
     use t3dd_input::settings::Background;
     use t3dd_input::{
@@ -1979,7 +1979,7 @@ mod tests {
     const POSTED_TASKS: u32 = 64;
 
     #[test]
-    fn pump_runs_no_engine_task() -> Result<(), Box<dyn std::error::Error>> {
+    fn pump_runs_no_engine_task() -> Outcome {
         // The loop attaches its thread in the role `Main`, at its class, listed while it runs and
         // gone when it leaves; tasks posted while it runs all run, none on its thread.
         let scheduler = t3dd_tasks::test_support::test_scheduler(

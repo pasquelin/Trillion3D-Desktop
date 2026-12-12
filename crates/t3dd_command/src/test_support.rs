@@ -1009,7 +1009,7 @@ impl SentCommandSink for CountingSink<'_> {
     }
 
     fn track(&self) -> TrackId {
-        TrackId::from_raw(0)
+        crate::MAIN_TRACK
     }
 
     fn steps(&mut self) -> &mut dyn StepSink {
@@ -1054,7 +1054,7 @@ mod tests {
         for word in 0..count {
             registry.emit(
                 topic,
-                crate::tests::MAIN,
+                crate::MAIN_TRACK,
                 TickIndex(word),
                 crate::InvocationId::NONE,
                 [word; crate::EVENT_PAYLOAD_WORDS],

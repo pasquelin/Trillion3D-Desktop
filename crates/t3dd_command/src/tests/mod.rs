@@ -33,6 +33,7 @@ use t3dd_base::{
 };
 use t3dd_reflect::{Reflect, Reflected, value_as, value_as_mut};
 
+use crate::MAIN_TRACK;
 use crate::boundary::{BoundaryInput, BoundaryReads, BoundaryReport, TrackCommands};
 use crate::context::{
     ControlCtx, DestroyCtx, EditCtx, JobCtx, ObserveCtx, PlayCtx, WorldAccess, WorldRead,
@@ -607,7 +608,6 @@ pub(crate) const STEPS_NONZERO: core::num::NonZeroU32 =
         Some(rate) => rate,
         None => panic!("a rate of steps is at least one a second"),
     };
-pub(crate) const MAIN: TrackId = TrackId::from_raw(0);
 
 pub(crate) fn host(caller_may_wait: bool) -> HostFacts {
     HostFacts {
@@ -953,7 +953,7 @@ pub(crate) fn moved(
 pub(crate) fn filler() -> Box<Envelope> {
     Box::new(Envelope::new(
         crate::ids::InvocationId::NONE,
-        MAIN,
+        MAIN_TRACK,
         crate::ids::CallOrigin::Local,
         crate::ids::Author::FIRST_PERSON,
     ))
@@ -967,7 +967,7 @@ pub(crate) fn numbered(source: u32, seq: u32) -> Box<Envelope> {
             source: crate::ids::SourceId::live(source),
             seq,
         },
-        MAIN,
+        MAIN_TRACK,
         crate::ids::CallOrigin::Local,
         crate::ids::Author::FIRST_PERSON,
     ))

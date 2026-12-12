@@ -30,8 +30,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Barrier;
 use std::thread;
+use t3dd_base::test_support::TEST_TRACK;
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
+use t3dd_base::{HostKind, HostProfile, ModuleName};
 use t3dd_command::{CommandError, WorldRead, with_resource};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::{
@@ -537,7 +538,7 @@ fn settings_changed_at_follows_applied_and_installed_copies() -> Outcome {
     builder.add_set(ModuleName("game"), GameSettings::DECL)?;
     builder.add_set(ModuleName("game"), ViewSettings::DECL)?;
     let (mut registry, _) = builder.freeze()?;
-    let track = TrackId::from_raw(0);
+    let track = TEST_TRACK;
     let mut world = game_world()?;
     let born = world.settings_changed_at();
     // The copies installed after a step: their version is the version of the boundary.

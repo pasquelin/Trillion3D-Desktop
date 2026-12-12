@@ -31,8 +31,6 @@ const FOLDER_FACT: &str = "os.user_config_dir";
 /// An ordinary setting.
 const COUNT: &str = "calls.count";
 
-type Failure = Box<dyn std::error::Error>;
-
 /// A host with the settings marked `admin` and the place of the player's file.
 fn host() -> Host {
     Host::new(Start {
@@ -72,7 +70,7 @@ fn mcp() -> CallSource {
 }
 
 /// The envelope of a call, as a client reads it.
-fn json_of(host: &Host, envelope: &Envelope) -> Result<Value, Failure> {
+fn json_of(host: &Host, envelope: &Envelope) -> Outcome<Value> {
     Ok(serde_json::from_str(&envelope.to_json(&host.commands))?)
 }
 
@@ -85,12 +83,7 @@ struct Asked {
 
 /// Calls `name` from `source`, which waits for a person: its token and its plan; a failure
 /// when the call runs or is refused.
-fn asked(
-    host: &mut Host,
-    source: &mut CallSource,
-    name: &str,
-    args: &str,
-) -> Result<Asked, Failure> {
+fn asked(host: &mut Host, source: &mut CallSource, name: &str, args: &str) -> Outcome<Asked> {
     let envelope = match host.call_from(source, name, args) {
         CallTicket::Ready(envelope) => envelope,
         CallTicket::Queued(_) => {
@@ -117,7 +110,7 @@ fn asked(
 
 /// The value and the position of each of `names`, in their order, as one `setting.get` reads
 /// them back.
-fn states(host: &mut Host, names: &[&str]) -> Result<Vec<(String, String)>, Failure> {
+fn states(host: &mut Host, names: &[&str]) -> Outcome<Vec<(String, String)>> {
     let envelope = host.run("setting.get", &json!({ "names": names }).to_string());
     let read = envelope.result_as::<GetResult>().ok_or("the states")?;
     names
@@ -133,7 +126,7 @@ fn states(host: &mut Host, names: &[&str]) -> Result<Vec<(String, String)>, Fail
 }
 
 /// The value and the position of `name`, as `setting.get` reads them back.
-fn state(host: &mut Host, name: &str) -> Result<(String, String), Failure> {
+fn state(host: &mut Host, name: &str) -> Outcome<(String, String)> {
     states(host, &[name])?
         .pop()
         .ok_or_else(|| format!("the state of {name}").into())
@@ -147,7 +140,7 @@ struct Watched {
 
 impl Watched {
     /// Subscribed now to `topic`, for the person of the interface `number`.
-    fn on(host: &Host, topic: &str, number: u32) -> Result<Self, Failure> {
+    fn on(host: &Host, topic: &str, number: u32) -> Outcome<Self> {
         let (topics, sorter) =
             listen(&host.commands, &[topic], CallSource::interface(number).id())?;
         Ok(Self {
@@ -168,12 +161,12 @@ struct Changes(Watched);
 
 impl Changes {
     /// Subscribed now.
-    fn watch(host: &Host) -> Result<Self, Failure> {
+    fn watch(host: &Host) -> Outcome<Self> {
         Watched::on(host, SETTING_CHANGED.name, 70).map(Self)
     }
 
     /// How many times `name` changed since the subscription.
-    fn of(&mut self, host: &mut Host, name: &str) -> Result<usize, Failure> {
+    fn of(&mut self, host: &mut Host, name: &str) -> Outcome<usize> {
         let Lookup::Found { key, .. } = host.lent.0.registry().decl_index().lookup(name) else {
             return Err(format!("{name} is a setting").into());
         };
@@ -413,12 +406,7 @@ fn without_a_person_a_marked_write_expires_unchanged() -> Outcome {
 }
 
 /// The plan of a dry run of `name` from `source`, settled.
-fn planned(
-    host: &mut Host,
-    source: &mut CallSource,
-    name: &str,
-    args: &str,
-) -> Result<Plan, Failure> {
+fn planned(host: &mut Host, source: &mut CallSource, name: &str, args: &str) -> Outcome<Plan> {
     let ticket = host
         .commands
         .call(source, CallRequest::json(name, args).dry_run());
@@ -621,7 +609,7 @@ fn called(name: &str, args: Value) -> (&'static str, Value) {
 
 /// The value `name` holds in the position `position` (`session`, `user`), as
 /// `setting.source.list` reads it back for the common value; `None` when it holds none.
-fn held_in(host: &mut Host, name: &str, position: &str) -> Result<Option<String>, Failure> {
+fn held_in(host: &mut Host, name: &str, position: &str) -> Outcome<Option<String>> {
     let envelope = host.run("setting.source.list", &json!({ "name": name }).to_string());
     let provenance = envelope
         .result_as::<ProvenanceResult>()
@@ -635,7 +623,7 @@ fn held_in(host: &mut Host, name: &str, position: &str) -> Result<Option<String>
 }
 
 /// The report of the replay `envelope` answered.
-fn report(envelope: &Envelope) -> Result<ScriptReport, Failure> {
+fn report(envelope: &Envelope) -> Outcome<ScriptReport> {
     envelope
         .result_as::<ScriptReport>()
         .cloned()
@@ -644,7 +632,7 @@ fn report(envelope: &Envelope) -> Result<ScriptReport, Failure> {
 
 /// The arguments of `script.run` that name the script of the calls `calls`, written in the
 /// files of the project.
-fn script_at_path(host: &Host, calls: &[(&str, Value)]) -> Result<String, Failure> {
+fn script_at_path(host: &Host, calls: &[(&str, Value)]) -> Outcome<String> {
     let path = StoragePath::new(StorageRoot::Project, "scripts/replayed.jsonl").ok_or("a path")?;
     host.storage
         .write(&path, script_text(calls).as_bytes())
@@ -654,11 +642,7 @@ fn script_at_path(host: &Host, calls: &[(&str, Value)]) -> Result<String, Failur
 
 /// `script.run` of `run` asked of a person by `caller`, approved, taken again and settled: its
 /// invocation.
-fn approved_run(
-    host: &mut Host,
-    caller: &mut CallSource,
-    run: &str,
-) -> Result<InvocationId, Failure> {
+fn approved_run(host: &mut Host, caller: &mut CallSource, run: &str) -> Outcome<InvocationId> {
     let asked = asked(host, caller, "script.run", run)?;
     let approved = host.run(
         "confirmation.approve",
@@ -672,7 +656,7 @@ fn approved_run(
 
 /// `script.run` of `run` asked of a person by `caller`, approved, played and settled: its
 /// final answer.
-fn confirmed_run(host: &mut Host, caller: &mut CallSource, run: &str) -> Result<Envelope, Failure> {
+fn confirmed_run(host: &mut Host, caller: &mut CallSource, run: &str) -> Outcome<Envelope> {
     let invocation = approved_run(host, caller, run)?;
     Ok(host.answer(invocation))
 }
@@ -902,7 +886,7 @@ fn paused_run(
     host: &mut Host,
     caller: &mut CallSource,
     run: &str,
-) -> Result<(InvocationId, String), Failure> {
+) -> Outcome<(InvocationId, String)> {
     let invocation = approved_run(host, caller, run)?;
     let started = host
         .answers
@@ -919,7 +903,7 @@ fn paused_run(
 }
 
 /// The entries `confirmation.list` gives.
-fn waiting_requests(host: &mut Host) -> Result<Vec<Value>, Failure> {
+fn waiting_requests(host: &mut Host) -> Outcome<Vec<Value>> {
     let list = host.run("confirmation.list", "{}");
     let mut list = json_of(host, &list)?;
     match list["result"]["confirmations"].take() {
@@ -930,7 +914,7 @@ fn waiting_requests(host: &mut Host) -> Result<Vec<Value>, Failure> {
 
 /// The request `confirmation.list` gives for a line of the replay of `job`: its token and its
 /// entry.
-fn request_of(host: &mut Host, job: &str) -> Result<(String, Value), Failure> {
+fn request_of(host: &mut Host, job: &str) -> Outcome<(String, Value)> {
     let entry = waiting_requests(host)?
         .into_iter()
         .find(|entry| entry["job"] == job)
@@ -940,7 +924,7 @@ fn request_of(host: &mut Host, job: &str) -> Result<(String, Value), Failure> {
 }
 
 /// The tokens `confirmation.list` gives.
-fn requests(host: &mut Host) -> Result<Vec<String>, Failure> {
+fn requests(host: &mut Host) -> Outcome<Vec<String>> {
     Ok(waiting_requests(host)?
         .iter()
         .filter_map(|entry| entry["token"].as_str().map(str::to_owned))
@@ -948,7 +932,7 @@ fn requests(host: &mut Host) -> Result<Vec<String>, Failure> {
 }
 
 /// `name` of the job `job` (`job.status`, `job.cancel`), as JSON.
-fn on_job(host: &mut Host, name: &str, job: &str) -> Result<Value, Failure> {
+fn on_job(host: &mut Host, name: &str, job: &str) -> Outcome<Value> {
     let envelope = host.run(name, &json!({ "id": job }).to_string());
     json_of(host, &envelope)
 }
@@ -960,7 +944,7 @@ fn decided(host: &mut Host, name: &str, token: &str) -> Envelope {
 }
 
 /// A file of the project that sets the title, and the arguments of `script.run` that read it.
-fn title_file(host: &Host) -> Result<Value, Failure> {
+fn title_file(host: &Host) -> Outcome<Value> {
     let file = script_at_path(
         host,
         &[(
@@ -985,7 +969,7 @@ fn reading_in_the_middle(file: Value) -> String {
 }
 
 /// The line of `report` that answered `status`, as JSON.
-fn line_of(report: &ScriptReport, status: &str) -> Result<Value, Failure> {
+fn line_of(report: &ScriptReport, status: &str) -> Outcome<Value> {
     report
         .lines
         .iter()
@@ -1182,12 +1166,12 @@ struct Resolutions(Watched);
 
 impl Resolutions {
     /// Subscribed now.
-    fn watch(host: &Host) -> Result<Self, Failure> {
+    fn watch(host: &Host) -> Outcome<Self> {
         Watched::on(host, "confirmation.resolved", 71).map(Self)
     }
 
     /// The outcomes said of the request `token` since the subscription.
-    fn of(&mut self, host: &Host, token: &str) -> Result<Vec<u64>, Failure> {
+    fn of(&mut self, host: &Host, token: &str) -> Outcome<Vec<u64>> {
         let token = u64::from_str_radix(token, 16)?;
         Ok(self
             .0

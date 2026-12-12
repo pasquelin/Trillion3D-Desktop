@@ -6,8 +6,9 @@
 mod l5_common;
 
 use std::sync::{Arc, Barrier};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_frame::idle::{RestArming, arm_at_rest};
 use t3dd_journal::{disarm_idle_wake, journal};
 
@@ -16,9 +17,6 @@ use l5_common::{CountedWakes, drain_everything, give_waker};
 /// The rounds of the race between a record and the arming: enough for the record to land
 /// before, during and after the arming, on any machine.
 const ROUNDS: u32 = 4_000;
-
-/// The longest the test waits for the rings to be drained.
-const DEADLINE: Duration = Duration::from_secs(60);
 
 #[test]
 fn idle_wake_sees_write_during_arming() {
@@ -42,7 +40,7 @@ fn idle_wake_sees_write_during_arming() {
     };
     let (mut seen, mut woke) = (0_u32, 0_u32);
     for _ in 0..ROUNDS {
-        drain_everything(started, DEADLINE);
+        drain_everything(started, TEST_WAIT_LIMIT);
         let before = wakes.count();
         ready.wait();
         let armed = arm_at_rest();
@@ -71,7 +69,7 @@ fn idle_wake_sees_write_during_arming() {
 /// disarm the one wake of the process while the race above runs.
 fn arming_allocates_nothing(started: Instant) {
     journal!(info, "test.rest", "the ring of this thread");
-    drain_everything(started, DEADLINE);
+    drain_everything(started, TEST_WAIT_LIMIT);
     let mut armed = 0_u32;
     let alloc = allocation_counter::measure(|| {
         for _ in 0..ROUNDS {

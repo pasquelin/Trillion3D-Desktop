@@ -1644,6 +1644,7 @@ mod tests {
     use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::num::NonZeroUsize;
 
+    use t3dd_base::test_support::Outcome;
     use t3dd_base::{HostKind, HostProfile, ModuleName};
     use t3dd_collections::SequencedRing;
 
@@ -1700,8 +1701,7 @@ mod tests {
     /// sides of a diamond and its bottom, never a module aside — in room the declaration
     /// reserved: nothing allocated, as at a panic.
     #[test]
-    fn a_failed_start_fails_its_dependents_without_allocation()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn a_failed_start_fails_its_dependents_without_allocation() -> Outcome {
         let mut host = crate::host::ModuleHost::declare(
             &[
                 &DIAMOND_TOP,
@@ -1849,8 +1849,7 @@ mod tests {
     const WRITE_INVOCATION: u64 = 1;
 
     /// The settings service of the keeper: the sets `module.*` and `keeper.*`.
-    fn keeper_service()
-    -> Result<t3dd_settings::commands::SettingsService, Box<dyn std::error::Error>> {
+    fn keeper_service() -> Outcome<t3dd_settings::commands::SettingsService> {
         settings_service(|builder| {
             // The keys of `module.*.initial_state` first: a keyed set is refused before its keys.
             builder.declare_keys("modules", &[]);
@@ -1865,10 +1864,8 @@ mod tests {
 
     /// A settings service of the sets `declare` adds, its writes from the source of the saves.
     fn settings_service(
-        declare: impl FnOnce(
-            &mut t3dd_settings::SettingsBuilder,
-        ) -> Result<(), Box<dyn std::error::Error>>,
-    ) -> Result<t3dd_settings::commands::SettingsService, Box<dyn std::error::Error>> {
+        declare: impl FnOnce(&mut t3dd_settings::SettingsBuilder) -> Outcome,
+    ) -> Outcome<t3dd_settings::commands::SettingsService> {
         let mut builder =
             t3dd_settings::SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
         declare(&mut builder)?;
@@ -1880,9 +1877,7 @@ mod tests {
     }
 
     /// The host of the keeper, its module running and telling `told` of its sets.
-    fn keeper_host(
-        told: &'static SetsTold,
-    ) -> Result<crate::host::ModuleHost, Box<dyn std::error::Error>> {
+    fn keeper_host(told: &'static SetsTold) -> Outcome<crate::host::ModuleHost> {
         let mut host = crate::host::ModuleHost::declare(
             &[&KEEPER_PRESENT],
             &[],
@@ -1920,7 +1915,7 @@ mod tests {
     /// taken, so that no pass piles up, and counted; the first service of the host that is lent
     /// the registry tells the core of every set.
     #[test]
-    fn a_lot_without_the_host_loses_no_set() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_lot_without_the_host_loses_no_set() -> Outcome {
         let commands = empty_commands()?;
         let mut service = keeper_service()?;
         let mut host = keeper_host(&KEEPER_TOLD)?;
@@ -1966,7 +1961,7 @@ mod tests {
     /// compares each world it holds to its last graph built, so that only a world whose graph
     /// changes is compiled again (`docs/design/core.md` amendment 54 point 4).
     #[test]
-    fn a_missed_wait_of_any_world_is_noted() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_missed_wait_of_any_world_is_noted() -> Outcome {
         use t3dd_ecs::AuthorityCheck;
         use t3dd_ecs::settings::EcsAuthoritySettings;
         use t3dd_settings::{Address, SettingType, TrackName};
@@ -1976,7 +1971,10 @@ mod tests {
             builder.add_set(ModuleName("ecs"), EcsAuthoritySettings::DECL)?;
             Ok(())
         })?;
-        let (main, other) = (super::TrackId::from_raw(0), super::TrackId::from_raw(1));
+        let (main, other) = (
+            t3dd_base::test_support::TEST_TRACK,
+            super::TrackId::from_raw(1),
+        );
         for track in [main, other] {
             let _copies = service.registry_mut().track_born(track, None, None);
         }
@@ -2042,7 +2040,7 @@ mod tests {
     /// that says no such wait notes nothing. Fault seen failing: `take_missed` that reads the
     /// waits for a new graph of steps only.
     #[test]
-    fn a_missed_wait_of_a_module_target_is_noted() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_missed_wait_of_a_module_target_is_noted() -> Outcome {
         let commands = empty_commands()?;
         let mut service = settings_service(|builder| {
             builder.add_set(ModuleName("pooler"), PoolerSettings::DECL)?;
@@ -2087,7 +2085,7 @@ mod tests {
     /// and allocates nothing: the fields it marks were made when the host declared the module.
     /// Measured on the second missed pass, once a first has warmed what the service fills.
     #[test]
-    fn a_missed_pass_allocates_no_field_bits() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_missed_pass_allocates_no_field_bits() -> Outcome {
         let commands = empty_commands()?;
         let mut service = keeper_service()?;
         let mut host = keeper_host(&MISSED_TOLD)?;
@@ -2129,7 +2127,7 @@ mod tests {
     /// presence the recipe gives each node of the module — the one the node of the compiled
     /// graph shares — reads absent once node S3 stopped it, present before.
     #[test]
-    fn stopped_module_node_plans_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    fn stopped_module_node_plans_nothing() -> Outcome {
         let mut host = crate::host::ModuleHost::declare(
             &[&SYSTEMIC_PRESENT],
             &[],
@@ -2203,8 +2201,7 @@ mod tests {
     /// read `module.status` `READS` times: no read gives a capability whose name and head are
     /// not of the same one written, nor a code with the generation of another refusal.
     #[test]
-    fn blocked_capability_and_last_refusal_read_while_they_change()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn blocked_capability_and_last_refusal_read_while_they_change() -> Outcome {
         let history = SequencedRing::new(NonZeroUsize::MIN);
         let entry = BoardEntry::new(
             &PRESENT,

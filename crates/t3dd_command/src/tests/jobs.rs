@@ -1,5 +1,7 @@
 //! The background jobs: band, pause and resume, checkpoints, waits.
 
+use t3dd_base::test_support::Outcome;
+
 use super::*;
 use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
@@ -20,7 +22,7 @@ fn start(registry: &Registry) -> Outcome<crate::ids::JobId> {
 fn background_job_never_takes_frame_time() -> Outcome {
     let registry = registry()?;
     let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let _job = start(&registry)?;
     let report = track.step(&registry);
     assert_eq!(report.applied, 0, "a job is never applied by a boundary");
@@ -1269,7 +1271,7 @@ static CLOSING_SET: CommandSet = CommandSet {
 fn life_end_applied_at_a_boundary_erases_the_point_before_it_is_posted() -> Outcome {
     for answers in BOTH {
         let (storage, registry, runner) = life(answers)?;
-        let mut track = Track::open(&registry, MAIN)?;
+        let mut track = Track::open(&registry, MAIN_TRACK)?;
         let asked = registry
             .call(&mut interface(), CallRequest::json("ck.run", "{}"))
             .ready()
@@ -1398,7 +1400,7 @@ fn cancelled_job_waiting_on_its_storage_waits_for_its_answer() -> Outcome {
 fn reserved_place_is_hidden_until_its_start() -> Outcome {
     let registry = registry()?;
     let _runner = held_jobs(&registry);
-    let place = registry.reserve_job(MAIN)?;
+    let place = registry.reserve_job(MAIN_TRACK)?;
     let id = place.id();
     // Neither listed nor known: a job that never started is not shown.
     assert!(registry.job_info(id).is_none());
@@ -2945,7 +2947,7 @@ fn a_folder_given_back_stays_adopted_while_another_resume_holds_a_point_of_it() 
 #[test]
 fn life_resume_from_elsewhere_of_a_track_job_is_applied_by_its_track() -> Outcome {
     let (storage, registry, runner) = life(Answers::AtRelease)?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let job = registry
         .call(&mut interface(), CallRequest::json("ck.run", "{}"))
         .ready()

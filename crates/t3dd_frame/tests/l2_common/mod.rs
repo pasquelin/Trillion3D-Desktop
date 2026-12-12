@@ -39,9 +39,9 @@ use t3dd_tasks::{
 /// The bound of time of a test.
 pub const LIMIT: Duration = Duration::from_secs(120);
 
-/// The bound of a wait inside a test: shorter than `LIMIT`, so that its message is the one
-/// seen.
-pub const INNER_LIMIT: Duration = Duration::from_secs(60);
+/// The bound of a wait inside a test, the bound of a wait of the tests of every crate: shorter
+/// than `LIMIT`, so that its message is the one seen.
+pub const INNER_LIMIT: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 /// How often `wait_for` looks at its state: it sleeps between two looks, so that it leaves
 /// the cores to the workers of the tests that run in real time.

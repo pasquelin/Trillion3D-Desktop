@@ -29,9 +29,8 @@ mod fallback;
 mod apple {
     use core::time::Duration;
     use std::sync::Arc;
-    use std::time::Instant;
 
-    use t3dd_base::test_support::TEST_TRACK;
+    use t3dd_base::test_support::{TEST_TRACK, TEST_WAIT_LIMIT};
     use t3dd_base::{FrameIndex, HostKind, HostSet, KnownModule, MonotonicClock, NanoDuration};
     use t3dd_command::test_support::test_registry_builder;
     use t3dd_command::{Capabilities, HostFacts};
@@ -69,8 +68,6 @@ mod apple {
 
     /// Fixed (test): the presents of the test.
     const PRESENTS: u64 = 8;
-    /// Fixed (test): the bound of a wait for what must come; only a fault reaches it.
-    const WAIT_LIMIT: Duration = Duration::from_secs(10);
     /// Fixed (test): how long an acquisition may wait (Metal bounds it by its layer).
     const WAIT: NanoDuration = NanoDuration(2_000_000_000);
     /// Fixed (test): the cores of the machine of the scheduler.
@@ -103,21 +100,20 @@ mod apple {
         );
     }
 
-    /// Passes of the host until `done`, at most `WAIT_LIMIT`; whether it came.
+    /// Passes of the host until `done`, at most `TEST_WAIT_LIMIT`; whether it came.
     fn serve_until(
         host: &mut ModuleHost,
         world: &mut World,
         mut done: impl FnMut() -> bool,
     ) -> bool {
-        let began = Instant::now();
-        while began.elapsed() < WAIT_LIMIT {
+        // No pause but a yield of the thread between two looks: each look serves a pass.
+        t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
             if done() {
                 return true;
             }
             serve(host, world);
-            std::thread::yield_now();
-        }
-        done()
+            false
+        })
     }
 
     /// The device of the module, held for one step.

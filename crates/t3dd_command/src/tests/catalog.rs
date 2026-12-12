@@ -1,5 +1,7 @@
 //! The catalogue, the events, the record and the replay of a script, the options.
 
+use t3dd_base::test_support::Outcome;
+
 use super::*;
 use crate::envelope::Status;
 use crate::gate::CallRequest;
@@ -215,7 +217,7 @@ fn events_ordered_per_topic_and_gap_reported() -> Outcome {
     let topic = registry.topic("job.finished").ok_or("a topic")?;
     let invocation = crate::ids::InvocationId::NONE;
     assert!(
-        !registry.emit(topic, MAIN, TickIndex(0), invocation, [0; 6]),
+        !registry.emit(topic, MAIN_TRACK, TickIndex(0), invocation, [0; 6]),
         "nobody listens: nothing built"
     );
     registry
@@ -224,7 +226,7 @@ fn events_ordered_per_topic_and_gap_reported() -> Outcome {
     let mut sorter = registry.event_sorter().ok_or("one sorter")?;
     assert!(registry.event_sorter().is_none());
     for word in 0..10 {
-        assert!(registry.emit(topic, MAIN, TickIndex(word), invocation, [word; 6]));
+        assert!(registry.emit(topic, MAIN_TRACK, TickIndex(word), invocation, [word; 6]));
     }
     registry.sort_events(&mut sorter);
     let read = registry.read_events(&[topic], 0, 100);
@@ -232,7 +234,7 @@ fn events_ordered_per_topic_and_gap_reported() -> Outcome {
     assert_eq!(ticks, (0..10).collect::<Vec<_>>());
     // A full queue loses events: the gap is said.
     for word in 0..100 {
-        registry.emit(topic, MAIN, TickIndex(word), invocation, [word; 6]);
+        registry.emit(topic, MAIN_TRACK, TickIndex(word), invocation, [word; 6]);
     }
     registry.sort_events(&mut sorter);
     let read = registry.read_events(&[topic], read.last, 1000);
@@ -243,7 +245,7 @@ fn events_ordered_per_topic_and_gap_reported() -> Outcome {
 #[test]
 fn replay_twice_same_results_and_ids() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     for value in [3, 4, 5] {
         let _ = registry.call(
@@ -270,7 +272,7 @@ fn replay_twice_same_results_and_ids() -> Outcome {
     let mut outcomes = Vec::new();
     for run in [1, 2] {
         let registry = super::registry()?;
-        let mut replay = Track::open(&registry, MAIN)?;
+        let mut replay = Track::open(&registry, MAIN_TRACK)?;
         let mut runner = ScriptRun::new(
             script.clone(),
             run,
@@ -338,7 +340,7 @@ fn commands_from_systems_run_on_the_world() -> Outcome {
             TickIndex(4)
         }
         fn track(&self) -> TrackId {
-            MAIN
+            MAIN_TRACK
         }
         fn steps(&mut self) -> &mut dyn crate::history::StepSink {
             &mut self.history

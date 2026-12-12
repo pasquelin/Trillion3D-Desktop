@@ -2,7 +2,7 @@
 //! answer, and the waits of a source, read without its lock.
 
 use core::time::Duration;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT};
 
 use super::*;
 use crate::envelope::Status;
@@ -16,22 +16,16 @@ const LONG_WAIT_MS: u32 = crate::settings::defaults::EVENT_READ_WAIT_MAX_MS;
 /// fact the test waits for.
 const SHORT_WAIT_MS: u32 = 1;
 
-/// How long a test looks for a fact before it fails: wide, it never decides a success.
-const FACT_WAIT: Duration = Duration::from_secs(30);
-
 /// What `fact` gives, looked for again and again until it gives something; fails, saying `what`
-/// was looked for, past [`FACT_WAIT`].
+/// was looked for, past the bound of a wait of a test.
 pub(super) fn looked_for<T>(what: &str, mut fact: impl FnMut() -> Option<T>) -> Result<T, String> {
-    let looked_until = std::time::Instant::now() + FACT_WAIT;
-    loop {
-        if let Some(found) = fact() {
-            return Ok(found);
-        }
-        if std::time::Instant::now() > looked_until {
-            return Err(format!("{what}: not seen within {FACT_WAIT:?}"));
-        }
-        std::thread::yield_now();
-    }
+    let mut found = None;
+    // No pause but a yield of the thread between two looks.
+    t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+        found = fact();
+        found.is_some()
+    });
+    found.ok_or_else(|| format!("{what}: not seen within {TEST_WAIT_LIMIT:?}"))
 }
 
 /// A read of the events of `job.finished` after the first, waiting `wait_ms` for one: what the
@@ -103,7 +97,13 @@ fn the_nearest_deadline_of_the_waits_reads_without_the_source() -> Outcome {
     // An event comes: the long wait answers, and no wait is left, for either ask.
     let finished = registry.topic("job.finished").ok_or("the topic")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    registry.emit(finished, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+    registry.emit(
+        finished,
+        MAIN_TRACK,
+        TickIndex(0),
+        InvocationId::NONE,
+        [0; 6],
+    );
     registry.sort_events(&mut sorter);
     let answered = registry.service_waits(&mut source);
     assert_eq!(answered.len(), 1);
@@ -185,7 +185,13 @@ fn a_dropped_wait_leaves_its_source_and_its_deadline() -> Outcome {
     assert_eq!(nearest.time_left(&registry), None);
     let finished = registry.topic("job.finished").ok_or("the topic")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    registry.emit(finished, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+    registry.emit(
+        finished,
+        MAIN_TRACK,
+        TickIndex(0),
+        InvocationId::NONE,
+        [0; 6],
+    );
     registry.sort_events(&mut sorter);
     assert!(registry.service_waits(&mut source).is_empty());
     Ok(())
@@ -219,7 +225,7 @@ fn the_sorter_wakes_the_endpoint_for_a_topic_read_or_waited_on() -> Outcome {
     let progress = registry.topic("job.progress").ok_or("the other topic")?;
     let reader = crate::ids::SourceId::live(99);
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let emit = |topic| registry.emit(topic, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+    let emit = |topic| registry.emit(topic, MAIN_TRACK, TickIndex(0), InvocationId::NONE, [0; 6]);
     // A record of `topic` emitted while a subscription reads it, that subscription ended before
     // the pass: the record waits in the queue of a topic no one reads any more.
     let emitted_then_left = |topic| -> Outcome {
@@ -338,7 +344,7 @@ fn a_held_read_of_events_reads_again_only_past_where_it_looked() -> Outcome {
         .ok_or("another reader")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
     let mut publish = |topic| {
-        registry.emit(topic, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+        registry.emit(topic, MAIN_TRACK, TickIndex(0), InvocationId::NONE, [0; 6]);
         registry.sort_events(&mut sorter);
     };
     // A read of `job.finished` that waits, after what is there.
@@ -394,7 +400,13 @@ fn a_wait_of_events_counted_after_the_pass_that_numbered_its_event_wakes_the_end
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
     // The pass numbers an event, its reader gone and no wait counted yet: it wakes no one.
     let after = registry.events_level();
-    registry.emit(finished, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+    registry.emit(
+        finished,
+        MAIN_TRACK,
+        TickIndex(0),
+        InvocationId::NONE,
+        [0; 6],
+    );
     registry
         .unsubscribe(reader, read)
         .map_err(|error| error.to_string())?;
@@ -443,7 +455,13 @@ fn a_wait_of_events_that_registers_keeps_the_level_it_read() -> Outcome {
     // The read of a wait of `job.finished` stops here; the sorter then numbers another topic,
     // its reader gone, before the wait registers.
     let after = registry.events_level();
-    registry.emit(progress, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+    registry.emit(
+        progress,
+        MAIN_TRACK,
+        TickIndex(0),
+        InvocationId::NONE,
+        [0; 6],
+    );
     registry
         .unsubscribe(reader, read)
         .map_err(|error| error.to_string())?;

@@ -1080,7 +1080,7 @@ mod tests {
         log.reads.swap(0, Ordering::Relaxed)
     }
 
-    fn log(name: &'static str) -> Result<StructureLog, Box<dyn std::error::Error>> {
+    fn log(name: &'static str) -> Outcome<StructureLog> {
         Ok(StructureLog::new(
             t3dd_alloc::declare_account(name)?,
             FEWEST_STEPS,

@@ -1508,11 +1508,10 @@ impl ModuleDefinition for Slow {
         let clock = context.clock();
         SLOW_BEGAN.store(clock.now().0, Ordering::Relaxed);
         SLOW_PREPARING.store(true, Ordering::Release);
-        let began = std::time::Instant::now();
         HELD_BY_THE_TEST.fetch_add(1, Ordering::AcqRel);
-        while SLOW_HELD.load(Ordering::Acquire) && began.elapsed() <= DRIVER_HANG {
-            std::thread::sleep(DRIVER_LOOK);
-        }
+        let _let_go = t3dd_base::test_support::until_within(DRIVER_HANG, DRIVER_LOOK, &mut || {
+            !SLOW_HELD.load(Ordering::Acquire)
+        });
         HELD_BY_THE_TEST.fetch_sub(1, Ordering::AcqRel);
         let prepared = Watcher.prepare(context);
         SLOW_ENDED.store(clock.now().0, Ordering::Relaxed);
@@ -2462,12 +2461,12 @@ fn service_held(registry: &Registry) -> Result<ServiceLetGoOnDrop, String> {
             t3dd_tasks::Band::Service,
             t3dd_tasks::TaskTraits::default(),
             Box::new(|_ctx| {
-                let began = std::time::Instant::now();
                 HELD_BY_THE_TEST.fetch_add(1, Ordering::AcqRel);
                 SERVICE_HELD.store(true, Ordering::Release);
-                while !SERVICE_FREED.load(Ordering::Acquire) && began.elapsed() <= DRIVER_HANG {
-                    std::thread::sleep(DRIVER_LOOK);
-                }
+                let _freed =
+                    t3dd_base::test_support::until_within(DRIVER_HANG, DRIVER_LOOK, &mut || {
+                        SERVICE_FREED.load(Ordering::Acquire)
+                    });
                 HELD_BY_THE_TEST.fetch_sub(1, Ordering::AcqRel);
             }),
         )

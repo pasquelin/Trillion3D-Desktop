@@ -1436,7 +1436,7 @@ mod tests {
     /// Fixed (test): how long a delay of a second is seen not to end.
     const HALF_SECOND: Duration = Duration::from_millis(500);
     /// Fixed (test): the track of the main lot of the tests, the first.
-    const MAIN: TrackId = TrackId::from_raw(0);
+    const MAIN: TrackId = t3dd_base::test_support::TEST_TRACK;
     /// Fixed (test): another track.
     const OTHER: TrackId = TrackId::from_raw(1);
     /// Fixed (test): the first output stage.

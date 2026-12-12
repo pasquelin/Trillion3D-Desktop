@@ -27,7 +27,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use t3dd_base::test_support::TEST_TRACK;
+use t3dd_base::test_support::{TEST_TRACK, TEST_WAIT_LIMIT};
 use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock, NameKey, NanoDuration};
 use t3dd_command::test_support::test_registry_builder;
 use t3dd_command::{Capabilities, HostFacts};
@@ -59,8 +59,6 @@ static PRESENT: PresentModule =
 /// The directory of the test: no module beyond the one present.
 static DIRECTORY: &[KnownModule] = &[];
 
-/// Fixed (test): the bound of a wait for what must come; only a fault reaches it.
-const WAIT_LIMIT: Duration = Duration::from_secs(10);
 /// Fixed (test): the cores of the machine of the scheduler.
 const CORES: u16 = 8;
 /// Fixed (test): the side of a texture past the threshold of an allocation of its own.
@@ -122,13 +120,14 @@ fn service_point(
             .upgrade()
             .is_some_and(|device| device.wait_service_point(WAIT_SERVICE) == Ok(true))
     });
-    let _finished = t3dd_base::test_support::until_within(WAIT_LIMIT, Duration::ZERO, &mut || {
-        if served.is_finished() {
-            return true;
-        }
-        serve(host, world, board);
-        false
-    });
+    let _finished =
+        t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            if served.is_finished() {
+                return true;
+            }
+            serve(host, world, board);
+            false
+        });
     assert!(
         served.join().unwrap_or(false),
         "a service point of the module"
@@ -300,13 +299,14 @@ fn readiness_requests_the_next_image() {
     *seen.texture.lock().unwrap_or_else(PoisonError::into_inner) = Some((access, texture));
     // One service point of the module, then the conductor: one image, the texture in it ready.
     service_point(&weak, &mut host, &mut world, &board);
-    let _drawn = t3dd_base::test_support::until_within(WAIT_LIMIT, Duration::ZERO, &mut || {
-        if seen.images.load(Ordering::Acquire) > 0 {
-            return true;
-        }
-        cycle(&mut conductor);
-        false
-    });
+    let _drawn =
+        t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            if seen.images.load(Ordering::Acquire) > 0 {
+                return true;
+            }
+            cycle(&mut conductor);
+            false
+        });
     assert_eq!(seen.images.load(Ordering::Acquire), 1, "one image asked");
     assert_eq!(
         *seen.state.lock().unwrap_or_else(PoisonError::into_inner),

@@ -612,6 +612,8 @@ pub fn envelope_schema(result: Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::test_support::Outcome;
+
     use super::*;
 
     /// A type of test with every width of integer the rule reads.
@@ -1018,8 +1020,7 @@ mod tests {
     }
 
     #[test]
-    fn every_default_of_the_catalogue_passes_its_own_schema()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn every_default_of_the_catalogue_passes_its_own_schema() -> Outcome {
         let registry = crate::tests::registry()?;
         let mut checked = 0;
         for decl in registry.decls() {
@@ -1065,8 +1066,7 @@ mod tests {
     }
 
     #[test]
-    fn every_required_field_of_the_catalogue_is_one_a_call_must_give()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn every_required_field_of_the_catalogue_is_one_a_call_must_give() -> Outcome {
         let registry = crate::tests::registry()?;
         let mut listed = 0;
         for decl in registry.decls() {

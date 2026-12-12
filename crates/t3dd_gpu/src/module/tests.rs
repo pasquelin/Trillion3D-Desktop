@@ -2575,11 +2575,15 @@ mod objects_served {
         count: usize,
         deadline: Instant,
     ) -> Vec<(&'static str, std::thread::ThreadId)> {
-        let mut ends = log.taken_with_threads();
-        while ends.len() < count && Instant::now() < deadline {
-            std::thread::sleep(END_PAUSE);
-            ends.extend(log.taken_with_threads());
-        }
+        let mut ends = Vec::new();
+        let _all = t3dd_base::test_support::until_within(
+            deadline.saturating_duration_since(Instant::now()),
+            END_PAUSE,
+            &mut || {
+                ends.extend(log.taken_with_threads());
+                ends.len() >= count
+            },
+        );
         ends
     }
 
@@ -2690,13 +2694,16 @@ mod objects_served {
         let mut list = crate::backend::submit::BatchList::with_places(0, 0);
         let value = device.backend_ref().submit(main, &mut list, &[])?;
         device.arm_submitted(main, value);
-        while !reference.is_waiting() {
-            if Instant::now() >= deadline {
-                return Err("the watcher waits for the value in flight".into());
-            }
-            std::thread::yield_now();
+        // No pause but a yield of the thread between two looks.
+        if t3dd_base::test_support::until_within(
+            deadline.saturating_duration_since(Instant::now()),
+            Duration::ZERO,
+            &mut || reference.is_waiting(),
+        ) {
+            Ok(())
+        } else {
+            Err("the watcher waits for the value in flight".into())
         }
-        Ok(())
     }
 
     #[test]
@@ -2771,12 +2778,14 @@ mod objects_served {
         // the stop gives, which finds none, and `done`.
         let hold = device.hold_watcher_before_done();
         device.backend_ref().cut_wait();
-        while !hold.held() {
-            if Instant::now() >= deadline {
-                hold.release();
-                return Err("the watcher ends".into());
-            }
-            std::thread::yield_now();
+        // No pause but a yield of the thread between two looks.
+        if !t3dd_base::test_support::until_within(
+            deadline.saturating_duration_since(Instant::now()),
+            Duration::ZERO,
+            &mut || hold.held(),
+        ) {
+            hold.release();
+            return Err("the watcher ends".into());
         }
         let weak = Arc::downgrade(&device);
         drop(device);

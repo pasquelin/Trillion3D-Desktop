@@ -31,12 +31,12 @@ const PORT: u16 = 7412;
 const COMPOSITION_SEED: u64 = 0x7d3d_0005;
 
 /// The HTTP server of the tests, on `ip`.
-fn http(ip: IpAddr) -> Result<HttpEndpoint, Box<dyn std::error::Error>> {
+fn http(ip: IpAddr) -> Outcome<HttpEndpoint> {
     Ok(HttpEndpoint::loopback(SocketAddr::new(ip, PORT))?)
 }
 
 /// Every way of asking for a manual the tests try: HTTP off, then on, for both client systems.
-fn every_endpoint() -> Result<Vec<UtcpEndpoints>, Box<dyn std::error::Error>> {
+fn every_endpoint() -> Outcome<Vec<UtcpEndpoints>> {
     let v4 = http(IpAddr::V4(Ipv4Addr::LOCALHOST))?;
     Ok(vec![
         UtcpEndpoints::new(asked(&[Template::Cli])).with_system(ClientSystem::Unix),

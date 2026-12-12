@@ -5,9 +5,8 @@ use core::convert::Infallible;
 use core::num::NonZeroUsize;
 use core::ops::ControlFlow;
 use core::sync::atomic::Ordering;
-use std::time::Instant;
-use t3dd_base::test_support::Outcome;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use core::time::Duration;
+use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT};
 
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_collections::{FixedRecord, SequencedRing};
@@ -149,15 +148,21 @@ impl Rig {
 
     /// Cycles at `now` until no lot is in flight: the lots out are taken back.
     fn finish(&mut self, now: Nanos) -> Outcome {
-        let started = Instant::now();
-        while self.conductor.in_flight() > 0 {
-            std::thread::yield_now();
-            self.cycle(now)?;
-            if started.elapsed() > TEST_WAIT_LIMIT {
-                return Err("the lots never came back".into());
-            }
+        let mut failed = None;
+        // No pause but a yield of the thread between two looks: each look cycles once.
+        let came =
+            t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                if self.conductor.in_flight() == 0 {
+                    return true;
+                }
+                failed = self.cycle(now).err();
+                failed.is_some()
+            });
+        match failed {
+            Some(error) => Err(error),
+            None if came => Ok(()),
+            None => Err("the lots never came back".into()),
         }
-        Ok(())
     }
 
     /// Plays the step due at the conductor's time and takes it back; the instant of the next.
@@ -292,12 +297,11 @@ fn a_host_driven_cycle_writes_its_deadline_on_the_board() -> Outcome {
     for _ in 0..4 {
         rig.conductor
             .run_one_image(&rig.scheduler, &mut rig.services, host_time, None)?;
-        let started = Instant::now();
-        while rig.conductor.in_flight() > rig.conductor.lots_back() {
-            std::thread::yield_now();
-            if started.elapsed() > TEST_WAIT_LIMIT {
-                return Err("the lots never came back".into());
-            }
+        // No pause but a yield of the thread between two looks.
+        if !t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            rig.conductor.in_flight() <= rig.conductor.lots_back()
+        }) {
+            return Err("the lots never came back".into());
         }
         host_time = host_time.saturating_add(NanoDuration(STEP_120));
     }

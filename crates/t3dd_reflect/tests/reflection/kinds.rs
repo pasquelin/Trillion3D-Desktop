@@ -18,7 +18,7 @@ use crate::trace::trace;
 use crate::types::{FILM, Kinds, Link, MIDNIGHT, TRACK_FIELDS};
 
 /// A value of every kind.
-pub fn kinds_sample() -> Result<Kinds, Box<dyn std::error::Error>> {
+pub fn kinds_sample() -> Outcome<Kinds> {
     Ok(Kinds {
         target: RawHandle::new(17, NonZeroU32::new(3).ok_or("a generation above zero")?),
         mesh: AssetId::from_bits(0x0123_4567_89ab_cdef_0011_2233_4455_6677),

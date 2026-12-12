@@ -1451,10 +1451,7 @@ order = "a1"
 #[test]
 fn the_resolved_form_has_a_stable_fingerprint_per_object_and_its_types() -> Outcome {
     let mut open = three_levels()?;
-    let hashes = |open: &Open| -> Result<
-        Vec<(StableId, t3dd_collections::ContentHash)>,
-        Box<dyn std::error::Error>,
-    > {
+    let hashes = |open: &Open| -> Outcome<Vec<(StableId, t3dd_collections::ContentHash)>> {
         let resolution = open.resolve(ROOM_KEY)?;
         let mut scratch = ValueScratch::new();
         let mut all = Vec::new();

@@ -5,6 +5,7 @@
 //! `reglages.md` §3.10, §14). The versions come from the registry of the settings itself,
 //! with one set declared by hand as its derivation would write it.
 
+use t3dd_base::test_support::TEST_TRACK;
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey, TickIndex, TrackId};
 use t3dd_frame::track::{DatedItem, DatedQueue};
 use t3dd_reflect::{
@@ -18,7 +19,7 @@ use t3dd_settings::{
     SettingsRegistry, SettingsVersion, Source, SourceSet, TakesEffect, VersionOut, Writer,
 };
 
-const FIRST: TrackId = TrackId::from_raw(0);
+const FIRST: TrackId = TEST_TRACK;
 const SECOND: TrackId = TrackId::from_raw(1);
 
 /// The settings of the trial: one weight per world, which changes the simulation.

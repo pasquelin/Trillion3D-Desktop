@@ -1,16 +1,16 @@
 //! The settings `ecs.spatial.*`, read by their reader from the copy the world holds: each
 //! changes what it rules.
 
+use t3dd_base::HostKind;
 use t3dd_base::test_support::Outcome;
 use t3dd_base::test_support::TEST_TRACK;
-use t3dd_base::{HostKind, HostProfile, ModuleName};
 use t3dd_ecs::World;
 use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::{GlobalPlacement, PROPAGATE};
 use t3dd_math::{Mat3, Vec3, WorldPosition};
 use t3dd_settings::commands::SettingsSearch;
-use t3dd_settings::test_support::project_file;
-use t3dd_settings::{SettingValue, SettingsBuilder};
+use t3dd_settings::test_support::registry_of_sets;
+use t3dd_settings::{FactSet, SettingValue};
 
 use crate::support::{CHEAPER_BY_LEVELS, LEVELS, all_exact, chain, place, placement, spawn, world};
 
@@ -22,11 +22,12 @@ fn set(world: &mut World, name: &str, value: f64) -> Outcome {
 
 /// `set`, for a setting of any value.
 fn set_value(world: &mut World, name: &str, value: SettingValue) -> Outcome {
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.add_set(ModuleName("ecs"), EcsSpatialSettings::DECL)?;
-    let parsed = project_file(builder.decl_index(), &[(name, value)]);
-    builder.add_source_file(parsed);
-    let (mut registry, _) = builder.freeze()?;
+    let mut registry = registry_of_sets(
+        HostKind::Game,
+        &[("ecs", EcsSpatialSettings::DECL)],
+        FactSet::new(),
+        Some(&[(name, value)]),
+    )?;
     world.install_settings(registry.track_born(TEST_TRACK, None, None))?;
     world.apply_spatial_rules()?;
     Ok(())
@@ -127,9 +128,12 @@ fn the_passes_by_depths_follow_their_setting() -> Outcome {
 /// the kind of its first prefix only (docs/design/ecs.md amendment 31 point 14 (d)).
 #[test]
 fn the_coverage_lists_the_spatial_settings_to_measure() -> Outcome {
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.add_set(ModuleName("ecs"), EcsSpatialSettings::DECL)?;
-    let (registry, _) = builder.freeze()?;
+    let registry = registry_of_sets(
+        HostKind::Game,
+        &[("ecs", EcsSpatialSettings::DECL)],
+        FactSet::new(),
+        None,
+    )?;
     let coverage = SettingsSearch::coverage_of(&registry);
     for name in [
         "ecs.spatial.shear_tolerance",

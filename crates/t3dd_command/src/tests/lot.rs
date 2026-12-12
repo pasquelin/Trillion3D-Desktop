@@ -78,7 +78,7 @@ pub(super) fn run_until_answered(
 #[test]
 fn atomic_batch_rolls_back() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     open_doc(&mut track, 1)?;
     let mut source = interface();
     let steps = r#"{"atomic":true,"steps":[
@@ -103,7 +103,7 @@ fn atomic_batch_rolls_back() -> Outcome {
 #[test]
 fn batch_cites_earlier_step_and_returns_only_requested() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     open_doc(&mut track, 0)?;
     let mut source = interface();
     let steps = r#"{"return":[1],"steps":[
@@ -140,7 +140,7 @@ fn batch_cites_earlier_step_and_returns_only_requested() -> Outcome {
 #[test]
 fn batch_checks_each_step_against_the_caller() -> Outcome {
     let registry = registry()?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, MAIN_TRACK)?;
     let mut reader = reader();
     let refused = registry
         .call(
@@ -211,7 +211,7 @@ fn storage_never_blocks_a_frame_thread() -> Outcome {
     let storage = Arc::new(MemoryStorage::new());
     let registry = registry_on(&storage)?;
     let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     storage.answer_later(true);
     let mut source = interface();
     let ticket = registry.call(
@@ -396,7 +396,7 @@ fn inbound_queue_of_zero_refused_at_the_freeze_and_at_a_track() -> Outcome {
         .inbound_capacity
         .store(0, core::sync::atomic::Ordering::Relaxed);
     let limits = PlayLimits::with_rules(STEPS_NONZERO);
-    let refused = registry.open_track(MAIN, &limits).err();
+    let refused = registry.open_track(MAIN_TRACK, &limits).err();
     assert_eq!(
         refused.as_ref().map(|error| error.code()),
         Some(codes::INVALID_ARGUMENTS)
@@ -405,22 +405,22 @@ fn inbound_queue_of_zero_refused_at_the_freeze_and_at_a_track() -> Outcome {
         refused.is_some_and(|error| error.to_string().contains(&said)),
         "{said}"
     );
-    assert!(registry.track(MAIN).is_none(), "nothing opened");
+    assert!(registry.track(MAIN_TRACK).is_none(), "nothing opened");
     // A track opened, closed, then opened again: the live value is judged at each opening,
     // the queue its place keeps changes nothing to it.
     let registry = super::registry()?;
-    registry.open_track(MAIN, &limits)?;
-    registry.close_track(MAIN);
+    registry.open_track(MAIN_TRACK, &limits)?;
+    registry.close_track(MAIN_TRACK);
     registry
         .live
         .inbound_capacity
         .store(0, core::sync::atomic::Ordering::Relaxed);
-    let refused = registry.open_track(MAIN, &limits).err();
+    let refused = registry.open_track(MAIN_TRACK, &limits).err();
     assert!(
         refused.is_some_and(|error| error.to_string().contains(&said)),
         "{said}"
     );
-    assert!(registry.track(MAIN).is_none(), "nothing opened again");
+    assert!(registry.track(MAIN_TRACK).is_none(), "nothing opened again");
     Ok(())
 }
 
@@ -599,7 +599,7 @@ fn export_script_writes_its_path_through_a_job() -> Outcome {
     let storage = Arc::new(MemoryStorage::new());
     let registry = registry_on(&storage)?;
     let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     call_on_track(
         &registry,
@@ -762,7 +762,7 @@ fn job_end_applied_at_its_boundary() -> Outcome {
         builder.add_set(&PROBE_SET).map(|_| ())
     })?;
     let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let pending = registry
         .call(&mut source, CallRequest::json("gi.run", "{}"))
@@ -854,7 +854,7 @@ impl UndoEntry for SlowSet {
 #[test]
 fn undo_goes_on_over_two_boundaries_as_one_step() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     open_doc(&mut track, 10)?;
     track.history.record(
         &super::history::scope(1, StepGroup::Call),
@@ -917,7 +917,7 @@ fn undo_goes_on_over_two_boundaries_as_one_step() -> Outcome {
 #[test]
 fn sliced_undo_finishes_alone() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     open_doc(&mut track, 10)?;
     track.history.record(
         &super::history::scope(1, StepGroup::Call),
@@ -983,7 +983,7 @@ fn history_and_job_events_are_emitted() -> Outcome {
         .subscribe(SourceId::live(1), &wanted)
         .ok_or("subscribed")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     open_doc(&mut track, 0)?;
     let mut source = interface();
     for value in [1, 2] {
@@ -1026,7 +1026,7 @@ fn history_and_job_events_are_emitted() -> Outcome {
 fn script_run_replays_in_a_job() -> Outcome {
     let registry = registry()?;
     let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     for value in [3, 4] {
         call_on_track(
@@ -1161,7 +1161,7 @@ fn every_outcome_has_declared_code() -> Outcome {
         );
     }
     // A code of a command's own, not a general one: found among those it declares.
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     open_doc(&mut track, 0)?;
     let blocked = call_on_track(
         &registry,
@@ -1192,7 +1192,7 @@ fn effect_matches_reach() -> Outcome {
     let registry = registry()?;
     // Each read, played with its example, changes neither the world, nor the documents and
     // their histories, nor the settings and the catalogue.
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     open_doc(&mut track, 7)?;
     track.world.value = 3;
     let mut source = interface();
@@ -1359,7 +1359,7 @@ fn unconvertible_value_refused() -> Outcome {
 #[test]
 fn write_returns_effective_state() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     for (status, text) in [(Status::Done, "done"), (Status::Unchanged, "unchanged")] {
         let envelope = call_on_track(
@@ -1385,7 +1385,7 @@ fn write_returns_effective_state() -> Outcome {
 #[test]
 fn noop_pushes_no_step() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     open_doc(&mut track, 0)?;
     let mut source = interface();
     for status in [Status::Done, Status::Unchanged] {
@@ -1483,7 +1483,7 @@ fn gesture_expires() -> Outcome {
         .subscribe(SourceId::live(1), &closed)
         .ok_or("subscribed")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     open_doc(&mut track, 0)?;
     let mut source = interface();
     call_on_track(
@@ -1509,7 +1509,7 @@ fn gesture_expires() -> Outcome {
 #[test]
 fn agent_call_during_gesture_is_own_step() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     open_doc(&mut track, 0)?;
     let mut person = interface();
     let mut agent = CallSource::new(
@@ -1563,7 +1563,7 @@ fn agent_call_during_gesture_is_own_step() -> Outcome {
 #[test]
 fn reads_over_budget_wait_next_step() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     for _ in 0..2 {
         registry.call(&mut source, CallRequest::json("demo.get", "{}"));
@@ -1575,7 +1575,7 @@ fn reads_over_budget_wait_next_step() -> Outcome {
             steps: &mut track.history,
             tick: TickIndex(0),
             opens_step: true,
-            track: MAIN,
+            track: MAIN_TRACK,
             budget: track.budget,
             play_limits: track.limits,
             commands: &mut track.commands,
@@ -1601,7 +1601,7 @@ fn reads_over_budget_wait_next_step() -> Outcome {
 #[test]
 fn writes_that_spend_the_budget_never_starve_the_reads() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     // A budget of no time: the write of each boundary spends it, its deadline past when node 2
     // begins.
     track.budget = crate::settings::BoundaryBudget {
@@ -1637,14 +1637,14 @@ const READS_UNDER_WRITES: i64 = 3;
 #[test]
 fn calls_waiting_says_a_track_has_calls() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
-    assert!(!registry.calls_waiting(MAIN));
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
+    assert!(!registry.calls_waiting(MAIN_TRACK));
     let mut source = interface();
     registry.call(&mut source, CallRequest::json("demo.set", "{\"value\":1}"));
-    assert!(registry.calls_waiting(MAIN));
+    assert!(registry.calls_waiting(MAIN_TRACK));
     // Its boundary reads the call: nothing waits any more.
     track.step(&registry);
-    assert!(!registry.calls_waiting(MAIN));
+    assert!(!registry.calls_waiting(MAIN_TRACK));
     Ok(())
 }
 
@@ -1663,7 +1663,7 @@ fn global_marked() -> Outcome<GlobalMarked> {
         builder.add_set(&PROBE_SET).map(|_| ())
     })?;
     let runner = held_jobs(&registry);
-    let track = Track::open(&registry, MAIN)?;
+    let track = Track::open(&registry, MAIN_TRACK)?;
     let wakes = count_service_wakes(&registry);
     Ok((registry, runner, track, wakes))
 }
@@ -1713,7 +1713,7 @@ fn the_global_mark_is_lowered_by_the_service_pass() -> Outcome {
             .global_wake_asked
             .load(core::sync::atomic::Ordering::SeqCst)
     );
-    assert!(!registry.calls_waiting(MAIN));
+    assert!(!registry.calls_waiting(MAIN_TRACK));
     // The passes of node S2 serve the end, in its two slices: each lowers the mark before it
     // reads the global work, the first raises it again for the slice it leaves; the last
     // leaves it down.
@@ -1757,7 +1757,7 @@ fn one_take_for_a_track_and_node_s2_raises_the_global_mark() -> Outcome {
     // A boundary of the main track and node S2 both wait for room in the outbound queue.
     let main = registry
         .tracks
-        .get(usize::from(MAIN.to_raw()))
+        .get(usize::from(MAIN_TRACK.to_raw()))
         .ok_or("main")?;
     let (word, bit) = main.room_bit;
     registry
@@ -1788,7 +1788,7 @@ fn one_take_for_a_track_and_node_s2_raises_the_global_mark() -> Outcome {
             .load(core::sync::atomic::Ordering::SeqCst)
     );
     assert!(registry.global_wake_taken());
-    assert!(registry.calls_waiting(MAIN));
+    assert!(registry.calls_waiting(MAIN_TRACK));
     Ok(())
 }
 
@@ -1817,7 +1817,7 @@ fn a_global_mark_raised_without_work_is_lowered_by_the_conductor() -> Outcome {
 #[test]
 fn boundary_order_is_total() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut first = interface();
     let mut second = CallSource::interface(2);
     for round in 0..3 {
@@ -1829,7 +1829,7 @@ fn boundary_order_is_total() -> Outcome {
         }
         track.step(&registry);
     }
-    let calls = registry.calls(MAIN);
+    let calls = registry.calls(MAIN_TRACK);
     assert_eq!(calls.len(), 6);
     let order: Vec<(u64, u32)> = calls.iter().map(|call| (call.tick, call.rank)).collect();
     assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
@@ -1841,7 +1841,7 @@ fn command_status_counts() -> Outcome {
     let mut small = settings();
     small.inbound_capacity = 16;
     let registry = registry_with(&small, host(true), |_| Ok(()))?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     for _ in 0..17 {
         registry.call(&mut source, CallRequest::json("demo.set", "{\"value\":1}"));
@@ -1921,7 +1921,7 @@ fn greying_follows_reason() -> Outcome {
 #[test]
 fn nested_args_are_objects_never_texts() -> Outcome {
     let registry = registry()?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     for (name, args) in [
         ("command.call", r#"{"name":"command.list","args":"{}"}"#),
@@ -1986,7 +1986,7 @@ fn recorded_script(
 fn recorded_script_sleeps_until_its_next_line() -> Outcome {
     let registry = registry()?;
     let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let script = recorded_script(&registry, &mut track, &mut source)?;
     track.world.value = 0;
@@ -2048,7 +2048,7 @@ fn recorded_script_sleeps_until_its_next_line() -> Outcome {
 fn cancelled_script_closes_its_inbox() -> Outcome {
     let registry = registry()?;
     let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let script = recorded_script(&registry, &mut track, &mut source)?;
     let args = serde_json::json!({"script": script, "timing": "recorded"}).to_string();
@@ -2078,7 +2078,7 @@ fn global_job_end_applied_in_the_service_lot() -> Outcome {
         builder.add_set(&PROBE_SET).map(|_| ())
     })?;
     let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let job = registry
         .call(&mut source, CallRequest::json("gi.export", "{}"))
@@ -2155,7 +2155,7 @@ fn drag(value: i64, phase: &str) -> String {
 #[test]
 fn gesture_open_joins_the_edits_of_its_caller() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     open_doc(&mut track, 0)?;
     let mut source = interface();
     let opened = call_on_track(
@@ -2213,7 +2213,7 @@ fn gesture_open_joins_the_edits_of_its_caller() -> Outcome {
 #[test]
 fn batch_never_holds_a_confirmation_nor_in_atomic_a_step_it_cannot_undo() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     for steps in [
         r#"{"steps":[{"name":"confirmation.approve","args":{"token":"1"}}]}"#,
@@ -2252,7 +2252,7 @@ fn batch_never_holds_a_confirmation_nor_in_atomic_a_step_it_cannot_undo() -> Out
 #[test]
 fn undo_of_a_gesture_by_its_group() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     open_doc(&mut track, 0)?;
     let mut source = interface();
     for (value, phase) in [(1, "begin"), (2, "update"), (3, "end")] {
@@ -2288,7 +2288,7 @@ fn undo_of_a_gesture_by_its_group() -> Outcome {
 #[test]
 fn history_and_calls_read_by_pages() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     open_doc(&mut track, 0)?;
     let mut source = interface();
     for value in 1..=3 {
@@ -2353,7 +2353,7 @@ fn history_and_calls_read_by_pages() -> Outcome {
         from = page.next;
     }
     let all: Vec<String> = registry
-        .calls(MAIN)
+        .calls(MAIN_TRACK)
         .iter()
         .map(|call| call.invocation().to_string())
         .collect();
@@ -2366,7 +2366,7 @@ fn write_resumed_emitted() -> Outcome {
     let storage = Arc::new(MemoryStorage::new());
     let registry = registry_on(&storage)?;
     let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let resumed = topics(&registry, &["persist.write_resumed"])?;
     registry
         .subscribe(SourceId::live(1), &resumed)
@@ -2409,7 +2409,7 @@ fn history_max_bytes_bounds_each_history() -> Outcome {
     let mut small = settings();
     small.history_max_bytes = 32;
     let registry = registry_past_bounds(&small, host(true), |_| Ok(()))?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     open_doc(&mut track, 0)?;
     let mut source = interface();
     for value in 1..=4 {
@@ -2443,7 +2443,7 @@ fn script_stop_on_error_follows_its_setting() -> Outcome {
         values.script_stop_on_error = stop;
         let registry = registry_with(&values, host(true), |_| Ok(()))?;
         let runner = held_jobs(&registry);
-        let mut track = Track::open(&registry, MAIN)?;
+        let mut track = Track::open(&registry, MAIN_TRACK)?;
         let mut source = interface();
         let args =
             serde_json::json!({"script": failing_then_setting(), "timing": "asap"}).to_string();
@@ -2493,7 +2493,7 @@ fn script_read_from_a_path_keeps_the_scopes_of_its_caller() -> Outcome {
     let storage = Arc::new(MemoryStorage::new());
     let registry = registry_on(&storage)?;
     let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let path = StoragePath::parse("project:replay.jsonl").ok_or("a path")?;
     storage
         .write(
@@ -2544,7 +2544,7 @@ fn no_record_of_a_track_at_a_capacity_of_zero() -> Outcome {
     let mut none = settings();
     none.session_calls_capacity = crate::settings::bounds::SESSION_CALLS_CAPACITY_LEAST;
     let registry = registry_with(&none, host(true), |_| Ok(()))?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     // No ring: nothing is made for a record that keeps nothing.
     assert!(track.commands.record.is_none());
     let mut source = interface();
@@ -2556,7 +2556,7 @@ fn no_record_of_a_track_at_a_capacity_of_zero() -> Outcome {
     )?;
     track.step(&registry);
     assert_eq!(track.world.value, 1, "the call applied");
-    assert!(registry.calls(MAIN).is_empty());
+    assert!(registry.calls(MAIN_TRACK).is_empty());
     let listed = registry
         .call(&mut source, CallRequest::json("session.list_calls", "{}"))
         .ready()
@@ -2597,7 +2597,7 @@ fn export_starts_at_its_first_call_and_says_what_the_ring_lost() -> Outcome {
     let mut small = settings();
     small.session_calls_capacity = 2;
     let registry = registry_with(&small, host(true), |_| Ok(()))?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     for value in 1..=4 {
         call_on_track(
@@ -2609,7 +2609,7 @@ fn export_starts_at_its_first_call_and_says_what_the_ring_lost() -> Outcome {
         track.step(&registry);
     }
     let from = registry
-        .calls(MAIN)
+        .calls(MAIN_TRACK)
         .last()
         .map(|call| call.tick)
         .ok_or("a call")?;
@@ -2661,7 +2661,7 @@ fn script_report_keeps_a_bounded_number_of_lines() -> Outcome {
     small.list_limit_max = 1;
     let registry = registry_with(&small, host(true), |_| Ok(()))?;
     let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let script = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
          {\"call\":\"demo.set\",\"args\":{\"value\":1}}\n\
@@ -2874,7 +2874,7 @@ fn script_switching_a_module_on_then_calling_it_runs() -> Outcome {
         builder.add_set(&DEBUG_SET_OF).map(|_| ())
     })?;
     let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     assert!(registry.set_module_on("demo", false));
     let script = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
          {\"call\":\"debug.set\",\"args\":{\"value\":1}}\n\
@@ -2909,7 +2909,7 @@ fn end_of_a_gesture_command_closes_it_beside_an_explicit_gesture() -> Outcome {
         .subscribe(SourceId::live(1), &closed)
         .ok_or("subscribed")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     open_doc(&mut track, 0)?;
     let mut source = interface();
     // A drag begins (its own gesture), then the caller opens an explicit one.
@@ -2957,7 +2957,7 @@ fn value_of(track: &mut Track, document: DocumentId) -> Option<i64> {
 #[test]
 fn group_undo_resumed_after_its_first_document_ends_the_one_cut() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     open_doc(&mut track, 10)?;
     let second = DocumentId::from_raw(t3dd_base::RawHandle::new(1, core::num::NonZeroU32::MIN));
     track
@@ -3046,7 +3046,7 @@ fn group_undo_resumed_after_its_first_document_ends_the_one_cut() -> Outcome {
 #[test]
 fn one_group_number_names_one_group_batch_or_gesture() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     open_doc(&mut track, 0)?;
     let mut source = interface();
     // A batch, then a gesture: their numbers come from one counter.
@@ -3172,7 +3172,7 @@ fn checkpoint_resume_on_a_slow_storage_starts_one_job_and_answers_once() -> Outc
 #[test]
 fn batch_refuses_a_command_played_at_once() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let refused = call_on_track(
         &registry,

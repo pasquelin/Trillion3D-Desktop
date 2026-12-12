@@ -6,8 +6,9 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use t3dd_base::test_support::TEST_TRACK;
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
+use t3dd_base::{HostKind, HostProfile, ModuleName};
 use t3dd_ecs::query::{QueryState, With};
 use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::{ChildPlace, GlobalPlacement, PROPAGATE, ParentLink, Placement};
@@ -367,7 +368,7 @@ fn spatial_rules_follow_a_settings_version() -> Outcome {
         builder
     };
     let (mut registry, _) = builder.freeze()?;
-    let track = TrackId::from_raw(0);
+    let track = TEST_TRACK;
     let mut world = world_of(&[])?;
     world.set_propagation_costs(t3dd_ecs::spatial::PropagationCosts {
         dirty_trees_ns: 4.0,

@@ -57,7 +57,7 @@ use t3dd_topology::CpuTopology;
 
 use documents::open_document;
 
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT};
 
 // ---- the types of the tests ----
 
@@ -1056,9 +1056,10 @@ fn add_then_cancel_leaves_nothing() -> Outcome {
         )?;
         apply_pending(TRACK, &mut world, AMPLE, &service)?;
         for _ in 0..passages {
-            while service.kept.running() {
-                std::thread::sleep(POLL);
-            }
+            assert!(
+                wait_until(|| !service.kept.running()),
+                "the job of the background ends"
+            );
             for work in service.take_back() {
                 deposit(&mut world, work)?;
             }
@@ -1781,15 +1782,9 @@ static HOLD: &[MigrationStep] = &[MigrationStep {
     fixture: ("", ""),
 }];
 
-/// Waits until `done` holds, at most `PASSAGES_MOST` looks.
-fn wait_until(done: impl Fn() -> bool) -> bool {
-    for _ in 0..PASSAGES_MOST {
-        if done() {
-            return true;
-        }
-        std::thread::sleep(POLL);
-    }
-    done()
+/// Waits until `done` holds, at most the bound of a wait of a test.
+fn wait_until(mut done: impl FnMut() -> bool) -> bool {
+    t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, POLL, &mut done)
 }
 
 #[test]

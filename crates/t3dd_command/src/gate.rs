@@ -174,8 +174,8 @@ enum Checked {
     Joined(InvocationId),
 }
 
-/// The main track: the one that accepts the global commands.
-pub const MAIN_TRACK: TrackId = TrackId::from_raw(0);
+/// The main track: the one that accepts the global commands (`TrackId::MAIN`).
+pub const MAIN_TRACK: TrackId = TrackId::MAIN;
 
 /// Fixed (format): the longest key of request, in bytes, on every route. A field of the
 /// format a client makes without reading the settings of its host: a bound that changed from

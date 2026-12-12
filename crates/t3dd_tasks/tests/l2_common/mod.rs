@@ -12,9 +12,9 @@ use std::sync::{Arc, mpsc};
 // Whole: each program takes only the machines it needs.
 pub use machine::*;
 
-/// The bound of time of one step of a test — a wait that came, a cycle done: past it without
-/// a step, the test fails instead of hanging.
-pub const LIMIT: Duration = Duration::from_secs(60);
+/// The bound of time of one step of a test — a wait that came, a cycle done —, the bound of a
+/// wait of the tests of every crate: past it without a step, the test fails instead of hanging.
+pub const LIMIT: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 thread_local! {
     /// The steps the test of this thread made, read by the watch of `within`.

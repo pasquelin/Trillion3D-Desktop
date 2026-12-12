@@ -9,6 +9,7 @@ use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
+use t3dd_base::test_support::TEST_TRACK;
 
 use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
 use t3dd_frame::commands::StatusBoard;
@@ -394,7 +395,7 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
 /// of that stage which takes only its newest, point 31) allocates nothing.
 #[test]
 fn ring_passages_allocate_nothing() {
-    let mut ring = match FrameRing::new(TrackId::from_raw(0), 4, 16, RingOrder::new(2, 1)) {
+    let mut ring = match FrameRing::new(TEST_TRACK, 4, 16, RingOrder::new(2, 1)) {
         Ok(ring) => ring,
         Err(error) => panic!("a ring of 4 slots: {error}"),
     };

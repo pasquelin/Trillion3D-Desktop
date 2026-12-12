@@ -248,12 +248,12 @@ impl World {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
+    use t3dd_base::{HostKind, TrackId};
     use t3dd_reflect::Reflect;
-    use t3dd_settings::test_support::{file_origin, file_with_values};
+    use t3dd_settings::test_support::{file_origin, file_with_values, registry_of_sets};
     use t3dd_settings::{
-        Address, CombinationError, EntryValue, FieldIndex, FileLayer, PublishTarget, SettingRef,
-        SettingSetValue, SettingTarget, SettingValue, Settings, SettingsBatch, SettingsBuilder,
+        Address, CombinationError, EntryValue, FactSet, FieldIndex, FileLayer, PublishTarget,
+        SettingRef, SettingSetValue, SettingTarget, SettingValue, Settings, SettingsBatch,
         SettingsEntry, SettingsRegistry, Source, SourceSnapshot, TrackName, VersionOut,
         WriteRequest, prepare_source,
     };
@@ -342,11 +342,16 @@ mod tests {
     fn born_with(
         scene: &[(&str, SettingValue)],
     ) -> Outcome<(SettingsRegistry, TrackId, PublishedCopies)> {
-        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        builder.add_set(ModuleName("probe"), FirstSettings::DECL)?;
-        builder.add_set(ModuleName("probe"), SecondSettings::DECL)?;
-        let (mut registry, _) = builder.freeze()?;
-        let track = TrackId::from_raw(0);
+        let mut registry = registry_of_sets(
+            HostKind::Game,
+            &[
+                ("probe", FirstSettings::DECL),
+                ("probe", SecondSettings::DECL),
+            ],
+            FactSet::new(),
+            None,
+        )?;
+        let track = t3dd_base::test_support::TEST_TRACK;
         let parsed = file_with_values(
             registry.decl_index(),
             file_origin(FileLayer::Scene(track), "scenes/probe.toml"),
