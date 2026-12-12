@@ -216,9 +216,9 @@ pub struct CallSite<'a> {
     /// The caller of a job this call starts, drawn on the caller's thread and kept when the
     /// call goes on as a job (`files_in_job`): the job answers the caller then. A case lent
     /// by whoever runs the call (the job's own envelope, in a job), never moved out of it:
-    /// what a resume takes (the mark of its point, its place reserved, its folder adopted)
-    /// stays there through a panic of the command resumed, for the end of the job to give
-    /// back. `None` where nothing lends one (a batch, a boundary).
+    /// what a resume takes (the mark of its point, its folder adopted) stays there through a
+    /// panic, for the end of the job to give back; its one place is the job's own, given back
+    /// at its end. `None` where nothing lends one (a batch, a boundary).
     pub(crate) spawned: Option<&'a mut Option<crate::envelope::SpawnedCall>>,
     /// Whether the call is a dry run: read by the preparation of a prepared command, its job
     /// and the end applied at the boundary, which change nothing then.
