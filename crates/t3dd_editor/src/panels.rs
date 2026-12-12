@@ -908,8 +908,7 @@ pub(crate) fn quality(
             return;
         }
     }
-    scroll.end_seen = lines.ended();
-    paint.inputs.scroll_ends[lines.panel.index()] = lines.end_lines(scroll.offset);
+    lines.finish(scroll, &mut paint.inputs.scroll_ends);
 }
 
 /// Writes in `out` what the field of the mode of the resolution reads: the mode chosen and its
@@ -1929,25 +1928,27 @@ pub(crate) fn form_laid(
 
 /// Plays `event` on the form of place `place` noted at `rect`, its fields named in `language`:
 /// what is typed or dragged stays in the form, which the layer shows again. Nothing is sent: the
-/// button that would send the generation is greyed.
+/// button that would send the generation is greyed. Whether a value of the form moved, was made
+/// final or was given back: only then is there anything to keep ([`form_to_keep`]).
 pub(crate) fn give_form(
     inputs: &mut crate::ui::Inputs,
     text: &t3dd_controls::text::Text,
     (place, language): (u8, Language),
     (event, rect): (t3dd_controls::widgets::Event<'_>, Rect),
-) {
+) -> bool {
     let (fields, count, offset) = form_laid(inputs, place, language);
     let crate::ui::Inputs { forms, look, .. } = inputs;
-    if let Some(form) = forms.get_mut(usize::from(place)) {
-        let _ = form.event_form(event, (text, look), (rect, offset), &fields[..count]);
-    }
+    forms.get_mut(usize::from(place)).is_some_and(|form| {
+        form.event_form(event, (text, look), (rect, offset), &fields[..count])
+            != t3dd_controls::widgets::FormIntent::None
+    })
 }
 
 /// The fields of the form of place `place` whose value is final and differs from what `kept`
 /// holds for them (their default when it holds nothing), each by its name and its words, for
 /// `editor.field.set`: whatever ended an edit (Tab, Enter, a press on another control that acts
 /// at once, Escape), the value the form holds once it is no longer given is kept. The field still
-/// being given is left (`Form::editing`). Read after each event the form takes.
+/// being given is left (`Form::editing`). Read after each event the form takes that moved it.
 pub(crate) fn form_to_keep(
     inputs: &crate::ui::Inputs,
     place: u8,
@@ -2240,8 +2241,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scrol
             );
         }
     }
-    scroll.end_seen = lines.ended();
-    paint.inputs.scroll_ends[lines.panel.index()] = lines.end_lines(scroll.offset);
+    lines.finish(scroll, &mut paint.inputs.scroll_ends);
     // The button that generates fills the foot, as the web editor's.
     let words = paint.word(Label::Generate);
     let button = Rect {
@@ -2261,9 +2261,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scrol
 }
 
 /// `offset`, the pixels `count` tiles `side` large laid in `rect` are scrolled down, kept within
-/// `offset`, the pixels `count` tiles `side` large laid in `rect` are scrolled down, kept within
-/// their end (`scroll::bounded`: no further than the last line of tiles shows at the foot of
-/// `rect`), and that end, in lines of the wheel for `place` among the places that scroll.
+/// their end (no further than the last line of tiles shows at the foot of `rect`), and that end, in lines of the wheel for `place` among the places that scroll.
 fn tiles_within(
     paint: &mut Paint<'_>,
     (rect, side): (Rect, i64),
@@ -2284,9 +2282,9 @@ fn tiles_within(
     });
     let most = content.saturating_sub(rect.h).max(0);
     if let Some(end) = paint.inputs.scroll_ends.get_mut(place) {
-        *end = most as f32 / look.control.max(1) as f32;
+        *end = crate::session::pixels_to_lines(most, look.control);
     }
-    t3dd_controls::widgets::scroll_bounded(offset, content, rect.h)
+    offset.clamp(0, most)
 }
 
 /// The place among the places that scroll of the library shown at `place`.
@@ -2429,8 +2427,7 @@ pub(crate) fn game_setup(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scrol
         lines.asset(paint, Label::SetupInterface, ASSET_SCENE_INTERFACE);
         lines.asset(paint, Label::SetupControls, ASSET_SCENE_CONTROLS);
     }
-    scroll.end_seen = lines.ended();
-    paint.inputs.scroll_ends[lines.panel.index()] = lines.end_lines(scroll.offset);
+    lines.finish(scroll, &mut paint.inputs.scroll_ends);
 }
 
 /// The section of the panel of the game setup that names the sequence the game starts with: after
@@ -3627,9 +3624,7 @@ pub(crate) fn properties(
                 _ => {}
             }
         }
-        texts.scroll.end_seen = lines.ended();
-        paint.inputs.scroll_ends[lines.panel.index()] = lines.end_lines(texts.scroll.offset);
-        paint.inputs.scroll_ends[lines.panel.index()] = lines.end_lines(texts.scroll.offset);
+        lines.finish(&mut texts.scroll, &mut paint.inputs.scroll_ends);
         return;
     };
     let [name, hex] = &mut texts.values;
@@ -3696,8 +3691,7 @@ pub(crate) fn properties(
             }
         }
     }
-    texts.scroll.end_seen = lines.ended();
-    paint.inputs.scroll_ends[lines.panel.index()] = lines.end_lines(texts.scroll.offset);
+    lines.finish(&mut texts.scroll, &mut paint.inputs.scroll_ends);
 }
 
 /// Fixed (structure): the places of the vectors of the entity chosen in
@@ -3854,19 +3848,17 @@ impl Lines<'_> {
         fits
     }
 
-    /// Whether every line shown so far fitted: the end of the lines laid is in view.
-    fn ended(&self) -> bool {
-        !self.cut
-    }
-
-    /// The most lines of the wheel its panel scrolls down to, scrolled `offset` pixels now: its
-    /// last line at the foot of its area, when it was laid whole; else no end known.
-    fn end_lines(&self, offset: i64) -> f32 {
-        if self.cut {
-            return f32::INFINITY;
-        }
-        let past = (self.y - self.area.bottom()).max(0);
-        (offset + past).max(0) as f32 / self.control.max(1) as f32
+    /// The lines laid, ended: `scroll` says whether their end was in view, and `ends`, for its
+    /// panel, the most lines of the wheel it scrolls down to (its last line at the foot of its
+    /// area, when it was laid whole; else no end known). Every panel that scrolls ends this way.
+    fn finish(&self, scroll: &mut Scroll, ends: &mut [f32; crate::session::SCROLL_PLACES]) {
+        scroll.end_seen = !self.cut;
+        ends[self.panel.index()] = if self.cut {
+            f32::INFINITY
+        } else {
+            let past = (self.y - self.area.bottom()).max(0);
+            crate::session::pixels_to_lines(scroll.offset + past, self.control)
+        };
     }
 
     /// The width of a line of property: the room of a section.

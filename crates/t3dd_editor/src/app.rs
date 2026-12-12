@@ -1672,9 +1672,6 @@ impl Running {
     /// there), never one call per move (docs/design/editeur.md §6). At each image, before its
     /// boundary, and before the gesture ends.
     fn play_gesture_moves(&mut self) {
-        // How far each place scrolls, as last drawn: what the scrolls below and the commands of
-        // the boundary keep a place within.
-        self.session.editor.scroll_ends = self.inputs.scroll_ends;
         // The size a handle between the zones was dragged to: one call an image, the last.
         if let Some((edge, size)) = self.sash_to.take() {
             self.call_step(Action::LayoutSize(edge, size), Source::Mouse);
@@ -1689,7 +1686,8 @@ impl Running {
         for place in 0..crate::session::SCROLL_PLACES {
             let lines = std::mem::take(&mut self.scroll_to[place]);
             if lines != 0.0 {
-                let end = self.session.editor.scroll_ends[place];
+                // How far the place scrolls, as last drawn; the boundary hands it to the commands.
+                let end = self.inputs.scroll_ends[place];
                 self.scroll_seen[place] =
                     crate::session::scrolled(self.scroll_seen[place], lines, end);
                 self.show_scroll(place, self.scroll_seen[place]);
@@ -3150,7 +3148,7 @@ impl Running {
     /// high): the one rule after a gesture and after a command. The log and the history read what
     /// is kept when they are painted.
     fn show_scroll(&mut self, place: usize, lines: f32) {
-        let offset = (f64::from(lines) * self.inputs.look.control as f64).round() as i64;
+        let offset = crate::session::lines_to_pixels(lines, self.inputs.look.control);
         let panel = match place {
             crate::session::FOLDERS_SCROLL => {
                 self.inputs.folders.scroll_to(offset);
@@ -3335,8 +3333,10 @@ impl Running {
         // documents folded or not, how far its tiles scroll.
         let kept = self.session.editor.kept();
         let recent_folded = folds.open_at(panels::WELCOME_FOLDS, 0) == Some(false);
-        let lines = f64::from(kept.scrolls[crate::session::WELCOME_SCROLL]);
-        let offset = (lines * self.inputs.look.control as f64).round() as i64;
+        let offset = crate::session::lines_to_pixels(
+            kept.scrolls[crate::session::WELCOME_SCROLL],
+            self.inputs.look.control,
+        );
         if self
             .inputs
             .documents
@@ -6318,17 +6318,20 @@ impl Running {
                 return used;
             }
             Hit::Form(place) => {
-                panels::give_form(
+                let moved = panels::give_form(
                     &mut self.inputs,
                     &self.text,
                     (place, self.language),
                     (event, rect),
                 );
                 // Every value final that differs from what is kept, by its command, whatever
-                // ended its edit.
-                let kept = &self.session.editor.kept().fields.forms;
-                for (field, words) in panels::form_to_keep(&self.inputs, place, kept) {
-                    self.set_field(field, words, None);
+                // ended its edit: read only when the event moved the form, so that a pointer
+                // that only passes sends nothing again before the boundary.
+                if moved {
+                    let kept = &self.session.editor.kept().fields.forms;
+                    for (field, words) in panels::form_to_keep(&self.inputs, place, kept) {
+                        self.set_field(field, words, None);
+                    }
                 }
                 self.stale_hit(focus);
                 return true;
@@ -12783,13 +12786,9 @@ fn restore_shortcuts(
 ) {
     let named = ("the shortcuts", Label::ShortcutsUnread);
     let (log, language) = log;
-    let mut numbered = false;
-    let Some((kept, left_out)) = read_kept(
+    let Some((kept, left_out, numbered)) = read_kept(
         path,
-        |text| {
-            numbered = command::Shortcuts::numbered(text);
-            command::Shortcuts::read(text, boost)
-        },
+        |text| command::Shortcuts::read(text, boost),
         named,
         (&mut *log, language),
         events,
@@ -12938,10 +12937,6 @@ mod tests {
     use super::*;
     use t3dd_controls::widgets::test_kit::canvas as test_canvas;
 
-    /// A line of the settings named before the schema of the host came is gone to later: while
-    /// the schema has not come, and once it came while the window has not made its lines of it
-    /// (the window follows what is asked after it made them); found, or not there once the lines
-    /// are made, it is gone to no more.
     /// A search of the window of settings typed over another of the same length is kept: the
     /// words are compared, not their length; a page chosen is kept by its name; nothing moved,
     /// nothing asked.
@@ -12965,6 +12960,10 @@ mod tests {
         assert!(settings_asked((general, general), ("fog", "fog")).is_none());
     }
 
+    /// A line of the settings named before the schema of the host came is gone to later: while
+    /// the schema has not come, and once it came while the window has not made its lines of it
+    /// (the window follows what is asked after it made them); found, or not there once the lines
+    /// are made, it is gone to no more.
     #[test]
     fn a_line_named_before_the_schema_is_gone_to_once_its_lines_are_made() {
         assert!(goes_to_later(false, (true, false)), "the schema not come");

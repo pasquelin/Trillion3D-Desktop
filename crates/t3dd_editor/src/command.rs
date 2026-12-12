@@ -1988,16 +1988,27 @@ pub mod commands {
         }
     }
 
-    /// The entity `args` holds an axis for, none without one.
-    fn field_entity(args: &FieldArgs) -> Result<Option<EntityHandle>, CommandError> {
-        (args.entity_generation != 0)
+    /// The entity `args` holds an axis for, none without one: refused (`editor.gone`) when it is
+    /// not in the world of `swarm`, the one check of the call and of its plan (none where the
+    /// world is not lent).
+    fn field_entity(
+        args: &FieldArgs,
+        swarm: Option<&crate::swarm::Swarm>,
+    ) -> Result<Option<EntityHandle>, CommandError> {
+        let entity = (args.entity_generation != 0)
             .then(|| {
                 handle(&EntityArgs {
                     index: args.entity_index,
                     generation: args.entity_generation,
                 })
             })
-            .transpose()
+            .transpose()?;
+        if let (Some(entity), Some(swarm)) = (entity, swarm)
+            && !swarm.holds(entity)
+        {
+            return Err(entity_gone());
+        }
+        Ok(entity)
     }
 
     /// Writes the value `args` gives its field into `fields`, which change only when it is
@@ -2051,11 +2062,8 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        let entity = field_entity(args)?;
         // An axis is held for an entity that is there.
-        if let Some(entity) = entity {
-            session.swarm.read(entity).ok_or_else(entity_gone)?;
-        }
+        let entity = field_entity(args, Some(&session.swarm))?;
         // The values change only when the value is taken: written in place.
         field_written(&mut session.editor.kept_mut(writ()).fields, args, entity)?;
         Ok(NoResult::default())
@@ -2064,16 +2072,11 @@ pub mod commands {
     fn field_set_plan(args: &FieldArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         // Judged as the call judges: the entity an axis is held for, then the field and its
         // value, against what is kept (where the world is lent), else the values of the opening.
-        let entity = field_entity(args)?;
-        let mut fields = match observed(ctx) {
-            Some(session) => {
-                if entity.is_some_and(|entity| !session.swarm.holds(entity)) {
-                    return Err(entity_gone());
-                }
-                session.editor.kept().fields.clone()
-            }
-            None => crate::panels::FieldValues::opening(),
-        };
+        let session = observed(ctx);
+        let entity = field_entity(args, session.map(|session| &session.swarm))?;
+        let mut fields = session.map_or_else(crate::panels::FieldValues::opening, |session| {
+            session.editor.kept().fields.clone()
+        });
         field_written(&mut fields, args, entity)?;
         Ok(plan_of(format!(
             "the field {field} takes {value}",
@@ -2114,12 +2117,12 @@ pub mod commands {
     ) -> Result<NoResult, CommandError> {
         let folder = project_folder(args)?.to_owned();
         let session = session(ctx)?;
-        let most =
-            usize::try_from(session.settings.editor().recent_projects_most).unwrap_or(usize::MAX);
         let kept = session.editor.kept_mut(writ());
         if args.opened {
             // Read: among the projects opened, the most recent first, the oldest forgotten past
             // `editor.recent_projects_most`.
+            let most = usize::try_from(session.settings.editor().recent_projects_most)
+                .unwrap_or(usize::MAX);
             kept.recent_projects.retain(|known| *known != folder);
             kept.recent_projects.insert(0, folder);
             kept.recent_projects.truncate(most);
@@ -3758,14 +3761,6 @@ const SHORTCUTS_HEAD: &str = "trillion3d-editor-shortcuts 2";
 /// number on the page of the shortcuts: still read, so that no shortcut a person gave is lost.
 const SHORTCUTS_HEAD_NUMBERED: &str = "trillion3d-editor-shortcuts 1";
 
-impl Shortcuts {
-    /// Whether the file of the shortcuts `text` is of the version before, which named an action
-    /// by its number and gave a way of the flight the sign its key typed.
-    pub(crate) fn numbered(text: &str) -> bool {
-        text.lines().next() == Some(SHORTCUTS_HEAD_NUMBERED)
-    }
-}
-
 /// The name of the file of the shortcuts, beside that of the layout, in the folder of the
 /// person's preferences of the program: they follow the person in every project.
 pub(crate) const SHORTCUTS_FILE: &str = "shortcuts.txt";
@@ -3887,12 +3882,14 @@ impl Shortcuts {
     /// ([`may_hold`]: the flight holds a key alone), is left out, the place keeping its keys by
     /// default. With what was left out, each combination, the action that loses it and why
     /// ([`Label::ShortcutLeftOut`], or [`Label::ShortcutKeyAlone`] for the flight), for the log to
-    /// say. Or what is wrong with the file: a head of another version, an action or a place
-    /// unknown, keys no press makes. Nothing is half read.
+    /// say; and whether the file is of the version before, which named an action by its number
+    /// and gave a way of the flight the sign its key typed. Or what is wrong with the file: a head
+    /// of another version, an action or a place unknown, keys no press makes. Nothing is half
+    /// read.
     pub(crate) fn read(
         text: &str,
         boost: crate::settings::BoostKey,
-    ) -> Result<(Self, Vec<LeftOut>), String> {
+    ) -> Result<(Self, Vec<LeftOut>, bool), String> {
         let mut lines = text.lines();
         // The version before named an action by its number, which never changed.
         let numbered = match lines.next() {
@@ -3957,7 +3954,7 @@ impl Shortcuts {
             }
             shortcuts.write_words(rank);
         }
-        Ok((shortcuts, left_out))
+        Ok((shortcuts, left_out, numbered))
     }
 
     /// The words a menu or a tooltip writes beside `action`: its first combination, if a key
@@ -8090,7 +8087,7 @@ mod capture_tests {
         ));
         assert!(shortcuts.set(Action::TogglePause, 0, Held::Given(None)));
         let words = shortcuts.written();
-        let (read, _) = match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
+        let (read, _, _) = match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
             Ok(read) => read,
             Err(why) => panic!("{why}: {words}"),
         };
@@ -8129,7 +8126,7 @@ mod capture_tests {
         // Written by the version before, which named an action by its number.
         let head = super::SHORTCUTS_HEAD_NUMBERED;
         let words = format!("{head}\nplace {pause} 0 R\nplace {undo} 1 G\n");
-        let (read, left_out) = match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
+        let (read, left_out, _) = match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
             Ok(read) => read,
             Err(why) => panic!("{why}: {words}"),
         };
@@ -8175,7 +8172,7 @@ mod capture_tests {
             "taken from it"
         );
         let words = shortcuts.written();
-        let (read, left_out) = match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
+        let (read, left_out, _) = match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
             Ok(read) => read,
             Err(why) => panic!("{why}: {words}"),
         };
@@ -8201,7 +8198,7 @@ mod capture_tests {
             name(rank),
             name(left_rank)
         );
-        let (read, left_out) = match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
+        let (read, left_out, _) = match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
             Ok(read) => read,
             Err(why) => panic!("{why}: {words}"),
         };

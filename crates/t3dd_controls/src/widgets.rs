@@ -199,7 +199,7 @@ pub use property::{
 pub use rail_drag::RailDrag;
 pub use rename::{NameEdit, NameIntent};
 pub use sash::{Sash, SashAxis, SashSpec};
-pub use scroll::{ScrollBar, ScrollShown, bounded as scroll_bounded};
+pub use scroll::{ScrollBar, ScrollShown};
 pub use section::{FoldShown, SectionHead, SectionSpec};
 pub use select::Select;
 pub use setting::SettingLine;

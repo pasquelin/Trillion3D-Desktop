@@ -456,6 +456,17 @@ pub(crate) fn scrolled(at: f32, lines: f32, end: f32) -> f32 {
     (at - lines).clamp(0.0, end.max(0.0))
 }
 
+/// `pixels` scrolled, in lines of the wheel (a line, a `control` high): the one conversion from
+/// what is laid to what is kept ([`lines_to_pixels`] is its inverse).
+pub(crate) fn pixels_to_lines(pixels: i64, control: i64) -> f32 {
+    pixels.max(0) as f32 / control.max(1) as f32
+}
+
+/// `lines` of the wheel kept, in pixels scrolled (a line, a `control` high), to the nearest.
+pub(crate) fn lines_to_pixels(lines: f32, control: i64) -> i64 {
+    (f64::from(lines) * control as f64).round() as i64
+}
+
 /// Fixed (structure): the place of the column of the folders of the file browser among the places
 /// that scroll.
 pub(crate) const FOLDERS_SCROLL: usize = PANEL_COUNT;
@@ -548,13 +559,14 @@ impl Editor {
     /// What the editor keeps, to write: only in the application of a command, which alone makes
     /// a [`crate::command::Writ`].
     pub(crate) fn kept_mut(&mut self, _writ: crate::command::Writ) -> &mut Kept {
-        self.written();
-        &mut self.kept
+        self.write()
     }
 
-    /// Counts a write of what is kept: **the one place** every write passes through.
-    fn written(&mut self) {
+    /// What is kept, to write, the write counted: **the one way** every write after the opening
+    /// passes through; no method writes `self.kept` but by it.
+    fn write(&mut self) -> &mut Kept {
         self.version = self.version.wrapping_add(1);
+        &mut self.kept
     }
 
     /// How many times what is kept was written: what follows it reads it again only when this
@@ -579,8 +591,8 @@ impl Editor {
     /// over (`renamed`, none for one no longer there): the same entity stays chosen, nothing the
     /// person kept changes, so no command plays it.
     pub(crate) fn carry_chosen(&mut self, renamed: impl Fn(EntityHandle) -> Option<EntityHandle>) {
-        self.written();
-        self.kept.chosen = self.kept.chosen.and_then(renamed);
+        let kept = self.write();
+        kept.chosen = kept.chosen.and_then(renamed);
     }
 
     /// Whether `panel` is open.
@@ -601,8 +613,7 @@ impl Editor {
         let in_zone = |editor: &Self, panel: PanelId| {
             editor.open(panel) && editor.kept.layout.window(panel).is_none()
         };
-        self.written();
-        match self.kept.hidden.take() {
+        match self.write().hidden.take() {
             Some(hidden) => {
                 for panel in PanelId::ALL {
                     if in_zone(self, panel) {
@@ -622,7 +633,7 @@ impl Editor {
                         self.set_open(writ, panel, false);
                     }
                 }
-                self.kept.hidden = Some(hidden);
+                self.write().hidden = Some(hidden);
             }
         }
     }
@@ -654,10 +665,10 @@ impl Editor {
     /// Every panel back where it lay at the opening, open as it was then; none hidden. In the
     /// application of a command alone (`writ`).
     pub(crate) fn reset_layout(&mut self, _writ: crate::command::Writ) {
-        self.written();
-        self.kept.layout = crate::layout::Layout::opening();
-        self.kept.panels = OPENING_PANELS;
-        self.kept.hidden = None;
+        let kept = self.write();
+        kept.layout = crate::layout::Layout::opening();
+        kept.panels = OPENING_PANELS;
+        kept.hidden = None;
         self.focused = None;
     }
 
@@ -681,8 +692,7 @@ impl Editor {
     /// it go. A panel in a window of its own stays open there; closed, it comes back to its
     /// place on its rail, closed. In the application of a command alone (`writ`).
     pub(crate) fn set_open(&mut self, _writ: crate::command::Writ, panel: PanelId, open: bool) {
-        self.written();
-        let kept = &mut self.kept;
+        let kept = self.write();
         if kept.layout.window(panel).is_some() {
             if open {
                 kept.panels[panel.index()] = true;

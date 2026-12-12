@@ -232,7 +232,6 @@ impl Documents {
     /// nothing allocated; the welcome back on the scenes when the last document closed. Whether
     /// what is shown changed.
     pub(crate) fn follow(&mut self, kept: &DocumentsKept, welcome: (bool, i64)) -> bool {
-        let (recent_folded, offset) = welcome;
         let mut moved = (self.start.recent_folded, self.start.offset) != welcome;
         if self.kept != *kept {
             let emptied = !self.kept.open.is_empty() && kept.open.is_empty();
@@ -244,7 +243,7 @@ impl Documents {
         }
         // What is kept of the welcome, kept across a centre emptied: its recent documents folded
         // or not, how far its tiles scroll.
-        (self.start.recent_folded, self.start.offset) = (recent_folded, offset);
+        (self.start.recent_folded, self.start.offset) = welcome;
         moved
     }
 
