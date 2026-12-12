@@ -3305,16 +3305,16 @@ impl Running {
             self.inputs.shelves.set_folded(palette);
             self.stale_panel(PanelId::Palette);
         }
+        // The documents, and what is kept of the welcome across a centre emptied: its recent
+        // documents folded or not, how far its tiles scroll.
+        let kept = self.session.editor.kept();
         let recent_folded = folds.open_at(panels::WELCOME_FOLDS, 0) == Some(false);
-        let start = &mut self.inputs.documents.start;
-        if start.recent_folded != recent_folded {
-            start.recent_folded = recent_folded;
-            self.layer_stale = true;
-        }
+        let lines = f64::from(kept.scrolls[crate::session::WELCOME_SCROLL]);
+        let offset = (lines * self.inputs.look.control as f64).round() as i64;
         if self
             .inputs
             .documents
-            .follow(&self.session.editor.kept().documents)
+            .follow(&kept.documents, (recent_folded, offset))
         {
             self.layer_stale = true;
             self.woken = true;

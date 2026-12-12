@@ -237,18 +237,23 @@ impl Documents {
     /// Shows the documents `kept` (after a boundary): copied into the room made at the start,
     /// nothing allocated; the welcome back on the scenes when the last document closed. Whether
     /// what is shown changed.
-    pub(crate) fn follow(&mut self, kept: &DocumentsKept) -> bool {
-        if (self.chosen, &self.open, &self.recent) == (kept.chosen, &kept.open, &kept.recent) {
-            return false;
+    pub(crate) fn follow(&mut self, kept: &DocumentsKept, welcome: (bool, i64)) -> bool {
+        let (recent_folded, offset) = welcome;
+        let mut moved = (self.start.recent_folded, self.start.offset) != welcome;
+        if (self.chosen, &self.open, &self.recent) != (kept.chosen, &kept.open, &kept.recent) {
+            let emptied = !self.open.is_empty() && kept.open.is_empty();
+            self.open.clone_from(&kept.open);
+            self.recent.clone_from(&kept.recent);
+            self.chosen = kept.chosen;
+            if emptied {
+                self.start = LibraryView::scenes();
+            }
+            moved = true;
         }
-        let emptied = !self.open.is_empty() && kept.open.is_empty();
-        self.open.clone_from(&kept.open);
-        self.recent.clone_from(&kept.recent);
-        self.chosen = kept.chosen;
-        if emptied {
-            self.start = LibraryView::scenes();
-        }
-        true
+        // What is kept of the welcome, kept across a centre emptied: its recent documents folded
+        // or not, how far its tiles scroll.
+        (self.start.recent_folded, self.start.offset) = (recent_folded, offset);
+        moved
     }
 
     /// The tabs of the documents open, the first `count` of them. No allocation.
@@ -364,14 +369,14 @@ impl Documents {
     pub(crate) fn open_document(&mut self, document: usize) {
         let mut kept = self.as_kept();
         kept.open_document(document);
-        self.follow(&kept);
+        self.follow(&kept, (self.start.recent_folded, self.start.offset));
     }
 
     /// The tab `tab` closed by its command, and shown.
     pub(crate) fn close(&mut self, tab: usize) {
         let mut kept = self.as_kept();
         kept.close(tab);
-        self.follow(&kept);
+        self.follow(&kept, (self.start.recent_folded, self.start.offset));
     }
 }
 
@@ -1003,12 +1008,27 @@ mod tests {
         assert_eq!(press(&mut documents), DocumentAsk::Choose(0));
         let mut kept = documents.as_kept();
         assert!(kept.choose(0));
-        assert!(documents.follow(&kept));
+        assert!(documents.follow(&kept, (false, 0)));
         assert!(documents.scene_shown());
         // The menu of the overflow chooses the other tab, as `event_surface` asks it.
         assert!(kept.choose(1));
-        assert!(documents.follow(&kept));
+        assert!(documents.follow(&kept, (false, 0)));
         assert_eq!(press(&mut documents), DocumentAsk::Choose(0));
+    }
+
+    /// The last tab closed, the welcome starts afresh on the scenes but keeps what is kept of it:
+    /// its recent documents folded, how far its tiles scroll.
+    #[test]
+    fn the_welcome_left_by_the_last_tab_keeps_its_folds_and_its_scroll() {
+        let mut documents = Documents::new();
+        let mut kept = documents.as_kept();
+        assert!(kept.close(0));
+        assert!(documents.follow(&kept, (true, 120)));
+        assert_eq!(documents.shown(), None, "the welcome");
+        let start = documents.start;
+        assert_eq!((start.recent_folded, start.offset), (true, 120));
+        assert_eq!(start.kind, LibraryView::scenes().kind, "on the scenes");
+        assert!(!documents.follow(&kept, (true, 120)), "nothing moved");
     }
 
     #[test]
