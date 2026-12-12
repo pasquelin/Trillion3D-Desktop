@@ -3035,7 +3035,7 @@ impl FrameConductor {
         while !self.stop.load(Ordering::Acquire) {
             let now = self.clock.now();
             let report = self.cycle(scheduler, services, now)?;
-            self.sleep(scheduler, report.deadline)?;
+            self.sleep(scheduler, services, report.deadline)?;
         }
         Ok(())
     }
@@ -3056,7 +3056,7 @@ impl FrameConductor {
             let now = self.clock.now();
             self.take_back(scheduler, services, now);
             if self.in_flight > 0 {
-                self.sleep(scheduler, None)?;
+                self.sleep(scheduler, services, None)?;
             }
         }
         Ok(())
@@ -3240,10 +3240,19 @@ impl FrameConductor {
     /// waited workers of the service take it (`ordonnanceur.md` amendment 51), and nothing
     /// blocks an image.
     ///
+    /// Last, the facade is told the wait (`ServiceSource::before_wait`): what it wants by then —
+    /// the events a task it played on this thread emitted, which woke nobody — ends the wait
+    /// earlier, or, due already, skips it; told again once the wait ended (`after_wait`).
+    ///
     /// # Errors
     ///
     /// The play of its lots refused (`play_alone`).
-    fn sleep(&mut self, scheduler: &Scheduler, deadline: Option<Nanos>) -> Result<(), FrameError> {
+    fn sleep(
+        &mut self,
+        scheduler: &Scheduler,
+        services: &mut dyn ServiceSource,
+        deadline: Option<Nanos>,
+    ) -> Result<(), FrameError> {
         let (wanted, until) = self.wakes_awaited(deadline);
         for port in self.ports() {
             port.set_wake_on_return(wanted);
@@ -3284,11 +3293,23 @@ impl FrameConductor {
             self.status.sleeps_skipped += 1;
             return Ok(());
         }
+        // Told after every other look: the facade looks at its own work once more, after it
+        // said the wait to who may wake it, so that what came meanwhile is never missed.
+        let a_return_wakes = wanted != LotKinds::NONE && self.in_flight > 0;
+        if let Some(facade_due) = services.before_wait(until, a_return_wakes) {
+            if facade_due <= self.clock.now() {
+                services.after_wait();
+                self.status.sleeps_skipped += 1;
+                return Ok(());
+            }
+            until = earlier(until, facade_due);
+        }
         self.status.waits += 1;
         match self.waiter.wait_until(until) {
             WakeCause::Deadline => self.status.wakes_at_deadline += 1,
             WakeCause::Woken => self.status.wakes_woken += 1,
         }
+        services.after_wait();
         Ok(())
     }
 
@@ -3648,16 +3669,19 @@ impl FrameConductor {
             let image = self.next_shown();
             self.mark(PacingMarker::SimStart, image);
         }
+        // Where the conductor decides to sleep, once every lot of the cycle left: the facade's
+        // work that asks no lot, and the instant it wants the next cycle by.
+        let facade_due = services.at_cycle_end(now);
         // What the owner's loop sleeps until, and what the board says; an image a host asks for
         // (`run_one_image`) sleeps by none: without a board, it is not computed.
         report.deadline = if forced.is_none() || self.status_board.is_some() {
-            let deadline = self.deadline(now, paced);
+            let mut deadline = self.deadline(now, paced);
             // The stop of the host held back by calls stuck before it: the loop sleeps until its
             // due at the latest; past, its lot is asked by its mark.
-            match self.main_stop_due() {
-                Some(due) => earlier(deadline, due.max(now)),
-                None => deadline,
+            for due in [self.main_stop_due(), facade_due].into_iter().flatten() {
+                deadline = earlier(deadline, due.max(now));
             }
+            deadline
         } else {
             None
         };

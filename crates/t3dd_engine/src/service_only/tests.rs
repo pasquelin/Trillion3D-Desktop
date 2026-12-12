@@ -708,12 +708,12 @@ fn emitted_without_rest(
 
 /// An emitter faster than a pass of the sorter — it emits without ever sleeping, as a job that
 /// tells its progress at each turn of a loop — never keeps the loop at work: its passes at rest
-/// are at least `engine.service_only.event_sort_interval_us` apart, so that they stay within
+/// are at least `event.sort_interval_us` apart, so that they stay within
 /// the time it ran over that interval, plus the first and one for the end. Fault posed: no
 /// interval → a pass as soon as the one before ends: 147 passes in 300 ms, seen.
 #[test]
 fn an_emitter_faster_than_a_pass_keeps_its_passes_an_interval_apart() {
-    let interval = format!("--set=engine.service_only.event_sort_interval_us={SORT_INTERVAL_US}");
+    let interval = format!("--set=event.sort_interval_us={SORT_INTERVAL_US}");
     let mut test = host(&[&interval]);
     let watch = watched(&test, "job.progress");
     let commands = Arc::clone(test.host.commands());
