@@ -740,6 +740,9 @@ fn table_like(node: Node<'_>) -> Option<&dyn TableLike> {
     }
 }
 
+/// Fixed (format): the keys of the path of a profile's table: `[profiles.<selector>.<name>]`.
+const PROFILE_PATH: usize = 3;
+
 /// Fixed (format): the deepest value of a setting, and the tables around it in a file: a limit
 /// (`{ min = …, max = … }`) holds a value one table deeper.
 const LIMIT_DEPTH: usize = 1;
@@ -1033,7 +1036,7 @@ impl ProfileTables {
         index: &'t DeclIndex,
         selector: SettingKey,
         name: &'t NameKey,
-    ) -> [&'t str; 3] {
+    ) -> [&'t str; PROFILE_PATH] {
         let key = self
             .kept
             .iter()
