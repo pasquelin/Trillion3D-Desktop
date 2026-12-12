@@ -50,8 +50,8 @@ pub use containers::{KeyedSetting, SettingList};
 pub use decl::{
     BoundTexts, CombinationError, DefaultContext, DefaultOrigin, DefaultRule, Deprecation,
     FieldBits, FieldIndex, GroupName, MachineRule, OnlyIn, ReloadTarget, Scope, Selects, SetCheck,
-    SettingDecl, SettingRef, SettingSetDecl, SettingSetValue, SettingTexts, Source, SourceSet,
-    TakesEffect, Writer,
+    SetOutweighs, SettingDecl, SettingRef, SettingSetDecl, SettingSetValue, SettingTexts, Source,
+    SourceSet, TakesEffect, Writer,
 };
 pub use fact::{
     CpuLevel, DEVICE_CLASSES, FactMembers, FactSet, FactValue, FactView, KNOWN_FACTS, KnownFact,
@@ -64,10 +64,10 @@ pub use registry::publish::{
     PublishTarget, PublishedCopies, SettingsPublisher, SettingsVersion, TrackDelta,
 };
 pub use registry::types::{
-    Candidate, Cause, ClearOutcome, ClearRequest, ClearWhat, FactsOutcome, Note, Position,
-    Provenance, ProvenanceRow, ReadRequest, Refusal, Reloaded, ReplyOutcome, SettingChanged,
-    SettingTarget, SettingsBatch, SettingsEntry, SettingsReply, SwapOutcome, VersionOut,
-    WriteOutcome, WriteRequest, WriteStatus,
+    Candidate, Cause, ClearOutcome, ClearRequest, ClearWhat, FactsOutcome, Note, Outweighing,
+    Position, Provenance, ProvenanceRow, ReadRequest, Refusal, Reloaded, ReplyOutcome,
+    SettingChanged, SettingTarget, SettingsBatch, SettingsEntry, SettingsReply, SwapOutcome,
+    VersionOut, WriteOutcome, WriteRequest, WriteStatus,
 };
 pub use registry::{
     CommandLineSetting, CompiledShape, FreezeReport, ImposedValues, KeySetFault, ProfileCompiler,

@@ -346,6 +346,14 @@ pub struct SettingState {
     pub derived_reads: Vec<String>,
     /// Whether its module is on.
     pub module_on: bool,
+    /// The other setting of its set whose value acts in place of its own, and that value
+    /// (`<name>: <value>`): a floor that lifts it, a ceiling that lowers it.
+    #[reflect(untrusted)]
+    pub outweighed_by: Option<String>,
+    /// The other settings of its set whose value its own acts in place of, each with its value
+    /// (`<name>: <value>`).
+    #[reflect(untrusted)]
+    pub outweighs: Vec<String>,
 }
 
 /// The states asked.
