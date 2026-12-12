@@ -19,6 +19,7 @@ const CONTENT_HASH_TEXT_FORM: &str = "a content hash: 64 lowercase hexadecimal d
 
 /// The head of the content hash of `text` ([`ContentHash::head_word`]): how an event names a
 /// name, a code, a node, a module or a task in one of its words.
+#[inline]
 pub fn name_head(text: &str) -> u64 {
     ContentHash::of(text.as_bytes()).head_word()
 }

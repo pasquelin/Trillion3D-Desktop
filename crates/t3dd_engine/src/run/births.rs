@@ -455,7 +455,7 @@ impl WorldBirths {
 }
 
 /// The head of the hash of `code`: how a code travels in an event; 0 for none.
-fn code_head(code: Option<ErrorCode>) -> u64 {
+pub(super) fn code_head(code: Option<ErrorCode>) -> u64 {
     code.map_or(0, |code| name_head(code.as_str()))
 }
 
