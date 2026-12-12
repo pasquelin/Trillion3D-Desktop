@@ -1120,7 +1120,7 @@ l'écriture, et le retour se fait un niveau à la fois.
 
 ### Amendement 5 — ce que le code de L3 a fixé (2026-12-12)
 
-**Brouillon, à valider par l'agent qui conduit (DEC-233) ; versé dans le corps**, comme l'amendement 3. Écrit par l'implémenteur de L3 (branche
+**Validé par l'agent qui conduit le 2026-12-12 (DEC-233), après sept tours de la relecture complète, deux conformités et le contrôle complet du lot ; versé dans le corps**, comme l'amendement 3. Écrit par l'implémenteur de L3 (branche
 `lot/reglages-provenance`, partie de `develop` à `1018177fc`). Aucune promesse n'est retirée (DEC-264),
 aucun `unsafe`, aucun réglage neuf. **Sections touchées** : §3.5 ; §9, la table des commandes
 (`module.describe`, `editor.setting.copy_name`) et « Constantes gardées en dur » ; §13.5, demandes L, M et N ;
