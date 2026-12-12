@@ -204,26 +204,13 @@ impl Live {
     /// waits for a reload, the limit of the device. Whether that moved; nothing allocated when it
     /// did not.
     pub(crate) fn take_state(&mut self, state: &SettingState, declared: &Declared) -> bool {
-        let moved = self.took_state(state);
-        moved && self.settle(declared)
-    }
-
-    /// [`Self::take_state`], the note left as it was.
-    fn took_state(&mut self, state: &SettingState) -> bool {
-        let mut moved = self.module_on != state.module_on;
-        self.module_on = state.module_on;
-        let same_waiting = match (&self.waiting, &state.running) {
-            (None, None) => true,
-            (Some(now), Some(running)) => *now.running == **running && *now.waiting == *state.value,
-            _ => false,
-        };
-        if !same_waiting {
-            self.waiting = state.running.as_deref().map(|running| Waiting {
-                running: Box::from(running),
-                waiting: Box::from(state.value.as_str()),
-            });
-            moved = true;
-        }
+        let mut moved = self.set_module_on(state.module_on);
+        moved |= self.set_waiting(
+            state
+                .running
+                .as_deref()
+                .map(|running| (running, state.value.as_str())),
+        );
         let bound = |rank: usize| state.limit.get(rank).map_or("", String::as_str);
         let (least, most) = (bound(0), bound(1));
         let clamped = state.clamped.then_some(state.value.as_str());
@@ -243,18 +230,16 @@ impl Live {
             });
             moved = true;
         }
-        moved
+        moved && self.settle(declared)
     }
 
     /// Takes what a row of `setting.list` says beyond the value of a line of `declared`: its
     /// module, and whether a value waits. Whether that moved, and whether a value waits that the
     /// line does not know yet (read by `setting.pending.list`).
     pub(crate) fn take_row(&mut self, row: &SettingRow, declared: &Declared) -> (bool, bool) {
-        let mut moved = self.module_on != row.module_on;
-        self.module_on = row.module_on;
-        if !row.pending && self.waiting.is_some() {
-            self.waiting = None;
-            moved = true;
+        let mut moved = self.set_module_on(row.module_on);
+        if !row.pending {
+            moved |= self.set_waiting(None);
         }
         let unknown = row.pending && self.waiting.is_none();
         (moved && self.settle(declared), unknown)
@@ -263,19 +248,34 @@ impl Live {
     /// Takes the row of `setting.pending.list` of the value of a line of `declared`, or none when
     /// no value of it waits any more. Whether it moved.
     pub(crate) fn take_pending(&mut self, row: Option<&PendingRow>, declared: &Declared) -> bool {
-        let same = match (&self.waiting, row) {
+        self.set_waiting(row.map(|row| (row.running.as_str(), row.waiting.as_str())))
+            && self.settle(declared)
+    }
+
+    /// Its module is on when `on`: whether that moved.
+    fn set_module_on(&mut self, on: bool) -> bool {
+        let moved = self.module_on != on;
+        self.module_on = on;
+        moved
+    }
+
+    /// The value that waits for a reload becomes `pair` (the one that runs, the one that waits):
+    /// whether that moved; nothing allocated when it did not.
+    fn set_waiting(&mut self, pair: Option<(&str, &str)>) -> bool {
+        let same = match (&self.waiting, pair) {
             (None, None) => true,
-            (Some(now), Some(row)) => *now.running == *row.running && *now.waiting == *row.waiting,
+            (Some(now), Some((running, waiting))) => {
+                *now.running == *running && *now.waiting == *waiting
+            }
             _ => false,
         };
-        if same {
-            return false;
+        if !same {
+            self.waiting = pair.map(|(running, waiting)| Waiting {
+                running: Box::from(running),
+                waiting: Box::from(waiting),
+            });
         }
-        self.waiting = row.map(|row| Waiting {
-            running: Box::from(row.running.as_str()),
-            waiting: Box::from(row.waiting.as_str()),
-        });
-        self.settle(declared)
+        !same
     }
 
     /// Makes again what the line of `declared` says of the state of its value, the state having
@@ -340,14 +340,13 @@ impl StateNote {
         }
         let limit = live.limit.as_ref()?;
         let taken = limit.clamped.as_ref()?;
-        let asked = live.asked.as_ref().and_then(|asked| match asked {
-            SettingValue::Signed(number) => Some(number.to_string()),
-            SettingValue::Unsigned(number) => Some(number.to_string()),
-            SettingValue::Float(number) => Some(number.to_string()),
-            _ => None,
-        });
+        // A scalar, in the canonical words the host writes the value taken in.
+        let asked = live
+            .asked
+            .as_ref()
+            .map(|asked| Box::from(asked.to_string()));
         Some(Self::Clamped {
-            asked: asked.map(Box::from),
+            asked,
             taken: taken.clone(),
             least: limit.least.clone(),
             most: limit.most.clone(),
@@ -357,6 +356,10 @@ impl StateNote {
     /// Its words in `language`, those of its button (none when empty), and what that button does.
     pub(crate) fn said(&self, language: Language) -> (String, &'static str, Option<StateAct>) {
         let mut words = String::new();
+        let sign = crate::labels::decimal_sign();
+        // A number of the host, written as the window writes a number: its shortest form, its
+        // decimal sign the regional one.
+        let read = |value: &str| readable(value, sign).into_owned();
         let fill = |out: &mut String, label: Label, values: &[&str]| {
             crate::labels::fill(out, label.text(language), values);
         };
@@ -366,32 +369,21 @@ impl StateNote {
                 waiting,
                 reload,
                 module,
-            } => match reload {
-                Reload::Module => {
-                    fill(
-                        &mut words,
+            } => {
+                let (running, waiting) = (read(running), read(waiting));
+                let (label, act, last) = match reload {
+                    Reload::Module => (
                         Label::NoteWaitsModule,
-                        &[running, waiting, module],
-                    );
-                    Some(StateAct::ReloadModule)
-                }
-                Reload::Host => {
-                    fill(&mut words, Label::NoteWaitsHost, &[running, waiting]);
-                    None
-                }
-                Reload::Scene => {
-                    fill(&mut words, Label::NoteWaitsScene, &[running, waiting]);
-                    None
-                }
-                Reload::Resource(name) => {
-                    fill(
-                        &mut words,
-                        Label::NoteWaitsResource,
-                        &[running, waiting, name],
-                    );
-                    None
-                }
-            },
+                        Some(StateAct::ReloadModule),
+                        Some(&**module),
+                    ),
+                    Reload::Host => (Label::NoteWaitsHost, None, None),
+                    Reload::Scene => (Label::NoteWaitsScene, None, None),
+                    Reload::Resource(name) => (Label::NoteWaitsResource, None, Some(&**name)),
+                };
+                fill(&mut words, label, &[&running, &waiting, last.unwrap_or("")]);
+                act
+            }
             Self::ModuleOff(module) => {
                 fill(&mut words, Label::NoteModuleOff, &[module]);
                 Some(StateAct::TurnOn)
@@ -403,11 +395,14 @@ impl StateNote {
                 most,
             } => {
                 let limit = limit_words(least, most, language);
+                let taken = read(taken);
                 match asked {
-                    Some(asked) => {
-                        fill(&mut words, Label::NoteClampedAsked, &[asked, taken, &limit])
-                    }
-                    None => fill(&mut words, Label::NoteClamped, &[taken, &limit]),
+                    Some(asked) => fill(
+                        &mut words,
+                        Label::NoteClampedAsked,
+                        &[&read(asked), &taken, &limit],
+                    ),
+                    None => fill(&mut words, Label::NoteClamped, &[&taken, &limit]),
                 }
                 None
             }
@@ -423,6 +418,9 @@ impl StateNote {
 
 /// A limit, least and greatest, in `language`: « 1 to 16 », « at least 1 », « at most 16 ».
 fn limit_words(least: &str, most: &str, language: Language) -> String {
+    let sign = crate::labels::decimal_sign();
+    let (least, most) = (readable(least, sign), readable(most, sign));
+    let (least, most) = (least.as_ref(), most.as_ref());
     let mut words = String::new();
     let (label, values): (Label, [&str; 2]) = match (least.is_empty(), most.is_empty()) {
         (false, false) => (Label::LimitBetween, [least, most]),
@@ -431,6 +429,29 @@ fn limit_words(least: &str, most: &str, language: Language) -> String {
     };
     crate::labels::fill(&mut words, label.text(language), &values);
     words
+}
+
+/// The words a person reads of `value`, a value as the host writes it (JSON): a number in its
+/// shortest form that reads back as the same number (`64`, not `64.0`; `0.25`), its decimal sign
+/// `sign`, as the window writes a number; a whole number as it is, whatever its size; other words
+/// as they are.
+fn readable(value: &str, sign: char) -> Cow<'_, str> {
+    // A whole number keeps all its digits: an `f64` would lose those past 2^53.
+    if value.parse::<i128>().is_ok() {
+        return Cow::Borrowed(value);
+    }
+    match value.parse::<f64>() {
+        // `Display` of `f64` writes the shortest decimal that reads back as the same number.
+        Ok(number) if number.is_finite() => {
+            let words = number.to_string();
+            if sign == '.' {
+                Cow::Owned(words)
+            } else {
+                Cow::Owned(words.replace('.', sign.encode_utf8(&mut [0; 4])))
+            }
+        }
+        _ => Cow::Borrowed(value),
+    }
 }
 
 /// The ink of the mark of a level.
@@ -647,6 +668,39 @@ mod tests {
         ] {
             assert!(bubble.contains(part), "{bubble} says {part}");
         }
+    }
+
+    /// A number of the note of a limit reads as the window writes a number: a decimal that is
+    /// whole without its « .0 », its decimal sign the regional one; a whole number with all its
+    /// digits; other words as the host wrote them.
+    #[test]
+    fn a_number_of_a_note_reads_as_the_window_writes_it() {
+        // The fault: « Demandé 64.0, pris 16.0 », the canonical words of the host shown as they are.
+        assert_eq!(readable("64.0", '.'), "64");
+        assert_eq!(readable("0.25", ','), "0,25");
+        assert_eq!(readable("1e-7", '.'), "0.0000001");
+        assert_eq!(
+            readable("18446744073709551615", ','),
+            "18446744073709551615"
+        );
+        assert_eq!(readable("\"fast\"", ','), "\"fast\"");
+        assert_eq!(readable("true", ','), "true");
+        // A decimal asked and taken, through the note the line shows.
+        let declared = Declared::default();
+        let mut live = Live {
+            asked: Some(SettingValue::Float(64.0)),
+            ..Live::default()
+        };
+        assert!(live.take_state(&limited("16.0", ("1.0", "16.5"), true), &declared));
+        let Some(note) = &live.note else {
+            panic!("a value brought within its limit says so");
+        };
+        let (words, ..) = note.said(english());
+        let sign = crate::labels::decimal_sign();
+        assert_eq!(
+            words,
+            format!("Asked 64, taken 16: the limit of this device is 1 to 16{sign}5.")
+        );
     }
 
     #[test]

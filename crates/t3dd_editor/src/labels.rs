@@ -221,34 +221,55 @@ pub(crate) fn fill(out: &mut String, template: &str, values: &[&str]) {
 /// as it is printed; a unit that is a word (bytes, ticks, frames, samples) is translated; nothing
 /// for no unit, a ratio, and a count, whose noun waits for the words of the language (demand G).
 pub(crate) fn unit_words(unit: &str, language: Language) -> &'static str {
+    use t3dd_base::PhotometricUnit;
+    use t3dd_reflect::Unit;
+    // The unit of the closed list the schema wrote: matched whole, so that a unit added to it
+    // cannot go unsaid here.
+    let Some(unit) = Unit::FIXED
+        .into_iter()
+        .find(|fixed| fixed.as_str() == unit)
+        .or_else(|| PhotometricUnit::parse(unit).ok().map(Unit::Light))
+    else {
+        return "";
+    };
     match unit {
-        "m2" => "m²",
-        "m3" => "m³",
-        "us" => "µs",
-        "deg" => "°",
-        "m/s2" => "m/s²",
-        "deg/s" => "°/s",
-        "kg/m3" => "kg/m³",
-        "N.m" => "N·m",
-        "percent" => "%",
-        "ev100" => "EV100",
-        "bytes" => Label::UnitBytes.text(language),
-        "ticks" => Label::UnitTicks.text(language),
-        "frames" => Label::UnitFrames.text(language),
-        "samples" => Label::UnitSamples.text(language),
-        _ => UNIT_SYMBOLS
-            .iter()
-            .find(|symbol| **symbol == unit)
-            .map_or("", |symbol| symbol),
+        Unit::None | Unit::Ratio | Unit::Count(_) => "",
+        Unit::SquareMeter => "m²",
+        Unit::CubicMeter => "m³",
+        Unit::Microsecond => "µs",
+        Unit::Degree => "°",
+        Unit::MeterPerSecondSquared => "m/s²",
+        Unit::DegreePerSecond => "°/s",
+        Unit::KilogramPerCubicMeter => "kg/m³",
+        Unit::NewtonMeter => "N·m",
+        Unit::Percent => "%",
+        Unit::Light(PhotometricUnit::Exposure) => "EV100",
+        Unit::Byte => Label::UnitBytes.text(language),
+        Unit::Tick => Label::UnitTicks.text(language),
+        Unit::Frame => Label::UnitFrames.text(language),
+        Unit::Sample => Label::UnitSamples.text(language),
+        Unit::Meter
+        | Unit::Millimeter
+        | Unit::Centimeter
+        | Unit::Kilometer
+        | Unit::Second
+        | Unit::Millisecond
+        | Unit::Nanosecond
+        | Unit::Hertz
+        | Unit::Radian
+        | Unit::MeterPerSecond
+        | Unit::RadianPerSecond
+        | Unit::Kilogram
+        | Unit::Newton
+        | Unit::Pascal
+        | Unit::Kelvin
+        | Unit::Pixel
+        | Unit::Light(_)
+        | Unit::Decibel
+        | Unit::DecibelTruePeak
+        | Unit::Lkfs => unit.as_str(),
     }
 }
-
-/// Fixed (format): the symbols of the units a schema writes as they are printed (`t3dd_reflect`'s
-/// closed list, its units of light): the same in every language.
-const UNIT_SYMBOLS: [&str; 23] = [
-    "m", "mm", "cm", "km", "s", "ms", "ns", "Hz", "rad", "m/s", "rad/s", "kg", "N", "Pa", "K",
-    "px", "lm", "cd", "lx", "nit", "dB", "dBTP", "LKFS",
-];
 
 /// A word, or a phrase, of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

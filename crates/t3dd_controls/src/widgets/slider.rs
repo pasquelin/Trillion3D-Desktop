@@ -4,7 +4,8 @@
 //! typed, at its end, or with its readout ([`Slider::draw_readout`]): its value, then its unit.
 
 use super::number::{on_step, unit_width, write_unit};
-use super::{Cursor, Event, Intent, Key, Look, Rect, draw_readout, paint};
+use super::property::draw_figures;
+use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::Canvas;
 use crate::numbers::{BACKWARD_F64, HALF, HALF_WIDE, HALVES};
 use crate::text::Text;
@@ -224,7 +225,15 @@ impl Slider {
         words: &str,
     ) {
         let value = write_unit(canvas, text, row, (look.value_style, look.muted), spec.unit);
-        draw_readout(canvas, text, look, row, value.right(), words);
+        // The row is the readout's own room: its value takes all of it before its unit.
+        let right = value.right();
+        draw_figures(
+            canvas,
+            (text, look),
+            row,
+            (right, (right - row.x).max(0)),
+            words,
+        );
     }
 }
 

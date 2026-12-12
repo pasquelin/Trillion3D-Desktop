@@ -42,7 +42,7 @@ use t3dd_settings::{SettingKey, SettingSetDecl, SettingSetValue, SettingValue};
 
 use crate::engine_host::{Copier, EngineHostLink};
 use crate::settings::WindowTarget;
-use crate::settings_origin::{Declared, Effect, Limit, Live, Origin, StateNote};
+use crate::settings_origin::{Declared, Effect, Limit, Live, Origin, StateAct, StateNote};
 use crate::settings_target::{
     Admits, Level, LineGesture, Placed, SAVE_TARGET, Step, TARGETS, newer, target_words,
 };
@@ -185,25 +185,61 @@ const PROFILE_SELECTOR_WORD: usize = 3;
 impl Given {
     /// What `position` names; allocates only for a platform, a profile, a value imposed.
     pub(crate) fn of(position: &str) -> Self {
+        match GivenWords::of(position) {
+            GivenWords::Default => Self::Default,
+            GivenWords::Level(level) => Self::Level(level),
+            GivenWords::Platform(name) => Self::Platform(Box::from(name)),
+            GivenWords::Scene => Self::Scene,
+            GivenWords::Profile(selector) => Self::Profile(Box::from(selector)),
+            GivenWords::Other(words) => Self::Other(Box::from(words)),
+        }
+    }
+
+    /// Whether `position` names it: compared in place, nothing allocated.
+    fn is(&self, position: &str) -> bool {
+        match (self, GivenWords::of(position)) {
+            (Self::Default, GivenWords::Default) | (Self::Scene, GivenWords::Scene) => true,
+            (Self::Level(level), GivenWords::Level(now)) => *level == now,
+            (Self::Platform(name), GivenWords::Platform(now))
+            | (Self::Profile(name), GivenWords::Profile(now))
+            | (Self::Other(name), GivenWords::Other(now)) => **name == *now,
+            _ => false,
+        }
+    }
+}
+
+/// What a position names, its words borrowed from it: what [`Given`] keeps, read with no
+/// allocation.
+enum GivenWords<'a> {
+    Default,
+    Level(Level),
+    Platform(&'a str),
+    Scene,
+    Profile(&'a str),
+    Other(&'a str),
+}
+
+impl<'a> GivenWords<'a> {
+    /// What `position` names.
+    fn of(position: &'a str) -> Self {
         match crate::settings_target::first_word(position) {
             DEFAULT_SOURCE => Self::Default,
-            "platform" => Self::Platform(Box::from(
+            "platform" => Self::Platform(
                 position
                     .split(',')
                     .next()
                     .unwrap_or_default()
                     .trim_start_matches("platform")
                     .trim(),
-            )),
+            ),
             "scene" => Self::Scene,
-            "profile" => Self::Profile(Box::from(
+            "profile" => Self::Profile(
                 position
                     .split(' ')
                     .nth(PROFILE_SELECTOR_WORD)
                     .unwrap_or(position),
-            )),
-            _ => Level::of_position(position)
-                .map_or_else(|| Self::Other(Box::from(position)), Self::Level),
+            ),
+            _ => Level::of_position(position).map_or(Self::Other(position), Self::Level),
         }
     }
 }
@@ -298,11 +334,6 @@ impl Line {
         matches!(self.declared.effect, Effect::Build(_))
     }
 
-    /// Its value moved: its provenance, read for the value before, is read again when asked.
-    fn forget_origin(&mut self) {
-        self.live.origin = None;
-    }
-
     /// What the line `old`, of the schema before, holds and does carried over to this line of
     /// the same setting in a new schema: its value, its version, its gesture, its note, what
     /// waited; the declaration is the new one's.
@@ -359,8 +390,8 @@ enum Asked {
     /// `setting.pending.list`: the values that wait for a reload.
     Pending,
     /// A switch of the module of the line: `module.disable` of a reload, which turns it on again
-    /// once answered (`true`), or `module.enable`.
-    Module(SettingKey, bool),
+    /// once answered, or `module.enable`.
+    Module(SettingKey, StateAct),
     /// A reading a test waits on, its answer dropped ([`EngineSettings::fence`]).
     #[cfg(test)]
     Fence,
@@ -802,8 +833,8 @@ impl EngineSettings {
             Asked::Origin(key, masked) => {
                 to(key).map_or(Asked::Dropped, |key| Asked::Origin(key, masked))
             }
-            Asked::Module(key, reload) => {
-                to(key).map_or(Asked::Dropped, |key| Asked::Module(key, reload))
+            Asked::Module(key, act) => {
+                to(key).map_or(Asked::Dropped, |key| Asked::Module(key, act))
             }
             other => other,
         };
@@ -1198,40 +1229,30 @@ impl EngineSettings {
         self.line(key)?.live.note.as_ref()
     }
 
-    /// Reloads the module that declares `name` (`module.disable`, then `module.enable` once the
-    /// first answered), for a value that waits for it.
-    pub(crate) fn reload_module(&mut self, name: &str) -> Result<(), Refusal> {
-        self.switch_module(name, true)
-    }
-
-    /// Turns on the module that declares `name` (`module.enable`).
-    pub(crate) fn turn_on(&mut self, name: &str) -> Result<(), Refusal> {
-        self.switch_module(name, false)
-    }
-
-    /// Switches the module that declares `name`: off then on again (`reload`), else on.
-    fn switch_module(&mut self, name: &str, reload: bool) -> Result<(), Refusal> {
+    /// Switches the module that declares `name` as `act` says: reloads it (`module.disable`, then
+    /// `module.enable` once the first answered), for a value that waits for it, or turns it on
+    /// (`module.enable`).
+    pub(crate) fn switch_module(&mut self, name: &str, act: StateAct) -> Result<(), Refusal> {
         if self.absent.is_some() {
             return Err(Refusal::NoHost);
         }
         let key = self.key(name).ok_or(Refusal::Unknown)?;
-        self.send_switch(key, reload);
+        self.send_switch(key, act);
         Ok(())
     }
 
-    /// Sends the switch of the module of the line `key`: `module.disable` of a reload, else
+    /// Sends the switch `act` of the module of the line `key`: `module.disable` of a reload, else
     /// `module.enable`.
-    fn send_switch(&mut self, key: SettingKey, reload: bool) {
+    fn send_switch(&mut self, key: SettingKey, act: StateAct) {
         let Some(line) = self.line(key) else {
             return;
         };
         let args = serde_json::json!({ "name": &*line.declared.module }).to_string();
-        let command = if reload {
-            "module.disable"
-        } else {
-            "module.enable"
+        let command = match act {
+            StateAct::ReloadModule => "module.disable",
+            StateAct::TurnOn => "module.enable",
         };
-        self.call(command, args, Asked::Module(key, reload));
+        self.call(command, args, Asked::Module(key, act));
     }
 
     /// The line of `name` the window writes, with its value of the words `words`.
@@ -1865,12 +1886,12 @@ impl EngineSettings {
                 break;
             }
             for record in &read.events {
-                let topic = Some(t3dd_command::TopicId(record.topic));
+                let topic = t3dd_command::TopicId(record.topic);
                 // A value began or ceased to wait for a reload: read once for the burst.
-                pending |= topic == waits;
+                pending |= Some(topic) == waits;
                 // A module turned on or off: every value read again, whose rows say it.
-                lost |= link.is_module_topic(t3dd_command::TopicId(record.topic));
-                if topic == changed
+                lost |= link.is_module_topic(topic);
+                if Some(topic) == changed
                     && let Some(event) = SettingChangedEvent::from_words(&record.payload)
                     && event.target.is_none()
                 {
@@ -1936,7 +1957,7 @@ impl EngineSettings {
                     line.changed = changed;
                     line.given = given;
                     // Its provenance was read for the value before.
-                    line.forget_origin();
+                    line.live.origin = None;
                     self.version += 1;
                 }
                 // The target chosen in the window gives way to a newer one of the host, once read.
@@ -2036,7 +2057,7 @@ impl EngineSettings {
                     self.take_pending(pending);
                 }
             }
-            Asked::Module(key, reload) => self.switched(key, reload, envelope),
+            Asked::Module(key, act) => self.switched(key, act, envelope),
             #[cfg(test)]
             Asked::Fence => {}
             Asked::Read => self.read_states(envelope),
@@ -2305,7 +2326,7 @@ impl EngineSettings {
     /// The switch of the module of the line `key` answered: a refusal said on the line and in the
     /// log; a module turned off to be reloaded is turned on again. The lines read again come with
     /// the events of the module (`module.started`, `module.stopped`, [`Self::read_events`]).
-    fn switched(&mut self, key: SettingKey, reload: bool, envelope: &Envelope) {
+    fn switched(&mut self, key: SettingKey, act: StateAct, envelope: &Envelope) {
         if let Some(error) = &envelope.error {
             let why: Box<str> = error.to_string().into();
             self.refused
@@ -2313,8 +2334,8 @@ impl EngineSettings {
             self.say(key, Some(LineNote::Refused(why)));
             return;
         }
-        if reload {
-            self.send_switch(key, false);
+        if act == StateAct::ReloadModule {
+            self.send_switch(key, StateAct::TurnOn);
         }
     }
 
@@ -2624,16 +2645,19 @@ fn fitted(kind: LineKind, value: &SettingValue) -> Option<SettingValue> {
 fn show(line: &mut Line, text: &str, source: &str) -> bool {
     let value = value_of(line, text);
     let changed = source.split(',').next() != Some(DEFAULT_SOURCE);
-    let given = Given::of(source);
-    let other = line.value != value || line.given != given;
+    // What gives it, made again only when it moved: nothing allocated for a line read again.
+    let same_given = line.given.is(source);
+    let other = line.value != value || !same_given;
     // Its provenance was read for the value before.
     if other {
-        line.forget_origin();
+        line.live.origin = None;
     }
     let moved = other || line.changed != changed;
     line.value = value;
     line.changed = changed;
-    line.given = given;
+    if !same_given {
+        line.given = Given::of(source);
+    }
     moved
 }
 

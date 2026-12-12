@@ -5876,8 +5876,7 @@ impl Running {
             SettingsAsk::MoveTo(name, level) => settings.move_to(name, *level),
             SettingsAsk::WriteAt(name, words, level) => settings.write_at(name, words, *level),
             SettingsAsk::RemoveFromPlatform(name) => settings.remove_from_platform(name),
-            SettingsAsk::ReloadModule(name) => settings.reload_module(name),
-            SettingsAsk::TurnOn(name) => settings.turn_on(name),
+            SettingsAsk::Module(name, act) => settings.switch_module(name, *act),
             SettingsAsk::Forget(name) => {
                 settings.forget_foreseen(name.as_deref());
                 Ok(())

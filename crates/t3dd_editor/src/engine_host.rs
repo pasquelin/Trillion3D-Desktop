@@ -29,6 +29,7 @@ use t3dd_engine::{HostLaunch, ServedBy, error_text, start_declaring};
 use t3dd_module::{InitialState, LoadFingerprint, ModuleDefinition, PresentModule};
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetDecl;
+use t3dd_settings::commands::{FILE_CHANGED, PENDING_CHANGED, SETTING_CHANGED};
 
 use crate::engine_settings::FollowBox;
 
@@ -42,7 +43,7 @@ pub(crate) const HOST_THREAD: &str = "t3dd-editor-engine-host";
 pub(crate) const FOLLOWED_TOPICS: [&str; 5] = [
     SETTING_CHANGED_TOPIC,
     SETTING_PENDING_TOPIC,
-    "setting.file.changed",
+    FILE_CHANGED.name,
     MODULE_TOPICS[0],
     MODULE_TOPICS[1],
 ];
@@ -51,11 +52,12 @@ pub(crate) const FOLLOWED_TOPICS: [&str; 5] = [
 /// settings say it (docs/design/editeur-reglages.md §3.5).
 const MODULE_TOPICS: [&str; 2] = ["module.started", "module.stopped"];
 
-/// The topic whose events carry the value of a setting changed.
-const SETTING_CHANGED_TOPIC: &str = "setting.changed";
+/// The topic whose events carry the value of a setting changed, as the registry declares it.
+const SETTING_CHANGED_TOPIC: &str = SETTING_CHANGED.name;
 
-/// The topic whose events say a value began or ceased to wait for a reload.
-const SETTING_PENDING_TOPIC: &str = "setting.pending.changed";
+/// The topic whose events say a value began or ceased to wait for a reload, as the registry
+/// declares it.
+const SETTING_PENDING_TOPIC: &str = PENDING_CHANGED.name;
 
 /// The module `gpu`, for its declarations alone: no realization, the editor opens no device
 /// through it.

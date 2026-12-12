@@ -167,10 +167,10 @@ enum Control {
     Toggle(Toggle, bool),
     Choice(Select, Vec<&'static str>, usize),
     Number(NumberField, NumberSpec),
-    /// A slider, its value, the words of its value, and the width of its readout: as wide as its
-    /// widest value, measured with the line (a setting of the engine, amendment 3 point 9); none
-    /// for a line of example, whose readout keeps the width of the look.
-    Slider(Slider, SliderSpec, f64, String, Option<i64>),
+    /// A slider, its value and the words of its value. The readout of a setting of the engine is
+    /// as wide as its widest value, measured with the line ([`own_width`], amendment 3 point 9);
+    /// that of a line of example keeps the width of the look.
+    Slider(Slider, SliderSpec, f64, String),
     Text(TextField),
     Color(Box<ColorField>),
     /// A button that acts: it does nothing yet.
@@ -509,11 +509,9 @@ pub(crate) enum SettingsAsk {
     WriteAt(String, String, Level),
     /// The value of a line taken back from the file of its platform.
     RemoveFromPlatform(String),
-    /// The module of a line reloaded, for a value that waits for it (`module.disable`, then
-    /// `module.enable`).
-    ReloadModule(String),
-    /// The module of a line turned on (`module.enable`).
-    TurnOn(String),
+    /// The module of a line switched: reloaded, for a value that waits for it (`module.disable`,
+    /// then `module.enable`), or turned on (`module.enable`).
+    Module(String, StateAct),
     /// What a dry run foresaw of a value that waited for Apply, forgotten with it: of a line, or
     /// of every line (Cancel).
     Forget(Option<String>),
@@ -530,8 +528,7 @@ impl SettingsAsk {
             | Self::MoveTo(name, _)
             | Self::WriteAt(name, _, _)
             | Self::RemoveFromPlatform(name)
-            | Self::ReloadModule(name)
-            | Self::TurnOn(name)
+            | Self::Module(name, _)
             | Self::Forget(Some(name)) => Some(name),
             Self::Foresee(_) | Self::Forget(None) => None,
         }
@@ -607,6 +604,8 @@ struct Kept {
     /// Where a value written goes, when it is not where the target chosen means: said by its
     /// tooltip.
     goes: Option<Level>,
+    /// What gives its value, as the host last said it: its mark made again only when it moves.
+    given: Option<Given>,
     /// The note under its sentence, as the host last said it, what its button does, and the press
     /// of that button.
     note: Option<LineNote>,
@@ -1085,13 +1084,7 @@ impl Config {
                         ..NumberSpec::new(step, decimals)
                     },
                 ),
-                Kind::Slider { min, max, step } => Control::Slider(
-                    Slider::default(),
-                    SliderSpec::new(min, max, step),
-                    0.0,
-                    String::new(),
-                    None,
-                ),
+                Kind::Slider { min, max, step } => slider_of(SliderSpec::new(min, max, step)),
                 Kind::Text => Control::Text(TextField::new(FieldKind::Text, "", TEXT_BYTES)),
                 Kind::Color => {
                     let color = match row.default {
@@ -1353,10 +1346,7 @@ impl Config {
                 // A whole number its declaration shows as a slider, between its bounds.
                 Some(LineKind::Whole { .. }) if slider && bounded.is_some() => {
                     let (min, max) = bounded.unwrap_or_default();
-                    (
-                        engine_slider(SliderSpec::new(min, max, 1.0).unit(unit)),
-                        true,
-                    )
+                    (slider_of(SliderSpec::new(min, max, 1.0).unit(unit)), true)
                 }
                 Some(LineKind::Whole { .. }) => {
                     let (min, max) = settings.range(key).unwrap_or((0.0, f64::from(u32::MAX)));
@@ -1373,7 +1363,7 @@ impl Config {
                 Some(LineKind::Decimal) if bounded.is_some() => {
                     let (min, max) = bounded.unwrap_or_default();
                     let spec = SliderSpec::new(min, max, ENGINE_STEP).unit(unit);
-                    (engine_slider(spec), false)
+                    (slider_of(spec), false)
                 }
                 Some(LineKind::Decimal) => {
                     let (min, max) = settings
@@ -1519,11 +1509,15 @@ impl Config {
                 Some(Given::Level(level)) => Some(*level),
                 _ => None,
             };
-            // The mark of the level that gives its value: laid again only when its words moved.
-            let mark = given.map(|given| level_mark(given, self.language));
-            if mark.as_ref().map(|(words, ink)| (words.as_ref(), *ink)) != row.said.level() {
-                row.said.set_level(mark);
-                self.laid_for = None;
+            // The mark of the level that gives its value: made again only when what gives it
+            // moved, laid again only when its words moved.
+            if given != row.kept.given.as_ref() {
+                row.kept.given = given.cloned();
+                let mark = given.map(|given| level_mark(given, self.language));
+                if mark.as_ref().map(|(words, ink)| (words.as_ref(), *ink)) != row.said.level() {
+                    row.said.set_level(mark);
+                    self.laid_for = None;
+                }
             }
             row.kept.goes = settings
                 .placed_for(key, head.0)
@@ -1654,7 +1648,7 @@ impl Config {
                 Item::Section(_) => look.control,
                 Item::Row(index) => self.rows.get_mut(index).map_or(0, |row| {
                     if row.width.is_none() {
-                        row.width = own_width(&mut row.control, (text, look));
+                        row.width = own_width(row, (text, look));
                     }
                     row.said.laid((text, look), width).row.h
                 }),
@@ -1989,19 +1983,20 @@ impl Config {
                 .find(|(_, rect)| rect.w > 0 && rect.contains(point))
                 .map(|(rank, rect)| (TIP_TARGET + rank, rect))
         });
-        // The button that takes a value back, on the line under the pointer alone: one line laid.
-        let back = if target.is_none() && layout.view.contains(point) {
+        // The line under the pointer, laid once: its button that takes a value back, the mark of
+        // its level, its lock, its title.
+        let hovered = if target.is_none() && layout.view.contains(point) {
             self.visible.iter().find_map(|(item, rect)| match *item {
                 Item::Row(index) if rect.contains(point) => {
-                    let reset = self.line_at(index, *rect).reset;
-                    reset.contains(point).then_some((index, reset))
+                    Some((index, *rect, self.line_at(index, *rect)))
                 }
                 _ => None,
             })
         } else {
             None
         };
-        if let Some((index, reset)) = back
+        if let Some((index, _, line)) = hovered
+            && line.reset.contains(point)
             && let Some(row) = self.rows.get(index)
             && row.reset_differs() == Some(true)
             && let (Source::Engine(key), Some(level)) = (row.source, row.kept.back)
@@ -2033,56 +2028,38 @@ impl Config {
                     None => {}
                 }
             }
-            self.tip = Some((TIP_BACK + index as u64, reset));
+            self.tip = Some((TIP_BACK + index as u64, line.reset));
             return;
         }
-        // The mark of the level of the line under the pointer, or its lock: one line laid.
-        let mark = if target.is_none() && layout.view.contains(point) {
-            self.visible.iter().find_map(|(item, rect)| match *item {
-                Item::Row(index) if rect.contains(point) => {
-                    let line = self.line_at(index, *rect);
-                    if line.level.w > 0 && line.level.contains(point) {
-                        Some((TIP_LEVEL + index as u64, line.level, index))
-                    } else if line.glyph.w > 0 && line.glyph.contains(point) {
-                        Some((TIP_LOCK + index as u64, line.glyph, index))
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            })
-        } else {
-            None
-        };
+        // The mark of the level of that line, or its lock.
+        let mark = hovered.and_then(|(index, _, line)| {
+            if line.level.w > 0 && line.level.contains(point) {
+                Some((TIP_LEVEL + index as u64, line.level, index))
+            } else if line.glyph.w > 0 && line.glyph.contains(point) {
+                Some((TIP_LOCK + index as u64, line.glyph, index))
+            } else {
+                None
+            }
+        });
         if let Some((id, rect, index)) = mark {
             self.mark_tip(id, index, session);
             self.tip = Some((id, rect));
             return;
         }
         self.tip = target.or_else(|| {
-            if !layout.view.contains(point) {
-                return None;
+            let (index, rect, line) = hovered?;
+            // The mark of a combination two commands hold says so: placed only on a line that has
+            // one.
+            if self.clashing(index).contains(&true) {
+                let mark = clash_mark(look, self.own_control(index, rect));
+                if mark.contains(point) {
+                    return Some((TIP_CLASH + index as u64, mark));
+                }
             }
-            self.visible.iter().find_map(|(item, rect)| {
-                let Item::Row(index) = *item else {
-                    return None;
-                };
-                if !rect.contains(point) {
-                    return None;
-                }
-                // The mark of a combination two commands hold says so: placed only on a line that
-                // has one.
-                if self.clashing(index).contains(&true) {
-                    let mark = clash_mark(look, self.own_control(index, *rect));
-                    if mark.contains(point) {
-                        return Some((TIP_CLASH + index as u64, mark));
-                    }
-                }
-                self.rows
-                    .get(index)
-                    .is_some_and(|row| !row.settable() || row.kept.goes.is_some())
-                    .then(|| (TIP_ROW + index as u64, self.line_at(index, *rect).label))
-            })
+            self.rows
+                .get(index)
+                .is_some_and(|row| !row.settable() || row.kept.goes.is_some())
+                .then_some((TIP_ROW + index as u64, line.label))
         });
         // A line whose value goes elsewhere than the target means says where; a line the build
         // fixes says why, as its declaration says it, and how it changes. Composed in place.
@@ -3184,8 +3161,7 @@ impl Config {
                 };
                 SettingsAsk::WriteAt(name, words.to_string(), level)
             }
-            NoteAct::State(StateAct::ReloadModule) => SettingsAsk::ReloadModule(name),
-            NoteAct::State(StateAct::TurnOn) => SettingsAsk::TurnOn(name),
+            NoteAct::State(act) => SettingsAsk::Module(name, act),
         };
         Some(ConfigIntent::Settings(ask))
     }
@@ -3381,6 +3357,7 @@ impl Config {
         };
         // A text typed ends (validated or given up): what waits now is given, as a value clicked.
         let mut typed_end = false;
+        let readout = measured_readout(row, look);
         let staged = match &mut row.control {
             Control::Toggle(toggle, on) => {
                 let switch = Toggle::at_end(look, rect, 0);
@@ -3403,8 +3380,8 @@ impl Config {
                 Intent::Committed(value) if field.changed() => Some(Value::Number(value)),
                 _ => None,
             },
-            Control::Slider(slider, spec, value, words, readout) => {
-                let (track, _) = slider_parts(rect, look, *readout);
+            Control::Slider(slider, spec, value, words) => {
+                let (track, _) = slider_parts(rect, look, readout);
                 match slider.event(event, track, look, spec, *value) {
                     Intent::Changed(now) => {
                         *value = now;
@@ -4069,6 +4046,7 @@ impl Config {
                 .note_line
                 .draw(canvas, (text, look), line.note, &said);
         }
+        let readout = measured_readout(row, look);
         match &mut row.control {
             Control::Toggle(toggle, on) => {
                 toggle.draw(canvas, look, Toggle::at_end(look, control, 0), *on);
@@ -4078,8 +4056,8 @@ impl Config {
                 select.draw(canvas, text, look, control, label);
             }
             Control::Number(field, spec) => field.draw(canvas, text, look, spec, control),
-            Control::Slider(slider, spec, value, words, readout) => {
-                let (track, readout) = slider_parts(control, look, *readout);
+            Control::Slider(slider, spec, value, words) => {
+                let (track, readout) = slider_parts(control, look, readout);
                 slider.draw(canvas, look, track, spec, *value);
                 Slider::draw_readout(canvas, (text, look), readout, spec, words);
             }
@@ -4173,16 +4151,15 @@ fn holder_of(
 /// choice, a field, a slider and its value, the buttons of a shortcut, a button as its word, the
 /// swatch of a colour alone); none for a switch, a readout and keys, which take the room the line
 /// keeps and lay themselves in it.
-fn own_width(control: &mut Control, (text, look): (&Text, &Look)) -> Option<i64> {
+fn own_width(row: &Row, (text, look): (&Text, &Look)) -> Option<i64> {
     let widths = look.setting_controls;
-    Some(match control {
+    Some(match &row.control {
         Control::Choice(_, options, _) => Select::width(text, look, options).min(widths.most),
         Control::Number(..) | Control::Text(_) => widths.field,
         // A setting of the engine: its readout as wide as its widest value, measured here, with
-        // the line, never at an image.
-        Control::Slider(_, spec, .., Some(readout)) => {
-            *readout = spec.readout_width(text, look, &widest_words(spec));
-            widths.slider.0 + look.gap + *readout
+        // the line, never at an image ([`measured_readout`] reads it back).
+        Control::Slider(_, spec, ..) if matches!(row.source, Source::Engine(_)) => {
+            widths.slider.0 + look.gap + spec.readout_width(text, look, &widest_words(spec))
         }
         Control::Slider(..) => widths.slider.0 + look.gap + widths.slider.1,
         Control::Capture(_) => {
@@ -4202,6 +4179,18 @@ fn own_width(control: &mut Control, (text, look): (&Text, &Look)) -> Option<i64>
 fn own_rect(width: Option<i64>, room: Rect) -> Rect {
     let width = width.unwrap_or(room.w).min(room.w);
     Rect::new(room.right() - width, room.y, width, room.h)
+}
+
+/// The width of the readout of the slider of `row` measured for its widest value, read back from
+/// the width of its control ([`own_width`]): a setting of the engine, once measured; none for a
+/// line of example, whose readout keeps the width of the look.
+fn measured_readout(row: &Row, look: &Look) -> Option<i64> {
+    match (&row.source, &row.control, row.width) {
+        (Source::Engine(_), Control::Slider(..), Some(width)) => {
+            Some(width - look.setting_controls.slider.0 - look.gap)
+        }
+        _ => None,
+    }
 }
 
 /// The words of the widest value a slider of `spec` may show: its bound written the widest, with
@@ -4301,10 +4290,9 @@ fn set_disabled(control: &mut Control, disabled: bool) {
     }
 }
 
-/// The slider of a setting of the engine of `spec`: its readout measured for its widest value
-/// when the line is shown ([`own_width`]).
-fn engine_slider(spec: SliderSpec) -> Control {
-    Control::Slider(Slider::default(), spec, 0.0, String::new(), Some(0))
+/// A slider of `spec`, at its start until its value is read.
+fn slider_of(spec: SliderSpec) -> Control {
+    Control::Slider(Slider::default(), spec, 0.0, String::new())
 }
 
 /// Whether `session` holds `value` as the value of the line read from `source` (no setting of the
@@ -4428,7 +4416,7 @@ fn show_value(control: &mut Control, value: &Value) {
         (Control::Toggle(_, on), Value::Bool(now)) => *on = *now,
         (Control::Choice(_, _, chosen), Value::Choice(rank)) => *chosen = usize::from(*rank),
         (Control::Number(field, _), Value::Number(number)) => field.set(*number),
-        (Control::Slider(_, _, shown, words, _), Value::Number(number)) => {
+        (Control::Slider(_, _, shown, words), Value::Number(number)) => {
             *shown = *number;
             write_slider_words(words, *number);
         }
@@ -4449,12 +4437,9 @@ fn show_engine(control: &mut Control, value: &SettingValue) {
         (Control::Number(field, _), SettingValue::Signed(number)) => field.set(*number as f64),
         (Control::Number(field, _), SettingValue::Float(number)) => field.set(*number),
         // A slider: its value and its words, written in their room.
-        (Control::Slider(_, _, shown, words, _), value) => {
-            let number = match value {
-                SettingValue::Float(number) => *number,
-                SettingValue::Unsigned(number) => *number as f64,
-                SettingValue::Signed(number) => *number as f64,
-                _ => return,
+        (Control::Slider(_, _, shown, words), value) => {
+            let Some(number) = value.as_float() else {
+                return;
             };
             *shown = number;
             write_slider_words(words, number);
@@ -7556,11 +7541,22 @@ mod tests {
         );
         // Its readout holds its widest value and its unit, measured with the line.
         let _ = seen_line(&mut config, PageId::General, turn, setup);
-        let Control::Slider(_, spec, _, _, Some(readout)) = &config.rows[index].control else {
-            panic!("{turn} is a slider of the engine");
+        let row = &config.rows[index];
+        let (Control::Slider(_, spec, ..), Some(readout)) =
+            (&row.control, measured_readout(row, &look))
+        else {
+            panic!("{turn} is a slider of the engine, measured");
         };
         let widest = text.width(Style::Figures, &widest_words(spec));
-        assert!(*readout >= widest + text.width(look.value_style, " rad"));
+        assert!(readout >= widest + text.width(look.value_style, " rad"));
+        // A slider of a line of example keeps the readout of the look.
+        let size = config.rows.iter().find(|row| {
+            matches!(
+                (row.source, &row.control),
+                (Source::Sample(_), Control::Slider(..))
+            )
+        });
+        assert!(size.is_some_and(|row| measured_readout(row, &look).is_none()));
     }
 
     /// The bubble of the mark of a line lists every position that gives a value, from the

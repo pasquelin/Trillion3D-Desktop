@@ -582,8 +582,7 @@ impl ActionLine {
 }
 
 /// Draws a readout ending at `right` in the middle of `row`: muted, digits of one width, within the
-/// room `row` leaves before `right` and the wider of a readout of the look and `row` (a row sized
-/// for the widest value it may show is never cut short of it).
+/// width of a readout and the room `row` leaves before `right`.
 pub fn draw_readout(
     canvas: &mut Canvas,
     text: &Text,
@@ -592,8 +591,21 @@ pub fn draw_readout(
     right: i64,
     value: &str,
 ) {
+    let room = look.readout_width.min(right - row.x).max(0);
+    draw_figures(canvas, (text, look), row, (right, room), value);
+}
+
+/// Draws `value` ending at `right` in the middle of `row`, within `room`: muted, digits of one
+/// width, cut at its end. What a readout draws, for a caller that lays the room of its value
+/// itself (the readout of a slider, as wide as its widest value).
+pub(super) fn draw_figures(
+    canvas: &mut Canvas,
+    (text, look): (&Text, &Look),
+    row: Rect,
+    (right, room): (i64, i64),
+    value: &str,
+) {
     let style = Style::Figures;
-    let room = look.readout_width.max(row.w).min(right - row.x).max(0);
     let fitted = text.fit_cut(style, value, room, Cut::End);
     let top = text.centred(style, row.y, row.h);
     text.draw_fitted(
