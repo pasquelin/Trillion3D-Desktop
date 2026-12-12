@@ -1,13 +1,13 @@
 //! A global command of another module, to prove that the commands `setting.*` keep the order of
 //! the main track among the global commands.
 
-use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName};
+use t3dd_base::{HostSet, KnownModule, ModuleName};
 
 /// The modules of the tests: `order`, whose command turns the module of the settings off.
 pub static DIRECTORY: &[KnownModule] = &[KnownModule {
     name: ModuleName("order"),
     extra_domains: &[],
-    hosts: HostSet::of(&HostKind::ALL),
+    hosts: HostSet::ALL,
 }];
 
 /// The set of the module `order`.

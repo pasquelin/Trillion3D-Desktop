@@ -245,7 +245,7 @@ pub const SPAWN_FIELDS: &[FieldDesc] = &[
     FieldDesc::of::<Meters>("height"),
     FieldDesc::of::<[u8; 2]>("corners"),
     FieldDesc::of::<Vec<Item>>("items"),
-    FieldDesc::of::<u32>("locked").with_flags(FieldFlags::SAVED.union(FieldFlags::READ_ONLY)),
+    FieldDesc::of::<u32>("locked").with_flags(FieldFlags::SAVED.with(FieldFlags::READ_ONLY)),
 ];
 
 reflect_composite!(

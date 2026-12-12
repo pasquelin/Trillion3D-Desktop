@@ -1,5 +1,5 @@
-//! The command line of the preview: every value it runs with has a default here, and each one can
-//! be changed by an argument (the preview does not go through the registry of settings).
+//! The command line of the editor: every value it runs with has a default here, and each one can
+//! be changed by an argument (the editor does not go through the registry of settings).
 
 use std::ffi::OsString;
 use std::ops::RangeInclusive;
@@ -42,7 +42,7 @@ pub(crate) struct CadenceRules {
     pub(crate) most_idle_wakes: usize,
 }
 
-/// The help the preview prints for `--help`.
+/// The help the editor prints for `--help`.
 const USAGE: &str = "\
 t3dd-editor: a window that shows the world of the engine in 3D, drawn on the processor (the engine
 has no renderer yet) and presented through Metal.
@@ -68,7 +68,7 @@ Options:
                      vi, zh, ar, or system (default: the language of the system)
   --zoom <factor>    the zoom of the interface (default 1)
   --project <path>   the folder of the project the files show (default: the sample beside the
-                     preview)
+                     editor)
   --history <n>      the edits undo keeps (default 64)
   --icons <n>        the icons each of the two generations of the cache of icons holds (an icon
                      at each of its sides apart; the setting controls.text.cache_icons, default
@@ -182,7 +182,7 @@ tool that moves (a drag on an axis of the entity chosen moves it along that axis
 chooses. K gives the entity chosen the next colour; + and - change the swarm ten times, P pauses
 the world.";
 
-/// What the preview runs with.
+/// What the editor runs with.
 #[derive(Debug, Clone)]
 pub(crate) struct Options {
     /// Close by itself after that many seconds, if given.

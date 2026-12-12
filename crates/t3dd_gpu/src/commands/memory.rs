@@ -1058,11 +1058,11 @@ fn description_of(described: Described) -> DescriptionResult {
     }
     match described {
         Described::Buffer(usage) => DescriptionResult {
-            usage: owned(usage.names()),
+            usage: owned(usage.words()),
             ..DescriptionResult::default()
         },
         Described::Texture(shape) => DescriptionResult {
-            usage: owned(shape.usage.names()),
+            usage: owned(shape.usage.words()),
             format: Some(shape.format.as_str().to_owned()),
             width: Some(shape.width),
             height: Some(shape.height),

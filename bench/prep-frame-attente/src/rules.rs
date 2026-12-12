@@ -3,10 +3,10 @@
 //! demand's, not settings: changing one would change the question. The bench gives the figures
 //! and says whether each threshold is met; the architect of `frame.md` decides.
 
-use crate::settings::{CONDUCTOR_STATES, NS_PER_MS, NS_PER_SECOND, Settings, WAKER_STATES};
+use crate::settings::{CONDUCTOR_STATES, Settings, WAKER_STATES};
 use bench_runner::{
-    BELOW_THE_CLOCK, Gap, ONE_STEP_FACTOR, noise_gap, noise_gap_of_means, noise_iqrs,
-    noise_rule_text_with_the_clock,
+    BELOW_THE_CLOCK, Gap, NANOS_PER_MILLI, NANOS_PER_SECOND, ONE_STEP_FACTOR, noise_gap,
+    noise_gap_of_means, noise_iqrs, noise_rule_text_with_the_clock,
 };
 use serde_json::{Value, json};
 
@@ -47,7 +47,7 @@ const C5_CPU_NS_PER_SECOND: f64 = 1_000_000.0;
 /// Q-W5: the period of part C at one wake per second, the most C-5 allows the whole process
 /// (`frame.md` §3.10): the time threshold is tenable if this period costs no more than
 /// `C5_CPU_NS_PER_SECOND`. The demand's, like the thresholds: not a setting.
-const C5_PERIOD_NS: u64 = NS_PER_SECOND;
+const C5_PERIOD_NS: u64 = NANOS_PER_SECOND;
 /// Q-W7: the publication of 10⁶ entities on the frame workers.
 const Q_W7_ENTITIES: u64 = 1_000_000;
 const PUBLICATION_NS: f64 = 1_500_000.0;
@@ -752,7 +752,7 @@ fn q_w7(s: &Settings, d: &Value) -> Value {
             .and_then(|x| x["fastest_threads"].as_u64())
     };
     let per_second =
-        |ns: Option<f64>| ns.map(|v| v * s.images_per_second as f64 / NS_PER_MS as f64);
+        |ns: Option<f64>| ns.map(|v| v * s.images_per_second as f64 / NANOS_PER_MILLI as f64);
     let d1 = |threads: Option<u64>| {
         let ns = threads.and_then(|t| at("D1", t));
         json!({ "threads": threads, "ns_per_pass_median": ns, "ms_per_second_at_image_rate": per_second(ns) })
@@ -813,14 +813,14 @@ fn part_a_by_class(s: &Settings, a: &[Value]) -> [Value; 3] {
         if degraded_in_a_launch(a, class) {
             let said = json!(format!("not measured: the pose of {class} was degraded"));
             for question in [&mut w1, &mut w2, &mut w6] {
-                question.insert(class.clone(), said.clone());
+                question.insert((*class).to_owned(), said.clone());
             }
             continue;
         }
         let launches = of_class(a, class);
-        w1.insert(class.clone(), q_w1(s, &launches));
-        w2.insert(class.clone(), q_w2(&launches));
-        w6.insert(class.clone(), q_w6(&launches));
+        w1.insert((*class).to_owned(), q_w1(s, &launches));
+        w2.insert((*class).to_owned(), q_w2(&launches));
+        w6.insert((*class).to_owned(), q_w6(&launches));
     }
     [w1.into(), w2.into(), w6.into()]
 }
@@ -962,7 +962,7 @@ mod tests {
     fn settings() -> Settings {
         Settings {
             parts: vec![],
-            conductor_classes: vec!["unset".into()],
+            conductor_classes: vec!["unset"],
             seed: 0,
             steps_per_second: 120,
             images_per_second: 120,
@@ -986,7 +986,7 @@ mod tests {
     }
 
     fn grid(form: &str, hz: u64, p99: f64, cpu: f64, drift: &str) -> Value {
-        json!({ "form": form, "kind": "grid", "grid_hz": hz, "step_ns": NS_PER_SECOND / hz,
+        json!({ "form": form, "kind": "grid", "grid_hz": hz, "step_ns": NANOS_PER_SECOND / hz,
                 "lateness_ns": { "p99": p99, "p99_9": p99 }, "cpu_share_of_a_core": cpu,
                 "drift": { "verdict": drift } })
     }
@@ -1601,7 +1601,7 @@ mod tests {
     #[test]
     fn critical_is_read_against_unset_in_the_same_launch() {
         let mut s = settings();
-        s.conductor_classes = vec!["unset".into(), "critical".into()];
+        s.conductor_classes = vec!["unset", "critical"];
         let series = vec![
             // A quarter of 8.333 ms late without the class, 30 us with it: lower.
             in_class("critical", "W1", 8_333_333, 30_000.0, 5_000.0),

@@ -17,7 +17,7 @@
 //!    (`bench_runner::machine_free`): the bench takes the lock itself when it starts, and refuses
 //!    then when another took it meanwhile, so that one bench at a time runs on the machine;
 //! 3. builds and runs the bench as its own record of how it is launched writes it
-//!    ([`launch_text`]), from the root of the repository, with `--trial` and `--output` when
+//!    (`bench_runner::launch_line`), from the root of the repository, with `--trial` and `--output` when
 //!    asked, and its variables. What it writes on either stream goes to the progress of the
 //!    call, never to the standard output of the tool, which is its answer;
 //! 4. answers with the exit status of the bench, the one set of the tooling: 0 measured, or the
@@ -64,10 +64,6 @@ const MACHINE_VARIABLE_PREFIX: &str = "T3DD_BENCH_";
 /// the value back as one word.
 const REFUSED_IN_A_VALUE: &[char] = &['\'', '"', '\\'];
 
-/// Where each bench builds, under the root of the repository: `target/bench/<name>`, the folder
-/// each bench writes in its own record of how it is launched.
-const BENCH_TARGET: &str = "target/bench";
-
 /// The program of a bench, relative to its folder: a folder of `bench/` without it is a library
 /// the benches share.
 const PROGRAM_SOURCE: &str = "src/main.rs";
@@ -75,19 +71,6 @@ const PROGRAM_SOURCE: &str = "src/main.rs";
 /// The package of the machine side of the benches: a program that does not depend on it does
 /// not read the settings this command gives.
 const MACHINE_SIDE: &str = "bench-runner";
-
-/// The words of Cargo that build and run a bench, the lock file of its project kept as it is: a
-/// run that changed it would change the tree the bench measures on.
-const RUN_WORDS: &[&str] = &["run", "--locked"];
-
-/// The option of Cargo that names the manifest of the bench.
-const MANIFEST_OPTION: &str = "--manifest-path";
-
-/// The option of Cargo that names the folder of the build.
-const TARGET_OPTION: &str = "--target-dir";
-
-/// What ends the words of Cargo and starts those of the bench.
-const BENCH_WORDS: &str = "--";
 
 /// What the standard library writes after the name of a thread that panics, before where it
 /// panicked, at the head of a panic: its default hook writes `thread '<name>' panicked at
@@ -120,9 +103,10 @@ pub struct Asked {
     /// (`dev.build_time.failed_log_lines`, at least one): the end of a long output, never all
     /// of it.
     pub kept_lines: NonZeroUsize,
-    /// How the run looks whether the bench ended, and how long it still reads its error stream
-    /// once it was seen ended (`dev.bench.end_look_ms`, `dev.bench.read_after_end_ms`): a
-    /// program the bench left running, which holds the stream, never holds the run.
+    /// How the run looks whether the bench ended, how long it waits for the mark of its end and
+    /// how long it still reads its error stream past it (`dev.bench.end_look_ms`,
+    /// `dev.bench.end_mark_wait_ms`, `dev.bench.read_after_end_ms`): a program the bench left
+    /// running, which holds the stream, never holds the run.
     pub end: EndOfReading,
 }
 
@@ -191,34 +175,6 @@ pub fn given_variables(words: &[String]) -> Result<Vec<(String, String)>> {
             Ok((name.to_owned(), value.to_owned()))
         })
         .collect()
-}
-
-/// The words of Cargo, from the root of the repository, that build and run the bench `bench`,
-/// before the words of the bench.
-/// Written with `/` on every system, as the benches write their launch: Cargo takes it on
-/// Windows too.
-fn base_words(bench: &str) -> Vec<String> {
-    let mut words: Vec<String> = RUN_WORDS.iter().map(|word| (*word).to_owned()).collect();
-    words.extend([
-        MANIFEST_OPTION.to_owned(),
-        format!("{BENCH_FOLDER}/{bench}/{MANIFEST}"),
-        TARGET_OPTION.to_owned(),
-        format!("{BENCH_TARGET}/{bench}"),
-        BENCH_WORDS.to_owned(),
-    ]);
-    words
-}
-
-/// How the tool launches the bench `bench`, from the root of the repository, before the words of
-/// the bench: the line each bench writes as its own record of how it is launched (the
-/// `launch()` of its program), which `dev.bench.check` holds it to.
-pub fn launch_text(bench: &str) -> String {
-    let mut line = process::CARGO_PROGRAM.to_owned();
-    for word in base_words(bench) {
-        line.push(' ');
-        line.push_str(&word);
-    }
-    line
 }
 
 /// The launch of a bench: the words that follow Cargo, from the root of the repository, and the
@@ -292,7 +248,9 @@ impl Launch<'_> {
 /// refuse alike.
 pub fn launch<'a>(asked: &'a Asked, start: &Path, root: &Path) -> Result<Launch<'a>> {
     check_bench(root, &asked.bench)?;
-    let mut words = base_words(&asked.bench);
+    // Written with `/` on every system, as the benches write their launch: Cargo takes it on
+    // Windows too.
+    let mut words = bench_runner::launch_words(&asked.bench);
     if asked.trial {
         words.push(bench_runner::TRIAL_OPTION.to_owned());
     }
@@ -480,6 +438,9 @@ pub struct Ran {
     /// The file of the result, as the last line of the bench names it
     /// (`bench_runner::RESULT_HEAD`); `None` when no line names one.
     pub result: Option<String>,
+    /// Whether the mark of the end of the bench did not come within
+    /// `dev.bench.end_mark_wait_ms`: its last lines may be missing.
+    pub mark_missed: bool,
 }
 
 /// Runs the bench `asked` from the folder of the call `start`, in the repository whose root is
@@ -512,14 +473,29 @@ pub fn run(
     });
     // The end is said whatever happened since the start, the run that could not end well too.
     events(RunEvent::Ended(match &read {
-        Ok((_, status)) => Ending::of(*status),
+        Ok(read) => Ending::of(read.status),
         Err(_) => Ending::Unknown,
     }));
-    let (said, status) = read?;
+    let process::ReadErrors {
+        read: said,
+        status,
+        mark_missed,
+    } = read?;
+    if mark_missed {
+        process::say(
+            progress,
+            &format!(
+                "warning: the end of what the bench wrote was not seen within {} ms \
+                 (dev.bench.end_mark_wait_ms): its last lines may be missing",
+                asked.end.mark_wait.as_millis()
+            ),
+        )?;
+    }
     outcome(&asked.bench, status, &said)?;
     Ok(Ran {
         line,
         result: said.result,
+        mark_missed,
     })
 }
 
@@ -717,6 +693,7 @@ mod tests {
     pub(super) const END: EndOfReading = EndOfReading {
         look_every: Duration::from_millis(20),
         after_end: Duration::from_millis(300),
+        mark_wait: Duration::from_secs(30),
     };
 
     /// What `pass_on` keeps of `text`, at most `most` lines of each part.
@@ -761,7 +738,7 @@ mod tests {
         );
         // The file of the result as its line writes it, the shell word of the bench, but the
         // line break: a space at the end of the name is its own.
-        let root = Path::new(BENCH_TARGET);
+        let root = Path::new(bench_runner::BENCH_TARGET);
         let word = bench_runner::output_word(&root.join("x .json "), root, None);
         let ended = kept(
             &format!(
@@ -823,11 +800,20 @@ mod tests {
         Ok(())
     }
 
-    /// The launch the tool writes for a bench is the one the benches write for themselves.
+    /// The launch a bench writes in its result (`bench_runner::launch_line`, `Bench::launch`) is
+    /// the one the tool runs: Cargo and the words `dev.bench.run` gives it.
     #[test]
     fn the_launch_of_a_bench_is_the_tool_s() {
+        for bench in ["prep-ecs", "tiny"] {
+            let mut ran = process::CARGO_PROGRAM.to_owned();
+            for word in bench_runner::launch_words(bench) {
+                ran.push(' ');
+                ran.push_str(&word);
+            }
+            assert_eq!(bench_runner::launch_line(bench), ran);
+        }
         assert_eq!(
-            launch_text("prep-ecs"),
+            bench_runner::launch_line("prep-ecs"),
             "cargo run --locked --manifest-path bench/prep-ecs/Cargo.toml --target-dir \
              target/bench/prep-ecs --"
         );
@@ -960,7 +946,9 @@ mod shell_tests {
     use super::*;
     use crate::error::Answer;
     use crate::settings::{MachineGiven, PROJECT_FILE, Session, machine_values, resolve};
-    use crate::test_support::{TemporaryDirectory, executable_script};
+    use crate::test_support::{
+        StopsWhenDropped, TemporaryDirectory, executable_script, process_exists, within,
+    };
 
     /// Where the fake Cargo writes what it receives.
     const RECORD: &str = "received.txt";
@@ -1135,55 +1123,104 @@ mod shell_tests {
         Ok(())
     }
 
+    /// Fixed (test): the longest the run of the test is waited for: only the bound of a
+    /// defect, below the sleep of the program left running, so that a run that waits for that
+    /// program fails at once past it, not once the program ends.
+    const RUN_DEFECT_WAIT: Duration = Duration::from_secs(60);
+
+    /// Fixed (test): the bound of the mark in the test of a program left running: a few
+    /// seconds, far below the bound of the run, so that a mark missed ends the run before that
+    /// bound rather than holding it there. The test does not check the mark, which a loaded
+    /// machine may make it miss.
+    const LEFT_RUNNING_MARK_WAIT: Duration = Duration::from_secs(5);
+
     /// A program the bench leaves running, which holds its error stream, does not hold the run:
     /// the end of the bench decides, and the run answers once it read for its delay after it.
+    ///
+    /// Proved by a condition, not by a duration on the wall clock: the program still runs when
+    /// the run answers, so the run did not wait for the end of the stream it holds. A bound on
+    /// the time of the run also counted the start of each process, which a loaded machine
+    /// stretches (M. Fowler, « Eradicating Non-Determinism in Tests »,
+    /// martinfowler.com/articles/nonDeterminism.html: never a bare duration for what a
+    /// condition tells).
     #[test]
     fn a_program_the_bench_leaves_running_does_not_hold_the_run() -> Result<()> {
-        /// Stops, when the test ends, however it ends, the program the bench left running, by
-        /// the number it wrote: nothing is left behind.
-        struct LeftRunning(PathBuf);
-        impl Drop for LeftRunning {
-            fn drop(&mut self) {
-                // A program already ended, or a number not written, is nothing to stop.
-                if let Ok(number) = fs::read_to_string(&self.0) {
-                    let _stopped = Command::new("kill")
-                        .arg(number.trim())
-                        .stderr(Stdio::null())
-                        .status();
-                }
-            }
-        }
         let root = repository()?;
         let tools = TemporaryDirectory::create("bench-run-tools")?;
         let number = tools.path().join("left-running.pid");
-        let _left_running = LeftRunning(number.clone());
-        // Far longer than the run takes: it would hold a run that waited for the end of its
-        // stream.
-        let left_running = 30;
+        // Nothing is left behind, however the test ends.
+        let mut left_running = StopsWhenDropped(vec![number.clone()]);
         let cargo = fake_cargo(
             &tools,
             "cargo",
             &["tiny: measured"],
             &format!(
-                "sleep {left_running} &\necho $! > '{}'\nexit 0",
+                "sleep {} &\necho $! > '{}'\nexit 0",
+                crate::test_support::LEFT_RUNNING_SECONDS,
                 number.display()
             ),
         )?;
-        let asked = asked(&root, &MachineGiven::default(), true)?;
-        let started = std::time::Instant::now();
-        let (ran, events) = run_with(&asked, &root, &tools, &cargo);
+        let asked = Asked {
+            end: EndOfReading {
+                mark_wait: LEFT_RUNNING_MARK_WAIT,
+                ..super::tests::END
+            },
+            ..asked(&root, &MachineGiven::default(), true)?
+        };
+        let (ran, events) = within(RUN_DEFECT_WAIT, &mut left_running, || {
+            run_with(&asked, &root, &tools, &cargo)
+        });
         ran?;
+        let left = fs::read_to_string(&number).map_err(Error::io("read", &number))?;
         assert!(
-            started.elapsed() < Duration::from_secs(left_running / 2),
-            "{:?}",
-            started.elapsed()
+            process_exists(left.trim()),
+            "the run waited for the end of the program its bench left running"
         );
         assert_eq!(events.last(), Some(&RunEvent::Ended(Ending::Exited(0))));
         Ok(())
     }
 
+    /// Fixed (test): a bound of the mark no reading keeps: the reading checks it before it waits
+    /// for anything, so the mark is always missed, whatever the load.
+    const MARK_NEVER_WAITED: Duration = Duration::from_nanos(1);
+
+    /// A mark of the end missed is said: by the field of the result, and by a warning on the
+    /// progress stream that names the setting. Missed always, by a bound the reading passes
+    /// before it waits; whether the lines of the bench still come is not checked, the reading
+    /// past the mark being bounded by the grace.
+    #[test]
+    fn a_missed_mark_is_said_in_the_result_and_the_progress() -> Result<()> {
+        let root = repository()?;
+        let tools = TemporaryDirectory::create("bench-run-tools")?;
+        let cargo = fake_cargo(&tools, "cargo", &["tiny: measured"], "exit 0")?;
+        let asked = Asked {
+            end: EndOfReading {
+                mark_wait: MARK_NEVER_WAITED,
+                ..super::tests::END
+            },
+            ..asked(&root, &MachineGiven::default(), true)?
+        };
+        let mut progress = Vec::new();
+        let ran = run(
+            &asked,
+            root.path(),
+            root.path(),
+            &crate::test_support::surroundings(&tools, &cargo, |_| false),
+            &mut progress,
+            &mut |_| {},
+        )?;
+        assert!(ran.mark_missed);
+        let said = String::from_utf8_lossy(&progress);
+        assert!(
+            said.contains("warning: ") && said.contains("dev.bench.end_mark_wait_ms"),
+            "{said}"
+        );
+        Ok(())
+    }
+
     /// With no grace after the end, what the bench wrote before it ended is still given: its
-    /// last line names the file of its result.
+    /// last line names the file of its result. Read up to the mark of the end, whatever the
+    /// load of the machine (the order of the worst case is proved in `process`).
     #[test]
     fn nothing_read_before_the_end_is_lost() -> Result<()> {
         let root = repository()?;

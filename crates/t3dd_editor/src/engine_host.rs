@@ -29,6 +29,7 @@ use t3dd_engine::{HostLaunch, ServedBy, error_text, start_declaring};
 use t3dd_module::{InitialState, LoadFingerprint, ModuleDefinition, PresentModule};
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetDecl;
+use t3dd_settings::commands::{FILE_CHANGED, PENDING_CHANGED, SETTING_CHANGED};
 
 use crate::engine_settings::FollowBox;
 
@@ -39,14 +40,27 @@ pub(crate) const HOST_THREAD: &str = "t3dd-editor-engine-host";
 
 /// Fixed (structure): the topics the window follows: what an agent, a terminal or a file read again changes while it
 /// is open.
-pub(crate) const FOLLOWED_TOPICS: [&str; 3] = [
+pub(crate) const FOLLOWED_TOPICS: [&str; 5] = [
     SETTING_CHANGED_TOPIC,
-    "setting.pending.changed",
-    "setting.file.changed",
+    SETTING_PENDING_TOPIC,
+    FILE_CHANGED.name,
+    MODULE_TOPICS[0],
+    MODULE_TOPICS[1],
 ];
 
-/// The topic whose events carry the value of a setting changed.
-const SETTING_CHANGED_TOPIC: &str = "setting.changed";
+/// Fixed (structure): the topics whose events say a module was turned on or off: the lines of its
+/// settings say it (docs/design/editeur-reglages.md §3.5).
+const MODULE_TOPICS: [&str; 2] = [
+    t3dd_module::commands::STARTED.name,
+    t3dd_module::commands::STOPPED.name,
+];
+
+/// The topic whose events carry the value of a setting changed, as the registry declares it.
+const SETTING_CHANGED_TOPIC: &str = SETTING_CHANGED.name;
+
+/// The topic whose events say a value began or ceased to wait for a reload, as the registry
+/// declares it.
+const SETTING_PENDING_TOPIC: &str = PENDING_CHANGED.name;
 
 /// The module `gpu`, for its declarations alone: no realization, the editor opens no device
 /// through it.
@@ -626,6 +640,10 @@ pub(crate) struct EngineHostLink {
     subscription: Option<SubscriptionId>,
     /// The topic `setting.changed`: the one whose events carry a value of a setting.
     changed: Option<TopicId>,
+    /// The topic `setting.pending.changed`: a value began or ceased to wait for a reload.
+    pending: Option<TopicId>,
+    /// The topics that say a module was turned on or off.
+    modules: [Option<TopicId>; MODULE_TOPICS.len()],
     /// The lines of the window the thread of the host makes from the schema, until they come.
     schema: Option<Receiver<Result<crate::engine_settings::Schema, String>>>,
     wake: Arc<HostWake>,
@@ -636,6 +654,9 @@ pub(crate) struct EngineHostLink {
     /// The settings a test wrote in the file of the player, cleared when its link goes.
     #[cfg(test)]
     written_user: Vec<String>,
+    /// Every call sent, but the dry runs, in its order, with its arguments: what a test replays.
+    #[cfg(test)]
+    sent: Vec<(String, String)>,
 }
 
 impl std::fmt::Debug for EngineHostLink {
@@ -661,11 +682,15 @@ impl EngineHostLink {
             .collect();
         let subscription = commands.subscribe(source.id(), &topics);
         let changed = commands.topic(SETTING_CHANGED_TOPIC);
+        let pending = commands.topic(SETTING_PENDING_TOPIC);
+        let modules = MODULE_TOPICS.map(|name| commands.topic(name));
         Ok(Self {
             commands,
             source,
             subscription,
             changed,
+            pending,
+            modules,
             schema: None,
             wake,
             ending,
@@ -673,6 +698,8 @@ impl EngineHostLink {
             written: Vec::new(),
             #[cfg(test)]
             written_user: Vec::new(),
+            #[cfg(test)]
+            sent: Vec::new(),
         })
     }
 
@@ -696,8 +723,31 @@ impl EngineHostLink {
         {
             written.push(named.clone());
         }
+        #[cfg(test)]
+        self.sent.push((name.to_owned(), args.to_owned()));
         self.commands
             .call(&mut self.source, CallRequest::json(name, args))
+    }
+
+    /// Calls `name` with the JSON `args` as a dry run, never waiting: nothing is written, the
+    /// answer says what the call would do (the warning that a stronger level masks the value,
+    /// `docs/design/editeur-reglages.md` §3.4).
+    pub(crate) fn call_dry(&mut self, name: &str, args: &str) -> CallTicket {
+        self.commands
+            .call(&mut self.source, CallRequest::json(name, args).dry_run())
+    }
+
+    /// The answer `envelope` as JSON, read by its registry: what a test reads of a result the
+    /// editor has no type for (`backup.list`).
+    #[cfg(test)]
+    pub(crate) fn json_of(&self, envelope: &Envelope) -> serde_json::Value {
+        envelope.json_value(&self.commands)
+    }
+
+    /// Every call this link sent, but the dry runs, in its order, with its arguments.
+    #[cfg(test)]
+    pub(crate) fn sent(&self) -> &[(String, String)] {
+        &self.sent
     }
 
     /// Lowers the permit of the wake: what comes from now on wakes the loop again. Called before
@@ -757,6 +807,26 @@ impl EngineHostLink {
     /// The topic `setting.changed`, by its number: an event of another topic carries no value.
     pub(crate) fn changed_topic(&self) -> Option<TopicId> {
         self.changed
+    }
+
+    /// The topic `setting.pending.changed`, by its number.
+    pub(crate) fn pending_topic(&self) -> Option<TopicId> {
+        self.pending
+    }
+
+    /// Whether the call of the word `invocation` (`invocation_word`, as an event names its call)
+    /// is one of the window's own: its source is the window's, whatever its rank.
+    pub(crate) fn is_own_call(&self, invocation: u64) -> bool {
+        // The word carries no run: the number of the source tells it.
+        t3dd_settings::commands::invocation_of(invocation)
+            .source
+            .number
+            == self.source.id().number
+    }
+
+    /// Whether `topic` says a module was turned on or off.
+    pub(crate) fn is_module_topic(&self, topic: TopicId) -> bool {
+        self.modules.contains(&Some(topic))
     }
 
     /// The events of the followed topics sorted since the last read; `None` without a

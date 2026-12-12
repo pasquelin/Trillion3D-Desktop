@@ -316,8 +316,8 @@ le nom ; elles sont écrites dans les réglages.
 
 Restent des constantes, qui ne sont pas des réglages : les comptes de la règle du code temporel
 (60 secondes, 60 minutes, 24 heures, blocs de dix minutes) et les numéros sautés à chaque cadence
-(`DROP_RULE` : 2 à `30000/1001`, 4 à `60000/1001`) ; les valeurs publiques ; `NS_PER_SECOND`
-(10⁹, une conversion d'unité) ;
+(`DROP_RULE` : 2 à `30000/1001`, 4 à `60000/1001`) ; les valeurs publiques ; `NANOS_PER_SECOND`
+(10⁹, une conversion d'unité, écrite une fois dans `bench/shared/`) ;
 `LARGEST_NOMINAL` (65 536 images par seconde : le champ des images d'un code a 16 bits et tient
 les numéros 0 à 65 535) et `LARGEST_DAYS` (2³² − 1 jours : les jours que rend la conversion sont
 un entier de 32 bits) : deux tailles de l'esquisse de l'interface de `t3dd_base` dans `core.md`

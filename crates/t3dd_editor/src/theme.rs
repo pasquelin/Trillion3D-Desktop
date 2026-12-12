@@ -171,6 +171,7 @@ pub(crate) struct Chart {
     pub(crate) low_zone: f64,
     pub(crate) columns_padding: f64,
     pub(crate) column_least: f64,
+    pub(crate) column_most: f64,
     pub(crate) right_split: f64,
     pub(crate) left_split: f64,
     pub(crate) rail_drag_start: f64,
@@ -210,7 +211,7 @@ pub(crate) struct Chart {
     pub(crate) new_document_gaps: (f64, f64, f64, f64, f64),
     pub(crate) library_kinds: (f64, f64, f64),
     pub(crate) library_tile: f64,
-    pub(crate) library_preview: f64,
+    pub(crate) library_chosen: f64,
     pub(crate) min_document_points: f64,
     pub(crate) split_range: (f64, f64),
     pub(crate) modules_window: ((f64, f64), (f64, f64)),
@@ -360,6 +361,8 @@ impl Chart {
             low_zone: v.low_zone,
             columns_padding: v.columns_padding,
             column_least: v.column_least,
+            // Never under the least: a handle always has a width to set.
+            column_most: v.column_most.max(v.column_least),
             right_split: v.right_split,
             left_split: v.left_split,
             rail_drag_start: v.rail_drag_start,
@@ -415,7 +418,7 @@ impl Chart {
                 (v.library_kinds_share, least, most)
             },
             library_tile: v.library_tile,
-            library_preview: v.library_preview,
+            library_chosen: v.library_chosen,
             min_document_points: v.document_least,
             split_range: ordered(v.split_least, v.split_most),
             modules_window: (

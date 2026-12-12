@@ -25,14 +25,14 @@ use crate::sample_data::Samples;
 use crate::space::Camera;
 use crate::swarm::Swarm;
 
-/// The module of the commands of the preview, as the registry knows it.
-pub(crate) const MODULE: &str = "preview";
+/// The module of the commands of the editor, as the registry knows it.
+pub(crate) const MODULE: &str = "editor";
 
-/// The modules the registry knows: the preview's.
+/// The modules the registry knows: the editor's.
 static DIRECTORY: &[KnownModule] = &[KnownModule {
     name: ModuleName(MODULE),
     extra_domains: &[],
-    hosts: HostSet::of(&HostKind::ALL),
+    hosts: HostSet::ALL,
 }];
 
 /// Fixed (structure): the seed of the session the registry is told; the editor has none yet, this
@@ -312,20 +312,68 @@ impl PanelZone {
     }
 }
 
-/// The state of the editor, which the commands change and the window reads.
+/// The state of the editor, which the commands change and the window reads: what it keeps for the
+/// person ([`Kept`], written in the application of a command alone), and what the loop of the
+/// window follows by itself (the camera's lens and speed, the depth of the history, a world asked
+/// or being made, the focus, the asks the loop takes).
 #[derive(Debug)]
 pub(crate) struct Editor {
-    /// The entity chosen, if one is.
-    pub(crate) chosen: Option<EntityHandle>,
-    /// Whether the tool of the mouse moves the entity chosen (else it chooses): it does at the
-    /// opening, as in the editor of the style.
-    pub(crate) moving: bool,
-    /// The camera of the view.
+    /// What the editor keeps: read by [`Self::kept`], written by [`Self::kept_mut`] alone.
+    kept: Kept,
+    /// The camera of the view: moved by the commands; its lens follows the window and its speed
+    /// the setting.
     pub(crate) camera: Camera,
     /// The edits that can be undone and redone.
     pub(crate) history: History,
     /// The boxes made by a command so far: the number of the next one.
     pub(crate) made: u32,
+    /// The part of the frame that has the focus ([`PanelZone::part`]), if one: a panel opened
+    /// gives it its part, a press in a panel too, a press in the document takes it away. The
+    /// buttons of the rails of its panels open show in the accent. The focus is no action.
+    pub(crate) focused: Option<u8>,
+    /// Whether the window is asked to close.
+    pub(crate) closing: bool,
+    /// A world of this many boxes in its swarm, asked of the window (which makes it on a thread
+    /// of its own), and the one being made, if any.
+    pub(crate) asked_world: Option<u64>,
+    pub(crate) making: Option<u64>,
+    /// The window of settings was asked again while open: it is brought to the front.
+    pub(crate) settings_front: bool,
+    /// The technical name of a setting `editor.setting.copy_name` copied: put on the clipboard of
+    /// the system by the editor once the command is played.
+    pub(crate) copied: Option<String>,
+    /// The other windows asked again while open, brought to the front.
+    pub(crate) windows_front: [bool; WINDOW_KINDS],
+    /// The log is asked to be cleared: the window clears it once the answers of the boundary are
+    /// written.
+    pub(crate) log_cleared: bool,
+    /// The most lines each place that scrolls ([`SCROLL_PLACES`]) scrolls down to, as its content
+    /// was last laid (its last line at the foot of its view); no end while none is known. What
+    /// the window follows, never a choice of the person: `editor.scroll.move` keeps a place
+    /// within it ([`scrolled`]).
+    pub(crate) scroll_ends: [f32; SCROLL_PLACES],
+    /// The folders of projects the window read, each until `editor.project.open` with `opened`
+    /// takes it: the only folders that call admits. Several when a read ends before the boundary
+    /// applied the call of the one before ([`Self::note_project_read`]). Noted by the window alone,
+    /// never by a command.
+    pub(crate) project_read: Vec<String>,
+    /// How many times what is kept was written (a command, a world carried over): none, nothing
+    /// was written and a file may give it back ([`Self::restore_kept`]); what follows it
+    /// compares this count, never what is kept ([`Self::kept_version`]).
+    version: u64,
+}
+
+/// What the editor keeps for the person beyond a gesture (docs/design/editeur.md, amendment 16,
+/// point 2): **written in the application of a command alone**, through
+/// [`Editor::kept_mut`], which wants a [`crate::command::Writ`] that only the handlers of the
+/// commands make. The compiler keeps the rule: a write anywhere else does not build.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Kept {
+    /// The entity chosen, if one is.
+    pub(crate) chosen: Option<EntityHandle>,
+    /// Whether the tool of the mouse moves the entity chosen (else it chooses): it does at the
+    /// opening, as in the editor of the style.
+    pub(crate) moving: bool,
     /// The panels open, by [`PanelId::index`].
     pub(crate) panels: [bool; PANEL_COUNT],
     /// Where each panel lies, and the sizes of the zones.
@@ -333,10 +381,6 @@ pub(crate) struct Editor {
     /// While every panel of the main window is hidden for the view to take the room: the panels
     /// that were open in their zones, by [`PanelId::index`], which come back when it ends.
     hidden: Option<[bool; PANEL_COUNT]>,
-    /// The part of the frame that has the focus ([`PanelZone::part`]), if one: a panel opened
-    /// gives it its part, a press in a panel too, a press in the document takes it away. The
-    /// buttons of the rails of its panels open show in the accent.
-    pub(crate) focused: Option<u8>,
     /// The first row the tree of the scene shows, and whether its root is open (its entities
     /// shown under it): open at the opening, a way of looking kept for the session, taken back by
     /// no undo.
@@ -353,12 +397,6 @@ pub(crate) struct Editor {
     pub(crate) readout: crate::readout::ReadoutMode,
     /// Whether the window fills the screen.
     pub(crate) fullscreen: bool,
-    /// Whether the window is asked to close.
-    pub(crate) closing: bool,
-    /// A world of this many boxes in its swarm, asked of the window (which makes it on a thread
-    /// of its own), and the one being made, if any.
-    pub(crate) asked_world: Option<u64>,
-    pub(crate) making: Option<u64>,
     /// The words each search keeps, by the place of its panel among the searches.
     pub(crate) filters: [String; SEARCH_COUNT],
     /// The words of each search set so far, counted at each setting: what changed is told by the
@@ -366,12 +404,8 @@ pub(crate) struct Editor {
     pub(crate) filters_set: [u64; SEARCH_COUNT],
     /// Whether the window of settings is open.
     pub(crate) settings_open: bool,
-    /// The window of settings was asked again while open: it is brought to the front.
-    pub(crate) settings_front: bool,
-    /// The other windows open, by [`WindowKind::index`], and those asked again while open,
-    /// brought to the front.
+    /// The other windows open, by [`WindowKind::index`].
     pub(crate) windows: [bool; WINDOW_KINDS],
-    pub(crate) windows_front: [bool; WINDOW_KINDS],
     /// Whether each module of the engine is on, by its place in the modules of example.
     pub(crate) modules: Vec<bool>,
     /// The parts of the scene on (its atmosphere, its sun…): a bit per section of the properties
@@ -381,10 +415,137 @@ pub(crate) struct Editor {
     /// `command::LogTopic::ALL`); none set shows them all.
     pub(crate) log_levels: u32,
     pub(crate) log_topics: u32,
-    /// The log is asked to be cleared: the window clears it once the answers of the boundary are
-    /// written.
-    pub(crate) log_cleared: bool,
+    /// The documents open, the one in front, those opened last.
+    pub(crate) documents: crate::documents::DocumentsKept,
+    /// The sections folded of each panel, and of the welcome.
+    pub(crate) folds: crate::panels::Folds,
+    /// What the lists of the bar over the view keep.
+    pub(crate) view_tools: crate::view_tools::ViewChoices,
+    /// Whether the file browser shows its files in a grid of tiles (else a list), and the side
+    /// of its tiles, in points (0: the chart's).
+    pub(crate) files_grid: bool,
+    pub(crate) files_tile: f64,
+    /// The collections made, by their names, which the engine does not keep yet.
+    pub(crate) collections: Vec<String>,
+    /// The values of the fields of the panels that carry no setting of the engine.
+    pub(crate) fields: crate::panels::FieldValues,
+    /// The folder of the project `editor.project.open` asked last, if one, how many times one
+    /// was asked (each read once, off the images), and the projects opened, the most recent
+    /// first.
+    pub(crate) project: Option<String>,
+    pub(crate) project_asked: u64,
+    pub(crate) recent_projects: Vec<String>,
+    /// What the window of settings is asked to show: a page, a search, a line.
+    pub(crate) settings_view: SettingsView,
+    /// How far each place that scrolls ([`SCROLL_PLACES`]) is scrolled down, in lines of the
+    /// wheel (a line, a control high); the tree of the scene by its first row (`tree_first`).
+    pub(crate) scrolls: [f32; SCROLL_PLACES],
 }
+
+/// What `editor.settings.open` asked the window of settings to show last (EX-25): a page, the
+/// words of its search, a line to go to (its page, scrolled to it, the focus on it); and how many
+/// times it asked, so that the window shows each ask once.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct SettingsView {
+    pub(crate) page: Option<crate::sample_data::PageId>,
+    pub(crate) search: Option<String>,
+    pub(crate) name: Option<String>,
+    pub(crate) asked: u64,
+}
+
+/// Fixed (structure): the folders read by the window whose call of `editor.project.open` may wait
+/// at once ([`Editor::project_read`]). The window reads one folder at a time and sends its call at
+/// once, applied at the next boundary: two wait only when a read ends before that boundary, and
+/// more only when boundaries stop while reads go on. The bound guards the memory against a call
+/// never applied; it is no choice of the person.
+pub(crate) const PROJECTS_READ_MOST: usize = 8;
+
+/// Fixed (structure): the file the projects opened are kept in from one opening of the editor to
+/// the next, where the person's preferences lie, beside the layout and the shortcuts.
+pub(crate) const RECENT_PROJECTS_FILE: &str = "recent-projects.txt";
+
+/// Fixed (structure): the first line of the file of the projects opened: what it is and its
+/// version.
+const RECENT_PROJECTS_HEAD: &str = "trillion3d-editor-recent-projects 1";
+
+/// Whether `folder` can be kept a line of the file of the projects opened: not empty, and no
+/// sign of control in it (a line break would cut it in two).
+fn keeps_on_a_line(folder: &str) -> bool {
+    !folder.trim().is_empty() && !folder.chars().any(char::is_control)
+}
+
+/// The words of the file of the projects opened `projects`, the most recent first: its head, then
+/// a folder a line; a folder that no line can hold ([`keeps_on_a_line`]) is not kept.
+pub(crate) fn recent_projects_written(projects: &[String]) -> String {
+    let mut out = String::from(RECENT_PROJECTS_HEAD);
+    for folder in projects.iter().filter(|folder| keeps_on_a_line(folder)) {
+        out.push('\n');
+        out.push_str(folder);
+    }
+    out.push('\n');
+    out
+}
+
+/// The projects opened the file `text` keeps, the most recent first, the first `most`
+/// (`editor.recent_projects_most`); a line that names no folder is passed over, the others kept.
+/// Or what is wrong with it: another head.
+pub(crate) fn recent_projects_read(text: &str, most: usize) -> Result<Vec<String>, String> {
+    let mut lines = text.lines();
+    if lines.next() != Some(RECENT_PROJECTS_HEAD) {
+        return Err(format!("its first line is not « {RECENT_PROJECTS_HEAD} »"));
+    }
+    Ok(lines
+        .filter(|line| keeps_on_a_line(line))
+        .take(most)
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Fixed (structure): the places that scroll, kept: each panel, then the column of the folders of
+/// the file browser, then the library of the welcome.
+pub(crate) const SCROLL_PLACES: usize = PANEL_COUNT + 2;
+
+/// A place kept `at` lines down, scrolled by `lines` lines of the wheel (up for a positive count)
+/// from where it is shown ([`scroll_shown`]: at its end when kept past it), kept within its top and
+/// `end` ([`Editor::scroll_ends`]), or `unknown_most` while its end is not known
+/// (`editor.scroll_unknown_most`): **the one rule** the command and the window that shows it at
+/// once read, both from the place shown, so that a notch is never lost nor the view jumps.
+pub(crate) fn scrolled(at: f32, lines: f32, (end, unknown_most): (f32, f32)) -> f32 {
+    let end = if end.is_finite() { end } else { unknown_most };
+    (scroll_shown(at, end) - lines).clamp(0.0, end.max(0.0))
+}
+
+/// `pixels` scrolled, in lines of the wheel (a line, a `control` high), never above the top: the
+/// one conversion from what is laid to what is kept ([`lines_to_pixels`] is its inverse).
+pub(crate) fn pixels_to_lines(pixels: i64, control: i64) -> f32 {
+    pixels_moved_to_lines(pixels.max(0), control)
+}
+
+/// A move of `pixels` (down for a positive count), in lines of the wheel, signed: what a gesture
+/// moved a place by.
+pub(crate) fn pixels_moved_to_lines(pixels: i64, control: i64) -> f32 {
+    pixels as f32 / control.max(1) as f32
+}
+
+/// Where a place kept `at` lines down is shown: within its `end` when it is known, a place kept
+/// past it (its content shrank: a section folded) shown at its end until a scroll brings what is
+/// kept back there ([`scrolled`]).
+pub(crate) fn scroll_shown(at: f32, end: f32) -> f32 {
+    at.min(end.max(0.0))
+}
+
+/// `lines` of the wheel kept, in pixels scrolled (a line, a `control` high), to the nearest.
+pub(crate) fn lines_to_pixels(lines: f32, control: i64) -> i64 {
+    (f64::from(lines) * control as f64).round() as i64
+}
+
+/// Fixed (structure): the place of the column of the folders of the file browser among the places
+/// that scroll.
+pub(crate) const FOLDERS_SCROLL: usize = PANEL_COUNT;
+
+/// Fixed (structure): the place of the library of the welcome (the centre with no document open)
+/// among the places that scroll.
+pub(crate) const WELCOME_SCROLL: usize = PANEL_COUNT + 1;
 
 /// The panels open at the opening, by [`PanelId::index`]: the palette, the tree, the properties
 /// and the files; not the log.
@@ -410,69 +571,143 @@ impl Editor {
     /// The editor at the opening, its history keeping `depth` edits.
     pub(crate) fn new(depth: usize) -> Self {
         Self {
-            chosen: None,
-            moving: true,
+            kept: Kept {
+                chosen: None,
+                moving: true,
+                panels: OPENING_PANELS,
+                layout: crate::layout::Layout::opening(),
+                hidden: None,
+                tree_first: 0,
+                scene_open: true,
+                folders_open: [true; FOLDER_BRANCHES],
+                folder: None,
+                descending: false,
+                readout: crate::readout::ReadoutMode::Image,
+                fullscreen: false,
+                filters: std::array::from_fn(|_| String::with_capacity(FILTER_BYTES)),
+                filters_set: [0; SEARCH_COUNT],
+                settings_open: false,
+                windows: [false; WINDOW_KINDS],
+                modules: crate::sample_data::MODULES
+                    .iter()
+                    .map(|module| module.on)
+                    .collect(),
+                parts: crate::panels::PARTS_ON,
+                log_levels: 0,
+                log_topics: 0,
+                documents: crate::documents::DocumentsKept::new(),
+                folds: crate::panels::Folds::OPENING,
+                view_tools: crate::view_tools::ViewChoices::default(),
+                files_grid: false,
+                files_tile: 0.0,
+                collections: Vec::new(),
+                fields: crate::panels::FieldValues::opening(),
+                scrolls: [0.0; SCROLL_PLACES],
+                settings_view: SettingsView::default(),
+                project: None,
+                project_asked: 0,
+                recent_projects: Vec::new(),
+            },
             camera: Camera::start(),
             history: History::new(depth),
             made: 0,
-            panels: OPENING_PANELS,
-            layout: crate::layout::Layout::opening(),
-            hidden: None,
             focused: None,
-            tree_first: 0,
-            scene_open: true,
-            folders_open: [true; FOLDER_BRANCHES],
-            folder: None,
-            descending: false,
-            readout: crate::readout::ReadoutMode::Image,
-            fullscreen: false,
             closing: false,
             asked_world: None,
             making: None,
-            filters: std::array::from_fn(|_| String::with_capacity(FILTER_BYTES)),
-            filters_set: [0; SEARCH_COUNT],
-            settings_open: false,
             settings_front: false,
-            windows: [false; WINDOW_KINDS],
+            copied: None,
             windows_front: [false; WINDOW_KINDS],
-            modules: crate::sample_data::MODULES
-                .iter()
-                .map(|module| module.on)
-                .collect(),
-            parts: crate::panels::PARTS_ON,
-            log_levels: 0,
-            log_topics: 0,
             log_cleared: false,
+            scroll_ends: [f32::INFINITY; SCROLL_PLACES],
+            project_read: Vec::new(),
+            version: 0,
         }
+    }
+
+    /// What the editor keeps, to read.
+    pub(crate) fn kept(&self) -> &Kept {
+        &self.kept
+    }
+
+    /// What the editor keeps, to write: only in the application of a command, which alone makes
+    /// a [`crate::command::Writ`].
+    pub(crate) fn kept_mut(&mut self, _writ: crate::command::Writ) -> &mut Kept {
+        self.write()
+    }
+
+    /// What is kept, to write, the write counted: **the one way** every write after the opening
+    /// passes through; no method writes `self.kept` but by it.
+    fn write(&mut self) -> &mut Kept {
+        self.version = self.version.wrapping_add(1);
+        &mut self.kept
+    }
+
+    /// Notes `folder`, read by the window, for `editor.project.open` with `opened` to take: it
+    /// stays until that call is applied (refused, it was never there), the oldest not taken
+    /// forgotten only past [`PROJECTS_READ_MOST`].
+    pub(crate) fn note_project_read(&mut self, folder: String) {
+        self.project_read.push(folder);
+        let past = self.project_read.len().saturating_sub(PROJECTS_READ_MOST);
+        self.project_read.drain(..past);
+    }
+
+    /// How many times what is kept was written: what follows it reads it again only when this
+    /// count moved.
+    pub(crate) fn kept_version(&self) -> u64 {
+        self.version
+    }
+
+    /// What the files of the person give back at the opening (the layout, the panels open, the
+    /// way the readout counts), before any command wrote: **the one write of what is kept outside
+    /// a command**, a reading of what the person kept, never a gesture. Once a command wrote, a
+    /// fault of the caller (said while debugging).
+    pub(crate) fn restore_kept(&mut self) -> &mut Kept {
+        debug_assert!(
+            self.version == 0,
+            "what is kept is given back at the opening only"
+        );
+        &mut self.kept
+    }
+
+    /// The entity chosen follows its new handle when a world made again carries its entities
+    /// over (`renamed`, none for one no longer there): the same entity stays chosen, nothing the
+    /// person kept changes, so no command plays it.
+    pub(crate) fn carry_chosen(&mut self, renamed: impl Fn(EntityHandle) -> Option<EntityHandle>) {
+        let kept = self.write();
+        kept.chosen = kept.chosen.and_then(&renamed);
+        // The axes held by entity follow them too; one no longer there is forgotten.
+        crate::panels::carry_axes(&mut kept.fields.held_axes, renamed);
     }
 
     /// Whether `panel` is open.
     pub(crate) fn open(&self, panel: PanelId) -> bool {
-        self.panels[panel.index()]
+        self.kept.open(panel)
     }
 
     /// Whether every panel of the main window is hidden for the view to take the room.
     pub(crate) fn maximized(&self) -> bool {
-        self.hidden.is_some()
+        self.kept.hidden.is_some()
     }
 
     /// Hides every panel open in a zone of the main window, the view taking the room (the rails,
     /// the header and the status bar stay; a panel in a window of its own stays open there); or,
-    /// hidden, gives back those it hid, as they were: one opened meanwhile closes.
-    pub(crate) fn toggle_maximized(&mut self) {
+    /// hidden, gives back those it hid, as they were: one opened meanwhile closes. In the
+    /// application of a command alone (`writ`).
+    pub(crate) fn toggle_maximized(&mut self, writ: crate::command::Writ) {
         let in_zone = |editor: &Self, panel: PanelId| {
-            editor.open(panel) && editor.layout.window(panel).is_none()
+            editor.open(panel) && editor.kept.layout.window(panel).is_none()
         };
-        match self.hidden.take() {
+        match self.write().hidden.take() {
             Some(hidden) => {
                 for panel in PanelId::ALL {
                     if in_zone(self, panel) {
-                        self.set_open(panel, false);
+                        self.set_open(writ, panel, false);
                     }
                 }
                 for panel in PanelId::ALL {
-                    if hidden[panel.index()] && self.layout.railed(panel) {
-                        self.set_open(panel, true);
+                    if hidden[panel.index()] && self.kept.layout.railed(panel) {
+                        self.set_open(writ, panel, true);
                     }
                 }
             }
@@ -480,10 +715,10 @@ impl Editor {
                 let hidden = PanelId::ALL.map(|panel| in_zone(self, panel));
                 for panel in PanelId::ALL {
                     if hidden[panel.index()] {
-                        self.set_open(panel, false);
+                        self.set_open(writ, panel, false);
                     }
                 }
-                self.hidden = Some(hidden);
+                self.write().hidden = Some(hidden);
             }
         }
     }
@@ -491,78 +726,90 @@ impl Editor {
     /// The panels open as the file of the layout keeps them: hidden for the view, those that
     /// would come back, one a zone, and those in windows of their own.
     pub(crate) fn panels_kept(&self) -> [bool; PANEL_COUNT] {
-        let Some(hidden) = self.hidden else {
-            return self.panels;
+        let kept = &self.kept;
+        let Some(hidden) = kept.hidden else {
+            return kept.panels;
         };
-        let apart = |panel: PanelId| self.layout.window(panel).is_some();
-        let mut kept = PanelId::ALL.map(|panel| self.open(panel) && apart(panel));
+        let apart = |panel: PanelId| kept.layout.window(panel).is_some();
+        let mut open = PanelId::ALL.map(|panel| kept.open(panel) && apart(panel));
         for panel in PanelId::ALL {
-            if !hidden[panel.index()] || !self.layout.railed(panel) || apart(panel) {
+            if !hidden[panel.index()] || !kept.layout.railed(panel) || apart(panel) {
                 continue;
             }
             // The panels of one zone take it in turn: the last given back keeps it.
             for other in PanelId::ALL {
-                if self.layout.zone(other) == self.layout.zone(panel) && !apart(other) {
-                    kept[other.index()] = false;
+                if kept.layout.zone(other) == kept.layout.zone(panel) && !apart(other) {
+                    open[other.index()] = false;
                 }
             }
-            kept[panel.index()] = true;
+            open[panel.index()] = true;
         }
-        kept
+        open
     }
 
-    /// Every panel back where it lay at the opening, open as it was then; none hidden.
-    pub(crate) fn reset_layout(&mut self) {
-        self.layout = crate::layout::Layout::opening();
-        self.panels = OPENING_PANELS;
-        self.hidden = None;
+    /// Every panel back where it lay at the opening, open as it was then; none hidden. In the
+    /// application of a command alone (`writ`).
+    pub(crate) fn reset_layout(&mut self, _writ: crate::command::Writ) {
+        let kept = self.write();
+        kept.layout = crate::layout::Layout::opening();
+        kept.panels = OPENING_PANELS;
+        kept.hidden = None;
         self.focused = None;
     }
 
     /// Whether `panel` is open in the part of the frame that has the focus.
     pub(crate) fn focused_open(&self, panel: PanelId) -> bool {
-        self.open(panel) && self.focused == Some(self.layout.zone(panel).part())
+        self.open(panel) && self.focused == Some(self.kept.layout.zone(panel).part())
     }
 
     /// The panel open in `zone`, if one is (one in a window of its own is in none).
     pub(crate) fn open_in(&self, zone: PanelZone) -> Option<PanelId> {
+        let kept = &self.kept;
         PanelId::ALL.into_iter().find(|panel| {
-            self.layout.zone(*panel) == zone
-                && self.open(*panel)
-                && self.layout.window(*panel).is_none()
+            kept.layout.zone(*panel) == zone
+                && kept.open(*panel)
+                && kept.layout.window(*panel).is_none()
         })
     }
 
     /// Opens `panel` in its zone, or closes it: the panels of one zone take it in turn, one
     /// opened closes the others; a panel opened takes the focus, the last of a part closed lets
     /// it go. A panel in a window of its own stays open there; closed, it comes back to its
-    /// place on its rail, closed.
-    pub(crate) fn set_open(&mut self, panel: PanelId, open: bool) {
-        if self.layout.window(panel).is_some() {
+    /// place on its rail, closed. In the application of a command alone (`writ`).
+    pub(crate) fn set_open(&mut self, _writ: crate::command::Writ, panel: PanelId, open: bool) {
+        let kept = self.write();
+        if kept.layout.window(panel).is_some() {
             if open {
-                self.panels[panel.index()] = true;
+                kept.panels[panel.index()] = true;
                 return;
             }
-            self.layout.attach(panel);
+            kept.layout.attach(panel);
         }
-        let zone = self.layout.zone(panel);
+        let zone = kept.layout.zone(panel);
         if open {
             for other in PanelId::ALL {
-                if self.layout.zone(other) == zone && self.layout.window(other).is_none() {
-                    self.panels[other.index()] = false;
+                if kept.layout.zone(other) == zone && kept.layout.window(other).is_none() {
+                    kept.panels[other.index()] = false;
                 }
             }
         }
-        self.panels[panel.index()] = open;
+        kept.panels[panel.index()] = open;
         let part = zone.part();
         if open {
             self.focused = Some(part);
         } else if !PanelId::ALL
             .into_iter()
-            .any(|other| self.layout.zone(other).part() == part && self.open(other))
+            .any(|other| kept.layout.zone(other).part() == part && kept.open(other))
         {
             self.focused = self.focused.filter(|focused| *focused != part);
         }
+    }
+}
+
+impl Kept {
+    /// Whether `panel` is open.
+    pub(crate) fn open(&self, panel: PanelId) -> bool {
+        self.panels[panel.index()]
     }
 }
 
@@ -586,6 +833,21 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    /// How many projects opened are kept (`editor.recent_projects_most`), as a count: the one
+    /// reading of it.
+    pub(crate) fn recent_projects_most(&self) -> usize {
+        usize::try_from(self.settings.editor().recent_projects_most).unwrap_or(usize::MAX)
+    }
+
+    /// The projects opened, the most recent first, within `editor.recent_projects_most` as it
+    /// stands now: what File › Recent projects lists and the file of the projects keeps. The
+    /// setting takes effect at once, lowered or not, before the next project opened cuts what is
+    /// kept to it.
+    pub(crate) fn recent_projects_shown(&self) -> &[String] {
+        let projects = &self.editor.kept().recent_projects;
+        &projects[..projects.len().min(self.recent_projects_most())]
+    }
+
     /// The action of the key `logical` (its meaning under the layout of the keyboard),
     /// `physical` (its place on the keyboard), pressed with `modifiers`, if one has that key in
     /// the shortcuts of the session; a step of the camera as its settings make it.
@@ -768,7 +1030,7 @@ fn track_limits(rate: StepRate) -> Result<PlayLimits, String> {
 }
 
 impl Host {
-    /// The registry of the commands of the preview and of the engine's own, its main track
+    /// The registry of the commands of the editor and of the engine's own, its main track
     /// opened at `rate` (its tables sized once for every rate of the range of
     /// `editor.present.assumed_rate_hz`, `track_limits`), and the session its commands play on: the world of
     /// `swarm`, an editor keeping the edits `editor.history.depth` of `engine_settings` says, and
@@ -799,8 +1061,8 @@ impl Host {
             .add_set(&t3dd_command::CORE_SET)
             .map_err(|error| failed("the commands of the engine", &error))?;
         builder
-            .add_set(&command::preview::SET)
-            .map_err(|error| failed("the commands of the preview", &error))?;
+            .add_set(&command::commands::SET)
+            .map_err(|error| failed("the commands of the editor", &error))?;
         let registry = builder
             .freeze()
             .map_err(|error| failed("the registry of commands", &error))?;
@@ -815,7 +1077,7 @@ impl Host {
         let mut editor =
             Editor::new(usize::try_from(followed.history.now().depth).unwrap_or(usize::MAX));
         // The readout starts as `editor.readout.per_image` says; the layout kept says better.
-        editor.readout = if followed.readout.now().per_image {
+        editor.restore_kept().readout = if followed.readout.now().per_image {
             crate::readout::ReadoutMode::Image
         } else {
             crate::readout::ReadoutMode::Period
@@ -870,6 +1132,22 @@ impl Host {
     #[cfg(test)]
     pub(crate) fn call_json(&mut self, name: &str, args: &str) -> Option<Box<Envelope>> {
         self.request(CallRequest::json(name, args))
+    }
+
+    /// Plans the command `name` with arguments written in JSON, as a terminal asks a dry run: the
+    /// plan answered at the next boundary, nothing applied.
+    #[cfg(test)]
+    pub(crate) fn dry_json(&mut self, name: &str, args: &str) -> Option<Box<Envelope>> {
+        self.request(CallRequest::json(name, args).dry_run())
+    }
+
+    /// Whether the registry resolves the reference `name` to a command it holds, as the interface
+    /// resolves its bindings (`commandes.md` §3.10).
+    #[cfg(test)]
+    pub(crate) fn resolves(&self, name: &'static str) -> bool {
+        self.registry
+            .resolve(&t3dd_command::CommandRef::new(name))
+            .is_ok()
     }
 
     /// Sends `request`: its envelope if it is refused at once.
@@ -983,9 +1261,82 @@ impl Host {
 mod tests {
     use super::{PanelId, PanelZone, WindowKind};
 
+    /// The projects opened are kept from one opening to the next: written, they read back in their
+    /// order, the first `editor.recent_projects_most` of them; a file of another head is refused.
+    #[test]
+    fn the_recent_projects_read_back_as_they_were_written() {
+        let projects = ["/work/Castle".to_owned(), "/work/Forest Hut".to_owned()];
+        let words = super::recent_projects_written(&projects);
+        assert_eq!(
+            super::recent_projects_read(&words, 16),
+            Ok(projects.to_vec())
+        );
+        assert_eq!(
+            super::recent_projects_read(&words, 1),
+            Ok(vec![projects[0].clone()]),
+            "the most kept"
+        );
+        assert_eq!(
+            super::recent_projects_read(&super::recent_projects_written(&[]), 4),
+            Ok(Vec::new())
+        );
+        assert!(super::recent_projects_read("another file\n/work/Castle\n", 16).is_err());
+        // A folder with a sign of control is not kept; an empty line is passed over, the rest
+        // read.
+        let broken = ["/work/Ca\nstle".to_owned(), "/work/Forest".to_owned()];
+        let words = super::recent_projects_written(&broken);
+        assert_eq!(
+            super::recent_projects_read(&words, 16),
+            Ok(vec![broken[1].clone()])
+        );
+        let gap = "trillion3d-editor-recent-projects 1\n\n/work/Forest\n";
+        assert_eq!(
+            super::recent_projects_read(gap, 16),
+            Ok(vec![broken[1].clone()])
+        );
+    }
+
     /// A place is read from the rank of declaration: each list keeps that order.
     #[test]
     fn every_panel_zone_and_window_is_at_its_place_in_its_list() {
+        t3dd_base::test_support::lists_every_variant(PanelId::Palette, &PanelId::ALL, |panel| {
+            match panel {
+                PanelId::Palette => Some(PanelId::SceneTree),
+                PanelId::SceneTree => Some(PanelId::Properties),
+                PanelId::Properties => Some(PanelId::Files),
+                PanelId::Files => Some(PanelId::Log),
+                PanelId::Log => Some(PanelId::Generation),
+                PanelId::Generation => Some(PanelId::Library),
+                PanelId::Library => Some(PanelId::Quality),
+                PanelId::Quality => Some(PanelId::GameSetup),
+                PanelId::GameSetup => Some(PanelId::Problems),
+                PanelId::Problems => Some(PanelId::History),
+                PanelId::History => None,
+            }
+        });
+        t3dd_base::test_support::lists_every_variant(PanelZone::Left, &PanelZone::ALL, |zone| {
+            match zone {
+                PanelZone::Left => Some(PanelZone::LeftBottom),
+                PanelZone::LeftBottom => Some(PanelZone::LowStart),
+                PanelZone::LowStart => Some(PanelZone::LowStartSecond),
+                PanelZone::LowStartSecond => Some(PanelZone::RightTop),
+                PanelZone::RightTop => Some(PanelZone::RightBottom),
+                PanelZone::RightBottom => Some(PanelZone::LowEnd),
+                PanelZone::LowEnd => Some(PanelZone::LowEndSecond),
+                PanelZone::LowEndSecond => None,
+            }
+        });
+        t3dd_base::test_support::lists_every_variant(
+            WindowKind::Modules,
+            &WindowKind::ALL,
+            |kind| match kind {
+                WindowKind::Modules => Some(WindowKind::NewDocument),
+                WindowKind::NewDocument => Some(WindowKind::Licences),
+                WindowKind::Licences => Some(WindowKind::About),
+                WindowKind::About => None,
+            },
+        );
+        // The chains say the lists are whole; each place is the number `index` reads.
         for (place, panel) in PanelId::ALL.into_iter().enumerate() {
             assert_eq!(panel.index(), place, "{panel:?}");
         }
@@ -1024,7 +1375,7 @@ mod tests {
         );
         // An image: a call waits for the boundary; then the rate is written.
         assert!(
-            host.call_json("preview.camera_speed.set", r#"{"speed": 8.0}"#)
+            host.call_json("editor.camera_speed.set", r#"{"speed": 8.0}"#)
                 .is_none()
         );
         let written = opening * 2;

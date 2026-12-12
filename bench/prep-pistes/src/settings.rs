@@ -78,11 +78,11 @@ const UNREAD_DEFAULTS: &str = "unread-defaults";
 
 /// The settings, as read.
 pub struct Settings {
-    pub parts: Vec<String>,
+    pub parts: Vec<&'static str>,
     pub curves: u64,
     pub keys: u64,
-    pub kinds: Vec<String>,
-    pub readings: Vec<String>,
+    pub kinds: Vec<&'static str>,
+    pub readings: Vec<&'static str>,
     pub curve_rates: Vec<String>,
     pub frame_rate: String,
     pub seconds: u64,
@@ -103,7 +103,7 @@ fn rates(lookup: Lookup, name: &str, default: &str) -> Result<Vec<String>, Stop>
     let text = lookup(name)?.unwrap_or_else(|| default.to_owned());
     let mut out: Vec<String> = Vec::new();
     let mut seen: Vec<(u64, u64)> = Vec::new();
-    for item in text.split(',').map(str::trim) {
+    for item in bench_runner::list_items(&text) {
         let (num, den) = rate(item).ok_or_else(|| {
             Stop::Usage(format!(
                 "{name}: a rate is 'num/den' or 'num', whole numbers of one at least, not '{item}'"
@@ -391,7 +391,7 @@ impl Settings {
     }
 
     pub fn runs(&self, part: &str) -> bool {
-        self.parts.iter().any(|p| p == part)
+        self.parts.contains(&part)
     }
 
     /// The settings as the result writes them.
@@ -466,10 +466,10 @@ mod tests {
     fn the_default_parts_keep_the_published_name() {
         let mut s = defaults();
         assert!(s.variant_parts().is_empty());
-        s.parts = vec!["evaluate".into()];
+        s.parts = vec!["evaluate"];
         assert_eq!(s.variant_parts(), vec!["evaluate".to_owned()]);
-        s.kinds = vec!["linear".into(), "mixed".into()];
-        s.readings = vec!["random".into()];
+        s.kinds = vec!["linear", "mixed"];
+        s.readings = vec!["random"];
         s.curve_rates = vec!["24000/1001".into()];
         assert_eq!(
             s.variant_parts(),
@@ -501,17 +501,17 @@ mod tests {
             .map(str::to_owned)
         );
         // The wasm part: its target and runner, when not theirs by default.
-        s.parts = vec!["wasm".into()];
+        s.parts = vec!["wasm"];
         s.wasm_target = "wasm32-wasip2".into();
         s.wasm_runner = vec!["/opt/wasmtime".into(), "run".into(), "-W".into()];
         assert_eq!(
             s.variant_parts()[s.variant_parts().len() - 2..],
             ["targetwasm32-wasip2", "runner_opt_wasmtime_run_-W"].map(str::to_owned)
         );
-        s.parts = vec!["evaluate".into()];
+        s.parts = vec!["evaluate"];
         assert!(!s.variant_parts().iter().any(|p| p.starts_with("target")));
         // The round trip alone: its own settings named, the kinds and readings not.
-        s.parts = vec!["roundtrip".into()];
+        s.parts = vec!["roundtrip"];
         assert_eq!(
             s.variant_parts(),
             [

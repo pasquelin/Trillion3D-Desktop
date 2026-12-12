@@ -35,7 +35,8 @@ mod rules;
 mod weight;
 
 use bench_runner::{
-    Bench, Context, PINNED_RELEASE, SplitMix64, Stop, output_of, recorded_versions, text_in,
+    Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, SplitMix64, Stop, named_level,
+    recorded_versions, text_in,
 };
 use params::{PREFIX, Params, Run};
 use serde_json::{Map, Value, json};
@@ -84,6 +85,9 @@ struct PrepOrdonnanceur {
     params: Option<Params>,
     versions: Value,
     toolchain: Value,
+    /// The build of the probe, as a line that runs again from the root: built for the host and
+    /// at the level read in the build.
+    probe_build: Option<String>,
     energy_at_build: Value,
 }
 
@@ -91,53 +95,44 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepOrdonnanceur::default())
 }
 
-/// A command of the bench, from the root of the repository: what `before` sets or types, then
-/// the command of a measure, written once.
-macro_rules! launch {
-    ($before:literal) => {
-        concat!(
-            $before,
-            "cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --"
-        )
-    };
-}
-
-/// The command of a measure.
-const LAUNCH: &str = launch!("");
+/// The name of the bench, its folder under `bench/`.
+const NAME: &str = "prep-ordonnanceur";
 const MAIN_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur.json";
-/// The command of the second half of part E, the low power mode on: E2 alone, and its own
-/// result beside the main one.
-const LOW_POWER_LAUNCH: &str = launch!("T3DD_PREP_ORDONNANCEUR_PARTS=E2 ");
+/// What the command of the second half of part E sets before the line of the tool, the low power
+/// mode on: E2 alone, and its own result beside the main one.
+const LOW_POWER_BEFORE: &str = "T3DD_PREP_ORDONNANCEUR_PARTS=E2 ";
 const LOW_POWER_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur-basse-consommation.json";
-/// The command of the second pass alone (C4, C5 and D2nd), and its own result beside the main
-/// one: the main result was measured before it (the demand, « Seconde passe (2026-11-18) »).
-const SECOND_PASS_LAUNCH: &str = launch!("T3DD_PREP_ORDONNANCEUR_PARTS=C4,C5,D2nd ");
+/// What the command of the second pass alone (C4, C5 and D2nd) sets before the line of the tool,
+/// and its own result beside the main one: the main result was measured before it (the demand,
+/// « Seconde passe (2026-11-18) »).
+const SECOND_PASS_BEFORE: &str = "T3DD_PREP_ORDONNANCEUR_PARTS=C4,C5,D2nd ";
 const SECOND_PASS_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur-tour2.json";
 
-/// The command and the result of `run`. The remeasures before the gate of `ordonnanceur.md`
-/// (§3.25, §12) each have theirs: on a calm machine (A with its service series and the speed
-/// probe, A5, B, B4 with its two methods, C with its fitting series, D); a launch already
-/// bridled, the maintainer typing `taskpolicy` before `cargo`, never the bench; E2 again, on
-/// mains power.
+/// What the command of `run` sets or types before the line of the tool
+/// (`bench_runner::launch_line`), and its result. The remeasures before the gate of
+/// `ordonnanceur.md` (§3.25, §12) each have theirs: on a calm machine (A with its service series
+/// and the speed probe, A5, B, B4 with its two methods, C with its fitting series, D); a launch
+/// already bridled, the maintainer typing `taskpolicy` before `cargo`, never the bench; E2 again,
+/// on mains power.
 fn run_command(run: Run) -> (&'static str, &'static str) {
     match run {
-        Run::Main => (LAUNCH, MAIN_OUTPUT),
-        Run::LowPower => (LOW_POWER_LAUNCH, LOW_POWER_OUTPUT),
-        Run::SecondPass => (SECOND_PASS_LAUNCH, SECOND_PASS_OUTPUT),
+        Run::Main => ("", MAIN_OUTPUT),
+        Run::LowPower => (LOW_POWER_BEFORE, LOW_POWER_OUTPUT),
+        Run::SecondPass => (SECOND_PASS_BEFORE, SECOND_PASS_OUTPUT),
         Run::Calm => (
-            launch!("T3DD_PREP_ORDONNANCEUR_RUN=calm "),
+            "T3DD_PREP_ORDONNANCEUR_RUN=calm ",
             "bench/resultats/P1/prep-ordonnanceur-calme.json",
         ),
         Run::BridledUtility => (
-            launch!("T3DD_PREP_ORDONNANCEUR_RUN=bridled-utility taskpolicy -c utility "),
+            "T3DD_PREP_ORDONNANCEUR_RUN=bridled-utility taskpolicy -c utility ",
             "bench/resultats/P1/prep-ordonnanceur-bride-au-lancement-utility.json",
         ),
         Run::BridledBackground => (
-            launch!("T3DD_PREP_ORDONNANCEUR_RUN=bridled-background taskpolicy -b "),
+            "T3DD_PREP_ORDONNANCEUR_RUN=bridled-background taskpolicy -b ",
             "bench/resultats/P1/prep-ordonnanceur-bride-au-lancement-background.json",
         ),
         Run::LowPowerOnMains => (
-            launch!("T3DD_PREP_ORDONNANCEUR_RUN=low-power-on-mains "),
+            "T3DD_PREP_ORDONNANCEUR_RUN=low-power-on-mains ",
             "bench/resultats/P1/prep-ordonnanceur-basse-consommation-secteur.json",
         ),
     }
@@ -199,7 +194,7 @@ impl PrepOrdonnanceur {
     }
 
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params)
+        bench_runner::read_before(&self.params, "the settings")
     }
 
     /// Whether the low power mode read in `state` is the one this command measures with; when
@@ -227,30 +222,18 @@ impl PrepOrdonnanceur {
     }
 }
 
-/// The arguments of the build of the probe, run in its folder.
-fn probe_build_args() -> Vec<String> {
+/// The arguments of the build of the probe at `cpu`, for the host read, run in its folder.
+fn probe_build_args(cpu: &CpuLevel) -> Vec<String> {
     bench_runner::release_build_args_with(
         &bench_runner::back_to_root(PROBE, PROBE_BUILD),
-        bench_runner::named_level_config(PROBE_CPU),
+        cpu.rustflags_config(),
         &PINNED_RELEASE,
         "",
     )
 }
 
-/// The build of the probe, as a line that runs again from the root of the repository.
-fn replay_probe_build() -> String {
-    bench_runner::replay_in(PROBE, probe_build_args())
-}
-
 fn probe_program(root: &Path) -> PathBuf {
     bench_runner::released_program(&root.join(PROBE_BUILD), PROBE_PROGRAM)
-}
-
-/// Whether the probe was built as asked: the extensions of the M2, no debug assertions.
-fn built_as_asked(compiled: &Value) -> bool {
-    compiled["target_features"]["bf16"] == json!(true)
-        && compiled["target_features"]["i8mm"] == json!(true)
-        && compiled["debug_assertions"] == json!(false)
 }
 
 /// One launch of the probe: `part` with `args`, under `prefix` (`taskpolicy …`) when given;
@@ -284,8 +267,7 @@ fn probe(
             "the probe failed on {label} ({status})"
         )));
     }
-    let read = std::fs::read_to_string(&output).map_err(|e| failed(&output, e))?;
-    serde_json::from_str(&read).map_err(|e| Stop::Failed(format!("{label}: {e}")))
+    bench_runner::read_json(&output).map_err(|e| Stop::Failed(format!("{label}: {e}")))
 }
 
 /// The probe's options `(option, setting)`, each given the text of its setting.
@@ -348,9 +330,7 @@ fn main_result(context: &Context, p: &Params) -> Option<Value> {
 
 /// The result at `path` (relative to the root of the repository, or absolute), when found.
 fn read_result(context: &Context, path: &str) -> Option<Value> {
-    std::fs::read_to_string(context.root.join(path))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
+    bench_runner::read_json(&context.root.join(path)).ok()
 }
 
 /// The unbridled reference of the speed probe and the ratio of the levels of cores of its
@@ -648,7 +628,7 @@ impl PrepOrdonnanceur {
         };
         let probe_options = probe_args_with_reference(p, probe_reference(context, p, aprobe));
         let mut bridles = p.names("A5_BRIDLES");
-        let order_seed: u64 = p.whole("ORDER_SEED");
+        let order_seed: u64 = p.whole("ORDER_SEED")?;
         SplitMix64::new(order_seed).shuffle(&mut bridles);
         let mut runs = Vec::new();
         for name in &bridles {
@@ -706,7 +686,7 @@ impl PrepOrdonnanceur {
             ("saturation-threads", "0".to_owned()),
             ("references", references),
             ("service-series", p.text("A_SERVICE_SERIES").to_owned()),
-            ("image-period-us", format!("{}", p.image_period_us())),
+            ("image-period-us", format!("{}", p.image_period_us()?)),
             ("imaging-share", p.text("A_IMAGING_SHARE").to_owned()),
             seed(p),
         ]);
@@ -830,10 +810,10 @@ impl PrepOrdonnanceur {
                 ("waker-spin-us", "B_WAKER_SPIN_US"),
             ],
         );
-        let round_trips = p.wholes("B4_ROUND_TRIPS");
+        let round_trips = p.wholes("B4_ROUND_TRIPS")?;
         // The two methods: back to back (0), and each wake after a short sleep
         // (`ordonnanceur.md` §3.25 point 5).
-        let methods = [0, p.whole("B4_ASLEEP_US")];
+        let methods = [0, p.whole("B4_ASLEEP_US")?];
         // Every pair of a count of round trips and a method, one launch each.
         let pairs: Vec<(u64, u64)> = round_trips
             .iter()
@@ -865,7 +845,7 @@ impl PrepOrdonnanceur {
                 .collect();
             Ok(b4_start(&order, launches))
         };
-        let starts = p.whole("B4_STARTS");
+        let starts = p.whole("B4_STARTS")?;
         let mut calm = Vec::new();
         for start in 0..starts {
             calm.push(one_start("calm", start)?);
@@ -878,7 +858,7 @@ impl PrepOrdonnanceur {
             conditions_before,
             &conditions_before_load,
         );
-        let threads = p.whole("B4_LOAD_THREADS");
+        let threads = p.whole("B4_LOAD_THREADS")?;
         // The load runs until stopped; its own limit only bounds a load left behind by a
         // command stopped meanwhile.
         let mut load = Command::new(probe_program(&context.root))
@@ -889,7 +869,7 @@ impl PrepOrdonnanceur {
             .args(["--seconds", p.text("B4_LOAD_LIMIT_S")])
             .spawn()
             .map_err(|e| Stop::Failed(format!("{PROBE_PROGRAM} burn: {e}")))?;
-        std::thread::sleep(Duration::from_millis(p.whole("B4_LOAD_SETTLE_MS")));
+        std::thread::sleep(Duration::from_millis(p.whole("B4_LOAD_SETTLE_MS")?));
         // The load is watched: still running before the first loaded start and after each.
         let mut loaded = Vec::new();
         let mut run_loaded_starts = || -> Result<(), Stop> {
@@ -916,7 +896,7 @@ impl PrepOrdonnanceur {
             "load": {
                 "threads": threads,
                 "class": "none asked",
-                "settle_ms": p.whole("B4_LOAD_SETTLE_MS"),
+                "settle_ms": p.whole("B4_LOAD_SETTLE_MS")?,
                 "conditions_before": conditions_before_load,
                 "conditions_under_load": conditions_under_load,
             },
@@ -963,7 +943,7 @@ impl PrepOrdonnanceur {
             ],
         );
         // A block of C4 costs the work of one chunk of D1: the first two numbers of its shape.
-        let shape = p.wholes("D_SHAPE");
+        let shape = p.wholes("D_SHAPE")?;
         args.extend([
             ("load", load.to_owned()),
             ("chunk-len", shape.first().copied().unwrap_or(0).to_string()),
@@ -1018,7 +998,7 @@ impl PrepOrdonnanceur {
         args.extend(
             shape
                 .into_iter()
-                .zip(p.wholes("D_SHAPE"))
+                .zip(p.wholes("D_SHAPE")?)
                 .map(|(option, value)| (option, value.to_string())),
         );
         args.extend([("ramp-threads", ramp), seed(p)]);
@@ -1026,7 +1006,7 @@ impl PrepOrdonnanceur {
     }
 
     fn part_e(&self, context: &Context, p: &Params, costs: bool) -> Result<Value, Stop> {
-        let reads = p.wholes("E_READS");
+        let reads = p.wholes("E_READS")?;
         let args = [
             ("reads", reads.first().copied().unwrap_or(1).to_string()),
             (
@@ -1099,15 +1079,20 @@ fn energy(context: &Context, when: &str) -> Result<Value, Stop> {
 
 impl Bench for PrepOrdonnanceur {
     fn name(&self) -> &'static str {
-        "prep-ordonnanceur"
+        NAME
     }
 
     fn default_output(&self) -> &'static str {
         run_command(self.run_asked()).1
     }
 
-    fn launch(&self) -> &'static str {
-        run_command(self.run_asked()).0
+    /// What the run sets before, then the line of the tool.
+    fn launch(&self) -> String {
+        format!(
+            "{}{}",
+            run_command(self.run_asked()).0,
+            bench_runner::launch_line(NAME)
+        )
     }
 
     fn manifest_dir(&self) -> &'static str {
@@ -1132,30 +1117,25 @@ impl Bench for PrepOrdonnanceur {
         let root = &context.root;
         let folder = root.join(PROBE);
         let mut versions = json!({ "probe": recorded_versions(&folder, &WANTED)? });
-        self.toolchain = json!({
-            "rustc": text_in(&folder, "rustc", &["-vV"]).map_err(Stop::Failed)?,
-            "cargo": text_in(&folder, "cargo", &["-V"]).map_err(Stop::Failed)?,
-        });
+        // The level of the build, read by the compiler on this machine, never assumed (its
+        // `rustc -vV` is the toolchain's): a level this machine does not run is refused before
+        // the build.
+        let cpu = named_level(&folder, PROBE_CPU)?;
+        self.toolchain = cpu.toolchain()?;
         eprintln!("prep-ordonnanceur: building the probe");
-        bench_runner::logged_cargo(
-            &folder,
-            &probe_build_args(),
-            &context.raw.join("build-probe.log"),
-            "the build of the probe",
-        )?;
-        let described = output_of(
-            PROBE_PROGRAM,
-            Command::new(probe_program(root)).arg("--describe"),
-        )
-        .map_err(Stop::Failed)?;
-        let compiled: Value =
-            serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
-        if !built_as_asked(&compiled) {
-            return Err(Stop::Failed(format!(
-                "the probe is not built as asked (level {PROBE_CPU}, no debug assertions): \
-                 {compiled}"
-            )));
+        // At the level read, its extensions on exactly as the compiler sets them there, no debug
+        // assertions (DEC-148).
+        let built = CheckedBuild {
+            folder: &folder,
+            from_root: Some(PROBE),
+            args: &probe_build_args(&cpu),
+            log: &context.raw.join("build-probe.log"),
+            what: &cpu.build_named("the build of the probe"),
+            program: &probe_program(root),
+            describe: &["--describe"],
         }
+        .run(&|compiled| cpu.check_release_described(compiled))?;
+        self.probe_build = Some(built.replay);
         if self.params()?.has_part("F") {
             let witness = root.join(weight::WITNESS);
             versions["weight"] = json!(recorded_versions(&witness, &WANTED)?);
@@ -1176,7 +1156,7 @@ impl Bench for PrepOrdonnanceur {
         // switched since the build.
         self.low_power_as_wanted(&energy_at_start, context.trial)?;
         let p = self.params()?;
-        let pause = Duration::from_secs(p.whole("PAUSE_BETWEEN_PARTS_S"));
+        let pause = Duration::from_secs(p.whole("PAUSE_BETWEEN_PARTS_S")?);
         let mut parts = Map::new();
         // What the parts that read part A read when it gave nothing.
         let no_result = Value::Null;
@@ -1225,9 +1205,9 @@ impl Bench for PrepOrdonnanceur {
             ));
         }
         let parts = Value::Object(parts);
-        let verdicts = rules::decide(&parts, p);
+        let verdicts = rules::decide(&parts, p)?;
         Ok(json!({
-            "probe_build": replay_probe_build(),
+            "probe_build": bench_runner::read_before(&self.probe_build, "the build of the probe")?,
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
             "energy": {
@@ -1245,7 +1225,36 @@ impl Bench for PrepOrdonnanceur {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::pinned_profile_mismatch;
+
+    use bench_runner::test_support::{self, pinned_profile_mismatch};
+
+    /// The command of `run`, as the bench writes it (`Bench::launch`), for settings that name it
+    /// (`RUN`).
+    fn launch_of(run: Run) -> String {
+        let name = params::RUNS
+            .iter()
+            .find(|(r, _, _)| *r == run)
+            .map_or("", |(_, name, _)| *name);
+        let read = params::read_in(false, &|key| {
+            Ok((key == format!("{}RUN", params::PREFIX)).then(|| name.to_owned()))
+        });
+        PrepOrdonnanceur {
+            params: read.ok(),
+            ..PrepOrdonnanceur::default()
+        }
+        .launch()
+    }
+
+    /// The probe is built for the host read, at its level, never for a host written here.
+    #[test]
+    fn the_probe_is_built_for_the_host_read() {
+        let cpu = test_support::x86_64_level("x86-64-v3", &[]);
+        let line = bench_runner::replay_in(PROBE, probe_build_args(&cpu));
+        assert!(line.contains(
+            "'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=x86-64-v3\"]'"
+        ));
+        assert!(!line.contains("aarch64"));
+    }
 
     /// The release profile pinned by `--config` is the one of the probe's manifest, and of the
     /// root's (T-BUILD-1).
@@ -1264,8 +1273,9 @@ mod tests {
 
     #[test]
     fn the_low_power_command_replays_its_part() {
-        assert!(LOW_POWER_LAUNCH.ends_with(LAUNCH));
-        assert!(LOW_POWER_LAUNCH.starts_with(&format!("{}PARTS=E2 ", params::PREFIX)));
+        let low_power = launch_of(Run::LowPower);
+        assert!(low_power.ends_with(&launch_of(Run::Main)));
+        assert!(low_power.starts_with(&format!("{}PARTS=E2 ", params::PREFIX)));
     }
 
     #[test]
@@ -1441,8 +1451,8 @@ mod tests {
         outputs.dedup();
         assert_eq!(outputs.len(), runs.len());
         for (run, name) in runs {
-            let launch = run_command(run).0;
-            assert!(launch.ends_with(LAUNCH), "{name}");
+            let launch = launch_of(run);
+            assert!(launch.ends_with(&bench_runner::launch_line(NAME)), "{name}");
             // A run named by RUN says so; the two of the parts alone keep their command.
             if !matches!(run, Run::Main | Run::LowPower | Run::SecondPass) {
                 assert!(
@@ -1452,22 +1462,15 @@ mod tests {
             }
         }
         // The bridle is in the command, typed by the maintainer.
-        assert!(
-            run_command(Run::BridledUtility)
-                .0
-                .contains(" taskpolicy -c utility cargo ")
-        );
-        assert!(
-            run_command(Run::BridledBackground)
-                .0
-                .contains(" taskpolicy -b cargo ")
-        );
+        assert!(launch_of(Run::BridledUtility).contains(" taskpolicy -c utility cargo "));
+        assert!(launch_of(Run::BridledBackground).contains(" taskpolicy -b cargo "));
     }
 
     #[test]
     fn the_second_pass_writes_its_own_result_and_replays_its_parts() {
-        assert!(SECOND_PASS_LAUNCH.ends_with(LAUNCH));
-        assert!(SECOND_PASS_LAUNCH.starts_with(&format!(
+        let second_pass = launch_of(Run::SecondPass);
+        assert!(second_pass.ends_with(&launch_of(Run::Main)));
+        assert!(second_pass.starts_with(&format!(
             "{}PARTS={} ",
             params::PREFIX,
             params::SECOND_PASS.join(",")
@@ -1483,22 +1486,13 @@ mod tests {
         };
         let second = bench("C4,C5,D2nd");
         assert_eq!(second.default_output(), SECOND_PASS_OUTPUT);
-        assert_eq!(second.launch(), SECOND_PASS_LAUNCH);
+        assert_eq!(second.launch(), second_pass);
         // With parts of the first pass, one run, the main result.
         let together = bench("C,C4,C5,D,D2nd");
         assert_eq!(together.default_output(), MAIN_OUTPUT);
-        assert_eq!(together.launch(), LAUNCH);
+        assert_eq!(together.launch(), launch_of(Run::Main));
         assert_eq!(bench("E2").default_output(), LOW_POWER_OUTPUT);
         assert_ne!(SECOND_PASS_OUTPUT, MAIN_OUTPUT);
-    }
-
-    #[test]
-    fn a_build_is_checked_against_what_was_asked() {
-        let compiled = |m2: bool, debug: bool| json!({ "target_features": { "bf16": m2, "i8mm": m2 }, "debug_assertions": debug });
-        assert!(built_as_asked(&compiled(true, false)));
-        assert!(!built_as_asked(&compiled(false, false)));
-        assert!(!built_as_asked(&compiled(true, true)));
-        assert!(!built_as_asked(&json!({})));
     }
 
     #[test]

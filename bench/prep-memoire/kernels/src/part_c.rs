@@ -1,10 +1,11 @@
 //! Part C: pools of generational handles, the libraries against the two witnesses in safe Rust
 //! (`pools.rs`).
 
-use crate::harness::{Histogram, Job, Params, Record, laid_out, split};
+use crate::harness::{Histogram, Job, Record, laid_out, split};
 use crate::part_b::Obj;
 use crate::pools::{BlockPool, FlatPool, Handle};
 use crate::{Timing, with_words};
+use bench_runner::ParamsReader;
 use bench_runner::SplitMix64;
 use bench_runner::whole_nanos;
 use serde_json::json;
@@ -187,10 +188,10 @@ struct Orders {
 }
 
 /// The cases of part C, as one group.
-pub fn cases<'a>(p: &Params, timing: &'a Timing) -> Result<Vec<(Record, Job<'a>)>, String> {
-    let counts = p.sizes("c_counts")?;
-    let sizes = p.sizes("c_sizes")?;
-    let block_bytes = p.size("c_block_bytes")?;
+pub fn cases<'a>(p: &ParamsReader, timing: &'a Timing) -> Result<Vec<(Record, Job<'a>)>, String> {
+    let counts = p.counts("c_counts")?;
+    let sizes = p.counts("c_sizes")?;
+    let block_bytes = p.count("c_block_bytes")?;
     let reserved = counts.iter().copied().max().unwrap_or(0);
     let seed = p.whole("seed")?;
     let mut out: Vec<(Record, Job<'a>)> = Vec::new();

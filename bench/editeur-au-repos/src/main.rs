@@ -7,7 +7,7 @@
 //! From the root of the repository:
 //!
 //! ```text
-//! cargo run --manifest-path bench/editeur-au-repos/Cargo.toml --target-dir target/bench/editeur-au-repos -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/editeur-au-repos/Cargo.toml --target-dir target/bench/editeur-au-repos -- [--trial] [--output <file>]
 //! ```
 
 mod editor_run;
@@ -239,10 +239,6 @@ impl Bench for AtRest {
         OUTPUT
     }
 
-    fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/editeur-au-repos/Cargo.toml --target-dir target/bench/editeur-au-repos --"
-    }
-
     fn manifest_dir(&self) -> &'static str {
         env!("CARGO_MANIFEST_DIR")
     }
@@ -291,8 +287,8 @@ impl Bench for AtRest {
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let settings = *bench_runner::read_before(&self.settings)?;
-        let editor = bench_runner::read_before(&self.editor)?;
+        let settings = *bench_runner::read_before(&self.settings, "the settings")?;
+        let editor = bench_runner::read_before(&self.editor, "the build of the editor")?;
         let (settle, rest) = (
             Duration::from_secs(settings.settle_s),
             Duration::from_secs(settings.rest_s),

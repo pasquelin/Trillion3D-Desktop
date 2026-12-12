@@ -339,16 +339,14 @@ mod sysfs {
 
         /// A folder of devices made by hand under the system's temporary folder, for one
         /// test: each file of `files` written in it, its path relative to it.
-        fn devices(test: &str, files: &[(&str, &str)]) -> PathBuf {
-            crate::tests::scratch_with(&format!("thermal-{test}"), files)
+        fn devices(test: &str, files: &[(&str, &str)]) -> crate::test_support::TestFolder {
+            crate::test_support::TestFolder::with(&format!("thermal-{test}"), files)
         }
 
         /// Reads the pressure under a folder of devices made of `files`, then removes it.
         fn read(test: &str, files: &[(&str, &str)]) -> Pressure {
-            let root = devices(test, files);
-            let pressure = pressure_under(&root);
-            let _cleaned = fs::remove_dir_all(&root);
-            pressure
+            // The folder removed when it goes, after the read.
+            pressure_under(&devices(test, files))
         }
 
         /// Whether `pressure` is said not read, with the system, for want of a zone the system cools.

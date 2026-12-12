@@ -256,12 +256,10 @@ fn destroy_needs_confirmation_then_applies() -> Outcome {
     assert!(agent.approved.contains(&"demo.remove"));
     track.step(&registry);
     assert_eq!(track.world.value, 0);
-    let delivered = drain(&registry);
     assert!(
-        delivered
-            .iter()
-            .any(|envelope| envelope.invocation == asked.invocation
-                && envelope.status == Status::Done)
+        KeptAnswers::default()
+            .take(&registry, asked.invocation)
+            .is_some_and(|envelope| envelope.status == Status::Done)
     );
     // A class neither granted nor under confirmation.
     let denied = ready(registry.call(&mut agent, CallRequest::json("demo.set", "{\"value\":1}")))?;
@@ -611,14 +609,14 @@ fn settings_applied_without_allocation() -> Outcome {
     let registry = registry()?;
     let mut values = settings();
     values.suggestions = 1;
-    let changed = crate::settings::CommandSettingsChanged::default()
+    let changed = crate::settings::CommandSettingsChanged::NONE
         .with(crate::settings::SettingField::Suggestions);
     let mut refused = crate::settings::CommandSettingsChanged::ALL;
     let allocations =
         allocation_counter::measure(|| refused = registry.apply_settings(&values, &changed))
             .count_total;
     assert_eq!(allocations, 0);
-    assert_eq!(refused, crate::settings::CommandSettingsChanged::default());
+    assert_eq!(refused, crate::settings::CommandSettingsChanged::NONE);
     // A path that is not text is refused with its code, at its write and in the checks of
     // the construction: `apply` receives a copy without it.
     #[cfg(unix)]

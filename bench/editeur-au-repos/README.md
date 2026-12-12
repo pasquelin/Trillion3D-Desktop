@@ -4,7 +4,7 @@
 |---|---|
 | **Critères couverts** | C-5 de l'éditeur (`docs/design/editeur.md` §12, « éditeur au repos ») |
 | **Chantier d'introduction** | P3b (pas 1 de l'éditeur, lot `editeur-vitesse`) |
-| **Commande** | `cargo run --manifest-path bench/editeur-au-repos/Cargo.toml --target-dir target/bench/editeur-au-repos -- [--trial] [--output <fichier>]`, depuis la racine du dépôt |
+| **Commande** | `cargo run --locked --manifest-path bench/editeur-au-repos/Cargo.toml --target-dir target/bench/editeur-au-repos -- [--trial] [--output <fichier>]`, depuis la racine du dépôt |
 | **Sortie** | `bench/resultats/P3b/editeur-au-repos.json` |
 | **Durée** | le build de l'éditeur en release, puis trois lancements de 70 s (10 s d'ouverture, 60 s de repos) |
 

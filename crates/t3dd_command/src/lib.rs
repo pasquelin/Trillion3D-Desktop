@@ -125,7 +125,8 @@ pub use catalog::{
 };
 pub use commands::{
     COMMAND_DESCRIBE, COMMAND_LIST, COMMAND_SEARCH, CONFIRMATION_LIST, CORE_SET, EVENT_LIST_TOPICS,
-    EVENT_READ, JOB_CANCEL, JOB_WAIT, JobReport, NoArgs, NoResult, SESSION_INFO,
+    EVENT_READ, EVENT_SUBSCRIBE, EVENT_UNSUBSCRIBE, JOB_CANCEL, JOB_WAIT, JobReport, NoArgs,
+    NoResult, SESSION_INFO,
 };
 pub use context::{
     CallSite, ControlCtx, DestroyCtx, EditCtx, ExternalCtx, JobCtx, ObserveCtx, PersistCtx,

@@ -98,6 +98,17 @@ pub mod defaults {
     pub const EVENT_RING_CAPACITY: u32 = 1024;
     /// Setting default (event.max_subscriptions): a few subscriptions per client.
     pub const EVENT_MAX_SUBSCRIPTIONS: u32 = 64;
+    /// Setting default (event.source_subscriptions_divisor): a quarter of the places of a topic
+    /// for one connection: a reader follows a few topics, and the other connections keep places.
+    pub const EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR: u32 = 4;
+    /// Setting default (event.max_source_subscriptions): the rule at the defaults of
+    /// `event.max_subscriptions` and `event.source_subscriptions_divisor`. At most
+    /// `event.max_subscriptions`, checked by `event.*`; at equality, one connection alone may
+    /// take every place of a topic.
+    pub const EVENT_MAX_SOURCE_SUBSCRIPTIONS: u32 = super::source_subscriptions_rule(
+        EVENT_MAX_SUBSCRIPTIONS,
+        EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR,
+    );
     /// Setting default (event.read_limit): a few seconds of a frequent topic per read.
     pub const EVENT_READ_LIMIT: u32 = 256;
     /// Setting default (event.read_limit_max): a default ring in four reads.
@@ -215,6 +226,16 @@ pub mod bounds {
     pub const EVENT_MAX_SUBSCRIPTIONS_LEAST: u32 = 1;
     /// Setting bound (event.max_subscriptions): the most subscriptions.
     pub const EVENT_MAX_SUBSCRIPTIONS_MOST: u32 = 4096;
+    /// Setting bound (event.max_source_subscriptions): one subscription.
+    pub const EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST: u32 = 1;
+    /// Setting bound (event.max_source_subscriptions): as many as a topic holds.
+    pub const EVENT_MAX_SOURCE_SUBSCRIPTIONS_MOST: u32 = EVENT_MAX_SUBSCRIPTIONS_MOST;
+    /// Setting bound (event.source_subscriptions_divisor): one connection may take every place
+    /// of a topic.
+    pub const EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR_LEAST: u32 = 1;
+    /// Setting bound (event.source_subscriptions_divisor): one place each, at the most places
+    /// of a topic.
+    pub const EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR_MOST: u32 = EVENT_MAX_SUBSCRIPTIONS_MOST;
     /// Setting bound (event.read_limit): one event.
     pub const EVENT_READ_LIMIT_LEAST: u32 = 1;
     /// Setting bound (event.read_limit): the most `event.read_limit_max` takes; the value of
@@ -453,6 +474,8 @@ pub struct CommandSettingsValues {
     pub event_ring_capacity: u32,
     /// `event.max_subscriptions`.
     pub event_max_subscriptions: u32,
+    /// `event.max_source_subscriptions`.
+    pub event_max_source_subscriptions: u32,
     /// `event.read_limit`.
     pub event_read_limit: u32,
     /// `event.read_limit_max`.
@@ -521,6 +544,7 @@ impl CommandSettingsValues {
             job_checkpoint_kept: defaults::JOB_CHECKPOINT_KEPT,
             event_ring_capacity: defaults::EVENT_RING_CAPACITY,
             event_max_subscriptions: defaults::EVENT_MAX_SUBSCRIPTIONS,
+            event_max_source_subscriptions: defaults::EVENT_MAX_SOURCE_SUBSCRIPTIONS,
             event_read_limit: defaults::EVENT_READ_LIMIT,
             event_read_limit_max: defaults::EVENT_READ_LIMIT_MAX,
             event_read_wait_max_ms: defaults::EVENT_READ_WAIT_MAX_MS,
@@ -653,6 +677,12 @@ impl CommandSettingsValues {
                 wide(self.event_max_subscriptions),
                 wide(b::EVENT_MAX_SUBSCRIPTIONS_LEAST),
                 wide(b::EVENT_MAX_SUBSCRIPTIONS_MOST),
+            ),
+            (
+                "event.max_source_subscriptions",
+                wide(self.event_max_source_subscriptions),
+                wide(b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST),
+                wide(b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_MOST),
             ),
             (
                 "event.read_limit",
@@ -830,6 +860,20 @@ pub(crate) fn out_of_range_text(
     format!("`{key}` is {value}, out of its range: {least} to {most}")
 }
 
+/// The derived default of `event.max_source_subscriptions`: `event.max_subscriptions` divided
+/// by `event.source_subscriptions_divisor` (`divisor`, a quarter by default; 0 read as 1), at
+/// least one, so that a project that lowers the places of a topic alone keeps a bound at most
+/// them.
+pub const fn source_subscriptions_rule(max_subscriptions: u32, divisor: u32) -> u32 {
+    let divisor = if divisor == 0 { 1 } else { divisor };
+    let share = max_subscriptions / divisor;
+    if share < bounds::EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST {
+        bounds::EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST
+    } else {
+        share
+    }
+}
+
 /// The rule of `history.max_total_bytes`: the share `total_memory_permille`
 /// (`history.total_memory_permille`, thousandths) of the memory allowed to the process, at
 /// least the lower bound. Its derived default calls it with the memory allowed and the value
@@ -839,15 +883,14 @@ pub fn history_total_bytes_rule(memory_allowed_bytes: u64, total_memory_permille
         .max(bounds::HISTORY_MAX_TOTAL_BYTES_LEAST)
 }
 
-/// The fields of `CommandSettingsValues` that changed, one bit each, by the rank of
-/// `SettingField`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct CommandSettingsChanged(pub u64);
+t3dd_base::define_flags! {
+    /// The fields of `CommandSettingsValues` that changed, one bit each, by the rank of
+    /// `SettingField`.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct CommandSettingsChanged(u64) of SettingField;
+}
 
 impl CommandSettingsChanged {
-    /// Every field.
-    pub const ALL: Self = Self(u64::MAX);
-
     /// The fields that differ between `before` and `after`, each by its `SettingField`.
     /// `before` is taken apart whole: a field added to `CommandSettingsValues` without its
     /// comparison here does not compile.
@@ -870,6 +913,7 @@ impl CommandSettingsChanged {
             job_checkpoint_kept,
             event_ring_capacity,
             event_max_subscriptions,
+            event_max_source_subscriptions,
             event_read_limit,
             event_read_limit_max,
             event_read_wait_max_ms,
@@ -937,6 +981,10 @@ impl CommandSettingsChanged {
             (
                 *event_max_subscriptions != after.event_max_subscriptions,
                 F::EventMaxSubscriptions,
+            ),
+            (
+                *event_max_source_subscriptions != after.event_max_source_subscriptions,
+                F::EventMaxSourceSubscriptions,
             ),
             (
                 *event_read_limit != after.event_read_limit,
@@ -1015,17 +1063,7 @@ impl CommandSettingsChanged {
         ]
         .into_iter()
         .filter(|(differ, _)| *differ)
-        .fold(Self::default(), |changed, (_, field)| changed.with(field))
-    }
-
-    /// Whether the field of rank `field` changed.
-    pub const fn has(self, field: SettingField) -> bool {
-        self.0 & (1 << field as u64) != 0
-    }
-
-    /// With the field of rank `field`.
-    pub const fn with(self, field: SettingField) -> Self {
-        Self(self.0 | (1 << field as u64))
+        .fold(Self::NONE, |changed, (_, field)| changed.with(field))
     }
 }
 
@@ -1107,6 +1145,52 @@ pub enum SettingField {
     RequestKeysBytes,
     /// `command.stop_wait_max_ms`.
     StopWaitMaxMs,
+    /// `event.max_source_subscriptions`.
+    EventMaxSourceSubscriptions,
+}
+
+impl SettingField {
+    /// Fixed (structure): every field, in the order of its rank, one bit each in
+    /// `CommandSettingsChanged`: the bits of `CommandSettingsChanged::ALL`.
+    pub const ALL: [SettingField; 37] = [
+        Self::InboundCapacity,
+        Self::OutboundCapacity,
+        Self::Suggestions,
+        Self::BatchMaxSteps,
+        Self::ListLimit,
+        Self::ListLimitMax,
+        Self::JobWaitMaxMs,
+        Self::JobFinishedKept,
+        Self::JobCheckpointKept,
+        Self::EventRingCapacity,
+        Self::EventMaxSubscriptions,
+        Self::EventReadLimit,
+        Self::EventReadLimitMax,
+        Self::EventReadWaitMaxMs,
+        Self::ConfirmationTtlMs,
+        Self::ConfirmationMaxPending,
+        Self::GestureMaxDurationMs,
+        Self::GestureMaxOpen,
+        Self::HistoryMaxSteps,
+        Self::HistoryMaxBytes,
+        Self::HistoryMaxTotalBytes,
+        Self::SessionCallsCapacity,
+        Self::SessionCallsFile,
+        Self::SessionArgsLogBytes,
+        Self::PersistBackupsKept,
+        Self::PersistSync,
+        Self::PersistBackupDir,
+        Self::JobCheckpointDir,
+        Self::ScriptStopOnError,
+        Self::Search,
+        Self::JobMaxRunning,
+        Self::MaxWaitingCalls,
+        Self::PersistLockAttempts,
+        Self::RequestKeysKept,
+        Self::RequestKeysBytes,
+        Self::StopWaitMaxMs,
+        Self::EventMaxSourceSubscriptions,
+    ];
 }
 
 /// Fixed (format): the bytes a path setting may hold, the cell of a path of 32 KiB that the
@@ -1263,6 +1347,7 @@ pub(crate) struct LiveSettings {
     pub(crate) job_checkpoint_kept: AtomicU32,
     pub(crate) event_ring_capacity: AtomicU32,
     pub(crate) event_max_subscriptions: AtomicU32,
+    pub(crate) event_max_source_subscriptions: AtomicU32,
     pub(crate) event_read_limit: AtomicU32,
     pub(crate) event_read_limit_max: AtomicU32,
     pub(crate) event_read_wait_max_ms: AtomicU32,
@@ -1303,6 +1388,7 @@ impl LiveSettings {
             job_checkpoint_kept: AtomicU32::new(0),
             event_ring_capacity: AtomicU32::new(0),
             event_max_subscriptions: AtomicU32::new(0),
+            event_max_source_subscriptions: AtomicU32::new(0),
             event_read_limit: AtomicU32::new(0),
             event_read_limit_max: AtomicU32::new(0),
             event_read_wait_max_ms: AtomicU32::new(0),
@@ -1388,6 +1474,11 @@ impl LiveSettings {
                 values.event_max_subscriptions,
             ),
             (
+                F::EventMaxSourceSubscriptions,
+                &self.event_max_source_subscriptions,
+                values.event_max_source_subscriptions,
+            ),
+            (
                 F::EventReadLimit,
                 &self.event_read_limit,
                 values.event_read_limit,
@@ -1454,7 +1545,7 @@ impl LiveSettings {
             ),
         ];
         for (field, word, value) in words {
-            if changed.has(field) {
+            if changed.contains(field) {
                 word.store(value, Ordering::Relaxed);
             }
         }
@@ -1481,19 +1572,19 @@ impl LiveSettings {
             ),
         ];
         for (field, word, value) in wide {
-            if changed.has(field) {
+            if changed.contains(field) {
                 word.store(value, Ordering::Relaxed);
             }
         }
-        if changed.has(F::PersistSync) {
+        if changed.contains(F::PersistSync) {
             self.persist_sync_full
                 .store(values.persist_sync == PersistSync::Full, Ordering::Relaxed);
         }
-        if changed.has(F::ScriptStopOnError) {
+        if changed.contains(F::ScriptStopOnError) {
             self.script_stop_on_error
                 .store(values.script_stop_on_error, Ordering::Relaxed);
         }
-        let mut refused = CommandSettingsChanged::default();
+        let mut refused = CommandSettingsChanged::NONE;
         for (field, cell, value) in [
             (
                 F::PersistBackupDir,
@@ -1511,8 +1602,8 @@ impl LiveSettings {
                 &values.session_calls_file,
             ),
         ] {
-            if changed.has(field) && cell.write(value.as_ref()).is_err() {
-                refused.0 |= 1 << field as u32;
+            if changed.contains(field) && cell.write(value.as_ref()).is_err() {
+                refused = refused.with(field);
             }
         }
         refused
@@ -1614,6 +1705,9 @@ mod tests {
         (SettingField::EventMaxSubscriptions, |v| {
             v.event_max_subscriptions += 1
         }),
+        (SettingField::EventMaxSourceSubscriptions, |v| {
+            v.event_max_source_subscriptions += 1
+        }),
         (SettingField::EventReadLimit, |v| v.event_read_limit += 1),
         (SettingField::EventReadLimitMax, |v| {
             v.event_read_limit_max += 1
@@ -1666,20 +1760,75 @@ mod tests {
         (SettingField::Search, |v| v.search.short_word_letters += 1),
     ];
 
+    /// The field that follows `field` in rank; `None` for the last. Written as a whole match:
+    /// a field added stops the compilation here until its place is written.
+    fn next_field(field: SettingField) -> Option<SettingField> {
+        use SettingField as F;
+        Some(match field {
+            F::InboundCapacity => F::OutboundCapacity,
+            F::OutboundCapacity => F::Suggestions,
+            F::Suggestions => F::BatchMaxSteps,
+            F::BatchMaxSteps => F::ListLimit,
+            F::ListLimit => F::ListLimitMax,
+            F::ListLimitMax => F::JobWaitMaxMs,
+            F::JobWaitMaxMs => F::JobFinishedKept,
+            F::JobFinishedKept => F::JobCheckpointKept,
+            F::JobCheckpointKept => F::EventRingCapacity,
+            F::EventRingCapacity => F::EventMaxSubscriptions,
+            F::EventMaxSubscriptions => F::EventReadLimit,
+            F::EventReadLimit => F::EventReadLimitMax,
+            F::EventReadLimitMax => F::EventReadWaitMaxMs,
+            F::EventReadWaitMaxMs => F::ConfirmationTtlMs,
+            F::ConfirmationTtlMs => F::ConfirmationMaxPending,
+            F::ConfirmationMaxPending => F::GestureMaxDurationMs,
+            F::GestureMaxDurationMs => F::GestureMaxOpen,
+            F::GestureMaxOpen => F::HistoryMaxSteps,
+            F::HistoryMaxSteps => F::HistoryMaxBytes,
+            F::HistoryMaxBytes => F::HistoryMaxTotalBytes,
+            F::HistoryMaxTotalBytes => F::SessionCallsCapacity,
+            F::SessionCallsCapacity => F::SessionCallsFile,
+            F::SessionCallsFile => F::SessionArgsLogBytes,
+            F::SessionArgsLogBytes => F::PersistBackupsKept,
+            F::PersistBackupsKept => F::PersistSync,
+            F::PersistSync => F::PersistBackupDir,
+            F::PersistBackupDir => F::JobCheckpointDir,
+            F::JobCheckpointDir => F::ScriptStopOnError,
+            F::ScriptStopOnError => F::Search,
+            F::Search => F::JobMaxRunning,
+            F::JobMaxRunning => F::MaxWaitingCalls,
+            F::MaxWaitingCalls => F::PersistLockAttempts,
+            F::PersistLockAttempts => F::RequestKeysKept,
+            F::RequestKeysKept => F::RequestKeysBytes,
+            F::RequestKeysBytes => F::StopWaitMaxMs,
+            F::StopWaitMaxMs => F::EventMaxSourceSubscriptions,
+            F::EventMaxSourceSubscriptions => return None,
+        })
+    }
+
+    /// `SettingField::ALL` holds every field once, in the order of its rank.
+    #[test]
+    fn every_field_is_listed_in_its_rank() {
+        t3dd_base::test_support::lists_every_variant(
+            SettingField::InboundCapacity,
+            &SettingField::ALL,
+            next_field,
+        );
+    }
+
     /// Each field changed alone marks its field alone; nothing changed marks nothing.
     #[test]
     fn a_change_of_each_field_marks_its_field_alone() {
         let before = CommandSettingsValues::with_rules(None, 8 << 30);
         assert_eq!(
             CommandSettingsChanged::between(&before, &before),
-            CommandSettingsChanged::default()
+            CommandSettingsChanged::NONE
         );
         for (field, change) in CHANGES {
             let mut after = before.clone();
             change(&mut after);
             assert_eq!(
                 CommandSettingsChanged::between(&before, &after),
-                CommandSettingsChanged::default().with(*field),
+                CommandSettingsChanged::NONE.with(*field),
                 "{field:?}"
             );
         }
@@ -1689,17 +1838,14 @@ mod tests {
     fn live_settings_say_the_paths_their_cells_refused() {
         let values = CommandSettingsValues::with_rules(None, 8 << 30);
         let live = LiveSettings::new(&values);
-        let changed = CommandSettingsChanged::default()
+        let changed = CommandSettingsChanged::NONE
             .with(SettingField::PersistBackupDir)
             .with(SettingField::JobCheckpointDir);
         // Paths a cell holds: written, none said refused.
         let mut held = values.clone();
         held.persist_backup_dir = Some(PathBuf::from("/data/backup"));
         held.job_checkpoint_dir = Some(PathBuf::from("/data/checkpoints"));
-        assert_eq!(
-            live.apply(&held, changed),
-            CommandSettingsChanged::default()
-        );
+        assert_eq!(live.apply(&held, changed), CommandSettingsChanged::NONE);
         assert_eq!(live.persist_backup_dir.read(), held.persist_backup_dir);
         // A path past its cell, given past the checks of the construction: said refused, its
         // cell keeps the path before; the other is written.
@@ -1708,7 +1854,7 @@ mod tests {
         long.job_checkpoint_dir = Some(PathBuf::from("x".repeat(PATH_SETTING_MAX_BYTES + 1)));
         assert_eq!(
             live.apply(&long, changed),
-            CommandSettingsChanged::default().with(SettingField::JobCheckpointDir)
+            CommandSettingsChanged::NONE.with(SettingField::JobCheckpointDir)
         );
         assert_eq!(live.job_checkpoint_dir.read(), held.job_checkpoint_dir);
         assert_eq!(live.persist_backup_dir.read(), long.persist_backup_dir);

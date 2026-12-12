@@ -13,6 +13,9 @@
 //!   a lighter fill behind its value up to the share of its bounds; a drag puts the value where
 //!   the pointer stands, given at the release; the arrows, the page keys, Home and End step it
 //!   without typing, a run of them one gesture.
+//! - A unit given by its spec ([`NumberSpec::unit`]) is written muted at the end of the field, at
+//!   rest and while typed, at least one space after the room of the value: the field draws it, never
+//!   the panel that places it.
 //! - Bounds apply to what is dragged, stepped and typed; what is typed lands on the step too (but
 //!   where the spec asks to keep it exactly). The decimal sign of the look (that of the regional
 //!   format, given by the host) is shown; it and a point are read as the decimal sign, a comma
@@ -21,12 +24,12 @@
 //!   simple expression is worked out (`2*3`, `+=5` from the value of before).
 
 use super::{
-    Cursor, Event, FieldKind, Intent, Key, Look, Rect, Small, TextField, paint, read_number,
+    Cursor, Event, FieldKind, Intent, Key, Look, Rect, Small, TextField, Words, paint, read_number,
     write_number,
 };
 use crate::canvas::{Canvas, Pixel};
 use crate::numbers::{BACKWARD_F64, DECIMAL_BASE_F64, TWICE, centred_in};
-use crate::text::{Cut, Text};
+use crate::text::{Cut, Style, Text};
 
 /// Fixed (format): the bytes a typed number holds: those of a number written, so that the value
 /// a typing starts from is never cut.
@@ -50,6 +53,12 @@ pub struct NumberSpec {
     pub letter: &'static str,
     /// Whether what is typed is kept as typed (bounds and step apply to drags and arrows only).
     pub exact_typing: bool,
+    /// The unit, written muted at the end of the field (none when empty): words the caller keeps,
+    /// in the language of the interface, as the letter of an axis.
+    pub unit: &'static str,
+    /// Where its steps are counted from: its least value when none (a drag lands on a whole
+    /// number of steps from it), or the value given ([`Self::steps_from`]).
+    pub step_base: Option<f64>,
 }
 
 impl NumberSpec {
@@ -63,7 +72,50 @@ impl NumberSpec {
             axis: None,
             letter: "",
             exact_typing: false,
+            unit: "",
+            step_base: None,
         }
+    }
+
+    /// The same, its steps counted from `base` rather than from its least value (zero: the values
+    /// a person reads, 0.25 on a number whose least value is 0.001).
+    pub const fn steps_from(self, base: f64) -> Self {
+        Self {
+            step_base: Some(base),
+            ..self
+        }
+    }
+
+    /// Where its steps are counted from.
+    fn base(&self) -> f64 {
+        self.step_base.unwrap_or(self.min)
+    }
+
+    /// The value `steps` steps from `now`, within its bounds: what an arrow gives. A number told
+    /// where its steps count from ([`Self::steps_from`]) moves on those steps as a slider does
+    /// ([`step_from`], the value told on a step at its decimals); another moves by its step from
+    /// where it is, as it always did.
+    fn stepped(&self, now: f64, steps: f64) -> f64 {
+        match self.step_base {
+            Some(base) => self.constrain(step_from(now, (self.step, base, self.decimals), steps)),
+            None => self.constrain(now + steps * self.step),
+        }
+    }
+
+    /// The width of a field of this number that holds its widest bound as the field writes it
+    /// ([`format`]) and its unit, within its padding and the band of its axis (the frame
+    /// `padded` takes): never less than `least`. Measured once, with the line that shows it,
+    /// never at an image.
+    pub fn width_holding(&self, (text, look): (&Text, &Look), least: i64) -> i64 {
+        let widest = [self.min, self.max]
+            .map(|bound| format(bound, self, look))
+            .into_iter()
+            .map(|written| text.width(look.value_style, written.as_str()))
+            .max()
+            .unwrap_or(0);
+        // What the frame takes around the value: a field of no width, padded.
+        let frame = -padded(Rect::new(0, 0, 0, 0), self, look).w;
+        (widest + unit_width(text, look.value_style, self.unit) + frame).max(least)
     }
 
     /// The same, within `min` and `max`.
@@ -83,6 +135,11 @@ impl NumberSpec {
     /// the field is given.
     pub const fn letter(self, letter: &'static str) -> Self {
         Self { letter, ..self }
+    }
+
+    /// The same, `unit` written muted at the end of the field.
+    pub const fn unit(self, unit: &'static str) -> Self {
+        Self { unit, ..self }
     }
 
     /// The frame of a field of this number given `rect`: all of it with no letter, else what the
@@ -116,7 +173,7 @@ impl NumberSpec {
         if self.exact_typing || !value.is_finite() {
             return value;
         }
-        self.constrain(on_step(value, self.step, self.min))
+        self.constrain(on_step(value, self.step, self.base()))
     }
 }
 
@@ -132,8 +189,29 @@ pub(super) fn on_step(value: f64, step: f64, low: f64) -> f64 {
     round_to(stepped, step_decimals(step).max(step_decimals(origin)))
 }
 
+/// The value `steps` steps of `step` from `now`, its steps counted from `base`: from a value on a
+/// step as it is shown (at `shown` decimals: 0.7000000001 shown « 0.700 » is on 0.7), that many
+/// steps further; from a value between two (typed), the step next to it that way counts as the
+/// first, as the web steps a value on no step. The one stepping of a key, of a slider and of the
+/// field of a number; its rounding error is the caller's to take away.
+pub(super) fn step_from(now: f64, (step, base, shown): (f64, f64, usize), steps: f64) -> f64 {
+    if step <= 0.0 || !now.is_finite() {
+        return now;
+    }
+    let base = if base.is_finite() { base } else { 0.0 };
+    let nearest = on_step(now, step, base);
+    let from = if round_to(now, shown) == round_to(nearest, shown) {
+        nearest
+    } else if steps > 0.0 {
+        base + ((now - base) / step).floor() * step
+    } else {
+        base + ((now - base) / step).ceil() * step
+    };
+    from + steps * step
+}
+
 /// Fixed (format): the most decimals a value of a double holds exactly enough to be told apart.
-const MOST_DECIMALS: usize = 15;
+pub(super) const MOST_DECIMALS: usize = 15;
 
 /// Fixed (math): the units of rounding of a double a value scaled by a power of ten may be off by
 /// and still be whole: each step of the scaling rounds once.
@@ -161,7 +239,7 @@ pub(super) fn in_a_number(typed: char, sign: char) -> bool {
 }
 
 /// `value` rounded to `decimals`.
-fn round_to(value: f64, decimals: usize) -> f64 {
+pub(super) fn round_to(value: f64, decimals: usize) -> f64 {
     let power = DECIMAL_BASE_F64.powi(i32::try_from(decimals.min(MOST_DECIMALS)).unwrap_or(0));
     let rounded = (value * power).round() / power;
     if rounded.is_finite() { rounded } else { value }
@@ -275,6 +353,8 @@ impl NumberField {
                 self.press_at(point.0, mods.shift);
                 Intent::None
             }
+            // The pointer gone from every window: no point to drag to.
+            Event::Move(..) if event.is_pointer_gone() => Intent::None,
             Event::Move(point, _) => {
                 let Some(mut press) = self.press else {
                     return Intent::None;
@@ -293,18 +373,19 @@ impl NumberField {
                     };
                     let share = f64::from(along / rect.w.max(1) as f32);
                     let along = spec.min + share.clamp(0.0, 1.0) * (spec.max - spec.min);
-                    self.value = spec.constrain(on_step(along, spec.step, spec.min));
+                    self.value = spec.constrain(on_step(along, spec.step, spec.base()));
                 }
                 Intent::None
             }
-            Event::Up(..) => match self.press.take() {
+            Event::Up(point, _) => match self.press.take() {
                 Some(press) if press.dragging => Intent::Committed(self.value),
-                // A click without moving: the value typed, all of it selected.
-                Some(_) => {
+                // A click without moving: the value typed, all of it selected; let go off the
+                // field (out of the window), the click is given up.
+                Some(_) if rect.contains(point) => {
                     self.start_typing(spec, look);
                     Intent::None
                 }
-                None => Intent::None,
+                _ => Intent::None,
             },
             Event::FocusLost if self.press.take().is_some_and(|press| press.dragging) => {
                 Intent::Committed(self.value)
@@ -347,6 +428,11 @@ impl NumberField {
     /// Whether it is being edited.
     pub fn is_editing(&self) -> bool {
         self.field.is_editing()
+    }
+
+    /// Whether a press on it is under way: a drag that gives its value, or a click not let go.
+    pub fn is_pressed(&self) -> bool {
+        self.press.is_some()
     }
 
     /// Gives up the press, the run of keys or the typing under way, if one is: the value it
@@ -419,6 +505,8 @@ impl NumberField {
                 self.press_at(point.0, mods.shift);
                 Intent::None
             }
+            // The pointer gone from every window: no point to drag to.
+            Event::Move(..) if event.is_pointer_gone() => Intent::None,
             Event::Move(point, mods) => {
                 let Some(mut press) = self.press else {
                     return Intent::None;
@@ -454,9 +542,13 @@ impl NumberField {
                 if press.dragging {
                     return Intent::Committed(self.value);
                 }
+                // Let go off the field (out of the window): the click is given up.
+                if !rect.contains(point) {
+                    return Intent::None;
+                }
                 // A click: the field is edited, the caret where it was clicked.
                 self.set_typed_from(spec, look);
-                let room = inner(rect, spec, look);
+                let room = inner(rect, spec, (text, look));
                 self.field.start(room, look, text, point.0);
                 Intent::None
             }
@@ -499,11 +591,11 @@ impl NumberField {
         if let Event::Key(key @ (Key::Up | Key::Down), mods) = event {
             let factor = if mods.shift { look.shift_factor } else { 1.0 };
             let sign = if key == Key::Up { 1.0 } else { BACKWARD_F64 };
-            self.value = spec.constrain(self.value + sign * spec.step * factor);
+            self.value = spec.stepped(self.value, sign * factor);
             self.field.replace(format(self.value, spec, look).as_str());
             return Intent::Changed(self.value);
         }
-        let room = inner(rect, spec, look);
+        let room = inner(rect, spec, (text, look));
         match self.field.event_in(event, (rect, room), look, text) {
             Intent::Edited => match self.typed(spec, look) {
                 Some(value) => {
@@ -558,7 +650,7 @@ impl NumberField {
         if let Some(axis) = spec.axis {
             draw_axis_band(canvas, look, rect, (axis, disabled));
         }
-        self.draw_value(canvas, (text, look), spec, inner(rect, spec, look));
+        self.draw_value(canvas, (text, look), spec, rect);
     }
 
     /// Draws the letter of the axis of `spec`, if it has one, in its slot at the start of `rect`:
@@ -626,31 +718,40 @@ impl NumberField {
             paint::rounded(canvas, inside, radius, Some(fill), None);
             canvas.restore(before);
         }
-        self.draw_value(canvas, (text, look), spec, inner(rect, spec, look));
+        self.draw_value(canvas, (text, look), spec, rect);
     }
 
-    /// Draws the value in `inner`: its text being typed, or its value written.
+    /// Draws what the field framed at `rect` holds: its unit, muted, at its end, if it has one; in
+    /// the room before it, its text being typed, or its value written.
     fn draw_value(
         &mut self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         spec: &NumberSpec,
-        inner: Rect,
+        rect: Rect,
     ) {
         let disabled = self.disabled;
         let style = look.value_style;
+        // The unit written, the room it leaves before it: that of `inner`, by the one split.
+        let room = write_unit(
+            canvas,
+            text,
+            padded(rect, spec, look),
+            (style, look.faded(look.muted, disabled)),
+            spec.unit,
+        );
         if self.is_editing() {
-            self.field.draw_text(canvas, text, look, inner, "");
+            self.field.draw_text(canvas, text, look, room, "");
         } else {
-            let top = text.centred(style, inner.y, inner.h);
+            let top = text.centred(style, room.y, room.h);
             let formatted = format(self.value, spec, look);
             text.draw_within(
                 canvas,
-                (inner.x, top),
+                (room.x, top),
                 style,
                 look.faded(look.text, disabled),
                 formatted.as_str(),
-                inner.w,
+                room.w,
                 Cut::End,
             );
         }
@@ -671,8 +772,8 @@ fn box_step((key, shift): (Key, bool), spec: &NumberSpec, look: &Look, value: f6
     let arrow = match key {
         Key::Home => return Some(spec.min),
         Key::End => return Some(spec.max),
-        Key::PageUp => return Some(spec.constrain(value + fast * spec.step)),
-        Key::PageDown => return Some(spec.constrain(value - fast * spec.step)),
+        Key::PageUp => return Some(spec.stepped(value, fast)),
+        Key::PageDown => return Some(spec.stepped(value, -fast)),
         Key::Right => sideways,
         Key::Left => -sideways,
         Key::Up => 1.0,
@@ -680,11 +781,18 @@ fn box_step((key, shift): (Key, bool), spec: &NumberSpec, look: &Look, value: f6
         _ => return None,
     };
     let steps = if shift { arrow * fast } else { arrow };
-    Some(spec.constrain(value + steps * spec.step))
+    Some(spec.stepped(value, steps))
 }
 
-/// The room of the text of the field framed at `rect`.
-fn inner(rect: Rect, spec: &NumberSpec, look: &Look) -> Rect {
+/// The room of the text of the field framed at `rect`: inside its padding and the band of its axis,
+/// short of the room its unit keeps at its end.
+fn inner(rect: Rect, spec: &NumberSpec, (text, look): (&Text, &Look)) -> Rect {
+    unit_split(text, look.value_style, padded(rect, spec, look), spec.unit).0
+}
+
+/// Inside the padding and the band of the axis of the field framed at `rect`: where its value and
+/// its unit lie.
+fn padded(rect: Rect, spec: &NumberSpec, look: &Look) -> Rect {
     let band = if spec.axis.is_some() {
         look.axis_band
     } else {
@@ -696,6 +804,74 @@ fn inner(rect: Rect, spec: &NumberSpec, look: &Look) -> Rect {
         rect.w - TWICE * look.input_padding - band,
         rect.h,
     )
+}
+
+/// Fixed (format): what parts a number from its unit, as the International System of Units writes
+/// it (« 12 ms », « 50 % »): one space.
+const UNIT_SPACE: &str = " ";
+
+/// The width of the space that parts a number from its unit in `style`.
+fn unit_space(text: &Text, style: Style) -> i64 {
+    text.width(style, UNIT_SPACE)
+}
+
+/// The room `unit` takes after a number in `style`: the space before it and its words; nothing
+/// without a unit. What [`unit_split`] leaves the unit and its space, for a caller that sizes a
+/// room to hold a number and its unit.
+fn unit_width(text: &Text, style: Style, unit: &str) -> i64 {
+    if unit.is_empty() {
+        0
+    } else {
+        unit_space(text, style) + text.width(style, unit)
+    }
+}
+
+/// The room of a number and that of its `unit` in `style` within `room`: the unit at its end, as
+/// wide as its words and never wider than `room`; the number from its start to a space before the
+/// unit, never less than nothing wide (all of `room` when there is no unit). The one split of the
+/// field of a number and of the readout of a slider.
+fn unit_split(text: &Text, style: Style, room: Rect, unit: &str) -> (Rect, Rect) {
+    let whole = room.w.max(0);
+    if unit.is_empty() {
+        return (
+            Rect { w: whole, ..room },
+            Rect::new(room.x + whole, room.y, 0, room.h),
+        );
+    }
+    let width = text.width(style, unit).min(whole);
+    let unit_room = Rect::new(room.x + whole - width, room.y, width, room.h);
+    let end = (unit_room.x - unit_space(text, style)).max(room.x);
+    (
+        Rect {
+            w: end - room.x,
+            ..room
+        },
+        unit_room,
+    )
+}
+
+/// Writes `unit` in `style` and `ink` at the end of `room`, in the middle of its height, cut with
+/// an ellipsis when `room` is narrower ([`unit_split`]); the room of the number before it.
+fn write_unit(
+    canvas: &mut Canvas,
+    text: &Text,
+    room: Rect,
+    (style, ink): (Style, Pixel),
+    unit: &str,
+) -> Rect {
+    let (number, unit_room) = unit_split(text, style, room, unit);
+    if !unit.is_empty() {
+        let top = text.centred(style, unit_room.y, unit_room.h);
+        Words::write_at(
+            canvas,
+            text,
+            (unit_room.x, top),
+            (style, ink),
+            unit,
+            (unit_room.w, Cut::End),
+        );
+    }
+    number
 }
 
 /// The band of an axis of `color` on the start edge of the field at `rect`, following its rounded
@@ -729,4 +905,60 @@ pub fn format(value: f64, spec: &NumberSpec, look: &Look) -> Small {
         return Small::new();
     }
     written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_kit::{canvas, changed_box, look, text};
+    use super::super::{NumberField, NumberSpec, Rect};
+    use crate::canvas::Canvas;
+
+    #[test]
+    fn a_number_shows_its_unit_and_draws_again_without_allocating() {
+        let (look, text) = (look(2.0), text(2.0));
+        let rect = Rect::new(10, 10, 240, look.control);
+        let (width, height) = (260, 80);
+        let plain = NumberSpec::new(0.1, 2).within(0.0, 100.0);
+        let timed = plain.unit("ms");
+        // The unit lies at the end of the field, inside its padding.
+        let unit_width = text.width(look.value_style, "ms");
+        let end = rect.right() - look.input_padding;
+        let place = Rect::new(end - unit_width, rect.y, unit_width, rect.h);
+        let mut field = NumberField::new(12.5);
+        let drawn = |spec: &NumberSpec, field: &mut NumberField, boxed: bool| {
+            let mut sheet = canvas(width, height);
+            if boxed {
+                field.draw_box(&mut sheet, (&text, &look), spec, rect);
+            } else {
+                field.draw(&mut sheet, &text, &look, spec, rect);
+            }
+            sheet
+        };
+        for boxed in [false, true] {
+            let alone = drawn(&plain, &mut field, boxed);
+            let Some(changed) = changed_box(&alone, &drawn(&timed, &mut field, boxed)) else {
+                panic!("the field draws no unit (boxed: {boxed})");
+            };
+            assert!(changed.within(&place), "{changed:?} out of {place:?}");
+        }
+        // Typed, the unit stays at the end, and the text typed has the room before it.
+        field.start_typing(&timed, &look);
+        let alone = drawn(&plain, &mut field, false);
+        let changed = changed_box(&alone, &drawn(&timed, &mut field, false));
+        assert!(
+            changed.is_some_and(|changed| changed.within(&place)),
+            "{changed:?} typed"
+        );
+        assert!(field.give_up());
+
+        // Drawn again, nothing is allocated.
+        let mut sheet = canvas(width, height);
+        let mut draw_all = |sheet: &mut Canvas| {
+            field.draw(sheet, &text, &look, &timed, rect);
+            field.draw_box(sheet, (&text, &look), &timed, rect);
+        };
+        draw_all(&mut sheet);
+        let counted = allocation_counter::measure(|| draw_all(&mut sheet));
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+    }
 }

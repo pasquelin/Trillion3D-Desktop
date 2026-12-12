@@ -68,6 +68,29 @@ pub fn count_of(canvas: &Canvas, color: Pixel) -> usize {
         .count()
 }
 
+/// The smallest rectangle that holds every pixel `before` and `after` (two canvases of one size)
+/// do not share, if any: where a drawing changed what was drawn.
+#[cfg(test)]
+pub(super) fn changed_box(before: &Canvas, after: &Canvas) -> Option<super::Rect> {
+    let width = before.width() as usize;
+    let (mut left, mut top, mut right, mut bottom) = (usize::MAX, usize::MAX, 0, 0);
+    for (at, _) in before
+        .pixels()
+        .iter()
+        .zip(after.pixels())
+        .enumerate()
+        .filter(|(_, (one, other))| one != other)
+    {
+        let (x, y) = (at % width, at / width);
+        (left, top) = (left.min(x), top.min(y));
+        (right, bottom) = (right.max(x + 1), bottom.max(y + 1));
+    }
+    let side = |from: usize, to: usize| i64::try_from(to - from).unwrap_or(i64::MAX);
+    let at = |place: usize| i64::try_from(place).unwrap_or(i64::MAX);
+    (left != usize::MAX)
+        .then(|| super::Rect::new(at(left), at(top), side(left, right), side(top, bottom)))
+}
+
 /// Fixed (structure): the events of a click: a press, then its release.
 const CLICK_EVENTS: usize = 2;
 

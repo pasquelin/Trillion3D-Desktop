@@ -1187,10 +1187,14 @@ garde le sien.
 
 - Build du programme mesuré : profil `release` du moteur redonné par `--config`
   (`opt-level=3`, `lto="fat"`, `codegen-units=1`, `panic="abort"`, sans assertions de
-  débogage), `-C target-cpu=apple-m2` ; la commande refuse un environnement qui changerait
+  débogage), `-C target-cpu=apple-m2` pour l'hôte lu (l'hôte lu sur la machine par le compilateur, `aarch64-apple-darwin` sur celle de la mesure, jamais écrit dans le banc ; un niveau que le compilateur ne connaît pas est refusé, `CpuLevel::named`) ; la commande refuse un environnement qui changerait
   ce build (`RUSTFLAGS`, variables de profil…, les listes de `bench-runner`, les seules,
   que `xtask` prend aussi) et vérifie ce que le programme dit avoir été compilé pour
-  (`--describe`). La ligne qui rejoue ce build est dans le résultat (`probe_build`).
+  (`--describe`) : le contrôle commun par niveau de processeur
+  (`CpuLevel::check_release_described` de `bench/shared/`), contre les extensions que le
+  compilateur donne au niveau `apple-m2` sur cette machine, lues et jamais supposées
+  (DEC-148), refusé si ce niveau demande une extension que la machine n'a pas ; puis pas
+  d'assertions de débogage. La ligne qui rejoue ce build est dans le résultat (`probe_build`).
 - Machine : `bench-runner` (verrou « un seul banc à la fois », refus, pause d'une minute
   après le build, attente d'une machine calme, conditions avant et après, masquage des
   chemins). Les conditions sont relevées aussi avant chaque partie

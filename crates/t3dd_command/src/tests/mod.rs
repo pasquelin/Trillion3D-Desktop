@@ -28,8 +28,8 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use t3dd_base::{
-    HostKind, HostSet, KnownModule, ModuleName, Nanos, PlayerId, Rate, RationalTime, Rounding,
-    TickIndex, TrackId,
+    HostSet, KnownModule, ModuleName, Nanos, PlayerId, Rate, RationalTime, Rounding, TickIndex,
+    TrackId,
 };
 use t3dd_reflect::{Reflect, Reflected, value_as, value_as_mut};
 
@@ -53,7 +53,7 @@ use crate::jobs::{BackgroundRunner, JobPoll, JobTask};
 use crate::play::{PlayLimits, PlayerTable, TimeBase, TimeBaseName};
 use crate::registry::{HostFacts, Registry, RegistryBuilder};
 use crate::settings::{BoundaryBudget, CommandSettingsValues};
-use crate::test_support::{HeldJobs, ResourceList};
+use crate::test_support::{HeldJobs, KeptAnswers, ResourceList};
 
 pub(crate) type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -573,27 +573,27 @@ pub(crate) static DIRECTORY: &[KnownModule] = &[
     KnownModule {
         name: ModuleName("demo"),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
     KnownModule {
         name: ModuleName("gi"),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
     KnownModule {
         name: ModuleName("debug"),
         extra_domains: &["inspect", "trace", "replay"],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
     KnownModule {
         name: ModuleName("probe"),
         extra_domains: &["trace"],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
     KnownModule {
         name: ModuleName("world"),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
 ];
 
@@ -791,17 +791,25 @@ impl Track {
     }
 }
 
+/// What a test reads when no envelope came out for a call.
+pub(crate) const NO_ANSWER: &str = "no envelope for the call";
+
+/// The first answer to `call`, or the one message every test reads when none came out.
+pub(crate) fn answer_to(
+    answers: &mut KeptAnswers,
+    registry: &Registry,
+    call: crate::ids::InvocationId,
+) -> Result<Box<Envelope>, &'static str> {
+    answers.take(registry, call).ok_or(NO_ANSWER)
+}
+
 /// Every envelope waiting for its caller.
 #[expect(
     clippy::vec_box,
     reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
 )]
 pub(crate) fn drain(registry: &Registry) -> Vec<Box<Envelope>> {
-    let mut out = Vec::new();
-    while let Some(envelope) = registry.take_outbound() {
-        out.push(envelope);
-    }
-    out
+    KeptAnswers::default().take_all(registry)
 }
 
 /// Calls `name` and runs boundaries until its envelope comes back.
@@ -814,12 +822,10 @@ pub(crate) fn call_on_track(
     match registry.call(source, request) {
         crate::gate::CallTicket::Ready(envelope) => Ok(envelope),
         crate::gate::CallTicket::Queued(invocation) => {
+            let mut answers = KeptAnswers::default();
             for _ in 0..4 {
                 track.step(registry);
-                if let Some(envelope) = drain(registry)
-                    .into_iter()
-                    .find(|envelope| envelope.invocation == invocation)
-                {
+                if let Some(envelope) = answers.take(registry, invocation) {
                     return Ok(envelope);
                 }
             }

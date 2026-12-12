@@ -28,13 +28,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 fn main() -> ExitCode {
-    match run_mode() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("prep-commandes-socket-timed: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    bench_runner::program_exit("prep-commandes-socket-timed", run_mode())
 }
 
 fn run_mode() -> Result<(), String> {

@@ -60,12 +60,11 @@ pub(super) fn run_until_answered(
     rounds: usize,
 ) -> (Option<Box<Envelope>>, usize) {
     let mut turns = 0;
+    let mut answers = KeptAnswers::default();
     for _ in 0..rounds {
         turns += runner.run_once(registry);
         track.step(registry);
-        if let Some(envelope) = drain(registry).into_iter().find(|envelope| {
-            envelope.invocation == invocation && envelope.status != Status::Pending
-        }) {
+        if let Some(envelope) = answers.take_final(registry, invocation) {
             return (Some(envelope), turns);
         }
     }
@@ -1249,18 +1248,17 @@ fn effect_matches_reach() -> Outcome {
         assert_eq!(decl.effect(), decl.entry.effect(), "{}", decl.name);
         let describe: serde_json::Value = serde_json::from_slice(registry.describe(decl.name)?)?;
         let hints = &describe["hints"];
+        // Read only: an observation that opens or ends no state of its connection
+        // (`commandes.md` amendment 79 point 1).
         assert_eq!(
             hints["readOnlyHint"].as_bool(),
-            Some(decl.effect() == Effect::Observe),
+            Some(decl.effect() == Effect::Observe && !decl.connection_state),
             "{}",
             decl.name
         );
         assert_eq!(
             hints["destructiveHint"].as_bool(),
-            Some(
-                decl.effect() == Effect::Destroy
-                    || (decl.effect() == Effect::External && decl.destructive)
-            ),
+            Some(decl.effect() == Effect::Destroy || decl.destructive),
             "{}",
             decl.name
         );
@@ -1621,9 +1619,9 @@ fn writes_that_spend_the_budget_never_starve_the_reads() -> Outcome {
         let report = track.step_within_budget(&registry);
         assert_eq!((report.applied, report.reads), (1, 1));
         assert!(
-            drain(&registry)
-                .iter()
-                .any(|envelope| envelope.invocation == read && envelope.status == Status::Done),
+            KeptAnswers::default()
+                .take(&registry, read)
+                .is_some_and(|envelope| envelope.status == Status::Done),
             "the read starved behind the writes"
         );
     }
@@ -1999,13 +1997,12 @@ fn recorded_script_sleeps_until_its_next_line() -> Outcome {
     let mut values = Vec::new();
     let mut report = None;
     let mut turns = 0;
+    let mut answers = KeptAnswers::default();
     for _ in 0..20 {
         turns += runner.run_once(&registry);
         track.step(&registry);
         values.push(track.world.value);
-        if let Some(envelope) = drain(&registry).into_iter().find(|envelope| {
-            envelope.invocation == pending.invocation && envelope.status != Status::Pending
-        }) {
+        if let Some(envelope) = answers.take_final(&registry, pending.invocation) {
             report = Some(envelope);
             break;
         }
@@ -2704,15 +2701,62 @@ static DESTRUCTIVE_SET_OF: CommandSet = CommandSet {
     topics: &[],
 };
 
+/// An observation said destructive: refused, as no observation is (`commandes.md` amendment
+/// 43, points 62 and 69 (b)), even one that keeps a state of its connection.
+static DESTRUCTIVE_READ: CommandDecl = CommandDecl {
+    destructive: true,
+    connection_state: true,
+    ..CommandDecl::new(
+        "gi.get",
+        "Read a value, said destructive.",
+        desc!(crate::commands::NoArgs),
+        desc!(crate::commands::NoResult),
+        Entry::Observe(demo_get),
+    )
+    .examples(ONE)
+};
+
+/// A control said to keep a state of its connection: refused, the mark is an observation's
+/// (`commandes.md` amendment 79 point 1).
+static CONTROL_OF_CONNECTION: CommandDecl = CommandDecl {
+    connection_state: true,
+    ..CommandDecl::new(
+        "gi.set",
+        "Set a value, said a state of its connection.",
+        desc!(ValueArgs),
+        desc!(ValueResult),
+        Entry::Control(demo_set),
+    )
+    .examples(&[Example {
+        args: "{\"value\":1}",
+        result: None,
+    }])
+    .plan(plan)
+};
+
+/// The marks of what a command does stand in their class: an observation is never destructive
+/// (`commandes.md` amendment 43, point 62); elsewhere, the refusal of `destructive` off an
+/// external command by `check_decl` stays until the lot `commandes-destruction-annulable`
+/// (amendment 43, point 74); `connection_state` stands on an observation alone.
 #[test]
-fn only_an_external_command_is_declared_destructive() {
-    let refused = registry_with(&settings(), host(true), |builder| {
-        builder.add_set(&DESTRUCTIVE_SET_OF).map(|_| ())
-    });
-    assert_eq!(
-        refused.err().map(|error| error.code()),
-        Some(codes::DECLARATION_INVALID)
-    );
+fn the_marks_of_what_a_command_does_stand_in_their_class() {
+    static DESTRUCTIVE_READ_OF: CommandSet = gi_set(&[&DESTRUCTIVE_READ], &[]);
+    static CONTROL_OF_CONNECTION_OF: CommandSet = gi_set(&[&CONTROL_OF_CONNECTION], &[]);
+    for (set, said) in [
+        (&DESTRUCTIVE_SET_OF, "destructive"),
+        (&DESTRUCTIVE_READ_OF, "destructive"),
+        (&CONTROL_OF_CONNECTION_OF, "state of its connection"),
+    ] {
+        let name = set.commands[0].name;
+        let refused = registry_with(&settings(), host(true), |builder| {
+            builder.add_set(set).map(|_| ())
+        })
+        .err()
+        .unwrap_or_else(|| panic!("{name} admitted"));
+        assert_eq!(refused.code(), codes::DECLARATION_INVALID, "{name}");
+        let text = refused.to_string();
+        assert!(text.contains(said), "{name}: {text}");
+    }
 }
 
 /// A background job of class `effect`, its end applied at the boundary.
@@ -3031,12 +3075,10 @@ fn group_undo_resumed_after_its_first_document_ends_the_one_cut() -> Outcome {
     // Resumed, the call finds its group in the second document, though the one it names
     // holds it applied no more, and ends it.
     track.step(&registry);
-    let answers = drain(&registry);
-    let answer = answers
-        .iter()
-        .find(|answer| answer.invocation == invocation)
+    let answer = KeptAnswers::default()
+        .take(&registry, invocation)
         .ok_or("answered")?;
-    assert_eq!(answer.status, Status::Done, "{answers:?}");
+    assert_eq!(answer.status, Status::Done, "{answer:?}");
     assert_eq!(value_of(&mut track, second), Some(4));
     assert!(!track.history.is_sliced(second));
     Ok(())

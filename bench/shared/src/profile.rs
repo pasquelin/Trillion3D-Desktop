@@ -133,17 +133,6 @@ pub fn released_program(target_dir: &std::path::Path, program: &str) -> std::pat
     target_dir.join(RELEASE_FOLDER).join(program)
 }
 
-/// Fixed (structure): the host of the benches that build at a CPU level they name, not the one
-/// read on the machine: the measuring machine's (`docs/regles/08-machine-de-reference.md`), whose
-/// levels they name; the replay of their builds writes it.
-const NAMED_LEVEL_HOST: &str = "aarch64-apple-darwin";
-
-/// The setting of a Cargo build (given after `--config`) that builds for the host of the
-/// measuring machine at the CPU level `level`, which a bench names.
-pub fn named_level_config(level: &str) -> String {
-    format!("target.{NAMED_LEVEL_HOST}.rustflags=[\"-C\",\"target-cpu={level}\"]")
-}
-
 /// The arguments of `cargo` that build a timed program in release, at the level of the machine
 /// `cpu`, into `target_dir` (relative to the program's folder), with the pinned profile.
 pub fn release_build_args(cpu: &crate::CpuLevel, target_dir: &str) -> Vec<String> {
@@ -152,7 +141,8 @@ pub fn release_build_args(cpu: &crate::CpuLevel, target_dir: &str) -> Vec<String
 
 /// The arguments of `cargo` that build a timed program in release, with its lock, into
 /// `target_dir` (relative to the program's folder), with the compiler flags of `rustflags` (the
-/// setting of a level, [`crate::CpuLevel::rustflags_config`] or [`named_level_config`]), the
+/// setting of a level, [`crate::CpuLevel::rustflags_config`], at the machine's level or at one a
+/// bench names, [`crate::CpuLevel::named`]), the
 /// settings `pinned` (a pinned profile) and the features `features`, none when empty.
 pub fn release_build_args_with(
     target_dir: &str,
@@ -202,13 +192,13 @@ pub fn cargo_line(args: Vec<String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::cpu_level;
+    use crate::test_support::{aarch64_level, x86_64_level};
 
-    /// The level applies to the host read: on an x86-64 Linux host, the key is that host's; the
-    /// level a bench names, to the host of the measuring machine.
+    /// The level applies to the host read: on an x86-64 Linux host, the key is that host's, a
+    /// level a bench names as well as the machine's.
     #[test]
     fn the_build_line_carries_the_level_for_the_host_read() {
-        let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
+        let m2 = aarch64_level("apple-m2", &["neon"]);
         let line = replay_in(
             "bench/b/timed",
             release_build_args(&m2, "../../../target/b"),
@@ -217,7 +207,7 @@ mod tests {
         assert!(line.contains(
             "'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
         ));
-        let linux = cpu_level("x86_64-unknown-linux-gnu", "znver4", "x86_64", &["avx2"]);
+        let linux = x86_64_level("znver4", &["avx2"]);
         assert_eq!(
             back_to_root("bench/b/timed", "target/x"),
             "../../../target/x"
@@ -227,10 +217,14 @@ mod tests {
             "'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=znver4\"]'"
         ));
         assert!(!line.contains("aarch64"));
-        let named = release_build_args_with("t", named_level_config("apple-m1"), &[], "f");
-        assert!(named.contains(
-            &"target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m1\"]".to_owned()
-        ));
+        let named = x86_64_level("x86-64-v3", &["avx2"]);
+        let named = release_build_args_with("t", named.rustflags_config(), &[], "f");
+        assert!(
+            named.contains(
+                &"target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=x86-64-v3\"]"
+                    .to_owned()
+            )
+        );
         assert!(named.ends_with(&["--features".to_owned(), "f".to_owned()]));
     }
 

@@ -22,13 +22,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 fn main() -> ExitCode {
-    match run_mode() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("prep-commandes-recherche-timed: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    bench_runner::program_exit("prep-commandes-recherche-timed", run_mode())
 }
 
 fn run_mode() -> Result<(), String> {

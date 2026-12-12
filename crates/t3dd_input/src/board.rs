@@ -28,7 +28,7 @@ use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering, 
 use t3dd_alloc::{CACHE_ALIGNMENT_BYTES, CacheAligned};
 use t3dd_base::Nanos;
 
-use crate::record::{AXIS_CODES, BUTTON_CODES, InputKind, PAIR};
+use crate::record::{AXIS_CODES, BUTTON_CODES, InputKind, InputKinds, PAIR};
 
 /// Fixed (format): the bits of the fraction of the sums of motion. A step of a sum is 2⁻¹⁶ of
 /// the unit of the device; on 64 bits, 2⁴⁷ units of the device fit before the sum turns,
@@ -446,8 +446,8 @@ impl InputStateBoard {
 
     /// The kinds served natively now: the other producer writes no record of them.
     #[inline]
-    pub fn native_kinds(&self) -> u32 {
-        self.native_kinds.load(Ordering::Acquire)
+    pub fn native_kinds(&self) -> InputKinds {
+        InputKinds(self.native_kinds.load(Ordering::Acquire))
     }
 
     /// A sum of motion of `slot`, in steps of `MOTION_SUM_SCALE`.

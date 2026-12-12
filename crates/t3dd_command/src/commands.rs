@@ -15,6 +15,7 @@ pub(crate) use declared::{
 #[cfg(test)]
 pub(crate) use declared::{
     CallList, EventPage, GestureList, HistoryPage, JobList, ListResult, PlayerList, ScriptErrors,
+    SubscriptionResult,
 };
 pub use declared::{JobReport, NoArgs, NoResult};
 /// The commands that change the players of a world, and their arguments, as the boundary
@@ -44,6 +45,12 @@ pub const EVENT_READ: &str = "event.read";
 
 /// The name of `event.list_topics`, which MCP reads for the resources of the topics.
 pub const EVENT_LIST_TOPICS: &str = "event.list_topics";
+
+/// The name of `event.subscribe`, which MCP calls for a topic its clients follow.
+pub const EVENT_SUBSCRIBE: &str = "event.subscribe";
+
+/// The name of `event.unsubscribe`, which MCP calls once no client follows a topic.
+pub const EVENT_UNSUBSCRIBE: &str = "event.unsubscribe";
 
 /// The name of `confirmation.list`, which a surface names to a person who must confirm.
 pub const CONFIRMATION_LIST: &str = "confirmation.list";
@@ -605,7 +612,7 @@ mod declared {
         page.profile = host.profile.as_str().to_owned();
         page.output = host.output.as_str().to_owned();
         // The capabilities in force, as node S3 last set them.
-        page.capabilities = registry.capabilities().names().map(str::to_owned).collect();
+        page.capabilities = registry.capabilities().words().map(str::to_owned).collect();
         page.api_level = crate::catalog::API_LEVEL;
         page.catalog = registry.fingerprint().to_string();
         page.generation = registry.generation();
@@ -968,20 +975,18 @@ mod declared {
             *out = registry.job_report(id);
             return Ok(Applied::Done);
         }
-        // `<token>/<command>/<name>.ckpt`, refused before any file otherwise.
-        let path = registry.checkpoint_asked(text)?;
+        // `<token>/<command>/<name>.ckpt`, refused before any file otherwise; the command it
+        // names with it.
+        let (path, asked) = registry.checkpoint_asked(text)?;
         // The job resumed is the caller's (its origin, its author, its scopes) under an
         // invocation of its own, drawn on the caller's thread before the files are reached and
-        // kept when this call goes on as a job: its end answers the caller. Where the resume
-        // stands lives in the case lent by whoever runs this call (the job's own envelope, in a
-        // job), never here: a panic of the command resumed leaves it there, for the end of the
-        // job to give back. Without a case lent (a batch, a boundary), the files are missing
-        // and nothing is taken yet: a case of this call holds the origin.
-        let mut own_case = None;
-        let case: &mut Option<crate::envelope::SpawnedCall> = match spawned {
-            Some(lent) => lent,
-            None => &mut own_case,
-        };
+        // kept when this call goes on as a job: the job of this call becomes the job resumed,
+        // on the band of its command from its first step, and its end answers the caller.
+        // Where the resume stands lives in the case lent by whoever runs this call (the job's
+        // own envelope, in a job), never here: a panic leaves it there, for the end of the job
+        // to give back. Without a case lent (a batch, a boundary: no source and no files
+        // there), the call is refused `no_source` before anything is taken.
+        let case = spawned.as_deref_mut().ok_or_else(no_source)?;
         let caller = match case {
             Some(caller) => caller,
             None => {
@@ -992,31 +997,15 @@ mod declared {
                     origin,
                     author,
                     grants,
+                    asked,
                     resume: crate::envelope::ResumeStep::Start,
                     marked: None,
                     giving_back: None,
                 })
             }
         };
-        let mut envelope = crate::envelope::Envelope::new(
-            caller.invocation,
-            MAIN_TRACK,
-            caller.origin,
-            caller.author,
-        );
-        envelope.grants = caller.grants;
         let mut files = crate::context::storage_calls(registry, files.as_deref_mut())?;
-        registry.resume_checkpoint(&mut files, &path, &mut envelope, caller)?;
-        // What the resume says of itself (a point it could not erase) goes with the call.
-        for code in envelope.warnings.codes() {
-            ctx.site.warn(*code);
-        }
-        if let Some(error) = envelope.error {
-            return Err(error);
-        }
-        if let Some(id) = envelope.job {
-            *out = registry.job_report(id);
-        }
+        registry.resume_checkpoint(&mut files, path, caller)?;
         Ok(Applied::Pending)
     }
     /// What `job.resume` would change.
@@ -1208,18 +1197,23 @@ mod declared {
         pub gaps: Vec<String>,
     }
 
+    /// The topics `names` name, each once, in the order of their first name: a topic named
+    /// twice is checked and counted once.
     fn topics_of(
         registry: &Registry,
         names: &[String],
     ) -> Result<Vec<crate::events::TopicId>, CommandError> {
-        names
-            .iter()
-            .map(|name| {
-                registry
-                    .topic(name)
-                    .ok_or_else(|| built(codes::NOT_FOUND, format!("no topic {name}")))
-            })
-            .collect()
+        let mut topics = Vec::with_capacity(names.len());
+        for name in names {
+            let topic = registry
+                .topic(name)
+                .ok_or_else(|| built(codes::NOT_FOUND, format!("no topic {name}")))?;
+            // A few topics a call: a look along them costs less than a set.
+            if !topics.contains(&topic) {
+                topics.push(topic);
+            }
+        }
+        Ok(topics)
     }
 
     /// Read the events of topics after a number; gaps are said, never silent.
@@ -1348,22 +1342,41 @@ mod declared {
         pub subscription: u64,
     }
 
-    /// Subscribe to topics: their events are kept for the readers.
+    /// Subscribe this connection to topics: their events are kept for its reading.
+    ///
+    /// Of the class `observe`: the subscription changes nothing of the game nor of the project,
+    /// and is this connection's alone. It lasts until `event.unsubscribe` or the end of the
+    /// connection, whichever comes first; what it keeps is bounded by `event.max_subscriptions`
+    /// a topic, `event.max_source_subscriptions` a connection, and `event.ring_capacity`. It names
+    /// one topic at least.
     #[command(
         name = "event.subscribe",
-        effect = control,
+        effect = observe,
+        connection_state,
         phase = immediate,
         example(args = "{\"topics\":[\"job.finished\"]}"),
     )]
     fn event_subscribe(
         args: &EventArgs,
         out: &mut SubscriptionResult,
-        ctx: &mut ControlCtx<'_>,
+        ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
         let registry = ctx.site.registry;
-        let topics = topics_of(registry, &args.topics)?;
+        some_topic(args)?;
         // Bound to its connection, which gives it back at its end.
         let source = ctx.site.source.as_deref_mut().ok_or_else(no_source)?;
+        // The bound of a connection: at most `event.max_subscriptions`, checked by `event.*`; at
+        // equality, one connection alone may take every place of a topic. Checked before the
+        // topics are resolved, so a refusal costs one atomic read.
+        let most = LiveSettings::get(&registry.live.event_max_source_subscriptions);
+        let held = u64::try_from(source.subscriptions.len()).unwrap_or(u64::MAX);
+        if held >= u64::from(most) {
+            return Err(CommandError::new(
+                codes::LIMIT_EXCEEDED,
+                t3dd_base::message!("this connection holds {held} subscriptions; {setting} allows {most}", held = held, setting = "event.max_source_subscriptions", most = most; hint_command = "event.unsubscribe"),
+            ));
+        }
+        let topics = topics_of(registry, &args.topics)?;
         let subscription = registry.subscribe(source.id(), &topics).ok_or_else(|| {
             // Its reason, read on the refusal only: a ring of no place, or the topic full.
             let ring = LiveSettings::get(&registry.live.event_ring_capacity);
@@ -1378,32 +1391,89 @@ mod declared {
                     ),
                 );
             }
-            CommandError::new(
-                codes::LIMIT_EXCEEDED,
-                t3dd_base::message!("too many subscriptions on this topic"),
-            )
+            // The topic full, the setting and its value, in the text and in the details, as the
+            // bound of a connection gives them: a surface names what refused (MCP, `-32602`).
+            let most = LiveSettings::get(&registry.live.event_max_subscriptions);
+            topic_full(registry, &topics, most)
         })?;
         source.subscriptions.push(subscription);
         out.subscription = subscription.0;
         Ok(Applied::Done)
     }
-    /// What `event.subscribe` would change.
+
+    /// The refusal of a subscription one of whose `topics` holds `most` subscriptions already
+    /// (`event.max_subscriptions`): the topic found full, named in the text and in the details
+    /// (`topic`) with the setting and its value; built on the refusal only, off the frame. A
+    /// place given back between the refusal and this look leaves none full: no topic is named
+    /// then (the text says one was full), never one that was not.
+    fn topic_full(
+        registry: &Registry,
+        topics: &[crate::events::TopicId],
+        most: u32,
+    ) -> CommandError {
+        let full = topics
+            .iter()
+            .filter_map(|topic| registry.topic_decl(*topic))
+            .find(|(_, held)| *held >= most)
+            .map(|(decl, _)| decl.name);
+        let setting = "event.max_subscriptions";
+        let mut details = vec![
+            ("setting", t3dd_base::BuiltDetail::Text(setting.to_owned())),
+            ("most", t3dd_base::BuiltDetail::Unsigned(u64::from(most))),
+        ];
+        let text = match full {
+            Some(full) => {
+                details.push(("topic", t3dd_base::BuiltDetail::Text(full.to_owned())));
+                format!("the topic {full} holds {most} subscriptions, the most {setting} allows")
+            }
+            None => format!(
+                "a topic asked was full, at {most} subscriptions, the most {setting} allows"
+            ),
+        };
+        CommandError::built(codes::LIMIT_EXCEEDED, &crate::error::BUILT, text, details)
+    }
+
+    /// What `event.subscribe` would change. The plan refuses a subscription of no topic, as the
+    /// call does. It reads no bound: `event.max_source_subscriptions` counts the subscriptions of
+    /// the connection, which a dry run does not lend its plan; `event.max_subscriptions`, the
+    /// places of a topic, needs no connection, but is checked when the call subscribes: its
+    /// value read first, then the count of each topic compared to it under the lock of the
+    /// subscriptions, where a place counted is a place taken.
     #[plan]
     fn event_subscribe_plan(args: &EventArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        some_topic(args)?;
         plan_by_name(args)
     }
 
-    /// End a subscription to topics.
+    /// The refusal of a subscription that names no topic: it would take the place of no topic,
+    /// so no bound of a topic would count it. The call and its dry run refuse it alike.
+    fn some_topic(args: &EventArgs) -> Result<(), CommandError> {
+        if args.topics.is_empty() {
+            return Err(built(
+                codes::INVALID_ARGUMENTS,
+                "a subscription names one topic at least".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// End a subscription of this connection to topics.
+    ///
+    /// Of the class `observe`, as `event.subscribe`: the number of another connection's
+    /// subscription is refused as an unknown one. It ends only a state its connection opened:
+    /// never destructive, as no observation is.
     #[command(
         name = "event.unsubscribe",
-        effect = control,
+        effect = observe,
+        connection_state,
+        idempotent,
         phase = immediate,
         example(args = "{\"subscription\":1}"),
     )]
     fn event_unsubscribe(
         args: &UnsubscribeArgs,
         _out: &mut NoResult,
-        ctx: &mut ControlCtx<'_>,
+        ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
         let registry = ctx.site.registry;
         let id = crate::events::SubscriptionId(args.subscription);

@@ -20,9 +20,6 @@ const BATCH_GROWTH: u64 = 2;
 /// tells; a pass measured faster (a pace of 0) counts as one, so that a sample stays bounded.
 const SHORTEST_PACE: f64 = 1e-9;
 
-/// Fixed (math): milliseconds in a second.
-const MS_PER_SECOND: f64 = 1e3;
-
 /// What a case is asked.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Call {
@@ -102,33 +99,117 @@ pub fn passes_per_sample(sample: Duration, pace: f64) -> u64 {
         .max(1.0) as u64
 }
 
-/// Passes per sample of `case`, and the time its warm-up took (ms). The warm-up runs a first, cold
-/// pass, then batches of passes ([`next_batch`]) until `warmup` is spent. The pace is that of
-/// every pass after the cold one (the cold one alone while it is the only one): it sizes the
-/// batches, then the sample ([`passes_per_sample`]).
-pub fn warm_up(case: &mut Timed, warmup: Duration, sample: Duration) -> Result<(u64, f64), String> {
+/// How a warm-up counts its first pass, the cold one (`warm_up_passes`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ColdPass {
+    /// Timed alone and left out of the pace; then batches of 2, 4, 8… passes. The warm-up may
+    /// end on the cold pass when it outlasts the warm-up, its pace then the time spent.
+    Apart,
+    /// Timed alone and left out of the pace; then batches of 1, 2, 4… passes, one at least: the
+    /// pace is always that of warm passes, and the warm-up lasts the longer of its setting and
+    /// the cold pass, plus one warm pass at most. Until a warm batch ran, the pace that sizes it
+    /// is the cold pass's.
+    ApartThenWarm,
+    /// Counted in the pace, as the first pass of the warm-up; then batches of 2, 4, 8… passes.
+    Counted,
+}
+
+/// What a warm-up learnt (`warm_up_passes`).
+#[derive(Clone, Copy, Debug)]
+pub struct WarmUp {
+    /// Seconds a pass, as [`ColdPass`] counts them.
+    pub pace: f64,
+    /// The passes the pace counts: those after the cold one, or every one ([`ColdPass::Counted`]).
+    pub paced: u64,
+    /// Seconds the warm-up took, the cold pass with it.
+    pub spent: f64,
+}
+
+/// The one warm-up loop of the benches: a first pass, cold, then batches ([`next_batch`]) until
+/// `warmup` is spent, the cold pass counted as `cold` says; `run` runs a batch and says whether
+/// the warm-up goes on (`false`: it stops at once, on what it learnt so far).
+fn warm_up_loop(run: &mut dyn FnMut(u64) -> bool, warmup: Duration, cold: ColdPass) -> WarmUp {
     let start = Instant::now();
-    (case.pass)(Call::Pass)?;
-    let cold = start.elapsed().as_secs_f64();
-    let (mut done, mut batch) = (1u64, 1u64);
-    let (pace, spent) = loop {
+    let mut going = run(1);
+    let cold_spent = start.elapsed().as_secs_f64();
+    let left_out = match cold {
+        ColdPass::Counted => 0.0,
+        ColdPass::Apart | ColdPass::ApartThenWarm => cold_spent,
+    };
+    // The passes the pace counts, and the last batch: the cold pass a batch of one, but where
+    // the warm batches start at one.
+    let (mut paced, mut batch) = match cold {
+        ColdPass::Counted => (1u64, 1u64),
+        ColdPass::Apart => (0, 1),
+        ColdPass::ApartThenWarm => (0, 0),
+    };
+    loop {
         let elapsed = start.elapsed();
         let spent = elapsed.as_secs_f64();
-        let pace = if done > 1 {
-            (spent - cold) / (done - 1) as f64
-        } else {
-            spent
+        let pace = match (paced, cold) {
+            (0, ColdPass::ApartThenWarm) => cold_spent,
+            (0, _) => spent,
+            _ => (spent - left_out) / paced as f64,
         };
-        if elapsed >= warmup {
-            break (pace, spent);
+        let warm_needed = cold == ColdPass::ApartThenWarm && paced == 0;
+        if !going || (elapsed >= warmup && !warm_needed) {
+            return WarmUp { pace, paced, spent };
         }
         batch = next_batch(batch, warmup.saturating_sub(elapsed), pace);
+        going = run(batch);
+        paced += batch;
+    }
+}
+
+/// A warm-up of `warmup` ([`warm_up_loop`]), `run` running a batch of passes that may fail: the
+/// first failure stops it and is returned. For a [`Timed`] case ([`warm_up`]).
+pub(crate) fn warm_up_passes(
+    run: &mut dyn FnMut(u64) -> Result<(), String>,
+    warmup: Duration,
+    cold: ColdPass,
+) -> Result<WarmUp, String> {
+    let mut failed = None;
+    let warmed = warm_up_loop(
+        &mut |batch| match run(batch) {
+            Ok(()) => true,
+            Err(why) => {
+                failed = Some(why);
+                false
+            }
+        },
+        warmup,
+        cold,
+    );
+    failed.map_or(Ok(warmed), Err)
+}
+
+/// A warm-up of `warmup` (`warm_up_loop`), `run` running a batch of passes that cannot fail:
+/// for a program that runs its passes its own way (`prep-ecs/loops`, `prep-maths/kernels`).
+pub fn warm_up_runs(run: &mut dyn FnMut(u64), warmup: Duration, cold: ColdPass) -> WarmUp {
+    warm_up_loop(
+        &mut |batch| {
+            run(batch);
+            true
+        },
+        warmup,
+        cold,
+    )
+}
+
+/// Passes per sample of `case`, and the time its warm-up took (ms): `warm_up_passes`, the cold
+/// pass apart ([`ColdPass::Apart`]).
+pub fn warm_up(case: &mut Timed, warmup: Duration, sample: Duration) -> Result<(u64, f64), String> {
+    let mut run = |batch: u64| -> Result<(), String> {
         for _ in 0..batch {
             (case.pass)(Call::Pass)?;
         }
-        done += batch;
+        Ok(())
     };
-    Ok((passes_per_sample(sample, pace), spent * MS_PER_SECOND))
+    let warmed = warm_up_passes(&mut run, warmup, ColdPass::Apart)?;
+    Ok((
+        passes_per_sample(sample, warmed.pace),
+        warmed.spent * crate::MILLIS_PER_SECOND as f64,
+    ))
 }
 
 /// The samples of `cases`, in nanoseconds per pass, `passes[k]` passes a sample for case `k`:
@@ -200,6 +281,59 @@ pub fn measure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cold pass is counted as each bench asks: left out of the pace, one warm batch at least
+    /// after it, or counted; a warm-up spent ends at once but for that warm batch. The batches
+    /// start at 2 after the cold pass, or at 1 for [`ColdPass::ApartThenWarm`], then at most
+    /// double; the pace counts every warm pass. Nothing here depends on the speed of the machine.
+    #[test]
+    fn a_warm_up_counts_its_cold_pass_as_asked() {
+        let warmed = |cold: ColdPass| {
+            let mut runs: Vec<u64> = Vec::new();
+            let warmed = warm_up_runs(&mut |batch| runs.push(batch), Duration::ZERO, cold);
+            (warmed.paced, runs)
+        };
+        assert_eq!(warmed(ColdPass::Apart), (0, vec![1]));
+        assert_eq!(warmed(ColdPass::Counted), (1, vec![1]));
+        assert_eq!(warmed(ColdPass::ApartThenWarm), (1, vec![1, 1]));
+        // While the warm-up has room, the batches double from where they start (0 before the
+        // first warm batch of `ApartThenWarm`): 1, 2, 4, 8…; cut to what the room holds.
+        let room = Duration::from_secs(1);
+        let grown: Vec<u64> = std::iter::successors(Some(0), |&last| {
+            (last < 8).then(|| next_batch(last, room, 1e-9))
+        })
+        .collect();
+        assert_eq!(grown, [0, 1, 2, 4, 8]);
+        assert_eq!(next_batch(8, Duration::from_nanos(3), 1e-9), 3);
+        // A pass that fails stops the warm-up with its error, at once.
+        let mut calls = 0;
+        let mut failing = |_: u64| -> Result<(), String> {
+            calls += 1;
+            Err("x".to_owned())
+        };
+        let failed = warm_up_passes(&mut failing, Duration::from_secs(60), ColdPass::Apart);
+        assert_eq!(failed.map(|w| w.paced), Err("x".to_owned()));
+        assert_eq!(calls, 1);
+        // Over a warm-up that lasts, each batch at most twice the last, the pace over them all.
+        for (cold, first) in [(ColdPass::Apart, 2), (ColdPass::ApartThenWarm, 1)] {
+            let mut runs: Vec<u64> = Vec::new();
+            let mut run = |batch: u64| {
+                runs.push(batch);
+                for pass in 0..batch {
+                    std::hint::black_box(pass);
+                }
+            };
+            let warmed = warm_up_runs(&mut run, Duration::from_millis(2), cold);
+            assert_eq!(runs[0], 1);
+            assert!(runs.len() == 1 || runs[1] <= first);
+            assert!(
+                runs.windows(2)
+                    .skip(1)
+                    .all(|w| w[1] >= 1 && w[1] <= 2 * w[0])
+            );
+            assert_eq!(warmed.paced, runs[1..].iter().sum::<u64>());
+        }
+    }
 
     #[test]
     fn a_batch_doubles_within_the_room_and_a_sample_has_a_pass() {

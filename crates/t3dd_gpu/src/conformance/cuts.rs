@@ -14,7 +14,7 @@ pub(super) const AFTER_COPY: SyncCut = SyncCut::Stages {
     before: StageMask::COPY,
     after: StageMask::COPY,
     before_access: AccessMask::COPY_WRITE,
-    after_access: AccessMask(AccessMask::COPY_READ.0 | AccessMask::COPY_WRITE.0),
+    after_access: AccessMask::COPY_READ.with(AccessMask::COPY_WRITE),
 };
 
 /// The writes of colour attachments made visible to the copies that follow.

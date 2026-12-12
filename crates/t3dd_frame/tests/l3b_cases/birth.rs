@@ -20,6 +20,7 @@ use t3dd_frame::conductor::{
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate, TrackBirth, codes};
 use t3dd_frame::step::{StepGraph, StepTarget, StepTemplate};
 use t3dd_frame::track::FrameError;
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{SettingSetDecl, SettingValue};
 
 use super::boundary::AWAKE;
@@ -28,11 +29,11 @@ use super::tally::{
     TALLY_READER, TallyBoundarySettings, TallyPlaySettings, tally_commands_on, tally_registry,
 };
 use super::trial::{
-    ENTERED, HOLD, HOLDER, SECOND, add_served_track, add_track, core, install_copies,
-    main_settings, ran, service_graph,
+    ENTERED, HOLD, HOLDER, SECOND, add_served_track, add_track, core, install_born, main_settings,
+    ran, service_graph,
 };
-use crate::l2_common::facts::{registry_of, session_write, test_rules};
-use crate::l2_common::settings::key;
+use super::world_value;
+use crate::l2_common::facts::{named_session_write, registry_of, test_rules};
 use crate::l2_common::{
     INNER_LIMIT, Lift, Rig, STEP_120, cycle_with, service_lots, spec, wait_for, within,
     within_alone,
@@ -115,16 +116,13 @@ fn main_rig() -> (Rig, Facade, Arc<Registry>) {
     // A value every track reads, which a track born later takes in its copies.
     assert!(
         settings
-            .push(session_write(
+            .push(named_session_write(
                 "tally.play.max_per_tick",
                 SettingValue::Unsigned(9)
             ))
             .is_ok()
     );
-    let copies = settings
-        .registry_mut()
-        .track_born(main, Some(key("main")), None);
-    install_copies(&mut rig, main, copies);
+    install_born(&mut rig, &mut settings, main, "main");
     rig.conductor
         .set_settings_service(main_settings(&registry, settings));
     let mut facade = Facade {
@@ -169,7 +167,7 @@ fn birth(rig: &Rig, registry: &Arc<Registry>, compiled_for: Option<WorldId>) -> 
     let graphs = track_graphs(rig, step, None);
     let spec = spec("l3b.born", Rate::whole(120), StepMode::Fixed, false);
     let mut birth = TrackBirth::new(reserved, types, rules, spec, graphs);
-    birth.name = Some(key("born"));
+    birth.name = Some(name_key("born"));
     birth
 }
 
@@ -234,13 +232,10 @@ fn born_track_settings_inserted_before_step_0() {
         let (mut rig, _, track) = born();
         let lot = rig.home_lot(track);
         // The value every track reads, in the copies of the world born, before any step.
-        let mut read = None;
-        let _ = lot
-            .world
-            .with_settings(TallyPlaySettings::DECL, &mut |copy, _| {
-                read = Some(copy.read(TallyPlaySettings::MAX_PER_TICK.field));
-            });
-        assert_eq!(read, Some(SettingValue::Unsigned(9)));
+        assert_eq!(
+            world_value(&lot.world, TallyPlaySettings::MAX_PER_TICK),
+            Some(SettingValue::Unsigned(9))
+        );
         // The bounds the boundary read come from those copies.
         assert_eq!(
             lot.boundary.play_limits().map(|limits| limits.max_per_tick),
@@ -801,9 +796,9 @@ fn a_call_to_a_track_being_removed_is_answered() {
         assert_eq!(facade.removed, vec![track]);
         // Answered with its world, by a worker of the background, off the cycle of the conductor.
         let mut answer = None;
+        let mut answers = t3dd_command::test_support::KeptAnswers::default();
         wait_for("the answer of the call", || {
-            answer = core::iter::from_fn(|| registry.take_outbound())
-                .find(|answer| answer.invocation == invocation);
+            answer = answers.take(&registry, invocation);
             answer.is_some()
         });
         assert!(

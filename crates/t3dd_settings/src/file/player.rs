@@ -135,6 +135,7 @@ impl KeptEntries {
 /// The source a file of `layer` feeds, for the check of its entries.
 pub(crate) fn source_of(layer: FileLayer) -> Source {
     match layer {
+        FileLayer::AllProjects => Source::AllProjects,
         FileLayer::Project | FileLayer::EngineProfiles | FileLayer::ProjectProfiles => {
             Source::Project
         }
@@ -513,11 +514,7 @@ pub(crate) fn source_refusal(
         return None;
     }
     let mut from = String::new();
-    for admitted in Source::ALL
-        .iter()
-        .copied()
-        .filter(|admitted| *admitted != Source::Declared && decl.sources.contains(*admitted))
-    {
+    for admitted in decl.sources.without(Source::Declared).members() {
         if !from.is_empty() {
             from.push_str(", ");
         }

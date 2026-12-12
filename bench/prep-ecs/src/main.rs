@@ -82,8 +82,9 @@ mod derive;
 mod stats;
 
 use bench_runner::{
-    Bench, Context, SplitMix64, Stop, output_of, pinned_release_stripped, recorded_versions,
-    setting_text, text_in, whole_setting,
+    Bench, CheckedBuild, Context, CpuLevel, SplitMix64, Stop, TimedProgram, bounded_real_setting,
+    bounded_reals_setting, machine_cpu, names_given_in, pinned_release_stripped, recorded_versions,
+    setting_text, sorted_wholes_setting, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -112,12 +113,19 @@ const LOOPS: &str = "bench/prep-ecs/loops";
 const BUILD_FOLDER: &str = "target/bench/prep-ecs-loops";
 const MEASURED_PROGRAMS: &[&str] = &["prep-ecs-loops"];
 
+/// The setting of the CPU level of the builds.
+const CPU_SETTING: &str = "T3DD_PREP_ECS_CPU";
+
 /// The parts and loads the bench knows.
-const ALL_PARTS: &str = "A1,A2,A3,A4,A5,A6,A7,A8,B1,B2,C,D,E,F";
+const ALL_PARTS: &[&str] = &[
+    "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "B1", "B2", "C", "D", "E", "F",
+];
 /// The parts run by default: those of the second round (DEC-128), whose result is the default
 /// output. A8, D and F are not measured again (the demand, « Ce qui ne se remesure pas »).
 /// C is measured again: DEC-130 reopens Q-ECS7 (the demand, « Ce qui se remesure »).
-const SECOND_ROUND_PARTS: &str = "A1,A2,A3,A4,A5,A6,A7,B1,B2,C,E";
+const SECOND_ROUND_PARTS: &[&str] = &[
+    "A1", "A2", "A3", "A4", "A5", "A6", "A7", "B1", "B2", "C", "E",
+];
 /// The loads run by the main build, in this order.
 const MAIN_PARTS: [&str; 11] = [
     "A1", "A2", "A3", "A4", "A5", "A6", "B1", "B2", "C", "E", "F",
@@ -143,54 +151,12 @@ const SEGMENT_BLOCKS_MOST: u64 = 1024;
 /// the 10 % and 25 % of the first round; a bound on the setting, not a rule.
 const Q_ECS1_MARGIN_MOST: f64 = 10.0;
 
-/// A list setting, its values separated by commas.
-fn list_setting<T: std::str::FromStr>(name: &str, default: &str) -> Result<Vec<T>, Stop> {
-    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
-    text.split(',')
-        .map(|s| s.trim().parse())
-        .collect::<Result<_, _>>()
-        .map_err(|_| Stop::Usage(format!("{name}: cannot read '{text}'")))
-}
-
-/// A list setting of whole numbers, sorted, each value once (a value given twice would make
-/// two cases of the same name).
-fn wholes_setting(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
-    let mut list: Vec<u64> = list_setting(name, default)?;
-    if list.iter().any(|&x| x < least) {
-        return Err(Stop::Usage(format!(
-            "{name}: every value must be at least {least}"
-        )));
-    }
-    list.sort_unstable();
-    list.dedup();
-    Ok(list)
-}
-
-/// A list setting of numbers in their order, each in `[low, high]`.
-fn reals_in_order(name: &str, default: &str, low: f64, high: f64) -> Result<Vec<f64>, Stop> {
-    let list: Vec<f64> = list_setting(name, default)?;
-    if list.iter().any(|x| !(low..=high).contains(x)) {
-        return Err(Stop::Usage(format!(
-            "{name}: every value must be in [{low}, {high}]"
-        )));
-    }
-    Ok(list)
-}
-
 /// A list setting of numbers, each in `[low, high]`, sorted, each value once.
-fn reals_setting(name: &str, default: &str, low: f64, high: f64) -> Result<Vec<f64>, Stop> {
-    let mut list = reals_in_order(name, default, low, high)?;
+fn sorted_reals_setting(name: &str, default: &str, low: f64, high: f64) -> Result<Vec<f64>, Stop> {
+    let mut list = bounded_reals_setting(name, default, low, high)?;
     list.sort_by(f64::total_cmp);
     list.dedup();
     Ok(list)
-}
-
-/// A setting of one number in `[low, high]`; a list is refused.
-fn real_setting(name: &str, default: f64, low: f64, high: f64) -> Result<f64, Stop> {
-    match reals_in_order(name, &default.to_string(), low, high)?[..] {
-        [x] => Ok(x),
-        _ => Err(Stop::Usage(format!("{name}: one value is required"))),
-    }
 }
 
 /// A fact of the machine: the setting when given, otherwise read; how it was found.
@@ -249,7 +215,7 @@ fn target_bytes(fraction: f64, l1d: u64, page: u64, ceiling: u64) -> u64 {
 
 /// The settings of the bench, as read.
 struct Params {
-    parts: Vec<String>,
+    parts: Vec<&'static str>,
     samples: u64,
     runs: u64,
     cpu: String,
@@ -270,24 +236,17 @@ struct Params {
 
 impl Params {
     fn wants(&self, part: &str) -> bool {
-        self.parts.iter().any(|p| p == part)
+        self.parts.contains(&part)
     }
 }
 
 fn read_params(trial: bool) -> Result<Params, Stop> {
-    let parts_text =
-        setting_text("T3DD_PREP_ECS_PARTS")?.unwrap_or_else(|| SECOND_ROUND_PARTS.to_owned());
-    let mut parts: Vec<String> = Vec::new();
-    for p in parts_text.split(',').map(str::trim) {
-        if !ALL_PARTS.split(',').any(|k| k == p) {
-            return Err(Stop::Usage(format!(
-                "T3DD_PREP_ECS_PARTS: unknown part '{p}'; known: {ALL_PARTS}"
-            )));
-        }
-        if !parts.iter().any(|q| q == p) {
-            parts.push(p.to_owned());
-        }
-    }
+    let parts = names_given_in(
+        &setting_text,
+        "T3DD_PREP_ECS_PARTS",
+        SECOND_ROUND_PARTS,
+        ALL_PARTS,
+    )?;
     let least = if trial {
         LEAST_TRIAL_SAMPLES
     } else {
@@ -301,14 +260,14 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         )));
     }
     let a8_samples = whole_setting("T3DD_PREP_ECS_A8_SAMPLES", 10, least)?;
-    let cpu = setting_text("T3DD_PREP_ECS_CPU")?.unwrap_or_else(|| "apple-m2".to_owned());
+    let cpu = setting_text(CPU_SETTING)?.unwrap_or_else(|| "apple-m2".to_owned());
     if cpu.is_empty()
         || !cpu
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_ECS_CPU: '{cpu}' is not a CPU name"
+            "{CPU_SETTING}: '{cpu}' is not a CPU name"
         )));
     }
     let l1d = machine_fact("T3DD_PREP_ECS_L1D_BYTES", read_l1d)?;
@@ -324,7 +283,7 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         )));
     }
 
-    let chunk_fraction = real_setting("T3DD_PREP_ECS_CHUNK_FRACTION", 0.5, 0.001, 64.0)?;
+    let chunk_fraction = bounded_real_setting("T3DD_PREP_ECS_CHUNK_FRACTION", 0.5, 0.001, 64.0)?;
     let chunk_ceiling = whole_setting("T3DD_PREP_ECS_CHUNK_CEILING_BYTES", 1 << 20, 1)?;
     if !chunk_ceiling.is_power_of_two() {
         return Err(Stop::Usage(
@@ -351,7 +310,7 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
             "T3DD_PREP_ECS_MIN_ROWS, raised to a power of two, must not exceed T3DD_PREP_ECS_MAX_ROWS".into(),
         ));
     }
-    let fractions = reals_setting(
+    let fractions = sorted_reals_setting(
         "T3DD_PREP_ECS_B1_FRACTIONS",
         "0.125,0.25,0.5,1,2",
         0.001,
@@ -374,8 +333,8 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
     let ends = format!("{},{}", fractions[0], fractions[fractions.len() - 1]);
     // E also at the default size, for the rule of Q-ECS10 (« at the retained chunk size »).
     let e_default = format!("{ends},{chunk_fraction}");
-    let e_fractions = reals_setting("T3DD_PREP_ECS_E_FRACTIONS", &e_default, 0.001, 64.0)?;
-    let f_fractions = reals_setting("T3DD_PREP_ECS_F_FRACTIONS", &ends, 0.001, 64.0)?;
+    let e_fractions = sorted_reals_setting("T3DD_PREP_ECS_E_FRACTIONS", &e_default, 0.001, 64.0)?;
+    let f_fractions = sorted_reals_setting("T3DD_PREP_ECS_F_FRACTIONS", &ends, 0.001, 64.0)?;
     let default_threads: Vec<String> = A7_THREADS
         .iter()
         .copied()
@@ -383,21 +342,22 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         .chain((!A7_THREADS.contains(&fast)).then_some(fast))
         .map(|k| k.to_string())
         .collect();
-    let a7_threads = wholes_setting("T3DD_PREP_ECS_A7_THREADS", &default_threads.join(","), 1)?;
+    let a7_threads =
+        sorted_wholes_setting("T3DD_PREP_ECS_A7_THREADS", &default_threads.join(","), 1)?;
     // The speedup of A7 is read over one thread.
     if !a7_threads.contains(&1) {
         return Err(Stop::Usage(
             "T3DD_PREP_ECS_A7_THREADS: 1 is required (the speedup is read over one thread)".into(),
         ));
     }
-    let c2_point = reals_in_order("T3DD_PREP_ECS_C2_POINT", "100,-200,300", -1e9, 1e9)?;
+    let c2_point = bounded_reals_setting("T3DD_PREP_ECS_C2_POINT", "100,-200,300", -1e9, 1e9)?;
     if c2_point.len() != 3 {
         return Err(Stop::Usage(
             "T3DD_PREP_ECS_C2_POINT: three coordinates are required".into(),
         ));
     }
     let loads = json!({
-        "sizes": wholes_setting("T3DD_PREP_ECS_SIZES", "10000,100000,1000000,4000000", 16)?,
+        "sizes": sorted_wholes_setting("T3DD_PREP_ECS_SIZES", "10000,100000,1000000,4000000", 16)?,
         "sample_ms": whole_setting("T3DD_PREP_ECS_SAMPLE_MS", 20, 1)?,
         "warmup_ms": whole_setting("T3DD_PREP_ECS_WARMUP_MS", 300, 1)?,
         "seed": whole_setting("T3DD_PREP_ECS_SEED", 20_261_117, 0)?,
@@ -412,24 +372,24 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         },
         "b1_chunks": b1.iter().map(|(l, f, t)| json!({ "label": l, "fraction": f, "target_bytes": t })).collect::<Vec<_>>(),
         "b_n": whole_setting("T3DD_PREP_ECS_B_ENTITIES", 1_000_000, 16)?,
-        "a4_fraction": real_setting("T3DD_PREP_ECS_A4_FRACTION", 0.1, 0.0, 1.0)?,
+        "a4_fraction": bounded_real_setting("T3DD_PREP_ECS_A4_FRACTION", 0.1, 0.0, 1.0)?,
         "a5_churn": whole_setting("T3DD_PREP_ECS_A5_CHURN", 100_000, 1)?,
         "a6_n": whole_setting("T3DD_PREP_ECS_A6_ENTITIES", 1_000_000, 16)?,
-        "a6_fractions": reals_setting("T3DD_PREP_ECS_A6_FRACTIONS", "0.01,0", 0.0, 1.0)?,
-        "a7_sizes": wholes_setting("T3DD_PREP_ECS_A7_SIZES", "1000000,4000000", 16)?,
+        "a6_fractions": sorted_reals_setting("T3DD_PREP_ECS_A6_FRACTIONS", "0.01,0", 0.0, 1.0)?,
+        "a7_sizes": sorted_wholes_setting("T3DD_PREP_ECS_A7_SIZES", "1000000,4000000", 16)?,
         "a7_threads": a7_threads,
         "a8_n": whole_setting("T3DD_PREP_ECS_A8_ENTITIES", 1_000_000, 1)?,
-        "b2_fractions": reals_setting("T3DD_PREP_ECS_B2_FRACTIONS", "0.01,0.1,1", 0.0, 1.0)?,
-        "c_sizes": wholes_setting("T3DD_PREP_ECS_C_SIZES", "65536,1048576", 16)?,
+        "b2_fractions": sorted_reals_setting("T3DD_PREP_ECS_B2_FRACTIONS", "0.01,0.1,1", 0.0, 1.0)?,
+        "c_sizes": sorted_wholes_setting("T3DD_PREP_ECS_C_SIZES", "65536,1048576", 16)?,
         "c2_point": c2_point,
-        "c2_radius": real_setting("T3DD_PREP_ECS_C2_RADIUS", 800.0, 0.001, 1e9)?,
+        "c2_radius": bounded_real_setting("T3DD_PREP_ECS_C2_RADIUS", 800.0, 0.001, 1e9)?,
         "e_threads": whole_setting("T3DD_PREP_ECS_E_THREADS", fast, 1)?,
         "e_chunks": chunk_list(&e_fractions),
-        "e_batches": wholes_setting("T3DD_PREP_ECS_E_BATCHES", "1,2,4,8,16", 1)?,
-        "f_sizes": wholes_setting("T3DD_PREP_ECS_F_SIZES", "1000000,4000000", 16)?,
+        "e_batches": sorted_wholes_setting("T3DD_PREP_ECS_E_BATCHES", "1,2,4,8,16", 1)?,
+        "f_sizes": sorted_wholes_setting("T3DD_PREP_ECS_F_SIZES", "1000000,4000000", 16)?,
         "f_threads": whole_setting("T3DD_PREP_ECS_F_THREADS", fast, 1)?,
         "f_chunks": chunk_list(&f_fractions),
-        "f_exponent": real_setting("T3DD_PREP_ECS_F_EXPONENT", 6.0, 0.0, F_EXPONENT_MOST)?,
+        "f_exponent": bounded_real_setting("T3DD_PREP_ECS_F_EXPONENT", 6.0, 0.0, F_EXPONENT_MOST)?,
     });
     Ok(Params {
         parts,
@@ -453,13 +413,13 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         ),
         q1_margins: margins_admitted(
             stats::Q1Margins {
-                hot: real_setting(
+                hot: bounded_real_setting(
                     "T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN",
                     0.0,
                     0.0,
                     Q_ECS1_MARGIN_MOST,
                 )?,
-                structure: real_setting(
+                structure: bounded_real_setting(
                     "T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN",
                     0.0,
                     0.0,
@@ -486,38 +446,43 @@ fn margins_admitted(margins: stats::Q1Margins, trial: bool) -> Result<stats::Q1M
     )))
 }
 
-/// The arguments of the build of `variant` at `cpu`, run in the folder of the loads.
-fn build_args(variant: &Variant, cpu: &str) -> Vec<String> {
-    bench_runner::release_build_args_with(
-        &bench_runner::back_to_root(LOOPS, &format!("{BUILD_FOLDER}/{}", variant.name)),
-        bench_runner::named_level_config(cpu),
-        // Every key `loops/Cargo.toml` writes, `strip` among them.
+/// The arguments of the build of `variant` at `cpu`, for the host read, run in the folder of the
+/// loads.
+/// The measured program, each variant built into a folder of its own.
+const LOOPS_PROGRAM: TimedProgram = TimedProgram {
+    bench: "prep-ecs",
+    folder: LOOPS,
+    build_folder: BUILD_FOLDER,
+    // Its versions are read with the variants, not by `TimedBuild::build_at_machine_level`.
+    recorded_packages: &[],
+    program: "prep-ecs-loops",
+};
+
+fn build_args(variant: &Variant, cpu: &CpuLevel) -> Vec<String> {
+    // Every key `loops/Cargo.toml` writes, `strip` among them.
+    LOOPS_PROGRAM.variant_build_args(
+        cpu,
+        variant.name,
         &pinned_release_stripped(),
         variant.features,
     )
 }
 
-fn replay_build(variant: &Variant, cpu: &str) -> String {
-    bench_runner::replay_in(LOOPS, build_args(variant, cpu))
-}
-
 fn program(root: &Path, variant: &Variant) -> PathBuf {
-    bench_runner::released_program(
-        &root.join(BUILD_FOLDER).join(variant.name),
-        "prep-ecs-loops",
-    )
+    LOOPS_PROGRAM.variant_path(root, variant.name)
 }
 
-/// Whether a build is the one asked for, from what it says it was compiled for.
-fn built_as_asked(variant: &Variant, cpu: &str, compiled: &Value) -> bool {
-    let m2 = cpu == "apple-m2";
-    let level = !m2
-        || (compiled["target_features"]["bf16"] == true
-            && compiled["target_features"]["i8mm"] == true);
-    level
-        && compiled["bevy_multi_threaded"] == json!(variant.features == MULTI_THREADED.features)
-        && compiled["count_allocations"] == json!(variant.features == COUNTING.features)
-        && compiled["debug_assertions"] == json!(false)
+/// Whether a build is the one asked for, or why not, from what it says it was compiled for: at
+/// the level `cpu`, whatever it is, its extensions on exactly as the compiler sets them there,
+/// no debug assertions (`CpuLevel::check_release_with`, DEC-148); its options as asked.
+fn built_as_asked(variant: &Variant, cpu: &CpuLevel, compiled: &Value) -> Result<(), String> {
+    cpu.check_release_with(
+        compiled,
+        &json!({
+            "bevy_multi_threaded": variant.features == MULTI_THREADED.features,
+            "count_allocations": variant.features == COUNTING.features,
+        }),
+    )
 }
 
 /// `list` in an order drawn from `seed` (Fisher-Yates on the generator every bench shares, as
@@ -565,6 +530,8 @@ enum Launch {
 #[derive(Default)]
 struct PrepEcs {
     params: Option<Params>,
+    /// The level of the builds, read with the settings, before the lock and any build.
+    level: Option<CpuLevel>,
     versions: Value,
     toolchain: Value,
     builds: Vec<Value>,
@@ -576,7 +543,7 @@ fn main() -> ExitCode {
 
 impl PrepEcs {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params)
+        bench_runner::read_before(&self.params, "the settings")
     }
 
     fn variants(&self) -> Result<Vec<&'static Variant>, Stop> {
@@ -605,9 +572,7 @@ impl PrepEcs {
     ) -> Result<Value, Stop> {
         let params_file = context.raw.join(format!("{name}.params.json"));
         let output = context.raw.join(format!("{name}.json"));
-        let text = serde_json::to_string_pretty(params).map_err(|e| Stop::Failed(e.to_string()))?;
-        std::fs::write(&params_file, text)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", params_file.display())))?;
+        bench_runner::write_json(&params_file, params).map_err(Stop::Failed)?;
         eprintln!("prep-ecs: launch {name}");
         let status = Command::new(program(&context.root, variant))
             .arg("--params")
@@ -622,9 +587,7 @@ impl PrepEcs {
                 "the launch {name} failed ({status}) and wrote no output; what it said is on the error output above (prep-ecs-loops: …)"
             )));
         }
-        let read = std::fs::read_to_string(&output)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
-        serde_json::from_str(&read).map_err(|e| Stop::Failed(e.to_string()))
+        bench_runner::read_json(&output).map_err(Stop::Failed)
     }
 }
 
@@ -638,10 +601,6 @@ impl Bench for PrepEcs {
         "bench/resultats/P1/prep-ecs-tour2.json"
     }
 
-    fn launch(&self) -> &'static str {
-        "cargo run --locked --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs --"
-    }
-
     fn manifest_dir(&self) -> &'static str {
         env!("CARGO_MANIFEST_DIR")
     }
@@ -650,8 +609,13 @@ impl Bench for PrepEcs {
         MEASURED_PROGRAMS
     }
 
-    fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
+    fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(trial)?;
+        // The level of the builds, read by the compiler on this machine, never assumed (its
+        // `rustc -vV` is the toolchain's): a level refused stops the run before the lock.
+        let level = machine_cpu(&root.join(LOOPS))
+            .map_err(Stop::Failed)?
+            .named_by_setting(CPU_SETTING, &p.cpu)?;
         let written = json!({
             "parts": p.parts,
             "samples": p.samples,
@@ -669,6 +633,7 @@ impl Bench for PrepEcs {
             "build_environment": p.recorded,
         });
         self.params = Some(p);
+        self.level = Some(level);
         Ok(written)
     }
 
@@ -700,33 +665,21 @@ impl Bench for PrepEcs {
         versions.sort_by_key(|v| v.to_string());
         versions.dedup();
         self.versions = json!(versions);
-        self.toolchain = json!({
-            "rustc": text_in(&loops, "rustc", &["-vV"]).map_err(Stop::Failed)?,
-            "cargo": text_in(&loops, "cargo", &["-V"]).map_err(Stop::Failed)?,
-        });
-        let cpu = self.params()?.cpu.clone();
+        let level = bench_runner::read_before(&self.level, "the CPU level")?;
+        self.toolchain = level.toolchain()?;
         for variant in self.variants()? {
             eprintln!("prep-ecs: building {}", variant.name);
-            let _seconds = bench_runner::logged_cargo(
-                &loops,
-                &build_args(variant, &cpu),
-                &context.raw.join(format!("build-{}.log", variant.name)),
-                &format!("the build of {}", variant.name),
-            )?;
-            let described = output_of(
-                "prep-ecs-loops",
-                Command::new(program(root, variant)).arg("--describe"),
-            )
-            .map_err(Stop::Failed)?;
-            let compiled: Value =
-                serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
-            if !built_as_asked(variant, &cpu, &compiled) {
-                return Err(Stop::Failed(format!(
-                    "the build of {} is not the one asked for: it was compiled for {compiled}",
-                    variant.name
-                )));
+            let built = CheckedBuild {
+                folder: &loops,
+                from_root: Some(LOOPS),
+                args: &build_args(variant, level),
+                log: &context.raw.join(format!("build-{}.log", variant.name)),
+                what: &level.build_named(&format!("the build of {}", variant.name)),
+                program: &program(root, variant),
+                describe: &["--describe"],
             }
-            self.builds.push(json!({ "variant": variant.name, "features": variant.features, "build": replay_build(variant, &cpu), "compiled": compiled }));
+            .run(&|compiled| built_as_asked(variant, level, compiled))?;
+            self.builds.push(json!({ "variant": variant.name, "features": variant.features, "build": built.replay, "compiled": built.compiled }));
         }
         if self.params()?.wants("D") {
             eprintln!("prep-ecs: preparing part D");
@@ -762,12 +715,7 @@ impl Bench for PrepEcs {
                 "cases": gathered.merged,
             });
             // Personal paths hidden, as in `failed.json` beside it.
-            let kept = serde_json::to_string_pretty(&partial)
-                .map_err(|e| e.to_string())
-                .and_then(|t| {
-                    std::fs::write(&path, bench_runner::hide_personal(&t) + "\n")
-                        .map_err(|e| e.to_string())
-                });
+            let kept = bench_runner::write_hidden_json(&path, &partial);
             let fate = match kept {
                 Ok(()) => format!("what passed is in {}", path.display()),
                 Err(e) => format!("what passed could not be kept ({e})"),
@@ -938,7 +886,7 @@ impl PrepEcs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::pinned_profile_mismatch;
+    use bench_runner::test_support::{self, pinned_profile_mismatch};
 
     #[test]
     fn a_chunk_target_is_a_power_of_two_between_the_page_and_one_mebibyte() {
@@ -997,33 +945,22 @@ mod tests {
 
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
-        let compiled = |m2: bool, mt: bool, count: bool| json!({ "target_features": { "bf16": m2, "i8mm": m2 }, "bevy_multi_threaded": mt, "count_allocations": count, "debug_assertions": false });
-        assert!(built_as_asked(
-            &MAIN,
-            "apple-m2",
-            &compiled(true, false, false)
-        ));
-        assert!(!built_as_asked(
-            &MAIN,
-            "apple-m2",
-            &compiled(false, false, false)
-        ));
-        assert!(built_as_asked(
-            &MULTI_THREADED,
-            "apple-m2",
-            &compiled(true, true, false)
-        ));
-        assert!(!built_as_asked(
-            &MULTI_THREADED,
-            "apple-m2",
-            &compiled(true, false, false)
-        ));
-        assert!(built_as_asked(
-            &COUNTING,
-            "apple-m1",
-            &compiled(false, false, true)
-        ));
-        assert!(!built_as_asked(&MAIN, "apple-m2", &json!({})));
+        let at_m2 = test_support::M2_FEATURES;
+        let apple_m2 = &test_support::aarch64_level("apple-m2", &at_m2);
+        let apple_m1 = &test_support::aarch64_level("apple-m1", &["neon"]);
+        let compiled = |m2: bool, mt: bool, count: bool| {
+            let on: &[&str] = if m2 { &at_m2 } else { &["neon"] };
+            let mut described = test_support::described("aarch64", &at_m2, on, false);
+            described["bevy_multi_threaded"] = json!(mt);
+            described["count_allocations"] = json!(count);
+            described
+        };
+        assert!(built_as_asked(&MAIN, apple_m2, &compiled(true, false, false)).is_ok());
+        assert!(built_as_asked(&MAIN, apple_m2, &compiled(false, false, false)).is_err());
+        assert!(built_as_asked(&MULTI_THREADED, apple_m2, &compiled(true, true, false)).is_ok());
+        assert!(built_as_asked(&MULTI_THREADED, apple_m2, &compiled(true, false, false)).is_err());
+        assert!(built_as_asked(&COUNTING, apple_m1, &compiled(false, false, true)).is_ok());
+        assert!(built_as_asked(&MAIN, apple_m2, &json!({})).is_err());
     }
 
     #[test]
@@ -1061,16 +998,23 @@ mod tests {
     fn the_default_parts_are_those_of_the_second_round() {
         // Every known part but A8, D and F, in the order of the known parts.
         let expected: Vec<&str> = ALL_PARTS
-            .split(',')
+            .iter()
+            .copied()
             .filter(|p| !["A8", "D", "F"].contains(p))
             .collect();
-        assert_eq!(SECOND_ROUND_PARTS.split(',').collect::<Vec<_>>(), expected);
+        assert_eq!(SECOND_ROUND_PARTS, expected);
     }
 
     #[test]
     fn a_level_is_given_by_config_and_replays() {
-        let line = replay_build(&MULTI_THREADED, "apple-m2");
+        // A level of that host: whether the host takes it is `CpuLevel::named`'s, refused there and
+        // tested in `bench/shared/src/cpu.rs`.
+        let linux = test_support::x86_64_level("x86-64-v3", &[]);
+        let line = bench_runner::replay_in(LOOPS, build_args(&MULTI_THREADED, &linux));
         assert!(line.starts_with("(cd bench/prep-ecs/loops && cargo build"));
+        // Built for the host read, at the level named, never for a host written here.
+        assert!(line.contains("target.\"x86_64-unknown-linux-gnu\".rustflags"));
+        assert!(line.contains("target-cpu=x86-64-v3") && !line.contains("aarch64"));
         assert!(line.contains("--features bevy-multi-threaded"));
     }
 }

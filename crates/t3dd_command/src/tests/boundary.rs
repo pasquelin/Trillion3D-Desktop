@@ -347,9 +347,9 @@ fn tracks_boundaries_share_nothing() -> Outcome {
         (7, 1, 2)
     );
     assert!(
-        drain(&registry)
-            .iter()
-            .any(|envelope| envelope.invocation == invocation && envelope.status == Status::Done)
+        KeptAnswers::default()
+            .take(&registry, invocation)
+            .is_some_and(|envelope| envelope.status == Status::Done)
     );
     Ok(())
 }
@@ -403,10 +403,9 @@ fn settings_applied_next_boundary() -> Outcome {
     // from the value applied, nothing given by hand.
     let mut values = settings();
     values.history_max_steps = 1;
-    let changed =
-        CommandSettingsChanged::default().with(crate::settings::SettingField::HistoryMaxSteps);
+    let changed = CommandSettingsChanged::NONE.with(crate::settings::SettingField::HistoryMaxSteps);
     let refused = registry.apply_settings(&values, &changed);
-    assert_eq!(refused, CommandSettingsChanged::default());
+    assert_eq!(refused, CommandSettingsChanged::NONE);
     assert_eq!(
         steps(&mut track),
         Some(3),

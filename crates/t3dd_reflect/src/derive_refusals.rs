@@ -67,7 +67,7 @@ mod derived_type_compiles {}
 ///         .with_flags(FieldFlags::TRUSTED),
 ///     FieldDesc::of::<Option<String>>("file").with_flags(FieldFlags::PATH),
 ///     FieldDesc::of::<Vec<String>>("given")
-///         .with_flags(FieldFlags::UNTRUSTED.union(FieldFlags::PATH))
+///         .with_flags(FieldFlags::UNTRUSTED.with(FieldFlags::PATH))
 ///         .without_flags(FieldFlags::SAVED),
 ///     FieldDesc::of::<String>("plain"),
 /// ];
@@ -80,7 +80,7 @@ mod derived_type_compiles {}
 ///
 /// let file = &Source::TYPE_DESC.variants[1].fields[0];
 /// let by_hand =
-///     FieldDesc::of::<String>("0").with_flags(FieldFlags::PATH.union(FieldFlags::TRUSTED));
+///     FieldDesc::of::<String>("0").with_flags(FieldFlags::PATH.with(FieldFlags::TRUSTED));
 /// assert_eq!(file.flags, by_hand.flags);
 /// ```
 mod derived_flags_equal_handwritten {}

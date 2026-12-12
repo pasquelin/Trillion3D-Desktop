@@ -100,6 +100,7 @@ static CYCLE_SET: t3dd_settings::SettingSetDecl = t3dd_settings::SettingSetDecl 
     }],
     new_default: |_| Box::new(CycleSettings::default()),
     check: None,
+    outweighs: None,
 };
 
 crate::sets::settings_set!(CycleSettings, CYCLE_SET, "cyc.settings", CYCLE_FIELDS, [
@@ -178,6 +179,7 @@ static THROTTLE_LOOP_SET: t3dd_settings::SettingSetDecl = t3dd_settings::Setting
     ],
     new_default: |_| Box::new(ThrottleLoop::default()),
     check: None,
+    outweighs: None,
 };
 
 crate::sets::settings_set!(
@@ -253,6 +255,7 @@ static PLATFORM_FOLLOW_SET: t3dd_settings::SettingSetDecl = t3dd_settings::Setti
     ],
     new_default: |_| Box::new(PlatformFollow::default()),
     check: None,
+    outweighs: None,
 };
 
 crate::sets::settings_set!(

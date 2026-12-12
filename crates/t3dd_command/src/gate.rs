@@ -1667,8 +1667,6 @@ impl Registry {
             self.continue_as_job(envelope, decl);
             return;
         }
-        // Over here: a place taken for a job it did not start goes back.
-        self.free_reserved(spawned);
         envelope.result = Some(result);
         match ending_start {
             Some(crate::jobs::EndingStart::Answered(outcome, result)) => {
@@ -1838,7 +1836,7 @@ impl Registry {
         if decl.requires.is_empty() {
             return None;
         }
-        let missing = decl.requires.missing_from(self.capabilities().union(own));
+        let missing = decl.requires.without(self.capabilities().with(own));
         (!missing.is_empty()).then_some(Refusal::Lacks(missing))
     }
 }
@@ -1880,7 +1878,7 @@ impl Refusal {
                 vec![("module", BuiltDetail::Text(module.to_owned()))],
             ),
             Self::Lacks(missing) => {
-                let names: Vec<&str> = missing.names().collect();
+                let names: Vec<&str> = missing.words().collect();
                 built(
                     codes::UNSUPPORTED_IN_MODE,
                     format!(

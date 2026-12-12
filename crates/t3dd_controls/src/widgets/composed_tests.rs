@@ -14,11 +14,7 @@ use crate::icons::Icon;
 use crate::text::{Style, Text};
 
 /// A slider of 0 to 100 by ones.
-const PERCENT: SliderSpec = SliderSpec {
-    min: 0.0,
-    max: 100.0,
-    step: 1.0,
-};
+const PERCENT: SliderSpec = SliderSpec::new(0.0, 100.0, 1.0);
 
 #[test]
 fn a_key_at_the_end_of_a_slider_moves_nothing_and_a_step_counts_from_its_start() {
@@ -31,11 +27,7 @@ fn a_key_at_the_end_of_a_slider_moves_nothing_and_a_step_counts_from_its_start()
         "at its end"
     );
     // A step counted from the start, its error of rounding away.
-    let tenths = SliderSpec {
-        min: 0.05,
-        max: 1.0,
-        step: 0.1,
-    };
+    let tenths = SliderSpec::new(0.05, 1.0, 0.1);
     let Intent::Committed(stepped) =
         single.event(Event::Key(Key::Right, NONE), rect, &look, &tenths, 0.25)
     else {
@@ -43,6 +35,47 @@ fn a_key_at_the_end_of_a_slider_moves_nothing_and_a_step_counts_from_its_start()
     };
     assert_eq!(stepped, 0.35);
     assert_eq!(NumberSpec::new(0.1, 2).within(0.05, 1.0).snap(0.21), 0.25);
+}
+
+/// The steps of a slider and of the field of a number counted from where the number says (zero,
+/// the values a person reads), whatever their start: from a value between two steps (typed), a
+/// key goes to the next step that way; from a step, one step further; a value that shows as a
+/// step at the decimals of its field is on it, and goes one step further. Fault caught: a key from
+/// 0.7000000001, shown « 0.700 », that moves to 0.7 and shows nothing moved.
+#[test]
+fn a_key_steps_from_a_value_as_it_is_shown_on_steps_counted_from_zero() {
+    let look = crate::widgets::test_kit::look(1.0);
+    let rect = Rect::new(0, 0, 200 + look.slider_thumb, look.control);
+    let mut single = Slider::default();
+    let number = NumberSpec::new(0.1, 3).within(0.05, 1.0).steps_from(0.0);
+    let tenths = SliderSpec::of_number(&number);
+    let mut key = |key, now| match single.event(Event::Key(key, NONE), rect, &look, &tenths, now) {
+        Intent::Committed(stepped) => stepped,
+        other => panic!("a step: {other:?}"),
+    };
+    assert_eq!(key(Key::Right, 0.25), 0.3);
+    assert_eq!(key(Key::Left, 0.25), 0.2);
+    assert_eq!(key(Key::Right, 0.3), 0.4);
+    assert_eq!(key(Key::Left, 0.7000000001), 0.6);
+    assert_eq!(key(Key::Right, 0.6999999999), 0.8);
+    // Shown whole (no decimals given), the same value is between two steps: the web's rule.
+    let whole = SliderSpec {
+        step_base: Some(0.0),
+        ..SliderSpec::new(0.05, 1.0, 0.1)
+    };
+    let Intent::Committed(stepped) = single.event(
+        Event::Key(Key::Left, NONE),
+        rect,
+        &look,
+        &whole,
+        0.7000000001,
+    ) else {
+        panic!("a step");
+    };
+    assert_eq!(stepped, 0.7);
+    // The field counts its steps from where it is told: 0.31 lands on 0.3, never on 0.35, the
+    // step from its start.
+    assert_eq!(number.snap(0.31), 0.3);
 }
 
 /// The things to place, by category; or one category of `many` cubes. It counts the things read,
@@ -578,6 +611,29 @@ fn the_lines_of_a_panel_of_categories_keep_the_spaces_of_the_chart() {
         Some(look.accent_soft),
         "a corner of the small radius: filled whole there, a larger one is not"
     );
+}
+
+/// What the host keeps of a panel of categories is given back to it: its categories folded, a
+/// bit each, and the one category shown; a category past the last shows them all.
+#[test]
+fn a_panel_of_categories_gives_back_its_folds_and_the_category_it_shows() {
+    let mut panel = Shelves::new(3, 64);
+    assert_eq!(
+        (panel.categories(), panel.folded()),
+        (3, 0),
+        "all open at first"
+    );
+    panel.set_folded(0b101);
+    assert_eq!(panel.folded(), 0b101);
+    assert_eq!(panel.fold_shown(), FoldShown::Open, "the second still open");
+    panel.set_folded(0b111);
+    assert_eq!(panel.fold_shown(), FoldShown::Folded);
+    panel.fold_all();
+    assert_eq!(panel.folded(), 0, "the button of the head opens them all");
+    panel.show(Some(2));
+    assert_eq!(panel.shown(), Some(2));
+    panel.show(Some(3));
+    assert_eq!(panel.shown(), None, "past the last: all");
 }
 
 #[test]
@@ -1532,6 +1588,30 @@ const FIELDS: [FormField<'static>; 4] = [
         tool: None,
     },
 ];
+
+/// A number dragged is still being given until the press is let go: the caller keeps nothing of
+/// it at each move of the pointer, and the value it ended on once let go.
+#[test]
+fn a_number_dragged_is_given_until_it_is_let_go() {
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let rect = (Rect::new(0, 0, 400, 200), 0);
+    let mut form = Form::new(&FIELDS, &[], &look);
+    let number = Rect::middle(form_line(&look, 1).control);
+    let to = (number.0 + 4.0 * look.drag_threshold, number.1);
+    let [down, moved, up] = drag(number, to, NONE);
+    form.event_form(down, (&text, &look), rect, &FIELDS);
+    form.event_form(moved, (&text, &look), rect, &FIELDS);
+    assert_ne!(form.value(1), Some(FormValue::Number(1.0)), "dragged");
+    assert_eq!(form.editing(), Some(1), "still given while pressed");
+    form.event_form(up, (&text, &look), rect, &FIELDS);
+    assert_eq!(form.editing(), None, "final once let go");
+    // Pressed without moving, let go off the field (out of the window): the click is given up,
+    // nothing typed.
+    form.event_form(Event::Down(number, NONE), (&text, &look), rect, &FIELDS);
+    let off = Event::Up((number.0, -1.0), NONE);
+    form.event_form(off, (&text, &look), rect, &FIELDS);
+    assert_eq!(form.editing(), None, "a click let go off it");
+}
 
 /// A field the engine cannot apply yet is greyed and played by nothing: a click on its number
 /// and a key typed leave its value as it was.
@@ -3047,8 +3127,8 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
     let unit = look.control;
     let rail = Rect::new(unit / 2, unit / 2, 8 * unit, unit);
     state.slider.draw(canvas, look, rail, &PERCENT, 40.0);
-    let readout = rail.right() + look.gap + look.readout_width;
-    draw_readout(canvas, text, look, rail, readout, "40");
+    let readout = Rect::new(rail.right() + look.gap, rail.y, look.readout_width, rail.h);
+    Slider::draw_readout(canvas, (text, look), readout, "40");
     let panel = Rect::new(10 * unit, 2 * unit, 9 * unit, 14 * unit);
     state.panel.draw(
         canvas,
@@ -3277,8 +3357,9 @@ fn a_tree_of_twenty_thousand_rows_reads_only_those_in_view() {
         ),
         TreeIntent::Row(19_999, CHOSEN)
     );
-    let counted =
-        allocation_counter::measure(|| tree.draw(&mut canvas, (&text, &look), rect, &forest, None));
+    let counted = allocation_counter::measure(|| {
+        tree.draw(&mut canvas, (&text, &look), rect, &forest, None);
+    });
     assert_eq!(counted.count_total, 0, "{counted:?}");
 }
 

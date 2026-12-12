@@ -3,7 +3,7 @@
 //! through the gate and sent by a system; the reload of its module; and the proof that a call
 //! through the code the expansion writes allocates nothing.
 
-use t3dd_base::{HostKind, HostSet, IdSource, KnownModule, ModuleName};
+use t3dd_base::{HostSet, IdSource, KnownModule, ModuleName};
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::HostFacts;
 use t3dd_command::test_support::{OneResource, local_person, test_registry_after};
@@ -251,17 +251,17 @@ static DIRECTORY: &[KnownModule] = &[
     KnownModule {
         name: ModuleName("demo"),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
     KnownModule {
         name: ModuleName("quiet"),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
     KnownModule {
         name: ModuleName("files"),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
 ];
 
