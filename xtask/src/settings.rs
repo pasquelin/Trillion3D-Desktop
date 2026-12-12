@@ -191,7 +191,9 @@ impl BuildTimeSettings {
         NonZeroU32::new(self.stop_rounds).ok_or_else(|| out_of_bounds(Self::STOP_ROUNDS))
     }
 
-    /// The pause between two looks at a timed build answered for as frozen, never none.
+    /// The pause between two looks at a timed build answered for as frozen, never none; read
+    /// under Unix, where the tool waits so.
+    #[cfg(any(unix, test))]
     pub fn frozen_poll(&self) -> crate::error::Result<Duration> {
         NonZeroU32::new(self.frozen_poll_ms)
             .map(|ms| Duration::from_millis(u64::from(ms.get())))
@@ -276,8 +278,9 @@ pub struct BuildTimeSettings {
     /// (`dev.build_time.trial_timeout_seconds`) tries each reading of the list of the processes
     /// before it gives that reading up, a pause of `dev.build_time.stop_read_pause_ms` between two
     /// tries: a reading that fails is tried again; when every try fails, the processes the freeze
-    /// reached are ended as they are, their numbers held. Never 0, which would read nothing. Read
-    /// by the tool alone, never by a bench nor a series.
+    /// reached are ended as they are, their numbers held. On Windows, it also bounds the launches
+    /// of `taskkill` that could not be made, with the same pause. Never 0, which would read
+    /// nothing. Read by the tool alone, never by a bench nor a series.
     #[reflect(range(STOP_READS_LEAST..=u32::MAX), unit = "count(readings)")]
     #[setting(default = 3, machine = none,
               origin = "reasoning: a reading of the processes fails when the system refuses for a moment to start a program or to make a file (EAGAIN, a table of processes or of files full); bash tries a fork refused so again, after a pause; three tries, two pauses, outlast such a moment without holding a stop long",

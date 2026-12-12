@@ -198,8 +198,12 @@ impl Builder<'_> {
             pause: self.options.stop_read_pause,
         };
         let rounds = self.options.stop_rounds;
+        #[cfg(unix)]
         let frozen_poll = self.options.frozen_poll;
+        #[cfg(unix)]
         let waited = child.and_then(|child| wait_within(child, limit, tries, rounds, frozen_poll));
+        #[cfg(not(unix))]
+        let waited = child.and_then(|child| wait_within(child, limit, tries, rounds));
         let elapsed = start.elapsed();
         let (status, stopped) = waited.map_err(process::spawn_error(&command))?;
         if stopped {
@@ -554,7 +558,8 @@ fn end_tree_in_rounds(
             }
             return;
         };
-        // No time of the reading bounds nothing: no child of these processes is taken.
+        // A reading that does not give its time gives no bound: 0, earlier than any creation, so
+        // that no child of these processes is taken.
         let ended_by = now.read_at().unwrap_or(0);
         ended.extend(
             ending
@@ -624,7 +629,7 @@ fn wait_within(
     limit: Option<Duration>,
     tries: Tries,
     rounds: NonZeroU32,
-    frozen_poll: Duration,
+    #[cfg(unix)] frozen_poll: Duration,
 ) -> io::Result<(ExitStatus, bool)> {
     let Some(limit) = limit else {
         return child.wait().map(|status| (status, false));
@@ -646,10 +651,7 @@ fn wait_within(
         wait_for_the_end_holding_the_number(rustix::process::Pid::from_child(&child), frozen_poll)
             .is_ok();
     #[cfg(not(unix))]
-    let held = {
-        let _ = frozen_poll;
-        false
-    };
+    let held = false;
     let taken_back_first = (!held).then(|| child.wait());
     // The watch is told the build ended; it may have stopped it just before.
     let _ = ended.send(());
@@ -1335,7 +1337,11 @@ mod tests {
     }
 
     /// A child the test started, ended and taken back when the test lets it go, even when the
-    /// test fails first: no process of the test is left on the machine.
+    /// test fails first: no process of the test is left on the machine. Not
+    /// `test_support::StopsWhenDropped`, which names a process the test did not start by a number
+    /// read from a file, ends it by `kill` and cannot take it back: a child of the test is ended by
+    /// `Child::kill`, which never signals a number already taken back, and taken back by
+    /// `Child::wait`.
     #[cfg(unix)]
     struct EndsWhenDropped(Child);
 
@@ -1353,7 +1359,7 @@ mod tests {
     fn a_frozen_build_is_not_taken_for_an_ended_one() -> Result<()> {
         let mut build = EndsWhenDropped(
             Command::new("sleep")
-                .arg(FROZEN_BUILD_SLEEP_SECONDS.to_string())
+                .arg(test_support::LEFT_RUNNING_SECONDS.to_string())
                 .stdin(Stdio::null())
                 .spawn()
                 .map_err(Error::io("start", Path::new("sleep")))?,
@@ -1383,11 +1389,6 @@ mod tests {
         assert!(!status.success());
         Ok(())
     }
-
-    /// Fixed (test): how long the frozen build of the test sleeps, in seconds: far past the test,
-    /// which ends it.
-    #[cfg(unix)]
-    const FROZEN_BUILD_SLEEP_SECONDS: u64 = 120;
 
     /// Fixed (test): how long the test looks whether the wait for a frozen build returns: long
     /// enough for a wait that takes a freeze for an end to return.

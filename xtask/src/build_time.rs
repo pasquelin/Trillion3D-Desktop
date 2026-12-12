@@ -273,7 +273,8 @@ pub struct Options {
     /// How many rounds that stop makes at most on Windows (`dev.build_time.stop_rounds`).
     pub stop_rounds: NonZeroU32,
     /// The pause between two looks at a timed build answered for as frozen
-    /// (`dev.build_time.frozen_poll_ms`).
+    /// (`dev.build_time.frozen_poll_ms`), under Unix, where the tool waits so.
+    #[cfg(unix)]
     pub frozen_poll: Duration,
 }
 

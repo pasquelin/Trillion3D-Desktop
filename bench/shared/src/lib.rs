@@ -2304,6 +2304,9 @@ struct Lineage {
     /// The parent the system wrote, never unlinked: the parent a link to a process no longer
     /// listed, or listed under another start, is judged by.
     raw_ppid: u32,
+    /// Its time of creation as a number, when the listing gives one (Windows): read once, never
+    /// written as text and read again.
+    created: Option<u64>,
 }
 
 impl Lineage {
@@ -2418,6 +2421,7 @@ impl ProcessList {
                     start: ProcessStart { pid, started },
                     ppid,
                     raw_ppid: ppid,
+                    created: None,
                 })
             })
             .collect::<Result<_, _>>()
@@ -2490,11 +2494,6 @@ impl ProcessList {
                 created: u64,
             },
         }
-        let created: Vec<Option<u64>> = self
-            .members
-            .iter()
-            .map(|p| p.start.started.parse::<u64>().ok())
-            .collect();
         let mut children: HashMap<u32, Vec<usize>> = HashMap::new();
         let mut listed: HashMap<u32, usize> = HashMap::new();
         for (index, process) in self.members.iter().enumerate() {
@@ -2541,7 +2540,7 @@ impl ProcessList {
                 {
                     continue;
                 }
-                let Some(child_at) = created[index] else {
+                let Some(child_at) = process.created else {
                     continue;
                 };
                 let of_the_tree = match parent {
@@ -2692,6 +2691,7 @@ fn stat_lineage(line: &[u8]) -> Result<Lineage, String> {
         },
         ppid,
         raw_ppid: ppid,
+        created: None,
     })
 }
 
@@ -2724,7 +2724,8 @@ fn descendants(listing: &[Lineage], parents: BTreeSet<u32>) -> BTreeSet<u32> {
 /// Fixed (format): what PowerShell runs to list the processes on Windows: first the time of the
 /// reading, then on each line the number, the number of the parent, and the time of creation,
 /// all in units of 100 ns since 1601, in UTC (`ToFileTimeUtc`), on the one clock of the system,
-/// exact and written the same way by two readings; 0 for a process the system gives no creation
+/// written the same way by two readings (a time of creation comes from a `CIM_DATETIME`, to the
+/// microsecond at best); 0 for a process the system gives no creation
 /// time (the idle process). The time of the reading is taken before the list: it is at or after
 /// the end of every process ended before the reading began.
 #[cfg(windows)]
@@ -2777,6 +2778,7 @@ fn windows_list(listing: &str) -> Result<ProcessList, String> {
                 _ => ppid,
             },
             raw_ppid: ppid,
+            created: Some(at),
         })
         .collect();
     Ok(ProcessList { members, read_at })
@@ -5404,6 +5406,7 @@ mod tests {
             },
             ppid,
             raw_ppid: ppid,
+            created: None,
         };
         // Listed in no order of parents: a grandchild before its parent.
         let listing = [
