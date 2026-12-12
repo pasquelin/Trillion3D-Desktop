@@ -1097,7 +1097,6 @@ struct Running {
     tool_tip: Option<(view_tools::Bar, usize, Rect)>,
     /// The axis of the handle of the entity chosen under the pointer, lit in the view.
     axis_lit: Option<usize>,
-    folds: Folds,
     tree_rows: TreeRows,
     /// The folders the list of the file browser shows, in its order.
     file_rows: panels::FileRows,
@@ -2924,9 +2923,48 @@ impl Running {
         self.woken = true;
     }
 
+    /// The sections `sections` (a bit each) of the place `place` that folds opened, or folded
+    /// (`open`): one call of `editor.fold.set` each that changes.
+    fn fold_sections(&mut self, place: usize, sections: u32, open: bool) {
+        let folds = self.session.editor.kept().folds;
+        let panel = t3dd_base::noise::saturated_u32(place);
+        for section in 0..u32::BITS {
+            if sections & (1 << section) != 0 && folds.open_at(place, section) != Some(open) {
+                self.call(Action::Fold(panel, section, open), Source::Button);
+            }
+        }
+    }
+
+    /// The categories of the palette folded or opened by their heads, as the panel shows them
+    /// at once: kept by their commands, one call each that changed.
+    fn take_palette_folds(&mut self) {
+        let place = PanelId::Palette.index();
+        let kept = self.session.editor.kept().folds.folded_at(place);
+        let shown = self.inputs.shelves.folded();
+        let changed = kept ^ shown;
+        if changed != 0 {
+            self.fold_sections(place, changed & shown, false);
+            self.fold_sections(place, changed & !shown, true);
+        }
+    }
+
     /// The band of the tabs and the welcome show the documents kept, after the commands of the
     /// boundary: the session told which document is in front, drawn again when they changed.
+    /// The folds kept are shown too: the categories of the palette, the recent documents of the
+    /// welcome.
     fn follow_documents(&mut self) {
+        let folds = self.session.editor.kept().folds;
+        let palette = folds.folded_at(PanelId::Palette.index());
+        if self.inputs.shelves.folded() != palette {
+            self.inputs.shelves.set_folded(palette);
+            self.stale_panel(PanelId::Palette);
+        }
+        let recent_folded = folds.open_at(panels::WELCOME_FOLDS, 0) == Some(false);
+        let start = &mut self.inputs.documents.start;
+        if start.recent_folded != recent_folded {
+            start.recent_folded = recent_folded;
+            self.layer_stale = true;
+        }
         if self
             .inputs
             .documents
@@ -4592,10 +4630,12 @@ impl Running {
             ui,
             inputs: &mut self.inputs,
         };
+        // A copy of the folds kept (a few words), lent beside the session.
+        let folds = self.session.editor.kept().folds;
         let mut sources = PanelSources {
             session: &mut self.session,
             project: (&self.project, &mut self.file_rows),
-            folds: &self.folds,
+            folds: &folds,
             log: &self.log,
             tree_rows: &mut self.tree_rows,
             properties: &mut self.properties,
@@ -5268,6 +5308,7 @@ impl Running {
             (&catalog, all),
         );
         self.take_shelf(intent);
+        self.take_palette_folds();
     }
 
     /// Gives `event` to the tree of the scene and plays what it asks: a row chosen chooses its
@@ -6784,10 +6825,12 @@ impl Running {
                 .any(|(_, _, panel)| *panel == PanelId::Log);
         let mut items = texts.items;
         let mut result = Ok(());
+        // A copy of the folds kept (a few words), lent beside the session.
+        let folds = self.session.editor.kept().folds;
         let mut sources = PanelSources {
             session: &mut self.session,
             project: (&self.project, &mut self.file_rows),
-            folds: &self.folds,
+            folds: &folds,
             log: &self.log,
             tree_rows: &mut self.tree_rows,
             properties: &mut self.properties,
@@ -7356,7 +7399,6 @@ impl App {
             menu_due: None,
             tool_tip: None,
             axis_lit: None,
-            folds: Folds::OPENING,
             tree_rows: TreeRows::new(),
             file_rows: panels::FileRows::default(),
             properties: PropertyTexts::new(),
@@ -10838,9 +10880,9 @@ fn play(running: &mut Running, hit: Hit) {
         Hit::LogShowAll => running.show_all_log(),
         // The head of the recent documents of the welcome folds their tiles, or shows them.
         Hit::RecentFold => {
-            let view = &mut running.inputs.documents.start;
-            view.recent_folded = !view.recent_folded;
-            running.layer_stale = true;
+            let folded = running.inputs.documents.start.recent_folded;
+            let welcome = t3dd_base::noise::saturated_u32(panels::WELCOME_FOLDS);
+            running.call(Action::Fold(welcome, 0, folded), Source::Button);
         }
         // The button of the card of the recent document picked opens it again.
         Hit::RecentOpen => {
@@ -10850,20 +10892,36 @@ fn play(running: &mut Running, hit: Hit) {
             }
         }
         Hit::Fold(fold) => {
-            running.folds.toggle(fold);
-            running.layer_stale = true;
+            let open = running
+                .session
+                .editor
+                .kept()
+                .folds
+                .open(fold.panel, fold.section);
+            let panel = t3dd_base::noise::saturated_u32(fold.panel.index());
+            running.call(
+                Action::Fold(panel, u32::from(fold.section), !open),
+                Source::Button,
+            );
         }
         Hit::FoldAll(panel, _) => {
-            let mut places = panels::FoldPlaces {
-                folds: &mut running.folds,
-                shelves: &mut running.inputs.shelves,
+            let places = panels::FoldPlaces {
+                folds: &running.session.editor.kept().folds,
+                shelves: &running.inputs.shelves,
                 editor: &running.session.editor,
                 entities: running.session.swarm.entities() > 0,
             };
-            if let Some(action) = places.fold_all(panel) {
-                running.call(action, Source::Button);
+            match places.fold_all(panel) {
+                panels::FoldAsk::None => {}
+                panels::FoldAsk::SceneOpen(open) => {
+                    running.call(Action::SceneOpen(open), Source::Button);
+                }
+                panels::FoldAsk::Sections {
+                    place,
+                    sections,
+                    open,
+                } => running.fold_sections(place, sections, open),
             }
-            running.layer_stale = true;
         }
     }
 }

@@ -30,11 +30,20 @@ use t3dd_controls::widgets::{
     TileSpec, ToolHost, TreeSpec,
 };
 
-/// The sections folded, per panel: a bit per section, set when folded.
+/// The sections folded, per panel, and the family of the recent documents of the welcome past
+/// them ([`WELCOME_FOLDS`]): a bit per section, set when folded. What the editor keeps, written
+/// by `editor.fold.set` alone (the categories of the palette are its sections).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Folds {
-    folded: [u32; crate::session::PANEL_COUNT],
+    folded: [u32; FOLD_PLACES],
 }
+
+/// Fixed (structure): the places that fold: each panel, then the welcome.
+pub(crate) const FOLD_PLACES: usize = crate::session::PANEL_COUNT + 1;
+
+/// Fixed (structure): the place of the welcome among the places that fold, past the panels: its
+/// one section is the family of the recent documents.
+pub(crate) const WELCOME_FOLDS: usize = crate::session::PANEL_COUNT;
 
 /// Fixed (structure): the sections of the properties with no entity chosen that are folded at the
 /// opening, as the web editor's: the five parts of the sky and the HLOD.
@@ -61,7 +70,7 @@ const GAME_SETUP_FOLDED: u32 = {
 impl Folds {
     pub(crate) const OPENING: Self = Self {
         folded: {
-            let mut folded = [0; crate::session::PANEL_COUNT];
+            let mut folded = [0; FOLD_PLACES];
             folded[PanelId::Properties as usize] = PROPERTIES_FOLDED;
             folded[PanelId::GameSetup as usize] = GAME_SETUP_FOLDED;
             folded[PanelId::Quality as usize] = 1 << QUALITY_DIAGNOSTIC;
@@ -75,8 +84,48 @@ impl Folds {
     }
 
     /// Folds or unfolds `fold`.
+    #[cfg(test)]
     pub(crate) fn toggle(&mut self, fold: Fold) {
         self.folded[fold.panel.index()] ^= 1 << fold.section;
+    }
+
+    /// Folds the sections `shown` of `panel` while one is open, else opens them all, as the
+    /// commands of the button of its head do.
+    #[cfg(test)]
+    fn fold_all(&mut self, panel: PanelId, shown: u32) {
+        let bits = &mut self.folded[panel.index()];
+        if *bits & shown == shown {
+            *bits &= !shown;
+        } else {
+            *bits |= shown;
+        }
+    }
+
+    /// Whether the section `section` of the place `place` ([`FOLD_PLACES`]) is open; none past
+    /// the places or the bits.
+    pub(crate) fn open_at(&self, place: usize, section: u32) -> Option<bool> {
+        let bits = self.folded.get(place)?;
+        Some(bits & 1_u32.checked_shl(section)? == 0)
+    }
+
+    /// The sections of the place `place` folded, a bit each.
+    pub(crate) fn folded_at(&self, place: usize) -> u32 {
+        self.folded.get(place).copied().unwrap_or_default()
+    }
+
+    /// Opens the section `section` of the place `place`, or folds it (`editor.fold.set`); whether
+    /// there is such a section.
+    pub(crate) fn set(&mut self, place: usize, section: u32, open: bool) -> bool {
+        let (Some(bits), Some(bit)) = (self.folded.get_mut(place), 1_u32.checked_shl(section))
+        else {
+            return false;
+        };
+        if open {
+            *bits &= !bit;
+        } else {
+            *bits |= bit;
+        }
+        true
     }
 
     /// What the sections `shown` (a bit each) of `panel` show as a whole: folded when none is
@@ -88,16 +137,22 @@ impl Folds {
             FoldShown::Open
         }
     }
+}
 
-    /// Folds the sections `shown` of `panel` while one is open, else opens them all.
-    fn fold_all(&mut self, panel: PanelId, shown: u32) {
-        let bits = &mut self.folded[panel.index()];
-        if *bits & shown == shown {
-            *bits &= !shown;
-        } else {
-            *bits |= shown;
-        }
-    }
+/// What the button of the head of a panel that folds everything asks of the commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FoldAsk {
+    /// Nothing to fold.
+    None,
+    /// The root of the tree of the scene opened, or folded (`editor.scene_root.set`).
+    SceneOpen(bool),
+    /// The sections `sections` (a bit each) of the place `place` opened, or folded, one call of
+    /// `editor.fold.set` each that changes.
+    Sections {
+        place: usize,
+        sections: u32,
+        open: bool,
+    },
 }
 
 /// The first `count` sections from `first`, a bit each.
@@ -170,8 +225,8 @@ impl FoldRows {
 /// Where what `panel` folds is kept, one place a panel: the sections of the panels that have
 /// some, the categories of the palette, the root of the tree of the scene.
 pub(crate) struct FoldPlaces<'a> {
-    pub(crate) folds: &'a mut Folds,
-    pub(crate) shelves: &'a mut t3dd_controls::widgets::Shelves,
+    pub(crate) folds: &'a Folds,
+    pub(crate) shelves: &'a t3dd_controls::widgets::Shelves,
     pub(crate) editor: &'a crate::session::Editor,
     /// Whether the scene holds an entity: a branch under its root.
     pub(crate) entities: bool,
@@ -188,22 +243,28 @@ impl FoldPlaces<'_> {
     }
 
     /// The button of the head of `panel` that folds everything, clicked: what folds is folded
-    /// while one is open, else all is opened; the root of the tree of the scene by its command,
-    /// given back to be called.
-    pub(crate) fn fold_all(&mut self, panel: PanelId) -> Option<Action> {
+    /// while one is open, else all is opened; asked of the commands (`editor.fold.set`, the root
+    /// of the tree of the scene by `editor.scene_root.set`).
+    pub(crate) fn fold_all(&self, panel: PanelId) -> FoldAsk {
         let shown = self.shown(panel);
+        let open = shown == FoldShown::Folded;
         match panel {
-            PanelId::Palette => self.shelves.fold_all(),
-            PanelId::SceneTree => {
-                return (shown != FoldShown::Bare)
-                    .then_some(Action::SceneOpen(shown == FoldShown::Folded));
-            }
-            _ => self.folds.fold_all(
-                panel,
-                sections_of(panel, self.editor.kept().chosen.is_some()),
-            ),
+            PanelId::SceneTree if shown == FoldShown::Bare => FoldAsk::None,
+            PanelId::SceneTree => FoldAsk::SceneOpen(open),
+            PanelId::Palette => FoldAsk::Sections {
+                place: panel.index(),
+                sections: sections(0, self.shelves.categories().min(u32::BITS as usize)),
+                open: self.shelves.fold_shown() != FoldShown::Open,
+            },
+            _ => FoldAsk::Sections {
+                place: panel.index(),
+                sections: sections_of(panel, self.editor.kept().chosen.is_some()),
+                open: self.folds.shown(
+                    panel,
+                    sections_of(panel, self.editor.kept().chosen.is_some()),
+                ) == FoldShown::Folded,
+            },
         }
-        None
     }
 }
 
@@ -5665,10 +5726,10 @@ mod tests {
         }
 
         /// Where the folds of the panels are kept.
-        fn places(&mut self) -> FoldPlaces<'_> {
+        fn places(&self) -> FoldPlaces<'_> {
             FoldPlaces {
-                folds: &mut self.folds,
-                shelves: &mut self.inputs.shelves,
+                folds: &self.folds,
+                shelves: &self.inputs.shelves,
                 editor: &self.session.editor,
                 entities: self.session.swarm.entities() > 0,
             }
@@ -5688,10 +5749,28 @@ mod tests {
             assert_eq!(self.ui.press(middle), Some(hit), "{panel:?}");
             self.paint(panel);
             assert_eq!(self.ui.release(), Some(hit), "{panel:?}");
-            if let Some(action) = self.places().fold_all(panel) {
-                let (command, args) = action.request(false);
-                self.host.call(command, args);
-                self.host.boundary(&mut self.session);
+            match self.places().fold_all(panel) {
+                FoldAsk::None => {}
+                FoldAsk::SceneOpen(open) => {
+                    let (command, args) = Action::SceneOpen(open).request(false);
+                    self.host.call(command, args);
+                    self.host.boundary(&mut self.session);
+                }
+                // The palette's categories are its sections: the panel shows what is kept.
+                FoldAsk::Sections {
+                    place,
+                    sections,
+                    open,
+                } => {
+                    for section in 0..u32::BITS {
+                        if sections & (1 << section) != 0 {
+                            self.folds.set(place, section, open);
+                        }
+                    }
+                    if place == PanelId::Palette.index() {
+                        self.inputs.shelves.set_folded(self.folds.folded_at(place));
+                    }
+                }
             }
             self.paint(panel);
         }

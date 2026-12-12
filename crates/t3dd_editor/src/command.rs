@@ -301,6 +301,23 @@ pub struct TabArgs {
     pub tab: u32,
 }
 
+/// The last place that folds: past the panels, the welcome ([`crate::panels::FOLD_PLACES`]).
+const LAST_FOLD_PLACE: u64 = crate::panels::FOLD_PLACES as u64 - 1;
+
+/// A section of a place that folds, by their numbers (a panel, by its number; past the panels,
+/// the welcome, whose one section is the family of the recent documents; the categories of the
+/// palette are its sections), opened or folded.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.fold_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FoldArgs {
+    #[reflect(range(0..=LAST_FOLD_PLACE))]
+    pub panel: u32,
+    #[reflect(range(0..=31))]
+    pub section: u32,
+    pub open: bool,
+}
+
 /// A row of a list.
 #[t3dd_command::command_args]
 #[reflect(name = "editor.row_args", default)]
@@ -538,10 +555,10 @@ pub mod commands {
 
     use super::{
         BranchArgs, CameraArgs, ColourArgs, DocumentArgs, EntityArgs, FilterArgs, FlyArgs,
-        LayoutSizeArgs, LogFilterArgs, LookArgs, ModuleArgs, MoveArgs, NameArgs, PanelArgs,
-        PanelMoveArgs, PartArgs, PlaceArgs, RowArgs, ScrollArgs, SettingArgs, SettingNameArgs,
-        ShortcutArgs, ShowArgs, SlideArgs, SpeedArgs, SwitchArgs, TabArgs, UnbuiltField,
-        UnbuiltList, WindowArgs, Writ, codes,
+        FoldArgs, LayoutSizeArgs, LogFilterArgs, LookArgs, ModuleArgs, MoveArgs, NameArgs,
+        PanelArgs, PanelMoveArgs, PartArgs, PlaceArgs, RowArgs, ScrollArgs, SettingArgs,
+        SettingNameArgs, ShortcutArgs, ShowArgs, SlideArgs, SpeedArgs, SwitchArgs, TabArgs,
+        UnbuiltField, UnbuiltList, WindowArgs, Writ, codes,
     };
     use crate::engine_settings::Refusal;
     use crate::history::Edit;
@@ -1648,6 +1665,39 @@ pub mod commands {
         Ok(plan_of(format!("the tab {} closes", args.tab)))
     }
 
+    /// Open a section of a panel, or fold it.
+    ///
+    /// `panel` is the panel's number; past the panels, the welcome, whose one section (0) is the
+    /// family of the recent documents. The sections are those of the properties, of the game
+    /// setup, of the quality, of the generation, and the categories of the palette. A way of
+    /// looking kept for the session, never undone.
+    #[command(name = "editor.fold.set", effect = control,
+              example(args = r#"{"panel": 2, "section": 3, "open": true}"#))]
+    fn fold_set(args: &FoldArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let folds = &mut session(ctx)?.editor.kept_mut(writ()).folds;
+        let place = usize::try_from(args.panel).unwrap_or(usize::MAX);
+        if !folds.set(place, args.section, args.open) {
+            return Err(unknown("place that folds", args.panel));
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn fold_set_plan(args: &FoldArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let place = usize::try_from(args.panel).unwrap_or(usize::MAX);
+        if crate::panels::Folds::OPENING
+            .open_at(place, args.section)
+            .is_none()
+        {
+            return Err(unknown("place that folds", args.panel));
+        }
+        let what = if args.open { "opens" } else { "folds" };
+        Ok(plan_of(format!(
+            "the section {section} of the place {panel} {what}",
+            section = args.section,
+            panel = args.panel
+        )))
+    }
+
     /// Put every panel back where it lay at the opening, at its size, open or closed as it was.
     #[command(name = "editor.layout.restore", effect = control, example(args = "{}"))]
     fn layout_reset(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -2310,6 +2360,8 @@ pub(crate) enum Action {
     PanelDetach(PanelId, t3dd_math::Rect),
     /// The size a handle between two zones sets ([`crate::editor::Sizes::with`]).
     LayoutSize(crate::ui::Edge, f64),
+    /// A section of a place that folds ([`crate::panels::FOLD_PLACES`]) opened, or folded.
+    Fold(u32, u32, bool),
     /// A document of the project opened, by its place; a tab chosen, a tab closed, by its rank.
     DocumentOpen(u32),
     DocumentChoose(u32),
@@ -2497,6 +2549,14 @@ impl Action {
             Self::PanelRail(panel, open) => ("editor.panel_rail.set", panel_args(panel, open)),
             Self::PanelShow(panel) => ("editor.panel.open", panel_args(panel, true)),
             Self::ResetLayout => ("editor.layout.restore", none()),
+            Self::Fold(panel, section, open) => (
+                "editor.fold.set",
+                Box::new(FoldArgs {
+                    panel,
+                    section,
+                    open,
+                }),
+            ),
             Self::DocumentOpen(document) => {
                 ("editor.document.open", Box::new(DocumentArgs { document }))
             }
@@ -2598,6 +2658,7 @@ impl Action {
             | Self::PanelShow(panel)
             | Self::PanelDetach(panel, _) => panel_title(panel),
             Self::ResetLayout | Self::LayoutSize(..) => Label::MenuResetLayout,
+            Self::Fold(..) => Label::FoldAll,
             Self::DocumentOpen(_) | Self::DocumentChoose(_) | Self::DocumentClose(_) => {
                 Label::TopicDocument
             }
@@ -4473,11 +4534,12 @@ mod tests {
             Action::DocumentOpen(_) => 51,
             Action::DocumentChoose(_) => 52,
             Action::DocumentClose(_) => 53,
+            Action::Fold(..) => 54,
         }
     }
 
     /// How many kinds of actions [`kind_rank`] ranks.
-    const ACTION_KINDS: usize = 54;
+    const ACTION_KINDS: usize = 55;
 
     /// One action of each kind [`kind_rank`] ranks, on an entity that is not there.
     fn one_of_each_action() -> Vec<Action> {
@@ -4544,6 +4606,7 @@ mod tests {
             Action::DocumentOpen(2),
             Action::DocumentChoose(0),
             Action::DocumentClose(0),
+            Action::Fold(2, 3, true),
         ]
     }
 
@@ -5054,6 +5117,56 @@ mod tests {
             None
         );
         assert_eq!(shown(&session), (0, None), "the welcome");
+    }
+
+    /// A section of a panel folds and opens by its command (`editor.fold.set`), and the family of
+    /// the recent documents of the welcome, past the panels; a place or a section past the last
+    /// is refused at once by the bounds of the arguments; a dry run folds nothing.
+    #[test]
+    fn a_section_folds_and_opens_by_its_command_the_welcome_past_the_panels() {
+        let (mut host, mut session) = opened();
+        let name = "editor.fold.set";
+        let open_at = |session: &crate::session::Session, place: usize, section: u32| {
+            session.editor.kept().folds.open_at(place, section)
+        };
+        let properties = PanelId::Properties.index();
+        assert_eq!(
+            open_at(&session, properties, 0),
+            Some(true),
+            "open at the opening"
+        );
+        let fold = format!(r#"{{"panel": {properties}, "section": 0, "open": false}}"#);
+        assert_eq!(dry_code_of((&mut host, &mut session), name, &fold), None);
+        assert_eq!(
+            open_at(&session, properties, 0),
+            Some(true),
+            "a dry run folds nothing"
+        );
+        assert_eq!(code_of((&mut host, &mut session), name, &fold), None);
+        assert_eq!(open_at(&session, properties, 0), Some(false));
+        let reopen = format!(r#"{{"panel": {properties}, "section": 0, "open": true}}"#);
+        assert_eq!(code_of((&mut host, &mut session), name, &reopen), None);
+        assert_eq!(open_at(&session, properties, 0), Some(true));
+        let welcome = crate::panels::WELCOME_FOLDS;
+        let recent = format!(r#"{{"panel": {welcome}, "section": 0, "open": false}}"#);
+        assert_eq!(code_of((&mut host, &mut session), name, &recent), None);
+        assert_eq!(
+            open_at(&session, welcome, 0),
+            Some(false),
+            "the recent documents folded"
+        );
+        for past in [
+            format!(
+                r#"{{"panel": {}, "section": 0, "open": false}}"#,
+                welcome + 1
+            ),
+            format!(r#"{{"panel": {properties}, "section": 32, "open": false}}"#),
+        ] {
+            assert!(
+                host.call_json(name, &past).is_some(),
+                "{past}: refused at once"
+            );
+        }
     }
 
     /// The declaration of the command `name`.

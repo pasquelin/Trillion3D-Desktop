@@ -399,6 +399,41 @@ impl Shelves {
         self.folds = self.folds.wrapping_add(1);
     }
 
+    /// How many categories it has.
+    pub fn categories(&self) -> usize {
+        self.heads.len()
+    }
+
+    /// The categories folded, a bit each, the first category's the lowest (a category past the
+    /// bits of the word is never said folded): what the host keeps of them.
+    pub fn folded(&self) -> u32 {
+        self.heads
+            .iter()
+            .enumerate()
+            .take(u32::BITS as usize)
+            .filter(|(_, head)| !head.open)
+            .fold(0, |folded, (category, _)| folded | 1 << category)
+    }
+
+    /// Folds the categories `folded` says (a bit each, as [`Self::folded`]) and opens the others:
+    /// what the host keeps of them, given back. Nothing changes, and no fold is counted, when
+    /// they already are so.
+    pub fn set_folded(&mut self, folded: u32) {
+        if self.folded() == folded {
+            return;
+        }
+        for (category, head) in self.heads.iter_mut().enumerate().take(u32::BITS as usize) {
+            head.open = folded & (1 << category) == 0;
+        }
+        self.folds = self.folds.wrapping_add(1);
+    }
+
+    /// Shows the one category `shown`, or all of them with `None`, as its list chooses: what the
+    /// host keeps of it, given back. A category past the last shows all.
+    pub fn show(&mut self, shown: Option<usize>) {
+        self.shown = shown.filter(|category| *category < self.heads.len());
+    }
+
     /// Whether the category `category` shows its things.
     fn open(&self, category: usize) -> bool {
         self.searching() || self.heads.get(category).is_none_or(|head| head.open)

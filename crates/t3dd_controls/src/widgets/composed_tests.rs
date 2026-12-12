@@ -580,6 +580,29 @@ fn the_lines_of_a_panel_of_categories_keep_the_spaces_of_the_chart() {
     );
 }
 
+/// What the host keeps of a panel of categories is given back to it: its categories folded, a
+/// bit each, and the one category shown; a category past the last shows them all.
+#[test]
+fn a_panel_of_categories_gives_back_its_folds_and_the_category_it_shows() {
+    let mut panel = Shelves::new(3, 64);
+    assert_eq!(
+        (panel.categories(), panel.folded()),
+        (3, 0),
+        "all open at first"
+    );
+    panel.set_folded(0b101);
+    assert_eq!(panel.folded(), 0b101);
+    assert_eq!(panel.fold_shown(), FoldShown::Open, "the second still open");
+    panel.set_folded(0b111);
+    assert_eq!(panel.fold_shown(), FoldShown::Folded);
+    panel.fold_all();
+    assert_eq!(panel.folded(), 0, "the button of the head opens them all");
+    panel.show(Some(2));
+    assert_eq!(panel.shown(), Some(2));
+    panel.show(Some(3));
+    assert_eq!(panel.shown(), None, "past the last: all");
+}
+
 #[test]
 fn a_panel_of_categories_lights_takes_and_folds() {
     let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));

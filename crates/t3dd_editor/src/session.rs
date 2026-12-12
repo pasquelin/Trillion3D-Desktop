@@ -403,6 +403,8 @@ pub(crate) struct Kept {
     pub(crate) log_topics: u32,
     /// The documents open, the one in front, those opened last.
     pub(crate) documents: crate::documents::DocumentsKept,
+    /// The sections folded of each panel, and of the welcome.
+    pub(crate) folds: crate::panels::Folds,
 }
 
 /// The panels open at the opening, by [`PanelId::index`]: the palette, the tree, the properties
@@ -454,6 +456,7 @@ impl Editor {
                 log_levels: 0,
                 log_topics: 0,
                 documents: crate::documents::DocumentsKept::new(),
+                folds: crate::panels::Folds::OPENING,
             },
             camera: Camera::start(),
             history: History::new(depth),
