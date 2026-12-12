@@ -191,7 +191,7 @@ registry yet (both come in a later step of the editor).
 | `editor.camera_target.set_chosen` | F, in the tree or in the view, Fenêtre › « Cadrer la sélection »: the camera frames the entity chosen (with none chosen, or another document in front, F does nothing, as Delete) |
 | `editor.tool.set` | the tools of the column, V and G |
 | `editor.panel.set` | the rails, the status bar, the close of a panel, the menu Fenêtre |
-| `editor.scroll.move` | the wheel or the scroll bar of a panel: the tree of the scene (without `panel`), the palette, the properties, the game setup, the quality, the list and the column of folders of the file browser (`panel` past the panels) |
+| `editor.scroll.move` | the wheel or the scroll bar of a panel: the tree of the scene (without `panel`), the palette, the properties, the game setup, the quality, the generation, the log (down to older lines), the history (back from its end), the list, the tiles and the column of folders of the file browser, the tiles of a library (the column and the welcome past the panels) |
 | `editor.folder.set`, `editor.sort.set` | a row of the files, their order |
 | `editor.document.open`, `.set_chosen`, `.close` | a recent document of the welcome (its card's button, a double click on its tile), Fichier › Documents récents; a tab chosen in the band or in the list of its overflow; the cross of a tab |
 | `editor.layout.size.set` | a handle between two zones dragged: the width of a column or the height of the low band in points, or the share of two halves |
@@ -200,6 +200,7 @@ registry yet (both come in a later step of the editor).
 | `editor.files_view.set` | the grid or the list of the file browser, the side of its tiles |
 | `editor.collection.create` | the « + » of the collections in the column of folders |
 | `editor.field.set` | a list of a panel that carries no setting, a field of a file, the model of the generation, the category of the palette, the kind and the template of a library, a field of a form validated, the lock of an axis of the position |
+| `editor.project.open` | no control yet (the rows « Ouvrir un projet » stay greyed): the folder of a project, read away from the images; the file browser shows it, and the host of the engine starts on it at the next opening; a folder that cannot be read is refused in the log |
 | `editor.settings.open` | Cmd+,, the gear of the header, Fichier › Réglages; with `page`, Aide › Raccourcis and `--settings`; a page chosen in its list and a search typed keep themselves by it; with `name`, the line of a setting: its page, scrolled to it, the focus on it |
 | `editor.scene_root.set` | the chevron of the root « Scène » of the tree, Right and Left on it |
 | `editor.folder_branch.set` | the chevrons of the collections and of the project in the column of folders of the file browser, Right and Left on them |
