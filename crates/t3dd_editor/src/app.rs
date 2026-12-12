@@ -2284,7 +2284,7 @@ impl Running {
             PickerOwner::Settings(index) => (
                 self.config
                     .as_ref()
-                    .and_then(|config| config.control_of(index, &self.text, &look)),
+                    .and_then(|config| config.control_of(index)),
                 self.settings_pane
                     .as_ref()
                     .map_or(&self.window, |pane| &pane.window),
@@ -5648,7 +5648,7 @@ impl Running {
                 // The pointer as the piece under it says, after what the event changed.
                 if let Some(at) = pane.cursor {
                     let point = (at.0 as f32, at.1 as f32);
-                    pane.follow_pointer(config.cursor_at((&self.text, &self.inputs.look), point));
+                    pane.follow_pointer(config.cursor_at(&self.inputs.look, point));
                 }
             }
             self.woken = true;
