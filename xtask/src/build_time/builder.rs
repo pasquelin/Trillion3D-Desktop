@@ -18,6 +18,8 @@ use crate::error::{Error, FailureOutput, Result};
 use crate::process;
 use crate::provenance::without_home;
 use crate::workspace::Workspace;
+#[cfg(any(unix, windows))]
+use bench_runner::{ProcessList, ProcessStart};
 use serde_json::Value;
 
 /// Cargo configuration key of the directory of intermediate build files.
@@ -287,25 +289,74 @@ fn trial_step(index: usize) -> String {
     format!("{TRIAL_STEP}-{index}")
 }
 
+/// Reads the processes of the machine now: `bench_runner::ProcessList::read`, or the listings a
+/// test gives.
+#[cfg(any(unix, windows))]
+type ReadProcesses<'a> = &'a mut dyn FnMut() -> std::result::Result<ProcessList, String>;
+
 /// Stops the process `id` and every process it started, at any depth (the compilers Cargo
 /// runs). The build stays in the group of processes of the tool, so that Ctrl-C and a stop of
 /// the tool reach it too; its tree is read from the list of processes instead. The process `id`
 /// is frozen at once, before anything is read, so that it starts nothing more while the list is
 /// read; each process read is frozen in turn, and the tree read again until it holds no new one
-/// (a frozen process starts no other), then all are stopped at once.
+/// (a frozen process starts no other), then all are stopped at once. A process of the tree is
+/// signalled only when a reading made just before the signal lists it with the start it was
+/// first read with (`docs/design/workspace.md`, amendment 43): a number the system gave again to
+/// another process in between is never signalled.
 #[cfg(unix)]
 fn stop(id: u32) {
-    signal(FREEZE_SIGNAL, &[id]);
-    let mut frozen = BTreeSet::from([id]);
+    stop_tree(id, &mut ProcessList::read, &mut signal);
+}
+
+/// [`stop`], reading the processes by `read` and sending each signal by `send`.
+///
+/// The process `id` is always signalled: it is the build the tool started and has not waited
+/// for yet, whose number the system keeps until the tool waits for it, and once frozen it does
+/// not end.
+#[cfg(unix)]
+fn stop_tree(id: u32, read: ReadProcesses<'_>, send: &mut dyn FnMut(&str, &[u32])) {
+    send(FREEZE_SIGNAL, &[id]);
+    let mut frozen = BTreeSet::new();
     // A list that cannot be read leaves the tree as far as it was read.
-    while let Ok(tree) = bench_runner::process_tree(id) {
-        let new: Vec<u32> = tree.into_iter().filter(|pid| frozen.insert(*pid)).collect();
+    while let Ok(new) = newly_seen(id, &frozen, read) {
         if new.is_empty() {
             break;
         }
-        signal(FREEZE_SIGNAL, &new);
+        send(FREEZE_SIGNAL, &numbers(&new));
+        frozen.extend(new);
     }
-    signal(STOP_SIGNAL, &frozen.into_iter().collect::<Vec<_>>());
+    let mut ended = vec![id];
+    // A list that cannot be read now confirms none of the frozen: the build alone ends.
+    if let Ok(now) = read() {
+        let confirmed = now.still_as_seen(&frozen);
+        ended.extend(numbers(&confirmed).into_iter().filter(|&pid| pid != id));
+    }
+    send(STOP_SIGNAL, &ended);
+}
+
+/// The processes of the tree of `id` not in `known`, kept only when a second reading, just
+/// after the first, still lists them with the same start: the ones a signal may go to now.
+#[cfg(any(unix, windows))]
+fn newly_seen(
+    id: u32,
+    known: &BTreeSet<ProcessStart>,
+    read: ReadProcesses<'_>,
+) -> std::result::Result<BTreeSet<ProcessStart>, String> {
+    let new: BTreeSet<ProcessStart> = read()?
+        .tree_below(id)
+        .into_iter()
+        .filter(|p| !known.contains(p))
+        .collect();
+    if new.is_empty() {
+        return Ok(new);
+    }
+    Ok(read()?.still_as_seen(&new))
+}
+
+/// The numbers of `processes`.
+#[cfg(any(unix, windows))]
+fn numbers(processes: &BTreeSet<ProcessStart>) -> Vec<u32> {
+    processes.iter().map(|p| p.pid).collect()
 }
 
 /// The signal that freezes a process, which it cannot ignore.
@@ -330,12 +381,25 @@ fn signal(signal: &str, ids: &[u32]) {
         .status();
 }
 
-/// Stops the process `id` and the processes it started.
+/// Stops the process `id` and the processes it started. Windows has no signal that freezes a
+/// process: the tree is read once, each process kept only when a second reading lists it with
+/// the same time of creation, and all are ended at once. The process `id` is always ended: the
+/// tool holds it open, and Windows gives no other process the number of a process held open.
 #[cfg(windows)]
 fn stop(id: u32) {
+    let mut ended = vec![id];
+    // A list that cannot be read leaves the process `id` alone to end.
+    if let Ok(tree) = newly_seen(id, &BTreeSet::new(), &mut ProcessList::read) {
+        ended.extend(numbers(&tree).into_iter().filter(|&pid| pid != id));
+    }
     // A process that cannot be stopped has ended: its build is over.
     let _ = Command::new("taskkill")
-        .args(["/F", "/T", "/PID", &id.to_string()])
+        .arg("/F")
+        .args(
+            ended
+                .iter()
+                .flat_map(|pid| ["/PID".to_owned(), pid.to_string()]),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -674,6 +738,75 @@ mod tests {
         )
         .ok()
         .filter(|group| !group.is_empty())
+    }
+
+    /// The signals [`stop_tree`] sends when it reads `listings`, one listing a reading, the last
+    /// one again once they are used (each written as the listing of `ps`, `None` a reading that
+    /// fails), for the build numbered 10.
+    #[cfg(unix)]
+    fn signals_of_a_stop(listings: &[Option<&str>]) -> Vec<(String, Vec<u32>)> {
+        let mut readings = listings.iter().copied();
+        let mut last = None;
+        let mut read = || {
+            last = readings.next().unwrap_or(last);
+            last.ok_or_else(|| String::from("no listing"))
+                .and_then(ProcessList::from_listing)
+        };
+        let mut sent = Vec::new();
+        stop_tree(10, &mut read, &mut |signal, ids| {
+            sent.push((signal.to_owned(), ids.to_vec()));
+        });
+        sent
+    }
+
+    /// The build 10, and its compiler 42, as one reading lists them.
+    #[cfg(unix)]
+    const BUILD_AND_COMPILER: &str = "10 1 0.0 Sat Dec  5 13:40:01 2026 cargo\n\
+                                      42 10 0.0 Sat Dec  5 13:40:01 2026 rustc\n";
+
+    /// The build 10, and the number 42 given again to another program, started later, which the
+    /// build did not start.
+    #[cfg(unix)]
+    const NUMBER_GIVEN_AGAIN: &str = "10 1 0.0 Sat Dec  5 13:40:01 2026 cargo\n\
+                                      42 1 0.0 Sat Dec  5 13:40:07 2026 other\n";
+
+    #[test]
+    #[cfg(unix)]
+    fn a_number_given_again_before_its_freeze_is_never_signalled() {
+        let sent = signals_of_a_stop(&[Some(BUILD_AND_COMPILER), Some(NUMBER_GIVEN_AGAIN)]);
+        assert!(sent.iter().all(|(_, ids)| !ids.contains(&42)), "{sent:?}");
+        assert_eq!(sent.last(), Some(&(STOP_SIGNAL.to_owned(), vec![10])));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_frozen_number_given_again_before_the_end_is_not_ended() {
+        let sent = signals_of_a_stop(&[
+            Some(BUILD_AND_COMPILER),
+            Some(BUILD_AND_COMPILER),
+            Some(BUILD_AND_COMPILER),
+            Some(NUMBER_GIVEN_AGAIN),
+        ]);
+        assert_eq!(
+            sent,
+            [
+                (FREEZE_SIGNAL.to_owned(), vec![10]),
+                (FREEZE_SIGNAL.to_owned(), vec![10, 42]),
+                (STOP_SIGNAL.to_owned(), vec![10]),
+            ]
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_list_that_cannot_be_read_ends_the_build_alone() {
+        assert_eq!(
+            signals_of_a_stop(&[None]),
+            [
+                (FREEZE_SIGNAL.to_owned(), vec![10]),
+                (STOP_SIGNAL.to_owned(), vec![10]),
+            ]
+        );
     }
 
     /// What `run` gives with a builder of the workspace of the tests, its directory of logs

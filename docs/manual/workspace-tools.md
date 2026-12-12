@@ -602,7 +602,10 @@ quoted: no label stands bare where a shell would read it. Nothing is ever writte
 A series stopped by Ctrl-C gives the status of the system, and the system releases the lock.
 The timed build stays in the group of processes of the series, so Ctrl-C reaches Cargo and
 the compilers too. A trial past `trial_timeout_seconds` is stopped with every process it
-started: they are read from the list of processes, frozen, then stopped together.
+started: they are read from the list of processes, frozen, then stopped together. Each process
+is known by its number and its start time, read together: before each signal the list is read
+again, and a process whose number now shows another start time (the system gave the number to
+another program) gets no signal.
 
 To publish a result, take it from its folder and commit it under `bench/resultats/P1/`.
 
