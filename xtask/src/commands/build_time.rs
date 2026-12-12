@@ -14,7 +14,7 @@ use crate::build_time::{
 use crate::commands::events::{self, topics};
 use crate::error::{Error, Result};
 use crate::provenance::HOME_LABEL;
-use crate::settings::{BuildTimeSettings, MachineGiven, Resolved, Session};
+use crate::settings::{BenchSettings, BuildTimeSettings, MachineGiven, Resolved, Session};
 
 /// The measures, as the argument `mode` names them.
 #[command_args]
@@ -172,7 +172,7 @@ impl MeasureArgs {
     /// resolved for the call; refused (2) what they ask and cannot be, before anything runs.
     /// An incremental measure that names no crate modifies the leaf on top of the graph of the
     /// workspace it measures, which it reads itself ([`crate::build_time::default_modified_crate`]).
-    pub fn options(&self, settings: &BuildTimeSettings) -> Result<Options> {
+    pub fn options(&self, settings: &BuildTimeSettings, bench: &BenchSettings) -> Result<Options> {
         let mode = self.mode.ok_or_else(|| {
             Error::Usage(format!(
                 "`{MODE_ARGUMENT}` names the measure, and must be given: cold, incremental, \
@@ -271,6 +271,7 @@ impl MeasureArgs {
             cargo_arguments: self.cargo_args.clone(),
             failed_log_lines: settings.shown_log_lines(),
             log_read_chunk_bytes,
+            stop_reads: bench.stop_tries()?,
         })
     }
 }
@@ -438,7 +439,7 @@ impl SeriesArgs {
         }
         Ok(SeriesOptions {
             name: name.clone(),
-            measure: self.measure().options(&build_time)?,
+            measure: self.measure().options(&build_time, &resolved.set())?,
             results_dir: build_time.results_dir.clone(),
             results_dir_given: self.results_dir.is_some(),
             trial: self.trial,
@@ -610,7 +611,7 @@ pub mod commands {
         args.give(&mut session);
         let resolved = settings::resolve(&repository_root(&start)?, &session)?;
         let options = args
-            .options(&resolved.set())
+            .options(&resolved.set(), &resolved.set())
             .map_err(|error| command_error(&error, MEASURE_FAILED))?;
         let invocation = ctx.site().invocation();
         let registry = ctx.registry();
@@ -634,7 +635,7 @@ pub mod commands {
         args.give(&mut session);
         let resolved = settings::resolve(&start_root()?, &session)?;
         let options = args
-            .options(&resolved.set())
+            .options(&resolved.set(), &resolved.set())
             .map_err(|error| command_error(&error, MEASURE_FAILED))?;
         Ok(Plan {
             summary: measure_summary(&options),

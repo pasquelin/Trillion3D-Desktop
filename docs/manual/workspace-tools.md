@@ -133,6 +133,7 @@ format = "t3dd.settings.v1"
 | `dev.bench.read_after_end_ms` | how long `dev.bench.run` still reads the error stream of a bench once everything the bench wrote before its end was read, whatever this grace: what a program the bench left running writes then, until it lets the stream go; such a program never holds the run longer. `0`: the run answers as soon as what the bench wrote is read. Read by the tool alone | `1000` | `0` to `4294967295` | project |
 | `dev.bench.end_look_ms` | how often `dev.bench.run` looks whether the bench ended while its error stream says nothing: how late the end of a bench whose stream a program it left running still holds is seen, before the grace of `dev.bench.read_after_end_ms`. Never `0`, which would look without a pause. Read by the tool alone | `100` | `1` to `4294967295` | project |
 | `dev.bench.end_mark_wait_ms` | the longest `dev.bench.run` waits, once the bench was seen ended, for the mark it then writes on the error stream of the bench, behind everything the bench wrote: only the bound of a defect, a system that did not keep the mark whole among the writes of a program the bench left running. Past it, the run goes on to the grace of `dev.bench.read_after_end_ms` and warns that the last lines of the bench may be missing. Never `0`, which would give up the mark before the thread that reads the stream can read it. Read by the tool alone | `60000` | `1` to `4294967295` | project |
+| `dev.bench.stop_reads` | how many times the stop of a timed build past its longest time (`dev.build_time.trial_timeout_seconds`) tries each reading of the list of the processes before it gives that reading up: a reading that fails is tried again; when every try fails, the processes already frozen are ended as they are, their numbers held. Never `0`, which would read nothing. Read by the tool alone | `3` | `1` to `4294967295` | project |
 | `dev.bench.*` | the other settings of the machine side of a series and of the benches (see [Run a series](#run-a-series-devbuild_timerun_series) and [Run a bench](#run-a-bench-devbenchrun)) | those of the benches | those of the benches | project, session |
 | `dev.conformity.threads` | the threads of `dev.conformity.check`, `0` for one per core, never more than the cores | `0` | `0` to `4294967295` | project, session |
 | `dev.conformity.files_per_batch` | the files a thread of `dev.conformity.check` takes at a time: how the work is shared, never what the check finds | `8` | `1` to `4294967295` | project, session |
@@ -603,9 +604,12 @@ A series stopped by Ctrl-C gives the status of the system, and the system releas
 The timed build stays in the group of processes of the series, so Ctrl-C reaches Cargo and
 the compilers too. A trial past `trial_timeout_seconds` is stopped with every process it
 started: they are read from the list of processes, frozen, then stopped together. Each process
-is known by its number and its start time, read together: before each signal the list is read
-again, and a process whose number now shows another start time (the system gave the number to
-another program) gets no signal.
+is known by its number and its start time, read together. A process is frozen at the reading
+that shows it when its parent is already frozen (its number cannot go to another program), or
+else once two readings in a row show it with the same start time; the reading made just before
+the end confirms the frozen ones. A process whose number now shows another start time (the
+system gave the number to another program) gets no signal. A reading that fails is tried again,
+up to `dev.bench.stop_reads` times.
 
 To publish a result, take it from its folder and commit it under `bench/resultats/P1/`.
 

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -189,7 +189,7 @@ impl Builder<'_> {
         command.stderr(Stdio::from(log));
         let start = Instant::now();
         let child = command.spawn();
-        let waited = child.and_then(|child| wait_within(child, limit));
+        let waited = child.and_then(|child| wait_within(child, limit, self.options.stop_reads));
         let elapsed = start.elapsed();
         let (status, stopped) = waited.map_err(process::spawn_error(&command))?;
         if stopped {
@@ -291,66 +291,88 @@ fn trial_step(index: usize) -> String {
 
 /// Reads the processes of the machine now: `bench_runner::ProcessList::read`, or the listings a
 /// test gives.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 type ReadProcesses<'a> = &'a mut dyn FnMut() -> std::result::Result<ProcessList, String>;
+
+/// One reading of the processes by `read`, tried up to `attempts` times
+/// (`dev.bench.stop_reads`); none when every try failed.
+#[cfg(any(unix, windows))]
+fn read_trying(attempts: NonZeroU32, read: ReadProcesses<'_>) -> Option<ProcessList> {
+    (0..attempts.get()).find_map(|_| read().ok())
+}
 
 /// Stops the process `id` and every process it started, at any depth (the compilers Cargo
 /// runs). The build stays in the group of processes of the tool, so that Ctrl-C and a stop of
 /// the tool reach it too; its tree is read from the list of processes instead. The process `id`
 /// is frozen at once, before anything is read, so that it starts nothing more while the list is
 /// read; each process read is frozen in turn, and the tree read again until it holds no new one
-/// (a frozen process starts no other), then all are stopped at once. A process of the tree is
-/// signalled only when a reading made just before the signal lists it with the start the reading
-/// before gave it (`docs/design/workspace.md`, amendment 43): a number the system gave again to
-/// another process in between is never signalled.
+/// (a frozen process starts no other), then all are stopped at once. No signal goes to a number
+/// the system may have given again to another process (`docs/design/workspace.md`, amendment
+/// 43). Each reading is tried up to `attempts` times.
 #[cfg(unix)]
-fn stop(id: u32) {
-    stop_tree(id, &mut ProcessList::read, &mut signal);
+fn stop(id: u32, attempts: NonZeroU32) {
+    stop_tree(id, attempts, &mut ProcessList::read, &mut signal);
 }
 
 /// [`stop`], reading the processes by `read` and sending each signal by `send`.
 ///
-/// Each reading confirms the one before: a process of the tree that two readings in a row list
-/// under the same number with the same start is confirmed, and frozen at once, the second of
-/// them made just before the signal; a reading is then the second of one round and the first of
-/// the next. The reading that shows nothing new is made after the last freeze, and confirms the
-/// frozen just before the end. The process `id` is always signalled: it is the build the tool
-/// started and has not waited for yet, whose number the system keeps until the tool waits for
-/// it, and once frozen it does not end.
+/// A new process of the tree is frozen at the reading that shows it when its parent is frozen
+/// (or is the build, frozen first): a frozen parent cannot take back the number of its child,
+/// which therefore goes to no other process. Another new process is frozen when two readings in
+/// a row list it under the same number with the same start, the second made just before the
+/// signal: each reading confirms the one before. The reading that shows nothing new is made after
+/// the last freeze, and confirms the frozen just before the end. When no reading can be made any
+/// more, the frozen are ended as they are: a frozen process does not end by itself, and its
+/// parent, frozen or the build, cannot take back its number. The process `id` is always
+/// signalled: it is the build the tool started and has not waited for yet, whose number the
+/// system keeps until the tool waits for it; it is frozen once, first.
 #[cfg(unix)]
-fn stop_tree(id: u32, read: ReadProcesses<'_>, send: &mut dyn FnMut(&str, &[u32])) {
+fn stop_tree(
+    id: u32,
+    attempts: NonZeroU32,
+    read: ReadProcesses<'_>,
+    send: &mut dyn FnMut(&str, &[u32]),
+) {
     send(FREEZE_SIGNAL, &[id]);
     let mut frozen = BTreeSet::new();
     let mut before: Option<ProcessList> = None;
     let last = loop {
-        // A list that cannot be read leaves the tree as far as it was read, and the last reading
-        // is made anew.
-        let Ok(now) = read() else {
-            break read().ok();
+        let Some(now) = read_trying(attempts, read) else {
+            break None;
         };
         let new: BTreeSet<ProcessStart> = now
             .tree_below(id)
             .into_iter()
-            .filter(|p| !frozen.contains(p))
+            .filter(|p| p.pid != id && !frozen.contains(p))
             .collect();
         if new.is_empty() {
             break Some(now);
         }
+        let frozen_numbers: BTreeSet<u32> = std::iter::once(id)
+            .chain(frozen.iter().map(|p: &ProcessStart| p.pid))
+            .collect();
+        let mut to_freeze: BTreeSet<ProcessStart> = now
+            .born_of(&frozen_numbers)
+            .into_iter()
+            .filter(|p| new.contains(p))
+            .collect();
         if let Some(before) = &before {
-            let confirmed = before.still_as_seen(&new);
-            if !confirmed.is_empty() {
-                send(
-                    FREEZE_SIGNAL,
-                    &confirmed.iter().map(|p| p.pid).collect::<Vec<_>>(),
-                );
-                frozen.extend(confirmed);
-            }
+            to_freeze.extend(before.still_as_seen(&new));
+        }
+        if !to_freeze.is_empty() {
+            send(
+                FREEZE_SIGNAL,
+                &to_freeze.iter().map(|p| p.pid).collect::<Vec<_>>(),
+            );
+            frozen.extend(to_freeze);
         }
         before = Some(now);
     };
-    // A list that cannot be read now confirms none of the frozen: the build alone ends.
-    let confirmed = last.map(|now| now.still_as_seen(&frozen));
-    send(STOP_SIGNAL, &ended(id, &confirmed.unwrap_or_default()));
+    let to_end = match last {
+        Some(now) => now.still_as_seen(&frozen),
+        None => frozen,
+    };
+    send(STOP_SIGNAL, &ended(id, &to_end));
 }
 
 /// What the end goes to: the build `id`, always, then the other processes of `confirmed`.
@@ -384,15 +406,15 @@ fn signal(signal: &str, ids: &[u32]) {
 }
 
 /// Stops the process `id` and the processes it started. Windows has no signal that freezes a
-/// process: the tree is read twice, each process kept only when both readings list it with the
-/// same time of creation, and all are ended at once. The process `id` is always ended: the
-/// tool holds it open, and Windows gives no other process the number of a process held open.
+/// process: the tree is read once, each link of a child to its parent confirmed by their times of
+/// creation (`bench_runner::ProcessList::read`), and all are ended at once by one `taskkill`. The
+/// process `id` is always ended: the tool holds it open, and Windows gives no other process the
+/// number of a process held open. The reading is tried up to `attempts` times.
 #[cfg(windows)]
-fn stop(id: u32) {
-    // The tree of the second reading, confirmed by the first. A list that cannot be read leaves
-    // the process `id` alone to end.
-    let tree = ProcessList::read()
-        .and_then(|first| ProcessList::read().map(|now| first.still_as_seen(&now.tree_below(id))))
+fn stop(id: u32, attempts: NonZeroU32) {
+    // A list that cannot be read leaves the process `id` alone to end.
+    let tree = read_trying(attempts, &mut ProcessList::read)
+        .map(|now| now.tree_below(id))
         .unwrap_or_default();
     // A process that cannot be stopped has ended: its build is over.
     let _ = Command::new("taskkill")
@@ -410,11 +432,15 @@ fn stop(id: u32) {
 
 /// No tool stops a process from outside on this system: the limit is not kept.
 #[cfg(not(any(unix, windows)))]
-fn stop(_id: u32) {}
+fn stop(_id: u32, _attempts: NonZeroU32) {}
 
-/// Waits for `child` to end; with a `limit`, stops it once the limit is past. Gives its
-/// status, and whether it was stopped.
-fn wait_within(mut child: Child, limit: Option<Duration>) -> io::Result<(ExitStatus, bool)> {
+/// Waits for `child` to end; with a `limit`, stops it once the limit is past, each reading of the
+/// processes tried up to `stop_reads` times. Gives its status, and whether it was stopped.
+fn wait_within(
+    mut child: Child,
+    limit: Option<Duration>,
+    stop_reads: NonZeroU32,
+) -> io::Result<(ExitStatus, bool)> {
     let Some(limit) = limit else {
         return child.wait().map(|status| (status, false));
     };
@@ -422,7 +448,7 @@ fn wait_within(mut child: Child, limit: Option<Duration>) -> io::Result<(ExitSta
     let (ended, ending) = mpsc::channel::<()>();
     let watch = thread::spawn(move || match ending.recv_timeout(limit) {
         Err(RecvTimeoutError::Timeout) => {
-            stop(id);
+            stop(id, stop_reads);
             true
         }
         Ok(()) | Err(RecvTimeoutError::Disconnected) => false,
@@ -742,9 +768,15 @@ mod tests {
         .filter(|group| !group.is_empty())
     }
 
+    /// Fixed (test): how many times the stops of the tests try each reading, the default of
+    /// `dev.bench.stop_reads`.
+    #[cfg(unix)]
+    const TRIES: u32 = 3;
+
     /// The signals [`stop_tree`] sends when it reads `listings`, one listing a reading, the last
     /// one again once they are used (each written as the listing of `ps` the stop reads, `None` a
-    /// reading that fails), for the build numbered 10; and how many readings it made.
+    /// reading that fails), for the build numbered 10, each reading tried [`TRIES`] times; and
+    /// how many readings it made.
     #[cfg(unix)]
     fn stop_of(listings: &[Option<&str>]) -> (Vec<(String, Vec<u32>)>, usize) {
         let mut readings = listings.iter().copied();
@@ -757,7 +789,8 @@ mod tests {
                 .and_then(ProcessList::from_listing)
         };
         let mut sent = Vec::new();
-        stop_tree(10, &mut read, &mut |signal, ids| {
+        let tries = NonZeroU32::new(TRIES).unwrap_or(NonZeroU32::MIN);
+        stop_tree(10, tries, &mut read, &mut |signal, ids| {
             sent.push((signal.to_owned(), ids.to_vec()));
         });
         (sent, count)
@@ -769,9 +802,11 @@ mod tests {
         stop_of(listings).0
     }
 
-    /// The build 10 alone, as one reading lists it.
+    /// `signal` sent to `ids`, as [`stop_of`] writes it.
     #[cfg(unix)]
-    const BUILD_ALONE: &str = "10 1 Sat Dec  5 13:40:01 2026\n";
+    fn sent(signal: &str, ids: &[u32]) -> (String, Vec<u32>) {
+        (signal.to_owned(), ids.to_vec())
+    }
 
     /// The build 10, and its compiler 42, as one reading lists them.
     #[cfg(unix)]
@@ -784,25 +819,99 @@ mod tests {
     const NUMBER_GIVEN_AGAIN: &str = "10 1 Sat Dec  5 13:40:01 2026\n\
                                       42 1 Sat Dec  5 13:40:07 2026\n";
 
+    /// The build 10, its compiler 42, and the compiler's child 43.
+    #[cfg(unix)]
+    const BUILD_AND_GRANDCHILD: &str = "10 1 Sat Dec  5 13:40:01 2026\n\
+                                        42 10 Sat Dec  5 13:40:01 2026\n\
+                                        43 42 Sat Dec  5 13:40:01 2026\n";
+
+    /// [`BUILD_AND_GRANDCHILD`], 43 ended and its number given to another program, started later.
+    #[cfg(unix)]
+    const GRANDCHILD_NUMBER_GIVEN_AGAIN: &str = "10 1 Sat Dec  5 13:40:01 2026\n\
+                                                 42 10 Sat Dec  5 13:40:01 2026\n\
+                                                 43 1 Sat Dec  5 13:40:09 2026\n";
+
+    /// Four generations: the build 10, 42, 43 and 44, each the child of the one before.
+    #[cfg(unix)]
+    const FOUR_GENERATIONS: &str = "10 1 Sat Dec  5 13:40:01 2026\n\
+                                    42 10 Sat Dec  5 13:40:01 2026\n\
+                                    43 42 Sat Dec  5 13:40:01 2026\n\
+                                    44 43 Sat Dec  5 13:40:01 2026\n";
+
+    #[test]
+    #[cfg(unix)]
+    fn a_child_of_a_frozen_process_is_frozen_at_the_reading_that_shows_it() {
+        let (signals, readings) = stop_of(&[Some(BUILD_AND_COMPILER)]);
+        assert_eq!(
+            signals,
+            [
+                sent(FREEZE_SIGNAL, &[10]),
+                sent(FREEZE_SIGNAL, &[42]),
+                sent(STOP_SIGNAL, &[10, 42]),
+            ]
+        );
+        assert_eq!(readings, 2);
+    }
+
     #[test]
     #[cfg(unix)]
     fn each_reading_confirms_the_one_before() {
-        // The compiler shows up at the second reading, is confirmed by the third and frozen;
-        // the fourth shows nothing new and confirms the frozen before the end: one reading a
-        // round, and one more.
-        let (sent, readings) = stop_of(&[
-            Some(BUILD_ALONE),
-            Some(BUILD_AND_COMPILER),
-            Some(BUILD_AND_COMPILER),
-            Some(BUILD_AND_COMPILER),
+        // 42 is held by the build at the first reading; 43 and 44, seen by the first and the
+        // second, are confirmed by the second, 43 held by 42 too; the third shows nothing new.
+        let (signals, readings) = stop_of(&[Some(FOUR_GENERATIONS)]);
+        assert_eq!(
+            signals,
+            [
+                sent(FREEZE_SIGNAL, &[10]),
+                sent(FREEZE_SIGNAL, &[42]),
+                sent(FREEZE_SIGNAL, &[43, 44]),
+                sent(STOP_SIGNAL, &[10, 42, 43, 44]),
+            ]
+        );
+        assert_eq!(readings, 3);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_number_given_again_before_its_freeze_is_never_signalled() {
+        let signals = signals_of_a_stop(&[
+            Some(BUILD_AND_GRANDCHILD),
+            Some(GRANDCHILD_NUMBER_GIVEN_AGAIN),
         ]);
         assert_eq!(
-            sent,
+            signals,
             [
-                (FREEZE_SIGNAL.to_owned(), vec![10]),
-                (FREEZE_SIGNAL.to_owned(), vec![10]),
-                (FREEZE_SIGNAL.to_owned(), vec![42]),
-                (STOP_SIGNAL.to_owned(), vec![10, 42]),
+                sent(FREEZE_SIGNAL, &[10]),
+                sent(FREEZE_SIGNAL, &[42]),
+                sent(STOP_SIGNAL, &[10, 42]),
+            ]
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_frozen_number_given_again_before_the_end_is_not_ended() {
+        let signals = signals_of_a_stop(&[Some(BUILD_AND_COMPILER), Some(NUMBER_GIVEN_AGAIN)]);
+        assert_eq!(
+            signals,
+            [
+                sent(FREEZE_SIGNAL, &[10]),
+                sent(FREEZE_SIGNAL, &[42]),
+                sent(STOP_SIGNAL, &[10]),
+            ]
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_reading_that_fails_is_tried_again() {
+        let (signals, readings) = stop_of(&[None, None, Some(BUILD_AND_COMPILER)]);
+        assert_eq!(
+            signals,
+            [
+                sent(FREEZE_SIGNAL, &[10]),
+                sent(FREEZE_SIGNAL, &[42]),
+                sent(STOP_SIGNAL, &[10, 42]),
             ]
         );
         assert_eq!(readings, 4);
@@ -810,40 +919,28 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn a_number_given_again_before_its_freeze_is_never_signalled() {
-        let sent = signals_of_a_stop(&[Some(BUILD_AND_COMPILER), Some(NUMBER_GIVEN_AGAIN)]);
-        assert!(sent.iter().all(|(_, ids)| !ids.contains(&42)), "{sent:?}");
-        assert_eq!(sent.last(), Some(&(STOP_SIGNAL.to_owned(), vec![10])));
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn a_frozen_number_given_again_before_the_end_is_not_ended() {
-        let sent = signals_of_a_stop(&[
-            Some(BUILD_AND_COMPILER),
-            Some(BUILD_AND_COMPILER),
-            Some(NUMBER_GIVEN_AGAIN),
-        ]);
+    fn the_frozen_are_ended_when_no_reading_can_be_made() {
+        let (signals, readings) = stop_of(&[Some(BUILD_AND_COMPILER), None]);
         assert_eq!(
-            sent,
+            signals,
             [
-                (FREEZE_SIGNAL.to_owned(), vec![10]),
-                (FREEZE_SIGNAL.to_owned(), vec![10, 42]),
-                (STOP_SIGNAL.to_owned(), vec![10]),
+                sent(FREEZE_SIGNAL, &[10]),
+                sent(FREEZE_SIGNAL, &[42]),
+                sent(STOP_SIGNAL, &[10, 42]),
             ]
         );
+        assert_eq!(readings, 1 + TRIES as usize);
     }
 
     #[test]
     #[cfg(unix)]
     fn a_list_that_cannot_be_read_ends_the_build_alone() {
+        let (signals, readings) = stop_of(&[None]);
         assert_eq!(
-            signals_of_a_stop(&[None]),
-            [
-                (FREEZE_SIGNAL.to_owned(), vec![10]),
-                (STOP_SIGNAL.to_owned(), vec![10]),
-            ]
+            signals,
+            [sent(FREEZE_SIGNAL, &[10]), sent(STOP_SIGNAL, &[10])]
         );
+        assert_eq!(readings, TRIES as usize);
     }
 
     /// What `run` gives with a builder of the workspace of the tests, its directory of logs

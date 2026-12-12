@@ -13,7 +13,7 @@
 //! no value of the session: its sources say so.
 
 use std::fs;
-use std::num::{NonZeroU64, NonZeroUsize};
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::Path;
 
 use t3dd_base::{HostKind, HostProfile, ModuleName};
@@ -624,6 +624,17 @@ pub struct BenchSettings {
               origin = "reasoning: the mark comes as soon as the thread that reads the stream reads what is before it, a fraction of a second even on a loaded machine; a minute is only reached by a mark a system cut, and a run that waits a minute for it is still short beside a bench",
               sources = "project", writer = author)]
     pub end_mark_wait_ms: u32,
+
+    /// How many times the stop of a timed build past its longest time
+    /// (`dev.build_time.trial_timeout_seconds`) tries each reading of the list of the processes
+    /// before it gives that reading up: a reading that fails is tried again; when every try
+    /// fails, the processes already frozen are ended as they are, their numbers held. Never 0,
+    /// which would read nothing. Read by the tool alone, never by a bench nor a series.
+    #[reflect(range(STOP_READS_LEAST..=u32::MAX), unit = "count(readings)")]
+    #[setting(default = 3, machine = none,
+              origin = "reasoning: a reading of the processes fails only by a passing fault of the system (a program that cannot start, a file that cannot be made); a second and a third try outlast such a fault, and each costs a few milliseconds beside a stop that ends a build",
+              sources = "project", writer = author)]
+    pub stop_reads: u32,
 }
 
 /// Setting bound (dev.bench.end_look_ms): the least step between two looks at a bench, a
@@ -633,6 +644,17 @@ pub const END_LOOK_LEAST: u32 = 1;
 /// Setting bound (dev.bench.end_mark_wait_ms): the least wait for the mark of the end of a
 /// bench, a millisecond: a wait of nothing would give the mark up before it is read.
 pub const END_MARK_WAIT_LEAST: u32 = 1;
+
+impl BenchSettings {
+    /// How many times the stop of a timed build tries each reading of the processes, never none.
+    pub fn stop_tries(&self) -> crate::error::Result<NonZeroU32> {
+        NonZeroU32::new(self.stop_reads).ok_or_else(|| out_of_bounds(Self::STOP_READS))
+    }
+}
+
+/// Setting bound (dev.bench.stop_reads): the fewest tries of a reading of the processes by the
+/// stop of a timed build, one: no try would read nothing.
+pub const STOP_READS_LEAST: u32 = 1;
 
 /// The settings of `dev.conformity.check`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
