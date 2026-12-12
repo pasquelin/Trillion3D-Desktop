@@ -31,8 +31,9 @@ mod module;
 pub mod noise;
 mod panic_text;
 mod rate;
-// The aids the tests share.
-#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+// The aids the tests share: the bound of a wait with the option alone, the others behind the
+// debug assertions too (core.md amendment 69 point 7).
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 mod text;
 mod time;

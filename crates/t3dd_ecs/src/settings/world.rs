@@ -722,7 +722,7 @@ mod tests {
         ReflectedValues, World,
     };
 
-    type Outcome = Result<(), Box<dyn std::error::Error>>;
+    use t3dd_base::test_support::Outcome;
 
     /// The unit of the foundation in the width of the sizes of a chunk.
     const KIB_32: u32 = {
@@ -762,11 +762,7 @@ mod tests {
     }
 
     /// A level of cores of `available` units and a first-level cache of `l1d_bytes`.
-    fn level(
-        name: &str,
-        available: u32,
-        l1d_bytes: u64,
-    ) -> Result<CpuLevel, Box<dyn std::error::Error>> {
+    fn level(name: &str, available: u32, l1d_bytes: u64) -> Outcome<CpuLevel> {
         Ok(CpuLevel {
             name: NameKey::new(name)?,
             available,
@@ -926,7 +922,7 @@ mod tests {
     }
 
     /// The machine of `the_rules_of_the_machine_follow_the_facts`, of a cache of 128 KiB.
-    fn machine_facts() -> Result<FactSet, Box<dyn std::error::Error>> {
+    fn machine_facts() -> Outcome<FactSet> {
         Ok(FactSet::new()
             .with(
                 "cpu.levels",
@@ -940,15 +936,14 @@ mod tests {
     /// resolved (amendment 25 point 20).
     #[test]
     fn a_target_size_an_author_wrote_reaches_the_world() -> Outcome {
-        let resolved =
-            |registry: &SettingsRegistry| -> Result<EcsRules, Box<dyn std::error::Error>> {
-                let mut settings = EcsSettings::default();
-                let target = value(registry, "ecs.chunk.target_bytes").ok_or("the target size")?;
-                settings
-                    .chunk
-                    .write(EcsChunkSettings::TARGET_BYTES.field, &target)?;
-                Ok(EcsRules::from_settings(&settings, test_facts()))
-            };
+        let resolved = |registry: &SettingsRegistry| -> Outcome<EcsRules> {
+            let mut settings = EcsSettings::default();
+            let target = value(registry, "ecs.chunk.target_bytes").ok_or("the target size")?;
+            settings
+                .chunk
+                .write(EcsChunkSettings::TARGET_BYTES.field, &target)?;
+            Ok(EcsRules::from_settings(&settings, test_facts()))
+        };
         let by_rule = resolved(&registry(machine_facts()?)?)?;
         assert_eq!(by_rule.chunk_target(), 64 * KIB_32);
         let written = registry_with(
@@ -1347,7 +1342,7 @@ mod tests {
     /// The warnings of a world of sparks, at the close of steps: one spark, three steps more,
     /// its chunk filled, then a second chunk of one row; at the share `fraction` and the floor
     /// `least`.
-    fn warnings_of(fraction: f64, least: u64) -> Result<Vec<u64>, Box<dyn std::error::Error>> {
+    fn warnings_of(fraction: f64, least: u64) -> Outcome<Vec<u64>> {
         let mut settings = EcsSettings::default();
         settings.archetype.warn_tail_fraction = fraction;
         settings.archetype.warn_tail_min_bytes = least;
@@ -2060,7 +2055,7 @@ mod tests {
         held: &mut SourceSnapshot,
         track: TrackId,
         values: &[(&str, SettingValue)],
-    ) -> Result<TrackDelta, Box<dyn std::error::Error>> {
+    ) -> Outcome<TrackDelta> {
         let origin = FileOrigin {
             content: ContentHash::of(format!("{values:?}").as_bytes()),
             ..file_origin(FileLayer::Project, PROJECT_FILE_PATH)
@@ -2086,7 +2081,7 @@ mod tests {
     #[test]
     fn a_delta_of_the_settings_of_the_world_allocates_nothing() -> Outcome {
         let mut registry = registry(FactSet::new())?;
-        let track = TrackId::from_raw(0);
+        let track = t3dd_base::test_support::TEST_TRACK;
         let mut world = world_of(&EcsSettings::default())?;
         world.install_settings(registry.track_born(track, None, None))?;
         let mut held = SourceSnapshot::default();

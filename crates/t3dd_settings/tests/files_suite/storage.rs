@@ -89,12 +89,12 @@ fn settings_round_trip_on_memory_storage() {
         FileEdit, FileSection, check_unchanged, edit_settings_file, new_settings_file,
         parse_settings_file, schema_directive,
     };
-    use t3dd_settings::test_support::setting_key;
+    use t3dd_settings::test_support::{PROJECT_FILE_PATH, setting_key};
 
     let storage = MemoryStorage::new();
     let index = index();
     // The file of the project, created by the engine.
-    let project = t3dd_settings::test_support::project_path("settings/project.toml");
+    let project = t3dd_settings::test_support::project_path(PROJECT_FILE_PATH);
     let directive = schema_directive(&project.relative, crate::common::SCHEMA);
     let created = new_settings_file(
         Some(&directive),

@@ -11,11 +11,14 @@
 
 #[path = "common/documents.rs"]
 mod documents;
+#[path = "common/placement.rs"]
+mod placement;
 #[path = "common/written.rs"]
 mod written;
 
 use core::num::NonZeroU32;
 
+use placement::Placement;
 use t3dd_base::{HasErrorCode, IdSource, RawHandle, SessionSeed, StableId};
 use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{Component, ComponentDecl, ComponentKey, ComponentSet, EcsError, FrozenTypes, Role};
@@ -51,23 +54,9 @@ struct Crate {
     target: Option<RawHandle>,
 }
 
-/// Where an object lies.
-#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
-#[reflect(name = "test.placement")]
-struct Placement {
-    position: [f64; 3],
-    rotation: [f32; 4],
-    scale: [f32; 3],
-}
-
 impl Component for Crate {
     const DECL: &'static ComponentDecl =
         &ComponentDecl::of_cloneable::<Crate>().with_role(Role::Authored);
-}
-
-impl Component for Placement {
-    const DECL: &'static ComponentDecl =
-        &ComponentDecl::of_cloneable::<Placement>().with_role(Role::Authored);
 }
 
 /// A pin, inside a hinge.
@@ -260,8 +249,7 @@ fn reversed_types() -> Result<FrozenTypes, EcsError> {
     types_of(&[&EARLY_TYPES, &LATE_TYPES])
 }
 
-/// The outcome of a test: a failure says what went wrong.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// The default of `scene.composition.max_depth`.
 fn max_depth() -> u32 {
@@ -283,7 +271,7 @@ struct Open {
 }
 
 impl Open {
-    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+    fn new() -> Outcome<Self> {
         Ok(Self {
             types: types()?,
             migrations: MigrationRegistry::new(),
@@ -293,7 +281,7 @@ impl Open {
     }
 
     /// Opens `text`; its key.
-    fn open(&mut self, text: &str) -> Result<DocumentKey, Box<dyn std::error::Error>> {
+    fn open(&mut self, text: &str) -> Outcome<DocumentKey> {
         let document = reread(self, text)?;
         let key = document.key().ok_or("a document with an identity")?;
         self.documents.push(document);
@@ -358,7 +346,7 @@ impl Open {
         Ok(out)
     }
 
-    fn key<T: t3dd_ecs::Component>(&self) -> Result<ComponentKey, Box<dyn std::error::Error>> {
+    fn key<T: t3dd_ecs::Component>(&self) -> Outcome<ComponentKey> {
         Ok(self.types.key_of::<T>().ok_or("a type of the tests")?)
     }
 
@@ -368,7 +356,7 @@ impl Open {
         resolution: &Resolution,
         object: StableId,
         ids: &mut dyn EntityIds,
-    ) -> Result<Option<Crate>, Box<dyn std::error::Error>> {
+    ) -> Outcome<Option<Crate>> {
         let index = resolution
             .find(object)
             .ok_or("an object of the resolution")?;
@@ -552,7 +540,7 @@ fn room_shelf() -> StableId {
     id(0xcccc_0000_0000_0000, 0x30)
 }
 
-fn three_levels() -> Result<Open, Box<dyn std::error::Error>> {
+fn three_levels() -> Outcome<Open> {
     let mut open = Open::new()?;
     open.open(BOARD)?;
     open.open(SHELF)?;
@@ -1121,9 +1109,7 @@ mass = 7.0
 /// Opens the level of `files`, finds the file of each of its links through the index of the
 /// documents under `scenes`, opens it and checks that it carries the identity the link names:
 /// the documents open, the level's key, and the path found for each link.
-fn open_linked_level(
-    files: &mut MemoryFiles,
-) -> Result<(Open, DocumentKey, Vec<String>), Box<dyn std::error::Error>> {
+fn open_linked_level(files: &mut MemoryFiles) -> Outcome<(Open, DocumentKey, Vec<String>)> {
     let mut index = DocumentIndex::new();
     let report = index.build(&["scenes"], files);
     assert!(report.unreadable.is_empty(), "{:?}", report.unreadable);
@@ -1465,10 +1451,7 @@ order = "a1"
 #[test]
 fn the_resolved_form_has_a_stable_fingerprint_per_object_and_its_types() -> Outcome {
     let mut open = three_levels()?;
-    let hashes = |open: &Open| -> Result<
-        Vec<(StableId, t3dd_collections::ContentHash)>,
-        Box<dyn std::error::Error>,
-    > {
+    let hashes = |open: &Open| -> Outcome<Vec<(StableId, t3dd_collections::ContentHash)>> {
         let resolution = open.resolve(ROOM_KEY)?;
         let mut scratch = ValueScratch::new();
         let mut all = Vec::new();
@@ -2553,7 +2536,7 @@ fn warm_allocations(
     key: DocumentKey,
     resolver: &mut Resolver,
     out: &mut Resolution,
-) -> Result<u64, Box<dyn std::error::Error>> {
+) -> Outcome<u64> {
     for _ in 0..4 {
         open.resolve_with(key, max_depth(), &[], resolver, out)?;
     }
@@ -2637,7 +2620,7 @@ fn an_override_changed_is_decoded_again() -> Outcome {
     open.resolve_with(ROOM_KEY, max_depth(), &[], &mut resolver, &mut out)?;
     let board_seen = derived_id(&[room_shelf(), shelf_board()], board());
     let nail_seen = derived_id(&[room_shelf(), shelf_board()], nail());
-    let label = |open: &Open, out: &Resolution| -> Result<String, Box<dyn std::error::Error>> {
+    let label = |open: &Open, out: &Resolution| -> Outcome<String> {
         Ok(open
             .crate_of(out, board_seen, &mut Handles::default())?
             .ok_or("a crate")?
@@ -2824,11 +2807,7 @@ struct Detaching {
 
 impl Detaching {
     /// Opens `sources` and `text`, resolves it with `expanded` projected, and takes it out.
-    fn new(
-        sources: &[&str],
-        text: &str,
-        expanded: &[StableId],
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    fn new(sources: &[&str], text: &str, expanded: &[StableId]) -> Outcome<Self> {
         let mut open = Open::new()?;
         for source in sources {
             open.open(source)?;
@@ -3356,7 +3335,7 @@ fn a_reference_to_an_object_of_a_nested_instance_follows_its_instance() -> Outco
                    out: &Resolution,
                    door: StableId,
                    board: StableId|
-     -> Result<(Option<StableId>, Option<StableId>), Box<dyn std::error::Error>> {
+     -> Outcome<(Option<StableId>, Option<StableId>)> {
         let mut handles = Handles::default();
         let door_crate = open.crate_of(out, door, &mut handles)?.ok_or("the door")?;
         let board_crate = open
@@ -3691,7 +3670,7 @@ fn one_text_in_two_documents_names_what_each_sees() -> Outcome {
     let resolution = open.resolve(top)?;
     let mid = id(0x9d81_0000_0000_0000, 0x10);
     let own = id(0x9d81_0000_0000_0000, 0x11);
-    let target_of = |board_seen: StableId| -> Result<Option<StableId>, Box<dyn std::error::Error>> {
+    let target_of = |board_seen: StableId| -> Outcome<Option<StableId>> {
         let mut handles = Handles::default();
         let value = open
             .crate_of(&resolution, board_seen, &mut handles)?
@@ -3867,18 +3846,13 @@ fn room_with_a_door(door_overrides: &str) -> String {
 }
 
 /// The overrides of the door, as the document writes them now.
-fn door_overrides(
-    document: &Document,
-) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
+fn door_overrides(document: &Document) -> Outcome<Vec<(String, String)>> {
     overrides_of(document, id(0x9e10, 0x11))
 }
 
 /// The overrides of the instance `instance`, as the document writes them now: each field,
 /// and its value or the table it adds.
-fn overrides_of(
-    document: &Document,
-    instance: StableId,
-) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
+fn overrides_of(document: &Document, instance: StableId) -> Outcome<Vec<(String, String)>> {
     let slot = document.find(instance).ok_or("the instance")?;
     Ok(document
         .overrides(slot)
@@ -4287,7 +4261,7 @@ fn a_detachment_gives_the_tracks_to_the_copies() -> Outcome {
     let mut undo = Detached::new();
     detaching.apply(&plan, &mut undo)?;
     let document = &detaching.document;
-    let targets_of = |id: StableId| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let targets_of = |id: StableId| -> Outcome<Vec<String>> {
         let slot = document.find(id).ok_or("an object")?;
         let mut targets = Vec::new();
         document.track_targets(slot, &mut |target| {
@@ -4741,7 +4715,7 @@ fn overrides_waiting_for_a_source_or_removed_follow_the_copy() -> Outcome {
 /// keep »: its type is looked for by its name once, not at every resolution.
 #[test]
 fn a_waiting_override_without_references_is_kept_as_nothing() -> Outcome {
-    let kept = |room: &str| -> Result<(usize, u64), Box<dyn std::error::Error>> {
+    let kept = |room: &str| -> Outcome<(usize, u64)> {
         let mut open = Open::new()?;
         open.open(BOARD)?;
         open.open(SHELF)?;

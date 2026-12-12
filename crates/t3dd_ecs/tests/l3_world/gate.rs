@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::path::Path;
+use t3dd_base::test_support::Outcome;
 
 use t3dd_base::test_support::rust_files;
 
@@ -218,7 +219,7 @@ mod tests {
 }
 
 #[test]
-fn reader_reads_the_rules_to_their_end() -> Result<(), Box<dyn std::error::Error>> {
+fn reader_reads_the_rules_to_their_end() -> Outcome {
     // Shifts and comparisons in the constants of the rules, read past them to the last item.
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/registry/rules.rs");
     let text = fs::read_to_string(path)?;
@@ -251,7 +252,7 @@ fn reader_reads_the_rules_to_their_end() -> Result<(), Box<dyn std::error::Error
 }
 
 #[test]
-fn public_api_names_no_storage_type() -> Result<(), Box<dyn std::error::Error>> {
+fn public_api_names_no_storage_type() -> Outcome {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let storage = source.join("storage");
     let storage_files = rust_files(&storage)?;

@@ -361,45 +361,45 @@ mod tests {
     /// on itself renamed, does not.
     #[test]
     fn the_check_of_a_workspace_on_disk_reads_the_rule() -> Result<()> {
-        let directory = TemporaryDirectory::create("crate-graph-test-support")?;
+        let directory = TemporaryDirectory::create("crate-graph-test-support");
         directory.write(
             "Cargo.toml",
             "[workspace]\nresolver = \"3\"\nmembers = [\"tools/*\"]\n",
-        )?;
-        let member = |name: &str, tables: &str| -> Result<()> {
+        );
+        let member = |name: &str, tables: &str| {
             directory.write(
                 &format!("tools/{name}/Cargo.toml"),
                 &package_manifest(name, tables),
-            )?;
-            directory.write(&format!("tools/{name}/src/lib.rs"), "")
+            );
+            directory.write(&format!("tools/{name}/src/lib.rs"), "");
         };
         member(
             "owner",
             "[features]\ntest-support = []\n\
              [dev-dependencies]\nowner = { path = \".\", features = [\"test-support\"] }\n",
-        )?;
+        );
         member(
             "user",
             "[dependencies]\nowner = { path = \"../owner\" }\n\
              [target.'cfg(unix)'.dev-dependencies]\n\
              owner = { path = \"../owner\", features = [\"test-support\"] }\n",
-        )?;
+        );
         member(
             "careless",
             "[features]\ntest-support = []\nshown = [\"owner/test-support\"]\n\
              [dependencies]\nowner = { path = \"../owner\", features = [\"test-support\"] }\n\
              [dev-dependencies]\n\
              renamed = { path = \".\", package = \"careless\", features = [\"test-support\"] }\n",
-        )?;
-        directory.write(conformity_check::crate_map::CRATE_TABLE, "")?;
-        directory.write(super::super::read::LAYER_MAP, "")?;
+        );
+        directory.write(conformity_check::crate_map::CRATE_TABLE, "");
+        directory.write(super::super::read::LAYER_MAP, "");
         directory.write(
             "docs/design/core.md",
             "# Core\n\n| **Statut** | VALIDÉ |\n| **Chantier** | P1 |\n\n\
              ## 10. Stack et dépendances\n",
-        )?;
-        directory.write("docs/regles/04-stack-imposee.md", "# Stack\n")?;
-        directory.write(".gitignore", "/target/\n")?;
+        );
+        directory.write("docs/regles/04-stack-imposee.md", "# Stack\n");
+        directory.write(".gitignore", "/target/\n");
         commit(&directory)?;
         directory.generate_lock_file()?;
         let settings = Settings {

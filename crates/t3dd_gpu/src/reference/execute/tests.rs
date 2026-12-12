@@ -194,7 +194,7 @@ fn a_value_reached_wakes_the_wait() {
 }
 
 /// Fixed (test): the deadline of a wait a cut ends.
-const CUT_DEADLINE: Duration = Duration::from_secs(60);
+const CUT_DEADLINE: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 /// Fixed (test): the time within which a cut ends a wait.
 const CUT_WITHIN: Duration = Duration::from_secs(1);
 

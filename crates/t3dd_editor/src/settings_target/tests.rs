@@ -98,7 +98,7 @@ impl Alone {
         self.settings
             .given(self.key(name))
             .cloned()
-            .unwrap_or(Given::Other)
+            .unwrap_or(Given::Other(Box::default()))
     }
 
     /// The file of settings of the project, as the disk holds it.

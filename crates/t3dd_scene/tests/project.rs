@@ -57,7 +57,7 @@ use t3dd_topology::CpuTopology;
 
 use documents::open_document;
 
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT};
 
 // ---- the types of the tests ----
 
@@ -119,7 +119,7 @@ static RENDER_TYPES: ComponentSet = ComponentSet {
 };
 
 /// The test types, the spatial ones and `sets`, with the resources of the scene, frozen.
-fn types_of(sets: &[&'static ComponentSet]) -> Result<FrozenTypes, Box<dyn std::error::Error>> {
+fn types_of(sets: &[&'static ComponentSet]) -> Outcome<FrozenTypes> {
     let mut registry = TypeRegistry::new();
     registry.declare(&SPATIAL_TYPES);
     registry.declare(&TEST_TYPES);
@@ -132,7 +132,7 @@ fn types_of(sets: &[&'static ComponentSet]) -> Result<FrozenTypes, Box<dyn std::
 }
 
 /// A world of the test types, the spatial ones and `sets`, with the state of the scene.
-fn world_of(sets: &[&'static ComponentSet]) -> Result<World, Box<dyn std::error::Error>> {
+fn world_of(sets: &[&'static ComponentSet]) -> Outcome<World> {
     // Every world keeps its hierarchy, so that a parent can be given again.
     let mut world = World::new(&types_of(sets)?, &test_rules())?;
     install(&mut world)?;
@@ -140,7 +140,7 @@ fn world_of(sets: &[&'static ComponentSet]) -> Result<World, Box<dyn std::error:
 }
 
 /// A world of a client: the types of the image too.
-fn world() -> Result<World, Box<dyn std::error::Error>> {
+fn world() -> Outcome<World> {
     world_of(&[&RENDER_TYPES])
 }
 
@@ -149,7 +149,7 @@ const BACKLOG_TICKS: u32 = 16;
 
 /// `world`, its step one nanosecond long: the world's own budget for a batch of a service,
 /// a share of the step, is then spent after one group, each call of the node applies one.
-fn tight(mut world: World) -> Result<World, Box<dyn std::error::Error>> {
+fn tight(mut world: World) -> Outcome<World> {
     world.apply_step_facts(NanoDuration(1), BACKLOG_TICKS)?;
     Ok(world)
 }
@@ -298,7 +298,7 @@ fn prepared(
     text: &str,
     world: &World,
     options: ProjectionOptions,
-) -> Result<Box<PreparedProjection>, Box<dyn std::error::Error>> {
+) -> Outcome<Box<PreparedProjection>> {
     let types = world.types().clone();
     let migrations = MigrationRegistry::new();
     let (document, _) = open_document(text, &types, &migrations)?;
@@ -369,7 +369,7 @@ struct Inline {
 }
 
 impl Inline {
-    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+    fn new() -> Outcome<Self> {
         let scheduler = Scheduler::start(
             &SchedulerConfig::for_tests(1, 1),
             &CpuTopology::given_one_level(4)?,
@@ -475,7 +475,7 @@ fn settle(
     world: &mut World,
     service: &Inline,
     budget: NanoDuration,
-) -> Result<Vec<ApplyProgress>, Box<dyn std::error::Error>> {
+) -> Outcome<Vec<ApplyProgress>> {
     let mut passages = Vec::new();
     for _ in 0..PASSAGES_MOST {
         let running = service.kept.running();
@@ -494,11 +494,7 @@ fn settle(
 }
 
 /// Deposits the projection of `text` for the node of `world`: the number of its work.
-fn queue(
-    world: &mut World,
-    text: &str,
-    options: ProjectionOptions,
-) -> Result<WorkNumber, Box<dyn std::error::Error>> {
+fn queue(world: &mut World, text: &str, options: ProjectionOptions) -> Outcome<WorkNumber> {
     let work = prepared(text, world, options)?;
     Ok(deposit(world, TrackWork::Prepared(work))?)
 }
@@ -509,17 +505,17 @@ fn project(
     text: &str,
     options: ProjectionOptions,
     service: &Inline,
-) -> Result<Vec<ApplyProgress>, Box<dyn std::error::Error>> {
+) -> Outcome<Vec<ApplyProgress>> {
     queue(world, text, options)?;
     settle(world, service, AMPLE)
 }
 
-fn crate_key(world: &World) -> Result<ComponentKey, Box<dyn std::error::Error>> {
+fn crate_key(world: &World) -> Outcome<ComponentKey> {
     Ok(world.types().key_of::<Crate>().ok_or("test.crate")?)
 }
 
 /// The crate of `entity`.
-fn crate_of(world: &World, entity: EntityHandle) -> Result<Crate, Box<dyn std::error::Error>> {
+fn crate_of(world: &World, entity: EntityHandle) -> Outcome<Crate> {
     let value = world.read_reflected(entity, crate_key(world)?)?;
     Ok(value_as::<Crate>(&*value).ok_or("a crate")?.clone())
 }
@@ -779,14 +775,13 @@ fn same_identities_any_composition() -> Outcome {
     for object in room_ids() {
         let on_server = server.find_stable(object).ok_or("on the server")?;
         let on_client = client.find_stable(object).ok_or("on the client")?;
-        let named =
-            |world: &World, entity| -> Result<Option<StableId>, Box<dyn std::error::Error>> {
-                let target = crate_of(world, entity).ok().and_then(|value| value.target);
-                Ok(match target {
-                    Some(raw) => world.stable_id_of(EntityHandle::from_raw(raw))?,
-                    None => None,
-                })
-            };
+        let named = |world: &World, entity| -> Outcome<Option<StableId>> {
+            let target = crate_of(world, entity).ok().and_then(|value| value.target);
+            Ok(match target {
+                Some(raw) => world.stable_id_of(EntityHandle::from_raw(raw))?,
+                None => None,
+            })
+        };
         assert_eq!(named(&server, on_server)?, named(&client, on_client)?);
         let labels = |world: &World, entity| crate_of(world, entity).ok().map(|value| value.label);
         assert_eq!(labels(&server, on_server), labels(&client, on_client));
@@ -1061,9 +1056,10 @@ fn add_then_cancel_leaves_nothing() -> Outcome {
         )?;
         apply_pending(TRACK, &mut world, AMPLE, &service)?;
         for _ in 0..passages {
-            while service.kept.running() {
-                std::thread::sleep(POLL);
-            }
+            assert!(
+                wait_until(|| !service.kept.running()),
+                "the job of the background ends"
+            );
             for work in service.take_back() {
                 deposit(&mut world, work)?;
             }
@@ -1381,10 +1377,7 @@ fn project_refusing_the_box(world: &mut World, text: &str, service: &Inline) -> 
 }
 
 /// The parent the world gives `entity`.
-fn parent_of(
-    world: &World,
-    entity: EntityHandle,
-) -> Result<Option<EntityHandle>, Box<dyn std::error::Error>> {
+fn parent_of(world: &World, entity: EntityHandle) -> Outcome<Option<EntityHandle>> {
     let key = world
         .types()
         .key_of::<ParentLink>()
@@ -1475,10 +1468,7 @@ fn room_with_lids() -> String {
 }
 
 /// The identities of the children of `parent`, in the order the world keeps them.
-fn children_of(
-    world: &World,
-    parent: EntityHandle,
-) -> Result<Vec<Option<StableId>>, Box<dyn std::error::Error>> {
+fn children_of(world: &World, parent: EntityHandle) -> Outcome<Vec<Option<StableId>>> {
     let mut children = Vec::new();
     world.for_each_child(parent, &mut |child, _| children.push(child))?;
     Ok(children
@@ -1792,15 +1782,9 @@ static HOLD: &[MigrationStep] = &[MigrationStep {
     fixture: ("", ""),
 }];
 
-/// Waits until `done` holds, at most `PASSAGES_MOST` looks.
-fn wait_until(done: impl Fn() -> bool) -> bool {
-    for _ in 0..PASSAGES_MOST {
-        if done() {
-            return true;
-        }
-        std::thread::sleep(POLL);
-    }
-    done()
+/// Waits until `done` holds, at most the bound of a wait of a test.
+fn wait_until(mut done: impl FnMut() -> bool) -> bool {
+    t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, POLL, &mut done)
 }
 
 #[test]
@@ -2087,7 +2071,7 @@ fn load_on(
     texts: (&str, &[&str]),
     mode: ProjectionMode,
     on_error: OnError,
-) -> Result<Loaded, Box<dyn std::error::Error>> {
+) -> Outcome<Loaded> {
     load_admitted(workers, texts, (mode, on_error), None)
 }
 
@@ -2097,7 +2081,7 @@ fn load_admitted(
     (text, sources): (&str, &[&str]),
     (mode, on_error): (ProjectionMode, OnError),
     admission: Option<LoadAdmission>,
-) -> Result<Loaded, Box<dyn std::error::Error>> {
+) -> Outcome<Loaded> {
     let scheduler = Scheduler::start(
         &SchedulerConfig::for_tests(workers, 1),
         &CpuTopology::given_one_level(8)?,

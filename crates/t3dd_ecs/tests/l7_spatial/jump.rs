@@ -1,6 +1,7 @@
 //! The jump: the switch of `Placement`, reversed: a birth is no jump; marked and cleared.
 
-use crate::support::{Outcome, placement, spawn, world};
+use crate::support::{placement, spawn, world};
+use t3dd_base::test_support::Outcome;
 
 /// A birth is no jump (the appearance is a flag of the publication); a respawn marks it, the
 /// publication clears it.

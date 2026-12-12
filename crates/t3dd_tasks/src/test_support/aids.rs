@@ -6,17 +6,18 @@ use core::any::Any;
 use core::num::NonZeroUsize;
 use core::ops::Range;
 
-use t3dd_base::ModuleName;
+use t3dd_base::{ModuleName, NanoDuration};
 use t3dd_collections::BoundedQueue;
 use t3dd_command::JobPriority;
 use t3dd_topology::CpuTopology;
 
 use crate::participant::{WAITED_ROLE, WORKER_THREAD_PREFIX};
 use crate::{
-    BindError, BoundGraph, CompletionPort, Count, ExclusiveOutcome, ExclusiveTask, Family,
-    FrameTask, GraphSlot, GraphSpec, JobHandle, NativeThreads, NodeKind, NodeSpec, PlanInput,
-    RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, SteppedJob, TIMEKEEPER_THREAD,
-    TaskContext, TaskError, TaskFault, TaskKind, TaskPayload, ThreadProvider, WorkPlan,
+    AttachedThread, Band, BindError, BoundGraph, CompletionPort, Count, ExclusiveOutcome,
+    ExclusiveTask, Family, FrameTask, GraphSlot, GraphSpec, JobHandle, NativeThreads, NodeKind,
+    NodeSpec, PlanInput, PortId, RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig,
+    SteppedJob, TIMEKEEPER_THREAD, TaskContext, TaskError, TaskFault, TaskKind, TaskPayload,
+    ThreadProvider, VersionBase, WorkPlan,
 };
 
 /// Fixed (structure): the workers of frame of the scheduler of a host of the tests.
@@ -236,6 +237,85 @@ impl CompletionPort for KeptRuns {
             outcome,
         });
     }
+}
+
+/// Fixed (test): the pause between two looks of a wait of the tests of the scheduler, those of
+/// the crate (`until`, the hold of a worker) and those of its test programs (`tests/poll`): the
+/// test leaves the cores to what it waits for. Written once (ordonnanceur.md amendment 66).
+pub const TEST_POLL: core::time::Duration = core::time::Duration::from_millis(1);
+
+/// Fixed (test): the budget of one pump of the thread of a test that waits ([`pumped_until`]):
+/// past it, the thread looks again at what it waits for.
+const WAIT_PUMP: NanoDuration = NanoDuration(1_000_000);
+
+/// Fixed (test): the pause of the thread of a test that waits ([`pumped_until`]) when its pump
+/// found nothing to run: the cores are left to the workers it waits for.
+const IDLE_PAUSE: core::time::Duration = core::time::Duration::from_micros(50);
+
+/// The thread of a test `me` takes part in the work of its scheduler — pumps of a fixed budget,
+/// a short sleep when one found nothing to run — until `done` says so, at most `limit`: whether
+/// it came, `done` read a last time past the bound. The one wait of the thread of a test on the
+/// work of a scheduler (ordonnanceur.md amendment 66): never a sleep without a bound, so a lot
+/// that hangs fails the test instead of holding it. `done` is given the thread, to read what
+/// it holds (`AttachedThread::is_done`). Allocates nothing.
+///
+/// # Errors
+///
+/// Those of `AttachedThread::pump`.
+pub fn pumped_until(
+    me: &mut AttachedThread,
+    limit: core::time::Duration,
+    done: &mut dyn FnMut(&AttachedThread) -> bool,
+) -> Result<bool, TaskError> {
+    let started = std::time::Instant::now();
+    while !done(me) {
+        if started.elapsed() > limit {
+            return Ok(done(me));
+        }
+        if me.pump(WAIT_PUMP)?.idle {
+            std::thread::sleep(IDLE_PAUSE);
+        }
+    }
+    Ok(true)
+}
+
+/// Plays one lot of `slot` in `band` from `base` with `input`, posted by the attached thread
+/// `me`, which takes part in it ([`pumped_until`]) until it ends, then takes its return from
+/// `keep`, the port `port`, which the worker that ended the run calls right after: the return,
+/// or, refused or past `limit`, what went wrong. The one play of a lot from the thread of a test
+/// (ordonnanceur.md amendment 66). Its waits are written here: an option of the tests turns on
+/// no other (`t3dd_base::test_support::until_within` is out of its reach).
+pub fn played_lot(
+    me: &mut AttachedThread,
+    (port, keep): (PortId, &KeptRuns),
+    (slot, band, base): (GraphSlot, Band, VersionBase),
+    input: Box<dyn RunInput>,
+    limit: core::time::Duration,
+) -> Result<Back, String> {
+    let ticket = me
+        .run_graph_owned(slot, band, base, input, port)
+        .map_err(|refused| format!("the lot was refused: {}", refused.error))?;
+    let pumped = |came: Result<bool, TaskError>, what: &str| match came {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!("{what} within {limit:?}")),
+        Err(error) => Err(format!(
+            "the pump of the thread of the test failed: {error}"
+        )),
+    };
+    pumped(
+        pumped_until(me, limit, &mut |me| me.is_done(ticket).is_some()),
+        "the lot never ended",
+    )?;
+    // The port is called right after the ticket ends, on the worker that ended the run.
+    let mut back = None;
+    pumped(
+        pumped_until(me, limit, &mut |_| {
+            back = back.take().or_else(|| keep.take());
+            back.is_some()
+        }),
+        "the port never received the lot",
+    )?;
+    back.ok_or_else(|| String::from("the port never received the lot"))
 }
 
 /// What an exclusive node of a closure runs.

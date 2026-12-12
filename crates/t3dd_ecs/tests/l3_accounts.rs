@@ -6,6 +6,7 @@
 mod machine;
 
 use t3dd_alloc::{TrimReport, TrimScope, declare_account};
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::{
     Component, ComponentDecl, ComponentSet, ENTITIES_ACCOUNT, ReflectedValues, ReplicationGroup,
     STORAGE_ACCOUNT, Storage, Tracking, World,
@@ -29,7 +30,7 @@ static ACCOUNT_TYPES: ComponentSet = ComponentSet {
 };
 
 #[test]
-fn world_blocks_counted_in_their_accounts() -> Result<(), Box<dyn std::error::Error>> {
+fn world_blocks_counted_in_their_accounts() -> Outcome {
     let storage = declare_account(STORAGE_ACCOUNT)?;
     let entities = declare_account(ENTITIES_ACCOUNT)?;
     assert_eq!(storage.stats().name, "ecs.storage");

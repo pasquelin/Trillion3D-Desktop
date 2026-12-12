@@ -1266,6 +1266,7 @@ const SEVERAL_PROVIDERS: &str = "several modules";
 mod test_kit {
     use std::num::NonZeroUsize;
 
+    use t3dd_base::test_support::Outcome;
     use t3dd_base::{EngineError, HostKind, HostSet, InitialState, NanoDuration};
 
     use super::ModuleHostValues;
@@ -1287,12 +1288,12 @@ mod test_kit {
     }
 
     /// A frozen registry of the commands, without a command.
-    pub(super) fn empty_commands() -> Result<t3dd_command::Registry, Box<dyn std::error::Error>> {
+    pub(super) fn empty_commands() -> Outcome<t3dd_command::Registry> {
         Ok(t3dd_command::test_support::test_registry(&[], Vec::new())?)
     }
 
     /// An empty world, on a machine given rather than read.
-    pub(super) fn test_world() -> Result<t3dd_ecs::World, Box<dyn std::error::Error>> {
+    pub(super) fn test_world() -> Outcome<t3dd_ecs::World> {
         Ok(t3dd_ecs::test_support::test_world(
             t3dd_ecs::TypeRegistry::new(),
         )?)
@@ -1350,6 +1351,7 @@ mod tests {
     use std::sync::Arc;
 
     use t3dd_base::MonotonicClock;
+    use t3dd_base::test_support::Outcome;
     use t3dd_settings::FactSet;
 
     use super::test_kit::{NeverPrepared, empty_commands, host_values, present_module};
@@ -1388,7 +1390,7 @@ mod tests {
     static P_TAKER: PresentModule = present_module("lend_taker", &["lend_offerer"], &TAKER, false);
 
     /// The inputs of a preparation, over a frozen registry of the commands without a command.
-    fn inputs(clock: MonotonicClock) -> Result<PrepareInputs, Box<dyn std::error::Error>> {
+    fn inputs(clock: MonotonicClock) -> Outcome<PrepareInputs> {
         Ok(PrepareInputs::new(
             Arc::new(empty_commands()?),
             FactSet::new(),
@@ -1401,7 +1403,7 @@ mod tests {
     /// off as it is —, and lent to a preparation without a copy: a clone of the pointer, no
     /// allocation.
     #[test]
-    fn lending_the_offers_allocates_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    fn lending_the_offers_allocates_nothing() -> Outcome {
         let clock = MonotonicClock::start();
         let host = ModuleHost::declare(&[&P_OFFERER, &P_TAKER], &[], host_values(), clock)?;
         let place = host

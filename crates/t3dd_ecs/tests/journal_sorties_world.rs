@@ -14,8 +14,7 @@ use t3dd_ecs::{
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
-/// The result of a test that may fail on an error of the world.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// A mark an entity is born with, and may lose.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]

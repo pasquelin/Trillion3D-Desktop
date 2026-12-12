@@ -961,16 +961,16 @@ mod tests {
     /// project is not held to it.
     #[test]
     fn the_check_of_a_project_holds_a_bench_to_its_name_and_its_launch() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-check-name")?;
+        let root = TemporaryDirectory::create("bench-check-name");
         root.write(
             "bench/tiny/Cargo.toml",
             &crate::test_support::package_manifest(
                 "other",
                 "[dependencies]\nbench-runner = { path = \"../shared\" }\n",
             ),
-        )?;
+        );
         let launch = bench_runner::launch_line("tiny");
-        root.write("bench/tiny/README.md", &format!("`{launch}`\n"))?;
+        root.write("bench/tiny/README.md", &format!("`{launch}`\n"));
         let own = |body: &str| {
             format!(
                 "struct Tiny;\nimpl bench_runner::Bench for Tiny {{\n    fn launch(&self) -> String \
@@ -980,7 +980,7 @@ mod tests {
         root.write(
             "bench/tiny/src/main.rs",
             &own(&format!("\"{launch}\".to_owned()")),
-        )?;
+        );
         let Outcome::Failed(failed) = check_project(root.path(), Path::new("bench/tiny"), &[])?
         else {
             panic!("a bench named otherwise than its folder fails");
@@ -993,7 +993,7 @@ mod tests {
         }
         let tiny = root.path().join("bench/tiny");
         let refused_with = |code: &str| -> Result<bool> {
-            root.write("bench/tiny/src/main.rs", code)?;
+            root.write("bench/tiny/src/main.rs", code);
             Ok(launch_refusal(Path::new("bench/tiny"), &tiny).is_some())
         };
         // The launch of the trait, not redefined: taken; nor is a `launch` outside `impl Bench`.
@@ -1050,7 +1050,7 @@ mod tests {
         root.write(
             "bench/tiny/src/main.rs",
             &format!("const LAUNCH: &str = \"{launch}\";\nfn main() {{}}\n"),
-        )?;
+        );
         for broken in ["a_first.rs", "z_last.rs"] {
             fs::write(tiny.join("src").join(broken), [0xff_u8, 0xfe])
                 .map_err(Error::io("write", tiny.join("src").join(broken)))?;
@@ -1063,7 +1063,7 @@ mod tests {
                 .map_err(Error::io("remove", tiny.join("src").join(broken)))?;
         }
         // Nor does a source that does not read as Rust.
-        root.write("bench/tiny/src/half.rs", "fn half( {")?;
+        root.write("bench/tiny/src/half.rs", "fn half( {");
         assert!(
             launch_refusal(Path::new("bench/tiny"), &tiny)
                 .is_some_and(|refusal| refusal.starts_with("sources:"))
@@ -1152,18 +1152,18 @@ mod tests {
          [lints.cargo]\nunused_dependencies = \"deny\"\n";
 
     /// A project of `bench/` named `name`, with its own workspace, `tables` and `lints`.
-    fn project(root: &TemporaryDirectory, name: &str, tables: &str, lints: &str) -> Result<()> {
+    fn project(root: &TemporaryDirectory, name: &str, tables: &str, lints: &str) {
         root.write(
             &format!("bench/{name}/Cargo.toml"),
             &format!(
                 "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
                  publish = false\n\n[workspace]\n\n{tables}\n{lints}"
             ),
-        )?;
+        );
         root.write(
             &format!("bench/{name}/src/main.rs"),
             "//! A project.\n\nfn main() {}\n",
-        )
+        );
     }
 
     fn outcome_of(root: &TemporaryDirectory, name: &str) -> Result<Outcome> {
@@ -1212,14 +1212,14 @@ mod tests {
 
     #[test]
     fn a_member_takes_the_lints_of_its_workspace() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-inherited")?;
+        let root = TemporaryDirectory::create("bench-inherited");
         let workspace_of_leaves = FULL_LINTS.replace("[lints.", "[workspace.lints.");
         root.write(
             "bench/w/Cargo.toml",
             &format!("[workspace]\nmembers = [\"leaf\"]\n\n{workspace_of_leaves}"),
-        )?;
+        );
         let leaf = "[package]\nname = \"leaf\"\n\n[lints]\nworkspace = true\n";
-        root.write("bench/w/leaf/Cargo.toml", leaf)?;
+        root.write("bench/w/leaf/Cargo.toml", leaf);
         let expected = lints_of(&toml(FULL_LINTS), false);
         // The member, by its workspace; the root of the workspace, by what it gives.
         let member = declared_lints(root.path(), &root.path().join("bench/w/leaf"), &toml(leaf))?;
@@ -1240,7 +1240,7 @@ mod tests {
     /// weaker lints than the workspace's fails its workspace.
     #[test]
     fn a_member_with_weaker_lints_fails_its_workspace() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-weak-member")?;
+        let root = TemporaryDirectory::create("bench-weak-member");
         let workspace_of_leaves = FULL_LINTS.replace("[lints.", "[workspace.lints.");
         root.write(
             "bench/w/Cargo.toml",
@@ -1248,7 +1248,7 @@ mod tests {
                 "[workspace]\nresolver = \"3\"\nmembers = [\"good\", \"many/*\"]\n\n\
                  {workspace_of_leaves}"
             ),
-        )?;
+        );
         let member = |name: &str, lints: &str| {
             format!(
                 "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
@@ -1257,10 +1257,10 @@ mod tests {
         };
         let inherits = "[lints]\nworkspace = true\n";
         let weaker = FULL_LINTS.replace("unsafe_code = \"forbid\"", "unsafe_code = \"allow\"");
-        root.write("bench/w/good/Cargo.toml", &member("good", inherits))?;
-        root.write("bench/w/many/weak/Cargo.toml", &member("weak", &weaker))?;
+        root.write("bench/w/good/Cargo.toml", &member("good", inherits));
+        root.write("bench/w/many/weak/Cargo.toml", &member("weak", &weaker));
         for name in ["good", "many/weak"] {
-            root.write(&format!("bench/w/{name}/src/lib.rs"), "//! A member.\n")?;
+            root.write(&format!("bench/w/{name}/src/lib.rs"), "//! A member.\n");
         }
         assert_eq!(
             member_folders(
@@ -1290,13 +1290,13 @@ mod tests {
 
     #[test]
     fn a_project_without_its_lints_is_refused() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-lints")?;
+        let root = TemporaryDirectory::create("bench-lints");
         project(
             &root,
             "missing",
             "",
             "[lints.rust]\nunsafe_code = \"forbid\"\n",
-        )?;
+        );
         match outcome_of(&root, "missing")? {
             Outcome::Failed(why) => {
                 assert!(why.iter().any(|w| w.starts_with(LINT_MISSING)), "{why:?}");
@@ -1309,12 +1309,12 @@ mod tests {
 
     #[test]
     fn a_project_without_its_link_is_not_verified() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-unlinked")?;
+        let root = TemporaryDirectory::create("bench-unlinked");
         // As the loops of prep-maths: the link, ignored by git, is no member of their
         // workspace.
         let tables = "exclude = [\"trillion3d-math\"]\n\n[dependencies]\n\
                       trillion3d-math = { path = \"trillion3d-math\" }\n";
-        project(&root, "unlinked", tables, FULL_LINTS)?;
+        project(&root, "unlinked", tables, FULL_LINTS);
         assert_eq!(
             outcome_of(&root, "unlinked")?,
             Outcome::Unverified("no link to trillion3d-math".to_owned())
@@ -1324,9 +1324,9 @@ mod tests {
 
     #[test]
     fn a_project_whose_dependencies_cannot_be_read_fails() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-unreadable")?;
+        let root = TemporaryDirectory::create("bench-unreadable");
         let tables = "[dependencies]\nelsewhere = { path = \"../nowhere\" }\n";
-        project(&root, "unreadable", tables, FULL_LINTS)?;
+        project(&root, "unreadable", tables, FULL_LINTS);
         match outcome_of(&root, "unreadable")? {
             Outcome::Failed(why) => {
                 assert!(
@@ -1342,12 +1342,12 @@ mod tests {
     /// A project whose manifest is not TOML fails, and says so (review of LT4, zone D).
     #[test]
     fn a_project_whose_manifest_is_not_toml_fails() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-not-toml")?;
-        root.write("bench/broken/Cargo.toml", "[package\nname = \"broken\"\n")?;
+        let root = TemporaryDirectory::create("bench-not-toml");
+        root.write("bench/broken/Cargo.toml", "[package\nname = \"broken\"\n");
         root.write(
             "bench/broken/src/main.rs",
             "//! A project.\n\nfn main() {}\n",
-        )?;
+        );
         match outcome_of(&root, "broken")? {
             Outcome::Failed(why) => {
                 assert!(
@@ -1362,7 +1362,7 @@ mod tests {
 
     #[test]
     fn lists_the_projects_but_the_member_and_the_results() -> Result<()> {
-        let root = TemporaryDirectory::create("bench-projects")?;
+        let root = TemporaryDirectory::create("bench-projects");
         for manifest in [
             "bench/one/Cargo.toml",
             "bench/one/inner/Cargo.toml",
@@ -1375,14 +1375,14 @@ mod tests {
             "bench/w/leaves/many/x/Cargo.toml",
             "bench/w/leaves/a/deeper/Cargo.toml",
         ] {
-            root.write(manifest, "")?;
+            root.write(manifest, "");
         }
         // A workspace that lists its members, on several lines, one of them by a pattern.
         root.write(
             "bench/w/leaves/Cargo.toml",
             "[workspace]\nresolver = \"3\"\nmembers = [\n    \"a\", # the first\n    \"b\",\n    \
              \"many/*\",\n]\nexclude = [\"unlisted\"]\n",
-        )?;
+        );
         // Its members are checked with it, not once more on their own; a folder it does not
         // list, and one whose nearest manifest above is a member, are projects of their own.
         assert_eq!(

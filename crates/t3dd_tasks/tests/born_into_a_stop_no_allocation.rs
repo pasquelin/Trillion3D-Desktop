@@ -10,18 +10,15 @@ mod machine;
 mod poll;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use core::time::Duration;
 use std::sync::Arc;
 
 use machine::{one_level, quiet_config};
 use t3dd_alloc::counting::AllocationWindow;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_tasks::test_support::{WorkerRole, worker_role_of};
 use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig, TaskError, ThreadProvider};
 
 t3dd_alloc::install_counting_allocator!();
-
-/// The bound of a wait for a condition of the test.
-const LIMIT: Duration = Duration::from_secs(60);
 
 /// The workers of service of the test.
 const SERVICE_WORKERS: u32 = 2;
@@ -58,7 +55,9 @@ impl ThreadProvider for KeptOff {
                 // before the window opens.
                 if let Some(held) = &held {
                     held.arrived.fetch_add(1, Ordering::AcqRel);
-                    let _ = poll::until_within(LIMIT, || held.released.load(Ordering::Acquire));
+                    let _ = poll::until_within(TEST_WAIT_LIMIT, || {
+                        held.released.load(Ordering::Acquire)
+                    });
                 }
                 body();
                 if let Some(held) = held {
@@ -91,13 +90,13 @@ fn a_worker_born_into_a_stop_allocates_nothing() {
     let report = scheduler.stop();
     assert_eq!(report.workers_left, SERVICE_WORKERS);
     assert!(
-        poll::until_within(LIMIT, || held.arrived.load(Ordering::Acquire)
+        poll::until_within(TEST_WAIT_LIMIT, || held.arrived.load(Ordering::Acquire)
             == u64::from(SERVICE_WORKERS)),
         "a thread of a worker of service never began"
     );
     let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
     held.released.store(true, Ordering::Release);
-    let left = poll::until_within(LIMIT, || {
+    let left = poll::until_within(TEST_WAIT_LIMIT, || {
         held.left.load(Ordering::Acquire) == u64::from(SERVICE_WORKERS)
     });
     let allocated = window.allocated_bytes();

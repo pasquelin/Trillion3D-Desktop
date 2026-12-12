@@ -2392,12 +2392,13 @@ mod tests {
 
     use super::{Scheduler, look_at_workers, perf_hint_wake_at, searchers_of};
     use crate::fixed::{TaskKind, TaskPayload, TaskTraits};
-    use crate::participant::test_waits::{POLL, until};
+    use crate::participant::test_waits::until;
     use crate::participant::{
         Count, Family, Occupant, OsThreadId, PerfHintSink, PerfHintState, SchedulerConfig,
         TaskContext, TaskError, lock,
     };
     use crate::queue::Band;
+    use crate::test_support::TEST_POLL;
     use crate::threads::{DedicatedRole, NativeThreads, NoThreads, ThreadProvider};
     use crate::timer::TimerSpec;
 
@@ -3504,7 +3505,7 @@ mod tests {
                 "the worker of service never came to its rest"
             );
             let returned =
-                t3dd_base::test_support::until_within(STOP_RETURNS_WITHIN, POLL, &mut || {
+                t3dd_base::test_support::until_within(STOP_RETURNS_WITHIN, TEST_POLL, &mut || {
                     stop.is_finished()
                 });
             let still_held = slot.state.held_at_rest.load(Ordering::Acquire);

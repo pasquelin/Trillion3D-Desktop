@@ -1,6 +1,7 @@
 //! The scopes of a value: per world, per output, per user profile; their addresses, their
 //! birth, and the versions each one applies.
 
+use t3dd_base::test_support::TEST_TRACK;
 use t3dd_base::{HostProfile, TrackId};
 use t3dd_settings::{
     Address, CommandLineSetting, EntryValue, FactSet, FactValue, FileLayer, PublishTarget, Refusal,
@@ -9,13 +10,13 @@ use t3dd_settings::{
 
 use crate::sets::{ACCESS_SET, FRAME_SET, SHADOW_SET};
 use crate::{builder, file, freeze, key, prepared, registry_with, run, set, value, write};
-use t3dd_settings::test_support::{name_key, user_profile};
+use t3dd_settings::test_support::{name_key, registry_of_sets, user_profile};
 
 #[test]
 fn track_setting_differs_per_track() {
     let mut registry = freeze(builder(HostProfile::Development));
     let cascades = key(&registry, "shadow.cascades");
-    let mut main = registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
+    let mut main = registry.track_born(TEST_TRACK, Some(name_key("main")), None);
     let mut preview = registry.track_born(TrackId::from_raw(1), Some(name_key("preview")), None);
     let (_, version, _) = run(
         &mut registry,
@@ -46,7 +47,7 @@ fn track_setting_differs_per_track() {
     );
     // Each world applies its own buffer, at its own step.
     for (target, copies, expected) in [
-        (TrackId::from_raw(0), &mut main, 2_u8),
+        (TEST_TRACK, &mut main, 2_u8),
         (TrackId::from_raw(1), &mut preview, 6),
     ] {
         let Some(mut delta) = version.take_delta(PublishTarget::Track(target)) else {
@@ -71,7 +72,7 @@ fn track_setting_differs_per_track() {
 #[test]
 fn track_addresses_refused_when_wrong() {
     let mut registry = freeze(builder(HostProfile::Development));
-    registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
+    registry.track_born(TEST_TRACK, Some(name_key("main")), None);
     assert!(matches!(
         write(
             &mut registry,
@@ -96,16 +97,16 @@ fn global_setting_refused_from_scene() {
     let index = registry.decl_index().clone();
     let scene = file(
         &index,
-        FileLayer::Scene(TrackId::from_raw(0)),
+        FileLayer::Scene(TEST_TRACK),
         "scenes/main.scene",
         &[
             ("shadow.softness", SettingValue::Float(0.25)),
             ("shadow.cascades", SettingValue::Unsigned(3)),
         ],
     );
-    registry.track_born(TrackId::from_raw(0), None, Some(*prepared(scene)));
+    registry.track_born(TEST_TRACK, None, Some(*prepared(scene)));
     let cascades = key(&registry, "shadow.cascades");
-    let world = Address::Track(TrackName::Id(TrackId::from_raw(0)));
+    let world = Address::Track(TrackName::Id(TEST_TRACK));
     assert_eq!(
         registry.effective(cascades, world),
         Some(&SettingValue::Unsigned(3))
@@ -117,7 +118,7 @@ fn global_setting_refused_from_scene() {
     // A scene table swapped in later reports the refused entry and applies the rest.
     let scene = file(
         &index,
-        FileLayer::Scene(TrackId::from_raw(0)),
+        FileLayer::Scene(TEST_TRACK),
         "scenes/main.scene",
         &[
             ("shadow.softness", SettingValue::Float(0.25)),
@@ -144,7 +145,7 @@ fn global_setting_refused_from_scene() {
     // A setting per world whose sources leave the scene out is refused from it.
     let scene = file(
         &index,
-        FileLayer::Scene(TrackId::from_raw(0)),
+        FileLayer::Scene(TEST_TRACK),
         "scenes/main.scene",
         &[(
             "kit.steps",
@@ -434,15 +435,12 @@ fn unknown_user_address_refused() {
 #[test]
 fn removed_contexts_go() {
     let mut registry = freeze(builder(HostProfile::Development));
-    registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
+    registry.track_born(TEST_TRACK, Some(name_key("main")), None);
     registry.track_born(TrackId::from_raw(1), Some(name_key("preview")), None);
-    registry.track_removed(TrackId::from_raw(0));
+    registry.track_removed(TEST_TRACK);
     let cascades = key(&registry, "shadow.cascades");
     assert_eq!(
-        registry.effective(
-            cascades,
-            Address::Track(TrackName::Id(TrackId::from_raw(0)))
-        ),
+        registry.effective(cascades, Address::Track(TrackName::Id(TEST_TRACK))),
         None
     );
     assert!(
@@ -519,16 +517,16 @@ fn outputs_and_profiles_copy_only_their_sets() {
     let person = registry.user_born(user_profile("p1"), None);
     assert!(person.get(&ACCESS_SET).is_some());
     assert!(person.get(&SHADOW_SET).is_none());
-    let world = registry.track_born(TrackId::from_raw(0), None, None);
+    let world = registry.track_born(TEST_TRACK, None, None);
     assert!(world.get(&SHADOW_SET).is_some() && world.get(&ACCESS_SET).is_some());
 }
 
 #[test]
 fn a_world_reads_the_new_common_value_of_its_set() {
     let mut registry = freeze(builder(HostProfile::Development));
-    registry.track_born(TrackId::from_raw(0), None, None);
+    registry.track_born(TEST_TRACK, None, None);
     assert!(write(&mut registry, "shadow.softness", SettingValue::Float(0.75)).is_ok());
-    let Some(current) = registry.current(&SHADOW_SET, Some(TrackId::from_raw(0))) else {
+    let Some(current) = registry.current(&SHADOW_SET, Some(TEST_TRACK)) else {
         panic!("the shadows of the world");
     };
     assert_eq!(
@@ -622,14 +620,15 @@ fn spread_outweighs(
 /// set comes in, named by the setting outweighed. Fault seen failing: the set taken in.
 #[test]
 fn a_rule_of_outweighing_across_scopes_is_refused() {
-    let mut builder = t3dd_settings::SettingsBuilder::new(
-        &[],
+    let refused = registry_of_sets(
         t3dd_base::HostKind::Game,
-        HostProfile::Development,
+        &[("spread", SpreadSettings::DECL)],
+        t3dd_settings::FactSet::new(),
+        None,
     );
     assert_eq!(
-        builder.add_set(t3dd_base::ModuleName("spread"), SpreadSettings::DECL),
-        Err(t3dd_settings::SettingsError::OutweighsAcrossScopes(
+        refused.err(),
+        Some(t3dd_settings::SettingsError::OutweighsAcrossScopes(
             "spread.wanted"
         ))
     );

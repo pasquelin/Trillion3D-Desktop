@@ -5,10 +5,11 @@
 //! topic.
 
 use std::sync::{Arc, Mutex, PoisonError};
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Heard, Inert, Outcome, TRACK, closed, command_settings, commands, host_facts,
-    install_launch, prepared_host, present, scheduler, switch_and_serve, world,
+    DIRECTORY, Heard, Inert, TRACK, closed, command_settings, commands, host_facts, install_launch,
+    prepared_host, present, scheduler, switch_and_serve, world,
 };
 use t3dd_base::{EngineError, ErrorCode, ModuleName};
 use t3dd_command::{

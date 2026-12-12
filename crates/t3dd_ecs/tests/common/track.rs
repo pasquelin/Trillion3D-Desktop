@@ -6,7 +6,7 @@ use t3dd_ecs::change::{NodeSet, VersionRange};
 use t3dd_ecs::{EcsError, StepTime, World};
 
 /// The rate of the track of the tests: that of the step of the facts of their machine
-/// (`machine::facts`, 8 333 333 ns).
+/// (`test_support::test_facts`, 8 333 333 ns).
 pub const RATE: Rate = Rate::whole(120);
 
 /// The step `tick` of a track of fixed step whose instants come from `anchor`.

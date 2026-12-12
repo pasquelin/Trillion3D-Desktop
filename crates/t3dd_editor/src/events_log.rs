@@ -387,9 +387,8 @@ mod tests {
 
     #[test]
     fn each_fact_is_a_line_and_the_moves_are_told_in_runs() -> Result<(), String> {
-        let folder = std::env::temp_dir().join(format!("events-log-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-        let path = folder.join("events.txt");
+        let folder = t3dd_base::test_support::TestFolder::new("events-log");
+        let path = folder.path().join("events.txt");
         let mut log = EventsLog::open(Some(&path), Instant::now())?;
         assert!(log.on());
         let tap = log.tap();
@@ -401,7 +400,6 @@ mod tests {
         tap.row_given("0.4");
         log.close();
         let written = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
-        std::fs::remove_dir_all(&folder).map_err(|error| error.to_string())?;
         // Each line: the milliseconds since the opening, then the fact.
         let split: Vec<(&str, &str)> = written
             .lines()
@@ -428,9 +426,8 @@ mod tests {
     /// written into the ring, once its rooms are reserved, allocates nothing, a long one cut.
     #[test]
     fn a_fact_written_into_the_ring_allocates_nothing() -> Result<(), String> {
-        let folder = std::env::temp_dir().join(format!("events-ring-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-        let path = folder.join("events.txt");
+        let folder = t3dd_base::test_support::TestFolder::new("events-ring");
+        let path = folder.path().join("events.txt");
         let mut log = EventsLog::open(Some(&path), Instant::now())?;
         let tap = log.tap();
         let long = "x".repeat(2 * LINE_BYTES);
@@ -446,7 +443,6 @@ mod tests {
         });
         log.close();
         let written = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
-        std::fs::remove_dir_all(&folder).map_err(|error| error.to_string())?;
         assert_eq!(counted.count_total, 0, "{counted:?}");
         // Each line cut to its room, its end of line kept.
         assert!(

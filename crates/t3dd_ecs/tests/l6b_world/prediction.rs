@@ -4,6 +4,7 @@
 //! predicted there, those that only read see the whole world; and the filter of the engine
 //! takes no place of the author's.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::{
     AuthorityCheck, Component, EcsError, Predicted, ReflectedValues, SystemSetup, TestWorld,
 };
@@ -12,13 +13,13 @@ use t3dd_tasks::NodeRank;
 use crate::runner::{Machine, Runner, Shape};
 use crate::support::{
     BUMP, Body, GAUGE, Gauge0, Gauge1, Gauge2, Gauge3, Gauge4, Gauge5, Gauge6, Gauge7, Health,
-    Idle, MARK, OVERGAUGE, Outcome, Probe, Wall, create, duel, values,
+    Idle, MARK, OVERGAUGE, Probe, Wall, create, duel, values,
 };
 
 /// A world of four bodies predicted here, two whose switch `Predicted` is off (marked
 /// `Idle`), three players received with their health and without `Predicted`, and three walls
 /// of the scenery.
-fn scene() -> Result<TestWorld, Box<dyn std::error::Error>> {
+fn scene() -> Outcome<TestWorld> {
     let mut world = duel()?;
     let switch = world
         .types()
@@ -145,7 +146,7 @@ fn a_query_of_eight_filters_is_admitted_everywhere() -> Outcome {
 
 /// A world of two bodies predicted here, two whose switch `Predicted` is off and two received
 /// without it, each with the eight marks the filters of `GAUGE` test.
-fn gauged() -> Result<TestWorld, Box<dyn std::error::Error>> {
+fn gauged() -> Outcome<TestWorld> {
     let mut world = duel()?;
     let switch = world
         .types()

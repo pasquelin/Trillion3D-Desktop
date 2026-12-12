@@ -12,7 +12,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
 #[cfg(feature = "rmcp")]
 use tokio::task::JoinHandle;
 
-pub type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 mod channel_input;
 mod lines;
@@ -91,7 +91,7 @@ impl McpHost for RegistryHost {
 }
 
 /// A person approves the confirmation of `token` at the interface.
-pub fn approve(registry: &Registry, token: &str) -> Result<Value, Box<dyn std::error::Error>> {
+pub fn approve(registry: &Registry, token: &str) -> Outcome<Value> {
     let mut person = t3dd_command::test_support::ordinary_interface_person();
     let args = json!({"token": token}).to_string();
     let answer = registry
@@ -105,7 +105,7 @@ pub fn approve(registry: &Registry, token: &str) -> Result<Value, Box<dyn std::e
 }
 
 /// A person approves at the interface every confirmation that waits; how many.
-pub fn approve_every_waiting(registry: &Registry) -> Result<usize, Box<dyn std::error::Error>> {
+pub fn approve_every_waiting(registry: &Registry) -> Outcome<usize> {
     let mut person = t3dd_command::test_support::ordinary_interface_person();
     let listed = registry
         .call(&mut person, CallRequest::json("confirmation.list", "{}"))
@@ -163,10 +163,7 @@ fn plan_b_written(server: &mut McpServer, input: Vec<u8>) -> std::io::Result<Vec
 
 /// Every message the plan B writes for `message` alone, the notifications before its answer;
 /// `server` is kept for the next one.
-pub fn plan_b_exchange(
-    server: &mut McpServer,
-    message: &Value,
-) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+pub fn plan_b_exchange(server: &mut McpServer, message: &Value) -> Outcome<Vec<Value>> {
     Ok(lines_of(&plan_b_written(server, line_of(message))?)?)
 }
 
@@ -201,20 +198,20 @@ impl RmcpClient {
     }
 
     /// Writes `input`, whole, to the server.
-    async fn send(&mut self, input: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    async fn send(&mut self, input: &[u8]) -> Outcome {
         self.to_server.write_all(input).await?;
         self.to_server.flush().await?;
         Ok(())
     }
 
     /// Writes `message`, one line, to the server.
-    async fn send_one(&mut self, message: &Value) -> Result<(), Box<dyn std::error::Error>> {
+    async fn send_one(&mut self, message: &Value) -> Outcome {
         self.send(&line_of(message)).await
     }
 
     /// The next line the server writes, as it wrote it; when the server stopped instead, its
     /// own error.
-    async fn next_line(&mut self) -> Result<String, Box<dyn std::error::Error>> {
+    async fn next_line(&mut self) -> Outcome<String> {
         let line = tokio::time::timeout(FACT_WAIT, self.from_server.next_line())
             .await
             .map_err(|_| "no message in time")??;
@@ -228,12 +225,12 @@ impl RmcpClient {
     }
 
     /// The next message the server writes.
-    async fn next_message(&mut self) -> Result<Value, Box<dyn std::error::Error>> {
+    async fn next_message(&mut self) -> Outcome<Value> {
         Ok(serde_json::from_str(&self.next_line().await?)?)
     }
 
     /// The messages the server writes up to the answer to `id`, that answer included.
-    async fn until_answer(&mut self, id: &Value) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    async fn until_answer(&mut self, id: &Value) -> Outcome<Vec<Value>> {
         let mut got = Vec::new();
         loop {
             let value = self.next_message().await?;
@@ -246,7 +243,7 @@ impl RmcpClient {
     }
 
     /// Ends the input and waits for the server to stop, its output still read.
-    async fn close(self) -> Result<(), Box<dyn std::error::Error>> {
+    async fn close(self) -> Outcome {
         let Self {
             mut to_server,
             from_server,
@@ -260,7 +257,7 @@ impl RmcpClient {
     }
 
     /// Ends the input and reads every message the server still writes, until it stops.
-    async fn close_reading(self) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    async fn close_reading(self) -> Outcome<Vec<Value>> {
         let Self {
             mut to_server,
             mut from_server,
@@ -284,10 +281,7 @@ impl RmcpClient {
 /// commandes.md §10, amendment 30, point 10): `current_thread`, with the threads of blocking
 /// the settings of the server give (`blocking`, [`McpSettings::blocking_threads`]).
 #[cfg(feature = "rmcp")]
-pub fn on_rmcp<T>(
-    blocking: usize,
-    client: impl Future<Output = Result<T, Box<dyn std::error::Error>>>,
-) -> Result<T, Box<dyn std::error::Error>> {
+pub fn on_rmcp<T>(blocking: usize, client: impl Future<Output = Outcome<T>>) -> Outcome<T> {
     tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(blocking)
         .enable_all()
@@ -298,11 +292,7 @@ pub fn on_rmcp<T>(
 /// Every message `server` writes for each of `messages`, in order, the notifications before
 /// their answer; a client of the server `served` over a stream of lines. Each request waits
 /// for its answer before the next one is sent.
-pub fn session(
-    served: Served,
-    server: McpServer,
-    messages: &[Value],
-) -> Result<Vec<Vec<Value>>, Box<dyn std::error::Error>> {
+pub fn session(served: Served, server: McpServer, messages: &[Value]) -> Outcome<Vec<Vec<Value>>> {
     // One connection on both servers: an answer to a notification would come among the lines
     // of the next request, where `answer_of` refuses it.
     steps(
@@ -314,7 +304,7 @@ pub fn session(
 
 /// The answer among `lines`: the message with an identifier; a message whose identifier is
 /// `null` (an answer to no request) fails the test.
-pub fn answer_of(lines: &[Value]) -> Result<&Value, Box<dyn std::error::Error>> {
+pub fn answer_of(lines: &[Value]) -> Outcome<&Value> {
     if let Some(stray) = lines
         .iter()
         .find(|line| line.get("id") == Some(&Value::Null))
@@ -328,10 +318,7 @@ pub fn answer_of(lines: &[Value]) -> Result<&Value, Box<dyn std::error::Error>> 
 }
 
 /// The answer to `id` among `lines`.
-pub fn answer_to<'a>(
-    lines: &'a [Value],
-    id: &Value,
-) -> Result<&'a Value, Box<dyn std::error::Error>> {
+pub fn answer_to<'a>(lines: &'a [Value], id: &Value) -> Outcome<&'a Value> {
     Ok(lines
         .iter()
         .find(|line| line.get("id") == Some(id))
@@ -349,10 +336,7 @@ pub fn list_page(id: u64, cursor: Option<&str>) -> Value {
 
 /// Adds the tools of the page `answer` to `tools`; the cursor of the next page, if any. An
 /// answer that is an error fails the test.
-fn take_page(
-    answer: &Value,
-    tools: &mut Vec<Value>,
-) -> Result<Option<String>, Box<dyn std::error::Error>> {
+fn take_page(answer: &Value, tools: &mut Vec<Value>) -> Outcome<Option<String>> {
     if answer.get("error").is_some() {
         return Err(format!("a page refused: {answer}").into());
     }
@@ -369,11 +353,7 @@ fn take_page(
 
 /// Every tool `tools/list` gives, page after page, each cursor read from the page before; at
 /// most `max_pages` pages (a server that gives the same cursor again fails the test).
-pub fn every_tool(
-    served: Served,
-    server: McpServer,
-    max_pages: u64,
-) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+pub fn every_tool(served: Served, server: McpServer, max_pages: u64) -> Outcome<Vec<Value>> {
     let mut tools = Vec::new();
     let mut cursor: Option<String> = None;
     match served {
@@ -426,11 +406,7 @@ pub enum Step {
 /// The messages `server` writes for each step, in order (the notifications before an answer);
 /// what a [`Step::Post`] or a [`Step::Do`] receives is empty. One more, last, holds what the
 /// server writes once the input ended.
-pub fn steps(
-    served: Served,
-    server: McpServer,
-    script: Vec<Step>,
-) -> Result<Vec<Vec<Value>>, Box<dyn std::error::Error>> {
+pub fn steps(served: Served, server: McpServer, script: Vec<Step>) -> Outcome<Vec<Vec<Value>>> {
     match served {
         Served::PlanB => plan_b_steps(server, script),
         #[cfg(feature = "rmcp")]
@@ -471,9 +447,7 @@ pub fn steps(
 }
 
 /// The next line the plan B writes, waited for at most [`FACT_WAIT`]; `None` once it stopped.
-fn next_written(
-    written: &std::sync::mpsc::Receiver<Vec<u8>>,
-) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
+fn next_written(written: &std::sync::mpsc::Receiver<Vec<u8>>) -> Outcome<Option<Vec<u8>>> {
     match written.recv_timeout(FACT_WAIT) {
         Ok(line) => Ok(Some(line)),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -509,13 +483,13 @@ impl PlanBThread {
     }
 
     /// Feeds `message` to its input.
-    pub fn send(&self, message: &Value) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn send(&self, message: &Value) -> Outcome {
         Ok(self.feed.send(line_of(message))?)
     }
 
     /// Ends its input, and waits for its end, at most `FACT_WAIT`: what `serve_lines` returned.
     /// A server that never stops, or that panicked, fails the wait, each by its own message.
-    pub fn end(self) -> Result<Result<(), String>, Box<dyn std::error::Error>> {
+    pub fn end(self) -> Outcome<Result<(), String>> {
         drop(self.feed);
         // A server that panicked drops what tells its end: its join says so.
         if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = self.end.recv_timeout(FACT_WAIT) {
@@ -535,10 +509,7 @@ impl PlanBThread {
 }
 
 /// [`steps`] on the plan B ([`PlanBThread`]).
-fn plan_b_steps(
-    server: McpServer,
-    script: Vec<Step>,
-) -> Result<Vec<Vec<Value>>, Box<dyn std::error::Error>> {
+fn plan_b_steps(server: McpServer, script: Vec<Step>) -> Outcome<Vec<Vec<Value>>> {
     let (lines, written) = std::sync::mpsc::channel::<Vec<u8>>();
     let serving = PlanBThread::start(
         server,
@@ -608,11 +579,7 @@ pub struct Written {
 
 /// The bytes `server` writes for `messages`, each request answered before the next is sent,
 /// as written (line breaks counted), and the messages of each.
-pub fn written_bytes(
-    served: Served,
-    server: McpServer,
-    messages: &[Value],
-) -> Result<Written, Box<dyn std::error::Error>> {
+pub fn written_bytes(served: Served, server: McpServer, messages: &[Value]) -> Outcome<Written> {
     match served {
         Served::PlanB => {
             let mut server = server;
@@ -657,16 +624,12 @@ pub fn written_then_closed(
     served: Served,
     server: McpServer,
     messages: &[Value],
-) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+) -> Outcome<Vec<Value>> {
     bytes_then_closed(served, server, input_of(messages))
 }
 
 /// Like [`written_then_closed`], for an input written as bytes (a line that is not JSON).
-pub fn bytes_then_closed(
-    served: Served,
-    server: McpServer,
-    input: Vec<u8>,
-) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+pub fn bytes_then_closed(served: Served, server: McpServer, input: Vec<u8>) -> Outcome<Vec<Value>> {
     match served {
         Served::PlanB => {
             // On a thread of its own: a server that never ends fails the test in bounded time.
@@ -710,7 +673,7 @@ pub fn session_unwaited(
     served: Served,
     server: McpServer,
     messages: &[Value],
-) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+) -> Outcome<Vec<Value>> {
     let input = input_of(messages);
     let is_answer = |line: &Value| line.get("id").is_some();
     match served {

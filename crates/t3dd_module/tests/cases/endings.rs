@@ -4,10 +4,10 @@
 //! the outcome again.
 
 use super::common::{
-    Fault, Log, Outcome, TRACK, Witness, closed, result, said_host, scheduler, serve, until,
-    witness, world,
+    Fault, Log, TRACK, Witness, closed, result, said_host, scheduler, serve, until, witness, world,
 };
 use t3dd_base::NS_PER_MS;
+use t3dd_base::test_support::Outcome;
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Envelope, EventSorter, Grants,
     Registry, SourceId, Status,

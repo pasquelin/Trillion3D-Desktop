@@ -339,6 +339,9 @@ pub(crate) struct Editor {
     pub(crate) making: Option<u64>,
     /// The window of settings was asked again while open: it is brought to the front.
     pub(crate) settings_front: bool,
+    /// The technical name of a setting `editor.setting.copy_name` copied: put on the clipboard of
+    /// the system by the editor once the command is played.
+    pub(crate) copied: Option<String>,
     /// The other windows asked again while open, brought to the front.
     pub(crate) windows_front: [bool; WINDOW_KINDS],
     /// The log is asked to be cleared: the window clears it once the answers of the boundary are
@@ -613,6 +616,7 @@ impl Editor {
             asked_world: None,
             making: None,
             settings_front: false,
+            copied: None,
             windows_front: [false; WINDOW_KINDS],
             log_cleared: false,
             scroll_ends: [f32::INFINITY; SCROLL_PLACES],

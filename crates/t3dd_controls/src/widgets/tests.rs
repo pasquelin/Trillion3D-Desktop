@@ -622,6 +622,106 @@ fn the_letter_of_a_number_stands_before_its_frame_as_the_letter_of_an_axis_of_a_
     }
 }
 
+/// A field told where its steps count from moves on them at its arrows, as its slider does: from
+/// a value between two steps, to the next that way; from a value that shows as a step, one step
+/// further. Fault caught: the arrows of a field adding a step from where the value is (0.25, then
+/// up: 0.35, a value the rail never lands on).
+#[test]
+fn the_arrows_of_a_field_counted_from_a_base_land_on_its_steps() {
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let spec = NumberSpec::new(0.1, 3).within(0.05, 1.0).steps_from(0.0);
+    let mut field = NumberField::new(0.25);
+    let inside = (40.0, 20.0);
+    let intents = play_number(
+        &mut field,
+        &[
+            Event::Down(inside, NONE),
+            Event::Up(inside, NONE),
+            Event::Key(Key::Up, NONE),
+            Event::Key(Key::Up, NONE),
+            Event::Key(Key::Down, NONE),
+        ],
+        &spec,
+        &look,
+        &text,
+    );
+    assert_eq!(
+        intents,
+        vec![
+            Intent::Changed(0.3),
+            Intent::Changed(0.4),
+            Intent::Changed(0.3)
+        ]
+    );
+}
+
+/// A slider and its field commit a value only when it moved: a click on the thumb let go where it
+/// was, a click in the field then away, commit nothing; a drag elsewhere commits. Fault caught: a
+/// value left as it was sent as a change, which makes « Apply » play and moves its provenance.
+#[test]
+fn a_slider_and_its_field_commit_only_a_value_that_moved() {
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let spec = NumberSpec::new(1.0, 0).within(0.0, 100.0).steps_from(0.0);
+    let rect = Rect::new(0, 0, 400, look.control);
+    let field = look.setting_controls.field;
+    let (rail, room) = SliderField::parts(&look, rect, field);
+    let mut pair = SliderField::new(0.0);
+    let start = (
+        rail.x as f32 + look.slider_thumb as f32 / 2.0,
+        rail.centre().1 as f32,
+    );
+    let play = |events: &[Event<'_>], pair: &mut SliderField| {
+        intents_of(events, |event| {
+            pair.event(event, (rect, field), &spec, (&text, &look))
+        })
+    };
+    let at_rest = play(
+        &[Event::Down(start, NONE), Event::Up(start, NONE)],
+        &mut pair,
+    );
+    assert!(
+        !at_rest
+            .iter()
+            .any(|intent| matches!(intent, Intent::Committed(_))),
+        "{at_rest:?}"
+    );
+    let inside = (room.x as f32 + 4.0, room.centre().1 as f32);
+    let left = (rail.x as f32 + 1.0, rail.centre().1 as f32);
+    let typed = play(
+        &[
+            Event::Down(inside, NONE),
+            Event::Up(inside, NONE),
+            Event::Key(Key::Enter, NONE),
+            Event::Down(left, NONE),
+        ],
+        &mut pair,
+    );
+    assert!(
+        !typed
+            .iter()
+            .any(|intent| matches!(intent, Intent::Committed(_))),
+        "{typed:?}"
+    );
+    let far = (rail.right() as f32 - 1.0, rail.centre().1 as f32);
+    let moved = play(&[Event::Down(far, NONE), Event::Up(far, NONE)], &mut pair);
+    assert_eq!(moved.last(), Some(&Intent::Committed(100.0)));
+    // A press in the field while the rail is dragged ends the drag and is the field's too: the
+    // click types in it. Fault caught: the first click in the field eaten by the drag's end.
+    let ended = play(
+        &[
+            Event::Down(left, NONE),
+            Event::Down(inside, NONE),
+            Event::Up(inside, NONE),
+        ],
+        &mut pair,
+    );
+    assert!(
+        ended.contains(&Intent::Committed(0.0)),
+        "the drag ended: {ended:?}"
+    );
+    assert!(pair.field.is_editing(), "the click typed in the field");
+}
+
 #[test]
 fn escape_puts_back_the_value_of_before() {
     let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
@@ -1445,6 +1545,135 @@ fn a_slider_drags_and_lands_on_its_step() {
     );
 }
 
+/// A slider alone commits only a value that moved since its drag began: a click on its thumb, or a
+/// drag brought back where it began, commits nothing (no « Apply », no step of undo); a drag
+/// elsewhere commits. Fault caught: every release committed, even in place.
+#[test]
+fn a_slider_released_where_its_drag_began_commits_nothing() {
+    let look = crate::widgets::test_kit::look(1.0);
+    let spec = SliderSpec::new(0.0, 100.0, 1.0);
+    let rect = Rect::new(0, 0, 100 + look.slider_thumb, look.control);
+    let half = look.slider_thumb as f32 / 2.0;
+    let at = |value: f32| (half + value, 1.0);
+    let mut slider = Slider::default();
+    let _ = slider.event(Event::Down(at(40.0), NONE), rect, &look, &spec, 40.0);
+    let _ = slider.event(Event::Move(at(70.0), NONE), rect, &look, &spec, 40.0);
+    assert_eq!(
+        slider.event(Event::Up(at(40.0), NONE), rect, &look, &spec, 70.0),
+        Intent::Changed(40.0),
+        "brought back where it began"
+    );
+    let _ = slider.event(Event::Down(at(40.0), NONE), rect, &look, &spec, 40.0);
+    assert_eq!(
+        slider.event(Event::Up(at(60.0), NONE), rect, &look, &spec, 40.0),
+        Intent::Committed(60.0)
+    );
+}
+
+/// A drag whose release was lost ends on what it dragged to, never on a value the person did not
+/// drag to: a press while it lasts commits it and starts the next drag from there; a move of the
+/// pointer gone from every window moves nothing; a press out of the rail ends it on its value,
+/// not on the point pressed. Faults caught: the value dragged lost at the next press; the thumb
+/// sent to the start by the pointer leaving; the value of a point pressed out of the rail put down.
+#[test]
+fn a_drag_whose_release_was_lost_ends_on_what_it_dragged_to() {
+    let look = crate::widgets::test_kit::look(1.0);
+    let spec = SliderSpec::new(0.0, 100.0, 1.0);
+    let rect = Rect::new(0, 0, 100 + look.slider_thumb, look.control);
+    let at = |value: f32| (look.slider_thumb as f32 / 2.0 + value, 1.0);
+    let mut slider = Slider::default();
+    assert_eq!(
+        slider.event(Event::Down(at(40.0), NONE), rect, &look, &spec, 20.0),
+        Intent::Changed(40.0)
+    );
+    // The pointer leaves every window: nothing moves.
+    assert_eq!(
+        slider.event(super::pointer_gone(NONE), rect, &look, &spec, 40.0),
+        Intent::None
+    );
+    // Its release lost, pressed again: the drag ends on 40, the next starts from there.
+    assert_eq!(
+        slider.event(Event::Down(at(60.0), NONE), rect, &look, &spec, 40.0),
+        Intent::Committed(40.0)
+    );
+    let _ = slider.event(Event::Move(at(70.0), NONE), rect, &look, &spec, 40.0);
+    // A press out of the rail, its release lost again: ended on its value, not the point's.
+    let away = (rect.right() as f32 + 300.0, 1.0);
+    assert_eq!(
+        slider.event(Event::Down(away, NONE), rect, &look, &spec, 70.0),
+        Intent::Committed(70.0)
+    );
+    assert!(!slider.is_dragging());
+}
+
+/// The thumb pressed away from its center is taken with its offset: the press puts down nothing,
+/// the drag follows the pointer less that offset. Fault caught: the value jumping to the point of
+/// the press. And the box of a number dragged keeps its value when the pointer leaves every window.
+#[test]
+fn the_thumb_is_taken_where_it_is_held_and_a_pointer_gone_moves_no_box() {
+    let look = crate::widgets::test_kit::look(1.0);
+    let spec = SliderSpec::new(0.0, 100.0, 1.0);
+    let rect = Rect::new(0, 0, 100 + look.slider_thumb, look.control);
+    let center = look.slider_thumb as f32 / 2.0 + 40.0;
+    let off = look.slider_thumb as f32 / 4.0;
+    let mut slider = Slider::default();
+    assert_eq!(
+        slider.event(
+            Event::Down((center + off, 1.0), NONE),
+            rect,
+            &look,
+            &spec,
+            40.0
+        ),
+        Intent::Changed(40.0),
+        "no jump"
+    );
+    assert_eq!(
+        slider.event(
+            Event::Up((center + off + 10.0, 1.0), NONE),
+            rect,
+            &look,
+            &spec,
+            40.0
+        ),
+        Intent::Committed(50.0)
+    );
+    // A press on the thumb off its center while a drag lasts (its release lost) takes it as a
+    // press of its own: the next move follows the pointer less that offset. Fault caught: the
+    // offset of the drag before kept, the thumb jumping.
+    let far = look.slider_thumb as f32 / 2.0 + 20.0;
+    let _ = slider.event(Event::Down((far, 1.0), NONE), rect, &look, &spec, 50.0);
+    assert!(slider.is_dragging());
+    let thumb = look.slider_thumb as f32 / 2.0 + 20.0 + off;
+    let _ = slider.event(Event::Down((thumb, 1.0), NONE), rect, &look, &spec, 20.0);
+    assert_eq!(
+        slider.event(
+            Event::Move((thumb + 10.0, 1.0), NONE),
+            rect,
+            &look,
+            &spec,
+            20.0
+        ),
+        Intent::Changed(30.0),
+        "taken where it is held"
+    );
+    let (text, numbers) = (text(1.0), NumberSpec::new(1.0, 0).within(0.0, 100.0));
+    let mut field = NumberField::new(30.0);
+    let intents = play_number(
+        &mut field,
+        &[
+            Event::Down((40.0, 20.0), NONE),
+            Event::Move((80.0, 20.0), NONE),
+            super::pointer_gone(NONE),
+        ],
+        &numbers,
+        &look,
+        &text,
+    );
+    assert_ne!(intents.last(), Some(&Intent::Changed(0.0)), "{intents:?}");
+    assert_ne!(field.value(), 0.0);
+}
+
 /// A slider no wider than its thumb has no way to travel: a press, a drag and a release keep
 /// the value it holds. Red if the travel is bounded to one pixel one way and to none the other
 /// (the value jumped to an end at the least drag).
@@ -1465,9 +1694,10 @@ fn a_slider_no_wider_than_its_thumb_keeps_its_value() {
             Intent::None,
             "{width}"
         );
+        // Let go where it began: the value shown, nothing committed.
         assert_eq!(
             slider.event(Event::Up((-500.0, 1.0), NONE), rect, &look, &spec, 40.0),
-            Intent::Committed(40.0),
+            Intent::Changed(40.0),
             "{width}"
         );
     }

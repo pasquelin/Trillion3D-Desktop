@@ -4,13 +4,14 @@
 //! served at each image of the main track, that hands each service to the test and keeps the
 //! registry of commands its preparation was lent.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::test_support::TestFolder;
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, Nanos};
 use t3dd_command::{CallRequest, CallSource, CallTicket, Grants, Registry};
+use t3dd_engine::test_support::launch_arguments;
 use t3dd_engine::{Engine, EngineBuilder, error_text};
 use t3dd_module::{
     BuildMark, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, PrepareContext,
@@ -117,49 +118,19 @@ pub const fn present(module: &'static Served) -> PresentModule {
 /// The directory of the engine of the tests: no module beyond those present.
 static DIRECTORY: [KnownModule; 0] = [];
 
-/// Numbers the folders of the tests of a process apart.
-static FOLDERS: AtomicU64 = AtomicU64::new(0);
-
 /// The folder of a test, removed at its end, failed or not.
-pub struct Folder(PathBuf);
+pub struct Folder(TestFolder);
 
 impl Folder {
     /// A folder of its own.
     pub fn new() -> Self {
-        Self(std::env::temp_dir().join(format!(
-            "t3dd-p1-simulation-{}-{}",
-            std::process::id(),
-            FOLDERS.fetch_add(1, Ordering::Relaxed)
-        )))
+        Self(TestFolder::new("t3dd-p1-simulation"))
     }
 
     /// The arguments of a launch on the project of the example, the folders of the user in this
     /// folder, then `more`.
     fn arguments(&self, more: &[&str]) -> Vec<String> {
-        let mut arguments = vec![
-            String::from("--project"),
-            env!("CARGO_MANIFEST_DIR").to_owned(),
-        ];
-        for (fact, name) in [
-            ("os.user_config_dir", "config"),
-            ("os.user_data_dir", "data"),
-            ("os.user_cache_dir", "cache"),
-        ] {
-            let folder = self.0.join(name);
-            if let Err(error) = std::fs::create_dir_all(&folder) {
-                panic!("the folder of a test is made: {error}");
-            }
-            let quoted = serde_json::Value::from(folder.display().to_string());
-            arguments.push(format!("--fact={fact}={quoted}"));
-        }
-        arguments.extend(more.iter().map(|argument| (*argument).to_owned()));
-        arguments
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.0);
+        launch_arguments(self.0.path(), Path::new(env!("CARGO_MANIFEST_DIR")), more)
     }
 }
 

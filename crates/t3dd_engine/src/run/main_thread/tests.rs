@@ -7,6 +7,7 @@ use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::thread::ThreadId;
 
+use t3dd_base::test_support::TestFolder;
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule};
 use t3dd_command::Registry;
 use t3dd_module::{
@@ -18,7 +19,7 @@ use t3dd_tasks::{AttachedRole, DedicatedRole, SchedulerHandle, ThreadKind};
 
 use super::{CONDUCTOR_THREAD, ExitCause, ExitReport};
 use crate::engine_commands::StopAsk;
-use crate::run::tests::{RemovedFolder, launch_in};
+use crate::run::tests::launch_in;
 use crate::run::{Engine, EngineBuilder, EngineSide};
 use crate::service_only::test_host::ONE_AT_A_TIME;
 
@@ -351,7 +352,7 @@ fn started(
     name: &str,
     profile: HostProfile,
     present: &'static [&'static PresentModule],
-) -> (Engine, RemovedFolder) {
+) -> (Engine, TestFolder) {
     started_with(name, profile, present, &[])
 }
 
@@ -361,10 +362,9 @@ fn started_with(
     profile: HostProfile,
     present: &'static [&'static PresentModule],
     more: &[&str],
-) -> (Engine, RemovedFolder) {
-    let folder = std::env::temp_dir().join(format!("t3dd-main-{name}-{}", std::process::id()));
-    let removed = RemovedFolder(folder.clone());
-    let mut launch = launch_in(&folder, None);
+) -> (Engine, TestFolder) {
+    let folder = TestFolder::new(&format!("t3dd-main-{name}"));
+    let mut launch = launch_in(folder.path(), None);
     launch
         .arguments
         .extend(more.iter().map(|argument| (*argument).to_owned()));
@@ -373,7 +373,7 @@ fn started_with(
         .modules(present, &DIRECTORY, BuildMark(""))
         .start()
         .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)));
-    (started, removed)
+    (started, folder)
 }
 
 /// Whether the body of the thread of the conductor of `engine`, which runs away from the main
@@ -387,7 +387,7 @@ fn body_ended(engine: &Engine) -> bool {
 
 /// Starts an engine with the module `window` whose loop leaves as `leaving` says, and runs it:
 /// the engine, its run, and the folder of the test.
-fn ran(name: &str, leaving: Leaving) -> (Engine, Result<ExitReport, EngineError>, RemovedFolder) {
+fn ran(name: &str, leaving: Leaving) -> (Engine, Result<ExitReport, EngineError>, TestFolder) {
     PROBE.ready(leaving);
     let (mut engine, folder) = started(name, HostProfile::Development, &WITH_WINDOW);
     assert!(!body_ended(&engine), "{name}: the conductor runs");

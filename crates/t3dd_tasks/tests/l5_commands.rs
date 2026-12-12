@@ -9,6 +9,7 @@ mod l5_events;
 mod l5_graphs;
 mod poll;
 mod probe_nudge;
+mod wait;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -33,12 +34,13 @@ use t3dd_topology::{
 };
 
 use l5_calls::result;
-use l5_common::bound::{LIMIT, within};
+use l5_common::bound::within;
 use l5_common::{one_level, registry, start};
 use l5_events::payloads;
 use l5_graphs::{install, participant, run_once, run_to_end, slot};
 use t3dd_collections::name_head;
 use t3dd_tasks::test_support::test_config;
+use wait::until;
 
 /// Makes `request` as a person granted every class, without the scope `admin`: a command
 /// of reading declared `admin` by mistake is refused here; the envelope, at once.
@@ -58,11 +60,6 @@ fn given(description: TopologyDescription) -> CpuTopology {
 /// asks; the envelope, at once.
 fn call_admin(registry: &Registry, request: CallRequest<'_>) -> Box<Envelope> {
     call_now(registry, &mut source(true), request)
-}
-
-/// Waits until `done`, at most `LIMIT` (`poll`): whether it came.
-fn until(done: impl FnMut() -> bool) -> bool {
-    poll::until_within(LIMIT, done)
 }
 
 /// The shared nudge (`probe_nudge`), waiting under the bound of this file.
@@ -1237,7 +1234,7 @@ impl ExclusiveTask for Held {
         let hold = &self.0;
         if hold.armed.swap(false, Ordering::AcqRel) {
             hold.held.store(true, Ordering::Release);
-            // Let go by the test, or at `LIMIT`: the test then fails on its own.
+            // Let go by the test, or at `TEST_WAIT_LIMIT`: the test then fails on its own.
             until(|| hold.released.load(Ordering::Acquire));
         }
         std::thread::sleep(NODE_TAKES);

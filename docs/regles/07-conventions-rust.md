@@ -194,8 +194,17 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   sous le profil `bridge-alloc`, sans assertions ; (4) `t3dd_gpu::test_images::TestImages`, sous
   `cfg(any(test, feature = "test-support"))`, que les essais de `t3dd_gpu_metal` construisent sous
   le même profil (`gpu.md` amendement 39, validé), et avec lui `GpuDevice::watcher_looping` et
-  son champ, qu'attend `TestImages::new` (`gpu.md` amendement 51 (f), validé). Toute autre exception se demande
-  par un amendement qui dit pourquoi les deux barrières ne peuvent pas tenir.
+  son champ, qu'attend `TestImages::new` (`gpu.md` amendement 51 (f), validé) ; (5) une aide de
+  `t3dd_base::test_support`, sous `cfg(any(test, feature = "test-support"))` : la borne d'une
+  attente des essais (`TEST_WAIT_LIMIT`, une constante), parce que le profil `bridge-alloc`, qui
+  éteint les assertions de débogage pour compter les allocations, construit les essais de
+  `t3dd_gpu_metal`, qui y prennent la borne d'une attente (`TEST_WAIT_LIMIT`) ; les essais en
+  version optimisée se jouent par le profil `test-optimized`, qui garde les assertions ; jamais
+  dans le livré, l'option n'étant demandée que par une déclaration de `[dev-dependencies]`
+  (décision du mainteneur du 2026-12-12, par questionnaire : « Oui, comme Unreal » ; `core.md`
+  amendement 69 point 7 ; décision du mainteneur du 2026-12-12, par questionnaire : « Resserrer à
+  la seule durée » et « Corriger la phrase »). Toute autre exception se demande par un amendement qui dit pourquoi les
+  deux barrières ne peuvent pas tenir.
 
 ## Lints et format
 

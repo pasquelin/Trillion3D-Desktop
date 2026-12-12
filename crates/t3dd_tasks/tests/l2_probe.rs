@@ -15,8 +15,9 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
-use l2_common::{LIMIT, one_level, quiet_config, until, within};
+use l2_common::{one_level, quiet_config, until, within};
 use t3dd_base::{NS_PER_MS, NanoDuration};
 use t3dd_tasks::test_support::{WorkerRole, worker_role_of};
 use t3dd_tasks::{
@@ -151,13 +152,13 @@ fn main_thread_class_reread_at_probe_rhythm() {
         let mut main =
             scheduler.attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping)?;
         let started = Instant::now();
-        // Two hundred milliseconds at least, and until a reread came, at most `LIMIT`: on a
-        // loaded machine the first probe may come late.
+        // Two hundred milliseconds at least, and until a reread came, at most `TEST_WAIT_LIMIT`: on
+        // a loaded machine the first probe may come late.
         while started.elapsed() < Duration::from_millis(200)
             || scheduler.throttle_reading().main_thread_rereads == 0
         {
             assert!(
-                started.elapsed() < LIMIT,
+                started.elapsed() < TEST_WAIT_LIMIT,
                 "the main thread never reread its class"
             );
             nudge(&scheduler);
@@ -251,7 +252,7 @@ fn rest_once(scheduler: &Scheduler) -> bool {
 }
 
 /// How long `rest_once` waits for the workers to rest: shorter than the bound of a whole test
-/// (`LIMIT`), so that a test that waits for them fails with its own message.
+/// (`TEST_WAIT_LIMIT`), so that a test that waits for them fails with its own message.
 const REST_LIMIT: Duration = Duration::from_secs(30);
 
 /// `rest_once`, for an `until` that waits for something else: never what it waits for, and
@@ -336,7 +337,7 @@ fn level_remeasure_waits_for_nothing_in_flight() {
 /// waited workers (amendment 42 point 5 (b)) — begin only once the test lets them go, as a
 /// loaded machine keeps a thread off the cores (amendment 53 point 3, amendment 26 point 17): the
 /// start waits for them its bound at most, the stop never. Kept off at most the bound of a step of
-/// a test (`LIMIT`), so that none is left hanging.
+/// a test (`TEST_WAIT_LIMIT`), so that none is left hanging.
 #[derive(Clone, Default)]
 struct KeptOff(Arc<Held>);
 

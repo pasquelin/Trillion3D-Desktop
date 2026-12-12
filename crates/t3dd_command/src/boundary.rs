@@ -3883,9 +3883,10 @@ pub fn source_ended(registry: &Registry, source: SourceId, track: TrackId) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3dd_base::test_support::Outcome;
 
     #[test]
-    fn published_gestures_never_read_torn() -> Result<(), Box<dyn std::error::Error>> {
+    fn published_gestures_never_read_torn() -> Outcome {
         let registry = crate::tests::registry()?;
         let published = PublishedGestures::new();
         let done = core::sync::atomic::AtomicBool::new(false);
@@ -3941,7 +3942,7 @@ mod tests {
         registry: &Registry,
         waiting: &mut VecDeque<Box<Envelope>>,
         body: impl FnOnce(&mut ServicePass<'_>),
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Outcome {
         let limits = PlayLimits::with_rules(crate::tests::STEPS_NONZERO);
         let mut lent = crate::tests::TestWorld::lent(&limits);
         let mut steps = crate::history::NoDocuments;
@@ -3964,7 +3965,7 @@ mod tests {
     }
 
     #[test]
-    fn element_begun_has_a_place_for_its_answer() -> Result<(), Box<dyn std::error::Error>> {
+    fn element_begun_has_a_place_for_its_answer() -> Outcome {
         let registry = least_registry()?;
         let room = registry.global_queue.capacity();
         // The table at its reserve, one place left out: what a reader leaves when it takes

@@ -478,6 +478,7 @@ mod tests {
     use core::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
     use core::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
+    use t3dd_base::test_support::Outcome;
 
     use t3dd_base::Nanos;
     use t3dd_collections::{BoundedQueue, intern};
@@ -489,7 +490,7 @@ mod tests {
     use crate::producer::{InputProducer, ProducerKind};
     use crate::record::{InputKind, NO_WINDOW};
     use crate::ring::{EventTime, ProducerRing};
-    use crate::test_support::{Outcome, threads_only_scheduler};
+    use crate::test_support::threads_only_scheduler;
 
     /// A fault a producer of trial is made with.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]

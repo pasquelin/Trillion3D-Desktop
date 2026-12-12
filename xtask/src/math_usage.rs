@@ -276,7 +276,7 @@ mod tests {
 
     #[test]
     fn lists_the_public_elements() -> Result<()> {
-        let directory = TemporaryDirectory::create("math-usage")?;
+        let directory = TemporaryDirectory::create("math-usage");
         directory.write(
             "lib.rs",
             "pub struct Vec3;\nstruct Hidden;\npub(crate) fn inside() {}\n\
@@ -284,7 +284,7 @@ mod tests {
              impl Clone for Vec3 { fn clone(&self) -> Self { Vec3 } }\n\
              pub mod draw { pub fn sequence() {} }\n\
              #[cfg(test)]\nmod tests { pub fn witness() {} }\n",
-        )?;
+        );
         let elements: Vec<String> = public_elements(directory.path())?.into_iter().collect();
         assert_eq!(elements, ["Vec3", "Vec3::ZERO", "Vec3::dot", "sequence"]);
         Ok(())

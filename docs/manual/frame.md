@@ -449,6 +449,24 @@ two stops asked at nearly the same time, either may be the one served first. The
 once. The answer of the stop waits for room in the queue of answers; the engine does not wait
 for it to be read.
 
+## Following events
+
+A host that runs the frame loop numbers the events of its topics itself, as a host without a
+track does (see `settings-host.md`, "Following what changes"): an event emitted in a lot of
+service of a track (`setting.changed` after a write, a track born) is readable when that lot comes
+back; an event emitted elsewhere — by a step, by the scheduler, by a job that tells its progress,
+by a request for a confirmation — is numbered at the end of the next cycle of the loop, which
+launches no lot for it. The loop is woken for it only when it would otherwise sleep longer than
+`event.sort_interval_us` (a millisecond by default, the same setting in every host) and no lot
+out wakes it on its return: in play, an emitter costs no cycle the loop does not make anyway, and
+a read with `wait_ms` waiting for such an event is answered at the latest when the lot out comes
+back, or at the nearest due of the loop; at rest, within that interval, and an emitter that never
+stops costs the loop about one cycle an interval. What a task the loop plays itself emits (with
+`task.service_workers` at 0) is numbered before the loop sleeps again. What was emitted between two
+runs is numbered as a run starts, what the last cycle of a run emitted as the run ends, and what
+the stop reads at its last look (`engine.stopped_on_panic`) before the host lets its registry go.
+A cycle that emitted nothing pays a read or two for all of this.
+
 ## Looking at it
 
 Every reading is a command of the domain `frame`. They answer at once, on the caller's

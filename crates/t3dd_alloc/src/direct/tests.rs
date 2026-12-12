@@ -1,12 +1,10 @@
-use std::error::Error;
-
 use t3dd_base::MIB;
 
 use super::*;
 use crate::account::declare_account;
 use crate::settings::DirectMinBytes;
 
-type Outcome = Result<(), Box<dyn Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// The page of this machine, read as the engine reads it.
 fn page() -> u32 {

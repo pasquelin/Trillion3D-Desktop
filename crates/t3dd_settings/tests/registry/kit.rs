@@ -2,7 +2,8 @@
 //! of the maths; a list moved to a world without conversion. And a cycle between derived
 //! defaults, refused with its own code.
 
-use t3dd_base::{ColorSpace, HostKind, HostProfile, ModuleName, TrackId};
+use t3dd_base::test_support::TEST_TRACK;
+use t3dd_base::{ColorSpace, HostKind, HostProfile, ModuleName};
 use t3dd_math::{Vec3, Vec4};
 use t3dd_reflect::{
     FieldDesc, NumericRange, Reflect, ReflectError, Reflected, TypeDesc, Unit, ValueKind,
@@ -324,7 +325,7 @@ fn a_setting_per_key_resolves_key_by_key() {
     assert!(write(&mut registry, "kit.level.render", SettingValue::Unsigned(6)).is_err());
     assert!(write(&mut registry, "kit.level.render", SettingValue::Float(1.0)).is_err());
     // A world reads every key of its copy.
-    let mut world = registry.track_born(TrackId::from_raw(0), None, None);
+    let mut world = registry.track_born(TEST_TRACK, None, None);
     let Some(copy) = world.get(&KIT_SET) else {
         panic!("a copy of the kit");
     };
@@ -339,7 +340,7 @@ fn a_setting_per_key_resolves_key_by_key() {
     let Some(mut version) = version else {
         panic!("a change is published");
     };
-    let Some(mut delta) = version.take_delta(PublishTarget::Track(TrackId::from_raw(0))) else {
+    let Some(mut delta) = version.take_delta(PublishTarget::Track(TEST_TRACK)) else {
         panic!("the world has a buffer");
     };
     world.apply_delta(&mut delta);
@@ -502,7 +503,7 @@ fn a_setting_near_by_two_names_is_proposed_once() {
 #[test]
 fn an_optional_color_space_a_project_names_is_written_and_applied() {
     let mut registry = freeze(builder(HostProfile::Development));
-    let mut world = registry.track_born(TrackId::from_raw(0), None, None);
+    let mut world = registry.track_born(TEST_TRACK, None, None);
     let named = |text: &str| ColorSpace::Named(name_key(text)).to_value();
     let studio = named("studio");
     assert!(write(&mut registry, "kit.space", studio.clone()).is_ok());
@@ -512,7 +513,7 @@ fn an_optional_color_space_a_project_names_is_written_and_applied() {
     let Some(mut version) = version else {
         panic!("a version");
     };
-    let Some(mut delta) = version.take_delta(PublishTarget::Track(TrackId::from_raw(0))) else {
+    let Some(mut delta) = version.take_delta(PublishTarget::Track(TEST_TRACK)) else {
         panic!("a buffer for the world");
     };
     // The first buffer (the studio) was never applied: this one carries the stage. Step 1c
@@ -533,7 +534,7 @@ fn an_optional_color_space_a_project_names_is_written_and_applied() {
     let Some(mut version) = version else {
         panic!("a version");
     };
-    let Some(mut delta) = version.take_delta(PublishTarget::Track(TrackId::from_raw(0))) else {
+    let Some(mut delta) = version.take_delta(PublishTarget::Track(TEST_TRACK)) else {
         panic!("a buffer for the world");
     };
     let counted = allocation_counter::measure(|| world.apply_delta(&mut delta));

@@ -289,6 +289,7 @@ impl SameBits for WorldPosition {
 #[cfg(test)]
 mod tests {
     use t3dd_base::NAME_KEY_MAX_BYTES;
+    use t3dd_base::test_support::Outcome;
 
     use super::*;
 
@@ -435,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn every_type_of_one_part_compares_its_part() -> Result<(), Box<dyn std::error::Error>> {
+    fn every_type_of_one_part_compares_its_part() -> Outcome {
         use crate::identity::{
             Authority, CellKey64, CellKey128, Name, Predicted, ReplicationGroup, StableIdentity,
         };

@@ -15,6 +15,7 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::ThreadId;
 use std::time::Instant;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_tasks::test_support::exclusive_node;
 
 use t3dd_base::{ModuleName, NameKey, Nanos, Rate, TickIndex, TrackId};
@@ -36,22 +37,15 @@ use t3dd_tasks::{
     Scheduler, SchedulerConfig, TaskContext, TaskFault,
 };
 
-/// The bound of time of a test.
-pub const LIMIT: Duration = Duration::from_secs(120);
-
-/// The bound of a wait inside a test: shorter than `LIMIT`, so that its message is the one
-/// seen.
-pub const INNER_LIMIT: Duration = Duration::from_secs(60);
-
 /// How often `wait_for` looks at its state: it sleeps between two looks, so that it leaves
 /// the cores to the workers of the tests that run in real time.
 const LOOK: Duration = Duration::from_micros(200);
 
-/// Waits until `done`, failing with `what` past `INNER_LIMIT`: a test waits for a state,
+/// Waits until `done`, failing with `what` past `TEST_WAIT_LIMIT`: a test waits for a state,
 /// never for a fixed time.
 pub fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     assert!(
-        t3dd_base::test_support::until_within(INNER_LIMIT, LOOK, &mut done),
+        t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, LOOK, &mut done),
         "never came: {what}"
     );
 }
@@ -86,7 +80,7 @@ impl Drop for Lift<'_> {
 /// held by a test that fails still ends, and the test with its own message.
 pub fn hold_while(flag: &AtomicBool) {
     let held = Instant::now();
-    while flag.load(Ordering::Acquire) && held.elapsed() < INNER_LIMIT / 2 {
+    while flag.load(Ordering::Acquire) && held.elapsed() < TEST_WAIT_LIMIT / 2 {
         std::thread::yield_now();
     }
 }
@@ -106,7 +100,8 @@ pub const IMAGE_60: u64 = 16_666_667;
 /// other of the program beside it, for their load on the cores not to make its lots late.
 static REAL_TIME: RwLock<()> = RwLock::new(());
 
-/// Runs `body` on a thread of its own, and fails if it does not end within `LIMIT`.
+/// Runs `body` on a thread of its own, and fails if it does not end within the bound of a test
+/// (`t3dd_base::test_support::TEST_RUN_LIMIT`).
 pub fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
     within_as(false, body)
 }
@@ -117,9 +112,10 @@ pub fn within_alone<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static
     within_as(true, body)
 }
 
-/// Runs `body` on a thread of its own, alone or beside the others, within `LIMIT`.
+/// Runs `body` on a thread of its own, alone or beside the others, within the bound of a test
+/// (`t3dd_base::test_support::TEST_RUN_LIMIT`).
 fn within_as<T: Send + 'static>(alone: bool, body: impl FnOnce() -> T + Send + 'static) -> T {
-    t3dd_base::test_support::within_limit(LIMIT, move || {
+    t3dd_base::test_support::within_limit(move || {
         if alone {
             let _alone = REAL_TIME.write().unwrap_or_else(PoisonError::into_inner);
             body()
@@ -813,15 +809,13 @@ impl Rig {
         source: &mut dyn t3dd_frame::conductor::ServiceSource,
         now: Nanos,
     ) {
-        let started = Instant::now();
-        loop {
-            cycle_with(&mut self.conductor, &self.scheduler, source, now);
-            if self.conductor.in_flight() == 0 {
-                return;
-            }
-            std::thread::yield_now();
-            assert!(started.elapsed() < INNER_LIMIT, "the lots never came back");
-        }
+        // A cycle at each look, the thread yielded between two (a pause of nothing).
+        let back =
+            t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                cycle_with(&mut self.conductor, &self.scheduler, source, now);
+                self.conductor.in_flight() == 0
+            });
+        assert!(back, "the lots never came back");
     }
 
     /// Adds the output stage `stage` under `name`, with the graph of its image, which the
@@ -951,18 +945,14 @@ pub fn images_made(rig: &Rig, output: OutputId) -> u64 {
 /// Cycles at `now` until every lot and image is back but a held image of `held`: what `now`
 /// makes due is played, and taken back.
 pub fn settle_but_held(rig: &mut Rig, now: Nanos, held: OutputId, held_images: &ImageProbe) {
-    let started = Instant::now();
-    rig.cycle(now);
-    loop {
+    // A cycle at each look, the thread yielded between two (a pause of nothing).
+    let back = t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+        rig.cycle(now);
         let made = images_made(rig, held);
         let out = made.saturating_sub(held_images.done.load(Ordering::Acquire));
-        if rig.conductor.in_flight() as u64 <= out {
-            return;
-        }
-        assert!(started.elapsed() < INNER_LIMIT, "lots never back");
-        std::thread::yield_now();
-        rig.cycle(now);
-    }
+        rig.conductor.in_flight() as u64 <= out
+    });
+    assert!(back, "lots never back");
 }
 
 /// A hook that holds its track at home while `holding`, waiting on `wake_on`, then plays

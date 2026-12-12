@@ -3,11 +3,12 @@
 
 use core::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use t3dd_base::test_support::TEST_RUN_LIMIT;
 
 use t3dd_tasks::test_support::{WorkerRole, current_worker_role};
 use t3dd_tasks::{Band, Scheduler, TaskError, TaskHandle, TaskTraits};
 
-use crate::l4_common::{LIMIT, until};
+use crate::l4_common::until;
 
 /// The family whose worker runs the calling thread: `frame`, `service`, or `other` (a thread
 /// of the test, attached, or a waited worker).
@@ -34,7 +35,7 @@ pub fn hold(
         band,
         TaskTraits::default(),
         release,
-        LIMIT,
+        TEST_RUN_LIMIT,
         |done| until(done),
     )
 }

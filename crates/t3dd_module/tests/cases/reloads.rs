@@ -6,6 +6,7 @@
 //! shows it.
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use t3dd_base::test_support::Outcome;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
@@ -23,7 +24,7 @@ use t3dd_settings::{
 };
 
 use super::common::{
-    KeptOpener, Outcome, TRACK, ask, closed, commands, installed, launched, present, scheduler,
+    KeptOpener, TRACK, ask, closed, commands, installed, launched, present, scheduler,
     serve_until_with, serve_with, settings_lot, settings_service, until, write_setting,
 };
 

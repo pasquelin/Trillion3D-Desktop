@@ -5,9 +5,10 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    Latch, Outcome, TRACK, ask, behind, closed, commands, launched, present, scheduler, serve_with,
+    Latch, TRACK, ask, behind, closed, commands, launched, present, scheduler, serve_with,
     settings_service, write_setting,
 };
 use super::settings::{TunedSettings, WRITTEN_WIDTH};

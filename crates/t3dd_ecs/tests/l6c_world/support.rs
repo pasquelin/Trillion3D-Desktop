@@ -20,8 +20,7 @@ use t3dd_ecs::{
 };
 use t3dd_reflect::{Reflect, TypeDesc};
 
-/// The result of a test that may fail on an error of the world.
-pub type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// A speed, written by the author: what the fingerprint of the content reads.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Component)]
@@ -765,15 +764,12 @@ pub const LISTENER: &str = "test.reload.listener";
 /// A world of the modules `first` then `second` peopled with `count` members, a heat and a link
 /// on some of them, the two resources placed, an event of each type ranged and a reader of the
 /// pongs.
-pub fn peopled(count: u32) -> Result<(World, Vec<EntityHandle>), Box<dyn std::error::Error>> {
+pub fn peopled(count: u32) -> Outcome<(World, Vec<EntityHandle>)> {
     peopled_of(&IN_ORDER, count)
 }
 
 /// A world of the types of `modules`, peopled as `peopled` does.
-pub fn peopled_of(
-    modules: &Modules<'_>,
-    count: u32,
-) -> Result<(World, Vec<EntityHandle>), Box<dyn std::error::Error>> {
+pub fn peopled_of(modules: &Modules<'_>, count: u32) -> Outcome<(World, Vec<EntityHandle>)> {
     let mut world = world_of(modules)?;
     let mut made = Vec::with_capacity(usize::try_from(count)?);
     for rank in 0..count {
@@ -968,9 +964,7 @@ pub struct Followed {
 
 /// The moves of `give_each` on a second member after a first made them, `between` done on the
 /// world between the two.
-pub fn edges_followed(
-    between: impl FnOnce(&mut World) -> Result<(), Box<dyn std::error::Error>>,
-) -> Result<Followed, Box<dyn std::error::Error>> {
+pub fn edges_followed(between: impl FnOnce(&mut World) -> Outcome) -> Outcome<Followed> {
     let mut world = world()?;
     // Two members of the same types (ranks 1 and 13: a speed, a weight and a lamp).
     let (one, two) = (

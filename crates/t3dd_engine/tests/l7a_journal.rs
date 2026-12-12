@@ -37,7 +37,7 @@ fn wait_in_history(record: RecordAtRest, state: &HostState, what: &str) {
 fn a_record_wakes_the_loop_asleep_and_is_drained_off_its_lots() {
     let _alone = alone();
     let project = Project::new(None);
-    let file = project.root.join("journal.log");
+    let file = project.root().join("journal.log");
     let journal = format!("journal.file={}", text(&file));
     let host = project.launch(
         &[
@@ -117,7 +117,7 @@ fn a_drain_refused_at_rest_is_posted_again() {
     let project = Project::new(Some(
         "format = \"t3dd.settings.v1\"\n[values]\n\"task.fixed_task_slots.per_participant\" = 1\n\"task.fixed_task_slots.least\" = 64\n",
     ));
-    let file = project.root.join("journal.log");
+    let file = project.root().join("journal.log");
     let journal = format!("journal.file={}", text(&file));
     let host = project.launch(
         &[

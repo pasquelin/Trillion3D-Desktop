@@ -597,10 +597,8 @@ impl Drop for CpuInterpolation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::step::tests::Outcome;
-
-    /// The track of the tests.
-    const TRACK: TrackId = TrackId::from_raw(0);
+    use t3dd_base::test_support::Outcome;
+    use t3dd_base::test_support::TEST_TRACK;
 
     /// The length of a step of the tests, in nanoseconds.
     const STEP_NS: u64 = 1_000;
@@ -627,7 +625,7 @@ mod tests {
         for record in records {
             lane.push(record);
         }
-        let mut slot = FrameSlot::new(TRACK, 4);
+        let mut slot = FrameSlot::new(TEST_TRACK, 4);
         slot.restart(TickIndex(tick));
         slot.publication_mut().sets_mut().exchange(&mut lane);
         let clock = SimClock {
@@ -663,7 +661,7 @@ mod tests {
     ) -> Outcome<(CpuInterpolation, FrameBuffer<InterpolatedTransform>)> {
         let account = t3dd_alloc::declare_account(name)?;
         Ok((
-            CpuInterpolation::new(TRACK, account, 8, 4),
+            CpuInterpolation::new(TEST_TRACK, account, 8, 4),
             FrameBuffer::new(account, 8),
         ))
     }
