@@ -23,6 +23,7 @@ use crate::commands::forms::{
 use crate::commands::observe::{Aim, key_named};
 use crate::commands::service::SettingsService;
 use crate::commands::session::{facts_of, session_keys};
+use crate::commands::set::ProfileTableUse;
 use crate::decl::{Selects, Source, TakesEffect, Writer};
 use crate::fact::FactValue;
 use crate::file::{FileEdit, FileSection};
@@ -740,36 +741,21 @@ fn profile_file<'r>(
     Ok((FileLayer::ProjectProfiles, path, held))
 }
 
-/// What a call does with the tables of a profile, for the lines of its dry run
-/// (`docs/design/reglages.md`, amendment 48).
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum ProfileTableUse<'a> {
-    /// `setting.profile.create`: a new table, in the file given, or the default file of
-    /// profiles; none for a profile that exists.
-    Create(Option<&'a str>),
-    /// `setting.profile.set`: the table the reader keeps, or, for a profile of the engine, a
-    /// new table in the project, in the file given or the default one; none for a profile
-    /// unknown.
-    Set(Option<&'a str>),
-    /// `setting.profile.clear`: the table the reader keeps.
-    Clear,
-    /// `setting.profile.remove`: every table of every file of the project that writes it.
-    Remove,
-}
-
 /// The lines of the plan of a write of a profile that name its tables (`docs/design/reglages.md`,
 /// amendment 48), as `used` says: the file and the line of each table, or the new table a write
-/// makes, under the name of the group of its selector. None when the call is refused (a profile
-/// unknown, or one created that exists): its answer says why.
+/// makes, under the name of the group of its selector, in `file` or the default file of
+/// profiles. None when the call is refused, by the checks of the call (a profile unknown, one
+/// created that exists, one in use, a writing kept inline): its answer says why.
 pub(crate) fn profile_table_lines(
     registry: &SettingsRegistry,
     (selector, profile): (&str, &str),
-    used: ProfileTableUse<'_>,
+    (used, file): (ProfileTableUse, Option<&str>),
 ) -> Vec<String> {
-    let Ok((key, selects, name)) = selector_named(registry, selector, profile) else {
+    let Ok((key, _, name)) = selector_named(registry, selector, profile) else {
         return Vec::new();
     };
     let table = |def: &ProfileDef, snapshot: &SourceSnapshot| {
+        editable_in_place(def).ok()?;
         crate::commands::files::path_of(snapshot).map(|path| {
             format!(
                 "{path}, line {}: the table of the profile {}",
@@ -792,17 +778,24 @@ pub(crate) fn profile_table_lines(
             });
             return writings
                 .into_iter()
-                .filter_map(|(_, snapshot, def)| table(def, snapshot))
+                .filter_map(|(_, snapshot, def)| {
+                    let path = crate::commands::files::path_of(snapshot)?;
+                    Some(format!(
+                        "{path}, line {}: the table of the profile {}",
+                        def.at.line,
+                        name.as_str()
+                    ))
+                })
                 .collect();
         }
-        ProfileTableUse::Create(file) => {
+        ProfileTableUse::Create => {
             // Refused: it exists.
             if profile_def(registry, key, name).is_some() {
                 return Vec::new();
             }
             file
         }
-        ProfileTableUse::Set(file) => match profile_def(registry, key, name) {
+        ProfileTableUse::Set => match profile_def(registry, key, name) {
             // Refused: no such profile.
             None => return Vec::new(),
             Some((def, layer, snapshot)) if layer != FileLayer::EngineProfiles => {
@@ -823,7 +816,7 @@ pub(crate) fn profile_table_lines(
     let Ok((_, path, _)) = profile_file(registry, selector, new_in) else {
         return Vec::new();
     };
-    let (Selects::Group(group) | Selects::Free(group)) = selects;
+    let group = crate::file::new_profile_table_key(registry.decl_index(), key);
     vec![format!(
         "{path}: a new table [profiles.{group}.{}]",
         name.as_str()
@@ -955,10 +948,8 @@ pub(crate) fn profile_set(
         let (layer, path, held) = profile_file(registry, &args.selector, args.file.as_deref())?;
         (layer, path, held.cloned())
     } else {
-        let path = crate::commands::files::path_of(snapshot).ok_or_else(|| {
-            crate::commands::observe::unknown_profile(args.selector.as_str(), args.profile.as_str())
-        })?;
-        (layer, path, Some(snapshot.clone()))
+        editable_in_place(def)?;
+        (layer, written_path(snapshot)?, Some(snapshot.clone()))
     };
     // A profile of the engine is replaced whole: the profile of the project takes every value
     // of it first, then those of the call.
@@ -1028,9 +1019,30 @@ fn editable_profile<'r>(
     let (def, layer, snapshot) = profile_def(registry, selector, profile)
         .filter(|(_, layer, _)| *layer != FileLayer::EngineProfiles)
         .ok_or_else(|| crate::commands::observe::unknown_profile(names.0, names.1))?;
-    let path = crate::commands::files::path_of(snapshot)
-        .ok_or_else(|| crate::commands::observe::unknown_profile(names.0, names.1))?;
-    Ok((def, layer, snapshot, path))
+    Ok((def, layer, snapshot, written_path(snapshot)?))
+}
+
+/// The path of a file of the author the registry holds. One it read always has its path: a
+/// snapshot without one is a fault of the registry, said as such, never as a profile unknown.
+fn written_path(snapshot: &SourceSnapshot) -> Result<t3dd_command::StoragePath, CommandError> {
+    crate::commands::files::path_of(snapshot).ok_or_else(|| {
+        failure(
+            t3dd_command::codes::INTERNAL,
+            String::from("a file of profiles the registry holds has no path"),
+        )
+    })
+}
+
+/// Refuses an edit of a profile whose writing the reader keeps is written inline: it reads, but
+/// an edit keeps a table. The call and its dry run refuse it alike, before any file is read
+/// (`docs/design/reglages.md`, amendment 48).
+fn editable_in_place(def: &ProfileDef) -> Result<(), CommandError> {
+    match &def.inline {
+        Some(inline) => Err(crate::commands::answer::settings_file_error(
+            &crate::file::written_inline(&inline.section, &inline.part),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// `setting.profile.clear`: values removed from a profile of the project.
@@ -1042,6 +1054,7 @@ pub(crate) fn profile_clear(
     let (selector, _, profile) = selector_named(registry, &args.selector, &args.profile)?;
     let (def, layer, snapshot, path) =
         editable_profile(registry, selector, profile, (&args.selector, &args.profile))?;
+    editable_in_place(def)?;
     let mut keys = Vec::new();
     for name in &args.names {
         keys.push(key_named(registry, name)?);
@@ -1183,9 +1196,7 @@ pub(crate) fn profile_remove(
             continue;
         }
         last = Some(snapshot);
-        let path = crate::commands::files::path_of(snapshot).ok_or_else(|| {
-            crate::commands::observe::unknown_profile(&args.selector, &args.profile)
-        })?;
+        let path = written_path(snapshot)?;
         let change = vec![FileEdit::RemoveProfile {
             selector,
             name: profile,

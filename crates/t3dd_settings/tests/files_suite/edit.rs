@@ -843,3 +843,31 @@ theirs = "2"
     assert!(!edited.contains("merge_conflict"), "{edited}");
     assert!(!edited.contains("high"), "{edited}");
 }
+
+/// A profile written as an array of tables is refused by an edit, and the refusal says an array
+/// of tables, not a table inline (`docs/design/reglages.md`, amendment 48, conformity). Fault
+/// seen failing: the message of an inline table.
+#[test]
+fn an_array_of_tables_is_named_in_the_refusal() {
+    let index = index();
+    let text = "format = \"t3dd.settings.v1\"\n\n[[profiles.shadow_budget.small]]\n\"shadow.cascades\" = 2\n";
+    let refused = edit_settings_file(
+        text,
+        &[FileEdit::Set {
+            section: FileSection::Profile {
+                selector: setting_key(&index, "render.shadow_level"),
+                name: name_key("small"),
+            },
+            key: setting_key(&index, "shadow.cascades"),
+            value: EntryValue::Value(SettingValue::Unsigned(3)),
+        }],
+        &index,
+    )
+    .map_err(|error| error.to_string());
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|message| message.contains("written as an array of tables")),
+        "{refused:?}"
+    );
+}

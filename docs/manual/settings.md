@@ -113,8 +113,8 @@ whichever form it uses, and keep its comments; a new profile is written under th
 group. If a file holds the same profile twice, only the one written first counts, whether it
 is a header, dotted keys under `[profiles]` or an inline table (`setting.profile.check` reports
 the other as `setting.profile_exists`): the commands write in that first one and never in the
-one ignored. A profile whose first writing is an inline table is not edited: the command says
-so and asks for a table. A dry run names the table it would write, or every table it would
+one ignored. A profile whose first writing is an inline table is not edited: the command and
+its dry run say so at once and ask for a table. A dry run names the table it would write, or every table it would
 remove: its file and line, or the new table; a call that is refused names none.
 
 The same rule holds when a profile is written in two files of the project: `settings/project.toml`

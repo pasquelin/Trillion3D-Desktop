@@ -30,7 +30,7 @@ use crate::index::{DeclIndex, Lookup, SettingKey};
 use crate::own::{LIST_ITEMS_MOST, RegistrySettings};
 use crate::source::{
     ConditionTest, EntryValue, FileCondition, FileEntry, FileError, FileLayer, FileLimit,
-    FileOrigin, KeptEntry, ParsedSettingsFile, ProfileDef,
+    FileOrigin, InlineWriting, KeptEntry, ParsedSettingsFile, ProfileDef,
 };
 use crate::value::SettingValue;
 
@@ -414,8 +414,13 @@ impl AuthorReading<'_, '_> {
     }
 
     /// The selector a table `[profiles.<selector>]` names ([`selector_of_table`]).
-    fn selector(&mut self, name: &str, span: TextSpan) -> Option<SettingKey> {
-        let found = selector_of_table(self.values.index(), name);
+    fn selector(
+        &mut self,
+        by_group: &SelectorsByGroup,
+        name: &str,
+        span: TextSpan,
+    ) -> Option<SettingKey> {
+        let found = selector_of_table(self.values.index(), by_group, name);
         if found.is_none() {
             self.error(
                 codes::UNKNOWN,
@@ -432,12 +437,13 @@ impl AuthorReading<'_, '_> {
             self.error(codes::FILE_INVALID, node.span(), "`profiles` is a table");
             return;
         };
+        let by_group = SelectorsByGroup::of(self.values.index());
         for (selector_name, item) in selectors.iter() {
             let Some(by_name) = Node::of(item) else {
                 continue;
             };
             let span = key_place(selectors, selector_name, by_name.span());
-            let Some(selector) = self.selector(selector_name, span) else {
+            let Some(selector) = self.selector(&by_group, selector_name, span) else {
                 continue;
             };
             let Some(profiles) = table_like(by_name) else {
@@ -478,6 +484,21 @@ impl AuthorReading<'_, '_> {
                     &mut values,
                     &mut parsed.kept,
                 );
+                // The first table on the way written inline, as an edit finds it.
+                let inline = [
+                    (node, PROFILES),
+                    (by_name, selector_name),
+                    (profile, profile_name),
+                ]
+                .iter()
+                .position(|(node, _)| matches!(node, Node::Value(_)))
+                .map(|rank| {
+                    let parts = [PROFILES, selector_name, profile_name];
+                    InlineWriting {
+                        section: Box::from(parts[..=rank].join(".")),
+                        part: Box::from(parts[rank]),
+                    }
+                });
                 parsed.profiles.push(ProfileDef {
                     selector,
                     name,
@@ -485,6 +506,7 @@ impl AuthorReading<'_, '_> {
                     after,
                     values,
                     at: self.lines.at(span),
+                    inline,
                 });
             }
         }
@@ -820,18 +842,44 @@ pub fn parse_settings_file(
     parsed
 }
 
+/// The selectors, by the group or the free profile each selects: made once for a file read or
+/// edited, never searched among every setting for each table (DEC-080).
+struct SelectorsByGroup(Vec<(&'static str, SettingKey)>);
+
+impl SelectorsByGroup {
+    /// The selectors of `index`, in the order of their keys.
+    fn of(index: &DeclIndex) -> Self {
+        Self(
+            (0..index.len())
+                .filter_map(|at| u32::try_from(at).ok().map(SettingKey))
+                .filter_map(|key| selected_name(index, key).map(|group| (group, key)))
+                .collect(),
+        )
+    }
+
+    /// The first selector of the group or free profile `name`.
+    fn get(&self, name: &str) -> Option<SettingKey> {
+        self.0
+            .iter()
+            .find(|(group, _)| *group == name)
+            .map(|(_, key)| *key)
+    }
+}
+
 /// The selector the key of a table `[profiles.<key>]` names: a setting that selects, by its
 /// name (or a former one), or by the group or the free profile it selects. The reader and the
 /// edit resolve it alike (`docs/design/reglages.md`, amendment 48).
-fn selector_of_table(index: &DeclIndex, name: &str) -> Option<SettingKey> {
+fn selector_of_table(
+    index: &DeclIndex,
+    by_group: &SelectorsByGroup,
+    name: &str,
+) -> Option<SettingKey> {
     if let Lookup::Found { key, .. } = index.lookup(name)
         && index.decl(key).is_some_and(|decl| decl.selects.is_some())
     {
         return Some(key);
     }
-    (0..index.len())
-        .filter_map(|at| u32::try_from(at).ok().map(SettingKey))
-        .find(|key| selected_name(index, *key) == Some(name))
+    by_group.get(name)
 }
 
 /// The group or the free profile the selector `key` selects: the key a new table of its
@@ -873,9 +921,33 @@ fn selector_names(index: &DeclIndex, selector: SettingKey) -> impl Iterator<Item
 
 /// Whether the key `key` of a table `[profiles.<key>]` names `selector`: one of its names, which
 /// resolves to it as the reader resolves it.
-fn names_selector(index: &DeclIndex, selector: SettingKey, key: &str) -> bool {
+fn names_selector(
+    index: &DeclIndex,
+    by_group: &SelectorsByGroup,
+    selector: SettingKey,
+    key: &str,
+) -> bool {
     selector_names(index, selector).any(|named| named == key)
-        && selector_of_table(index, key) == Some(selector)
+        && selector_of_table(index, by_group, key) == Some(selector)
+}
+
+/// The key a new table of the profiles of `selector` is written under: the name of its group
+/// (or free profile), the form the design shows, when it names `selector` back; the name of the
+/// setting otherwise, which always does (`docs/design/reglages.md`, amendment 48).
+fn new_table_key<'i>(
+    index: &'i DeclIndex,
+    by_group: &SelectorsByGroup,
+    selector: SettingKey,
+) -> &'i str {
+    selected_name(index, selector)
+        .filter(|group| names_selector(index, by_group, selector, group))
+        .unwrap_or_else(|| index.name(selector))
+}
+
+/// The key a new table of the profiles of `selector` is written under ([`new_table_key`]), for
+/// the dry run of a command, which reads no file.
+pub(crate) fn new_profile_table_key(index: &DeclIndex, selector: SettingKey) -> &str {
+    new_table_key(index, &SelectorsByGroup::of(index), selector)
 }
 
 /// The key of the table `[profiles.<key>]` of the text as read that holds the writing of the
@@ -883,7 +955,7 @@ fn names_selector(index: &DeclIndex, selector: SettingKey, key: &str) -> bool {
 /// (`profile_place`); the others it says `setting.profile_exists`.
 fn kept_writing(
     root: &Table,
-    index: &DeclIndex,
+    (index, by_group): (&DeclIndex, &SelectorsByGroup),
     selector: SettingKey,
     name: NameKey,
 ) -> Option<String> {
@@ -891,7 +963,7 @@ fn kept_writing(
     selectors
         .iter()
         // Only a name the selector can have is resolved.
-        .filter(|(key, _)| names_selector(index, selector, key))
+        .filter(|(key, _)| names_selector(index, by_group, selector, key))
         .filter_map(|(key, item)| {
             let profiles = table_like(Node::of(item)?)?;
             let profile = Node::of(profiles.get(name.as_str())?)?;
@@ -904,34 +976,30 @@ fn kept_writing(
         .map(|(_, key)| String::from(key))
 }
 
-/// A profile an edit names, found once for the whole edit.
-struct FoundProfile {
-    selector: SettingKey,
-    name: NameKey,
-    /// The path of the table the edits write in: the writing the reader keeps, or a new table
-    /// under the name of the group.
-    path: [String; 3],
-    /// Whether its path was checked for an inline table: once, by the first change that
-    /// writes in it.
-    checked: bool,
-}
-
-/// The tables of the profiles an edit names, found once for the whole edit on the text as read
-/// (`docs/design/reglages.md`, amendment 48): never one search per value written.
+/// The tables the profiles an edit writes in are held in, found once for the whole edit on the
+/// text as read (`docs/design/reglages.md`, amendment 48): never one search per value written.
 struct ProfileTables {
-    found: Vec<FoundProfile>,
+    /// The key of the table of the writing the reader keeps, for each profile the text holds;
+    /// a profile it does not hold gets a new table ([`new_table_key`]).
+    kept: Vec<(SettingKey, NameKey, String)>,
+    /// The selectors by group, made once for the edit.
+    by_group: SelectorsByGroup,
 }
 
 impl ProfileTables {
     /// Finds the tables of the profiles `edits` write in, in `root`, the text as read; refuses
-    /// at once, before any change, a profile the text holds in an inline table. A removal needs
-    /// none: it removes under every name of the selector.
+    /// at once, before any change, a profile on whose way the text writes a table inline or an
+    /// array of tables. A removal needs none: it removes under every name of the selector.
     fn resolve(
         root: &Table,
         edits: &[FileEdit],
         index: &DeclIndex,
     ) -> Result<Self, SettingsFileError> {
-        let mut found: Vec<FoundProfile> = Vec::new();
+        let mut tables = Self {
+            kept: Vec::new(),
+            by_group: SelectorsByGroup::of(index),
+        };
+        let mut seen: Vec<(SettingKey, NameKey)> = Vec::new();
         for edit in edits {
             let (selector, name) = match edit {
                 FileEdit::Set {
@@ -945,49 +1013,36 @@ impl ProfileTables {
                 | FileEdit::SetProfileLinks { selector, name, .. } => (*selector, *name),
                 _ => continue,
             };
-            let at = match found
-                .iter()
-                .position(|profile| profile.selector == selector && profile.name == name)
-            {
-                Some(at) => at,
-                None => {
-                    let key = kept_writing(root, index, selector, name).unwrap_or_else(|| {
-                        String::from(
-                            selected_name(index, selector).unwrap_or_else(|| index.name(selector)),
-                        )
-                    });
-                    found.push(FoundProfile {
-                        selector,
-                        name,
-                        path: [String::from(PROFILES), key, String::from(name.as_str())],
-                        checked: false,
-                    });
-                    found.len() - 1
-                }
-            };
-            if let Some(profile) = found.get_mut(at)
-                && !profile.checked
-            {
-                refuse_inline(root, &profile.path)?;
-                profile.checked = true;
+            // Once per profile, whatever the count of its changes.
+            if seen.contains(&(selector, name)) {
+                continue;
             }
+            seen.push((selector, name));
+            if let Some(key) = kept_writing(root, (index, &tables.by_group), selector, name) {
+                tables.kept.push((selector, name, key));
+            }
+            refuse_inline(root, &tables.path(index, selector, &name))?;
         }
-        Ok(Self { found })
+        Ok(tables)
     }
 
-    /// The profile `name` of `selector`, found by `resolve`.
-    fn get(&self, selector: SettingKey, name: NameKey) -> Result<&FoundProfile, SettingsFileError> {
-        self.found
+    /// The path of the table of the profile `name` of `selector`: the writing the reader keeps,
+    /// or a new table. Never fails: a profile the text does not hold gets a new table.
+    fn path<'t>(
+        &'t self,
+        index: &'t DeclIndex,
+        selector: SettingKey,
+        name: &'t NameKey,
+    ) -> [&'t str; 3] {
+        let key = self
+            .kept
             .iter()
-            .find(|profile| profile.selector == selector && profile.name == name)
-            .ok_or_else(|| SettingsFileError::Refused {
-                code: codes::PROFILE_UNKNOWN,
-                message: format!(
-                    "the profile {} was not looked for in the file before its edit",
-                    name.as_str()
-                )
-                .into_boxed_str(),
-            })
+            .find(|(held, profile, _)| *held == selector && profile == name)
+            .map_or_else(
+                || new_table_key(index, &self.by_group, selector),
+                |(_, _, key)| key.as_str(),
+            );
+        [PROFILES, key, name.as_str()]
     }
 }
 
@@ -1012,16 +1067,13 @@ impl FileSection {
     /// Calls `with` on the path of its table: a profile's, as `tables` found it.
     fn with_path<R>(
         &self,
-        tables: &ProfileTables,
+        (tables, index): (&ProfileTables, &DeclIndex),
         with: impl FnOnce(&[&str]) -> Result<R, SettingsFileError>,
     ) -> Result<R, SettingsFileError> {
         match self {
             Self::Values => with(&[VALUES]),
             Self::Select => with(&[SELECT]),
-            Self::Profile { selector, name } => {
-                let [profiles, key, profile] = &tables.get(*selector, *name)?.path;
-                with(&[profiles, key, profile])
-            }
+            Self::Profile { selector, name } => with(&tables.path(index, *selector, name)),
         }
     }
 }
@@ -1206,18 +1258,32 @@ fn refuse_inline<S: Borrow<str>>(root: &Table, path: &[S]) -> Result<(), Setting
         match at.get(part) {
             None => break,
             Some(Item::Table(inner)) => at = inner,
-            Some(_) => {
+            Some(item) => {
                 let section = path[..=rank].join(".");
-                return Err(SettingsFileError::Invalid(FileError::unplaced(
-                    codes::FILE_INVALID,
-                    format!(
-                        "the section `{section}` is written inline (`{part} = {{ … }}`): write it as a table [{section}] to edit it"
-                    ),
-                )));
+                return Err(match item {
+                    Item::ArrayOfTables(_) => SettingsFileError::Invalid(FileError::unplaced(
+                        codes::FILE_INVALID,
+                        format!(
+                            "the section `{section}` is written as an array of tables ([[{section}]]): write it as one table [{section}] to edit it"
+                        ),
+                    )),
+                    _ => written_inline(&section, part),
+                });
             }
         }
     }
     Ok(())
+}
+
+/// The refusal of an edit in the section `section`, written inline (`part = { … }`): it reads,
+/// but an edit keeps a table. The edit and the dry run of a command say it alike.
+pub(crate) fn written_inline(section: &str, part: &str) -> SettingsFileError {
+    SettingsFileError::Invalid(FileError::unplaced(
+        codes::FILE_INVALID,
+        format!(
+            "the section `{section}` is written inline (`{part} = {{ … }}`): write it as a table [{section}] to edit it"
+        ),
+    ))
 }
 
 /// Puts `value` under `name` in `table`, keeping the place, the spaces and the comment of the
@@ -1310,10 +1376,14 @@ fn apply(
             value,
         } => {
             let value = toml_of(values, *key, value)?;
-            section.with_path(tables, |path| set_entry(document, index, *key, path, value))?;
+            section.with_path((tables, index), |path| {
+                set_entry(document, index, *key, path, value)
+            })?;
         }
         FileEdit::Remove { section, key } => {
-            section.with_path(tables, |path| remove_entry(document, index, *key, path))?;
+            section.with_path((tables, index), |path| {
+                remove_entry(document, index, *key, path)
+            })?;
         }
         FileEdit::SetLimit { key, min, max } => {
             let mut bounds = toml_edit::InlineTable::new();
@@ -1369,9 +1439,9 @@ fn apply(
             extends,
             after,
         } => {
-            let path = &tables.get(*selector, *name)?.path;
+            let path = tables.path(index, *selector, name);
             let table =
-                section_table(document, path, true)?.ok_or_else(|| SettingsFileError::Value {
+                section_table(document, &path, true)?.ok_or_else(|| SettingsFileError::Value {
                     name: Box::from(index.name(*selector)),
                 })?;
             match extends {
@@ -1391,8 +1461,9 @@ fn apply(
         FileEdit::RemoveProfile { selector, name } => {
             // Under every name of its selector, whatever its form (a table, an inline table, an
             // array of tables): a writing left would be read as the profile, or refused.
+            let by_group = &tables.by_group;
             let names: Vec<&str> = selector_names(index, *selector)
-                .filter(|key| names_selector(index, *selector, key))
+                .filter(|key| names_selector(index, by_group, *selector, key))
                 .collect();
             if let Some(selectors) = document.get_mut(PROFILES).and_then(Item::as_table_like_mut) {
                 for key in &names {

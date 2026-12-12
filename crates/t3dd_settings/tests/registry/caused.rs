@@ -375,6 +375,7 @@ fn modes(index: &t3dd_settings::DeclIndex) -> ParsedSettingsFile {
         after: Vec::new(),
         values: vec![entry(index, "bm.cap", SettingValue::Unsigned(cap), 0)],
         at: position(0),
+        inline: None,
     };
     parsed.profiles = vec![profile("fast", 20), profile("slow", 5)];
     parsed

@@ -607,3 +607,40 @@ fn each_value_of_a_profile_names_its_own_file() -> Outcome {
     );
     Ok(())
 }
+
+/// The reader keeps that a writing is inline: `setting.profile.set` and `setting.profile.clear`,
+/// and their dry runs, are refused at once, with the message of the edit, no job started and no
+/// file read. Fault seen failing (conformity): the dry run started its job, which read the file
+/// to refuse it.
+#[test]
+fn a_profile_kept_inline_is_refused_before_any_file_is_read() -> Outcome {
+    let mut host = chosen_high(INLINE_FIRST);
+    let calls = [
+        ("setting.profile.set", SET_HIGH),
+        (
+            "setting.profile.clear",
+            r#"{"selector":"calls.tier","profile":"high","all":true}"#,
+        ),
+    ];
+    for (name, args) in calls {
+        for dry in [true, false] {
+            let answer = if dry {
+                host.run_dry(name, args)
+            } else {
+                host.run(name, args)
+            };
+            assert_eq!(
+                answer.error_code(),
+                Some(t3dd_settings::codes::FILE_INVALID),
+                "{name}: {answer:?}"
+            );
+            assert!(
+                format!("{answer:?}").contains("is written inline (`high = { … }`)"),
+                "{name}: {answer:?}"
+            );
+        }
+        assert_eq!(host.spawned(name), 0, "{name}: no job started");
+    }
+    assert_eq!(project_text(&host)?, INLINE_FIRST, "nothing written");
+    Ok(())
+}
