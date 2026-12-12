@@ -5613,11 +5613,10 @@ impl JudgeScratch {
 #[cfg(test)]
 mod tests {
     use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
-    use t3dd_collections::ContentHash;
     use t3dd_reflect::Reflect;
 
     use super::*;
-    use crate::source::{FileOrigin, FilePosition, ParsedSettingsFile, prepare_source};
+    use crate::source::{ParsedSettingsFile, prepare_source};
     use crate::{SettingList, Settings, SettingsBatch, SettingsBuilder, SettingsEntry, VersionOut};
 
     /// A pace per world, imposed by an authority, that every source of a world may give.
@@ -5751,20 +5750,19 @@ mod tests {
             panic!("the registry freezes");
         };
         let id = crate::test_support::user_profile("player");
-        let path = "user:profiles/player.json";
-        let mut parsed = ParsedSettingsFile::new(FileOrigin {
-            layer: FileLayer::UserProfile(id),
-            path: Box::from(path),
-            content: ContentHash::of(path.as_bytes()),
-        });
         let items = (0..=registry.own.max_list_items)
             .map(|_| SettingValue::Unsigned(1))
             .collect();
+        // The list, a million items long, is moved into the file, never copied.
+        let mut parsed = ParsedSettingsFile::new(crate::test_support::file_origin(
+            FileLayer::UserProfile(id),
+            "user:profiles/player.json",
+        ));
         parsed.push_value(
             &index,
             "pin.pins",
             EntryValue::Value(SettingValue::List(items)),
-            FilePosition { line: 1, column: 1 },
+            crate::source::FilePosition { line: 1, column: 1 },
         );
         registry.user_born(
             id,
@@ -5778,19 +5776,11 @@ mod tests {
 
     /// A file of `layer` that gives the pace `value`.
     fn file(registry_index: &crate::DeclIndex, layer: FileLayer, value: u64) -> ParsedSettingsFile {
-        let path = "walk.toml";
-        let mut parsed = ParsedSettingsFile::new(FileOrigin {
-            layer,
-            path: Box::from(path),
-            content: ContentHash::of(path.as_bytes()),
-        });
-        parsed.push_value(
+        crate::test_support::file_with_values(
             registry_index,
-            "walk.rate",
-            EntryValue::Value(SettingValue::Unsigned(value)),
-            FilePosition { line: 1, column: 1 },
-        );
-        parsed
+            crate::test_support::file_origin(layer, "walk.toml"),
+            &[("walk.rate", SettingValue::Unsigned(value))],
+        )
     }
 
     /// A write of `source` of the pace, `name` naming where.
@@ -5816,7 +5806,7 @@ mod tests {
         let Ok((mut registry, _)) = start.freeze() else {
             panic!("the registry freezes");
         };
-        let track = TrackId::from_raw(0);
+        let track = t3dd_base::test_support::TEST_TRACK;
         let Ok(main) = NameKey::new("main") else {
             panic!("a name");
         };

@@ -18,18 +18,20 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use t3dd_base::{EngineError, HostKind, HostProfile, KnownModule, SessionSeed, TickIndex};
+use t3dd_base::{
+    EngineError, HostKind, HostProfile, IdSource, KnownModule, SessionSeed, TickIndex, TrackId,
+};
 use t3dd_reflect::Reflect;
 
 use crate::context::{WorldAccess, WorldRead};
 use crate::settings::bounds;
 use crate::{
     BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource,
-    CallTicket, Capabilities, CommandSet, CommandSettingsValues, Envelope, EventSorter,
+    CallTicket, Capabilities, CommandId, CommandSet, CommandSettingsValues, Envelope, EventSorter,
     GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts, JobId, JobPoll, JobPriority,
-    JobTask, MAIN_TRACK, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput,
-    SourceId, SpawnRefused, Status, TopicId, TrackCommands, apply_global_writes,
-    apply_surface_writes,
+    JobTask, MAIN_TRACK, NoDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder,
+    SentCommandSink, ShippedOutput, SourceId, SpawnRefused, Status, StepSink, TopicId,
+    TrackCommands, apply_global_writes, apply_surface_writes,
 };
 
 pub mod surface_modules;
@@ -261,6 +263,91 @@ pub fn queued(ticket: CallTicket) -> crate::InvocationId {
     match ticket {
         CallTicket::Queued(invocation) => invocation,
         CallTicket::Ready(envelope) => panic!("answered at once: {envelope:?}"),
+    }
+}
+
+/// The answers a test took from the outbound queue of a registry, each kept until its caller asks
+/// for it (docs/design/commandes.md amendment 84): the reads of a boundary are played in parallel,
+/// so their answers come out in any order, and the answer to one call met while looking for
+/// another is kept, as long as the same `KeptAnswers` is asked again: an aid that makes one for a
+/// single look lets go of the others when it ends.
+#[derive(Default)]
+pub struct KeptAnswers {
+    /// The answers taken out and not asked for yet, in the order they came out.
+    #[expect(
+        clippy::vec_box,
+        reason = "the boxes come from the outbound queue and go to the test as they are"
+    )]
+    kept: Vec<Box<Envelope>>,
+}
+
+impl KeptAnswers {
+    /// The first answer to `invocation`, kept or still in the outbound queue of `registry`, if it
+    /// came out; the answers to other calls taken on the way are kept.
+    pub fn take(
+        &mut self,
+        registry: &Registry,
+        invocation: crate::InvocationId,
+    ) -> Option<Box<Envelope>> {
+        self.take_first(registry, invocation, false)
+    }
+
+    /// The final answer to `invocation`, its `pending` answers passed and let go, if it came out;
+    /// the answers to other calls taken on the way are kept.
+    pub fn take_final(
+        &mut self,
+        registry: &Registry,
+        invocation: crate::InvocationId,
+    ) -> Option<Box<Envelope>> {
+        self.take_first(registry, invocation, true)
+    }
+
+    /// The first answer kept, else the next one in the outbound queue of `registry`, whichever
+    /// call it answers: one answer taken, so at most one place of the queue freed.
+    pub fn take_next(&mut self, registry: &Registry) -> Option<Box<Envelope>> {
+        if self.kept.is_empty() {
+            registry.take_outbound()
+        } else {
+            Some(self.kept.remove(0))
+        }
+    }
+
+    /// Every answer kept, then every one left in the outbound queue of `registry`, in the order
+    /// they came out.
+    pub fn take_all(&mut self, registry: &Registry) -> Vec<Box<Envelope>> {
+        let mut all = core::mem::take(&mut self.kept);
+        all.extend(core::iter::from_fn(|| registry.take_outbound()));
+        all
+    }
+
+    /// The first answer to `invocation` among the kept ones, then the queue, the `pending` ones
+    /// passed and let go when `only_final`.
+    fn take_first(
+        &mut self,
+        registry: &Registry,
+        invocation: crate::InvocationId,
+        only_final: bool,
+    ) -> Option<Box<Envelope>> {
+        let wanted = |envelope: &Envelope| {
+            envelope.invocation == invocation && !(only_final && envelope.status == Status::Pending)
+        };
+        if only_final {
+            self.kept.retain(|envelope| {
+                envelope.invocation != invocation || envelope.status != Status::Pending
+            });
+        }
+        if let Some(at) = self.kept.iter().position(|envelope| wanted(envelope)) {
+            return Some(self.kept.remove(at));
+        }
+        while let Some(envelope) = registry.take_outbound() {
+            if wanted(&envelope) {
+                return Some(envelope);
+            }
+            if envelope.invocation != invocation {
+                self.kept.push(envelope);
+            }
+        }
+        None
     }
 }
 
@@ -565,6 +652,7 @@ pub struct CommandGate {
     registry: Arc<Registry>,
     lot: TestServiceLot,
     source: CallSource,
+    answers: KeptAnswers,
 }
 
 impl CommandGate {
@@ -574,6 +662,7 @@ impl CommandGate {
             registry: Arc::clone(registry),
             lot: TestServiceLot::open(registry)?,
             source: interface_person(),
+            answers: KeptAnswers::default(),
         })
     }
 
@@ -591,10 +680,8 @@ impl CommandGate {
         };
         for _ in 0..ANSWER_LOTS {
             self.lot.run(&self.registry, lent);
-            while let Some(envelope) = self.registry.take_outbound() {
-                if envelope.invocation == invocation {
-                    return Ok(envelope);
-                }
+            if let Some(envelope) = self.answers.take(&self.registry, invocation) {
+                return Ok(envelope);
             }
         }
         Err(format!("{name} answers after {ANSWER_LOTS} service lots"))
@@ -629,10 +716,8 @@ impl CommandGate {
             }
             std::thread::yield_now();
             self.lot.run(&self.registry, lent);
-            while let Some(out) = self.registry.take_outbound() {
-                if out.invocation == envelope.invocation {
-                    envelope = out;
-                }
+            if let Some(out) = self.answers.take_final(&self.registry, envelope.invocation) {
+                envelope = out;
             }
         }
         result_of(name, &envelope)
@@ -874,8 +959,8 @@ impl Heard {
     }
 
     /// Subscribes to the topics `names` of `registry`, whose host holds the one sorter and sorts
-    /// at its lots (a host without a track, docs/design/core.md amendment 64): each reading gives
-    /// what the host numbered, the test never sorts.
+    /// at its lots (every host, docs/design/core.md amendments 64 and 66): each reading gives what
+    /// the host numbered, the test never sorts.
     ///
     /// # Errors
     ///
@@ -890,10 +975,10 @@ impl Heard {
 
     /// Every event heard since [`Heard::of`] or [`Heard::sorted_by_the_host`], in order: the rank
     /// of its topic among the names heard, and its words. Built by `sorted_by_the_host`, it reads
-    /// only what the host numbered: a host without a track sorts at each lot; a host with a
-    /// conductor sorts nothing yet (`docs/design/core.md` amendment 64, lot
-    /// `conducteur-rangeur`), and its tests hear through [`Heard::of`]. An event lost (by the
-    /// queue or the ring) fails the test, and so do more than `at_most`: never cut in silence.
+    /// only what the host numbered: a host without a track sorts at each lot and at rest, a host
+    /// with a conductor at the return of each lot of service and at the end of its cycles
+    /// (`docs/design/core.md` amendments 64 to 66). An event lost (by the queue or the ring)
+    /// fails the test, and so do more than `at_most`: never cut in silence.
     pub fn all(
         &mut self,
         registry: &Registry,
@@ -959,6 +1044,80 @@ impl Heard {
     }
 }
 
+/// A sink of the commands the systems send, for a test: it counts what they report, never
+/// stores it, so that a test of the sends allocates nothing; its tick is 1 and its track the
+/// first. The one sink of the tests that send commands (commandes.md amendment 76).
+pub struct CountingSink<'r> {
+    /// The registry the commands are run against.
+    pub registry: &'r Registry,
+    /// No document: a send records no step.
+    pub steps: NoDocuments,
+    /// The identities the commands make.
+    pub ids: IdSource,
+    /// The rank of the last send.
+    pub rank: u32,
+    /// The sends that changed something.
+    pub done: u32,
+    /// The sends that found their value there already.
+    pub unchanged: u32,
+    /// The sends refused or failed.
+    pub failed: u32,
+    /// The sends left pending: a job running, or the application deferred.
+    pub pending: u32,
+}
+
+impl<'r> CountingSink<'r> {
+    /// A sink of `registry`, its identities from `ids`, nothing counted yet.
+    pub fn new(registry: &'r Registry, ids: IdSource) -> Self {
+        Self {
+            registry,
+            steps: NoDocuments,
+            ids,
+            rank: 0,
+            done: 0,
+            unchanged: 0,
+            failed: 0,
+            pending: 0,
+        }
+    }
+}
+
+impl SentCommandSink for CountingSink<'_> {
+    fn registry(&self) -> &Registry {
+        self.registry
+    }
+
+    fn tick(&self) -> TickIndex {
+        TickIndex(1)
+    }
+
+    fn track(&self) -> TrackId {
+        crate::MAIN_TRACK
+    }
+
+    fn steps(&mut self) -> &mut dyn StepSink {
+        &mut self.steps
+    }
+
+    fn ids(&mut self) -> &mut IdSource {
+        &mut self.ids
+    }
+
+    fn next_rank(&mut self) -> u32 {
+        self.rank += 1;
+        self.rank
+    }
+
+    fn record(&mut self, _command: CommandId, status: Status) {
+        match status {
+            Status::Done => self.done += 1,
+            Status::Unchanged => self.unchanged += 1,
+            Status::Failed => self.failed += 1,
+            Status::Pending => self.pending += 1,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -978,7 +1137,7 @@ mod tests {
         for word in 0..count {
             registry.emit(
                 topic,
-                crate::tests::MAIN,
+                crate::MAIN_TRACK,
                 TickIndex(word),
                 crate::InvocationId::NONE,
                 [word; crate::EVENT_PAYLOAD_WORDS],

@@ -47,7 +47,7 @@ pub struct TrackDelta {
 impl TrackDelta {
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {
-            target: PublishTarget::Track(TrackId::from_raw(0)),
+            target: PublishTarget::Track(TrackId::MAIN),
             version: 0,
             at: None,
             entries: Vec::with_capacity(capacity),
@@ -488,7 +488,7 @@ mod tests {
     /// A buffer that changes the field of `set`, at each of `ranks`, to `value`.
     fn delta_of(set: &'static SettingSetDecl, ranks: &[usize], value: u64) -> TrackDelta {
         let mut delta = TrackDelta::with_capacity(ranks.len());
-        delta.reset(PublishTarget::Track(TrackId::from_raw(0)), 1);
+        delta.reset(PublishTarget::Track(t3dd_base::test_support::TEST_TRACK), 1);
         for &rank in ranks {
             delta.push(
                 rank,

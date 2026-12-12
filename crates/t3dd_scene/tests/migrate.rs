@@ -27,8 +27,7 @@ use common::types::{
     migrations, one_object, read, read_with, types,
 };
 
-/// The outcome of a test: a failure says what went wrong.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// The problems the check of the examples of `steps` finds, in the order of the steps.
 fn fixture_problems(

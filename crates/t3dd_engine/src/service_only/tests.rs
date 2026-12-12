@@ -305,8 +305,8 @@ fn a_read_left_by_a_lot_is_played_at_the_next_without_a_new_read() {
     use std::sync::Arc;
 
     use t3dd_base::NanoDuration;
-    use t3dd_command::test_support::interface_person;
-    use t3dd_command::{CallRequest, Status};
+    use t3dd_command::CallRequest;
+    use t3dd_command::test_support::{KeptAnswers, interface_person};
 
     let mut test_host = host(&[]);
     let commands = Arc::clone(test_host.host.commands());
@@ -316,13 +316,9 @@ fn a_read_left_by_a_lot_is_played_at_the_next_without_a_new_read() {
     // Two reads of the boundary: the first is begun whatever the budget, the second waits.
     let first = t3dd_command::test_support::queued(commands.call(&mut source, request()));
     let left = t3dd_command::test_support::queued(commands.call(&mut source, request()));
-    let answered = |wanted: t3dd_command::InvocationId| {
-        let mut found = false;
-        while let Some(envelope) = commands.take_outbound() {
-            found |= envelope.invocation == wanted && envelope.status != Status::Pending;
-        }
-        found
-    };
+    let mut answers = KeptAnswers::default();
+    let mut answered =
+        |wanted: t3dd_command::InvocationId| answers.take_final(&commands, wanted).is_some();
     let service_loop = test_host.host.service_loop();
     let budget = service_loop.lot_budget;
     // A lot whose budget is spent at once: both reads are ranged, the first played whatever
@@ -336,6 +332,10 @@ fn a_read_left_by_a_lot_is_played_at_the_next_without_a_new_read() {
     assert!(
         answered(first),
         "the first read starved in a lot of no budget"
+    );
+    assert!(
+        !answered(left),
+        "the read left was played in the lot of no budget"
     );
     assert!(service_loop.has_work(), "a read left lets the loop sleep");
     // The next lot, with no read new to it, plays it.
@@ -708,12 +708,12 @@ fn emitted_without_rest(
 
 /// An emitter faster than a pass of the sorter — it emits without ever sleeping, as a job that
 /// tells its progress at each turn of a loop — never keeps the loop at work: its passes at rest
-/// are at least `engine.service_only.event_sort_interval_us` apart, so that they stay within
+/// are at least `event.sort_interval_us` apart, so that they stay within
 /// the time it ran over that interval, plus the first and one for the end. Fault posed: no
 /// interval → a pass as soon as the one before ends: 147 passes in 300 ms, seen.
 #[test]
 fn an_emitter_faster_than_a_pass_keeps_its_passes_an_interval_apart() {
-    let interval = format!("--set=engine.service_only.event_sort_interval_us={SORT_INTERVAL_US}");
+    let interval = format!("--set=event.sort_interval_us={SORT_INTERVAL_US}");
     let mut test = host(&[&interval]);
     let watch = watched(&test, "job.progress");
     let commands = Arc::clone(test.host.commands());

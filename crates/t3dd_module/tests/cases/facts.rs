@@ -4,10 +4,11 @@
 //! its threads under its name.
 
 use std::sync::{Mutex, PoisonError};
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Inert, Outcome, TRACK, closed, commands, install_launch, prepared_host, present,
-    scheduler, switch_and_serve, values, world,
+    DIRECTORY, Inert, TRACK, closed, commands, install_launch, prepared_host, present, scheduler,
+    switch_and_serve, values, world,
 };
 use t3dd_base::{EngineError, ModuleName, MonotonicClock};
 use t3dd_module::{

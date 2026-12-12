@@ -2,14 +2,13 @@
 //! 20 point 19): the same world as the same systems run alone, one after the other, on the
 //! calling thread; the same world whatever the count of workers.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_collections::ContentHash;
 use t3dd_ecs::{EcsError, SystemDecl, World};
 use t3dd_tasks::NodeRank;
 
 use crate::runner::{Machine, Runner};
-use crate::support::{
-    ADVANCE, ANNOUNCE, GREET, HASTEN, LISTEN, Outcome, STEER, Tally, WRAP, flock, layout,
-};
+use crate::support::{ADVANCE, ANNOUNCE, GREET, HASTEN, LISTEN, STEER, Tally, WRAP, flock, layout};
 
 /// The steps of the tests.
 const STEPS: u64 = 12;
@@ -51,11 +50,7 @@ fn alone(decls: &[&'static SystemDecl], steps: u64) -> Result<Sight, EcsError> {
 }
 
 /// The world `decls` give after `steps` steps played by `workers` workers, in two lots.
-fn played(
-    workers: u32,
-    decls: &[&'static SystemDecl],
-    steps: u64,
-) -> Result<Sight, Box<dyn std::error::Error>> {
+fn played(workers: u32, decls: &[&'static SystemDecl], steps: u64) -> Outcome<Sight> {
     let mut runner = Runner::start(workers)?;
     let world = flock(MOVERS)?.into_world();
     let mut machine = Machine::new(&mut runner, world, decls)?;

@@ -9,6 +9,7 @@ use core::any::Any;
 use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+use t3dd_base::test_support::Outcome;
 
 use t3dd_collections::ContentHash;
 use t3dd_ecs::deferred::{ReduceInOrder, SystemId};
@@ -23,7 +24,7 @@ use t3dd_tasks::{
 
 use crate::apply::{Shape, deferred_world, deferred_world_of, item_of, write_step};
 use crate::script::{Census, Keys, Mix, act, drawn, record};
-use crate::support::{CHUNK_SIZES, Outcome, layout};
+use crate::support::{CHUNK_SIZES, layout};
 use runner::{MODULE, Machine, Runner, close_node, exclusive_node, fault, world_back};
 
 #[path = "../common/emptied.rs"]
@@ -123,7 +124,7 @@ fn script_node(
     setup: Setup,
     census: &Census,
     step: &Arc<AtomicU64>,
-) -> Result<NodeSpec, Box<dyn std::error::Error>> {
+) -> Outcome<NodeSpec> {
     let writer = world.add_writer(SystemId(NodeRank(1 + system)))?;
     Ok(NodeSpec::new(
         "test.script",
@@ -162,10 +163,7 @@ pub struct Setup {
 /// node per system, the nodes of application, and the node that closes the step. One runner
 /// serves the worlds of one count of workers and one mix, one after the other
 /// (`Machine::release`).
-fn script_machine(
-    runner: &mut Runner,
-    setup: Setup,
-) -> Result<(Machine<'_>, Census), Box<dyn std::error::Error>> {
+fn script_machine(runner: &mut Runner, setup: Setup) -> Outcome<(Machine<'_>, Census)> {
     // The setup names the machine the runner is: a message never names another.
     if runner.machine() != (setup.workers, setup.seed) {
         return Err(format!(
@@ -226,7 +224,7 @@ fn sight(world: &World, census: &Census) -> Result<Sight, EcsError> {
 
 /// The world `setup` gives after `steps` steps, without a scheduler: each step written, then
 /// applied by `write_queued_now`.
-fn reference(setup: Setup, steps: u64) -> Result<Sight, Box<dyn std::error::Error>> {
+fn reference(setup: Setup, steps: u64) -> Outcome<Sight> {
     let (mut world, census, writers) = deferred_world(setup.chunk, setup.systems, 1)?;
     world.set_world_seed(setup.world_seed)?;
     let keys = Keys::of(&world)?;
@@ -239,11 +237,7 @@ fn reference(setup: Setup, steps: u64) -> Result<Sight, Box<dyn std::error::Erro
 }
 
 /// The world `setup` gives after `steps` steps played by `runner`, in two lots.
-fn played(
-    runner: &mut Runner,
-    setup: Setup,
-    steps: u64,
-) -> Result<Sight, Box<dyn std::error::Error>> {
+fn played(runner: &mut Runner, setup: Setup, steps: u64) -> Outcome<Sight> {
     let (mut machine, census) = script_machine(runner, setup)?;
     machine.play(steps / 2)?;
     machine.play(steps - steps / 2)?;
@@ -254,18 +248,14 @@ fn played(
 
 /// `spec`, a graph built by hand, bound to the storage of `world` and installed in a new slot
 /// of `runner`.
-fn install_spec(
-    runner: &Runner,
-    spec: GraphSpec,
-    world: &World,
-) -> Result<t3dd_tasks::GraphSlot, Box<dyn std::error::Error>> {
+fn install_spec(runner: &Runner, spec: GraphSpec, world: &World) -> Outcome<t3dd_tasks::GraphSlot> {
     let slot = runner.scheduler.reserve_graph_slot()?;
     runner.install_in(slot, spec, world)?;
     Ok(slot)
 }
 
 /// The runner of `setup`: its workers and the mix of the order of its tasks.
-fn runner_of(setup: Setup) -> Result<Runner, Box<dyn std::error::Error>> {
+fn runner_of(setup: Setup) -> Outcome<Runner> {
     Runner::mixed(setup.workers, setup.seed)
 }
 
@@ -314,7 +304,7 @@ fn same_world_one_and_eight() -> Outcome {
 }
 
 /// The setups of the two sizes of block and of chunk, each with the world it gives.
-fn sized(base: Setup) -> Result<Vec<(Setup, Sight)>, Box<dyn std::error::Error>> {
+fn sized(base: Setup) -> Outcome<Vec<(Setup, Sight)>> {
     sizes()
         .into_iter()
         .map(|(chunk, rows)| {
@@ -579,11 +569,7 @@ fn an_abandoned_step_ends_the_application_it_planned() -> Outcome {
 /// A world whose 10 000 rows were made then destroyed, a reservation of `promised` rows,
 /// then a trim: by the nodes of the trim, or by `World::trim` over the pools. Returns what the
 /// trim gave back, and the allocations of `rows` rows made after it.
-fn trimmed_after(
-    promised: u32,
-    rows: u32,
-    by_nodes: bool,
-) -> Result<(u64, u64), Box<dyn std::error::Error>> {
+fn trimmed_after(promised: u32, rows: u32, by_nodes: bool) -> Outcome<(u64, u64)> {
     let mut world = emptied_world_of(&crate::support::rules(CHUNK_SIZES[0]), false)?;
     let position = crate::support::type_key::<crate::support::Position>(&world)?;
     if promised > 0 {
@@ -690,7 +676,7 @@ impl FrameTask for SumNode {
 
 /// The blocks of a sum over three archetypes of `world`, two groups each, some chunks
 /// skipped (a filtered query), each of 16 rows.
-fn sum_blocks(world: &mut World) -> Result<Vec<SumBlock>, Box<dyn std::error::Error>> {
+fn sum_blocks(world: &mut World) -> Outcome<Vec<SumBlock>> {
     let shapes = [
         crate::support::Bundle::at(0.0),
         crate::support::Bundle {

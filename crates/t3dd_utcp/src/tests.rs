@@ -13,7 +13,7 @@ use crate::{
     utcp_manual,
 };
 
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// The port of the HTTP server of the tests.
 const PORT: u16 = 7411;
@@ -64,14 +64,14 @@ fn http() -> Result<HttpEndpoint, CommandError> {
 }
 
 /// The manual of `bytes` with `endpoints`, read back.
-fn manual(bytes: &[u8], endpoints: &UtcpEndpoints) -> Result<Value, Box<dyn std::error::Error>> {
+fn manual(bytes: &[u8], endpoints: &UtcpEndpoints) -> Outcome<Value> {
     Ok(serde_json::from_slice(
         utcp_manual(bytes, endpoints)?.as_bytes(),
     )?)
 }
 
 /// The manual of the two commands with `endpoints`.
-fn manual_of(endpoints: &UtcpEndpoints) -> Result<Value, Box<dyn std::error::Error>> {
+fn manual_of(endpoints: &UtcpEndpoints) -> Outcome<Value> {
     manual(&two_commands(), endpoints)
 }
 

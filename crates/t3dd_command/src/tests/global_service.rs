@@ -10,6 +10,7 @@ use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::jobs::JobState;
 use crate::persist::{FileWrite, MemoryStorage, StoragePath, StorageRoot};
+use t3dd_base::test_support::Outcome;
 
 /// A state a module publishes with the registry: frozen, nothing that changes.
 struct FrozenLabel {
@@ -117,18 +118,15 @@ fn service_lot(
 }
 
 /// The envelope of `invocation` among `out`.
-fn answer_of(
-    out: &[Box<Envelope>],
-    invocation: crate::ids::InvocationId,
-) -> Result<&Envelope, Box<dyn std::error::Error>> {
+fn answer_of(out: &[Box<Envelope>], invocation: crate::ids::InvocationId) -> Outcome<&Envelope> {
     out.iter()
         .find(|envelope| envelope.invocation == invocation)
         .map(Box::as_ref)
-        .ok_or_else(|| "no envelope for the call".into())
+        .ok_or_else(|| NO_ANSWER.into())
 }
 
 /// The invocation of a call queued for a boundary.
-fn queued(ticket: CallTicket) -> Result<crate::ids::InvocationId, Box<dyn std::error::Error>> {
+fn queued(ticket: CallTicket) -> Outcome<crate::ids::InvocationId> {
     match ticket {
         CallTicket::Queued(invocation) => Ok(invocation),
         CallTicket::Ready(envelope) => Err(format!("answered at once: {envelope:?}").into()),
@@ -197,7 +195,7 @@ fn second_state_of_a_type_refused() -> Outcome {
 #[test]
 fn global_observe_runs_at_service_with_lent_state() -> Outcome {
     let registry = gi_registry(None)?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let mut lent = TestWorld::lent(&main.limits);
     lent.value = 11;
     let mut waiting = VecDeque::new();
@@ -221,8 +219,7 @@ fn global_observe_runs_at_service_with_lent_state() -> Outcome {
         },
     );
     assert_eq!(report.applied, 1);
-    let out = drain(&registry);
-    let envelope = answer_of(&out, read)?;
+    let envelope = answer_to(&mut KeptAnswers::default(), &registry, read)?;
     assert_eq!(envelope.status, Status::Done, "{envelope:?}");
     assert_eq!(
         envelope
@@ -236,7 +233,7 @@ fn global_observe_runs_at_service_with_lent_state() -> Outcome {
 #[test]
 fn global_dry_run_planned_at_service() -> Outcome {
     let registry = gi_registry(None)?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let mut lent = TestWorld::lent(&main.limits);
     let mut waiting = VecDeque::new();
     let mut source = interface();
@@ -283,7 +280,7 @@ fn global_dry_run_planned_at_service() -> Outcome {
 #[test]
 fn the_global_pass_stops_at_the_end_of_its_budget() -> Outcome {
     let registry = gi_registry(None)?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let mut lent = TestWorld::lent(&main.limits);
     let mut waiting = VecDeque::new();
     let mut source = interface();
@@ -327,7 +324,7 @@ const DISTANT_END_NS: u64 = 60 * t3dd_base::NS_PER_SECOND;
 #[test]
 fn a_global_pass_ends_at_the_instant_given() -> Outcome {
     let registry = gi_registry(None)?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let mut lent = TestWorld::lent(&main.limits);
     let mut waiting = VecDeque::new();
     let mut source = interface();
@@ -372,7 +369,7 @@ fn a_global_pass_ends_at_the_instant_given() -> Outcome {
 #[test]
 fn global_order_kept_across_classes() -> Outcome {
     let registry = gi_registry(None)?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let mut lent = TestWorld::lent(&main.limits);
     let mut waiting = VecDeque::new();
     let mut source = interface();
@@ -796,7 +793,7 @@ struct Prepared3 {
 }
 
 impl Prepared3 {
-    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+    fn new() -> Outcome<Self> {
         Self::with(&settings(), true, &WITNESSES_DROPPED)
     }
 
@@ -806,7 +803,7 @@ impl Prepared3 {
         settings: &crate::settings::CommandSettingsValues,
         runs_jobs: bool,
         witnesses: &'static core::sync::atomic::AtomicUsize,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    ) -> Outcome<Self> {
         let storage = std::sync::Arc::new(MemoryStorage::new());
         let shared = std::sync::Arc::clone(&storage);
         let registry = registry_past_bounds(settings, host(true), |builder| {
@@ -817,7 +814,7 @@ impl Prepared3 {
         if runs_jobs {
             registry.set_runner(Box::new(std::sync::Arc::clone(&runner)));
         }
-        let main = Track::open(&registry, MAIN)?;
+        let main = Track::open(&registry, MAIN_TRACK)?;
         let mut lent = TestWorld::lent(&main.limits);
         lent.resources.resources.push(Box::new(ToolSlot {
             tool: Some(7),
@@ -844,11 +841,7 @@ impl Prepared3 {
     }
 
     /// Calls `gi.save` with `value`, queued for the main track.
-    fn save(
-        &mut self,
-        value: i64,
-        dry_run: bool,
-    ) -> Result<crate::ids::InvocationId, Box<dyn std::error::Error>> {
+    fn save(&mut self, value: i64, dry_run: bool) -> Outcome<crate::ids::InvocationId> {
         let args = format!("{{\"value\":{value}}}");
         let request = CallRequest::json("gi.save", &args);
         let request = if dry_run { request.dry_run() } else { request };
@@ -968,11 +961,12 @@ fn prepared_resumable_from_a_checkpoint_refused() {
 #[test]
 fn pose_of_a_job_not_prepared_retries_nothing() -> Outcome {
     let mut host = Prepared3::new()?;
+    let mut answers = KeptAnswers::default();
     let holder = host.save(1, false)?;
     let waiter = host.save(2, false)?;
     host.lot();
     assert_eq!(
-        answer_of(&drain(&host.registry), holder)?.status,
+        answer_to(&mut answers, &host.registry, holder)?.status,
         Status::Pending
     );
     assert_eq!(host.registry.later.len(), 1);
@@ -991,13 +985,13 @@ fn pose_of_a_job_not_prepared_retries_nothing() -> Outcome {
     host.runner.hold(holding);
     // The waiting one was prepared once, when it came: nothing gave the tool back since.
     assert_eq!(host.prepares()?, [1, 2]);
-    assert!(answer_of(&drain(&host.registry), waiter).is_err());
+    assert!(answers.take(&host.registry, waiter).is_none());
     // The holder's end gives it back: the waiting one is prepared once more, and takes it.
     host.runner.run_once(&host.registry);
     host.lot();
     assert_eq!(host.prepares()?, [1, 2, 2]);
     assert_eq!(
-        answer_of(&drain(&host.registry), waiter)?.status,
+        answer_to(&mut answers, &host.registry, waiter)?.status,
         Status::Pending
     );
     Ok(())
@@ -1006,24 +1000,24 @@ fn pose_of_a_job_not_prepared_retries_nothing() -> Outcome {
 #[test]
 fn waiting_caller_gets_the_final_answer_of_a_prepared_command() -> Outcome {
     let mut host = Prepared3::new()?;
+    let mut answers = KeptAnswers::default();
     // A caller that waits: one answer, the final one, once the job is over and its end
     // applied; never `pending` then a second answer.
     let request = CallRequest::json("gi.save", "{\"value\":4}").wait(60_000);
     let call = queued(host.registry.call(&mut host.source, request))?;
     host.lot();
-    assert!(answer_of(&drain(&host.registry), call).is_err());
+    assert!(answers.take(&host.registry, call).is_none());
     assert!(host.registry.service_waits(&mut host.source).is_empty());
     host.runner.run_once(&host.registry);
     host.lot();
-    let out = drain(&host.registry);
-    let done = answer_of(&out, call)?;
+    let done = answer_to(&mut answers, &host.registry, call)?;
     assert_eq!(done.status, Status::Done, "{done:?}");
     assert!(host.registry.service_waits(&mut host.source).is_empty());
     // Past its deadline, the caller hears `pending` and the job, then the final answer.
     let request = CallRequest::json("gi.save", "{\"value\":6}").wait(1);
     let late = queued(host.registry.call(&mut host.source, request))?;
     host.lot();
-    assert!(answer_of(&drain(&host.registry), late).is_err());
+    assert!(answers.take(&host.registry, late).is_none());
     std::thread::sleep(std::time::Duration::from_millis(5));
     let answered = host.registry.service_waits(&mut host.source);
     let pending = answer_of(&answered, late)?;
@@ -1032,7 +1026,7 @@ fn waiting_caller_gets_the_final_answer_of_a_prepared_command() -> Outcome {
     host.runner.run_once(&host.registry);
     host.lot();
     assert_eq!(
-        answer_of(&drain(&host.registry), late)?.status,
+        answer_to(&mut answers, &host.registry, late)?.status,
         Status::Done
     );
     Ok(())
@@ -1049,8 +1043,7 @@ fn pose_in_slices_survives_a_full_global_queue() -> Outcome {
     host.lot();
     assert!(host.registry.global_queue.is_full());
     host.lot();
-    let out = drain(&host.registry);
-    let done = answer_of(&out, call)?;
+    let done = answer_to(&mut KeptAnswers::default(), &host.registry, call)?;
     assert_eq!(done.status, Status::Done);
     // The step its first slice recorded is said by the answer after the last.
     assert!(done.undo.is_some(), "{done:?}");
@@ -1076,7 +1069,7 @@ fn handed_state_released_once_the_call_is_over() -> Outcome {
         before + 1
     );
     assert_eq!(
-        answer_of(&drain(&host.registry), call)?.status,
+        answer_to(&mut KeptAnswers::default(), &host.registry, call)?.status,
         Status::Done
     );
     Ok(())
@@ -1090,8 +1083,7 @@ fn failed_job_keeps_the_step_its_end_recorded() -> Outcome {
     drain(&host.registry);
     host.runner.run_once(&host.registry);
     host.lot();
-    let out = drain(&host.registry);
-    let failed = answer_of(&out, call)?;
+    let failed = answer_to(&mut KeptAnswers::default(), &host.registry, call)?;
     assert_eq!(failed.status, Status::Failed);
     assert!(failed.undo.is_some(), "{failed:?}");
     Ok(())
@@ -1105,8 +1097,7 @@ fn dry_run_plan_says_a_job_starts_even_without_a_file() -> Outcome {
     drain(&host.registry);
     host.runner.run_once(&host.registry);
     host.lot();
-    let out = drain(&host.registry);
-    let plan = answer_of(&out, call)?
+    let plan = answer_to(&mut KeptAnswers::default(), &host.registry, call)?
         .result_as::<Plan>()
         .ok_or("a plan")?
         .clone();
@@ -1123,8 +1114,7 @@ fn dry_run_plan_leaves_out_the_files_of_a_failed_step() -> Outcome {
     drain(&host.registry);
     host.runner.run_once(&host.registry);
     host.lot();
-    let out = drain(&host.registry);
-    let answer = answer_of(&out, call)?;
+    let answer = answer_to(&mut KeptAnswers::default(), &host.registry, call)?;
     assert_eq!(answer.status, Status::Failed);
     let plan = answer.result_as::<Plan>().ok_or("a plan")?;
     assert!(plan.changes.is_empty(), "{plan:?}");
@@ -1152,7 +1142,7 @@ fn applied_says_its_phase_and_counts_its_rank_by_phase() -> Outcome {
     host.lot();
     host.registry.sort_events(&mut sorter);
     let events = host.registry.read_events(&[applied], 0, 1024).events;
-    let word = |name: &str| -> Result<u64, Box<dyn std::error::Error>> {
+    let word = |name: &str| -> Outcome<u64> {
         Ok(u64::from(host.registry.find(name).ok_or("declared")?.0))
     };
     let (set, save) = (word("demo.set")?, word("gi.save")?);
@@ -1179,8 +1169,7 @@ fn prepared_answered_starts_no_job() -> Outcome {
     let mut host = Prepared3::new()?;
     let call = host.save(0, false)?;
     host.lot();
-    let out = drain(&host.registry);
-    let envelope = answer_of(&out, call)?;
+    let envelope = answer_to(&mut KeptAnswers::default(), &host.registry, call)?;
     assert_eq!(envelope.status, Status::Unchanged, "{envelope:?}");
     assert_eq!(envelope.job, None);
     assert_eq!(host.jobs(), 0);
@@ -1192,11 +1181,11 @@ fn prepared_answered_starts_no_job() -> Outcome {
 #[test]
 fn prepared_job_hands_state_to_its_apply() -> Outcome {
     let mut host = Prepared3::new()?;
+    let mut answers = KeptAnswers::default();
     let call = host.save(5, false)?;
     // At S2: prepared, the tool taken, the job started from there; the caller hears pending.
     host.lot();
-    let out = drain(&host.registry);
-    let pending = answer_of(&out, call)?;
+    let pending = answer_to(&mut answers, &host.registry, call)?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
     let job = pending.job.ok_or("a job")?;
     assert_eq!(host.jobs(), 1);
@@ -1208,8 +1197,7 @@ fn prepared_job_hands_state_to_its_apply() -> Outcome {
         Some(JobState::Finishing)
     );
     host.lot();
-    let out = drain(&host.registry);
-    let done = answer_of(&out, call)?;
+    let done = answer_to(&mut answers, &host.registry, call)?;
     assert_eq!(done.status, Status::Done, "{done:?}");
     assert_eq!(
         done.result_as::<ValueResult>().map(|result| result.value),
@@ -1236,16 +1224,16 @@ fn prepared_job_hands_state_to_its_apply() -> Outcome {
 #[test]
 fn prepared_apply_runs_when_its_job_fails() -> Outcome {
     let mut host = Prepared3::new()?;
+    let mut answers = KeptAnswers::default();
     // A job that fails.
     let failing = host.save(-1, false)?;
     host.lot();
-    let job = answer_of(&drain(&host.registry), failing)?
+    let job = answer_to(&mut answers, &host.registry, failing)?
         .job
         .ok_or("a job")?;
     host.runner.run_once(&host.registry);
     host.lot();
-    let out = drain(&host.registry);
-    let failed = answer_of(&out, failing)?;
+    let failed = answer_to(&mut answers, &host.registry, failing)?;
     assert_eq!(failed.status, Status::Failed);
     assert_eq!(failed.error_code(), Some(codes::IO_FAILED));
     assert_eq!(
@@ -1256,14 +1244,13 @@ fn prepared_apply_runs_when_its_job_fails() -> Outcome {
     // A job cancelled before it ran.
     let cancelled = host.save(3, false)?;
     host.lot();
-    let job = answer_of(&drain(&host.registry), cancelled)?
+    let job = answer_to(&mut answers, &host.registry, cancelled)?
         .job
         .ok_or("a job")?;
     assert_eq!(host.registry.cancel_job(job).ok(), Some(true));
     host.runner.run_once(&host.registry);
     host.lot();
-    let out = drain(&host.registry);
-    let stopped = answer_of(&out, cancelled)?;
+    let stopped = answer_to(&mut answers, &host.registry, cancelled)?;
     assert_eq!(stopped.error_code(), Some(codes::CANCELLED));
     assert_eq!(
         host.registry.job_info(job).map(|info| info.state),
@@ -1292,7 +1279,7 @@ fn prepared_later_waits_without_a_lot_and_keeps_order() -> Outcome {
     assert!(host.registry.global_queue.is_empty());
     assert!(
         host.registry
-            .track(MAIN)
+            .track(MAIN_TRACK)
             .is_some_and(|inbound| inbound.inbound.is_empty())
     );
     // A lot that nothing changed: they wait still, in their order.
@@ -1325,18 +1312,17 @@ fn prepared_later_waits_without_a_lot_and_keeps_order() -> Outcome {
 #[test]
 fn dry_run_job_writes_no_file() -> Outcome {
     let mut host = Prepared3::new()?;
+    let mut answers = KeptAnswers::default();
     let before = host.storage.snapshot();
     let call = host.save(9, true)?;
     host.lot();
-    let out = drain(&host.registry);
-    let pending = answer_of(&out, call)?;
+    let pending = answer_to(&mut answers, &host.registry, call)?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
     // A dry run takes nothing: the tool stays.
     assert_eq!(host.slot()?.0, Some(7));
     host.runner.run_once(&host.registry);
     host.lot();
-    let out = drain(&host.registry);
-    let answer = answer_of(&out, call)?;
+    let answer = answer_to(&mut answers, &host.registry, call)?;
     assert!(answer.dry_run);
     assert_eq!(answer.status, Status::Done, "{answer:?}");
     let plan = answer.result_as::<Plan>().ok_or("the answer is a plan")?;
@@ -1365,6 +1351,7 @@ fn settings_with(
 #[test]
 fn deadline_before_the_job_starts_names_no_job() -> Outcome {
     let mut host = Prepared3::new()?;
+    let mut answers = KeptAnswers::default();
     // The tool is held: the next call waits at S2, its job not started.
     host.save(1, false)?;
     let request = CallRequest::json("gi.save", "{\"value\":2}").wait(1);
@@ -1382,14 +1369,13 @@ fn deadline_before_the_job_starts_names_no_job() -> Outcome {
     // the caller the job.
     host.runner.run_once(&host.registry);
     host.lot();
-    let out = drain(&host.registry);
-    let told = answer_of(&out, call)?;
+    let told = answer_to(&mut answers, &host.registry, call)?;
     assert_eq!(told.status, Status::Pending, "{told:?}");
     let job = told.job.ok_or("the job, told")?;
     // Then the end, which the job tells as `job.wait` and `job.status` read it.
     host.runner.run_once(&host.registry);
     host.lot();
-    let done = answer_of(&drain(&host.registry), call)?.status;
+    let done = answer_to(&mut answers, &host.registry, call)?.status;
     assert_eq!(done, Status::Done);
     assert_eq!(host.registry.job_report(job).state, "finished");
     // Never a `pending` after the final answer.
@@ -1454,7 +1440,7 @@ fn oldest_call_takes_the_last_place_of_job() -> Outcome {
     host.runner.run_once(&host.registry);
     host.lot();
     assert_eq!(
-        answer_of(&drain(&host.registry), second)?.status,
+        answer_to(&mut KeptAnswers::default(), &host.registry, second)?.status,
         Status::Done
     );
     Ok(())
@@ -1469,8 +1455,7 @@ fn preparation_warnings_reach_the_final_answer() -> Outcome {
     host.lot();
     host.runner.run_once(&host.registry);
     host.lot();
-    let out = drain(&host.registry);
-    let done = answer_of(&out, call)?;
+    let done = answer_to(&mut KeptAnswers::default(), &host.registry, call)?;
     assert_eq!(done.status, Status::Done);
     assert!(
         done.warnings.codes().contains(&codes::DUPLICATE),
@@ -1496,7 +1481,7 @@ fn handed_state_released_when_the_job_cannot_start() -> Outcome {
         before + 1
     );
     assert_eq!(
-        answer_of(&drain(&host.registry), call)?.status,
+        answer_to(&mut KeptAnswers::default(), &host.registry, call)?.status,
         Status::Failed
     );
     Ok(())
@@ -1605,7 +1590,7 @@ fn step_of_a_first_run_at_a_boundary_is_said_by_the_answer() -> Outcome {
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&GI_SLICE_SET_OF)
     })?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     source.set_grants(crate::endpoint::Grants::interface().grant_all());
     let envelope = call_on_track(
@@ -1630,7 +1615,7 @@ fn answers_of(out: &[Box<Envelope>], call: crate::ids::InvocationId) -> Vec<(Sta
 /// A host whose outbound queue has a single place.
 fn host_with_one_place_out(
     witnesses: &'static core::sync::atomic::AtomicUsize,
-) -> Result<Prepared3, Box<dyn std::error::Error>> {
+) -> Outcome<Prepared3> {
     Prepared3::with(
         &settings_with(|values| values.outbound_capacity = 1),
         true,
@@ -1715,9 +1700,10 @@ fn deadline_during_the_end_applied_names_the_job() -> Outcome {
     let args = format!("{{\"value\":{SLICED}}}");
     let request = CallRequest::json("gi.save", &args).wait(1);
     let call = queued(host.registry.call(&mut host.source, request))?;
+    let mut answers = KeptAnswers::default();
     // The job starts before the deadline: the caller follows it.
     host.lot();
-    assert!(answer_of(&drain(&host.registry), call).is_err());
+    assert!(answers.take(&host.registry, call).is_none());
     // The job is over; its end applied goes on over two passes, past the deadline.
     host.runner.run_once(&host.registry);
     host.lot();
@@ -1727,8 +1713,7 @@ fn deadline_during_the_end_applied_names_the_job() -> Outcome {
     assert_eq!(pending.status, Status::Pending);
     let job = pending.job.ok_or("the job, told at the deadline")?;
     host.lot();
-    let out = drain(&host.registry);
-    let done = answer_of(&out, call)?;
+    let done = answer_to(&mut answers, &host.registry, call)?;
     assert_eq!(done.status, Status::Done);
     assert_eq!(done.job, Some(job));
     assert!(host.registry.service_waits(&mut host.source).is_empty());
@@ -1740,8 +1725,7 @@ fn preparation_answering_pending_alone_is_refused() -> Outcome {
     let mut host = Prepared3::new()?;
     let call = host.save(ANSWERS_PENDING, false)?;
     host.lot();
-    let out = drain(&host.registry);
-    let refused = answer_of(&out, call)?;
+    let refused = answer_to(&mut KeptAnswers::default(), &host.registry, call)?;
     assert_eq!(refused.status, Status::Failed, "{refused:?}");
     assert_eq!(refused.error_code(), Some(codes::PREPARED_ANSWER_INVALID));
     assert_eq!(host.jobs(), 0);
@@ -1758,7 +1742,7 @@ fn unknown_command_in_the_global_queue_is_answered() -> Outcome {
     };
     let stray = Box::new(Envelope::new(
         call,
-        MAIN,
+        MAIN_TRACK,
         crate::ids::CallOrigin::Local,
         crate::ids::Author::FIRST_PERSON,
     ));
@@ -1767,8 +1751,10 @@ fn unknown_command_in_the_global_queue_is_answered() -> Outcome {
         .push(stray)
         .map_err(|_| "a place")?;
     host.lot();
-    let out = drain(&host.registry);
-    assert_eq!(answer_of(&out, call)?.error_code(), Some(codes::INTERNAL));
+    assert_eq!(
+        answer_to(&mut KeptAnswers::default(), &host.registry, call)?.error_code(),
+        Some(codes::INTERNAL)
+    );
     Ok(())
 }
 
@@ -1800,12 +1786,17 @@ impl crate::registry::ServiceWaker for CountingWaker {
     }
 }
 
-/// Installs a counting waker of the conductor on `registry`: the count of its wakes.
+/// Installs a counting waker of the conductor on `registry`, the first it is given (a second
+/// would never be woken: the test fails): the count of its wakes. The one counting waker of the
+/// tests of the crate.
 pub(super) fn count_service_wakes(
     registry: &Registry,
 ) -> std::sync::Arc<core::sync::atomic::AtomicUsize> {
     let wakes = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
-    registry.set_service_waker(Box::new(CountingWaker(std::sync::Arc::clone(&wakes))));
+    assert!(
+        registry.set_service_waker(Box::new(CountingWaker(std::sync::Arc::clone(&wakes)))),
+        "the registry had a waker of the service already"
+    );
     wakes
 }
 
@@ -1822,7 +1813,7 @@ fn deposit_wakes_the_service() -> Outcome {
         host(true),
         |builder| builder.add_set(&GI_SET_OF).map(|_| ()),
     )?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let other = TrackId::from_raw(1);
     let _other = Track::open(&registry, other)?;
     let wakes = count_service_wakes(&registry);
@@ -1837,7 +1828,7 @@ fn deposit_wakes_the_service() -> Outcome {
     queued(set(0, other, "demo.set"))?;
     assert_eq!(wakes_of(&wakes), 1);
     // A call of the main track: its queue is read apart, its wake is its own.
-    queued(set(1, MAIN, "demo.set"))?;
+    queued(set(1, MAIN_TRACK, "demo.set"))?;
     assert_eq!(wakes_of(&wakes), 2);
     // The boundary of the main track reads its queue.
     main.step(&registry);
@@ -1847,12 +1838,12 @@ fn deposit_wakes_the_service() -> Outcome {
     main.step(&registry);
     // The queue of the main track filled after a read: one wake for all its calls.
     for value in 0..places {
-        queued(set(value, MAIN, "demo.set"))?;
+        queued(set(value, MAIN_TRACK, "demo.set"))?;
     }
     assert_eq!(wakes_of(&wakes), 4);
     // The mark lowered as before a read, the queue full: a call refused wakes nobody.
-    registry.calls_about_to_be_read(registry.track(MAIN).ok_or("the main track")?);
-    let refused = set(0, MAIN, "demo.set")
+    registry.calls_about_to_be_read(registry.track(MAIN_TRACK).ok_or("the main track")?);
+    let refused = set(0, MAIN_TRACK, "demo.set")
         .ready()
         .ok_or("the call past the capacity is answered at once")?;
     assert_eq!(refused.error_code(), Some(codes::BUSY));
@@ -1863,7 +1854,7 @@ fn deposit_wakes_the_service() -> Outcome {
 #[test]
 fn deposits_between_two_reads_wake_once() -> Outcome {
     let registry = registry()?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let wakes = count_service_wakes(&registry);
     let mut source = interface();
     let mut deposit = |value: u32| {
@@ -1886,7 +1877,7 @@ fn deposits_between_two_reads_wake_once() -> Outcome {
     main.step(&registry);
     // The mark lowered by that step, a read about to begin again with nothing deposited
     // changes nothing: the next deposit wakes once, and the next step reads it.
-    registry.calls_about_to_be_read(registry.track(MAIN).ok_or("the main track")?);
+    registry.calls_about_to_be_read(registry.track(MAIN_TRACK).ok_or("the main track")?);
     deposit(6)?;
     assert_eq!(wakes_of(&wakes), 3);
     assert_eq!(main.step(&registry).applied, 1);
@@ -1904,7 +1895,9 @@ impl crate::registry::ServiceWaker for QueueReadingWaker {
     fn wake(&self) {
         let held = self.registry.upgrade().map(|registry| {
             (
-                registry.track(MAIN).map_or(0, |main| main.inbound.len()),
+                registry
+                    .track(MAIN_TRACK)
+                    .map_or(0, |main| main.inbound.len()),
                 registry.global_queue.len(),
             )
         });
@@ -1957,7 +1950,7 @@ static GI_ENDS_SET: CommandSet = CommandSet {
 };
 
 /// A registry of the jobs whose ends enter a queue, run by the runner of the tests.
-fn ends_registry() -> Result<(Registry, std::sync::Arc<HeldJobs>), Box<dyn std::error::Error>> {
+fn ends_registry() -> Outcome<(Registry, std::sync::Arc<HeldJobs>)> {
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&GI_ENDS_SET)
     })?;
@@ -1979,7 +1972,7 @@ fn start_job(registry: &Registry, source: &mut CallSource, name: &str) -> Outcom
 fn the_call_is_queued_before_the_wake() -> Outcome {
     let (registry, runner) = ends_registry()?;
     let registry = std::sync::Arc::new(registry);
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     registry.set_service_waker(Box::new(QueueReadingWaker {
         registry: std::sync::Arc::downgrade(&registry),
@@ -2006,7 +1999,7 @@ fn the_call_is_queued_before_the_wake() -> Outcome {
 #[test]
 fn a_track_job_end_wakes_the_service() -> Outcome {
     let (registry, runner) = ends_registry()?;
-    let _main = Track::open(&registry, MAIN)?;
+    let _main = Track::open(&registry, MAIN_TRACK)?;
     let wakes = count_service_wakes(&registry);
     let mut source = interface();
     // Starting the job deposits nothing.
@@ -2014,7 +2007,10 @@ fn a_track_job_end_wakes_the_service() -> Outcome {
     assert_eq!(wakes_of(&wakes), 0);
     // Its end enters the queue of its track, the main one, and wakes the service.
     while runner.run_once(&registry) > 0 {}
-    assert_eq!(registry.track(MAIN).map(|main| main.inbound.len()), Some(1));
+    assert_eq!(
+        registry.track(MAIN_TRACK).map(|main| main.inbound.len()),
+        Some(1)
+    );
     assert_eq!(wakes_of(&wakes), 1);
     Ok(())
 }
@@ -2022,7 +2018,7 @@ fn a_track_job_end_wakes_the_service() -> Outcome {
 #[test]
 fn a_global_job_end_left_by_a_full_queue_comes_back_at_rest() -> Outcome {
     let (registry, runner) = ends_registry()?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let mut lent = TestWorld::lent(&main.limits);
     let mut waiting = VecDeque::new();
     let mut source = interface();
@@ -2047,7 +2043,7 @@ fn a_global_job_end_left_by_a_full_queue_comes_back_at_rest() -> Outcome {
 #[test]
 fn a_reopened_track_starts_with_its_mark_down() -> Outcome {
     let registry = registry()?;
-    let _main = Track::open(&registry, MAIN)?;
+    let _main = Track::open(&registry, MAIN_TRACK)?;
     let wakes = count_service_wakes(&registry);
     let mut source = interface();
     let mut deposit =
@@ -2055,9 +2051,9 @@ fn a_reopened_track_starts_with_its_mark_down() -> Outcome {
     // A deposit raises the mark; the track closes before any read of its queue.
     deposit()?;
     assert_eq!(wakes_of(&wakes), 1);
-    registry.close_track(MAIN);
+    registry.close_track(MAIN_TRACK);
     // Opened again, its new boundary owes nothing: the first deposit wakes.
-    let _reopened = Track::open(&registry, MAIN)?;
+    let _reopened = Track::open(&registry, MAIN_TRACK)?;
     deposit()?;
     assert_eq!(wakes_of(&wakes), 2);
     Ok(())
@@ -2107,7 +2103,7 @@ fn fill_the_outbound_queue(registry: &Registry) {
 fn calls_left_by_a_boundary_ask_for_the_service_again() -> Outcome {
     let places = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
     let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let wakes = count_service_wakes(&registry);
     let mut source = interface();
     let mut call =
@@ -2191,7 +2187,7 @@ fn lots_while_woken(
 #[test]
 fn a_table_kept_full_runs_no_lot_until_it_is_freed() -> Outcome {
     let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let wakes = count_service_wakes(&registry);
     let mut source = interface();
     let most = usize::try_from(crate::settings::bounds::OUTBOUND_CAPACITY_LEAST)?;
@@ -2232,7 +2228,7 @@ fn read_on(
     registry: &Registry,
     source: &mut CallSource,
     track: TrackId,
-) -> Result<crate::ids::InvocationId, Box<dyn std::error::Error>> {
+) -> Outcome<crate::ids::InvocationId> {
     queued(registry.call(source, CallRequest::json("demo.get", "{}").on(track)))
 }
 
@@ -2241,14 +2237,11 @@ fn read_on(
 fn two_reads_for_node_2(
     registry: &Registry,
     id: TrackId,
-) -> Result<
-    (
-        Track,
-        std::sync::Arc<core::sync::atomic::AtomicUsize>,
-        CallSource,
-    ),
-    Box<dyn std::error::Error>,
-> {
+) -> Outcome<(
+    Track,
+    std::sync::Arc<core::sync::atomic::AtomicUsize>,
+    CallSource,
+)> {
     let mut track = Track::open(registry, id)?;
     let wakes = count_service_wakes(registry);
     let mut source = interface();
@@ -2269,7 +2262,7 @@ fn reads_played_late(registry: &Registry, track: &Track) -> crate::boundary::Rea
 #[test]
 fn reads_left_by_node_2_at_its_deadline_ask_for_the_service_again() -> Outcome {
     let registry = registry()?;
-    let (mut main, wakes, _) = two_reads_for_node_2(&registry, MAIN)?;
+    let (mut main, wakes, _) = two_reads_for_node_2(&registry, MAIN_TRACK)?;
     // Its deadline past before the first: node 2 begins the first whatever it, leaves the
     // second, and asks for the next lot.
     let report = reads_played_late(&registry, &main);
@@ -2308,7 +2301,7 @@ fn node_2_wakes_through_the_mark_of_its_track() -> Outcome {
 #[test]
 fn reads_finished_without_room_wait_for_a_take() -> Outcome {
     let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let wakes = count_service_wakes(&registry);
     let mut source = interface();
     let most = usize::try_from(crate::settings::bounds::OUTBOUND_CAPACITY_LEAST)?;
@@ -2333,18 +2326,14 @@ fn reads_finished_without_room_wait_for_a_take() -> Outcome {
         lots_while_woken(&registry, &mut main, &wakes, &mut served, most),
         0
     );
-    assert!(
-        drain(&registry)
-            .iter()
-            .any(|envelope| envelope.invocation == read)
-    );
+    assert!(KeptAnswers::default().take(&registry, read).is_some());
     Ok(())
 }
 
 #[test]
 fn a_take_wakes_the_track_whose_answers_wait_for_room() -> Outcome {
     let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let other = TrackId::from_raw(1);
     let _other = Track::open(&registry, other)?;
     let wakes = count_service_wakes(&registry);
@@ -2356,30 +2345,26 @@ fn a_take_wakes_the_track_whose_answers_wait_for_room() -> Outcome {
     // track, which asks for nothing: a track that would sleep sleeps.
     main.step(&registry);
     let asked = wakes_of(&wakes);
-    assert!(!registry.calls_waiting(MAIN));
+    assert!(!registry.calls_waiting(MAIN_TRACK));
     // A take frees a place: the mark of the track that waits is raised, the conductor woken
     // once, and the other track left alone.
     registry.take_outbound().ok_or("an envelope out")?;
     assert_eq!(wakes_of(&wakes), asked + 1);
-    assert!(registry.calls_waiting(MAIN));
+    assert!(registry.calls_waiting(MAIN_TRACK));
     assert!(!registry.calls_waiting(other));
     // The next take finds no track that waits: no wake.
     registry.take_outbound().ok_or("an envelope out")?;
     assert_eq!(wakes_of(&wakes), asked + 1);
     // The lot that mark brings puts the answer out.
     main.step(&registry);
-    assert!(
-        drain(&registry)
-            .iter()
-            .any(|envelope| envelope.invocation == write)
-    );
+    assert!(KeptAnswers::default().take(&registry, write).is_some());
     Ok(())
 }
 
 #[test]
 fn a_take_raises_the_mark_of_a_waiting_track_without_a_waker() -> Outcome {
     let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let other = TrackId::from_raw(1);
     let _other = Track::open(&registry, other)?;
     let mut source = interface();
@@ -2387,25 +2372,21 @@ fn a_take_raises_the_mark_of_a_waiting_track_without_a_waker() -> Outcome {
     let write =
         queued(registry.call(&mut source, CallRequest::json("demo.set", r#"{"value":3}"#)))?;
     main.step(&registry);
-    assert!(!registry.calls_waiting(MAIN));
+    assert!(!registry.calls_waiting(MAIN_TRACK));
     // No waker: the host reads the marks itself, and the take raises the mark of the track that
     // waits all the same.
     registry.take_outbound().ok_or("an envelope out")?;
-    assert!(registry.calls_waiting(MAIN));
+    assert!(registry.calls_waiting(MAIN_TRACK));
     assert!(!registry.calls_waiting(other));
     main.step(&registry);
-    assert!(
-        drain(&registry)
-            .iter()
-            .any(|envelope| envelope.invocation == write)
-    );
+    assert!(KeptAnswers::default().take(&registry, write).is_some());
     Ok(())
 }
 
 #[test]
 fn a_take_visits_only_the_tracks_whose_bit_is_up() -> Outcome {
     let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
-    let _main = Track::open(&registry, MAIN)?;
+    let _main = Track::open(&registry, MAIN_TRACK)?;
     let near = TrackId::from_raw(1);
     let _near = Track::open(&registry, near)?;
     // In the second word of the bits.
@@ -2427,7 +2408,7 @@ fn a_take_visits_only_the_tracks_whose_bit_is_up() -> Outcome {
         visits + 1
     );
     assert!(registry.calls_waiting(far));
-    assert!(!registry.calls_waiting(MAIN));
+    assert!(!registry.calls_waiting(MAIN_TRACK));
     assert!(!registry.calls_waiting(near));
     // Its bit is down: the next take visits nothing.
     registry.take_outbound().ok_or("an envelope out")?;
@@ -2492,13 +2473,13 @@ fn a_take_reads_one_word_while_no_track_waits() -> Outcome {
 fn a_take_and_a_full_table_allocate_nothing() -> Outcome {
     let places = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
     let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let wakes = count_service_wakes(&registry);
     let mut source = interface();
     let table_full = || {
         registry
             .tracks
-            .get(usize::from(MAIN.to_raw()))
+            .get(usize::from(MAIN_TRACK.to_raw()))
             .is_some_and(|inbound| {
                 inbound
                     .table_full
@@ -2520,7 +2501,7 @@ fn a_take_and_a_full_table_allocate_nothing() -> Outcome {
         })
         .count_total;
         assert!(table_full());
-        assert!(!registry.calls_waiting(MAIN));
+        assert!(!registry.calls_waiting(MAIN_TRACK));
         // A take frees a place: the track that waits is woken.
         let asked = wakes_of(&wakes);
         let mut taken = None;
@@ -2530,7 +2511,7 @@ fn a_take_and_a_full_table_allocate_nothing() -> Outcome {
         .count_total;
         taken.ok_or("an envelope out")?;
         assert_eq!(wakes_of(&wakes), asked + 1);
-        assert!(registry.calls_waiting(MAIN));
+        assert!(registry.calls_waiting(MAIN_TRACK));
         // Its boundary puts an answer out: its table no longer full, the flag comes down.
         let lowered = allocation_counter::measure(|| {
             main.step(&registry);
@@ -2540,13 +2521,13 @@ fn a_take_and_a_full_table_allocate_nothing() -> Outcome {
         // Every answer out before the next round.
         for _ in 0..(2 * places) {
             let _ = drain(&registry);
-            if !registry.calls_waiting(MAIN) {
+            if !registry.calls_waiting(MAIN_TRACK) {
                 break;
             }
             main.step(&registry);
         }
         let _ = drain(&registry);
-        assert!(!registry.calls_waiting(MAIN));
+        assert!(!registry.calls_waiting(MAIN_TRACK));
         if round > 0 {
             assert_eq!((raised, take, lowered), (0, 0, 0), "round {round}");
         }
@@ -2558,7 +2539,7 @@ fn a_take_and_a_full_table_allocate_nothing() -> Outcome {
 fn calls_behind_a_full_table_wait_for_a_take() -> Outcome {
     let places = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
     let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let wakes = count_service_wakes(&registry);
     let mut source = interface();
     fill_the_outbound_queue(&registry);
@@ -2574,7 +2555,7 @@ fn calls_behind_a_full_table_wait_for_a_take() -> Outcome {
         calls.push(call(value)?);
     }
     main.step(&registry);
-    assert!(!registry.calls_waiting(MAIN));
+    assert!(!registry.calls_waiting(MAIN_TRACK));
     // The calls that come behind it cannot be read: they ask for no lot, keep the track
     // neither awake nor in a lot of no step.
     let asked = wakes_of(&wakes);
@@ -2583,7 +2564,7 @@ fn calls_behind_a_full_table_wait_for_a_take() -> Outcome {
     }
     assert_eq!(wakes_of(&wakes), asked, "a call behind a full table wakes");
     assert!(
-        !registry.calls_waiting(MAIN),
+        !registry.calls_waiting(MAIN_TRACK),
         "a call behind a full table keeps the track awake"
     );
     // Each take frees a place: it wakes the track, whose lot puts an answer out and reads a
@@ -2599,12 +2580,12 @@ fn calls_behind_a_full_table_wait_for_a_take() -> Outcome {
         if calls.contains(&envelope.invocation) {
             answered.push(envelope.invocation);
         }
-        if registry.calls_waiting(MAIN) {
+        if registry.calls_waiting(MAIN_TRACK) {
             main.step(&registry);
         }
     }
     assert_eq!(answered, calls);
-    assert!(!registry.calls_waiting(MAIN));
+    assert!(!registry.calls_waiting(MAIN_TRACK));
     Ok(())
 }
 
@@ -2612,21 +2593,21 @@ fn calls_behind_a_full_table_wait_for_a_take() -> Outcome {
 fn reads_behind_a_full_table_wait_for_a_take() -> Outcome {
     let places = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
     let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     fill_the_outbound_queue(&registry);
     // A table of reads whose answers find no room, then as many reads behind it.
     let mut reads = Vec::new();
     for _ in 0..places {
-        reads.push(read_on(&registry, &mut source, MAIN)?);
+        reads.push(read_on(&registry, &mut source, MAIN_TRACK)?);
     }
     main.step(&registry);
     for _ in 0..places {
-        reads.push(read_on(&registry, &mut source, MAIN)?);
+        reads.push(read_on(&registry, &mut source, MAIN_TRACK)?);
     }
     // The lot that finds the answers of the table waiting sees it full.
     main.step(&registry);
-    assert!(!registry.calls_waiting(MAIN));
+    assert!(!registry.calls_waiting(MAIN_TRACK));
     // Each take frees a place: one lot puts an answer out and reads one read, which fills the
     // table again; no lot more until the next take.
     let mut answered = Vec::new();
@@ -2640,10 +2621,10 @@ fn reads_behind_a_full_table_wait_for_a_take() -> Outcome {
         if reads.contains(&envelope.invocation) {
             answered.push(envelope.invocation);
         }
-        if registry.calls_waiting(MAIN) {
+        if registry.calls_waiting(MAIN_TRACK) {
             main.step(&registry);
             assert!(
-                !registry.calls_waiting(MAIN),
+                !registry.calls_waiting(MAIN_TRACK),
                 "a lot for nothing between two takes"
             );
         }
@@ -2760,7 +2741,7 @@ fn ends_waiting_room(registry: &Registry, track: TrackId) -> usize {
 #[test]
 fn a_track_job_end_left_by_a_full_queue_comes_back_at_rest() -> Outcome {
     let (registry, runner) = ends_registry()?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     // A first action, so that the next one is admitted at once.
     moved(&registry, &mut source, 0)?;
@@ -2772,7 +2753,7 @@ fn a_track_job_end_left_by_a_full_queue_comes_back_at_rest() -> Outcome {
     // follows makes room: the end of the boundary takes the job up again.
     let mut hook = DuringABoundary {
         during: || {
-            let Some(main) = registry.track(MAIN) else {
+            let Some(main) = registry.track(MAIN_TRACK) else {
                 return;
             };
             while main.inbound.push(filler()).is_ok() {}
@@ -2804,7 +2785,7 @@ fn a_track_job_end_left_by_a_full_queue_comes_back_at_rest() -> Outcome {
 #[test]
 fn two_boundaries_at_once_lose_no_job_end() -> Outcome {
     let (registry, runner) = ends_registry()?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let other = TrackId::from_raw(1);
     let mut second = Track::open(&registry, other)?;
     let mut source = interface();
@@ -2815,10 +2796,10 @@ fn two_boundaries_at_once_lose_no_job_end() -> Outcome {
     // sleeps in the list of the main track.
     start_job(&registry, &mut source, "gi.track.run")?;
     moved(&registry, &mut source, 1)?;
-    let inbound = registry.track(MAIN).ok_or("the main track")?;
+    let inbound = registry.track(MAIN_TRACK).ok_or("the main track")?;
     while inbound.inbound.push(filler()).is_ok() {}
     runner.run_once(&registry);
-    assert_eq!(ends_waiting_room(&registry, MAIN), 1);
+    assert_eq!(ends_waiting_room(&registry, MAIN_TRACK), 1);
     assert_eq!(runner.held(), 0);
     // Under the boundary of the main track, after its read made room, the boundary of the
     // other track runs whole, its queue with room: it takes nothing out of the list of the
@@ -2828,7 +2809,7 @@ fn two_boundaries_at_once_lose_no_job_end() -> Outcome {
         during: || {
             second.step(&registry);
             if let Ok(mut seen) = seen.lock() {
-                *seen = (ends_waiting_room(&registry, MAIN), runner.held());
+                *seen = (ends_waiting_room(&registry, MAIN_TRACK), runner.held());
             }
         },
         done: false,
@@ -2841,7 +2822,7 @@ fn two_boundaries_at_once_lose_no_job_end() -> Outcome {
         "the other track left the job alone"
     );
     // The end of the boundary of the main track wakes it.
-    assert_eq!(ends_waiting_room(&registry, MAIN), 0);
+    assert_eq!(ends_waiting_room(&registry, MAIN_TRACK), 0);
     assert_eq!(runner.held(), 1);
     Ok(())
 }
@@ -2850,7 +2831,7 @@ fn two_boundaries_at_once_lose_no_job_end() -> Outcome {
 fn a_script_asleep_costs_the_end_of_a_boundary_nothing() -> Outcome {
     let registry = registry()?;
     let runner = held_jobs(&registry);
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     moved(&registry, &mut source, 0)?;
     main.step(&registry);
@@ -2871,7 +2852,7 @@ fn a_script_asleep_costs_the_end_of_a_boundary_nothing() -> Outcome {
     let step = TickIndex(main.tick);
     let mut hook = DuringABoundary {
         during: || {
-            registry.sleep_until(job, MAIN, step);
+            registry.sleep_until(job, MAIN_TRACK, step);
         },
         done: false,
     };
@@ -2887,7 +2868,7 @@ fn a_script_asleep_costs_the_end_of_a_boundary_nothing() -> Outcome {
 #[test]
 fn a_job_asleep_is_listed_once() -> Outcome {
     let (registry, runner) = ends_registry()?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let job = registry
         .call(&mut source, CallRequest::json("gi.track.run", "{}"))
@@ -2895,22 +2876,34 @@ fn a_job_asleep_is_listed_once() -> Outcome {
         .and_then(|envelope| envelope.job)
         .ok_or("a job")?;
     // Its end finds the queue of the main track full: listed, asleep.
-    let inbound = registry.track(MAIN).ok_or("the main track")?;
+    let inbound = registry.track(MAIN_TRACK).ok_or("the main track")?;
     while inbound.inbound.push(filler()).is_ok() {}
     runner.run_once(&registry);
-    assert_eq!((ends_waiting_room(&registry, MAIN), runner.held()), (1, 0));
+    assert_eq!(
+        (ends_waiting_room(&registry, MAIN_TRACK), runner.held()),
+        (1, 0)
+    );
     // Taken up before any boundary (as when it saw room, then lost it), it finds the queue
     // full again: not listed twice, asleep again, no worker turning for nothing.
     assert!(registry.wake_job(job));
     assert_eq!(runner.run_once(&registry), 1);
-    assert_eq!((ends_waiting_room(&registry, MAIN), runner.held()), (1, 0));
+    assert_eq!(
+        (ends_waiting_room(&registry, MAIN_TRACK), runner.held()),
+        (1, 0)
+    );
     // The boundary reads the queue: its end takes the one entry out, and wakes the job.
     main.step(&registry);
-    assert_eq!((ends_waiting_room(&registry, MAIN), runner.held()), (0, 1));
+    assert_eq!(
+        (ends_waiting_room(&registry, MAIN_TRACK), runner.held()),
+        (0, 1)
+    );
     // Out of the list, it lists itself again when it finds the queue full again.
     while inbound.inbound.push(filler()).is_ok() {}
     runner.run_once(&registry);
-    assert_eq!((ends_waiting_room(&registry, MAIN), runner.held()), (1, 0));
+    assert_eq!(
+        (ends_waiting_room(&registry, MAIN_TRACK), runner.held()),
+        (1, 0)
+    );
     Ok(())
 }
 
@@ -2920,7 +2913,7 @@ fn slices_of_the_step_before_leave_calls_asked_for_again() -> Outcome {
         builder.add_set(&GI_ENDS_SET)
     })?;
     let runner = held_jobs(&registry);
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     main.world.resources.resources.push(Box::new(ToolSlot {
         tool: None,
         poses: Vec::new(),
@@ -2955,7 +2948,10 @@ fn slices_of_the_step_before_leave_calls_asked_for_again() -> Outcome {
     // Step N + 1: the slice takes a place of the tables, the read leaves one call in the
     // queue, the slice ends; nothing carried, no answer waiting: the boundary asks again.
     main.step(&registry);
-    assert_eq!(registry.track(MAIN).map(|main| main.inbound.len()), Some(1));
+    assert_eq!(
+        registry.track(MAIN_TRACK).map(|main| main.inbound.len()),
+        Some(1)
+    );
     assert_eq!(wakes_of(&wakes), before + 1);
     // The next step reads it; nothing left, nothing asked.
     main.step(&registry);
@@ -2968,7 +2964,7 @@ fn calls_carried_by_the_budget_ask_for_the_service_again() -> Outcome {
     let registry = registry_with(&settings_with(least_queues), host(true), |builder| {
         builder.add_set(&GI_SET_OF).map(|_| ())
     })?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     main.budget = BoundaryBudget {
         budget_permille: 1,
         ..BoundaryBudget::with_defaults(1)
@@ -2997,7 +2993,7 @@ fn calls_carried_by_the_budget_ask_for_the_service_again() -> Outcome {
     let report = main.step(&registry);
     assert_eq!((report.applied, report.global), (0, places));
     assert_eq!(
-        registry.track(MAIN).map(|main| main.inbound.len()),
+        registry.track(MAIN_TRACK).map(|main| main.inbound.len()),
         Some(usize::try_from(carried)?)
     );
     assert_eq!(wakes_of(&wakes), after_n + 1);
@@ -3007,7 +3003,7 @@ fn calls_carried_by_the_budget_ask_for_the_service_again() -> Outcome {
 #[test]
 fn a_boundary_that_held_nothing_looks_at_nothing_at_its_end() -> Outcome {
     let registry = registry()?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let wakes = count_service_wakes(&registry);
     let mut source = interface();
     let mut late = interface();
@@ -3019,7 +3015,7 @@ fn a_boundary_that_held_nothing_looks_at_nothing_at_its_end() -> Outcome {
     let mut hook = DuringABoundary {
         during: || {
             let _ = registry.call(&mut late, CallRequest::json("demo.set", "{\"value\":2}"));
-            if let Some(main) = registry.track(MAIN) {
+            if let Some(main) = registry.track(MAIN_TRACK) {
                 main.wake_asked
                     .store(false, core::sync::atomic::Ordering::Relaxed);
             }
@@ -3032,7 +3028,10 @@ fn a_boundary_that_held_nothing_looks_at_nothing_at_its_end() -> Outcome {
     let report = main.step_with(&registry, Some(&mut hook));
     assert!(hook.done);
     assert_eq!(report.applied, 1);
-    assert_eq!(registry.track(MAIN).map(|main| main.inbound.len()), Some(1));
+    assert_eq!(
+        registry.track(MAIN_TRACK).map(|main| main.inbound.len()),
+        Some(1)
+    );
     assert_eq!(wakes_of(&wakes), 2);
     Ok(())
 }
@@ -3040,7 +3039,7 @@ fn a_boundary_that_held_nothing_looks_at_nothing_at_its_end() -> Outcome {
 #[test]
 fn deposit_without_waker_costs_nothing() -> Outcome {
     let registry = registry()?;
-    let _main = Track::open(&registry, MAIN)?;
+    let _main = Track::open(&registry, MAIN_TRACK)?;
     let decl = registry
         .find("demo.set")
         .and_then(|command| registry.decl(command))
@@ -3175,11 +3174,12 @@ fn end_in_slices_brings_the_service_lot_until_it_is_over() -> Outcome {
     let mut host = Prepared3::new()?;
     let wakes = count_service_wakes(&host.registry);
     let call = host.save(SLICED, false)?;
+    let mut answers = KeptAnswers::default();
     // The call deposited woke the service once.
     assert_eq!(wakes_of(&wakes), 1);
     host.lot();
     assert_eq!(
-        answer_of(&drain(&host.registry), call)?.status,
+        answer_to(&mut answers, &host.registry, call)?.status,
         Status::Pending
     );
     assert!(!conduct(&mut host));
@@ -3193,7 +3193,7 @@ fn end_in_slices_brings_the_service_lot_until_it_is_over() -> Outcome {
     while host.registry.global_queue.pop().is_some() {}
     assert!(conduct(&mut host));
     assert!(!conduct(&mut host));
-    let done = answer_of(&drain(&host.registry), call)?.status;
+    let done = answer_to(&mut answers, &host.registry, call)?.status;
     assert_eq!(done, Status::Done);
     assert_eq!(host.slot()?.0, Some(7));
     Ok(())
@@ -3214,7 +3214,7 @@ fn each_slice_of_an_end_is_counted_by_its_pass() -> Outcome {
     // The last slice ends the call: counted once more.
     assert_eq!(host.lot().slices, 1);
     assert_eq!(
-        answer_of(&drain(&host.registry), call)?.status,
+        answer_to(&mut KeptAnswers::default(), &host.registry, call)?.status,
         Status::Done
     );
     // Nothing left: a pass of no end counts none.
@@ -3263,7 +3263,7 @@ fn global_calls_written_once_to_the_global_record() -> Outcome {
     assert_eq!(calls, [(answered, 0), (started, 1)]);
     assert_eq!(page.missed, 0);
     // A track's record keeps none of them.
-    assert!(host.registry.calls(MAIN).is_empty());
+    assert!(host.registry.calls(MAIN_TRACK).is_empty());
     Ok(())
 }
 
@@ -3372,7 +3372,10 @@ fn runner_refusal_after_the_pending_ends_the_call() -> Outcome {
     assert_eq!(answers, [(Status::Pending, true), (Status::Failed, false)]);
     // The tool is back, the end saw the failure, the place is free.
     assert_eq!(host.slot()?, (Some(7), vec![(5, JobState::Failed, false)]));
-    let place = host.registry.reserve_job(MAIN).map_err(|_| "a place")?;
+    let place = host
+        .registry
+        .reserve_job(MAIN_TRACK)
+        .map_err(|_| "a place")?;
     host.registry.free_reserved_place(place);
     // A caller that follows the job hears the failure alone, and the state handed on is
     // let go once.
@@ -3388,7 +3391,10 @@ fn runner_refusal_after_the_pending_ends_the_call() -> Outcome {
         WITNESSES_DROPPED_REFUSED.load(core::sync::atomic::Ordering::SeqCst),
         before + 1
     );
-    let place = host.registry.reserve_job(MAIN).map_err(|_| "a place")?;
+    let place = host
+        .registry
+        .reserve_job(MAIN_TRACK)
+        .map_err(|_| "a place")?;
     host.registry.free_reserved_place(place);
     Ok(())
 }
@@ -3411,7 +3417,7 @@ fn start_held_keeps_its_one_place_and_gives_it_back() -> Outcome {
     host.lot();
     // Held, its place counts: no other job starts meanwhile.
     assert_eq!(host.registry.held_starts.len(), 1);
-    assert!(host.registry.reserve_job(MAIN).is_err());
+    assert!(host.registry.reserve_job(MAIN_TRACK).is_err());
     host.registry.take_outbound().ok_or("the filler")?;
     assert!(conduct(&mut host));
     host.runner.run_once(&host.registry);
@@ -3633,7 +3639,7 @@ fn retry_cut_by_the_deadline_goes_on_where_it_stopped() -> Outcome {
     }
     assert_eq!(host.prepares()?, [1, WAITS_ALWAYS, 2, WAITS_ALWAYS, 2]);
     assert_eq!(
-        answer_of(&drain(&host.registry), second)?.status,
+        answer_to(&mut KeptAnswers::default(), &host.registry, second)?.status,
         Status::Pending
     );
     // Nothing more to do: no lot after that.
@@ -3669,8 +3675,10 @@ fn preparation_refused_at_its_start_is_recorded_with_its_failure() -> Outcome {
     let second = call(&mut host)?;
     let report = host.lot();
     assert_eq!(report.applied, 2);
-    let out = drain(&host.registry);
-    assert_eq!(answer_of(&out, second)?.error_code(), Some(codes::BUSY));
+    assert_eq!(
+        answer_to(&mut KeptAnswers::default(), &host.registry, second)?.error_code(),
+        Some(codes::BUSY)
+    );
     // Recorded once each, the refused one with its failure.
     let statuses: Vec<_> = host
         .registry
@@ -3870,11 +3878,11 @@ fn an_end_in_slices_left_by_a_full_table_runs_no_lot_until_room_is_made() -> Out
     // A take makes room: the service is woken, and the end goes on.
     host.registry.take_outbound().ok_or("an envelope out")?;
     assert!(wakes_of(&wakes) > served);
+    let mut answers = KeptAnswers::default();
     let mut done = None;
     for _ in 0..most * 4 {
         host.lot();
-        let out = drain(&host.registry);
-        if let Ok(answer) = answer_of(&out, call) {
+        if let Some(answer) = answers.take(&host.registry, call) {
             done = Some(answer.status);
             break;
         }
@@ -4002,9 +4010,9 @@ struct GlobalSession {
 type Replayed = (Vec<(usize, Status, serde_json::Value)>, i64, i64);
 
 impl GlobalSession {
-    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+    fn new() -> Outcome<Self> {
         let registry = gi_registry(None)?;
-        let main = Track::open(&registry, MAIN)?;
+        let main = Track::open(&registry, MAIN_TRACK)?;
         let lent = TestWorld::lent(&main.limits);
         let record = registry.open_global_record();
         Ok(Self {
@@ -4034,10 +4042,7 @@ impl GlobalSession {
     }
 
     /// Replays `script` from its first step until it is done.
-    fn replay(
-        &mut self,
-        script: crate::record::Script,
-    ) -> Result<Replayed, Box<dyn std::error::Error>> {
+    fn replay(&mut self, script: crate::record::Script) -> Outcome<Replayed> {
         let mut run =
             crate::record::ScriptRun::new(script, 1, crate::endpoint::Grants::interface(), true);
         for _ in 0..32 {
@@ -4167,8 +4172,7 @@ fn exported_session_with_global_calls_replays_alike() -> Outcome {
 /// queue full, the waiting table two places from its reserve, what the end applied writes
 /// reserved. The end takes a place and makes the retry due, the retry takes the last. With
 /// the calls of the holder, of the retried one and of the newer one.
-fn a_newer_one_to_hold_at_the_head()
--> Result<(Prepared3, [crate::ids::InvocationId; 3]), Box<dyn std::error::Error>> {
+fn a_newer_one_to_hold_at_the_head() -> Outcome<(Prepared3, [crate::ids::InvocationId; 3])> {
     let settings = settings_with(least_queues);
     let mut host = Prepared3::with(&settings, true, &WITNESSES_DROPPED)?;
     let room = host.registry.global_queue.capacity();
@@ -4386,7 +4390,7 @@ fn caller_grants_survive_until_the_boundary() -> Outcome {
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&GI_GRANTS_SET)
     })?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let mut lent = TestWorld::lent(&main.limits);
     let mut waiting = VecDeque::new();
     let source = |number, grants: crate::endpoint::Grants| {
@@ -4407,7 +4411,7 @@ fn caller_grants_survive_until_the_boundary() -> Outcome {
     service_lot(&registry, &mut main, &mut lent, &mut waiting, None);
     service_lot(&registry, &mut main, &mut lent, &mut waiting, None);
     let out = drain(&registry);
-    let admin_of = |invocation| -> Result<Option<i64>, Box<dyn std::error::Error>> {
+    let admin_of = |invocation| -> Outcome<Option<i64>> {
         Ok(answer_of(&out, invocation)?
             .result_as::<ValueResult>()
             .map(|result| result.value))
@@ -4422,7 +4426,7 @@ fn caller_grants_survive_until_the_boundary() -> Outcome {
 #[test]
 fn a_job_end_left_at_the_closing_ends_its_job() -> Outcome {
     let (registry, runner) = ends_registry()?;
-    let main = Track::open(&registry, MAIN)?;
+    let main = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let job = registry
         .call(&mut source, CallRequest::json("gi.track.run", "{}"))
@@ -4447,17 +4451,20 @@ fn a_job_end_left_at_the_closing_ends_its_job() -> Outcome {
 #[test]
 fn a_job_end_waiting_room_ends_at_the_closing() -> Outcome {
     let (registry, runner) = ends_registry()?;
-    let main = Track::open(&registry, MAIN)?;
+    let main = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let job = registry
         .call(&mut source, CallRequest::json("gi.track.run", "{}"))
         .ready()
         .and_then(|envelope| envelope.job)
         .ok_or("a job")?;
-    let inbound = registry.track(MAIN).ok_or("the main track")?;
+    let inbound = registry.track(MAIN_TRACK).ok_or("the main track")?;
     while inbound.inbound.push(filler()).is_ok() {}
     runner.run_once(&registry);
-    assert_eq!((ends_waiting_room(&registry, MAIN), runner.held()), (1, 0));
+    assert_eq!(
+        (ends_waiting_room(&registry, MAIN_TRACK), runner.held()),
+        (1, 0)
+    );
     // Read before the closing: once closed, the track is no longer found open.
     let room = &inbound.ends_waiting_room;
     registry.close_track_for_good(main.commands, None);
@@ -4479,16 +4486,19 @@ fn a_job_end_waiting_room_ends_at_the_closing() -> Outcome {
 #[test]
 fn every_end_waiting_room_is_woken_the_queue_full() -> Outcome {
     let (registry, runner) = ends_registry()?;
-    let _main = Track::open(&registry, MAIN)?;
+    let _main = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     start_job(&registry, &mut source, "gi.track.run")?;
-    let inbound = registry.track(MAIN).ok_or("the main track")?;
+    let inbound = registry.track(MAIN_TRACK).ok_or("the main track")?;
     while inbound.inbound.push(filler()).is_ok() {}
     runner.run_once(&registry);
-    assert_eq!((ends_waiting_room(&registry, MAIN), runner.held()), (1, 0));
+    assert_eq!(
+        (ends_waiting_room(&registry, MAIN_TRACK), runner.held()),
+        (1, 0)
+    );
     registry.wake_every_end_waiting_room(inbound);
     assert_eq!(runner.held(), 1, "woken, the queue full");
-    assert_eq!(ends_waiting_room(&registry, MAIN), 0);
+    assert_eq!(ends_waiting_room(&registry, MAIN_TRACK), 0);
     Ok(())
 }
 
@@ -4498,7 +4508,7 @@ fn every_end_waiting_room_is_woken_the_queue_full() -> Outcome {
 #[test]
 fn a_job_end_without_its_command_ends_its_job() -> Outcome {
     let (registry, runner) = ends_registry()?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let mut heard = crate::test_support::Heard::of(&registry, &["job.finished"])?;
     registry
         .live
@@ -4511,7 +4521,7 @@ fn a_job_end_without_its_command_ends_its_job() -> Outcome {
         .and_then(|envelope| envelope.job)
         .ok_or("a job")?;
     runner.run_once(&registry);
-    let inbound = registry.track(MAIN).ok_or("the main track")?;
+    let inbound = registry.track(MAIN_TRACK).ok_or("the main track")?;
     let mut end = inbound.inbound.pop().ok_or("its end in the queue")?;
     end.command = None;
     assert!(inbound.inbound.push(end).is_ok());
@@ -4545,7 +4555,7 @@ fn a_job_end_without_its_command_ends_its_job() -> Outcome {
 #[test]
 fn a_job_end_of_a_track_removed_is_never_applied_to_the_track_born_at_its_place() -> Outcome {
     let (registry, runner) = ends_registry()?;
-    let main = Track::open(&registry, MAIN)?;
+    let main = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let job = registry
         .call(&mut source, CallRequest::json("gi.track.run", "{}"))
@@ -4554,7 +4564,7 @@ fn a_job_end_of_a_track_removed_is_never_applied_to_the_track_born_at_its_place(
         .ok_or("a job")?;
     // The track removed, its job not run yet; a track born at its place.
     registry.close_track_for_good(main.commands, None);
-    let mut born = Track::open(&registry, MAIN)?;
+    let mut born = Track::open(&registry, MAIN_TRACK)?;
     // The job ends now: its end enters the queue of the place.
     runner.run_once(&registry);
     born.step(&registry);
@@ -4583,7 +4593,7 @@ fn a_late_job_end_after_two_removals_is_answered() -> Outcome {
         .live
         .job_max_running
         .store(1, std::sync::atomic::Ordering::Relaxed);
-    let first = Track::open(&registry, MAIN)?;
+    let first = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let job = registry
         .call(&mut source, CallRequest::json("gi.track.run", "{}"))
@@ -4591,7 +4601,7 @@ fn a_late_job_end_after_two_removals_is_answered() -> Outcome {
         .and_then(|envelope| envelope.job)
         .ok_or("a job")?;
     registry.close_track_for_good(first.commands, None);
-    let second = Track::open(&registry, MAIN)?;
+    let second = Track::open(&registry, MAIN_TRACK)?;
     registry.close_track_for_good(second.commands, None);
     runner.run_once(&registry);
     assert_eq!(
@@ -4614,7 +4624,7 @@ fn a_late_job_end_after_two_removals_is_answered() -> Outcome {
         vec![(job.raw().to_word(), JobState::Failed as u64)]
     );
     // Its place given back: a third table opens, and a job of it starts under a bound of one.
-    let _third = Track::open(&registry, MAIN)?;
+    let _third = Track::open(&registry, MAIN_TRACK)?;
     let again = registry
         .call(&mut source, CallRequest::json("gi.track.run", "{}"))
         .ready()
@@ -4629,7 +4639,7 @@ fn a_late_job_end_after_two_removals_is_answered() -> Outcome {
 #[test]
 fn a_job_of_a_track_not_open_belongs_to_its_next_table() -> Outcome {
     let (registry, runner) = ends_registry()?;
-    let main = Track::open(&registry, MAIN)?;
+    let main = Track::open(&registry, MAIN_TRACK)?;
     let removed = main.commands.generation();
     registry.close_track_for_good(main.commands, None);
     let mut source = interface();
@@ -4638,7 +4648,7 @@ fn a_job_of_a_track_not_open_belongs_to_its_next_table() -> Outcome {
         .ready()
         .and_then(|envelope| envelope.job)
         .ok_or("a job")?;
-    let mut born = Track::open(&registry, MAIN)?;
+    let mut born = Track::open(&registry, MAIN_TRACK)?;
     assert_eq!(born.commands.generation(), removed + 1);
     runner.run_once(&registry);
     born.step(&registry);
@@ -4660,14 +4670,14 @@ fn a_call_of_a_track_closed_since_never_goes_on_as_a_job() -> Outcome {
         .live
         .job_max_running
         .store(1, std::sync::atomic::Ordering::Relaxed);
-    let main = Track::open(&registry, MAIN)?;
+    let main = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let ticket = registry.call(
         &mut source,
-        CallRequest::json("demo.set", "{\"value\":5}").on(MAIN),
+        CallRequest::json("demo.set", "{\"value\":5}").on(MAIN_TRACK),
     );
     assert!(matches!(ticket, CallTicket::Queued(_)));
-    let inbound = registry.track(MAIN).ok_or("the main track")?;
+    let inbound = registry.track(MAIN_TRACK).ok_or("the main track")?;
     let mut call = inbound.inbound.pop().ok_or("the call in the queue")?;
     assert_eq!(
         call.generation,
@@ -4676,7 +4686,7 @@ fn a_call_of_a_track_closed_since_never_goes_on_as_a_job() -> Outcome {
     );
     // The table closes in its generation while its boundary plays the call, which goes on as a
     // job.
-    assert!(registry.close_track(MAIN));
+    assert!(registry.close_track(MAIN_TRACK));
     registry.continue_as_job(&mut call, &DEMO_SET);
     assert_eq!(call.status, Status::Failed, "{call:?}");
     assert_eq!(call.job, None);
@@ -4700,12 +4710,12 @@ fn a_call_of_a_track_closed_since_never_goes_on_as_a_job() -> Outcome {
 #[test]
 fn a_job_from_elsewhere_during_an_opening_is_applied_by_the_track_born() -> Outcome {
     let (registry, runner) = ends_registry()?;
-    let first = Track::open(&registry, MAIN)?;
+    let first = Track::open(&registry, MAIN_TRACK)?;
     let removed = first.commands.generation();
-    assert!(registry.close_track_of(MAIN, removed));
+    assert!(registry.close_track_of(MAIN_TRACK, removed));
     let inbound = registry
         .tracks
-        .get(usize::from(MAIN.to_raw()))
+        .get(usize::from(MAIN_TRACK.to_raw()))
         .ok_or("the place of the main track")?;
     // An emptying of the leavings under way holds the opening before it opens.
     inbound
@@ -4725,7 +4735,7 @@ fn a_job_from_elsewhere_during_an_opening_is_applied_by_the_track_born() -> Outc
                 .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             job
         });
-        let born = Track::open(&registry, MAIN);
+        let born = Track::open(&registry, MAIN_TRACK);
         (born, asked.join())
     });
     let mut born = born?;

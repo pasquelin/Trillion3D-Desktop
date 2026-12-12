@@ -1,8 +1,6 @@
 //! The hot paths of the memory allocate nothing once warm: counted per thread, so that the
 //! other tests running meanwhile do not count.
 
-use std::error::Error;
-
 use t3dd_alloc::{
     ArenaPolicy, ArenaRetention, DirectBuffer, DirectBufferPolicy, DirectMinBytes, FrameBuffer,
     HugePages, Pool, PoolLayout, PoolLimits, PoolOverflow, WorkerArena, declare_account, pressure,
@@ -10,7 +8,7 @@ use t3dd_alloc::{
 };
 use t3dd_base::NanoDuration;
 
-type Outcome = Result<(), Box<dyn Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// Counts the allocations `work` makes on this thread.
 fn allocations(work: impl FnOnce()) -> u64 {

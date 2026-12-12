@@ -36,7 +36,8 @@
 //! | `FileNameField` | the name of a file to create: its name above, the field, its extension after | `event` → the field's intents; `draw`; `height` |
 //! | `FolderColumns` (with `FolderTree`) | the folders in columns, each the content of the one chosen before it; the path above | `event` → `Chosen`; `draw` |
 //! | `NumberField`, `VectorField` | a number dragged or typed, its unit at its end (`NumberSpec::unit`); X Y Z | `event` → `Changed`, `Committed` |
-//! | `Slider` | a value on a rail; its readout, the value then its unit (`SliderSpec::unit`) | `event` → `Changed`, `Committed`; `draw`; `draw_readout` |
+//! | `Slider` | a value on a rail, on its steps counted from its start or from `step_base`; its readout | `event` → `Changed`, `Committed`; `draw`; `draw_readout` |
+//! | `SliderField` | a slider and the field of its number at its end: dragged or typed exactly, one value, one `NumberSpec` | `event` → `Changed`, `Committed`; `draw`; `parts`; its field as wide as `NumberSpec::width_holding` |
 //! | `Select` | a list to choose from | `event_field` → `Opened`, `Chosen`; `draw`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `Menu` | the list of a menu, a submenu (`Level`) | `open_under`, `open_beside`; `event_opener`; `surface`, `sub_surface`, `event_surface` → `Chosen`, `ChosenIn` |
 //! | `ColorField` | a swatch, its value, its picker | `event_field` → `ColorIntent`; `draw`; its picker, in a window of its own, one open at a time: `window_size`, `event_window`, `draw_window`, `close_window` |
@@ -68,6 +69,9 @@
 //! | `Crumbs` | a trail of folders | `event` → `Chosen` (the last too: shown whole again) |
 //! | `Toolbar` (with `Tool`, `ToolList`) | a bar of tools in its frame: tools (on in the accent, with modes), lists, rules | `event` → `ToolIntent`; `tip` names the item under the pointer; its lists: `surface`, `event_surface`, `draw_surface` |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
+//! | `PaneSplit` (with `PaneLayout`) | a tab split in one to four panes, a handle in each gutter | `lay` (where each pane lies, the caller draws in it); `event` → `SplitIntent`; `set_layout`, `set_share` (a command, an undo); `focus`; `cursor_at`; `stale`; `draw` (the gutters) |
+//! | `ImagePane` | an image received (red, green, blue, alpha), whole in its pane at its proportions; the empty state without one | `show`, `clear`; `prepare` (scaled off the loop); `stale`; `draw` |
+//! | `CountCurve` | a count over the whole life of its pane, in a fixed memory: places joined two by two when full, each keeping its first, least, greatest and last value | `push`, `clear`; `stale`; `draw` |
 //! | `RailDrag` | the icon of a rail carried by the pointer, and where it lands | `draw_slot`, `draw_empty`, `draw_zone`, `draw_ghost`, `draw_carried` |
 //! | `Tooltip` (with `Tip`, `Placement`) | the bubble of help: one sentence and its shortcut, after a delay, in a window of its own | `follow` the control under the pointer and the clock; `event` puts it away; `say`; `surface`, `draw_surface`; `due` |
 //! | `WindowHead` | the head of every window of the editor: the main one's, or the band under the system's bar of title | `MAIN`, `WINDOW`, `DIALOG`; `height`; `draw`; `part_at` (content, pulled, button, edge); `event` → a button |
@@ -77,7 +81,7 @@
 //! | `EmptyState`, `draw_task` | waiting and empty | drawn only |
 //! | `draw_status_task`, `status_task_width` | the face of a task under way in the status bar | drawn only |
 //! | `StatusFlyout` (with `StatusLine`) | the flyout a face of the status bar opens: tasks, activity | `event_face` → `Opened`, `Closed`; `surface`, `event_surface` → `Chosen`, `Closed`; `draw_surface` |
-//! | `draw_readout`, `draw_help`, `draw_block` | words of a line | drawn only |
+//! | `draw_help`, `draw_block` | words of a line | drawn only |
 //! | `draw_field_name` | the name over a field of a form | drawn only |
 //! | `draw_legend`, `legend_height` | the legend of a page, wrapped on its lines | drawn only |
 //! | `draw_about`, `about_height` | the sentence of a section, wrapped on its lines | drawn only |
@@ -112,6 +116,7 @@ mod chip;
 mod choice;
 mod clipboard;
 mod color;
+mod count_curve;
 mod crumbs;
 mod dialog;
 mod edit;
@@ -121,6 +126,7 @@ mod file_name;
 mod folders;
 mod form;
 mod found;
+mod image_pane;
 mod log_bar;
 mod marks;
 mod menu;
@@ -131,6 +137,7 @@ mod name;
 mod number;
 mod paint;
 mod panel_head;
+mod panes;
 mod pointer;
 mod progress;
 mod property;
@@ -172,6 +179,7 @@ pub use chip::Chip;
 pub use choice::{Answer, RadioList, Round};
 pub use clipboard::{SystemClipboard, kept_units, use_system_clipboard};
 pub use color::{ColorField, ColorIntent};
+pub use count_curve::CountCurve;
 pub use crumbs::Crumbs;
 pub use dialog::DialogWords;
 pub use empty::EmptyState;
@@ -180,6 +188,7 @@ pub use file_name::FileNameField;
 pub use folders::{FolderColumns, FolderTree};
 pub use form::{Form, FormField, FormIntent, FormKind, FormValue};
 pub use found::holds;
+pub use image_pane::{ImagePane, ImageRefused};
 pub use log_bar::{FACETS, Facet, LogBar, LogIntent, LogWords, bit};
 pub use marks::{
     Glyph, Ground, Rule, Tag, Tagged, Words, draw_page_title, draw_value, page_title_height,
@@ -192,10 +201,11 @@ pub use name::draw_unsaved_mark;
 pub use number::{NumberField, NumberSpec};
 pub use paint::{Shadow, floating};
 pub use panel_head::{PanelHead, ToolPlaces};
+pub use panes::{MOST_PANES, PaneLayout, PaneSplit, PanesLaid, SplitEdge, SplitIntent};
 pub use progress::{draw_status_task, draw_task, status_task_width};
 pub use property::{
     ActionLine, ActionWords, ChooserColumns, PropertyLine, ResetButton, about_height, draw_about,
-    draw_block, draw_field_name, draw_legend, draw_readout, legend_height,
+    draw_block, draw_field_name, draw_legend, legend_height,
 };
 pub use rail_drag::RailDrag;
 pub use rename::{NameEdit, NameIntent};
@@ -204,7 +214,7 @@ pub use scroll::{ScrollBar, ScrollShown, bounded as scroll_bounded, most as scro
 pub use section::{FoldShown, SectionHead, SectionSpec};
 pub use select::Select;
 pub use setting::{SettingLine, SettingWords};
-pub use slider::{Slider, SliderSpec};
+pub use slider::{Slider, SliderField, SliderSpec};
 pub use status::{StatusFlyout, StatusLine};
 pub use surface::Surface;
 pub use tab_walk::{TabPlace, tab_target, tab_way};
@@ -976,6 +986,13 @@ pub struct Look {
     pub empty_width: i64,
     /// The pixels the keys move a bar between two panels.
     pub sash_step: i64,
+    /// A tab split in panes ([`PaneSplit`]): the least side of a pane, and the share of its
+    /// room the first column and the first row take when the split is made.
+    pub panes: (i64, f64),
+    /// A curve of a count ([`CountCurve`]): the values it keeps, and the thickness of its line.
+    pub curve: (usize, i64),
+    /// Whether an image shown larger than it is keeps its pixels square ([`ImagePane`]).
+    pub image_pixels_kept: bool,
     /// The height of the bar of the title of a window.
     pub title_bar: i64,
     /// The height of the head of a panel.
@@ -1235,6 +1252,12 @@ impl Look {
             empty_glyph: (px(v.icon_empty), v.empty_glyph_opacity),
             empty_width: px(v.empty_width),
             sash_step: px(v.sash_step),
+            panes: (px(v.pane_least), v.pane_split),
+            curve: (
+                usize::try_from(v.curve_values).unwrap_or(usize::MAX),
+                px(v.curve_line),
+            ),
+            image_pixels_kept: v.image_pixels_kept,
             title_bar: px(v.title_bar),
             panel_head: px(v.panel_head),
             window_title_room: px(v.window_title_room),

@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use t3dd_base::test_support::Outcome;
 
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::{
@@ -14,8 +15,8 @@ use t3dd_tasks::WorkPlan;
 
 use crate::support::{
     Bundle, Cell, Frozen, Gauge0, Gauge1, Gauge2, Gauge3, Gauge4, Gauge5, Gauge6, Gauge7, Gauge8,
-    Heading, Mood, Moving, Outcome, Position, STRIDE, Velocity, executed, in_node, nodes, share_of,
-    types, world,
+    Heading, Mood, Moving, Position, STRIDE, Velocity, executed, in_node, nodes, share_of, types,
+    world,
 };
 
 /// Eight reads of a position: a tuple of the most a tuple holds.
@@ -79,7 +80,7 @@ fn plan_follows(
     state: &mut QueryState<&'static Position>,
     world: &World,
     last: WorkPlan,
-) -> Result<WorkPlan, Box<dyn std::error::Error>> {
+) -> Outcome<WorkPlan> {
     let plan = state.plan_world(world)?;
     assert_eq!(
         plan,

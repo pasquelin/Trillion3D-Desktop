@@ -34,8 +34,9 @@ fn expected(size: Extent) -> Vec<u8> {
 
 #[test]
 fn the_example_writes_its_test_pattern() -> Outcome {
-    let project =
-        std::env::temp_dir().join(format!("p2-image-d-essai-project-{}", std::process::id()));
+    // Removed whatever ends the test.
+    let folder = t3dd_base::test_support::TestFolder::new("p2-image-d-essai-project");
+    let project = folder.path().join("project");
     let options = Options {
         project: project.clone(),
         file: DEFAULT_FILE.to_owned(),
@@ -49,8 +50,6 @@ fn the_example_writes_its_test_pattern() -> Outcome {
     };
     let report = run(&options);
     let file = std::fs::read(project.join(DEFAULT_FILE));
-    // Nothing is left on the machine, whatever the outcome.
-    let _ = std::fs::remove_dir_all(&project);
     let report = report?;
     let mut reader = png::Decoder::new(std::io::Cursor::new(file?)).read_info()?;
     let mut image = vec![0; reader.output_buffer_size().unwrap_or(0)];
@@ -280,8 +279,9 @@ fn textures_held(session: &mut Session) -> Outcome<u64> {
 /// refusal, seen failing (two textures more held).
 #[test]
 fn a_refused_drawing_gives_its_textures_back() -> Outcome {
-    let project =
-        std::env::temp_dir().join(format!("p2-image-d-essai-refused-{}", std::process::id()));
+    // Removed whatever ends the test.
+    let folder = t3dd_base::test_support::TestFolder::new("p2-image-d-essai-refused");
+    let project = folder.path().join("project");
     let options = Options {
         project: project.clone(),
         file: DEFAULT_FILE.to_owned(),
@@ -310,7 +310,6 @@ fn a_refused_drawing_gives_its_textures_back() -> Outcome {
         session.stop();
         Ok((before, after, refused))
     });
-    let _ = std::fs::remove_dir_all(&project);
     let (before, after, refused) = outcome?;
     assert!(refused, "a pattern past a region is refused");
     assert_eq!(after, before, "no texture of the refused drawing left held");

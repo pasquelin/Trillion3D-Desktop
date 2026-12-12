@@ -4,10 +4,7 @@
 use core::any::TypeId;
 use core::sync::atomic::Ordering;
 
-#[path = "../../tests/common/read_value.rs"]
-mod read_value;
-
-use read_value::read;
+use crate::test_support::reflected;
 
 use crate::deferred::SystemId;
 use crate::deferred::lanes::{BlockSpan, Writer, WriterId};
@@ -381,7 +378,7 @@ fn visit_count<T: Count>(visitor: &mut dyn BundleVisitor, count: u32) {
 
 /// The count of `T` of `entity`.
 fn read_count<T: Count>(world: &World, entity: crate::EntityHandle) -> Result<u32, EcsError> {
-    read::<T>(world, entity).map(|value| value.count())
+    reflected::<T>(world, entity).map(|value| value.count())
 }
 
 /// A bundle of one value of each type of `kinds`, all of the count `count`.

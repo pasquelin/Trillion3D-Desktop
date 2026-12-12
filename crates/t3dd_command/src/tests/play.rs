@@ -1,6 +1,7 @@
 //! The game actions: the stamp of the gate, the order and the checks of node 1, the dates
 //! on other bases.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_base::{Rate, RationalTime, Timecode, TimecodeFormat};
 
 use super::*;
@@ -14,7 +15,7 @@ use crate::play::DateTarget;
 #[test]
 fn play_stamp_set_by_gate() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     track
         .world
         .resource::<PlayerTable>()
@@ -70,7 +71,7 @@ fn play_stamp_set_by_gate() -> Outcome {
 #[test]
 fn two_sources_one_player_keep_all_actions() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     track.limits.max_per_tick = 1000;
     let mut ui = interface();
     let mut agent = linked_agent(8);
@@ -101,7 +102,7 @@ fn two_sources_one_player_keep_all_actions() -> Outcome {
 #[test]
 fn play_duplicates_of_a_script_apply_once() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut replay = CallSource::replay(1, SourceId::live(3), Grants::interface());
     for _ in 0..2 {
         let mut request = CallRequest::json("demo.move", "{\"dx\":1}");
@@ -127,7 +128,7 @@ fn play_duplicates_of_a_script_apply_once() -> Outcome {
 #[test]
 fn play_rate_limited_and_too_early() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut ui = interface();
     for _ in 0..8 {
         moved(&registry, &mut ui, 1)?;
@@ -176,7 +177,7 @@ fn play_rate_counts_at_the_rate_of_the_track() -> Outcome {
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&RATED_SET).map(|_| ())
     })?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     // The host steps 120 times a second, this track 60: 240 moves a second are 4 a step.
     track.budget.step_ns = 2 * STEP_NS;
     let mut ui = interface();
@@ -199,7 +200,7 @@ fn play_rate_counts_at_the_rate_of_the_track() -> Outcome {
 #[test]
 fn play_late_applied_now() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     for _ in 0..5 {
         track.step(&registry);
     }
@@ -218,11 +219,11 @@ fn play_late_applied_now() -> Outcome {
 #[test]
 fn play_pending_full_refused() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     // The least table a track opens with, one more action than it holds.
     let held = crate::play::PLAY_PENDING_CAPACITY_LEAST;
     track.limits.pending_capacity = held;
-    track.commands = registry.open_track(MAIN, &track.limits)?;
+    track.commands = registry.open_track(MAIN_TRACK, &track.limits)?;
     let mut ui = interface();
     for _ in 0..=held {
         let _ = registry.call(
@@ -242,7 +243,7 @@ fn play_pending_full_refused() -> Outcome {
 #[test]
 fn play_unknown_player_refused() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut ui = interface();
     let _ = registry.call(
         &mut ui,
@@ -268,7 +269,7 @@ fn play_unknown_player_refused() -> Outcome {
 #[test]
 fn play_order_allocates_nothing() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     {
         let players = track.world.resource::<PlayerTable>().ok_or("players")?;
         while players.add(true).is_some() {}
@@ -292,7 +293,7 @@ fn play_order_allocates_nothing() -> Outcome {
     for round in 0..track.limits.max_per_tick {
         for player in (0..64_u32).rev() {
             let source = &mut sources[usize::try_from(player % 5)?];
-            source.bindings.set(MAIN, PlayerId::from_raw(player));
+            source.bindings.set(MAIN_TRACK, PlayerId::from_raw(player));
             let dx = i32::try_from(player % 7)? - 3;
             moved(&registry, source, dx)?;
             expected.push((player, dx, round));
@@ -320,7 +321,7 @@ fn play_order_allocates_nothing() -> Outcome {
 #[test]
 fn undeclared_time_base_refused() -> Outcome {
     let registry = registry()?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, MAIN_TRACK)?;
     let mut ui = interface();
     let date = DateTarget::AudioSample {
         clock: base_name("mixer")?,
@@ -337,7 +338,7 @@ fn undeclared_time_base_refused() -> Outcome {
     Ok(())
 }
 
-fn registry_with_bases() -> Result<Registry, Box<dyn std::error::Error>> {
+fn registry_with_bases() -> Outcome<Registry> {
     let mixer = base_name("mixer")?;
     let desk = base_name("desk")?;
     Ok(registry_with(&settings(), host(true), |builder| {
@@ -349,7 +350,7 @@ fn registry_with_bases() -> Result<Registry, Box<dyn std::error::Error>> {
 #[test]
 fn sample_rate_mismatch_refused() -> Outcome {
     let registry = registry_with_bases()?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, MAIN_TRACK)?;
     let mut ui = interface();
     let date = DateTarget::AudioSample {
         clock: base_name("mixer")?,
@@ -369,7 +370,7 @@ fn sample_rate_mismatch_refused() -> Outcome {
 #[test]
 fn timecode_format_mismatch_refused() -> Outcome {
     let registry = registry_with_bases()?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, MAIN_TRACK)?;
     let mut ui = interface();
     let at = Timecode {
         hours: 0,
@@ -412,7 +413,7 @@ fn timecode_format_mismatch_refused() -> Outcome {
 #[test]
 fn sample_dated_command_applied_at_its_step() -> Outcome {
     let registry = registry_with_bases()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut ui = interface();
     // Step 2 covers the samples [3203, 4805) at 30000/1001 steps per second.
     let date = DateTarget::AudioSample {
@@ -497,7 +498,7 @@ fn audio_span_sequence_at_30000_1001() -> Outcome {
 #[test]
 fn sequence_dated_command_needs_its_base() -> Outcome {
     let registry = registry()?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, MAIN_TRACK)?;
     let mut ui = interface();
     let date = DateTarget::SequenceTime {
         sequence: t3dd_base::StableId::from_parts(1, 2),
@@ -544,7 +545,7 @@ fn sequence_dated_command_applied_at_its_step() -> Outcome {
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_time_base(Box::new(TestSequence(name, sequence)))
     })?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut ui = interface();
     // Three images at 24 per second, 0.125 s into the sequence: the step that begins then,
     // at the rate of the track, holds it.
@@ -585,7 +586,7 @@ fn sequence_dated_command_applied_at_its_step() -> Outcome {
 #[test]
 fn recorded_stamp_only_from_a_replay_and_never_the_world() -> Outcome {
     let registry = registry()?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, MAIN_TRACK)?;
     let stamp = |player| RecordedStamp {
         player,
         source: SourceId::live(3),
@@ -754,7 +755,7 @@ fn track_with_limits_out_of_range_never_opens() -> Outcome {
             ),
         ),
     ] {
-        let refused = registry.open_track(MAIN, &limits).err();
+        let refused = registry.open_track(MAIN_TRACK, &limits).err();
         assert_eq!(
             refused.as_ref().map(|error| error.code()),
             Some(codes::INVALID_ARGUMENTS)
@@ -769,14 +770,14 @@ fn track_with_limits_out_of_range_never_opens() -> Outcome {
                 .is_some_and(|error| error.to_string().contains(&said))
         );
     }
-    assert!(registry.open_track(MAIN, &limits).is_ok());
+    assert!(registry.open_track(MAIN_TRACK, &limits).is_ok());
     Ok(())
 }
 
 #[test]
 fn players_published_only_when_they_change() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut ui = interface();
     moved(&registry, &mut ui, 1)?;
     track.step(&registry);

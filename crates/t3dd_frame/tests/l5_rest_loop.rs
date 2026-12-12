@@ -18,13 +18,14 @@ mod l5_common;
 
 use std::sync::Arc;
 use std::time::Instant;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::Rate;
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_journal::{any_ring_pending, journal};
 
 use asleep::put_to_sleep;
-use l2_common::{INNER_LIMIT, Probe, Rig, idle_service, within};
+use l2_common::{Probe, Rig, idle_service, within};
 use l5_common::{CountedWakes, drain_everything, give_waker};
 
 /// The lots the track plays while records are written into empty rings.
@@ -41,8 +42,8 @@ fn a_record_wakes_the_loop_at_rest() {
         let track = rig.add_track("l5.rest", Rate::whole(120), false, &probe, service);
         // The track plays: at each look, a record into an empty ring, which wakes nothing.
         let played = Arc::clone(&probe);
-        rig.run_until(INNER_LIMIT, move || {
-            drain_everything(Instant::now(), INNER_LIMIT);
+        rig.run_until(TEST_WAIT_LIMIT, move || {
+            drain_everything(Instant::now(), TEST_WAIT_LIMIT);
             journal!(info, "test.rest", "while the track plays");
             played.count_of(track) >= PLAYED_LOTS
         });
@@ -59,7 +60,7 @@ fn a_record_wakes_the_loop_at_rest() {
         // one lands while the wake is armed — a drain at work may take one first —, wakes it.
         let _ = put_to_sleep(&mut rig, track, None);
         let seen = Arc::clone(&wakes);
-        rig.run_until(INNER_LIMIT, move || {
+        rig.run_until(TEST_WAIT_LIMIT, move || {
             if seen.count() > 0 {
                 return true;
             }

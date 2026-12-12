@@ -15,6 +15,9 @@
 #[path = "common/machine.rs"]
 mod machine;
 
+#[path = "common/view_settings.rs"]
+mod view_settings;
+
 #[path = "common/track.rs"]
 #[expect(
     dead_code,
@@ -27,8 +30,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Barrier;
 use std::thread;
+use t3dd_base::test_support::TEST_TRACK;
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
+use t3dd_base::HostKind;
 use t3dd_command::{CommandError, WorldRead, with_resource};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::{
@@ -36,15 +40,15 @@ use t3dd_ecs::{
     ResourceWrite, StorageShare, SystemDecl, TestWorld, TypeRegistry, World, WorldSeed, system,
 };
 use t3dd_reflect::Reflect;
+use t3dd_settings::test_support::{registry_of_sets, session_write};
 use t3dd_settings::{
-    Address, EntryValue, FieldIndex, PublishTarget, SettingRef, SettingTarget, SettingValue,
-    Settings, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsPublisher, Source, TrackName,
-    VersionOut, WriteRequest,
+    Address, FactSet, FieldIndex, PublishTarget, SettingRef, SettingValue, Settings, SettingsBatch,
+    SettingsPublisher, TrackName, VersionOut,
 };
 use t3dd_tasks::NodeRank;
 
-/// The result of a test that may fail on an error.
-type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
+use view_settings::ViewSettings;
 
 /// A score: a resource of the game, placed in the world.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
@@ -109,7 +113,7 @@ const DECLARED_NODES: u32 = 0;
 /// The rules of the worlds of the tests: chunks of one page.
 fn rules() -> EcsRules {
     machine::rules_with_chunk(
-        machine::facts(None).page_bytes,
+        t3dd_ecs::test_support::test_facts().page_bytes,
         machine::rules().chunk_min_rows,
     )
 }
@@ -525,28 +529,18 @@ struct GameSettings {
     lanes: u8,
 }
 
-/// Other settings of the module `game`, never changed by the test.
-#[derive(Clone, Debug, PartialEq, Settings, t3dd_reflect::Reflect)]
-#[reflect(name = "game.view_settings", version = 1, default)]
-#[settings(domain = "game", group = none)]
-struct ViewSettings {
-    /// A width.
-    #[reflect(range(1..=8), unit = "count(columns)")]
-    #[setting(default = 2, machine = none, origin = "reasoning: a value of a test",
-              scope = track, sources = "project, session", writer = player)]
-    width: u8,
-}
-
 /// The count of lanes the test writes.
 const LANES: u64 = 6;
 
 #[test]
 fn settings_changed_at_follows_applied_and_installed_copies() -> Outcome {
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.add_set(ModuleName("game"), GameSettings::DECL)?;
-    builder.add_set(ModuleName("game"), ViewSettings::DECL)?;
-    let (mut registry, _) = builder.freeze()?;
-    let track = TrackId::from_raw(0);
+    let mut registry = registry_of_sets(
+        HostKind::Game,
+        &[("game", GameSettings::DECL), ("game", ViewSettings::DECL)],
+        FactSet::new(),
+        None,
+    )?;
+    let track = TEST_TRACK;
     let mut world = game_world()?;
     let born = world.settings_changed_at();
     // The copies installed after a step: their version is the version of the boundary.
@@ -562,18 +556,14 @@ fn settings_changed_at_follows_applied_and_installed_copies() -> Outcome {
     let mut out = VersionOut::new();
     batch.push(
         1,
-        SettingsEntry::Write(WriteRequest {
-            target: SettingTarget::Ref(
-                SettingRef {
-                    set: GameSettings::DECL,
-                    field: FieldIndex(0),
-                },
-                Address::Track(TrackName::Id(track)),
-            ),
-            value: EntryValue::Value(SettingValue::Unsigned(LANES)),
-            source: Source::Session,
-            dry_run: false,
-        }),
+        session_write(
+            SettingRef {
+                set: GameSettings::DECL,
+                field: FieldIndex(0),
+            },
+            Address::Track(TrackName::Id(track)),
+            SettingValue::Unsigned(LANES),
+        ),
     );
     let mut version = registry
         .apply_batch(&mut batch, &mut out)

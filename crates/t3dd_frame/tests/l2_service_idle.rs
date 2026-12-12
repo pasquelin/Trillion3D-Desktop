@@ -53,6 +53,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 
 use t3dd_base::{HostSet, KnownModule, ModuleName, NanoDuration, Nanos, TrackId};
 use t3dd_command::test_support::HeldJobs;
@@ -80,9 +81,7 @@ use crate::commands::{commands_on, test_settings_service};
 use crate::l2_common::facts::{named_session_write, registry_of, test_rules};
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TrialTrack, as_u32, world_value};
-use crate::l2_common::{
-    INNER_LIMIT, Rig, config, locked, wait_for, wakes, within, within_alone, world_of,
-};
+use crate::l2_common::{Rig, config, locked, wait_for, wakes, within, within_alone, world_of};
 use crate::tally::{
     SPENT_PERMILLE, TALLY_READER, Tally, TallyBoundarySettings, TallyPlaySettings, read_spent,
     tally_registry,
@@ -239,7 +238,7 @@ struct Outside {
 
 impl Outside {
     /// The waits begun once the conductor is at rest: inside one wait without a deadline for
-    /// `QUIET`, past `after` waits begun, and `until` holds. Fails past `INNER_LIMIT` with
+    /// `QUIET`, past `after` waits begun, and `until` holds. Fails past `TEST_WAIT_LIMIT` with
     /// `what`.
     fn settled(&self, what: &str, after: u64, until: &dyn Fn(&Self) -> bool) -> u64 {
         let started = Instant::now();
@@ -254,7 +253,7 @@ impl Outside {
             } else if since.elapsed() >= QUIET && until(self) {
                 return seen;
             }
-            assert!(started.elapsed() < INNER_LIMIT, "never came: {what}");
+            assert!(started.elapsed() < TEST_WAIT_LIMIT, "never came: {what}");
         }
     }
 
@@ -526,7 +525,7 @@ impl Bench {
                 outside.settled("the rest", 0, &|_| true);
             });
             assert!(
-                started.elapsed() < INNER_LIMIT,
+                started.elapsed() < TEST_WAIT_LIMIT,
                 "the main track never slept"
             );
         }
@@ -993,7 +992,10 @@ fn a_fact_that_matured_is_not_idle() {
         let started = Instant::now();
         // The lot of the deadline, once the clock of the service reached it.
         while now(&bench) < due {
-            assert!(started.elapsed() < INNER_LIMIT, "the deadline never came");
+            assert!(
+                started.elapsed() < TEST_WAIT_LIMIT,
+                "the deadline never came"
+            );
             std::thread::yield_now();
         }
         let at = now(&bench);
@@ -1128,5 +1130,131 @@ fn an_idle_lot_says_each_of_its_reasons() {
         bench.rig.settle_with(&mut lent, at);
         assert_eq!(bench.idle_lots(), idle + 1);
         assert_eq!(journal_lines_after(0, "frame", ASKED_LINE) - said, 1);
+    });
+}
+
+/// Fixed (test): how far after the instant of the cycle the facade of a test wants the next one.
+const FACADE_DUE_AFTER: NanoDuration = NanoDuration::from_millis(1);
+
+/// The facade of a test that wants the next cycle by a due of its own: it counts the ends of
+/// cycle it is told of.
+struct DueAtCycleEnd {
+    /// The instant it wants the next cycle by.
+    due: Nanos,
+    /// The ends of cycle it was told of.
+    told: u32,
+}
+
+impl ServiceSource for DueAtCycleEnd {
+    fn pending(&self, _track: TrackId) -> ServiceDemand {
+        ServiceDemand::NONE
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        ServiceBundle::new(track, demand)
+    }
+
+    fn give_back(&mut self, _bundle: ServiceBundle) {}
+
+    fn at_cycle_end(&mut self, _now: Nanos) -> Option<Nanos> {
+        self.told += 1;
+        Some(self.due)
+    }
+}
+
+/// The end of each cycle is told to the facade, on the conductor's thread, and the deadline of
+/// the cycle takes the instant the facade gives back when it is nearer (`core.md` amendment 66):
+/// what sorts the events of a host with a conductor at rest. Fault posed: the end of the cycle
+/// not told → a paused track gives the cycle no deadline.
+#[test]
+fn the_end_of_a_cycle_takes_the_due_of_the_facade() {
+    within_alone(|| {
+        let mut bench = paused();
+        let at = now(&bench);
+        let due = at.saturating_add(FACADE_DUE_AFTER);
+        let mut facade = DueAtCycleEnd { due, told: 0 };
+        let report = bench
+            .rig
+            .conductor
+            .cycle(&bench.rig.scheduler, &mut facade, at)
+            .unwrap_or_else(|error| panic!("the cycle: {error}"));
+        assert_eq!(facade.told, 1, "the end of the cycle told once");
+        assert!(
+            report.deadline.is_some_and(|deadline| deadline <= due),
+            "the deadline of the cycle {:?} past the due of the facade {due:?}",
+            report.deadline
+        );
+    });
+}
+
+/// Fixed (test): the looks before the wait at which the facade of a test says its work due.
+const DUE_LOOKS: u32 = 2;
+
+/// The facade of a test whose work is due at its first `DUE_LOOKS` looks before the wait, then
+/// never: it counts the looks and the ends of the waits it is told of.
+struct DueBeforeWait {
+    /// The looks before the wait.
+    looks: Arc<AtomicU32>,
+    /// The waits said ended.
+    ended: Arc<AtomicU32>,
+}
+
+impl ServiceSource for DueBeforeWait {
+    fn pending(&self, _track: TrackId) -> ServiceDemand {
+        ServiceDemand::NONE
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        ServiceBundle::new(track, demand)
+    }
+
+    fn give_back(&mut self, _bundle: ServiceBundle) {}
+
+    fn before_wait(&mut self, _until: Option<Nanos>, _a_return_wakes: bool) -> Option<Nanos> {
+        let looked = self.looks.fetch_add(1, Ordering::AcqRel);
+        // The origin of the clock: an instant always past.
+        (looked < DUE_LOOKS).then(Nanos::default)
+    }
+
+    fn after_wait(&mut self) {
+        self.ended.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// The facade is told each wait last, after every other look of the conductor, and work it
+/// says due then skips the wait, counted as a sleep skipped; every look is followed by the end
+/// of its wait (`core.md` amendment 66): what keeps an event a task played by the conductor on
+/// its thread emitted from waiting for a wake that never comes. Fault posed: the wait not told
+/// to the facade → no look, the script's wait for them fails.
+#[test]
+fn a_due_of_the_facade_before_the_wait_skips_it() {
+    within_alone(|| {
+        let mut bench = paused();
+        let skipped = bench.rig.conductor.status().sleeps_skipped;
+        let looks = Arc::new(AtomicU32::new(0));
+        let ended = Arc::new(AtomicU32::new(0));
+        let mut facade = DueBeforeWait {
+            looks: Arc::clone(&looks),
+            ended: Arc::clone(&ended),
+        };
+        let seen = Arc::clone(&looks);
+        bench.drive(&mut facade, move |_outside| {
+            assert!(
+                until_within(TEST_WAIT_LIMIT, Duration::from_millis(1), &mut || {
+                    seen.load(Ordering::Acquire) > DUE_LOOKS
+                }),
+                "the conductor never told the facade its waits"
+            );
+        });
+        let status = bench.rig.conductor.status();
+        assert!(
+            status.sleeps_skipped >= skipped + u64::from(DUE_LOOKS),
+            "the waits the facade's work skipped are counted"
+        );
+        assert_eq!(
+            ended.load(Ordering::Acquire),
+            looks.load(Ordering::Acquire),
+            "every look followed by the end of its wait"
+        );
     });
 }

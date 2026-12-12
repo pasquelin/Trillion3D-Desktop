@@ -17,36 +17,36 @@ pub(super) const LEAF_SOURCE: &str =
 /// binary `app`, which both depend on `base` and on which nothing depends; and the
 /// library `tool`, a member that a plain `cargo build` leaves out.
 pub(super) fn fixture(label: &str) -> Result<TemporaryDirectory> {
-    let directory = TemporaryDirectory::create(label)?;
-    directory.write(".gitignore", "/target/\n")?;
+    let directory = TemporaryDirectory::create(label);
+    directory.write(".gitignore", "/target/\n");
     directory.write(
         "Cargo.toml",
         "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\", \"app\", \"tool\"]\n\
          default-members = [\"crates/*\", \"app\"]\n",
-    )?;
-    directory.write("crates/base/Cargo.toml", &package_manifest("base", ""))?;
+    );
+    directory.write("crates/base/Cargo.toml", &package_manifest("base", ""));
     directory.write(
         "crates/base/src/lib.rs",
         "//! Base.\n\n/// One.\npub fn one() -> u32 {\n    1\n}\n",
-    )?;
+    );
     directory.write(
         "crates/leaf/Cargo.toml",
         &package_manifest("leaf", "[dependencies]\nbase = { path = \"../base\" }\n"),
-    )?;
-    directory.write("crates/leaf/src/lib.rs", LEAF_SOURCE)?;
+    );
+    directory.write("crates/leaf/src/lib.rs", LEAF_SOURCE);
     directory.write(
         "app/Cargo.toml",
         &package_manifest(
             "app",
             "[dependencies]\nbase = { path = \"../crates/base\" }\n",
         ),
-    )?;
+    );
     directory.write(
         "app/src/main.rs",
         "//! App.\n\nfn main() {\n    println!(\"{}\", base::one());\n}\n",
-    )?;
-    directory.write("tool/Cargo.toml", &package_manifest("tool", ""))?;
-    directory.write("tool/src/lib.rs", "//! Tool.\n")?;
+    );
+    directory.write("tool/Cargo.toml", &package_manifest("tool", ""));
+    directory.write("tool/src/lib.rs", "//! Tool.\n");
     commit(&directory)?;
     Ok(directory)
 }
@@ -54,7 +54,7 @@ pub(super) fn fixture(label: &str) -> Result<TemporaryDirectory> {
 /// A workspace that exists only as its description: enough to place a layout. Its
 /// directory is a repository, as every workspace a measure runs on.
 pub(super) fn described(directory: &TemporaryDirectory) -> Result<Workspace> {
-    directory.write("README", "")?;
+    directory.write("README", "");
     commit(directory)?;
     Ok(Workspace::new(
         directory.path().to_path_buf(),
@@ -87,5 +87,10 @@ pub(super) fn options(measure: Measure) -> Result<Options> {
         cargo_arguments: Vec::new(),
         failed_log_lines: settings.shown_log_lines(),
         log_read_chunk_bytes: settings.log_chunk()?,
+        stop_reads: settings.stop_tries()?,
+        stop_read_pause: settings.stop_read_pause(),
+        stop_rounds: settings.stop_round_count()?,
+        #[cfg(unix)]
+        frozen_poll: settings.frozen_poll()?,
     })
 }

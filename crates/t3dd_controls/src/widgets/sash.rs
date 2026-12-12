@@ -46,6 +46,11 @@ pub struct Sash {
 }
 
 impl Sash {
+    /// Whether the pointer holds it: it drags it until the release.
+    pub fn holds(&self) -> bool {
+        self.grab.is_some()
+    }
+
     /// What the pointer looks like over it.
     pub fn cursor(spec: &SashSpec) -> Cursor {
         match spec.axis {

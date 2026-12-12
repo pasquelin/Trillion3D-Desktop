@@ -2,6 +2,7 @@
 //! clock, no walk of a table; and what comes is still taken at its step.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use t3dd_base::test_support::Outcome;
 
 use super::*;
 use crate::envelope::Status;
@@ -23,7 +24,7 @@ fn queue_set(
     registry: &Registry,
     source: &mut CallSource,
     value: i64,
-) -> Result<crate::ids::InvocationId, Box<dyn std::error::Error>> {
+) -> Outcome<crate::ids::InvocationId> {
     match registry.call(
         source,
         CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
@@ -36,7 +37,7 @@ fn queue_set(
 #[test]
 fn an_idle_boundary_pops_no_queue() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let popped = counted_during(Probe::InboundPop, || {
         for _ in 0..IDLE_STEPS {
             track.step(&registry);
@@ -52,9 +53,9 @@ fn an_idle_boundary_pops_no_queue() -> Outcome {
     assert_eq!(popped, 1);
     assert_eq!(track.world.value, 7);
     assert!(
-        drain(&registry)
-            .iter()
-            .any(|envelope| envelope.invocation == invocation && envelope.status == Status::Done)
+        KeptAnswers::default()
+            .take(&registry, invocation)
+            .is_some_and(|envelope| envelope.status == Status::Done)
     );
     Ok(())
 }
@@ -64,7 +65,7 @@ fn a_boundary_looks_at_its_queue_once_a_round_not_once_a_call() -> Outcome {
     /// The calls queued before the boundary.
     const CALLS: usize = 8;
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let looked = counted_during(Probe::InboundLook, || {
         track.step(&registry);
     });
@@ -89,7 +90,7 @@ fn a_boundary_out_of_room_looks_at_its_queue_no_more() -> Outcome {
     let mut values = settings();
     least_queues(&mut values);
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     // The places of the boundary: those of its inbound queue.
     let places = usize::try_from(values.inbound_capacity)?;
     let mut source = interface();
@@ -111,7 +112,7 @@ fn a_read_finished_for_want_of_room_goes_out_at_the_next_boundary() -> Outcome {
     let mut values = settings();
     least_queues(&mut values);
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let invocation = match registry.call(&mut source, CallRequest::json("demo.get", "{}")) {
         CallTicket::Queued(invocation) => invocation,
@@ -140,9 +141,9 @@ fn a_read_finished_for_want_of_room_goes_out_at_the_next_boundary() -> Outcome {
         "looks at the reads finished"
     );
     assert!(
-        drain(&registry)
-            .iter()
-            .any(|envelope| envelope.invocation == invocation && envelope.status == Status::Done)
+        KeptAnswers::default()
+            .take(&registry, invocation)
+            .is_some_and(|envelope| envelope.status == Status::Done)
     );
     Ok(())
 }
@@ -150,7 +151,7 @@ fn a_read_finished_for_want_of_room_goes_out_at_the_next_boundary() -> Outcome {
 #[test]
 fn an_idle_boundary_reads_the_clock_once_under_a_budget_and_never_without() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     // Without a limit, no deadline and no call to time: no clock.
     let read = counted_during(Probe::BoundaryClock, || {
@@ -198,7 +199,7 @@ fn an_idle_boundary_reads_the_clock_once_under_a_budget_and_never_without() -> O
 #[test]
 fn an_action_dated_ahead_is_not_walked_before_its_step() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut ui = interface();
     let aimed = TickIndex(track.tick + 5);
     let ticket = registry.call(
@@ -220,10 +221,8 @@ fn an_action_dated_ahead_is_not_walked_before_its_step() -> Outcome {
     });
     assert_eq!(visited, 1);
     assert_eq!(track.world.value, 3);
-    let applied = drain(&registry);
-    let applied = applied
-        .iter()
-        .find(|envelope| envelope.invocation == invocation)
+    let applied = KeptAnswers::default()
+        .take(&registry, invocation)
         .ok_or("its answer")?;
     assert_eq!(applied.applied_at_tick, Some(aimed));
     // Nothing left: the next steps walk nothing.
@@ -239,7 +238,7 @@ fn an_action_dated_ahead_is_not_walked_before_its_step() -> Outcome {
 #[test]
 fn the_key_of_each_action_due_is_computed_once() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut ui = interface();
     let mut agent = linked_agent(1);
     let moves = [
@@ -254,7 +253,7 @@ fn the_key_of_each_action_due_is_computed_once() -> Outcome {
     assert_eq!(track.world.value, 111);
     // Applied in the order of their stamps: the order of the record.
     let recorded: Vec<_> = registry
-        .calls(MAIN)
+        .calls(MAIN_TRACK)
         .iter()
         .map(|call| call.invocation())
         .collect();
@@ -267,7 +266,7 @@ fn the_key_of_each_action_due_is_computed_once() -> Outcome {
 #[test]
 fn an_idle_boundary_looks_up_no_reads_and_writes_no_revision() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     // The first boundary looks at the table of reads once, and publishes the players once.
     track.step(&registry);
     let idle = |track: &mut Track| {
@@ -343,7 +342,7 @@ fn global_pass(registry: &Registry, main: &mut Track) -> BoundaryReport {
 #[test]
 fn node_s2_looks_at_the_head_of_the_global_queue_once_a_pass() -> Outcome {
     let registry = registry()?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     for _ in 0..3 {
         registry.global_queue.push(filler()).map_err(|_| "room")?;
     }
@@ -380,7 +379,7 @@ fn paused_job(
     registry: &Registry,
     runner: &HeldJobs,
     source: &mut CallSource,
-) -> Result<crate::ids::JobId, Box<dyn std::error::Error>> {
+) -> Outcome<crate::ids::JobId> {
     let job = registry
         .call(source, CallRequest::json("demo.run", "{}"))
         .ready()
@@ -402,9 +401,7 @@ fn sleepers_counted(run: impl FnOnce()) -> (u64, u64) {
 
 /// A registry whose table of jobs has `places` places, all of them for jobs running
 /// (`job.finished_kept` at 0), with a runner that keeps its jobs for the test.
-fn registry_of_places(
-    places: u32,
-) -> Result<(Registry, std::sync::Arc<HeldJobs>), Box<dyn std::error::Error>> {
+fn registry_of_places(places: u32) -> Outcome<(Registry, std::sync::Arc<HeldJobs>)> {
     let mut values = settings();
     values.job_max_running = places;
     values.job_finished_kept = 0;
@@ -423,13 +420,13 @@ fn place_of(job: crate::ids::JobId) -> u32 {
 fn a_job_asleep_until_a_step_is_not_touched_before_it() -> Outcome {
     let registry = registry()?;
     let runner = held_jobs(&registry);
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let mut other = Track::open(&registry, TrackId::from_raw(1))?;
     let mut source = interface();
     let job = paused_job(&registry, &runner, &mut source)?;
     assert_eq!(runner.held(), 0);
     let aimed = TickIndex(main.tick + 5);
-    registry.sleep_until(job, MAIN, aimed);
+    registry.sleep_until(job, MAIN_TRACK, aimed);
     // Before its step, no boundary touches it, of its track or of another.
     let touched = sleepers_counted(|| {
         while main.tick < aimed.0 {
@@ -460,7 +457,7 @@ fn a_job_asleep_until_a_step_is_not_touched_before_it() -> Outcome {
 fn a_job_asleep_put_back_keeps_its_step() -> Outcome {
     let registry = registry()?;
     let runner = held_jobs(&registry);
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let mut other = Track::open(&registry, TrackId::from_raw(1))?;
     let mut source = interface();
     let [now, later] = [
@@ -471,13 +468,13 @@ fn a_job_asleep_put_back_keeps_its_step() -> Outcome {
     // One due now, one a step later: the boundary of now takes both arrivals, wakes the
     // first and keeps the second in its heap.
     let first = main.tick;
-    registry.sleep_until(now, MAIN, TickIndex(first));
-    registry.sleep_until(later, MAIN, TickIndex(first + 1));
+    registry.sleep_until(now, MAIN_TRACK, TickIndex(first));
+    registry.sleep_until(later, MAIN_TRACK, TickIndex(first + 1));
     main.step(&registry);
     assert_eq!(runner.held(), 1, "the first woken at its step");
     assert_eq!(main.commands.sleepers.len(), 1);
     // A second sleep, later: its key changes, and no boundary wakes it before.
-    registry.sleep_until(later, MAIN, TickIndex(first + 3));
+    registry.sleep_until(later, MAIN_TRACK, TickIndex(first + 3));
     for _ in 0..2 {
         main.step(&registry);
         other.step(&registry);
@@ -496,12 +493,12 @@ fn a_boundary_touches_only_its_sleepers_due() -> Outcome {
     const AHEAD: u64 = 4;
     let registry = registry()?;
     let runner = held_jobs(&registry);
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let mut other = Track::open(&registry, TrackId::from_raw(1))?;
     let mut source = interface();
     let now = paused_job(&registry, &runner, &mut source)?;
-    registry.sleep_until(now, MAIN, TickIndex(main.tick));
-    for (on, tick) in [(MAIN, main.tick), (TrackId::from_raw(1), other.tick)] {
+    registry.sleep_until(now, MAIN_TRACK, TickIndex(main.tick));
+    for (on, tick) in [(MAIN_TRACK, main.tick), (TrackId::from_raw(1), other.tick)] {
         for _ in 0..LATER {
             let job = paused_job(&registry, &runner, &mut source)?;
             registry.sleep_until(job, on, TickIndex(tick + AHEAD));
@@ -571,14 +568,14 @@ fn a_track_takes_its_sleepers_at_its_opening() -> Outcome {
 fn a_track_opened_again_keeps_its_sleepers() -> Outcome {
     let registry = registry()?;
     let runner = held_jobs(&registry);
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let now = paused_job(&registry, &runner, &mut source)?;
-    registry.sleep_until(now, MAIN, TickIndex(main.tick));
+    registry.sleep_until(now, MAIN_TRACK, TickIndex(main.tick));
     let later = [3, 4];
     for step in later {
         let job = paused_job(&registry, &runner, &mut source)?;
-        registry.sleep_until(job, MAIN, TickIndex(step));
+        registry.sleep_until(job, MAIN_TRACK, TickIndex(step));
     }
     // The boundary of now takes every arrival into its heap; the one woken plays a step and
     // is kept aside again, paused.
@@ -586,8 +583,8 @@ fn a_track_opened_again_keeps_its_sleepers() -> Outcome {
     assert_eq!(runner.run_once(&registry), 1);
     assert_eq!(main.commands.sleepers.len(), later.len());
     // Closed, then opened again from its step 0: its heap made again.
-    registry.close_track(MAIN);
-    let mut main = Track::open(&registry, MAIN)?;
+    registry.close_track(MAIN_TRACK);
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     assert_eq!(main.commands.sleepers.len(), later.len());
     for (woken, step) in [(0, 0), (0, 1), (0, 2), (1, 3), (2, 4)] {
         assert_eq!(main.tick, step);
@@ -625,14 +622,14 @@ fn a_cancelled_sleeper_never_refuses_a_sleep() -> Outcome {
     /// How far the cancelled sleep until.
     const FAR: u64 = 1000;
     let (registry, runner) = registry_of_places(PLACES)?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     // Every place asleep until a far step, then cancelled and ended: their arrivals stay
     // in the queue of the track until that step.
     let mut cancelled = Vec::new();
     for _ in 0..PLACES {
         let job = paused_job(&registry, &runner, &mut source)?;
-        registry.sleep_until(job, MAIN, TickIndex(main.tick + FAR));
+        registry.sleep_until(job, MAIN_TRACK, TickIndex(main.tick + FAR));
         cancelled.push(job);
     }
     for &job in &cancelled {
@@ -648,7 +645,7 @@ fn a_cancelled_sleeper_never_refuses_a_sleep() -> Outcome {
         let job = paused_job(&registry, &runner, &mut source)?;
         assert!(cancelled.iter().any(|&old| place_of(old) == place_of(job)));
         let aimed = first + u64::try_from(asleep.len())?;
-        registry.sleep_until(job, MAIN, TickIndex(aimed));
+        registry.sleep_until(job, MAIN_TRACK, TickIndex(aimed));
         asleep.push(job);
         assert_eq!(runner.run_once(&registry), 0, "a turn for nothing");
     }
@@ -664,14 +661,14 @@ fn a_cancelled_sleeper_never_refuses_a_sleep() -> Outcome {
 #[test]
 fn a_job_taking_the_place_of_a_sleeper_being_woken_is_woken() -> Outcome {
     let (registry, runner) = registry_of_places(1)?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let source = std::sync::Mutex::new(interface());
     let first = {
         let mut source = source.lock().map_err(|_| "the source")?;
         paused_job(&registry, &runner, &mut source)?
     };
     let aimed = TickIndex(main.tick + 1);
-    registry.sleep_until(first, MAIN, aimed);
+    registry.sleep_until(first, MAIN_TRACK, aimed);
     // Between the read of the state of the place and the read of its generation, the sleeper
     // is cancelled and ends, and a new job takes its place and sleeps on the same track until
     // the same step, none of its steps played.
@@ -694,7 +691,7 @@ fn a_job_taking_the_place_of_a_sleeper_being_woken_is_woken() -> Outcome {
             .and_then(|envelope| envelope.job);
         if let Some(job) = job {
             assert_eq!(place_of(job), place, "the same place");
-            registry.sleep_until(job, MAIN, aimed);
+            registry.sleep_until(job, MAIN_TRACK, aimed);
         }
         if let Ok(mut taken) = hook_taken.lock() {
             *taken = job;
@@ -723,7 +720,7 @@ fn a_job_moving_between_tracks_lists_once_per_track() -> Outcome {
     /// The places of the table of jobs.
     const PLACES: u32 = 4;
     let (registry, runner) = registry_of_places(PLACES)?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let other_id = TrackId::from_raw(1);
     let mut other = Track::open(&registry, other_id)?;
     let mut source = interface();
@@ -732,12 +729,12 @@ fn a_job_moving_between_tracks_lists_once_per_track() -> Outcome {
     // Asleep on one track then the other, more times than there are places, no boundary
     // between: never woken at once.
     for _ in 0..=PLACES {
-        for on in [MAIN, other_id] {
+        for on in [MAIN_TRACK, other_id] {
             registry.sleep_until(job, on, aimed);
             assert!(!registry.jobs.take_wake(job), "a sleep woken at once");
         }
     }
-    for on in [MAIN, other_id] {
+    for on in [MAIN_TRACK, other_id] {
         let inbound = registry.track(on).ok_or("open")?;
         assert_eq!(inbound.sleepers_arrived.len(), 1, "arrivals of the place");
     }
@@ -760,13 +757,13 @@ fn a_job_moving_between_tracks_lists_once_per_track() -> Outcome {
 fn a_job_woken_otherwise_is_not_woken_again_at_its_old_step() -> Outcome {
     let registry = registry()?;
     let runner = held_jobs(&registry);
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let now = paused_job(&registry, &runner, &mut source)?;
     let job = paused_job(&registry, &runner, &mut source)?;
     let aimed = TickIndex(main.tick + 3);
-    registry.sleep_until(now, MAIN, TickIndex(main.tick));
-    registry.sleep_until(job, MAIN, aimed);
+    registry.sleep_until(now, MAIN_TRACK, TickIndex(main.tick));
+    registry.sleep_until(job, MAIN_TRACK, aimed);
     // The boundary of now takes both arrivals: the job waits in the heap at its step.
     main.step(&registry);
     assert_eq!(main.commands.sleepers.len(), 1);
@@ -792,7 +789,7 @@ fn waking_sleepers_allocates_nothing() -> Outcome {
     /// The steps the test runs, past the last sleeper.
     const STEPS: u64 = 10;
     let (registry, runner) = registry_of_places(PLACES)?;
-    let mut main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     // Warm: the first boundary.
     main.step(&registry);
@@ -806,7 +803,7 @@ fn waking_sleepers_allocates_nothing() -> Outcome {
     let first = main.tick;
     for (rank, &job) in asleep.iter().enumerate() {
         let rank = u64::try_from(rank)?;
-        registry.sleep_until(job, MAIN, TickIndex(first + (rank * 3) % 5));
+        registry.sleep_until(job, MAIN_TRACK, TickIndex(first + (rank * 3) % 5));
     }
     let measured = |main: &mut Track| {
         allocation_counter::measure(|| {
@@ -817,7 +814,7 @@ fn waking_sleepers_allocates_nothing() -> Outcome {
     assert_eq!(measured(&mut main), 0, "the step {first}");
     for (rank, &job) in asleep.iter().enumerate().skip(1).step_by(2) {
         let rank = u64::try_from(rank)?;
-        registry.sleep_until(job, MAIN, TickIndex(first + 1 + (rank * 7) % 6));
+        registry.sleep_until(job, MAIN_TRACK, TickIndex(first + 1 + (rank * 7) % 6));
     }
     for _ in 1..STEPS {
         let step = main.tick;
@@ -846,7 +843,7 @@ struct LoadPlan {
 const SHORT_LOAD: LoadPlan = LoadPlan {
     rounds: 1500,
     per_track: Some(2),
-    time_limit: core::time::Duration::from_secs(60),
+    time_limit: t3dd_base::test_support::TEST_WAIT_LIMIT,
 };
 
 /// The load test run at rest by its name: every thread of the machine a sleeper, many rounds.
@@ -1018,7 +1015,7 @@ fn sleepers_of_two_tracks_stepping_at_once_all_wake_under_load() -> Outcome {
 fn sleepers_of_two_tracks_wake(plan: LoadPlan) -> Outcome {
     let registry = registry()?;
     let runner = held_jobs(&registry);
-    let tracks = [MAIN, TrackId::from_raw(1)];
+    let tracks = [MAIN_TRACK, TrackId::from_raw(1)];
     let mut stepping = [
         Track::open(&registry, tracks[0])?,
         Track::open(&registry, tracks[1])?,
@@ -1100,11 +1097,11 @@ fn sleepers_of_two_tracks_wake(plan: LoadPlan) -> Outcome {
 #[test]
 fn the_commands_a_system_sends_of_one_kind_in_a_row_look_up_their_command_once() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let tick = TickIndex(track.tick);
     let mut sink = track
         .commands
-        .sent_calls(&registry, tick, MAIN, &mut track.history);
+        .sent_calls(&registry, tick, MAIN_TRACK, &mut track.history);
     let mut set = ValueResult::default();
     let mut send_set = |sink: &mut crate::boundary::SentCalls<'_>, world: &mut TestWorld| {
         crate::boundary::run_sent_erased(&DEMO_SET, &ValueArgs { value: 3 }, &mut set, world, sink);
@@ -1133,7 +1130,7 @@ fn the_commands_a_system_sends_of_one_kind_in_a_row_look_up_their_command_once()
     let set = registry.find("demo.set").ok_or("demo.set")?.0;
     let moved = registry.find("demo.move").ok_or("demo.move")?.0;
     let recorded: Vec<u32> = registry
-        .calls(MAIN)
+        .calls(MAIN_TRACK)
         .iter()
         .filter(|call| call.tick == tick.0)
         .map(|call| call.command)
@@ -1145,7 +1142,7 @@ fn the_commands_a_system_sends_of_one_kind_in_a_row_look_up_their_command_once()
 #[test]
 fn reads_left_with_node_2_take_the_deadline_of_a_boundary_with_nothing_else() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     track.budget = crate::settings::BoundaryBudget::with_defaults(STEP_NS);
     let budget_ns = track.budget.budget_ns().ok_or("a budget with a limit")?;
     let mut source = interface();
@@ -1168,7 +1165,7 @@ fn reads_left_with_node_2_take_the_deadline_of_a_boundary_with_nothing_else() ->
 #[test]
 fn the_record_and_the_answer_of_a_call_count_in_the_budget() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     // Each read of the clock by the boundary a step later: its start, the beginning of the
     // first call, its end, then the instant the second is judged at, after the record and
     // the answer of the first. A budget of two steps and a half: the end of the application
@@ -1239,7 +1236,7 @@ fn set_then_add_player(
     registry: &Registry,
     track: &mut Track,
     hook: Option<&mut dyn crate::play::BoundaryHook>,
-) -> Result<(u64, Box<Envelope>), Box<dyn std::error::Error>> {
+) -> Outcome<(u64, Box<Envelope>)> {
     let mut source = interface();
     queue_set(registry, &mut source, 1)?;
     let CallTicket::Queued(invocation) =
@@ -1252,9 +1249,8 @@ fn set_then_add_player(
         report = Some(track.step_with(registry, hook));
     });
     assert_eq!(report.ok_or("a boundary ran")?.applied, 2);
-    let added = drain(registry)
-        .into_iter()
-        .find(|envelope| envelope.invocation == invocation)
+    let added = KeptAnswers::default()
+        .take(registry, invocation)
         .ok_or("the change of players is answered")?;
     Ok((read, added))
 }
@@ -1262,7 +1258,7 @@ fn set_then_add_player(
 #[test]
 fn the_time_of_the_hook_of_a_change_of_players_is_not_the_call_s() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     // A budget of three steps of the test clock: a call timed from after the hook takes one
     // step; timed from before it, the advance the hook gives too.
     let step = crate::boundary::BOUNDARY_CLOCK_TEST_STEP_NS;

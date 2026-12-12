@@ -5,10 +5,11 @@
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    Inert, Latch, Outcome, TRACK, ask, closed, commands, journal_lines_after, open_thread,
-    prepared_host, present, scheduler, serve, serve_until, switch_and_serve, until, world,
+    Inert, Latch, TRACK, ask, closed, commands, journal_lines_after, open_thread, prepared_host,
+    present, scheduler, serve, serve_until, switch_and_serve, until, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;

@@ -4,6 +4,7 @@
 //! platform when asked; the service emits `setting.changed` and keeps the files of the player to
 //! write.
 
+use t3dd_base::test_support::TEST_TRACK;
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey, Nanos, TrackId};
 use t3dd_command::test_support::{HeldJobs, listen, test_registry};
 use t3dd_command::{CallSource, CommandSet, Registry};
@@ -13,8 +14,10 @@ use t3dd_settings::commands::{
     EventTarget, PENDING_CHANGED, PendingChangedEvent, SETTING_CHANGED, SettingChangedEvent,
     SettingsService, TOPICS, WaitMoment, declare_sets, invocation_of, invocation_word,
 };
+use t3dd_settings::test_support::PROJECT_FILE_PATH;
 use t3dd_settings::test_support::{
-    name_key, project_path, put_text, session_write, setting_key, user_profile,
+    name_key, project_path, put_text, session_write, setting_key, test_settings_service,
+    user_profile,
 };
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, EntryValue, FactSet, FactValue, FactView, FieldBits,
@@ -163,7 +166,7 @@ fn applied(version: &mut SettingsVersion, target: PublishTarget) -> Option<(usiz
 #[test]
 fn one_pass_one_version() {
     let mut registry = registry(FactSet::new());
-    registry.track_born(TrackId::from_raw(0), None, None);
+    registry.track_born(TEST_TRACK, None, None);
     let mut out = VersionOut::new();
     registry.open_pass(Nanos(1), false, &mut out);
     let mut numbers = Vec::new();
@@ -196,8 +199,7 @@ fn one_pass_one_version() {
             .iter()
             .all(|number| *number == Some(version.number()))
     );
-    let Some((len, copy)) = applied(&mut version, PublishTarget::Track(TrackId::from_raw(0)))
-    else {
+    let Some((len, copy)) = applied(&mut version, PublishTarget::Track(TEST_TRACK)) else {
         panic!("the world has a buffer");
     };
     // Two fields changed, each once: the last value of the count.
@@ -219,7 +221,7 @@ fn pass_equals_batch() {
             session_write(demo_ref(1), Address::Common, SettingValue::Float(2.0)),
             session_write(
                 demo_ref(2),
-                Address::Track(t3dd_settings::TrackName::Id(TrackId::from_raw(0))),
+                Address::Track(t3dd_settings::TrackName::Id(TEST_TRACK)),
                 SettingValue::Unsigned(5),
             ),
             SettingsEntry::Clear(ClearRequest {
@@ -233,8 +235,8 @@ fn pass_equals_batch() {
     };
     let mut by_batch = registry(FactSet::new());
     let mut by_pass = registry(FactSet::new());
-    by_batch.track_born(TrackId::from_raw(0), None, None);
-    by_pass.track_born(TrackId::from_raw(0), None, None);
+    by_batch.track_born(TEST_TRACK, None, None);
+    by_pass.track_born(TEST_TRACK, None, None);
     let mut batch = t3dd_settings::SettingsBatch::new();
     batch.now = Nanos(3);
     for entry in entries() {
@@ -313,7 +315,7 @@ fn pass_equals_batch() {
 #[test]
 fn pass_allocates_nothing_in_steady_state() {
     let mut registry = registry(FactSet::new());
-    registry.track_born(TrackId::from_raw(0), None, None);
+    registry.track_born(TEST_TRACK, None, None);
     registry.track_born(TrackId::from_raw(1), None, None);
     let commands = command_registry();
     let (_, mut sorter) = listen(
@@ -322,8 +324,7 @@ fn pass_allocates_nothing_in_steady_state() {
         CallSource::interface(8).id(),
     )
     .unwrap_or_else(|error| panic!("setting.changed heard: {error}"));
-    let compiler = registry.profile_compiler();
-    let mut service = SettingsService::new(registry, compiler, CallSource::interface(9).id());
+    let mut service = test_settings_service(registry, 9);
     let mut entries: Vec<SettingsEntry> = Vec::new();
     let mut replies: Vec<ReplyOutcome> = Vec::with_capacity(4);
     let mut round = |service: &mut SettingsService,
@@ -380,7 +381,7 @@ fn pass_allocates_nothing_in_steady_state() {
 #[test]
 fn track_born_in_pass_gets_later_changes_only() {
     let mut registry = registry(FactSet::new());
-    registry.track_born(TrackId::from_raw(0), None, None);
+    registry.track_born(TEST_TRACK, None, None);
     let mut out = VersionOut::new();
     registry.open_pass(Nanos(1), false, &mut out);
     let _ = registry.apply_entry(
@@ -409,8 +410,7 @@ fn track_born_in_pass_gets_later_changes_only() {
     };
     // The world born before the pass takes every change; the one born in it only those
     // made after its birth: the ratio, and the count changed again.
-    let Some((old_len, old)) = applied(&mut version, PublishTarget::Track(TrackId::from_raw(0)))
-    else {
+    let Some((old_len, old)) = applied(&mut version, PublishTarget::Track(TEST_TRACK)) else {
         panic!("the first world has a buffer");
     };
     assert_eq!(old_len, 2);
@@ -443,7 +443,7 @@ fn track_born_in_pass_gets_later_changes_only() {
 #[test]
 fn try_write_matches_write() {
     let mut registry = registry(FactSet::new());
-    registry.track_born(TrackId::from_raw(0), None, None);
+    registry.track_born(TEST_TRACK, None, None);
     let requests = [
         write_named("demo.count", SettingValue::Unsigned(12), Source::Session),
         write_named("demo.count", SettingValue::Unsigned(400), Source::Session),
@@ -689,9 +689,8 @@ fn service_emits_changes_and_keeps_player_files_to_write() {
     let mut registry = registry(FactSet::new());
     let scale = setting_key(registry.decl_index(), "demo.text_scale");
     registry.user_born(user_profile("player"), None);
-    let compiler = registry.profile_compiler();
     let mut saves = saves_source();
-    let mut service = SettingsService::new(registry, compiler, saves.id());
+    let mut service = test_settings_service(registry, SAVES);
     service.begin_lot(Nanos(1_000), &commands);
     let _ = service.apply(
         7,
@@ -863,8 +862,7 @@ fn service_writes_a_profile_the_registry_posed() {
         registry(FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.5)));
     follow(&mut registry, true, "", Source::User);
     assert!(registry.user_create(user_profile("player")).is_ok());
-    let compiler = registry.profile_compiler();
-    let mut service = SettingsService::new(registry, compiler, CallSource::interface(5).id());
+    let mut service = test_settings_service(registry, 5);
     service.begin_lot(Nanos(10), &commands);
     // The person turns the following off: the values of the moment are posed, the profile's
     // file is to be written.
@@ -900,19 +898,21 @@ fn service_of(registry: SettingsRegistry) -> (SettingsService, Registry, CallSou
     if commands.subscribe(listener.id(), &topics).is_none() {
         panic!("a subscription");
     }
-    let compiler = registry.profile_compiler();
-    let saves = saves_source();
     (
-        SettingsService::new(registry, compiler, saves.id()),
+        test_settings_service(registry, SAVES),
         commands,
-        saves,
+        saves_source(),
     )
 }
+
+/// Fixed (test): the number of the local source of the saves of this file, apart from the
+/// sources of its writes.
+const SAVES: u32 = 6;
 
 /// The local source the facade keeps for the writes of the player's files, lent to
 /// `start_due_saves`: one per test, made once and kept, whose identity the service is given.
 fn saves_source() -> CallSource {
-    CallSource::interface(6)
+    CallSource::interface(SAVES)
 }
 
 /// The words of the events of `topic` emitted since `after`, and the number to read after;
@@ -950,14 +950,14 @@ fn imposed(
 #[test]
 fn imposed_values_reach_the_tracks_without_other_entry() {
     let mut registry = registry(FactSet::new());
-    registry.track_born(TrackId::from_raw(0), None, None);
+    registry.track_born(TEST_TRACK, None, None);
     registry.track_born(TrackId::from_raw(1), None, None);
     let values = imposed(&registry, TrackId::from_raw(1), 7);
     let (mut service, commands, _saves) = service_of(registry);
     if let Err(error) =
         service
             .registry_mut()
-            .impose(TrackId::from_raw(0), &values, t3dd_settings::TickIndex(40))
+            .impose(TEST_TRACK, &values, t3dd_settings::TickIndex(40))
     {
         panic!("the values are imposed: {error}");
     }
@@ -968,7 +968,7 @@ fn imposed_values_reach_the_tracks_without_other_entry() {
     let Some(mut version) = service.close_pass(&commands) else {
         panic!("the imposed values go out without any other entry");
     };
-    let Some(delta) = version.take_delta(PublishTarget::Track(TrackId::from_raw(0))) else {
+    let Some(delta) = version.take_delta(PublishTarget::Track(TEST_TRACK)) else {
         panic!("the world that does not decide has a buffer");
     };
     assert_eq!(delta.at(), Some(t3dd_settings::TickIndex(40)));
@@ -982,7 +982,7 @@ fn imposed_values_reach_the_tracks_without_other_entry() {
 #[test]
 fn imposed_values_keep_their_step_when_imposed_after_the_last_entry() {
     let mut registry = registry(FactSet::new());
-    registry.track_born(TrackId::from_raw(0), None, None);
+    registry.track_born(TEST_TRACK, None, None);
     registry.track_born(TrackId::from_raw(1), None, None);
     let values = imposed(&registry, TrackId::from_raw(1), 9);
     let (mut service, commands, _saves) = service_of(registry);
@@ -994,14 +994,14 @@ fn imposed_values_keep_their_step_when_imposed_after_the_last_entry() {
     if let Err(error) =
         service
             .registry_mut()
-            .impose(TrackId::from_raw(0), &values, t3dd_settings::TickIndex(77))
+            .impose(TEST_TRACK, &values, t3dd_settings::TickIndex(77))
     {
         panic!("the values are imposed: {error}");
     }
     let Some(mut version) = service.close_pass(&commands) else {
         panic!("a version");
     };
-    let Some(delta) = version.take_delta(PublishTarget::Track(TrackId::from_raw(0))) else {
+    let Some(delta) = version.take_delta(PublishTarget::Track(TEST_TRACK)) else {
         panic!("a buffer");
     };
     assert_eq!(delta.at(), Some(t3dd_settings::TickIndex(77)));
@@ -1187,7 +1187,7 @@ fn user_write_of_the_default_is_saved() {
 #[test]
 fn changed_sets_are_taken_once() {
     let mut registry = registry(FactSet::new());
-    registry.track_born(TrackId::from_raw(0), None, None);
+    registry.track_born(TEST_TRACK, None, None);
     let (mut service, commands, _saves) = service_of(registry);
     service.begin_lot(Nanos(1), &commands);
     let _ = service.apply(
@@ -1404,7 +1404,7 @@ fn file_topic_says_what_was_read() {
     let content = t3dd_collections::ContentHash::of(b"project");
     let mut parsed = ParsedSettingsFile::new(FileOrigin {
         layer: FileLayer::Project,
-        path: Box::from("settings/project.toml"),
+        path: Box::from(PROJECT_FILE_PATH),
         content,
     });
     parsed.push_value(
@@ -1512,9 +1512,8 @@ fn one_write_per_profile_at_a_time() {
     }
     let mut registry = registry(FactSet::new());
     registry.user_born(user_profile("player"), None);
-    let compiler = registry.profile_compiler();
     let mut saves = saves_source();
-    let mut service = SettingsService::new(registry, compiler, saves.id());
+    let mut service = test_settings_service(registry, SAVES);
     service.begin_lot(Nanos(0), &commands);
     service.mark_user_changed(Some(user_profile("player")));
     let copied = service.user_generation(Some(user_profile("player")));
@@ -1690,7 +1689,7 @@ fn follow_off_poses_an_auto_of_the_project() {
     let index = registry.decl_index().clone();
     let mut parsed = ParsedSettingsFile::new(FileOrigin {
         layer: FileLayer::Project,
-        path: Box::from("settings/project.toml"),
+        path: Box::from(PROJECT_FILE_PATH),
         content: t3dd_collections::ContentHash::of(b"auto"),
     });
     parsed.push_value(
@@ -1722,14 +1721,13 @@ fn follow_off_poses_an_auto_of_the_project() {
 #[test]
 fn imposed_change_is_said_imposed() {
     let mut registry = registry(FactSet::new());
-    registry.track_born(TrackId::from_raw(0), None, None);
+    registry.track_born(TEST_TRACK, None, None);
     registry.track_born(TrackId::from_raw(1), None, None);
     let speed = setting_key(registry.decl_index(), "demo.speed");
     let values = imposed(&registry, TrackId::from_raw(1), 7);
     let mut out = VersionOut::new();
     registry.open_pass(Nanos(1), true, &mut out);
-    if let Err(error) = registry.impose(TrackId::from_raw(0), &values, t3dd_settings::TickIndex(5))
-    {
+    if let Err(error) = registry.impose(TEST_TRACK, &values, t3dd_settings::TickIndex(5)) {
         panic!("the values are imposed: {error}");
     }
     // A write with nothing to do with the speed follows in the same pass.
@@ -2124,7 +2122,7 @@ fn output_removed_in_pass_keeps_every_change() {
 #[test]
 fn events_carry_the_call_that_caused_them() {
     let mut registry = registry(FactSet::new());
-    registry.track_born(TrackId::from_raw(0), None, None);
+    registry.track_born(TEST_TRACK, None, None);
     let (mut service, commands, _saves) = service_of(registry);
     service.begin_lot(Nanos(1), &commands);
     // The call of a source of the interface, as the facade passes it to the service.
@@ -2298,7 +2296,7 @@ fn file_entry_of_the_build_says_build_time() {
     let index = registry.decl_index().clone();
     let mut parsed = ParsedSettingsFile::new(FileOrigin {
         layer: FileLayer::Project,
-        path: Box::from("settings/project.toml"),
+        path: Box::from(PROJECT_FILE_PATH),
         content: t3dd_collections::ContentHash::of(b"build"),
     });
     parsed.push_value(

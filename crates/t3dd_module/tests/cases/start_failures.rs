@@ -3,13 +3,14 @@
 //! scheduler refuses ends a life that keeps saying the facts of the life before it absent.
 
 use super::common::{
-    Outcome, TRACK, ask, closed, commands, hold_job_places, prepared_host, present, scheduler,
-    serve, serve_until, serve_with, settings_service, world,
+    TRACK, ask, closed, commands, hold_job_places, prepared_host, present, scheduler, serve,
+    serve_until, serve_with, settings_service, world,
 };
 use super::facts::{GIVEN, P_SILENT};
 use super::settings::TunedSettings;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
+use t3dd_base::test_support::Outcome;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleState, PrepareContext, PreparedModule,
     PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,

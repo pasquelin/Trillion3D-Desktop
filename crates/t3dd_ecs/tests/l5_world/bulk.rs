@@ -3,13 +3,14 @@
 //! by one, a whole archetype emptied without a move, a marker given to a whole archetype by
 //! relabelling its columns.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::{Component, ComponentKey, EcsError, EntityHandle, QueryFilter, World, WriterId};
 
 use crate::apply::{Shape, deferred_world, write_step};
 use crate::script::{Census, Keys, Mix};
 use crate::support::{
-    Bundle, CHUNK_SIZES, Frozen, Health, Heavy, Holds, MOODY, Mood, Outcome, Position, Velocity,
-    WARM_ROUNDS, layout, read, steady_allocations, type_key,
+    Bundle, CHUNK_SIZES, Frozen, Health, Heavy, Holds, MOODY, Mood, Position, Velocity,
+    WARM_ROUNDS, layout, reflected, steady_allocations, type_key,
 };
 
 /// Moving, not frozen.
@@ -118,7 +119,7 @@ fn record_each(
 }
 
 /// A world of every kind of entity, made by the script, with its census and its writer.
-fn populated(chunk: u32) -> Result<(World, Census, WriterId), Box<dyn std::error::Error>> {
+fn populated(chunk: u32) -> Outcome<(World, Census, WriterId)> {
     let (mut world, census, writers) = deferred_world(chunk, 1, 1)?;
     let keys = Keys::of(&world)?;
     let shape = Shape {
@@ -301,15 +302,15 @@ fn bulk_marker_relabels_columns() -> Outcome {
     for entity in census.live() {
         assert!(world.has(entity, frozen)?);
     }
-    assert_eq!(read::<Velocity>(&world, first)?, Velocity { x: 7.0 });
-    assert_eq!(read::<Position>(&world, first)?.x, 7.0);
+    assert_eq!(reflected::<Velocity>(&world, first)?, Velocity { x: 7.0 });
+    assert_eq!(reflected::<Position>(&world, first)?.x, 7.0);
     // And back.
     record_bulk(&mut world, writer, Bulk::Remove(&FROZEN, frozen))?;
     let report = world.write_queued_now()?;
     assert_eq!(report.relabeled_archetypes, 1);
     assert_eq!(report.row_moves, 0);
     assert!(!world.has(first, frozen)?);
-    assert_eq!(read::<Velocity>(&world, first)?, Velocity { x: 7.0 });
+    assert_eq!(reflected::<Velocity>(&world, first)?, Velocity { x: 7.0 });
     // An archetype of arrival that holds rows already: the rows move one by one.
     world.create_now(&mut Bundle {
         velocity: Some(Velocity { x: 1.0 }),

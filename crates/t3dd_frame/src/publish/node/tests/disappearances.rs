@@ -57,7 +57,7 @@ fn says_no_loss(seen: &Seen) -> bool {
 fn consumer() -> Outcome<(CpuInterpolation, t3dd_alloc::FrameBuffer<InterpolatedAt>)> {
     let account = t3dd_alloc::declare_account("test.frame.publish.vanished")?;
     Ok((
-        CpuInterpolation::new(TRACK, account, 8, 8),
+        CpuInterpolation::new(TEST_TRACK, account, 8, 8),
         t3dd_alloc::FrameBuffer::new(account, 8),
     ))
 }
@@ -379,7 +379,7 @@ fn publish_by(
         };
     })?;
     let version = planned?;
-    let mut slot = FrameSlot::new(TRACK, 4);
+    let mut slot = FrameSlot::new(TEST_TRACK, 4);
     let step = VersionRange {
         start: WorldVersion(version),
         end: WorldVersion(version + 2),

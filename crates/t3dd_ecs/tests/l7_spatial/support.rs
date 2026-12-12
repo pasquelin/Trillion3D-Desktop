@@ -11,9 +11,10 @@ use t3dd_ecs::{
     TestWorld, World,
 };
 
+use t3dd_base::test_support::Outcome;
+
 pub use crate::shared::{
-    DIRTY_TREES, LEVELS, Outcome, first_inexact, forest, is_exact, page_rules, placement, read,
-    recursive, spawn,
+    DIRTY_TREES, LEVELS, first_inexact, forest, is_exact, page_rules, placement, read, spawn,
 };
 
 use crate::runner::Shape;

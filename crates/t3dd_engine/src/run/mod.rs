@@ -366,9 +366,19 @@ impl LocalEngine {
     pub(crate) fn run(&mut self) -> Result<ExitReport, EngineError> {
         self.run_said_a_panic = false;
         if let Some(running) = self.running.as_mut() {
-            running
+            // The sorter sorts on this thread from now on: an emitter of the cycles of the
+            // conductor wakes nothing, one of another thread wakes the conductor.
+            running.commands.sort_on_this_thread();
+            // What was emitted between two runs, or since the start, is numbered now: it never
+            // waits for a cycle that may not come.
+            running.services.sort_events();
+            let ran = running
                 .conductor
-                .run(&running.scheduler, &mut running.services)?;
+                .run(&running.scheduler, &mut running.services);
+            // What the last cycle emitted, its pass at rest perhaps not due yet, is numbered as
+            // the run ends, however it ended.
+            running.services.sort_events();
+            ran?;
             // The cause the request of the stop carries: a panic once one asked it; and whether
             // the run told a panic, by its own bit, whatever the cause. The request is spent: the
             // next run ends on its own.
@@ -490,6 +500,9 @@ impl LocalEngine {
         // The watch of the panics of the workers, handed over by the source of service for the
         // last look of the common end.
         let panics = services.take_panic_watch();
+        // The sorter of the events, handed over in the same way: the common end sorts what its
+        // last look told.
+        let mut sorter = services.take_sorter();
         // On the thread of the facade, before the common end: what holds graphs, the scheduler
         // or the registry let go — the conductor by its close, then the source of service (the
         // host of the modules, the compiler of the recipes, the timers) (amendment 30 point 1
@@ -499,7 +512,14 @@ impl LocalEngine {
         // A stop on a panic asked during this stop, after the end of the last run — a panic of a
         // worker read by the last look of the common end, once the scheduler stopped —: told by
         // `engine.stopped_on_panic` already, the exit fails for it too.
-        if finish(scheduler, commands, &panics, None, close_here, &mut report) {
+        if finish(
+            scheduler,
+            commands,
+            &panics,
+            sorter.as_mut(),
+            close_here,
+            &mut report,
+        ) {
             self.cause = ExitCause::StoppedOnPanic;
         }
         (report, status)
@@ -517,6 +537,7 @@ mod tests {
     use std::sync::PoisonError;
     use std::sync::atomic::Ordering;
 
+    use t3dd_base::test_support::TestFolder;
     use t3dd_base::{HostKind, HostProfile};
     use t3dd_command::test_support::interface_person;
 
@@ -524,6 +545,7 @@ mod tests {
     use crate::boot::files::host_storage;
     use crate::boot::{BootStep, ConductorLaunch, HostLaunch, start_parts};
     use crate::service_only::test_host::ONE_AT_A_TIME;
+    use crate::test_support::launch_arguments;
 
     /// A refusal of the help as the frame loop gives it, the scheduler's code `refusal` in its
     /// detail `code`.
@@ -583,23 +605,14 @@ mod tests {
     /// The launch of a host with a conductor in a folder of its own, `project` the text of the
     /// file of its project, if any.
     pub(super) fn launch_in(folder: &std::path::Path, project: Option<&str>) -> HostLaunch {
-        let made = |name: &str| {
-            let path = folder.join(name);
-            std::fs::create_dir_all(&path)
-                .unwrap_or_else(|error| panic!("{} is made: {error}", path.display()));
-            path.display().to_string()
-        };
-        let project_dir = made("project");
+        let project_dir = folder.join("project");
+        let arguments = launch_arguments(folder, &project_dir, &[]);
         if let Some(text) = project {
-            let settings = folder.join("project").join("settings");
+            let settings = project_dir.join("settings");
             std::fs::create_dir_all(&settings)
                 .unwrap_or_else(|error| panic!("{} is made: {error}", settings.display()));
             std::fs::write(settings.join("project.toml"), text)
                 .unwrap_or_else(|error| panic!("the file of the project is written: {error}"));
-        }
-        let mut arguments = vec![format!("--project={project_dir}")];
-        for name in ["config", "data", "cache"] {
-            arguments.push(format!("--fact=os.user_{name}_dir=\"{}\"", made(name)));
         }
         HostLaunch {
             kind: HostKind::Game,
@@ -624,15 +637,6 @@ mod tests {
             .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)))
     }
 
-    /// A folder of a test, removed when the test ends, failed or not.
-    pub(super) struct RemovedFolder(pub(super) std::path::PathBuf);
-
-    impl Drop for RemovedFolder {
-        fn drop(&mut self) {
-            let _removed = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     /// A start of a host with a conductor refused once the pump of its scheduler is in place
     /// (the record of the global commands missing at `session.calls_capacity = 0`) lets go of
     /// its scheduler and of its registry of commands: the cell of the pump keeps no hold of them,
@@ -641,10 +645,8 @@ mod tests {
     #[test]
     fn a_refused_start_with_a_conductor_lets_its_scheduler_go() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let folder =
-            std::env::temp_dir().join(format!("t3dd-refused-start-{}", std::process::id()));
         // Removed whatever ends the test.
-        let _folder = RemovedFolder(folder.clone());
+        let folder = TestFolder::new("t3dd-refused-start");
         let conductor = ConductorLaunch {
             present: &[],
             directory: &[],
@@ -653,7 +655,7 @@ mod tests {
             host_offers: Vec::new(),
         };
         let refused = launch_in(
-            &folder.join("refused"),
+            &folder.path().join("refused"),
             Some("format = \"t3dd.settings.v1\"\n[values]\n\"session.calls_capacity\" = 0\n"),
         );
         let parts = start_parts(&refused, &conductor, host_storage)
@@ -677,7 +679,7 @@ mod tests {
             0,
             "the registry of the refused start is let go"
         );
-        let second = launch_in(&folder.join("second"), None);
+        let second = launch_in(&folder.path().join("second"), None);
         let parts = start_parts(&second, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let engine = super::start::with_conductor(parts)
@@ -696,10 +698,9 @@ mod tests {
     fn a_run_after_a_stop_on_a_panic_ends_on_its_own_stop() {
         use crate::engine_commands::StopAsk;
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let folder = std::env::temp_dir().join(format!("t3dd-second-run-{}", std::process::id()));
         // Removed whatever ends the test.
-        let _folder = RemovedFolder(folder.clone());
-        let mut engine = engine_of(&launch_in(&folder, None));
+        let folder = TestFolder::new("t3dd-second-run");
+        let mut engine = engine_of(&launch_in(folder.path(), None));
         let Some(commands) = engine
             .running
             .as_ref()
@@ -731,7 +732,7 @@ mod tests {
 
     /// Fixed (test): the longest a start, its run and its stop may take, far above what they
     /// take on a loaded machine; past it, the run or the stop is held and the test fails.
-    const BOUND: std::time::Duration = std::time::Duration::from_secs(60);
+    const BOUND: std::time::Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// Fixed (test): the launches played one after the other, each with the families it leaves
     /// without a worker: the service alone, then both (the calling thread alone), then the
@@ -820,15 +821,11 @@ mod tests {
     fn a_host_without_workers_plays_and_stops_on_engine_stop() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         for (case, (arguments, project)) in WITHOUT_WORKERS.into_iter().enumerate() {
-            let folder = std::env::temp_dir().join(format!(
-                "t3dd-without-workers-{}-{case}",
-                std::process::id()
-            ));
             // Removed whatever ends the test.
-            let _folder = RemovedFolder(folder.clone());
+            let folder = TestFolder::new(&format!("t3dd-without-workers-{case}"));
             let (lent, commands) = std::sync::mpsc::channel();
             let (done, ended) = std::sync::mpsc::channel();
-            let launched = folder.clone();
+            let launched = folder.path().to_path_buf();
             // The engine runs on a thread of its own, its attachments with it, so that a run or
             // a stop held never holds the test.
             let _engine = std::thread::spawn(move || {
@@ -902,11 +899,10 @@ mod tests {
     ) -> StopAfterPanic {
         use crate::engine_commands::StopAsk;
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let folder = std::env::temp_dir().join(format!("t3dd-{name}-{}", std::process::id()));
         // Removed whatever ends the test.
-        let _folder = RemovedFolder(folder.clone());
+        let folder = TestFolder::new(&format!("t3dd-{name}"));
         let (done, ended) = std::sync::mpsc::channel();
-        let launched = folder.clone();
+        let launched = folder.path().to_path_buf();
         let _engine = std::thread::spawn(move || {
             let mut launch = launch_in(&launched, None);
             launch.arguments.extend(
@@ -930,9 +926,12 @@ mod tests {
             let Some(ask) = t3dd_command::published::<StopAsk>(&commands) else {
                 panic!("the request of the stop is published");
             };
-            let mut heard =
-                t3dd_command::test_support::Heard::of(&commands, &["engine.stopped_on_panic"])
-                    .unwrap_or_else(|said| panic!("{said}"));
+            // The host sorts: its last pass is the end of the stop's, after its last look.
+            let mut heard = t3dd_command::test_support::Heard::sorted_by_the_host(
+                &commands,
+                &["engine.stopped_on_panic"],
+            )
+            .unwrap_or_else(|said| panic!("{said}"));
             let causes = runs
                 .iter()
                 .map(|cause| {
@@ -974,8 +973,10 @@ mod tests {
 
     /// A panic of a worker under `task.panic.on_system = stop` that came after the end of the
     /// last run, which ended on a stop asked — no cycle of the conductor reads it —, is read by
-    /// the stop, told once, and fails the exit: the stop on a panic it asks is taken at the end
-    /// of the stop.
+    /// the stop, told once, sorted by the host after that last look (`core.md` amendments 65
+    /// point 3 and 66), and fails the exit: the stop on a panic it asks is taken at the end of
+    /// the stop. Fault posed: the common end given no sorter → the event never numbered, none
+    /// heard.
     #[test]
     fn a_panic_told_during_the_stop_fails_the_exit() {
         let ended = stop_after_a_worker_panic("panic-at-stop", &[], &[Some(ExitCause::Asked)]);
@@ -1100,12 +1101,8 @@ mod tests {
         name: &str,
         present: &'static [&'static t3dd_module::PresentModule],
     ) -> Result<t3dd_ecs::FrozenTypes, t3dd_base::EngineError> {
-        let folder = std::env::temp_dir().join(format!(
-            "t3dd-module-resources-{name}-{}",
-            std::process::id()
-        ));
         // Removed whatever ends the test.
-        let _folder = RemovedFolder(folder.clone());
+        let folder = TestFolder::new(&format!("t3dd-module-resources-{name}"));
         let conductor = ConductorLaunch {
             present,
             directory: &[],
@@ -1113,7 +1110,7 @@ mod tests {
             seed: None,
             host_offers: Vec::new(),
         };
-        let parts = start_parts(&launch_in(&folder, None), &conductor, host_storage)
+        let parts = start_parts(&launch_in(folder.path(), None), &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let Some(host) = parts.modules.as_ref() else {
             panic!("the host of the modules is born");
@@ -1214,10 +1211,9 @@ mod tests {
         super::costs::forget_measure();
         let measures = || super::costs::MEASURES.load(Ordering::SeqCst);
         let before = measures();
-        let folder =
-            RemovedFolder(std::env::temp_dir().join(format!("t3dd-costs-{}", std::process::id())));
+        let folder = TestFolder::new("t3dd-costs");
         let start = |name: &str, project: Option<&str>| {
-            let mut launch = launch_in(&folder.0.join(name), project);
+            let mut launch = launch_in(&folder.path().join(name), project);
             launch.arguments.extend(
                 ["--set=frame.idle.sleep=false", "--set=task.frame_workers=2"].map(str::to_owned),
             );
@@ -1299,12 +1295,10 @@ mod tests {
         super::costs::forget_measure();
         let before = super::costs::MEASURES.load(Ordering::SeqCst);
         // A folder of its own for each case, removed whatever ends the test.
-        let folder = RemovedFolder(
-            std::env::temp_dir().join(format!("t3dd-costs-workers-{first}-{}", std::process::id())),
-        );
+        let folder = TestFolder::new(&format!("t3dd-costs-workers-{first}"));
         // In the file of the project, which a value of the session written in play wins over.
         let mut launch = launch_in(
-            &folder.0,
+            folder.path(),
             Some(&format!(
                 "format = \"t3dd.settings.v1\"\n[values]\n\"task.frame_workers\" = {first}\n"
             )),
@@ -1364,25 +1358,9 @@ mod tests {
     #[test]
     fn boot_order_holds_with_a_conductor() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let folder = std::env::temp_dir().join(format!("t3dd-boot-order-{}", std::process::id()));
         // Removed whatever ends the test.
-        let _folder = RemovedFolder(folder.clone());
-        let made = |name: &str| {
-            let path = folder.join(name);
-            std::fs::create_dir_all(&path)
-                .unwrap_or_else(|error| panic!("{} is made: {error}", path.display()));
-            path.display().to_string()
-        };
-        let mut arguments = vec![format!("--project={}", made("project"))];
-        for name in ["config", "data", "cache"] {
-            arguments.push(format!("--fact=os.user_{name}_dir=\"{}\"", made(name)));
-        }
-        let launch = HostLaunch {
-            kind: HostKind::Game,
-            profile: HostProfile::Headless,
-            arguments,
-            sets: &[],
-        };
+        let folder = TestFolder::new("t3dd-boot-order");
+        let launch = launch_in(folder.path(), None);
         let conductor = ConductorLaunch {
             present: &[],
             directory: &[],

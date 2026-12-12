@@ -6,6 +6,7 @@ use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_frame::clock::ClockMode;
@@ -279,7 +280,7 @@ fn conductor_never_runs_the_probe() {
             usize::try_from(2 * 120 * interval / t3dd_base::NS_PER_SECOND).unwrap_or(usize::MAX);
         // Played by windows of two intervals until the probe ran: a loaded machine may leave
         // no rest to the workers within one window, so the fact is waited for, under a bound.
-        let (started, limit) = (Instant::now(), crate::l2_common::INNER_LIMIT);
+        let (started, limit) = (Instant::now(), TEST_WAIT_LIMIT);
         let mut played = 0;
         loop {
             played += frames;
@@ -541,13 +542,11 @@ fn a_second_run_starts_again() {
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.twice", Rate::whole(120), false, &probe, service);
         let counting = Arc::clone(&probe);
-        rig.run_until(Duration::from_secs(10), move || {
-            counting.count_of(track) >= 3
-        });
+        rig.run_until(TEST_WAIT_LIMIT, move || counting.count_of(track) >= 3);
         let first = probe.count_of(track);
         assert!(first >= 3);
         let counting = Arc::clone(&probe);
-        rig.run_until(Duration::from_secs(10), move || {
+        rig.run_until(TEST_WAIT_LIMIT, move || {
             counting.count_of(track) >= first + 3
         });
         assert!(probe.count_of(track) >= first + 3, "the second run played");
@@ -677,9 +676,7 @@ fn a_stop_asked_before_run_is_kept() {
         }
         assert!(probe.count_of(track) <= 1, "it returned at once");
         let counting = Arc::clone(&probe);
-        rig.run_until(Duration::from_secs(10), move || {
-            counting.count_of(track) >= 3
-        });
+        rig.run_until(TEST_WAIT_LIMIT, move || counting.count_of(track) >= 3);
         assert!(probe.count_of(track) >= 3, "the next run played");
     });
 }

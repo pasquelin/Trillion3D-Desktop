@@ -3,6 +3,7 @@
 //! written; a call that waits for a person; a game action, queued for the boundary of its track.
 
 use std::sync::Arc;
+use t3dd_base::test_support::Outcome;
 
 use t3dd_base::{HostSet, KnownModule, ModuleName};
 pub(super) use t3dd_command::test_support::HeldJobs;
@@ -131,14 +132,14 @@ static DIRECTORY: &[KnownModule] = &[KnownModule {
 }];
 
 /// A registry of the foundation and of `probe`, its jobs held for the test.
-pub(super) fn registry() -> Result<(Arc<Registry>, Arc<HeldJobs>), Box<dyn std::error::Error>> {
+pub(super) fn registry() -> Outcome<(Arc<Registry>, Arc<HeldJobs>)> {
     registry_with(&command_settings())
 }
 
 /// [`registry`], with the settings of the commands `settings`.
 pub(super) fn registry_with(
     settings: &CommandSettingsValues,
-) -> Result<(Arc<Registry>, Arc<HeldJobs>), Box<dyn std::error::Error>> {
+) -> Outcome<(Arc<Registry>, Arc<HeldJobs>)> {
     registry_built(settings, |_| Ok(()))
 }
 
@@ -146,7 +147,7 @@ pub(super) fn registry_with(
 /// the host, published as the facade publishes it.
 pub(super) fn registry_of_settings(
     catalog: SettingsCatalog,
-) -> Result<(Arc<Registry>, Arc<HeldJobs>), Box<dyn std::error::Error>> {
+) -> Outcome<(Arc<Registry>, Arc<HeldJobs>)> {
     registry_built(&command_settings(), |builder| {
         builder.add_set(&SETTING_COMMANDS)?;
         builder.publish(Box::new(catalog))?;
@@ -158,8 +159,8 @@ pub(super) fn registry_of_settings(
 /// held for the test.
 fn registry_built(
     settings: &CommandSettingsValues,
-    more: impl FnOnce(&mut RegistryBuilder) -> Result<(), Box<dyn std::error::Error>>,
-) -> Result<(Arc<Registry>, Arc<HeldJobs>), Box<dyn std::error::Error>> {
+    more: impl FnOnce(&mut RegistryBuilder) -> Outcome,
+) -> Outcome<(Arc<Registry>, Arc<HeldJobs>)> {
     let mut builder = RegistryBuilder::new(DIRECTORY, settings, HostFacts::for_tests());
     builder.add_set(&t3dd_command::CORE_SET)?;
     builder.add_set(&commands::SET)?;

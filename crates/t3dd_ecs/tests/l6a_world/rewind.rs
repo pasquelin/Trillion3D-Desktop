@@ -6,14 +6,15 @@
 //! allocate nothing.
 
 use core::sync::atomic::Ordering;
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::{EcsError, GraphSlot, GraphSystems, SystemDecl, codes};
 
 use crate::runner::{Machine, Runner};
 use crate::support::{
     ADVANCE, BLOOM, COLLAPSE, CRUMBLE, HEAR_MEASURED, HEAR_MEASURED_FAILS, HEAR_RETIRED,
-    HEAR_RETIRED_FAILS, HERALD, Health, LISTEN, Outcome, SNAG, SNAG_FAILS, SPROUT, STALL,
-    STALL_AFTER_QUIET, STALL_AFTER_QUIET_FAILS, STALL_FAILS, Wrapped, flock, heard,
-    lose_one_then_fail, page_rules, readers, rows_of, wrapped,
+    HEAR_RETIRED_FAILS, HERALD, Health, LISTEN, SNAG, SNAG_FAILS, SPROUT, STALL, STALL_AFTER_QUIET,
+    STALL_AFTER_QUIET_FAILS, STALL_FAILS, Wrapped, flock, heard, lose_one_then_fail, page_rules,
+    readers, rows_of, wrapped,
 };
 
 #[test]
@@ -62,7 +63,7 @@ fn plan_not_due_in_an_abandoned_step_takes_nothing_back() -> Outcome {
 /// The allocations of a round, each measured: an event; a step whose inbox reads it, keeps
 /// its reader, then fails; the abandon that gives the reader back; the step after it, which
 /// takes it back and reads the event again.
-fn round(machine: &mut Machine<'_>) -> Result<(u64, u64, u64), Box<dyn std::error::Error>> {
+fn round(machine: &mut Machine<'_>) -> Outcome<(u64, u64, u64)> {
     let key = wrapped(machine.world()?)?;
     let read = heard(machine.world()?)?;
     machine.world()?.add_event(key, &Wrapped { x: 2.0 })?;

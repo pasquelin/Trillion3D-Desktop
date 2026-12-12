@@ -6,13 +6,12 @@
 
 use crate::host::Host;
 #[cfg(not(feature = "author-files"))]
-use crate::host::{Outcome, Start};
+use crate::host::Start;
 #[cfg(not(feature = "author-files"))]
 use serde_json::json;
+use t3dd_base::test_support::Outcome;
 #[cfg(not(feature = "author-files"))]
 use t3dd_settings::codes;
-
-type Failure = Box<dyn std::error::Error>;
 
 /// Calls `name` and checks it is refused with `code`; its message.
 fn refused_with(
@@ -20,7 +19,7 @@ fn refused_with(
     name: &str,
     args: &str,
     code: t3dd_base::ErrorCode,
-) -> Result<String, Failure> {
+) -> Outcome<String> {
     let answer = host.run(name, args);
     if answer.error_code() != Some(code) {
         return Err(format!("{name} {args}: {code} expected: {answer:?}").into());
@@ -69,7 +68,7 @@ fn all_projects_commands_say_author_files_absent_first() -> Outcome {
 /// The source for all the projects in a build that reads the files of the author.
 #[cfg(feature = "author-files")]
 mod with_files {
-    use super::{Failure, refused_with};
+    use super::refused_with;
     use serde_json::json;
     use t3dd_base::HostProfile;
     use t3dd_command::{AuthorKind, CallOrigin, CallSource, CallTicket, Envelope, Grants, Status};
@@ -79,7 +78,8 @@ mod with_files {
         ProvenanceResult,
     };
 
-    use crate::host::{Host, Outcome, Start, all_projects_path, value};
+    use crate::host::{Host, Start, all_projects_path, value};
+    use t3dd_base::test_support::Outcome;
     use t3dd_settings::Lookup;
 
     /// The file for all the projects of the tests: a comment of the person, two values and a choice
@@ -113,13 +113,13 @@ mod with_files {
     }
 
     /// The text of the file for all the projects, or why there is none.
-    fn global_text(host: &Host) -> Result<String, Failure> {
+    fn global_text(host: &Host) -> Outcome<String> {
         host.file(&all_projects_path())
             .ok_or_else(|| "the file for all the projects".into())
     }
 
     /// The rows of `setting.file.list`.
-    fn file_rows(host: &mut Host) -> Result<Vec<t3dd_settings::commands::forms::FileRow>, Failure> {
+    fn file_rows(host: &mut Host) -> Outcome<Vec<t3dd_settings::commands::forms::FileRow>> {
         let listed = host.run("setting.file.list", "{}");
         Ok(listed
             .result_as::<FileList>()
@@ -774,7 +774,7 @@ mod with_files {
     }
 
     /// The row of the file for all the projects.
-    fn global_row(host: &mut Host) -> Result<t3dd_settings::commands::forms::FileRow, Failure> {
+    fn global_row(host: &mut Host) -> Outcome<t3dd_settings::commands::forms::FileRow> {
         Ok(file_rows(host)?
             .into_iter()
             .find(|row| row.source == "all_projects")
@@ -782,7 +782,7 @@ mod with_files {
     }
 
     /// The errors of the row of the file for all the projects.
-    fn global_errors(host: &mut Host) -> Result<Vec<String>, Failure> {
+    fn global_errors(host: &mut Host) -> Outcome<Vec<String>> {
         Ok(global_row(host)?.errors)
     }
 

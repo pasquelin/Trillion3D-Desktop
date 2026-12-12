@@ -10,8 +10,7 @@
     target_os = "visionos"
 ))]
 #[test]
-fn a_level_without_its_event_back_is_read_again_from_the_key()
--> Result<(), Box<dyn std::error::Error>> {
+fn a_level_without_its_event_back_is_read_again_from_the_key() -> t3dd_base::test_support::Outcome {
     use t3dd_alloc::test_support::{desktop_values, kernel_pressure_now, signal_pressure_now};
     use t3dd_alloc::{MemoryPressure, PressureSource, PressureWatcher, pressure};
     use t3dd_apple_pressure_signal::{SystemPressure, deliver_for_test};

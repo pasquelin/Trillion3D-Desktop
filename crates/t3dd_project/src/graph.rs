@@ -396,9 +396,10 @@ impl ResolvedGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3dd_base::test_support::Outcome;
 
     #[test]
-    fn graph_reads_the_tree_of_the_build() -> Result<(), Box<dyn std::error::Error>> {
+    fn graph_reads_the_tree_of_the_build() -> Outcome {
         let description: Value = serde_json::from_str(
             r#"{
               "packages": [

@@ -2,8 +2,9 @@
 //! that publishes the same facts again allocates their names only, never the table of its box.
 
 use std::sync::{Mutex, PoisonError};
+use t3dd_base::test_support::Outcome;
 
-use super::common::{Outcome, closed, commands, prepared_host, present, scheduler};
+use super::common::{closed, commands, prepared_host, present, scheduler};
 use super::facts::{GIVEN, OutboxKeeper};
 use t3dd_module::{FactOutbox, PresentModule};
 use t3dd_settings::{FactSet, FactValue};

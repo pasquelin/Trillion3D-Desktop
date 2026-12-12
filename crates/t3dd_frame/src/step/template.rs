@@ -1355,6 +1355,7 @@ fn place_commands(world: &mut World, commands: Option<BoundaryCommands>) {
 #[cfg(test)]
 mod tests {
     use core::num::NonZeroU32;
+    use t3dd_base::test_support::Outcome;
 
     use t3dd_base::ModuleName;
     use t3dd_ecs::{AuthorityCheck, DeferredWriter, system};
@@ -1363,7 +1364,7 @@ mod tests {
 
     use super::{StepSystem, StepTarget, StepTemplate};
     use crate::family::{Families, FamilyCadence, StepQuota};
-    use crate::step::tests::{Outcome, scheduler, world};
+    use crate::step::tests::{scheduler, world};
     use crate::test_support::declare_test_family;
 
     /// A member of the family of several passes of the test.

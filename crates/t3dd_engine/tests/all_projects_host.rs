@@ -13,7 +13,9 @@ mod calls;
 )]
 mod common;
 
+use t3dd_base::test_support::write_file;
 use t3dd_base::{HostKind, HostProfile};
+use t3dd_engine::test_support::user_config_folder;
 use t3dd_engine::{HostLaunch, RunningHost, start};
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::ALL_PROJECTS_FILE_NAME;
@@ -47,15 +49,10 @@ const GLOBAL: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"probe.count\"
 
 /// Writes `text` as the file for all the projects in the folder of configuration of `project`.
 fn write_global(project: &Project, text: &str) {
-    let path = project.user().join(ALL_PROJECTS_FILE_NAME);
-    let written = path
-        .parent()
-        .map(std::fs::create_dir_all)
-        .transpose()
-        .and_then(|_| std::fs::write(&path, text));
-    if let Err(error) = written {
-        panic!("the file for all the projects is written: {error}");
-    }
+    write_file(
+        &user_config_folder(project.root()).join(ALL_PROJECTS_FILE_NAME),
+        text,
+    );
 }
 
 /// A host of `profile` started on `project` with `more`.
@@ -193,7 +190,9 @@ fn a_headless_settings_host_says_it_has_no_all_projects_source() {
         .unwrap_or_default();
     assert!(message.contains("headless"), "{message}");
     assert!(
-        !project.user().join(ALL_PROJECTS_FILE_NAME).exists(),
+        !user_config_folder(project.root())
+            .join(ALL_PROJECTS_FILE_NAME)
+            .exists(),
         "nothing written"
     );
 }
@@ -239,7 +238,7 @@ fn a_broken_all_projects_file_never_stops_the_start() {
 fn an_unreadable_all_projects_file_never_stops_a_strict_start() {
     let _alone = alone();
     let project = Project::new(None);
-    let path = project.user().join(ALL_PROJECTS_FILE_NAME);
+    let path = user_config_folder(project.root()).join(ALL_PROJECTS_FILE_NAME);
     let written = path
         .parent()
         .map(std::fs::create_dir_all)

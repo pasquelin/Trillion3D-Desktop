@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 use std::time::Instant;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{NanoDuration, PlayerId, Rate, TrackId};
 use t3dd_command::{PlayerTable, Registry};
@@ -35,8 +36,7 @@ use super::trial::{
 use super::world_value;
 use crate::l2_common::facts::{named_session_write, registry_of, test_rules};
 use crate::l2_common::{
-    INNER_LIMIT, Lift, Rig, STEP_120, cycle_with, service_lots, spec, wait_for, within,
-    within_alone,
+    Lift, Rig, STEP_120, cycle_with, service_lots, spec, wait_for, within, within_alone,
 };
 
 /// The sets of the settings the tracks of these tests read.
@@ -532,7 +532,7 @@ fn authority_switch_never_loses_the_track() {
                 facade.graphs = Some((track, *again));
             }
             assert!(
-                started.elapsed() < INNER_LIMIT,
+                started.elapsed() < TEST_WAIT_LIMIT,
                 "the track never played again"
             );
         }
@@ -796,9 +796,9 @@ fn a_call_to_a_track_being_removed_is_answered() {
         assert_eq!(facade.removed, vec![track]);
         // Answered with its world, by a worker of the background, off the cycle of the conductor.
         let mut answer = None;
+        let mut answers = t3dd_command::test_support::KeptAnswers::default();
         wait_for("the answer of the call", || {
-            answer = core::iter::from_fn(|| registry.take_outbound())
-                .find(|answer| answer.invocation == invocation);
+            answer = answers.take(&registry, invocation);
             answer.is_some()
         });
         assert!(
