@@ -4046,11 +4046,11 @@ impl Shortcuts {
             held => held,
         };
         if let Some(pressed) = pressed {
-            for rank in 0..BOUND_COUNT {
-                if wanted(BOUND[rank])
+            for (rank, action) in BOUND.into_iter().enumerate() {
+                if wanted(action)
                     && (0..SLOTS).any(|slot| held(rank, slot) == Held::Given(Some(pressed)))
                 {
-                    return Some(BOUND[rank]);
+                    return Some(action);
                 }
             }
         }
