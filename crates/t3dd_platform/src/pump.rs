@@ -450,11 +450,26 @@ impl PumpCore {
     }
 
     /// Takes the lines registered since the last batch, within the places reserved; a line past
-    /// them waits in the link for the next batch.
+    /// them waits in the link for the next batch. Each line taken is first told `Created` for
+    /// every window open: its module may have read a window still asked just before the loop
+    /// opened it and told the lines it had, which this one was not yet among. A window told twice
+    /// is one the line knows already. Off the steady state: once per line, one look per slot.
     fn take_lines(&mut self) {
         while self.lines.len() < self.lines.capacity()
-            && let Some(line) = self.shared.link.lines.pop()
+            && let Some(mut line) = self.shared.link.lines.pop()
         {
+            for slot in 0..self.table.len() {
+                let Some((_, id)) = self.table.open_at(slot) else {
+                    continue;
+                };
+                let mut view = LineView {
+                    table: &mut self.table,
+                    shared: &self.shared,
+                    outlets: &self.outlets,
+                    out: None,
+                };
+                line.notice(WindowNotice::Created { id }, &mut view);
+            }
             self.lines.push(line);
         }
     }

@@ -900,6 +900,59 @@ mod tests {
         assert_eq!(restored.load(Ordering::Relaxed), 1, "given back once");
     }
 
+    /// A line that keeps the windows it is told created.
+    struct HearsCreated {
+        created: Arc<std::sync::Mutex<Vec<WindowId>>>,
+    }
+
+    impl SurfaceLine for HearsCreated {
+        fn serve(&mut self, _windows: &mut dyn LineWindows) {}
+        fn notice(&mut self, notice: WindowNotice, _windows: &mut dyn LineWindows) {
+            if let WindowNotice::Created { id } = notice {
+                self.created
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(id);
+            }
+        }
+        fn displays_changed(&mut self, _windows: &mut dyn LineWindows) {}
+        fn release(
+            &mut self,
+            _window: WindowId,
+            _windows: &mut dyn LineWindows,
+            _wait: crate::line::ReleaseWait,
+        ) -> bool {
+            true
+        }
+        fn ended(&self) -> bool {
+            false
+        }
+    }
+
+    /// A line registered once its window is open — its module read the window still asked just
+    /// before the loop opened it and told the lines it had — is told that window created as the
+    /// loop takes it, then a window created after, once. Fault seen failing, the module `present`
+    /// switched on as the example opens its window under load: a line taken after the notice
+    /// never hears of the window, and its module never makes its output.
+    #[test]
+    fn a_line_registered_late_is_told_the_windows_open() {
+        let mut driven = Driven::new(1);
+        let created = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let registered = driven.client.register_line(Box::new(HearsCreated {
+            created: Arc::clone(&created),
+        }));
+        assert!(registered.is_ok(), "the line is registered");
+        driven.turn();
+        let Ok(second) = driven.client.request_create(&spec()) else {
+            panic!("a second window is asked");
+        };
+        driven.turn();
+        assert_eq!(
+            *created.lock().unwrap_or_else(PoisonError::into_inner),
+            vec![driven.ids[0], second]
+        );
+    }
+
     #[test]
     fn focus_loss_releases_held_keys() {
         let mut driven = Driven::new(1);
