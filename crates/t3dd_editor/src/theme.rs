@@ -210,7 +210,7 @@ pub(crate) struct Chart {
     pub(crate) new_document_gaps: (f64, f64, f64, f64, f64),
     pub(crate) library_kinds: (f64, f64, f64),
     pub(crate) library_tile: f64,
-    pub(crate) library_preview: f64,
+    pub(crate) library_chosen: f64,
     pub(crate) min_document_points: f64,
     pub(crate) split_range: (f64, f64),
     pub(crate) modules_window: ((f64, f64), (f64, f64)),
@@ -415,7 +415,7 @@ impl Chart {
                 (v.library_kinds_share, least, most)
             },
             library_tile: v.library_tile,
-            library_preview: v.library_preview,
+            library_chosen: v.library_chosen,
             min_document_points: v.document_least,
             split_range: ordered(v.split_least, v.split_most),
             modules_window: (

@@ -738,9 +738,13 @@ mod tests {
         // The column of what is chosen, past the tiles: a card writes its title in the ink of the
         // text; an empty state says what to do in the muted ink only.
         let inset = theme::px(theme::chart().inset, 2.0);
-        let preview = Rect::new(tiles.x + tiles.w + inset, column.y, 2_000, column.h);
+        let chosen_column = Rect::new(tiles.x + tiles.w + inset, column.y, 2_000, column.h);
         let inks = |canvas: &Canvas| {
-            let seen = band(canvas, preview, (preview.x, preview.right()));
+            let seen = band(
+                canvas,
+                chosen_column,
+                (chosen_column.x, chosen_column.right()),
+            );
             (seen.contains(&look.text), seen.contains(&look.muted))
         };
         assert_eq!(inks(&canvas), (true, true), "a template chosen: its card");

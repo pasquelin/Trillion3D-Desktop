@@ -1205,7 +1205,7 @@ const FORM_WHILE_PLAYING: u8 = FORM_PLAYBACK + 1;
 pub(crate) const FORM_COUNT: usize = FORM_WHILE_PLAYING as usize + 1;
 /// Fixed (structure): the groups of each part of the sky, after its lines, folded, in the web
 /// editor's order: the form of the part, the title of each of its groups and what the group holds.
-/// The preview has none of their lines yet: each is greyed and cannot open (`unbuilt`), and the
+/// The editor has none of their lines yet: each is greyed and cannot open (`unbuilt`), and the
 /// sentence the web editor writes under its open head is said by its tooltip, after « Not developed
 /// yet ».
 const SKY_GROUPS: [(u8, &[(Label, Label)]); 5] = [
@@ -1299,10 +1299,10 @@ pub(crate) fn form_rows(place: u8) -> &'static [SampleField] {
     }
 }
 
-/// The panel and the section the form of place `place` lies in, and whether the preview cannot
+/// The panel and the section the form of place `place` lies in, and whether the editor cannot
 /// apply its fields yet (`unbuilt`). The parameters of the generation are typed and kept in their
 /// form, as a person writes a prompt before generating; the other forms of example act on
-/// nothing the preview has yet.
+/// nothing the editor has yet.
 fn form_section(place: u8) -> Option<(PanelId, Label, bool)> {
     Some(match place {
         FORM_GENERATION => (PanelId::Generation, Label::GenParameters, false),
@@ -1324,12 +1324,12 @@ fn form_section(place: u8) -> Option<(PanelId, Label, bool)> {
     })
 }
 
-/// A line drawn outside a form that the preview cannot apply yet (`unbuilt`): its panel, its
+/// A line drawn outside a form that the editor cannot apply yet (`unbuilt`): its panel, its
 /// section, its name, and what the setting does, when the line has words for it.
 type UnbuiltLine = (PanelId, Label, Label, Option<Label>);
 
-/// Fixed (structure): the lines drawn outside a form that the preview cannot apply yet (`unbuilt`):
-/// a setting is applied only when changing it has an effect in the preview today. A line of a list,
+/// Fixed (structure): the lines drawn outside a form that the editor cannot apply yet (`unbuilt`):
+/// a setting is applied only when changing it has an effect in the editor today. A line of a list,
 /// a file or a colour here is drawn greyed at its place and played by nothing, its tooltip saying
 /// so first, then what the setting does; the others are greyed by their own control.
 const UNBUILT_LINES: [UnbuiltLine; 24] = [
@@ -1479,7 +1479,7 @@ const UNBUILT_LINES: [UnbuiltLine; 24] = [
     ),
 ];
 
-/// Whether the line `name` of the section `section` of `panel` is one the preview cannot apply
+/// Whether the line `name` of the section `section` of `panel` is one the editor cannot apply
 /// yet (`unbuilt`), and then what the setting does, when the line has words for it.
 fn unbuilt_line(panel: PanelId, section: Label, name: Label) -> Option<Option<Label>> {
     UNBUILT_LINES
@@ -1488,7 +1488,7 @@ fn unbuilt_line(panel: PanelId, section: Label, name: Label) -> Option<Option<La
         .map(|(.., help)| *help)
 }
 
-/// Every field the preview shows but cannot apply yet (`unbuilt`), in `language`: its panel, its
+/// Every field the editor shows but cannot apply yet (`unbuilt`), in `language`: its panel, its
 /// section, its name; the lines of the forms first, then the others.
 pub(crate) fn unbuilt_fields(
     language: Language,
@@ -1643,7 +1643,7 @@ fn form(paint: &mut Paint<'_>, (block, offset): (Rect, i64), place: u8, fields: 
         (block, offset),
         (fields, refusal),
     );
-    // A form the preview cannot apply yet (`unbuilt`) takes nothing: each of its lines says so in
+    // A form the editor cannot apply yet (`unbuilt`) takes nothing: each of its lines says so in
     // its own tooltip.
     if !form_section(place).is_some_and(|(_, _, unbuilt)| unbuilt) {
         paint.note(block, Hit::Form(place));
@@ -2388,24 +2388,29 @@ pub(crate) fn library_browser(
     // The column of what is chosen, at the end, a rule at its start; in a band too narrow for it
     // and two tiles, it gives way to the tiles.
     let side = paint.p(theme::chart().library_tile);
-    let preview_width = paint.p(theme::chart().library_preview);
-    let shows_preview = area.right() - preview_width - column.right()
+    let chosen_width = paint.p(theme::chart().library_chosen);
+    let shows_chosen = area.right() - chosen_width - column.right()
         >= crate::numbers::TWICE * side + crate::numbers::QUADRUPLE * inset;
-    let preview = Rect::new(
-        area.right() - if shows_preview { preview_width } else { 0 },
+    let chosen_column = Rect::new(
+        area.right() - if shows_chosen { chosen_width } else { 0 },
         area.y,
-        if shows_preview { preview_width } else { 0 },
+        if shows_chosen { chosen_width } else { 0 },
         area.h,
     );
-    if shows_preview {
+    if shows_chosen {
         let look = paint.inputs.look;
-        t3dd_controls::widgets::Rule::down(paint.canvas, &look, (preview.x, preview.y), preview.h);
+        t3dd_controls::widgets::Rule::down(
+            paint.canvas,
+            &look,
+            (chosen_column.x, chosen_column.y),
+            chosen_column.h,
+        );
     }
     let (specs, count) = library_templates(kind, searched, language);
     let tiles = Rect::new(
         column.right() + inset,
         area.y + inset,
-        preview.x - column.right() - crate::numbers::TWICE * inset,
+        chosen_column.x - column.right() - crate::numbers::TWICE * inset,
         area.h - inset,
     );
     if on_recent {
@@ -2413,7 +2418,7 @@ pub(crate) fn library_browser(
         let head = Rect::new(
             column.right(),
             area.y + look.nav.1,
-            preview.x - column.right(),
+            chosen_column.x - column.right(),
             look.control,
         );
         let open = !paint.inputs.library_at(place).recent_folded;
@@ -2454,10 +2459,10 @@ pub(crate) fn library_browser(
             None,
         );
     }
-    if !shows_preview {
+    if !shows_chosen {
         return;
     }
-    let inner = preview.inset(inset);
+    let inner = chosen_column.inset(inset);
     // The recent documents in front: the card of the one picked among them, never a template's.
     if on_recent {
         let picked = paint
@@ -3522,7 +3527,7 @@ impl Lines<'_> {
 
     /// The folded groups `groups` of the section laid last, after its lines, each its title and
     /// what it holds: each a head standing in its body, lined up with its lines, a rule between
-    /// two. The preview has none of their lines yet: each is greyed, cannot open, and its tooltip
+    /// two. The editor has none of their lines yet: each is greyed, cannot open, and its tooltip
     /// says so, then what it holds (`unbuilt`). With words searched, a group is kept when its title
     /// or its section's holds them. Whether they ended within the panel.
     fn groups(&mut self, paint: &mut Paint<'_>, groups: &[(Label, Label)]) -> bool {
@@ -3631,7 +3636,7 @@ impl Lines<'_> {
         self.grey_unbuilt(paint, row, name);
     }
 
-    /// Greys the line of control `row` named `name` when the preview cannot apply it yet
+    /// Greys the line of control `row` named `name` when the editor cannot apply it yet
     /// (`unbuilt`): its control and its end under the grey, the whole line noted over what it
     /// drew, so that nothing of it plays and its tooltip says why, then what the setting does.
     fn grey_unbuilt(&self, paint: &mut Paint<'_>, row: Rect, name: Label) {
@@ -6446,7 +6451,7 @@ mod tests {
         assert!(turn, "the turn of the body says what it does");
     }
 
-    /// A list, a file or a colour that has no effect in the preview today is greyed whole and
+    /// A list, a file or a colour that has no effect in the editor today is greyed whole and
     /// played by nothing: what lies over its middle is the line not developed yet, its tooltip the
     /// reason then what the setting does; a list that writes a setting still opens. Each line of a
     /// form not developed yet has its own tooltip.
@@ -6877,7 +6882,7 @@ mod tests {
         }
     }
 
-    /// Each line of the quality of the rendering the preview cannot apply yet says what it does,
+    /// Each line of the quality of the rendering the editor cannot apply yet says what it does,
     /// as the web editor's tooltip of its line, after « Not developed yet »: where the settings are
     /// written, the measure of the graphics card, the mode, the scale, the adaptation.
     #[test]

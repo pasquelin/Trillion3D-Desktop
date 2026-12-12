@@ -712,7 +712,7 @@ impl EngineSettings {
 
     /// Why the window greys the line of `key`, if it does: only the files of the project, or the
     /// build, set it; else the host does not put it in force, and a value written would change
-    /// nothing yet. Said on the line and by `preview.unbuilt.list`, never in silence.
+    /// nothing yet. Said on the line and by `editor.unbuilt.list`, never in silence.
     pub(crate) fn greyed(&self, key: SettingKey) -> Option<crate::labels::Label> {
         let line = self.line(key)?;
         match line.writes {
@@ -1728,12 +1728,7 @@ mod tests {
             "the window names other commands: {foreign:?}"
         );
         // The two names of the copy of the registry are gone from every source of the editor.
-        let retired = [
-            ["preview", "setting.set"],
-            ["preview", "setting.clear"],
-            ["editor", "setting.set"],
-            ["editor", "setting.clear"],
-        ];
+        let retired = [["editor", "setting.set"], ["editor", "setting.clear"]];
         let mut files = match t3dd_base::test_support::rust_files(&folder) {
             Ok(files) => files,
             Err(error) => panic!("{}: {error}", folder.display()),

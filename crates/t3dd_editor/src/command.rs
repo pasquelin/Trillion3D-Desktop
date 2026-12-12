@@ -1,13 +1,13 @@
-//! The commands of the preview, declared once in the engine's registry of commands
-//! (`t3dd_command`, module `preview`): every action of the window is one of them, whether a key,
+//! The commands of the editor, declared once in the engine's registry of commands
+//! (`t3dd_command`, module `editor`): every action of the window is one of them, whether a key,
 //! a button, a row of a menu or a gesture of the mouse plays it. The window is a client of the
 //! registry: it names a call by an [`Action`], which gives the name of its command and its
 //! arguments ([`Action::request`]); the registry applies it at the boundary of the next image on
 //! the session (`session.rs`). The same commands answer a terminal, MCP and UTCP once the
-//! preview opens those surfaces.
+//! editor opens those surfaces.
 //!
 //! Here too: the keys that play an action and the session's shortcuts that change them
-//! ([`Shortcuts`], `preview.shortcut.set`), the words of each action ([`Action::label`]), and the
+//! ([`Shortcuts`], `editor.shortcut.set`), the words of each action ([`Action::label`]), and the
 //! log of the commands played ([`Log`]).
 
 use std::fmt::Write as _;
@@ -38,7 +38,7 @@ const EVERY_TOPIC: u32 = (1 << LogTopic::ALL.len()) - 1;
 
 /// An entity named in the arguments of a command: its index and its generation.
 #[t3dd_command::command_args]
-#[reflect(name = "preview.entity_args", default)]
+#[reflect(name = "editor.entity_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EntityArgs {
     /// The index of the entity.
@@ -50,7 +50,7 @@ pub struct EntityArgs {
 
 /// An entity and a point, in metres.
 #[t3dd_command::command_args]
-#[reflect(name = "preview.place_args", default)]
+#[reflect(name = "editor.place_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PlaceArgs {
     pub entity: EntityArgs,
@@ -61,7 +61,7 @@ pub struct PlaceArgs {
 
 /// An entity moved, from a point to another, in metres.
 #[t3dd_command::command_args]
-#[reflect(name = "preview.move_args", default)]
+#[reflect(name = "editor.move_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MoveArgs {
     pub entity: EntityArgs,
@@ -75,7 +75,7 @@ pub struct MoveArgs {
 
 /// An entity given a name.
 #[t3dd_command::command_args]
-#[reflect(name = "preview.name_args", default)]
+#[reflect(name = "editor.name_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NameArgs {
     pub entity: EntityArgs,
@@ -84,7 +84,7 @@ pub struct NameArgs {
 
 /// An entity shown in the view, or hidden.
 #[t3dd_command::command_args]
-#[reflect(name = "preview.show_args", default)]
+#[reflect(name = "editor.show_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ShowArgs {
     pub entity: EntityArgs,
@@ -94,7 +94,7 @@ pub struct ShowArgs {
 /// A move of the camera: a turn across and up, in radians, and steps closer (farther when
 /// negative).
 #[t3dd_command::command_args]
-#[reflect(name = "preview.camera_args", default)]
+#[reflect(name = "editor.camera_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CameraArgs {
     pub across: f32,
@@ -131,7 +131,7 @@ const SPEED_MOST: f32 = *NavigationSettings::FLY_SPEED_RANGE.end() as f32;
 /// A turn of the head of the camera where it stands, across (to the left for more) and up, in
 /// radians; then a walk along the floor the way it looks, in metres (back when negative).
 #[t3dd_command::command_args]
-#[reflect(name = "preview.look_args", default)]
+#[reflect(name = "editor.look_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LookArgs {
     #[reflect(range(TURN_LEAST..=TURN_MOST))]
@@ -145,7 +145,7 @@ pub struct LookArgs {
 /// A flight of the camera: the ways it goes, each weighed from -1 to 1 (forward where it looks,
 /// to its right, straight up), and the metres it travels along their sum.
 #[t3dd_command::command_args]
-#[reflect(name = "preview.fly_args", default)]
+#[reflect(name = "editor.fly_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FlyArgs {
     #[reflect(range(WAY_LEAST..=WAY_MOST))]
@@ -160,7 +160,7 @@ pub struct FlyArgs {
 
 /// A slide of the camera in the plane of its view: metres to its right and to its top.
 #[t3dd_command::command_args]
-#[reflect(name = "preview.slide_args", default)]
+#[reflect(name = "editor.slide_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SlideArgs {
     #[reflect(range(TRAVEL_LEAST..=TRAVEL_MOST))]
@@ -171,7 +171,7 @@ pub struct SlideArgs {
 
 /// The speed the camera flies and walks at, in metres a second.
 #[t3dd_command::command_args]
-#[reflect(name = "preview.speed_args", default)]
+#[reflect(name = "editor.speed_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SpeedArgs {
     #[reflect(range(SPEED_LEAST..=SPEED_MOST))]
@@ -180,7 +180,7 @@ pub struct SpeedArgs {
 
 /// A window of the editor, by its number, opened or closed.
 #[t3dd_command::command_args]
-#[reflect(name = "preview.window_args", default)]
+#[reflect(name = "editor.window_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WindowArgs {
     #[reflect(range(0..=LAST_WINDOW))]
@@ -190,7 +190,7 @@ pub struct WindowArgs {
 
 /// A module of the engine, by its number, switched on or off.
 #[t3dd_command::command_args]
-#[reflect(name = "preview.module_args", default)]
+#[reflect(name = "editor.module_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ModuleArgs {
     pub module: u32,
@@ -200,7 +200,7 @@ pub struct ModuleArgs {
 /// A part of the scene, by the place of its section among those of the properties of the scene,
 /// switched on or off.
 #[t3dd_command::command_args]
-#[reflect(name = "preview.part_args", default)]
+#[reflect(name = "editor.part_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PartArgs {
     pub part: u32,
@@ -210,7 +210,7 @@ pub struct PartArgs {
 /// A branch of the column of folders of the file browser, by its number (0 the collections, 1
 /// the project), opened or folded.
 #[t3dd_command::command_args]
-#[reflect(name = "preview.branch_args", default)]
+#[reflect(name = "editor.branch_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct BranchArgs {
     pub branch: u32,
@@ -219,7 +219,7 @@ pub struct BranchArgs {
 
 /// A panel, by its number, opened or closed.
 #[t3dd_command::command_args]
-#[reflect(name = "preview.panel_args", default)]
+#[reflect(name = "editor.panel_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PanelArgs {
     #[reflect(range(0..=LAST_PANEL))]
@@ -232,7 +232,7 @@ pub struct PanelArgs {
 /// ([`crate::session::ZONE_COUNT`]), to a window of its own, its content at `x`, `y` on the
 /// screens and `width` by `height` large, in points (its icon stays where it stood).
 #[t3dd_command::command_args]
-#[reflect(name = "preview.panel_move_args", default)]
+#[reflect(name = "editor.panel_move_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PanelMoveArgs {
     #[reflect(range(0..=LAST_PANEL))]
@@ -248,7 +248,7 @@ pub struct PanelMoveArgs {
 
 /// A count of lines of a wheel (up for a positive count).
 #[t3dd_command::command_args]
-#[reflect(name = "preview.scroll_args", default)]
+#[reflect(name = "editor.scroll_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScrollArgs {
     pub lines: f32,
@@ -256,7 +256,7 @@ pub struct ScrollArgs {
 
 /// A row of a list.
 #[t3dd_command::command_args]
-#[reflect(name = "preview.row_args", default)]
+#[reflect(name = "editor.row_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RowArgs {
     pub row: u32,
@@ -264,7 +264,7 @@ pub struct RowArgs {
 
 /// A switch.
 #[t3dd_command::command_args]
-#[reflect(name = "preview.switch_args", default)]
+#[reflect(name = "editor.switch_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SwitchArgs {
     pub on: bool,
@@ -272,7 +272,7 @@ pub struct SwitchArgs {
 
 /// An entity and a colour: its red, green and blue, 0 to 255.
 #[t3dd_command::command_args]
-#[reflect(name = "preview.colour_args", default)]
+#[reflect(name = "editor.colour_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ColourArgs {
     pub entity: EntityArgs,
@@ -286,7 +286,7 @@ pub struct ColourArgs {
 
 /// The words a panel's search keeps, and the panel, by its place among the searches.
 #[t3dd_command::command_args]
-#[reflect(name = "preview.filter_args", default)]
+#[reflect(name = "editor.filter_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FilterArgs {
     #[reflect(range(0..=LAST_SEARCH))]
@@ -297,7 +297,7 @@ pub struct FilterArgs {
 /// The levels and the subjects the log keeps, one bit each in the order of [`LogLevel::ALL`] and
 /// [`LogTopic::ALL`]; none set keeps them all.
 #[t3dd_command::command_args]
-#[reflect(name = "preview.log_filter_args", default)]
+#[reflect(name = "editor.log_filter_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LogFilterArgs {
     #[reflect(range(0..=EVERY_LEVEL))]
@@ -309,7 +309,7 @@ pub struct LogFilterArgs {
 /// A setting, by its name, and its new value, in words (`true`, `0.5`, the rank of a choice, a
 /// text, a color `#rrggbb`).
 #[t3dd_command::command_args]
-#[reflect(name = "preview.setting_args", default)]
+#[reflect(name = "editor.setting_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SettingArgs {
     pub name: String,
@@ -318,7 +318,7 @@ pub struct SettingArgs {
 
 /// A setting, by its name.
 #[t3dd_command::command_args]
-#[reflect(name = "preview.setting_name_args", default)]
+#[reflect(name = "editor.setting_name_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SettingNameArgs {
     pub name: String,
@@ -328,7 +328,7 @@ pub struct SettingNameArgs {
 /// and the keys that place is given, written as the page writes them (`⇧⌘Z`, `P`, `Esc`; empty:
 /// none); or, `default`, its keys by default given back (the keys then unread).
 #[t3dd_command::command_args]
-#[reflect(name = "preview.shortcut_args", default)]
+#[reflect(name = "editor.shortcut_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShortcutArgs {
     #[reflect(range(0..=LAST_BOUND))]
@@ -342,9 +342,9 @@ pub struct ShortcutArgs {
 /// Fixed (format): the name of the window of settings in the list of what is not built yet.
 pub(crate) const UNBUILT_SETTINGS_PANEL: &str = "Settings";
 
-/// A field the preview shows but cannot apply yet (`unbuilt`).
+/// A field the editor shows but cannot apply yet (`unbuilt`).
 #[t3dd_command::command_result]
-#[reflect(name = "preview.unbuilt_field", default)]
+#[reflect(name = "editor.unbuilt_field", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UnbuiltField {
     /// Its panel.
@@ -358,9 +358,9 @@ pub struct UnbuiltField {
     pub field: String,
 }
 
-/// Every field the preview shows but cannot apply yet, and their count.
+/// Every field the editor shows but cannot apply yet, and their count.
 #[t3dd_command::command_result]
-#[reflect(name = "preview.unbuilt_list", default)]
+#[reflect(name = "editor.unbuilt_list", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UnbuiltList {
     /// How many.
@@ -369,75 +369,75 @@ pub struct UnbuiltList {
     pub fields: Vec<UnbuiltField>,
 }
 
-/// The codes the commands of the preview refuse with.
+/// The codes the commands of the editor refuse with.
 pub(crate) mod codes {
     t3dd_base::error_code!(
         /// The swarm already has the most boxes, or the fewest.
-        pub AT_BOUND = "preview.at_bound"
+        pub AT_BOUND = "editor.at_bound"
     );
     t3dd_base::error_code!(
         /// A world is being made: one at a time.
-        pub MAKING = "preview.making"
+        pub MAKING = "editor.making"
     );
     t3dd_base::error_code!(
         /// No entity is chosen.
-        pub NONE_CHOSEN = "preview.none_chosen"
+        pub NONE_CHOSEN = "editor.none_chosen"
     );
     t3dd_base::error_code!(
         /// Nothing to undo, or to redo.
-        pub NOTHING_TO_UNDO = "preview.nothing_to_undo"
+        pub NOTHING_TO_UNDO = "editor.nothing_to_undo"
     );
     t3dd_base::error_code!(
-        pub NOTHING_TO_REDO = "preview.nothing_to_redo"
+        pub NOTHING_TO_REDO = "editor.nothing_to_redo"
     );
     t3dd_base::error_code!(
         /// The document in front keeps no history to undo or redo: the welcome, or a document
         /// the engine does not edit yet.
-        pub NO_HISTORY = "preview.no_history"
+        pub NO_HISTORY = "editor.no_history"
     );
     t3dd_base::error_code!(
         /// A flight of the camera given no way to go: forward, right and up all naught.
-        pub NO_WAY = "preview.no_way"
+        pub NO_WAY = "editor.no_way"
     );
     t3dd_base::error_code!(
         /// A move of the camera farther than `editor.camera.travel_most_m` allows now.
-        pub TOO_FAR = "preview.too_far"
+        pub TOO_FAR = "editor.too_far"
     );
     t3dd_base::error_code!(
         /// The entity named is gone.
-        pub GONE = "preview.gone"
+        pub GONE = "editor.gone"
     );
     t3dd_base::error_code!(
         /// The entity has no shape to move or colour.
-        pub NO_SHAPE = "preview.no_shape"
+        pub NO_SHAPE = "editor.no_shape"
     );
 
     t3dd_base::error_code!(
         /// The value does not fit the setting named.
-        pub SETTING_REFUSED = "preview.setting_refused"
+        pub SETTING_REFUSED = "editor.setting_refused"
     );
     t3dd_base::error_code!(
         /// No setting has the name given.
-        pub SETTING_UNKNOWN = "preview.setting_unknown"
+        pub SETTING_UNKNOWN = "editor.setting_unknown"
     );
     t3dd_base::error_code!(
         /// A name given is empty (spaces alone count as none), or no more names can be kept.
-        pub NO_NAME = "preview.no_name"
+        pub NO_NAME = "editor.no_name"
     );
     t3dd_base::error_code!(
         /// Nothing has the number given: a module, a branch of folders, a part of the scene.
-        pub UNKNOWN = "preview.unknown"
+        pub UNKNOWN = "editor.unknown"
     );
     t3dd_base::error_code!(
         /// A panel moved to a window of its own needs a place and a size, finite, the size above
         /// zero.
-        pub BAD_FRAME = "preview.bad_frame"
+        pub BAD_FRAME = "editor.bad_frame"
     );
 
     t3dd_base::error_code!(
         /// The keys given write no combination a shortcut plays: none a key pressed makes, or one
         /// a row of the menus of the system keeps; or keys given with their default.
-        pub BAD_KEYS = "preview.bad_keys"
+        pub BAD_KEYS = "editor.bad_keys"
     );
 
     /// The codes a write of a line of example answers with: no such line (or a setting of the
@@ -445,7 +445,7 @@ pub(crate) mod codes {
     pub(crate) static SETTING: &[&t3dd_base::ErrorCode] = &[&SETTING_UNKNOWN, &SETTING_REFUSED];
 }
 
-/// Every code of the preview and the words the log writes for it.
+/// Every code of the editor and the words the log writes for it.
 static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
     (&codes::BAD_KEYS, Label::RefusedKeys),
     (&codes::NO_WAY, Label::RefusedNoWay),
@@ -465,9 +465,9 @@ static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
     (&codes::BAD_FRAME, Label::RefusedFrame),
 ];
 
-/// The commands of the preview.
-#[t3dd_command::command_set(module = "preview")]
-pub mod preview {
+/// The commands of the editor.
+#[t3dd_command::command_set(module = "editor")]
+pub mod commands {
     use t3dd_command::{
         Applied, CommandError, ControlCtx, DestroyCtx, HandlerResult, NoArgs, NoResult, ObserveCtx,
         Plan, WorldAccess,
@@ -498,7 +498,7 @@ pub mod preview {
         world.as_any_mut().downcast_mut::<Session>().ok_or_else(|| {
             refuse(
                 &t3dd_command::codes::INTERNAL,
-                t3dd_base::message!("the session of the preview is missing"),
+                t3dd_base::message!("the session of the editor is missing"),
             )
         })
     }
@@ -594,7 +594,7 @@ pub mod preview {
         Ok((entity, values.tint, to))
     }
 
-    /// Nothing to plan beyond the call itself: the preview plans no dry run.
+    /// Nothing to plan beyond the call itself: the editor plans no dry run.
     fn nothing<A>(_args: &A) -> Result<Plan, CommandError> {
         Ok(Plan::default())
     }
@@ -647,7 +647,7 @@ pub mod preview {
     }
 
     /// Stop the world: what moves stays where it is.
-    #[command(name = "preview.world.pause", effect = control, example(args = "{}"))]
+    #[command(name = "editor.world.pause", effect = control, example(args = "{}"))]
     fn pause(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         paused_at(ctx, true)
     }
@@ -658,11 +658,11 @@ pub mod preview {
 
     /// List the fields not developed yet.
     ///
-    /// Every field the preview shows but cannot apply yet (`unbuilt`), by panel and section, and
+    /// Every field the editor shows but cannot apply yet (`unbuilt`), by panel and section, and
     /// their count; in the window of settings, each line greyed with what it says, the settings of
     /// the engine the editor does not apply yet among them (read from the session, at the
     /// boundary).
-    #[command(name = "preview.unbuilt.list", effect = observe, example(args = "{}"))]
+    #[command(name = "editor.unbuilt.list", effect = observe, example(args = "{}"))]
     fn unbuilt_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<UnbuiltList, CommandError> {
         let session = ctx
             .world()
@@ -670,7 +670,7 @@ pub mod preview {
             .ok_or_else(|| {
                 refuse(
                     &t3dd_command::codes::INTERNAL,
-                    t3dd_base::message!("the session of the preview is missing"),
+                    t3dd_base::message!("the session of the editor is missing"),
                 )
             })?;
         let english = crate::labels::Language::English;
@@ -708,7 +708,7 @@ pub mod preview {
     }
 
     /// Start the world again.
-    #[command(name = "preview.world.resume", effect = control, example(args = "{}"))]
+    #[command(name = "editor.world.resume", effect = control, example(args = "{}"))]
     fn resume(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         paused_at(ctx, false)
     }
@@ -721,7 +721,7 @@ pub mod preview {
     ///
     /// Ten times more by default (`editor.growth`), up to `editor.most_boxes`; refused at that
     /// size, or past it.
-    #[command(name = "preview.swarm.add", effect = control,
+    #[command(name = "editor.swarm.add", effect = control,
               errors(codes::MAKING, codes::AT_BOUND),
               example(args = "{}"))]
     fn swarm_add(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -736,7 +736,7 @@ pub mod preview {
 
     /// Fewer boxes in the swarm, ten times fewer by default (`editor.growth`); none below the
     /// first size.
-    #[command(name = "preview.swarm.remove", effect = control,
+    #[command(name = "editor.swarm.remove", effect = control,
               errors(codes::MAKING, codes::AT_BOUND),
               example(args = "{}"))]
     fn swarm_remove(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -750,7 +750,7 @@ pub mod preview {
     }
 
     /// Put the camera back where it started.
-    #[command(name = "preview.camera.restore", effect = control, example(args = "{}"))]
+    #[command(name = "editor.camera.restore", effect = control, example(args = "{}"))]
     fn camera_restore(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.camera.restart();
         Ok(NoResult::default())
@@ -761,7 +761,7 @@ pub mod preview {
     }
 
     /// Turn the camera around the scene, raise it, bring it closer.
-    #[command(name = "preview.camera.move", effect = control,
+    #[command(name = "editor.camera.move", effect = control,
               example(args = r#"{"across": 0.1, "up": 0.0, "closer": 0.0}"#))]
     fn camera_move(args: &CameraArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let camera = &mut session(ctx)?.editor.camera;
@@ -778,7 +778,7 @@ pub mod preview {
     ///
     /// `across` (to the left for more) and `up` in radians; `forward` in metres the way it looks,
     /// never up nor down (back when negative). What it looks at goes along.
-    #[command(name = "preview.camera.move_head", effect = control, errors(codes::TOO_FAR),
+    #[command(name = "editor.camera.move_head", effect = control, errors(codes::TOO_FAR),
               example(args = r#"{"across": 0.1, "up": 0.0, "forward": 1.0}"#))]
     fn camera_look(args: &LookArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
@@ -799,7 +799,7 @@ pub mod preview {
     /// `metres` along the sum of the ways given, each weighed from -1 to 1: `forward` where it
     /// looks, `right` to its right along the floor, `rise` straight up. What it looks at goes
     /// along. Refused with no way given (all three naught).
-    #[command(name = "preview.camera.step", effect = control, errors(codes::NO_WAY, codes::TOO_FAR),
+    #[command(name = "editor.camera.step", effect = control, errors(codes::NO_WAY, codes::TOO_FAR),
               example(args = r#"{"forward": 1.0, "right": 0.0, "rise": 0.0, "metres": 2.0}"#))]
     fn camera_fly(args: &FlyArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         if [args.forward, args.right, args.rise] == [0.0; crate::numbers::AXES] {
@@ -822,7 +822,7 @@ pub mod preview {
     }
 
     /// Slide the camera in the plane of its view, `right` and `up` metres, nothing turned.
-    #[command(name = "preview.camera.move_across", effect = control, errors(codes::TOO_FAR),
+    #[command(name = "editor.camera.move_across", effect = control, errors(codes::TOO_FAR),
               example(args = r#"{"right": 1.0, "up": 0.0}"#))]
     fn camera_slide(args: &SlideArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
@@ -836,7 +836,7 @@ pub mod preview {
     }
 
     /// The speed the camera flies and walks at, in metres a second.
-    #[command(name = "preview.camera_speed.set", effect = control,
+    #[command(name = "editor.camera_speed.set", effect = control,
               example(args = r#"{"speed": 8.0}"#))]
     fn camera_speed_set(
         args: &SpeedArgs,
@@ -857,7 +857,7 @@ pub mod preview {
     ///
     /// It looks at its middle from the side it looked from, as near as its whole box stays in
     /// view; one with no shape, on where it stands.
-    #[command(name = "preview.camera_target.set", effect = control, errors(codes::GONE),
+    #[command(name = "editor.camera_target.set", effect = control, errors(codes::GONE),
               example(args = r#"{"index": 1, "generation": 1}"#))]
     fn camera_target_set(
         args: &EntityArgs,
@@ -875,8 +875,8 @@ pub mod preview {
         nothing(args)
     }
 
-    /// Point the camera at the entity chosen, as `preview.camera_target.set` points it at one.
-    #[command(name = "preview.camera_target.set_chosen", effect = control,
+    /// Point the camera at the entity chosen, as `editor.camera_target.set` points it at one.
+    #[command(name = "editor.camera_target.set_chosen", effect = control,
               errors(codes::NONE_CHOSEN, codes::GONE),
               example(args = "{}"))]
     fn camera_target_set_chosen(
@@ -900,7 +900,7 @@ pub mod preview {
     }
 
     /// Close the editor.
-    #[command(name = "preview.app.close", effect = control, example(args = "{}"))]
+    #[command(name = "editor.app.close", effect = control, example(args = "{}"))]
     fn app_close(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.closing = true;
         Ok(NoResult::default())
@@ -965,7 +965,7 @@ pub mod preview {
     /// Undo the last edit of the document in front.
     ///
     /// The scene is the one document that keeps a history: refused while another is in front.
-    #[command(name = "preview.edit.undo", effect = control,
+    #[command(name = "editor.edit.undo", effect = control,
               errors(codes::MAKING, codes::NO_HISTORY, codes::NOTHING_TO_UNDO, codes::GONE),
               example(args = "{}"))]
     fn edit_undo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -979,7 +979,7 @@ pub mod preview {
     /// Redo the last edit undone of the document in front.
     ///
     /// Refused while it keeps no history.
-    #[command(name = "preview.edit.redo", effect = control,
+    #[command(name = "editor.edit.redo", effect = control,
               errors(codes::MAKING, codes::NO_HISTORY, codes::NOTHING_TO_REDO, codes::GONE),
               example(args = "{}"))]
     fn edit_redo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -991,7 +991,7 @@ pub mod preview {
     }
 
     /// Make a box over the middle of the floor, and choose it.
-    #[command(name = "preview.entity.create", effect = control, errors(codes::MAKING),
+    #[command(name = "editor.entity.create", effect = control, errors(codes::MAKING),
               example(args = "{}"))]
     fn entity_create(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
@@ -1014,7 +1014,7 @@ pub mod preview {
     }
 
     /// Remove the entity chosen.
-    #[command(name = "preview.entity.remove", effect = control,
+    #[command(name = "editor.entity.remove", effect = control,
               errors(codes::MAKING, codes::NONE_CHOSEN, codes::GONE),
               example(args = "{}"))]
     fn entity_remove(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -1040,7 +1040,7 @@ pub mod preview {
     }
 
     /// Give an entity a colour: one step of undo.
-    #[command(name = "preview.colour.set", effect = control,
+    #[command(name = "editor.colour.set", effect = control,
               errors(codes::MAKING, codes::GONE, codes::NO_SHAPE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "red": 230, "green": 90, "blue": 60}"#))]
     fn colour_set(args: &ColourArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -1063,8 +1063,8 @@ pub mod preview {
 
     /// Show an entity in a colour during a gesture, or while the picker of its colour is open.
     ///
-    /// No step of undo: the end of the gesture gives its colour by `preview.colour.set`.
-    #[command(name = "preview.colour_shown.set", effect = control,
+    /// No step of undo: the end of the gesture gives its colour by `editor.colour.set`.
+    #[command(name = "editor.colour_shown.set", effect = control,
               errors(codes::MAKING, codes::GONE, codes::NO_SHAPE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "red": 230, "green": 90, "blue": 60}"#))]
     fn colour_show(args: &ColourArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -1082,7 +1082,7 @@ pub mod preview {
 
     /// The tool of the mouse in the view: move the entity chosen along its axes (on), or choose
     /// (off).
-    #[command(name = "preview.tool.set", effect = control, example(args = r#"{"on": true}"#))]
+    #[command(name = "editor.tool.set", effect = control, example(args = r#"{"on": true}"#))]
     fn tool_set(args: &SwitchArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.moving = args.on;
         Ok(NoResult::default())
@@ -1093,7 +1093,7 @@ pub mod preview {
     }
 
     /// Open the root of the tree of the scene, its entities shown under it (on), or fold it.
-    #[command(name = "preview.scene_root.set", effect = control,
+    #[command(name = "editor.scene_root.set", effect = control,
               example(args = r#"{"on": false}"#))]
     fn scene_root_set(
         args: &SwitchArgs,
@@ -1110,7 +1110,7 @@ pub mod preview {
     }
 
     /// Choose an entity.
-    #[command(name = "preview.selection.set", effect = control, errors(codes::GONE),
+    #[command(name = "editor.selection.set", effect = control, errors(codes::GONE),
               example(args = r#"{"index": 1, "generation": 1}"#))]
     fn selection_set(
         args: &EntityArgs,
@@ -1130,7 +1130,7 @@ pub mod preview {
     }
 
     /// Choose nothing.
-    #[command(name = "preview.selection.clear", effect = control, example(args = "{}"))]
+    #[command(name = "editor.selection.clear", effect = control, example(args = "{}"))]
     fn selection_clear(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.chosen = None;
         Ok(NoResult::default())
@@ -1142,8 +1142,8 @@ pub mod preview {
 
     /// Put an entity at a point while a gesture drags it.
     ///
-    /// The gesture ends with `preview.entity.move`, its one step of undo.
-    #[command(name = "preview.position.set", effect = control,
+    /// The gesture ends with `editor.entity.move`, its one step of undo.
+    #[command(name = "editor.position.set", effect = control,
               errors(codes::MAKING, codes::GONE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "x": 0.0, "y": 1.0, "z": 0.0}"#))]
     fn position_set(args: &PlaceArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -1164,7 +1164,7 @@ pub mod preview {
     }
 
     /// Move an entity from a point to another: one step of undo.
-    #[command(name = "preview.entity.move", effect = control,
+    #[command(name = "editor.entity.move", effect = control,
               errors(codes::MAKING, codes::GONE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "from_x": 0.0, "from_y": 0.5, "from_z": 0.0, "to_x": 1.0, "to_y": 0.5, "to_z": 0.0}"#))]
     fn entity_move(args: &MoveArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -1194,7 +1194,7 @@ pub mod preview {
     ///
     /// One step of undo; none when it is so already. Hidden, it is chosen no more; undoing shows
     /// it and chooses it again.
-    #[command(name = "preview.visibility.set", effect = control,
+    #[command(name = "editor.visibility.set", effect = control,
               errors(codes::MAKING, codes::GONE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "shown": false}"#))]
     fn visibility_set(args: &ShowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -1229,8 +1229,8 @@ pub mod preview {
         nothing(args)
     }
 
-    /// Show the entity chosen in the view (`on`), or hide it, as `preview.visibility.set` does.
-    #[command(name = "preview.visibility.set_chosen", effect = control,
+    /// Show the entity chosen in the view (`on`), or hide it, as `editor.visibility.set` does.
+    #[command(name = "editor.visibility.set_chosen", effect = control,
               errors(codes::MAKING, codes::NONE_CHOSEN, codes::GONE),
               example(args = r#"{"on": false}"#))]
     fn visibility_set_chosen(
@@ -1260,7 +1260,7 @@ pub mod preview {
     ///
     /// Its spaces at both ends are left out; past the longest name, it is cut. The same name
     /// again changes nothing; one step of undo otherwise.
-    #[command(name = "preview.entity_name.set", effect = control,
+    #[command(name = "editor.entity_name.set", effect = control,
               errors(codes::MAKING, codes::GONE, codes::NO_NAME),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "name": "Table"}"#))]
     fn entity_name_set(
@@ -1312,7 +1312,7 @@ pub mod preview {
     }
 
     /// Open a panel, or close it.
-    #[command(name = "preview.panel.set", effect = control,
+    #[command(name = "editor.panel.set", effect = control,
               example(args = r#"{"panel": 4, "open": true}"#))]
     fn panel_set(args: &PanelArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
@@ -1331,7 +1331,7 @@ pub mod preview {
     /// Open, it opens there. Past the zones, the panel moves to a window of its own, open, at
     /// the place and the size given (finite, the size above zero); its icon stays where it comes
     /// back.
-    #[command(name = "preview.panel.move", effect = control, errors(codes::BAD_FRAME),
+    #[command(name = "editor.panel.move", effect = control, errors(codes::BAD_FRAME),
               example(args = r#"{"panel": 0, "zone": 3, "rank": 0}"#))]
     fn panel_move(
         args: &PanelMoveArgs,
@@ -1381,7 +1381,7 @@ pub mod preview {
 
     /// Put a panel's icon on its rail, or take it off (the panel closes; the menu Window keeps
     /// it).
-    #[command(name = "preview.panel_rail.set", effect = control,
+    #[command(name = "editor.panel_rail.set", effect = control,
               example(args = r#"{"panel": 4, "open": false}"#))]
     fn panel_rail(args: &PanelArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
@@ -1399,7 +1399,7 @@ pub mod preview {
     }
 
     /// Show a panel: its icon back on its rail if it was taken off, the panel open in its zone.
-    #[command(name = "preview.panel.open", effect = control,
+    #[command(name = "editor.panel.open", effect = control,
               example(args = r#"{"panel": 4, "open": true}"#))]
     fn panel_show(args: &PanelArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
@@ -1415,7 +1415,7 @@ pub mod preview {
     }
 
     /// Put every panel back where it lay at the opening, at its size, open or closed as it was.
-    #[command(name = "preview.layout.restore", effect = control, example(args = "{}"))]
+    #[command(name = "editor.layout.restore", effect = control, example(args = "{}"))]
     fn layout_reset(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.reset_layout();
         Ok(NoResult::default())
@@ -1430,7 +1430,7 @@ pub mod preview {
     /// The rails, the header and the status bar stay, and a panel in a window of its own stays
     /// open there. Given back, the panels are those open before, as they were: one opened
     /// meanwhile closes. Asked as it stands, nothing changes.
-    #[command(name = "preview.view_maximized.set", effect = control,
+    #[command(name = "editor.view_maximized.set", effect = control,
               example(args = r#"{"on": true}"#))]
     fn view_maximized_set(
         args: &SwitchArgs,
@@ -1453,7 +1453,7 @@ pub mod preview {
     /// Scroll the tree of the scene by lines of a wheel.
     ///
     /// A line is `editor.wheel_rows` rows, three by default.
-    #[command(name = "preview.scroll.move", effect = control,
+    #[command(name = "editor.scroll.move", effect = control,
               example(args = r#"{"lines": -1.0}"#))]
     fn scroll_move(args: &ScrollArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
@@ -1476,7 +1476,7 @@ pub mod preview {
     /// Keep only what holds these words in a panel: its search.
     ///
     /// The search of the tree of the scene shows the tree from its first row again.
-    #[command(name = "preview.filter.set", effect = control,
+    #[command(name = "editor.filter.set", effect = control,
               example(args = r#"{"panel": 1, "words": "light"}"#))]
     fn filter_set(args: &FilterArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
@@ -1503,7 +1503,7 @@ pub mod preview {
     ///
     /// A bit by level, a bit by subject; none set in a family keeps the whole family. The lines
     /// stay: only what the log shows changes.
-    #[command(name = "preview.log_filter.set", effect = control,
+    #[command(name = "editor.log_filter.set", effect = control,
               example(args = r#"{"levels": 6, "topics": 0}"#))]
     fn log_filter_set(
         args: &LogFilterArgs,
@@ -1523,7 +1523,7 @@ pub mod preview {
     }
 
     /// Clear every line of the log; its filters stay as they are.
-    #[command(name = "preview.log.clear", effect = control, example(args = "{}"))]
+    #[command(name = "editor.log.clear", effect = control, example(args = "{}"))]
     fn log_clear(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.log_cleared = true;
         Ok(NoResult::default())
@@ -1538,9 +1538,9 @@ pub mod preview {
     /// Its row in the history: 0 the oldest the history reaches (the scene as it opened, or the
     /// oldest step kept), then a row an edit, the oldest first. The scene then stands on it, every
     /// edit after it undone, every one up to it done, as many undos or redos as that takes, each
-    /// played as `preview.edit.undo` or `.redo` plays it. Refused while the scene is not in front,
+    /// played as `editor.edit.undo` or `.redo` plays it. Refused while the scene is not in front,
     /// or for a row the history does not hold.
-    #[command(name = "preview.history_step.set", effect = control,
+    #[command(name = "editor.history_step.set", effect = control,
               errors(codes::MAKING, codes::NO_HISTORY, codes::UNKNOWN, codes::GONE),
               example(args = r#"{"row": 0}"#))]
     fn history_go(args: &RowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -1575,7 +1575,7 @@ pub mod preview {
     /// something for good (DEC-270): called by name, a person agrees first, as the alert of the
     /// window asks; its answer done says it cannot be undone. Refused when there is nothing to
     /// forget.
-    #[command(name = "preview.history.clear", effect = destroy, errors(codes::NOTHING_TO_UNDO),
+    #[command(name = "editor.history.clear", effect = destroy, errors(codes::NOTHING_TO_UNDO),
               example(args = "{}"))]
     fn history_clear(_args: &NoArgs, ctx: &mut DestroyCtx<'_>) -> Result<NoResult, CommandError> {
         let history = &mut session_in(ctx.world()?)?.editor.history;
@@ -1594,7 +1594,7 @@ pub mod preview {
     }
 
     /// Choose a folder of the files of the project.
-    #[command(name = "preview.folder.set", effect = control, example(args = r#"{"row": 0}"#))]
+    #[command(name = "editor.folder.set", effect = control, example(args = r#"{"row": 0}"#))]
     fn folder_set(args: &RowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.folder = Some(args.row);
         Ok(NoResult::default())
@@ -1622,7 +1622,7 @@ pub mod preview {
     /// Open a branch of the folders of the file browser (on), or fold it.
     ///
     /// Its number: 0 the collections, 1 the project; what it holds is shown under it while open.
-    #[command(name = "preview.folder_branch.set", effect = control, errors(codes::UNKNOWN),
+    #[command(name = "editor.folder_branch.set", effect = control, errors(codes::UNKNOWN),
               example(args = r#"{"branch": 1, "on": false}"#))]
     fn folder_branch_set(
         args: &BranchArgs,
@@ -1645,7 +1645,7 @@ pub mod preview {
     }
 
     /// Sort the files from Z to A (on), or from A to Z.
-    #[command(name = "preview.sort.set", effect = control, example(args = r#"{"on": true}"#))]
+    #[command(name = "editor.sort.set", effect = control, example(args = r#"{"on": true}"#))]
     fn sort_set(args: &SwitchArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.descending = args.on;
         Ok(NoResult::default())
@@ -1658,7 +1658,7 @@ pub mod preview {
     /// Count the readout image by image (on), or over a window of time.
     ///
     /// The way of counting is kept with the layout, for the next launch.
-    #[command(name = "preview.readout.set", effect = control, example(args = r#"{"on": true}"#))]
+    #[command(name = "editor.readout.set", effect = control, example(args = r#"{"on": true}"#))]
     fn readout_set(args: &SwitchArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.readout = if args.on {
             crate::readout::ReadoutMode::Image
@@ -1673,7 +1673,7 @@ pub mod preview {
     }
 
     /// Fill the screen with the window, or give it back its size.
-    #[command(name = "preview.fullscreen.set", effect = control,
+    #[command(name = "editor.fullscreen.set", effect = control,
               example(args = r#"{"on": true}"#))]
     fn fullscreen_set(
         args: &SwitchArgs,
@@ -1688,7 +1688,7 @@ pub mod preview {
     }
 
     /// Open the window of settings.
-    #[command(name = "preview.settings.open", effect = control, example(args = "{}"))]
+    #[command(name = "editor.settings.open", effect = control, example(args = "{}"))]
     fn settings_open(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
         // Asked again while open, the window comes to the front: never a second one.
@@ -1702,7 +1702,7 @@ pub mod preview {
     }
 
     /// Close the window of settings.
-    #[command(name = "preview.settings.close", effect = control, example(args = "{}"))]
+    #[command(name = "editor.settings.close", effect = control, example(args = "{}"))]
     fn settings_close(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.settings_open = false;
         Ok(NoResult::default())
@@ -1716,7 +1716,7 @@ pub mod preview {
     ///
     /// By its number: 0 the modules, 1 a new document, 2 the licences, 3 about the editor. Asked
     /// again while open, the window comes to the front: never a second one.
-    #[command(name = "preview.window.set", effect = control,
+    #[command(name = "editor.window.set", effect = control,
               example(args = r#"{"window": 0, "open": true}"#))]
     fn window_set(args: &WindowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
@@ -1733,7 +1733,7 @@ pub mod preview {
     }
 
     /// Switch a module of the engine on or off, for the whole project.
-    #[command(name = "preview.module.set", effect = control, errors(codes::UNKNOWN),
+    #[command(name = "editor.module.set", effect = control, errors(codes::UNKNOWN),
               example(args = r#"{"module": 0, "on": false}"#))]
     fn module_set(args: &ModuleArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
@@ -1753,7 +1753,7 @@ pub mod preview {
     ///
     /// A part is its atmosphere, its sun, its light of the sky, its fog or its clouds, by the
     /// place of its section among those of the properties of the scene.
-    #[command(name = "preview.scene_part.set", effect = control, errors(codes::UNKNOWN),
+    #[command(name = "editor.scene_part.set", effect = control, errors(codes::UNKNOWN),
               example(args = r#"{"part": 3, "on": true}"#))]
     fn scene_part_set(args: &PartArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         if crate::panels::part_title(args.part).is_none() {
@@ -1781,7 +1781,7 @@ pub mod preview {
     /// The lines of example wait for their setting (DEC-266): a setting of the engine is written
     /// by the commands of its host, `setting.set` and `setting.clear`, never by this one, which
     /// refuses its name, and a line that shows a setting is written by the setting's name.
-    #[command(name = "preview.sample.set", effect = control, errors = codes::SETTING,
+    #[command(name = "editor.sample.set", effect = control, errors = codes::SETTING,
               example(args = r#"{"name": "general.language", "value": "1"}"#))]
     fn sample_set(args: &SettingArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         session(ctx)?
@@ -1821,8 +1821,8 @@ pub mod preview {
     /// Put a line of example of the window of settings back to its default.
     ///
     /// Refused for a setting of the engine (`setting.clear` of its host) and for a line that
-    /// shows a setting, as `preview.sample.set`.
-    #[command(name = "preview.sample.clear", effect = control, errors = codes::SETTING,
+    /// shows a setting, as `editor.sample.set`.
+    #[command(name = "editor.sample.clear", effect = control, errors = codes::SETTING,
               example(args = r#"{"name": "general.language"}"#))]
     fn sample_reset(
         args: &SettingNameArgs,
@@ -1852,7 +1852,7 @@ pub mod preview {
     /// alone, a letter or a key of a name: keys held with it, or a sign Shift makes another, are
     /// refused. Keys given with `default` are refused too: one or the other. Unchanged when no
     /// place changes.
-    #[command(name = "preview.shortcut.set", effect = control, errors(codes::BAD_KEYS),
+    #[command(name = "editor.shortcut.set", effect = control, errors(codes::BAD_KEYS),
               example(args = r#"{"action": 3, "slot": 0, "keys": "⌘U"}"#))]
     fn shortcut_set(
         args: &ShortcutArgs,
@@ -2149,14 +2149,14 @@ impl Action {
             Box::new(CameraArgs { across, up, closer })
         };
         match self {
-            Self::TogglePause if paused => ("preview.world.resume", none()),
-            Self::TogglePause => ("preview.world.pause", none()),
-            Self::MoreBoxes => ("preview.swarm.add", none()),
-            Self::FewerBoxes => ("preview.swarm.remove", none()),
-            Self::CameraBack => ("preview.camera.restore", none()),
-            Self::Camera(across, up, closer) => ("preview.camera.move", camera(across, up, closer)),
+            Self::TogglePause if paused => ("editor.world.resume", none()),
+            Self::TogglePause => ("editor.world.pause", none()),
+            Self::MoreBoxes => ("editor.swarm.add", none()),
+            Self::FewerBoxes => ("editor.swarm.remove", none()),
+            Self::CameraBack => ("editor.camera.restore", none()),
+            Self::Camera(across, up, closer) => ("editor.camera.move", camera(across, up, closer)),
             Self::Look(across, up, forward) => (
-                "preview.camera.move_head",
+                "editor.camera.move_head",
                 Box::new(LookArgs {
                     across,
                     up,
@@ -2164,7 +2164,7 @@ impl Action {
                 }),
             ),
             Self::Fly(forward, right, rise, metres) => (
-                "preview.camera.step",
+                "editor.camera.step",
                 Box::new(FlyArgs {
                     forward,
                     right,
@@ -2173,27 +2173,27 @@ impl Action {
                 }),
             ),
             Self::Slide(right, up) => (
-                "preview.camera.move_across",
+                "editor.camera.move_across",
                 Box::new(SlideArgs { right, up }),
             ),
-            Self::CameraSpeed(speed) => ("preview.camera_speed.set", Box::new(SpeedArgs { speed })),
-            Self::Quit => ("preview.app.close", none()),
-            Self::Undo => ("preview.edit.undo", none()),
-            Self::Redo => ("preview.edit.redo", none()),
-            Self::CreateBox => ("preview.entity.create", none()),
-            Self::Remove => ("preview.entity.remove", none()),
-            Self::Colour(entity, colour) => ("preview.colour.set", colour_args(entity, colour)),
+            Self::CameraSpeed(speed) => ("editor.camera_speed.set", Box::new(SpeedArgs { speed })),
+            Self::Quit => ("editor.app.close", none()),
+            Self::Undo => ("editor.edit.undo", none()),
+            Self::Redo => ("editor.edit.redo", none()),
+            Self::CreateBox => ("editor.entity.create", none()),
+            Self::Remove => ("editor.entity.remove", none()),
+            Self::Colour(entity, colour) => ("editor.colour.set", colour_args(entity, colour)),
             Self::ColourShown(entity, colour) => {
-                ("preview.colour_shown.set", colour_args(entity, colour))
+                ("editor.colour_shown.set", colour_args(entity, colour))
             }
-            Self::ToolSelect => ("preview.tool.set", switch(false)),
-            Self::ToolMove => ("preview.tool.set", switch(true)),
-            Self::Frame(entity) => ("preview.camera_target.set", Box::new(entity_args(entity))),
-            Self::FrameChosen => ("preview.camera_target.set_chosen", none()),
-            Self::Choose(entity) => ("preview.selection.set", Box::new(entity_args(entity))),
-            Self::ChooseNone => ("preview.selection.clear", none()),
+            Self::ToolSelect => ("editor.tool.set", switch(false)),
+            Self::ToolMove => ("editor.tool.set", switch(true)),
+            Self::Frame(entity) => ("editor.camera_target.set", Box::new(entity_args(entity))),
+            Self::FrameChosen => ("editor.camera_target.set_chosen", none()),
+            Self::Choose(entity) => ("editor.selection.set", Box::new(entity_args(entity))),
+            Self::ChooseNone => ("editor.selection.clear", none()),
             Self::Place(entity, at) => (
-                "preview.position.set",
+                "editor.position.set",
                 Box::new(PlaceArgs {
                     entity: entity_args(entity),
                     x: at.x,
@@ -2202,7 +2202,7 @@ impl Action {
                 }),
             ),
             Self::Move(entity, from, to) => (
-                "preview.entity.move",
+                "editor.entity.move",
                 Box::new(MoveArgs {
                     entity: entity_args(entity),
                     from_x: from.x,
@@ -2214,16 +2214,16 @@ impl Action {
                 }),
             ),
             Self::Show(entity, shown) => (
-                "preview.visibility.set",
+                "editor.visibility.set",
                 Box::new(ShowArgs {
                     entity: entity_args(entity),
                     shown,
                 }),
             ),
-            Self::HideChosen => ("preview.visibility.set_chosen", switch(false)),
-            Self::Panel(panel, open) => ("preview.panel.set", panel_args(panel, open)),
+            Self::HideChosen => ("editor.visibility.set_chosen", switch(false)),
+            Self::Panel(panel, open) => ("editor.panel.set", panel_args(panel, open)),
             Self::PanelMove(panel, zone, rank) => (
-                "preview.panel.move",
+                "editor.panel.move",
                 Box::new(PanelMoveArgs {
                     panel: number(panel.index()),
                     zone: number(zone.index()),
@@ -2232,7 +2232,7 @@ impl Action {
                 }),
             ),
             Self::PanelDetach(panel, frame) => (
-                "preview.panel.move",
+                "editor.panel.move",
                 Box::new(PanelMoveArgs {
                     panel: number(panel.index()),
                     zone: t3dd_base::noise::saturated_u32_of(DETACHED),
@@ -2243,41 +2243,41 @@ impl Action {
                     height: frame.height as f32,
                 }),
             ),
-            Self::PanelRail(panel, open) => ("preview.panel_rail.set", panel_args(panel, open)),
-            Self::PanelShow(panel) => ("preview.panel.open", panel_args(panel, true)),
-            Self::ResetLayout => ("preview.layout.restore", none()),
-            Self::Maximize(on) => ("preview.view_maximized.set", switch(on)),
-            Self::ToggleMaximize => ("preview.view_maximized.set", switch(true)),
-            Self::Scroll(lines) => ("preview.scroll.move", Box::new(ScrollArgs { lines })),
-            Self::SceneOpen(on) => ("preview.scene_root.set", switch(on)),
-            Self::Folder(row) => ("preview.folder.set", Box::new(RowArgs { row })),
+            Self::PanelRail(panel, open) => ("editor.panel_rail.set", panel_args(panel, open)),
+            Self::PanelShow(panel) => ("editor.panel.open", panel_args(panel, true)),
+            Self::ResetLayout => ("editor.layout.restore", none()),
+            Self::Maximize(on) => ("editor.view_maximized.set", switch(on)),
+            Self::ToggleMaximize => ("editor.view_maximized.set", switch(true)),
+            Self::Scroll(lines) => ("editor.scroll.move", Box::new(ScrollArgs { lines })),
+            Self::SceneOpen(on) => ("editor.scene_root.set", switch(on)),
+            Self::Folder(row) => ("editor.folder.set", Box::new(RowArgs { row })),
             Self::FolderBranch(branch, on) => (
-                "preview.folder_branch.set",
+                "editor.folder_branch.set",
                 Box::new(BranchArgs { branch, on }),
             ),
-            Self::Sort(on) => ("preview.sort.set", switch(on)),
-            Self::ReadoutPerImage(on) => ("preview.readout.set", switch(on)),
-            Self::Settings(true) => ("preview.settings.open", none()),
-            Self::Settings(false) => ("preview.settings.close", none()),
-            Self::FullScreen(on) => ("preview.fullscreen.set", switch(on)),
+            Self::Sort(on) => ("editor.sort.set", switch(on)),
+            Self::ReadoutPerImage(on) => ("editor.readout.set", switch(on)),
+            Self::Settings(true) => ("editor.settings.open", none()),
+            Self::Settings(false) => ("editor.settings.close", none()),
+            Self::FullScreen(on) => ("editor.fullscreen.set", switch(on)),
             Self::Window(kind, open) => (
-                "preview.window.set",
+                "editor.window.set",
                 Box::new(WindowArgs {
                     window: number(kind.index()),
                     open,
                 }),
             ),
-            Self::Module(module, on) => ("preview.module.set", Box::new(ModuleArgs { module, on })),
-            Self::Part(part, on) => ("preview.scene_part.set", Box::new(PartArgs { part, on })),
+            Self::Module(module, on) => ("editor.module.set", Box::new(ModuleArgs { module, on })),
+            Self::Part(part, on) => ("editor.scene_part.set", Box::new(PartArgs { part, on })),
             Self::LogFilter(levels, topics) => (
-                "preview.log_filter.set",
+                "editor.log_filter.set",
                 Box::new(LogFilterArgs { levels, topics }),
             ),
-            Self::ClearLog => ("preview.log.clear", none()),
-            Self::ClearHistory => ("preview.history.clear", none()),
-            Self::HistoryGo(row) => ("preview.history_step.set", Box::new(RowArgs { row })),
+            Self::ClearLog => ("editor.log.clear", none()),
+            Self::ClearHistory => ("editor.history.clear", none()),
+            Self::HistoryGo(row) => ("editor.history_step.set", Box::new(RowArgs { row })),
             Self::Shortcut(action, slot, held) => (
-                "preview.shortcut.set",
+                "editor.shortcut.set",
                 Box::new(ShortcutArgs {
                     action,
                     slot,
@@ -2567,12 +2567,12 @@ const KEYS: &[(KeyMatch, Action, usize)] = &[
 const BOUND_COUNT: usize = BOUND_LIST.len();
 
 /// The last number of an action a key plays, and of a place of its shortcut: the bounds of the
-/// arguments of `preview.shortcut.set`.
+/// arguments of `editor.shortcut.set`.
 const LAST_BOUND: u64 = BOUND_COUNT as u64 - 1;
 const LAST_SLOT: u64 = SLOTS as u64 - 1;
 
 /// Every action a key plays, each once: the lines of the page of the shortcuts, and the numbers
-/// `preview.shortcut.set` and the file of the shortcuts name them by, which never change (an action
+/// `editor.shortcut.set` and the file of the shortcuts name them by, which never change (an action
 /// added comes last; the steps of the camera keep their numbers, though no key plays them by
 /// default any more).
 pub(crate) const BOUND: [Action; BOUND_COUNT] = match BOUND_LIST.first_chunk() {
@@ -2678,7 +2678,7 @@ pub(crate) const SHORTCUTS_FILE: &str = "shortcuts.txt";
 
 /// The shortcuts of the session: what each place of each action a key plays holds, the keys
 /// read in that order, and the words a menu writes for each, written again only when a place
-/// changes (`preview.shortcut.set`).
+/// changes (`editor.shortcut.set`).
 pub(crate) struct Shortcuts {
     held: [[Held; SLOTS]; BOUND_COUNT],
     words: [t3dd_controls::widgets::Small; BOUND_COUNT],
@@ -3275,7 +3275,7 @@ impl Action {
     /// or to redo.
     pub(crate) fn has_work(self, editor: &crate::session::Editor) -> bool {
         // Heard everywhere: undo and redo want the history they refuse without, and a step.
-        let ready = || preview::history_ready(editor).is_ok();
+        let ready = || commands::history_ready(editor).is_ok();
         match self {
             Self::Undo => ready() && editor.history.depths().0 > 0,
             Self::Redo => ready() && editor.history.depths().1 > 0,
@@ -3298,13 +3298,13 @@ impl Action {
     }
 
     /// Whether its command asks a world to be made ([`crate::session::Editor::asked_world`]) that
-    /// `session` as it stands accepts ([`preview::boxes_asked`]): what is typed in the fields that
+    /// `session` as it stands accepts ([`commands::boxes_asked`]): what is typed in the fields that
     /// edit the world is validated before it is called, as leaving them does, so that the world
     /// refuses none of it; a world refused validates nothing.
     pub(crate) fn asks_world(self, session: &crate::session::Session) -> bool {
         match self {
-            Self::MoreBoxes => preview::boxes_asked(session, true).is_ok(),
-            Self::FewerBoxes => preview::boxes_asked(session, false).is_ok(),
+            Self::MoreBoxes => commands::boxes_asked(session, true).is_ok(),
+            Self::FewerBoxes => commands::boxes_asked(session, false).is_ok(),
             _ => false,
         }
     }
@@ -3445,7 +3445,7 @@ impl LogTopic {
         }
     }
 
-    /// The subject of the command `name` (`preview.<what>.<verb>`): by what it acts on.
+    /// The subject of the command `name` (`editor.<what>.<verb>`): by what it acts on.
     pub(crate) fn of_command(name: &str) -> Self {
         let what = name.split('.').nth(1).unwrap_or_default();
         match what {
@@ -3748,7 +3748,7 @@ mod tests {
         Shortcuts::new().action_of(logical, physical, modifiers)
     }
 
-    /// The registry and the session of the preview over the world of the opening.
+    /// The registry and the session of the editor over the world of the opening.
     fn opened() -> (crate::session::Host, crate::session::Session) {
         crate::test_kit::opened(0)
     }
@@ -3893,11 +3893,11 @@ mod tests {
         assert_eq!(status, Some(Status::Unchanged));
         let json = format!(r#"{{"action": {undo}, "slot": 0, "keys": "⌘⌘?!"}}"#);
         assert_eq!(
-            code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+            code_of((&mut host, &mut session), "editor.shortcut.set", &json),
             Some(codes::BAD_KEYS)
         );
         let past = format!(r#"{{"action": {}, "slot": 0, "keys": ""}}"#, BOUND.len());
-        assert!(host.call_json("preview.shortcut.set", &past).is_some());
+        assert!(host.call_json("editor.shortcut.set", &past).is_some());
     }
 
     /// Keys a row of the menus of the system keeps, its own or those a field of text edits with,
@@ -3911,7 +3911,7 @@ mod tests {
         for keys in ["⌘I", "⌘C", "⇧⌘S", "⌘↩"] {
             let json = format!(r#"{{"action": {undo}, "slot": 0, "keys": "{keys}"}}"#);
             assert_eq!(
-                code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+                code_of((&mut host, &mut session), "editor.shortcut.set", &json),
                 Some(codes::BAD_KEYS),
                 "{keys}"
             );
@@ -3922,7 +3922,7 @@ mod tests {
         );
         let json = format!(r#"{{"action": {undo}, "slot": 0, "keys": "⌘U"}}"#);
         assert_eq!(
-            code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+            code_of((&mut host, &mut session), "editor.shortcut.set", &json),
             None
         );
     }
@@ -3942,7 +3942,7 @@ mod tests {
         for keys in ["⌥↑", "⇧I", "⌥I", "1"] {
             let json = format!(r#"{{"action": {rank}, "slot": 0, "keys": "{keys}"}}"#);
             assert_eq!(
-                code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+                code_of((&mut host, &mut session), "editor.shortcut.set", &json),
                 Some(codes::BAD_KEYS),
                 "{keys}"
             );
@@ -3950,7 +3950,7 @@ mod tests {
         assert_eq!(session.shortcuts.places(back), [Held::Default; SLOTS]);
         let json = format!(r#"{{"action": {rank}, "slot": 0, "keys": "↑"}}"#);
         assert_eq!(
-            code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+            code_of((&mut host, &mut session), "editor.shortcut.set", &json),
             None
         );
         let up = Key::Named(NamedKey::ArrowUp);
@@ -3978,19 +3978,19 @@ mod tests {
         };
         let given = format!(r#"{{"action": {undo}, "slot": 0, "keys": "⌘U"}}"#);
         assert_eq!(
-            code_of((&mut host, &mut session), "preview.shortcut.set", &given),
+            code_of((&mut host, &mut session), "editor.shortcut.set", &given),
             None
         );
         let held = session.shortcuts.places(Action::Undo);
         let both = format!(r#"{{"action": {undo}, "slot": 0, "keys": "⌘J", "default": true}}"#);
         assert_eq!(
-            code_of((&mut host, &mut session), "preview.shortcut.set", &both),
+            code_of((&mut host, &mut session), "editor.shortcut.set", &both),
             Some(codes::BAD_KEYS)
         );
         assert_eq!(session.shortcuts.places(Action::Undo), held, "unchanged");
         let default = format!(r#"{{"action": {undo}, "slot": 0, "keys": " ", "default": true}}"#);
         assert_eq!(
-            code_of((&mut host, &mut session), "preview.shortcut.set", &default),
+            code_of((&mut host, &mut session), "editor.shortcut.set", &default),
             None
         );
         assert_eq!(
@@ -4011,14 +4011,14 @@ mod tests {
         for keys in ["⌥P", "⇧1"] {
             let json = format!(r#"{{"action": {pause}, "slot": 0, "keys": "{keys}"}}"#);
             assert_eq!(
-                code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+                code_of((&mut host, &mut session), "editor.shortcut.set", &json),
                 Some(codes::BAD_KEYS),
                 "{keys}"
             );
         }
         let json = format!(r#"{{"action": {pause}, "slot": 0, "keys": "␣"}}"#);
         assert_eq!(
-            code_of((&mut host, &mut session), "preview.shortcut.set", &json),
+            code_of((&mut host, &mut session), "editor.shortcut.set", &json),
             None
         );
         let space = Key::Named(NamedKey::Space);
@@ -4302,7 +4302,11 @@ mod tests {
 
     #[test]
     fn every_action_names_a_command_of_the_set() {
-        let names: Vec<&str> = preview::SET.commands.iter().map(|decl| decl.name).collect();
+        let names: Vec<&str> = commands::SET
+            .commands
+            .iter()
+            .map(|decl| decl.name)
+            .collect();
         let mut listed = [false; ACTION_KINDS];
         for action in one_of_each_action() {
             listed[kind_rank(action)] = true;
@@ -4366,7 +4370,7 @@ mod tests {
             let written = crate::test_kit::write_setting(session, &mut link, name, Some(&words));
             assert_eq!(written, Ok(()), "{name}");
             session.editor.asked_world = None;
-            let code = code_of((&mut host, &mut *session), "preview.swarm.add", "{}");
+            let code = code_of((&mut host, &mut *session), "editor.swarm.add", "{}");
             (code, session.editor.asked_world)
         };
         assert_eq!(
@@ -4409,7 +4413,7 @@ mod tests {
             name: "Lamp".to_owned(),
         };
         assert!(
-            host.call("preview.entity_name.set", Box::new(named))
+            host.call("editor.entity_name.set", Box::new(named))
                 .is_none()
         );
         for action in [
@@ -4449,10 +4453,10 @@ mod tests {
         let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
         let boxes = session.swarm.swarm();
         let calls = [
-            "preview.swarm.add",
-            "preview.swarm.add",
-            "preview.swarm.remove",
-            "preview.entity.create",
+            "editor.swarm.add",
+            "editor.swarm.add",
+            "editor.swarm.remove",
+            "editor.entity.create",
         ];
         for name in calls {
             assert!(host.call_json(name, "{}").is_none(), "{name} taken");
@@ -4484,7 +4488,7 @@ mod tests {
         assert_eq!(written, Ok(()));
         let scroll = r#"{"lines": -2.0}"#;
         assert_eq!(
-            code_of((&mut host, &mut session), "preview.scroll.move", scroll),
+            code_of((&mut host, &mut session), "editor.scroll.move", scroll),
             None
         );
         assert_eq!(session.editor.tree_first, 2);
@@ -4577,7 +4581,7 @@ mod tests {
                 panel: t3dd_base::noise::saturated_u32(place),
                 words: "a".to_owned(),
             };
-            assert!(host.call("preview.filter.set", Box::new(args)).is_none());
+            assert!(host.call("editor.filter.set", Box::new(args)).is_none());
             host.boundary(&mut session);
             let top = place == usize::from(tree);
             assert_eq!(session.editor.tree_first == 0, top, "search {place}");
@@ -4603,7 +4607,7 @@ mod tests {
 
     /// The declaration of the command `name`.
     fn decl(name: &str) -> &'static t3dd_command::CommandDecl {
-        match preview::SET.commands.iter().find(|decl| decl.name == name) {
+        match commands::SET.commands.iter().find(|decl| decl.name == name) {
             Some(decl) => decl,
             None => panic!("{name} is a command of the set"),
         }
@@ -4628,44 +4632,44 @@ mod tests {
         // Each: a command, its arguments at their last values, then past them.
         let cases = [
             (
-                "preview.panel.set",
+                "editor.panel.set",
                 format!(r#"{{"panel": {}, "open": true}}"#, PANEL_COUNT - 1),
                 format!(r#"{{"panel": {PANEL_COUNT}, "open": true}}"#),
             ),
             (
-                "preview.panel.move",
+                "editor.panel.move",
                 format!(r#"{{"panel": 0, "zone": {}, "rank": 0}}"#, ZONE_COUNT - 1),
                 format!(r#"{{"panel": {PANEL_COUNT}, "zone": 0, "rank": 0}}"#),
             ),
             (
-                "preview.panel.move",
+                "editor.panel.move",
                 format!(
                     r#"{{"panel": 1, "zone": {ZONE_COUNT}, "x": 10, "y": 20, "width": 300, "height": 400}}"#
                 ),
                 format!(r#"{{"panel": 1, "zone": {}, "rank": 0}}"#, ZONE_COUNT + 1),
             ),
             (
-                "preview.window.set",
+                "editor.window.set",
                 format!(r#"{{"window": {}, "open": true}}"#, WINDOW_KINDS - 1),
                 format!(r#"{{"window": {WINDOW_KINDS}, "open": true}}"#),
             ),
             (
-                "preview.filter.set",
+                "editor.filter.set",
                 format!(r#"{{"panel": {}, "words": "light"}}"#, SEARCH_COUNT - 1),
                 format!(r#"{{"panel": {SEARCH_COUNT}, "words": "light"}}"#),
             ),
             (
-                "preview.log_filter.set",
+                "editor.log_filter.set",
                 format!(r#"{{"levels": {levels}, "topics": {topics}}}"#),
                 format!(r#"{{"levels": {}, "topics": 0}}"#, levels + 1),
             ),
             (
-                "preview.log_filter.set",
+                "editor.log_filter.set",
                 format!(r#"{{"levels": 0, "topics": {topics}}}"#),
                 format!(r#"{{"levels": 0, "topics": {}}}"#, topics + 1),
             ),
             (
-                "preview.colour_shown.set",
+                "editor.colour_shown.set",
                 colour(channel),
                 colour(channel + 1),
             ),
@@ -4695,7 +4699,7 @@ mod tests {
         // Past the zones without a size: no window, said.
         let bare = format!(r#"{{"panel": 2, "zone": {ZONE_COUNT}}}"#);
         assert_eq!(
-            code_of((&mut host, &mut session), "preview.panel.move", &bare),
+            code_of((&mut host, &mut session), "editor.panel.move", &bare),
             Some(codes::BAD_FRAME)
         );
         assert_eq!(session.editor.layout.window(PanelId::Properties), None);
@@ -4727,78 +4731,66 @@ mod tests {
         };
         let cases: Vec<(&str, String, &t3dd_base::ErrorCode)> = vec![
             (
-                "preview.module.set",
+                "editor.module.set",
                 r#"{"module": 99, "on": true}"#.to_owned(),
                 &codes::UNKNOWN,
             ),
             (
-                "preview.scene_part.set",
+                "editor.scene_part.set",
                 r#"{"part": 30, "on": true}"#.to_owned(),
                 &codes::UNKNOWN,
             ),
             (
-                "preview.folder_branch.set",
+                "editor.folder_branch.set",
                 r#"{"branch": 9, "on": true}"#.to_owned(),
                 &codes::UNKNOWN,
             ),
             (
-                "preview.sample.set",
+                "editor.sample.set",
                 r#"{"name": "no.such", "value": "1"}"#.to_owned(),
                 &codes::SETTING_UNKNOWN,
             ),
             (
-                "preview.sample.set",
+                "editor.sample.set",
                 r#"{"name": "history.max_steps", "value": "7"}"#.to_owned(),
                 &codes::SETTING_UNKNOWN,
             ),
             (
-                "preview.sample.set",
+                "editor.sample.set",
                 r#"{"name": "general.autosave", "value": "many"}"#.to_owned(),
                 &codes::SETTING_REFUSED,
             ),
             (
-                "preview.sample.clear",
+                "editor.sample.clear",
                 r#"{"name": "no.such"}"#.to_owned(),
                 &codes::SETTING_UNKNOWN,
             ),
             (
-                "preview.selection.set",
+                "editor.selection.set",
                 r#"{"index": 99999, "generation": 1}"#.to_owned(),
                 &codes::GONE,
             ),
             (
-                "preview.camera_target.set_chosen",
+                "editor.camera_target.set_chosen",
                 "{}".to_owned(),
                 &codes::NONE_CHOSEN,
             ),
+            ("editor.entity.remove", "{}".to_owned(), &codes::NONE_CHOSEN),
+            ("editor.edit.undo", "{}".to_owned(), &codes::NOTHING_TO_UNDO),
+            ("editor.edit.redo", "{}".to_owned(), &codes::NOTHING_TO_REDO),
             (
-                "preview.entity.remove",
-                "{}".to_owned(),
-                &codes::NONE_CHOSEN,
-            ),
-            (
-                "preview.edit.undo",
+                "editor.history.clear",
                 "{}".to_owned(),
                 &codes::NOTHING_TO_UNDO,
             ),
+            ("editor.swarm.remove", "{}".to_owned(), &codes::AT_BOUND),
             (
-                "preview.edit.redo",
-                "{}".to_owned(),
-                &codes::NOTHING_TO_REDO,
-            ),
-            (
-                "preview.history.clear",
-                "{}".to_owned(),
-                &codes::NOTHING_TO_UNDO,
-            ),
-            ("preview.swarm.remove", "{}".to_owned(), &codes::AT_BOUND),
-            (
-                "preview.entity_name.set",
+                "editor.entity_name.set",
                 format!(r#"{{"entity": {}, "name": "  "}}"#, entity(shaped)),
                 &codes::NO_NAME,
             ),
             (
-                "preview.colour.set",
+                "editor.colour.set",
                 format!(
                     r#"{{"entity": {}, "red": 1, "green": 2, "blue": 3}}"#,
                     entity(bare)
@@ -4814,13 +4806,13 @@ mod tests {
         // While a world is made, no edit.
         session.editor.making = Some(1);
         let making = [
-            ("preview.swarm.add", "{}".to_owned()),
+            ("editor.swarm.add", "{}".to_owned()),
             (
-                "preview.visibility.set",
+                "editor.visibility.set",
                 format!(r#"{{"entity": {}, "shown": false}}"#, entity(shaped)),
             ),
             (
-                "preview.entity_name.set",
+                "editor.entity_name.set",
                 format!(r#"{{"entity": {}, "name": "Table"}}"#, entity(shaped)),
             ),
         ];
@@ -4830,7 +4822,7 @@ mod tests {
             assert!(decl(name).errors.contains(&&codes::MAKING), "{name}");
         }
         // Every code a command declares has its words in the log.
-        for decl in preview::SET.commands {
+        for decl in commands::SET.commands {
             for code in decl.errors {
                 assert!(
                     REFUSALS.iter().any(|(known, _)| known == code),
@@ -4844,38 +4836,32 @@ mod tests {
     #[test]
     fn a_line_of_the_log_is_about_what_its_command_acts_on() {
         assert_eq!(
-            LogTopic::of_command("preview.entity.create"),
+            LogTopic::of_command("editor.entity.create"),
             LogTopic::Document
         );
         assert_eq!(
-            LogTopic::of_command("preview.camera.move"),
+            LogTopic::of_command("editor.camera.move"),
             LogTopic::Document
         );
-        assert_eq!(
-            LogTopic::of_command("preview.folder.set"),
-            LogTopic::Library
-        );
+        assert_eq!(LogTopic::of_command("editor.folder.set"), LogTopic::Library);
         // Undoing, redoing, forgetting the steps and the parts of the scene act on the document;
         // the modules on the project.
         for name in [
-            "preview.edit.undo",
-            "preview.edit.redo",
-            "preview.history.clear",
-            "preview.scene_part.set",
-            "preview.scene_root.set",
+            "editor.edit.undo",
+            "editor.edit.redo",
+            "editor.history.clear",
+            "editor.scene_part.set",
+            "editor.scene_root.set",
         ] {
             assert_eq!(LogTopic::of_command(name), LogTopic::Document, "{name}");
         }
+        assert_eq!(LogTopic::of_command("editor.module.set"), LogTopic::Project);
         assert_eq!(
-            LogTopic::of_command("preview.module.set"),
-            LogTopic::Project
-        );
-        assert_eq!(
-            LogTopic::of_command("preview.camera_speed.set"),
+            LogTopic::of_command("editor.camera_speed.set"),
             LogTopic::Document
         );
-        assert_eq!(LogTopic::of_command("preview.panel.set"), LogTopic::Shell);
-        assert_eq!(LogTopic::of_command("preview.log.clear"), LogTopic::Shell);
+        assert_eq!(LogTopic::of_command("editor.panel.set"), LogTopic::Shell);
+        assert_eq!(LogTopic::of_command("editor.log.clear"), LogTopic::Shell);
         assert_eq!(LogTopic::of_command(""), LogTopic::Shell);
     }
 
@@ -4984,7 +4970,7 @@ mod tests {
     #[test]
     fn the_log_shows_the_lines_its_levels_its_subjects_and_its_search_keep() {
         let line = LogLine {
-            text: "preview.entity.create · par bouton · fait".to_owned(),
+            text: "editor.entity.create · par bouton · fait".to_owned(),
             level: LogLevel::Warning,
             topic: LogTopic::Library,
         };
@@ -5039,7 +5025,7 @@ mod tests {
             assert!(!action.has_work(editor), "{action:?}");
         }
         assert!(Action::Quit.has_work(editor) && Action::Settings(true).has_work(editor));
-        for name in ["preview.edit.undo", "preview.edit.redo"] {
+        for name in ["editor.edit.undo", "editor.edit.redo"] {
             let refused = code_of((&mut host, &mut session), name, "{}");
             assert_eq!(refused, Some(codes::NO_HISTORY), "{name}");
         }
@@ -5051,7 +5037,7 @@ mod tests {
         // The scene in front again: undone; nothing more to undo, a step to redo.
         session.editor.history.set_in_front(true);
         assert_eq!(
-            code_of((&mut host, &mut session), "preview.edit.undo", "{}"),
+            code_of((&mut host, &mut session), "editor.edit.undo", "{}"),
             None
         );
         let editor = &session.editor;
@@ -5064,7 +5050,7 @@ mod tests {
             !Action::Redo.has_work(&session.editor),
             "greyed while making"
         );
-        let refused = code_of((&mut host, &mut session), "preview.edit.redo", "{}");
+        let refused = code_of((&mut host, &mut session), "editor.edit.redo", "{}");
         assert_eq!(refused, Some(codes::MAKING));
     }
 
@@ -5220,21 +5206,21 @@ mod tests {
         type Call = (&'static str, &'static str, fn(&mut crate::space::Camera));
         let calls: [Call; 4] = [
             (
-                "preview.camera.move_head",
+                "editor.camera.move_head",
                 r#"{"across": 0.1, "up": 0.0, "forward": 1.0}"#,
                 |camera| camera.look(0.1, 0.0, 1.0),
             ),
             (
-                "preview.camera.step",
+                "editor.camera.step",
                 r#"{"forward": 1.0, "right": 0.0, "rise": 0.0, "metres": 2.0}"#,
                 |camera| camera.fly((1.0, 0.0, 0.0), 2.0),
             ),
             (
-                "preview.camera.move_across",
+                "editor.camera.move_across",
                 r#"{"right": 1.0, "up": 0.0}"#,
                 |camera| camera.slide(1.0, 0.0),
             ),
-            ("preview.camera_speed.set", r#"{"speed": 8.0}"#, |camera| {
+            ("editor.camera_speed.set", r#"{"speed": 8.0}"#, |camera| {
                 camera.set_speed(8.0)
             }),
         ];
@@ -5251,25 +5237,25 @@ mod tests {
         }
         let nowhere = r#"{"forward": 0.0, "right": 0.0, "rise": 0.0, "metres": 2.0}"#;
         assert_eq!(
-            code_of((&mut host, &mut session), "preview.camera.step", nowhere),
+            code_of((&mut host, &mut session), "editor.camera.step", nowhere),
             Some(codes::NO_WAY)
         );
         assert_eq!(session.editor.camera, expected, "nothing moved");
         assert_eq!(
             code_of(
                 (&mut host, &mut session),
-                "preview.visibility.set_chosen",
+                "editor.visibility.set_chosen",
                 r#"{"on": false}"#
             ),
             Some(codes::NONE_CHOSEN)
         );
         assert_eq!(session.editor.camera.speed(), 8.0);
         assert!(
-            host.call_json("preview.camera_speed.set", r#"{"speed": 0.1}"#)
+            host.call_json("editor.camera_speed.set", r#"{"speed": 0.1}"#)
                 .is_some()
         );
         assert!(
-            host.call_json("preview.camera.step", r#"{"forward": 2.0, "metres": 1.0}"#)
+            host.call_json("editor.camera.step", r#"{"forward": 2.0, "metres": 1.0}"#)
                 .is_some()
         );
     }
@@ -5376,7 +5362,7 @@ mod tests {
                 panel: t3dd_base::noise::saturated_u32(place),
                 words: "light".to_owned(),
             };
-            play("preview.filter.set", Box::new(args));
+            play("editor.filter.set", Box::new(args));
         }
         assert_eq!(
             (session.editor.log_levels, session.editor.log_topics),
@@ -5608,7 +5594,7 @@ mod tests {
         }
         assert_eq!(session.editor.camera.target(), at);
         assert_eq!(
-            LogTopic::of_command("preview.camera_target.set"),
+            LogTopic::of_command("editor.camera_target.set"),
             LogTopic::Document
         );
     }
@@ -5695,7 +5681,7 @@ mod tests {
                 entity: entity_args(entity),
                 name: name.to_owned(),
             };
-            host.call("preview.entity_name.set", Box::new(args));
+            host.call("editor.entity_name.set", Box::new(args));
             host.boundary(session);
             host.answer().map(|envelope| envelope.status)
         };
@@ -5821,7 +5807,7 @@ mod capture_tests {
     }
 
     /// Every combination the page captures is written in its words and read back the same: the
-    /// arguments of `preview.shortcut.set`.
+    /// arguments of `editor.shortcut.set`.
     #[test]
     fn a_combination_written_in_its_words_reads_back_the_same() {
         for action in BOUND {

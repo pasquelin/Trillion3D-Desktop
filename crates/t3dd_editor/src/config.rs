@@ -7,7 +7,7 @@
 //!
 //! A line sets a setting of the engine where the engine declares one (`engine_settings.rs`: read
 //! from the host of the engine, written by its commands `setting.*`), else a line of example
-//! (`sample_data.rs`, written by `preview.sample.set` and `preview.sample.clear`). Every control is a component of
+//! (`sample_data.rs`, written by `editor.sample.set` and `editor.sample.clear`). Every control is a component of
 //! `widgets`: the frame of the window, the search, the list of pages, the head of a section, the
 //! line of a setting, the switch, the list, the number, the slider, the field of text, the field of
 //! a color, the button, the bar of scrolling, the empty state, the keys.
@@ -95,7 +95,7 @@ const TEXT_MEMORY: &str = "text_memory";
 
 /// Fixed (structure): the choices of a setting the engine does not have yet, each written with
 /// its reason on the line (the capability blocked and said, DEC-142) and listed by
-/// `preview.unbuilt.list`: the setting, the choice, the words that say it.
+/// `editor.unbuilt.list`: the setting, the choice, the words that say it.
 pub(crate) const BLOCKED_CHOICES: [(&str, &str, Label); 1] =
     [("editor.tooltip.host", "system", Label::SystemBubblesNotYet)];
 
@@ -171,7 +171,7 @@ enum Control {
     /// A value shown that the window does not set (a list, an optional value): its words.
     Readout(String),
     /// The capture of a shortcut and what it shows: a combination pressed goes to the shortcuts
-    /// of the session by `preview.shortcut.set` ([`ConfigIntent::Shortcuts`]).
+    /// of the session by `editor.shortcut.set` ([`ConfigIntent::Shortcuts`]).
     Capture(Box<Shortcut>),
     /// Nothing at the end of the line.
     None,
@@ -386,7 +386,7 @@ pub(crate) enum ConfigIntent {
     /// Ask this question in a dialog, a window of the system over this one; its answer comes
     /// back by [`Config::answer`].
     Ask(DialogWords<'static>),
-    /// Play these calls of `preview.shortcut.set`: a place of the shortcut of an action given a
+    /// Play these calls of `editor.shortcut.set`: a place of the shortcut of an action given a
     /// combination, emptied, or given back its keys by default.
     Shortcuts(Vec<(Action, usize, Held)>),
 }
@@ -1900,7 +1900,7 @@ impl Config {
     }
 
     /// The places of the shortcuts that differ from what the session was told, told now: the
-    /// calls of `preview.shortcut.set` that give the session what the window shows. None when
+    /// calls of `editor.shortcut.set` that give the session what the window shows. None when
     /// none changed.
     fn shortcuts_told(&mut self) -> ConfigIntent {
         if !std::mem::take(&mut self.untold) {
@@ -3488,9 +3488,9 @@ mod tests {
                 samples += 1;
                 let answer = match value {
                     Some(value) => {
-                        host.call("preview.sample.set", Box::new(SettingArgs { name, value }))
+                        host.call("editor.sample.set", Box::new(SettingArgs { name, value }))
                     }
-                    None => host.call("preview.sample.clear", Box::new(SettingNameArgs { name })),
+                    None => host.call("editor.sample.clear", Box::new(SettingNameArgs { name })),
                 };
                 assert!(answer.is_none(), "refused at once: {answer:?}");
                 continue;
@@ -4458,7 +4458,7 @@ mod tests {
 
     /// A setting the editor does not read (the GPU, the input, the link, MCP: inscribed for their
     /// declarations alone) is greyed and says why, its button that puts the default back kept; the
-    /// settings the editor reads (the text of the controls, the preview's) are not.
+    /// settings the editor reads (the text of the controls, the editor's) are not.
     #[test]
     fn a_setting_the_editor_does_not_read_is_greyed_and_says_why() {
         let (_host, session, _on) = opened();
@@ -5599,7 +5599,7 @@ mod tests {
         }
         // A value refused is read again too: the line shows the one kept.
         let answer = host.call(
-            "preview.sample.set",
+            "editor.sample.set",
             Box::new(SettingArgs {
                 name: "debug.stats".to_owned(),
                 value: "maybe".to_owned(),
@@ -6019,7 +6019,7 @@ mod tests {
     }
 
     /// The bubbles of the system, which the engine has not yet, are said on the choice of
-    /// `editor.tooltip.host`, and listed with the reduced motion by `preview.unbuilt.list` (M5).
+    /// `editor.tooltip.host`, and listed with the reduced motion by `editor.unbuilt.list` (M5).
     #[test]
     fn the_bubbles_of_the_system_are_said_not_yet_on_their_choice_and_listed() {
         let (mut host, mut session, _on) = opened();
@@ -6046,14 +6046,14 @@ mod tests {
         }
     }
 
-    /// The answer of `preview.unbuilt.list`, as a terminal reads it: called, then answered at the
+    /// The answer of `editor.unbuilt.list`, as a terminal reads it: called, then answered at the
     /// boundary.
     fn unbuilt_list(
         host: &mut crate::session::Host,
         session: &mut Session,
     ) -> crate::command::UnbuiltList {
         assert!(
-            host.call_json("preview.unbuilt.list", "{}").is_none(),
+            host.call_json("editor.unbuilt.list", "{}").is_none(),
             "at the boundary"
         );
         host.boundary(session);
@@ -6067,7 +6067,7 @@ mod tests {
     }
 
     /// Every line of a setting of the engine the window greys, because the editor does not apply
-    /// it yet or only the project sets it, is listed by `preview.unbuilt.list` with what its line
+    /// it yet or only the project sets it, is listed by `editor.unbuilt.list` with what its line
     /// says (§9, §14.1 E2): one the editor does not apply among them.
     #[test]
     fn the_list_of_what_is_not_built_gives_each_setting_greyed_and_why() {

@@ -4909,18 +4909,18 @@ impl Running {
     }
 
     /// Gives the setting `name` the value `value` (in words), or puts it back (`None`): a line
-    /// of example by the commands of the editor (`preview.sample.*`); a setting of the engine by
+    /// of example by the commands of the editor (`editor.sample.*`); a setting of the engine by
     /// those of its host (`setting.set`, `setting.clear`), its answer read at a wake. A value
     /// refused before it is sent is said, never in silence.
     fn call_setting(&mut self, name: String, value: Option<String>) {
         if crate::sample_data::Samples::rank(&name).is_some() {
             let (command, args): (&str, Box<dyn t3dd_reflect::Reflect>) = match value {
                 Some(value) => (
-                    "preview.sample.set",
+                    "editor.sample.set",
                     Box::new(command::SettingArgs { name, value }),
                 ),
                 None => (
-                    "preview.sample.clear",
+                    "editor.sample.clear",
                     Box::new(command::SettingNameArgs { name }),
                 ),
             };
@@ -5391,13 +5391,13 @@ impl Running {
         Self::rename_takes(event, field)
     }
 
-    /// Names `entity` `name`, by its command (`preview.entity_name.set`), typed in a field.
+    /// Names `entity` `name`, by its command (`editor.entity_name.set`), typed in a field.
     fn name_entity(&mut self, entity: EntityHandle, name: String) {
         let args = command::NameArgs {
             entity: command::entity_args(entity),
             name,
         };
-        self.send("preview.entity_name.set", Box::new(args), Source::Key);
+        self.send("editor.entity_name.set", Box::new(args), Source::Key);
     }
 
     /// Whether a name typed over at `field` keeps `event` from the tree: its keys and its text,
@@ -6051,7 +6051,7 @@ impl Running {
             panel: u32::from(index),
             words,
         };
-        self.send("preview.filter.set", Box::new(args), Source::Key);
+        self.send("editor.filter.set", Box::new(args), Source::Key);
         self.woken = true;
     }
 
@@ -6903,7 +6903,7 @@ fn points_of(at: PhysicalPosition<i32>, size: PhysicalSize<u32>, scale: f64) -> 
     }
 }
 
-/// The preview.
+/// The editor.
 struct App {
     options: Options,
     /// The host of the engine started at the launch, until the opening of the window joins it.
@@ -9084,7 +9084,7 @@ impl App {
         }
     }
 
-    /// Draws the window of the picker of a colour; a failure ends the preview.
+    /// Draws the window of the picker of a colour; a failure ends the editor.
     fn draw_picker_or_fail(&mut self, event_loop: &ActiveEventLoop) {
         let result = self.running.as_mut().map_or(Ok(()), Running::draw_picker);
         if let Err(message) = result {
@@ -9092,7 +9092,7 @@ impl App {
         }
     }
 
-    /// Draws the window of the editor at `index`; a failure ends the preview.
+    /// Draws the window of the editor at `index`; a failure ends the editor.
     fn draw_window_or_fail(&mut self, event_loop: &ActiveEventLoop, index: usize) {
         let Some(running) = self.running.as_mut() else {
             return;
@@ -9113,7 +9113,7 @@ impl App {
         }
     }
 
-    /// Draws the window of settings; a failure ends the preview.
+    /// Draws the window of settings; a failure ends the editor.
     fn draw_settings_or_fail(&mut self, event_loop: &ActiveEventLoop) {
         let result = self.running.as_mut().map_or(Ok(()), Running::draw_settings);
         if let Err(message) = result {
@@ -9121,7 +9121,7 @@ impl App {
         }
     }
 
-    /// Draws at once, and ends the preview on a failure.
+    /// Draws at once, and ends the editor on a failure.
     fn draw_or_fail(&mut self, event_loop: &ActiveEventLoop) {
         if let Err(message) = self.draw(event_loop) {
             self.fail(event_loop, message);
@@ -11268,7 +11268,7 @@ impl ApplicationHandler<Wake> for App {
         {
             eprintln!("t3dd-editor: {message}");
         }
-        // The threads of presentation of every window: a failure ends the preview; a surface
+        // The threads of presentation of every window: a failure ends the editor; a surface
         // lent is set to its size and sent back. Never a wait.
         if let Some(Err(message)) = self.running.as_mut().map(Running::follow_presentation) {
             self.fail(event_loop, message);
@@ -13017,7 +13017,7 @@ mod tests {
         // Put back on the world while the world asked already refuses edits: as it was, no step;
         // a call waiting at that moment, a second world or an edit, is refused at its boundary.
         session.editor.asked_world = Some(1);
-        for (name, args) in [("preview.swarm.add", "{}"), ("preview.entity.create", "{}")] {
+        for (name, args) in [("editor.swarm.add", "{}"), ("editor.entity.create", "{}")] {
             assert!(host.call_json(name, args).is_none(), "{name} taken");
         }
         assert_eq!(given_up.put_back(&mut session.swarm), [Some(cube); 3]);
@@ -13547,7 +13547,7 @@ mod tests {
             entity: command::entity_args(chosen),
             name: "Lamp".to_owned(),
         };
-        play(&mut session, "preview.entity_name.set", Box::new(named));
+        play(&mut session, "editor.entity_name.set", Box::new(named));
         assert!(
             tree_and_properties(&before, &shown_of(&mut session)),
             "a rename"
@@ -13570,7 +13570,7 @@ mod tests {
                 panel: u32::from(place),
                 words: words.to_owned(),
             };
-            play(&mut session, "preview.filter.set", Box::new(args));
+            play(&mut session, "editor.filter.set", Box::new(args));
             let change = ShownChange::of(&before, &shown_of(&mut session));
             assert!(change.panels[PanelId::SceneTree.index()], "{words}");
         }

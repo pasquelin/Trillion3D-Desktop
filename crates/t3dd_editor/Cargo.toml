@@ -44,7 +44,7 @@ raw-window-handle = { workspace = true }
 # bridge (presentation.md 16.16 (c)).
 t3dd_platform = { path = "../t3dd_platform" }
 
-# The bridge exists only on the Apple systems that have Metal; the preview runs on macOS alone.
+# The bridge exists only on the Apple systems that have Metal; the editor runs on macOS alone.
 [target.'cfg(target_os = "macos")'.dependencies]
 t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }
 # The menus in the bar of menus of the system (Apache-2.0 or MIT; on macOS through `objc2`, which

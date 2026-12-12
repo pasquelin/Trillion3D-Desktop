@@ -1,6 +1,6 @@
 //! What can be undone and redone: the last edits of the world made by a command (an entity made,
 //! removed, moved, coloured again, shown or hidden), at most a depth of them (`--history`, by
-//! default [`DEPTH`]); the oldest is forgotten past that. A small pile of the preview's own, which
+//! default [`DEPTH`]); the oldest is forgotten past that. A small pile of the editor's own, which
 //! keeps the values an edit needs to be played back either way; the commands play them on the
 //! world. A world made again keeps the edits of the entities it carries over; those of the
 //! entities it drops are forgotten, and the log says how many.
@@ -118,7 +118,7 @@ impl History {
     }
 
     /// Whether the scene was edited and not saved since: an edit is left to undo, or one done was
-    /// forgotten (the preview saves nothing yet). The one rule the header and the tab of the scene
+    /// forgotten (the editor saves nothing yet). The one rule the header and the tab of the scene
     /// read for their mark.
     pub(crate) fn unsaved(&self) -> bool {
         !self.done.is_empty() || self.trimmed

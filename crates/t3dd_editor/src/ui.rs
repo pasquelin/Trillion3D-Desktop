@@ -100,7 +100,7 @@ pub(crate) enum Hit {
     /// A control the engine has not yet: it does nothing; its tooltip says so. Its number tells
     /// it from the others.
     Inert(u32),
-    /// A whole line of property the preview cannot apply yet (`unbuilt`): greyed, played by
+    /// A whole line of property the editor cannot apply yet (`unbuilt`): greyed, played by
     /// nothing; its tooltip says so first, then what the setting does, when the line has words for
     /// it. Its number tells it from the others.
     Unbuilt(u32, Option<Label>),
@@ -718,7 +718,7 @@ impl Paint<'_> {
         self.note(rect, Hit::Inert(number));
     }
 
-    /// Notes the whole line at `rect` as one the preview cannot apply yet (`unbuilt`), `help` what
+    /// Notes the whole line at `rect` as one the editor cannot apply yet (`unbuilt`), `help` what
     /// the setting does: greyed by its caller, it still takes the pointer for its tooltip.
     pub(crate) fn note_unbuilt(&mut self, rect: Rect, help: Option<Label>) {
         let number = u32::try_from((rect.x << 16) ^ rect.y).unwrap_or_default();
@@ -1016,7 +1016,7 @@ impl Paint<'_> {
         );
     }
 
-    /// The head of a group of lines the preview has none of yet (`unbuilt`) at `rect`, titled
+    /// The head of a group of lines the editor has none of yet (`unbuilt`) at `rect`, titled
     /// `title`: folded, greyed whole and played by nothing, its tooltip saying so, then `help`,
     /// what the group holds.
     pub(crate) fn section_unbuilt(&mut self, rect: Rect, title: Label, help: Label) {

@@ -1,4 +1,4 @@
-//! The self-test (`--self-test`): the preview changes its own window, through the window
+//! The self-test (`--self-test`): the editor changes its own window, through the window
 //! library, as a person would by hand, and checks what it shows. Several rounds of sizes (smaller,
 //! larger, odd in points, very small, back to the start), then minimized and restored, hidden and
 //! shown. Then, through the very functions the events of the mouse and of the keys call, with
@@ -17,7 +17,7 @@
 //! Cmd+Q. Every action goes through the engine's registry of commands: the log says
 //! each command and its answer, and the step checks it.
 //!
-//! It fails, and the preview ends with a code other than 0, when: an image is composed or presented
+//! It fails, and the editor ends with a code other than 0, when: an image is composed or presented
 //! at another size than the window's; a size asked is not reached in time, or the surface stays
 //! behind the images composed more than a few images; the surface gives no image more than a few
 //! times in a row; an image is presented while the window is hidden; the loop
@@ -25,7 +25,7 @@
 //! a zone spills over the image or two overlap, at any size; a click does not do what its button
 //! says, or does something when released off it; or the bridge refuses anything.
 //!
-//! It checks the images the preview composes, not what the screen shows: while another window
+//! It checks the images the editor composes, not what the screen shows: while another window
 //! covers this one, the system asks it no drawing and gives it no image to present, so the loop
 //! composes each image itself and does not present it; the test checks it all the same. Only a
 //! window minimized or hidden composes nothing.
@@ -532,7 +532,7 @@ enum Expect {
     PickerClosed(usize),
     /// Images after the window was given this shape of the pointer.
     Pointer(t3dd_controls::widgets::Cursor),
-    /// The preview asked to quit.
+    /// The editor asked to quit.
     Quit,
 }
 
@@ -639,7 +639,7 @@ impl SelfTest {
             // A button of a rail: pointed at, held, released; its panel opens, then closes.
             step(pointed, Expect::Look(log_open, Look::Hovered)),
             // What its tooltip says is ready for the system (the tooltips are the system's here:
-            // the preview draws none).
+            // the editor draws none).
             step(pointed, Expect::Tip(true)),
             step(Gesture::Press, Expect::Look(log_open, Look::Pressed)),
             step(Gesture::Release, Expect::Panel(PanelId::Log, true)),
@@ -917,7 +917,7 @@ impl SelfTest {
             // The name of the entity typed in the properties, by its command; undone.
             step(
                 Gesture::EntityName("Lampe"),
-                Expect::Played("preview.entity_name.set"),
+                Expect::Played("editor.entity_name.set"),
             ),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
             // The line of the position: moved, its reset puts it back to the origin in one step
@@ -926,7 +926,7 @@ impl SelfTest {
             step(Gesture::Field(0, "2"), Expect::ViewChanged),
             step(
                 Gesture::PositionLine(LinePart::Reset),
-                Expect::Played("preview.entity.move"),
+                Expect::Played("editor.entity.move"),
             ),
             step(command(KeyCode::KeyZ), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
@@ -1007,7 +1007,7 @@ impl SelfTest {
             step(command(KeyCode::Comma), Expect::Settings(true)),
             step(
                 Gesture::Click(Action::Settings(true)),
-                Expect::Played("preview.settings.open"),
+                Expect::Played("editor.settings.open"),
             ),
             step(Gesture::CloseSettingsBySystem, Expect::Settings(false)),
             // A value waiting for Apply: closing asks first, by an alert of the system; Enter
@@ -1222,11 +1222,11 @@ impl SelfTest {
             // Where the values of the window go, written by its command.
             step(
                 Gesture::Setting("settings.scope", Some("1")),
-                Expect::Played("preview.sample.set"),
+                Expect::Played("editor.sample.set"),
             ),
             step(
                 Gesture::Setting("settings.scope", None),
-                Expect::Played("preview.sample.clear"),
+                Expect::Played("editor.sample.clear"),
             ),
             // The panels that take a zone in turn: each opened by its rail closes the one before;
             // the panels of the opening given back.
@@ -1242,13 +1242,13 @@ impl SelfTest {
             ),
             step(
                 Gesture::ChooseInSurface(THIRD),
-                Expect::Played("preview.sample.set"),
+                Expect::Played("editor.sample.set"),
             ),
             // The list gives the keys back at Escape; then nothing chosen.
             step(key(KeyCode::Escape), Expect::Surface(None)),
             step(
                 key(KeyCode::Escape),
-                Expect::Played("preview.selection.clear"),
+                Expect::Played("editor.selection.clear"),
             ),
             // The quality took the place of the properties: they are given back.
             step(
@@ -1383,7 +1383,7 @@ impl SelfTest {
             // and a press on a handle takes it.
             step(
                 Gesture::SystemMenu(Row::Act(Action::ChooseNone)),
-                Expect::Played("preview.selection.clear"),
+                Expect::Played("editor.selection.clear"),
             ),
             step(Gesture::ChooseNearest, Expect::Chosen),
             step(Gesture::HandToView, Expect::Calm),
@@ -1406,7 +1406,7 @@ impl SelfTest {
             ),
             step(
                 Gesture::DialogButton(0),
-                Expect::Played("preview.history.clear"),
+                Expect::Played("editor.history.clear"),
             ),
             step(
                 Gesture::Click(Action::Panel(PanelId::History, false)),
@@ -1444,9 +1444,9 @@ impl SelfTest {
             // shows while nothing is chosen: the box of the history let go.
             step(
                 Gesture::SystemMenu(Row::Act(Action::ChooseNone)),
-                Expect::Played("preview.selection.clear"),
+                Expect::Played("editor.selection.clear"),
             ),
-            // The line of the sky is greyed whole: the preview cannot apply it yet. Pointed at, its
+            // The line of the sky is greyed whole: the editor cannot apply it yet. Pointed at, its
             // bubble shows once the pointer has rested its delay, and says why first; a click on
             // it opens nothing.
             step(
@@ -1463,7 +1463,7 @@ impl SelfTest {
             ),
             step(
                 Gesture::ChooseInSurface(1),
-                Expect::Played("preview.sort.set"),
+                Expect::Played("editor.sort.set"),
             ),
             step(
                 Gesture::BarMenu(BAR_FILES),
@@ -1481,9 +1481,9 @@ impl SelfTest {
             // undone.
             step(
                 Gesture::Place("Cube"),
-                Expect::Played("preview.entity.create"),
+                Expect::Played("editor.entity.create"),
             ),
-            step(command(KeyCode::KeyZ), Expect::Played("preview.edit.undo")),
+            step(command(KeyCode::KeyZ), Expect::Played("editor.edit.undo")),
             // A list open closes at a press on its own field, and does not open again; a press
             // elsewhere closes it and acts there (the drawer of the file browser). The list of
             // the family of the generation, its panel shown for it, then the things to place again.
@@ -1602,7 +1602,7 @@ impl SelfTest {
         }
     }
 
-    /// The preview is closing: the step that waits for it is done; any other fails.
+    /// The editor is closing: the step that waits for it is done; any other fails.
     pub(crate) fn done(&self) -> bool {
         self.step >= self.steps.len()
             || matches!(
@@ -1698,7 +1698,7 @@ impl SelfTest {
             Expect::Quit | Expect::Shown if !self.turned(showing, elapsed) => {
                 Next::WaitUntil(self.since + SETTLE_TIMEOUT)
             }
-            Expect::Quit => Next::Failed("Cmd+Q did not close the preview".to_owned()),
+            Expect::Quit => Next::Failed("Cmd+Q did not close the editor".to_owned()),
             Expect::Shown if self.held == 0 => {
                 Next::Failed("the images did not come back once the window showed".to_owned())
             }

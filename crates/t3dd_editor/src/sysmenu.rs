@@ -8,7 +8,7 @@
 //! the same table goes to the native bar of the window: on Windows `muda` attaches it to the
 //! handle of the window, a call its authors mark as unsafe, so it belongs to the boundary crate of
 //! the Win32 window and not to this file; on Linux `muda` takes a GTK window, which the windows of
-//! `winit` are not, so the bar goes to the desktop through that same boundary. The preview runs on
+//! `winit` are not, so the bar goes to the desktop through that same boundary. The editor runs on
 //! macOS alone: only the first is compiled here.
 
 use muda::accelerator::{Accelerator, KeyAccelerator, Modifiers};
@@ -617,7 +617,7 @@ mod tests {
     /// is `—`, a heading starts with `#`, a row that hangs is indented under its parent, a
     /// greyed row ends with `(grey)`, and the keys follow in brackets, as the editor of the style
     /// writes them; those of a row that plays an action are its keys by default, place by place
-    /// (removing has two: ⌫, the key every keyboard has, then ⌦; the box made has N, the preview's).
+    /// (removing has two: ⌫, the key every keyboard has, then ⌦; the box made has N, the editor's).
     const WEB: [&[&str]; MENU_COUNT] = [
         &[
             "À propos de Trillion3D",

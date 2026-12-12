@@ -6,7 +6,7 @@
 //!
 //! The view in space (`space.rs`) draws each entity as a cube.
 //!
-//! The step is one walk on one thread (an exclusive node): the preview does not run the engine's
+//! The step is one walk on one thread (an exclusive node): the editor does not run the engine's
 //! scheduler, which would spread the walk over the workers. The drawing is done on the processor,
 //! one entity after the other: past some ten thousand entities, it costs more than the world.
 

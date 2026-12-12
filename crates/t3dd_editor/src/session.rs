@@ -25,10 +25,10 @@ use crate::sample_data::Samples;
 use crate::space::Camera;
 use crate::swarm::Swarm;
 
-/// The module of the commands of the preview, as the registry knows it.
-pub(crate) const MODULE: &str = "preview";
+/// The module of the commands of the editor, as the registry knows it.
+pub(crate) const MODULE: &str = "editor";
 
-/// The modules the registry knows: the preview's.
+/// The modules the registry knows: the editor's.
 static DIRECTORY: &[KnownModule] = &[KnownModule {
     name: ModuleName(MODULE),
     extra_domains: &[],
@@ -768,7 +768,7 @@ fn track_limits(rate: StepRate) -> Result<PlayLimits, String> {
 }
 
 impl Host {
-    /// The registry of the commands of the preview and of the engine's own, its main track
+    /// The registry of the commands of the editor and of the engine's own, its main track
     /// opened at `rate` (its tables sized once for every rate of the range of
     /// `editor.present.assumed_rate_hz`, `track_limits`), and the session its commands play on: the world of
     /// `swarm`, an editor keeping the edits `editor.history.depth` of `engine_settings` says, and
@@ -799,8 +799,8 @@ impl Host {
             .add_set(&t3dd_command::CORE_SET)
             .map_err(|error| failed("the commands of the engine", &error))?;
         builder
-            .add_set(&command::preview::SET)
-            .map_err(|error| failed("the commands of the preview", &error))?;
+            .add_set(&command::commands::SET)
+            .map_err(|error| failed("the commands of the editor", &error))?;
         let registry = builder
             .freeze()
             .map_err(|error| failed("the registry of commands", &error))?;
@@ -1024,7 +1024,7 @@ mod tests {
         );
         // An image: a call waits for the boundary; then the rate is written.
         assert!(
-            host.call_json("preview.camera_speed.set", r#"{"speed": 8.0}"#)
+            host.call_json("editor.camera_speed.set", r#"{"speed": 8.0}"#)
                 .is_none()
         );
         let written = opening * 2;
