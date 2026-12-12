@@ -6541,10 +6541,9 @@ mod tests {
         // refused: the window said it once.
         // A second folder asked, read before the boundary applied the call of the first: both
         // are taken, each once.
-        let most = session.recent_projects_most();
         let other = "/another/project".to_owned();
-        session.editor.note_project_read(opened.clone(), most);
-        session.editor.note_project_read(other.clone(), most);
+        session.editor.note_project_read(opened.clone());
+        session.editor.note_project_read(other.clone());
         assert_eq!(code_of((&mut host, &mut session), name, &read), None);
         let read_other = format!(r#"{{"folder": "{other}", "opened": true}}"#);
         assert_eq!(code_of((&mut host, &mut session), name, &read_other), None);
@@ -6825,7 +6824,7 @@ mod tests {
         for rank in 0..=most_projects {
             let folder = format!("/project/{rank}");
             let json = format!(r#"{{"folder": "{folder}", "opened": true}}"#);
-            session.editor.note_project_read(folder, most_projects);
+            session.editor.note_project_read(folder);
             assert_eq!(
                 code_of((&mut host, &mut session), "editor.project.open", &json),
                 None

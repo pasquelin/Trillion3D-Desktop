@@ -208,6 +208,23 @@ fn settings_asked(
     }
 }
 
+/// Fixed (structure): the height a press let go out of the window is let go at, above its top,
+/// where no control lies ([`release_point`]).
+const RELEASED_OUTSIDE_Y: f32 = -1.0;
+
+/// Where a press of the main button let go is given to the control that took it: where the
+/// pointer is over the window; let go out of it, across where it was last over the window (`last`:
+/// what a drag along a line reads, a number, a slider, so that it keeps what it gave) and above
+/// the window, where no control lies (a click, a tab closed or a row chosen, is given up, as a
+/// desktop application gives it up). None, the pointer never over the window.
+fn release_point(cursor: Option<(f64, f64)>, last: Option<(f64, f64)>) -> Option<(f32, f32)> {
+    match (cursor, last) {
+        (Some(at), _) => Some((at.0 as f32, at.1 as f32)),
+        (None, Some(at)) => Some((at.0 as f32, RELEASED_OUTSIDE_Y)),
+        (None, None) => None,
+    }
+}
+
 /// What showed what is kept was last made from ([`Running::boundary`]): the count of the writes of
 /// what is kept ([`crate::session::Editor::kept_version`]) and the density of the interface; a
 /// side of a tile, a place scrolled, are laid in pixels from both.
@@ -229,17 +246,17 @@ fn follow_due(followed: &mut Option<FollowedFrom>, now: FollowedFrom) -> Option<
 /// it within its end as last drawn ([`crate::session::scroll_shown`]), from what is kept and never
 /// from what it showed, so that a content that shrinks a moment (a library folded then opened
 /// again, a search cleared) lowers nothing for good; when that moves what it shows (`seen`,
-/// written), or `again` (laid again); never one whose gesture waits to be sent (`waiting`). The
-/// places to show again, a bit each.
+/// written), or `again` (laid again); never one whose gesture waits (`held`, a bit each: not sent
+/// yet, or its call not answered yet). The places to show again, a bit each.
 fn places_to_show(
     (kept, ends): (&[f32; SCROLL_PLACES], &[f32; SCROLL_PLACES]),
-    (seen, waiting): (&mut [f32; SCROLL_PLACES], &[f32; SCROLL_PLACES]),
+    (seen, held): (&mut [f32; SCROLL_PLACES], u32),
     again: bool,
 ) -> u32 {
     let mut places = 0;
     for place in 0..SCROLL_PLACES {
         let shown = crate::session::scroll_shown(kept[place], ends[place]);
-        if (again || shown != seen[place]) && waiting[place] == 0.0 {
+        if (again || shown != seen[place]) && held & (1 << place) == 0 {
             seen[place] = shown;
             places |= 1 << place;
         }
@@ -250,22 +267,25 @@ fn places_to_show(
 /// Fixed (structure): the places that scroll are told a bit each in a word.
 const _: () = assert!(SCROLL_PLACES <= u32::BITS as usize);
 
-/// The values of the fields of the forms sent to be kept since the last boundary: one sent, its
-/// call not applied yet, is not sent again at the next event; once the boundary applied the calls
-/// (the one place what is kept is written while the window runs), kept or refused, what the form
+/// The values of the fields of the forms sent to be kept while their calls wait: one sent, its
+/// call not answered yet, is not sent again at the next event; once every call of a field the
+/// window sent is answered (a boundary may leave some for the next), kept or refused, what the form
 /// shows is compared with what is kept again, nothing remembered ([`Self::forget`]).
 #[derive(Debug, Default)]
 struct SentSince {
     sent: Vec<(String, String)>,
+    /// The calls of `editor.field.set` the window sent and that are not answered yet.
+    waiting: u32,
 }
 
 impl SentSince {
-    /// Forgets what was sent (its calls applied at the boundary, kept or refused): whether
-    /// anything was.
+    /// Forgets what was sent once every call of a field is answered: whether anything was.
     fn forget(&mut self) -> bool {
-        let sent = !self.sent.is_empty();
+        if self.waiting > 0 || self.sent.is_empty() {
+            return false;
+        }
         self.sent.clear();
-        sent
+        true
     }
 
     /// Whether `value`, shown for the field `key`, is to be sent: not when it was sent already
@@ -1162,6 +1182,12 @@ struct Running {
     /// the panels show it, which what is kept is compared to after a boundary.
     scroll_to: [f32; SCROLL_PLACES],
     scroll_seen: [f32; SCROLL_PLACES],
+    /// The places of the calls of `editor.scroll.move` the window sent and that are not answered
+    /// yet, oldest first (none for the tree of the scene): answered in their order, a place stays
+    /// as its gesture showed it until then. Reserved once, never grown on the way of an image.
+    scrolls_waiting: std::collections::VecDeque<Option<u32>>,
+    /// Whether a call of `editor.scroll.move` the window sent was answered at the boundary.
+    scroll_answered: bool,
     /// What the image composed changes of the one before, with what the images composed and not
     /// handed over changed (sent with the next one); emptied once an image is handed over. Kept
     /// from one image to the next, written in place: its room is never copied.
@@ -1341,8 +1367,8 @@ struct Running {
     /// where it is written over each image, and the machine whose memory it reads.
     readout: Readout,
     cursor: Option<(f64, f64)>,
-    /// Where the pointer was last over the window: a press let go once it left the window (a
-    /// number dragged out of it) is let go there.
+    /// Where the pointer was last over the window while the main button is down, none else: what
+    /// a press let go out of the window reads ([`release_point`]).
     cursor_last: Option<(f64, f64)>,
     /// Whether the run closes by itself: a window asked to the front then never takes the hand
     /// from the application the person works in.
@@ -1686,8 +1712,16 @@ impl Running {
         if action.asks_world(&self.session) {
             self.leave_typed_edits();
         }
+        let scrolled = match action {
+            Action::ScrollPanel(place, _) => Some(Some(place)),
+            Action::Scroll(_) => Some(None),
+            _ => None,
+        };
         let (name, args) = action.request(self.session.swarm.paused());
         let refused = self.host.call(name, args);
+        if refused.is_none() {
+            self.note_waiting(name, scrolled);
+        }
         match &refused {
             Some(envelope) => self.events.fact(format_args!(
                 "command {name} from {source:?}: refused at once, {:?}",
@@ -2398,6 +2432,8 @@ impl Running {
     /// The boundary of the image: the calls waiting are applied on the session; their answers
     /// are written in the log; what the commands asked of the window is done.
     fn boundary(&mut self, event_loop: &ActiveEventLoop) {
+        // An end that moved since (a content shrunk or grown): the places follow it.
+        let ends_moved = self.session.editor.scroll_ends != self.inputs.scroll_ends;
         self.session.editor.scroll_ends = self.inputs.scroll_ends;
         let before = self.shown_by_panels();
         self.fly();
@@ -2413,8 +2449,14 @@ impl Running {
         };
         // Laid again at another density or look: every place scrolled is shown again in pixels.
         let due = follow_due(&mut self.kept_followed, now);
-        // The calls sent are applied: what was sent is forgotten, kept or refused.
+        // Every call of a field sent is answered: what was sent is forgotten, kept or refused.
         let fields_sent = self.forms_sent.forget();
+        // After the calls, only when the count of writes moved, an end moved, or a call of a
+        // scroll was answered (one refused writes nothing): each place within its end as last
+        // drawn, from what is kept. Before the documents, which show the welcome as it is shown.
+        if due.is_some() || ends_moved || std::mem::take(&mut self.scroll_answered) {
+            self.follow_scrolls(due == Some(true));
+        }
         if due.is_some() {
             self.follow_project();
             self.follow_documents();
@@ -2429,9 +2471,6 @@ impl Running {
             }
         }
         self.files_tile_sent = false;
-        // At each boundary, after its calls: each place within its end as last drawn, from what is
-        // kept (a count of places, no allocation).
-        self.follow_scrolls(due == Some(true));
         // The last size of a handle let go applied: what the layout keeps is shown again.
         if self.sash_to.is_none() && !matches!(self.drag, Some(Drag::Edge(_))) {
             self.sash_echo = None;
@@ -2526,6 +2565,7 @@ impl Running {
         while let Some(envelope) = self.host.answer() {
             answered = answered.saturating_add(1);
             let name = self.host.name_of(&envelope);
+            self.scroll_answered |= self.answered(name);
             let for_good = self.host.loses_for_good(&envelope);
             self.events.fact(format_args!(
                 "command {name} applied: {:?}",
@@ -3250,9 +3290,10 @@ impl Running {
     /// pixels, moved or not.
     fn follow_scrolls(&mut self, relaid: bool) {
         let kept = self.session.editor.kept().scrolls;
+        let held = self.scrolls_held();
         let shown = places_to_show(
             (&kept, &self.inputs.scroll_ends),
-            (&mut self.scroll_seen, &self.scroll_to),
+            (&mut self.scroll_seen, held),
             relaid,
         );
         for place in 0..SCROLL_PLACES {
@@ -3396,8 +3437,7 @@ impl Running {
                 self.call_setting(PROJECT_SETTING.to_owned(), Some(folder.clone()));
                 // Read: it comes first among the projects opened, by its command, which admits
                 // only the folders the window read.
-                let most = self.session.recent_projects_most();
-                self.session.editor.note_project_read(folder.clone(), most);
+                self.session.editor.note_project_read(folder.clone());
                 let args = command::ProjectArgs {
                     folder,
                     opened: true,
@@ -3446,11 +3486,10 @@ impl Running {
         // documents folded or not, how far its tiles scroll.
         let kept = self.session.editor.kept();
         let recent_folded = folds.open_at(panels::WELCOME_FOLDS, 0) == Some(false);
-        // Kept past the end of its tiles, it is shown at their end, as drawn: never drawn again
-        // for nothing at each write.
-        let welcome = crate::session::WELCOME_SCROLL;
+        // Its scroll as shown, within the end of its tiles ([`Self::follow_scrolls`], followed
+        // before): never drawn again for nothing at each write.
         let offset = crate::session::lines_to_pixels(
-            crate::session::scroll_shown(kept.scrolls[welcome], self.inputs.scroll_ends[welcome]),
+            self.scroll_seen[crate::session::WELCOME_SCROLL],
             self.inputs.look.control,
         );
         if self
@@ -5729,8 +5768,52 @@ impl Running {
     /// at once, its line of the log is written now, else at its answer ([`command::Log::sent`]).
     fn send(&mut self, name: &str, args: Box<dyn t3dd_reflect::Reflect>, source: Source) {
         let refused = self.host.call(name, args);
+        if refused.is_none() {
+            self.note_waiting(name, None);
+        }
         self.log
             .sent((name, source, false), refused.as_deref(), self.language);
+    }
+
+    /// A call of the command `name` the window sent waits for its answer (`scrolled`, the place of
+    /// one that scrolls): what shows its gesture is held until it is answered
+    /// ([`Self::answered`]).
+    fn note_waiting(&mut self, name: &str, scrolled: Option<Option<u32>>) {
+        if name == command::commands::FieldSetCommand::REF.name {
+            self.forms_sent.waiting = self.forms_sent.waiting.saturating_add(1);
+        } else if let Some(place) = scrolled {
+            self.scrolls_waiting.push_back(place);
+        }
+    }
+
+    /// A call of the command `name` the window sent is answered, in the order they were sent:
+    /// what its gesture held is let go. Whether it scrolled a place.
+    fn answered(&mut self, name: &str) -> bool {
+        if name == command::commands::FieldSetCommand::REF.name {
+            self.forms_sent.waiting = self.forms_sent.waiting.saturating_sub(1);
+        } else if name == command::commands::ScrollMoveCommand::REF.name {
+            return self.scrolls_waiting.pop_front().is_some();
+        }
+        false
+    }
+
+    /// The places held by their gesture, a bit each: scrolled since the last image and not sent,
+    /// or sent and not answered.
+    fn scrolls_held(&self) -> u32 {
+        let mut held = 0;
+        for (place, lines) in self.scroll_to.iter().enumerate() {
+            if *lines != 0.0 {
+                held |= 1 << place;
+            }
+        }
+        for place in self.scrolls_waiting.iter().flatten() {
+            if let Ok(place) = usize::try_from(*place)
+                && place < SCROLL_PLACES
+            {
+                held |= 1 << place;
+            }
+        }
+        held
     }
 
     /// What the panels and the frame show of the session, to know whether a command changed it:
@@ -8078,6 +8161,8 @@ impl App {
             world_made: false,
             scroll_to: [0.0; SCROLL_PLACES],
             scroll_seen: [0.0; SCROLL_PLACES],
+            scrolls_waiting: std::collections::VecDeque::with_capacity(SCROLL_PLACES),
+            scroll_answered: false,
             changed: Changed::none(),
             painted: Changed::none(),
             frame: made.frame,
@@ -8741,7 +8826,9 @@ impl App {
             return;
         };
         running.cursor = cursor;
-        running.cursor_last = cursor.or(running.cursor_last);
+        running.cursor_last = cursor
+            .or(running.cursor_last)
+            .filter(|_| running.button_down);
         // The clock first: a menu the pointer leaves closes from now.
         running.clock_menus();
         match (running.drag, cursor) {
@@ -9036,6 +9123,7 @@ impl App {
                     return;
                 };
                 running.button_down = true;
+                running.cursor_last = Some(at);
                 // A press away closes the menu of a panel.
                 if running.inputs.panel_menu.is_open() {
                     let _ = running.inputs.panel_menu.close();
@@ -9128,14 +9216,13 @@ impl App {
             }
             ElementState::Released => {
                 running.button_down = false;
-                // Let go out of the window too (the pointer left it while pressed): the control
-                // that took the press is let go where the pointer was last, so that a number
-                // dragged out of the window is kept.
-                let at = running.cursor.or(running.cursor_last);
-                if let (Some(_), Some(at)) = (running.focus, at) {
-                    let mods = mods_of(running.modifiers);
+                // Let go over the window, or out of it ([`release_point`]): a drag keeps what it
+                // gave, a click is given up. Read once, for every control that took the press.
+                let up = release_point(running.cursor, running.cursor_last.take())
+                    .map(|at| widgets::Event::Up(at, mods_of(running.modifiers)));
+                if let (Some(_), Some(up)) = (running.focus, up) {
                     running.give_focused(running.tick());
-                    running.give_focused(widgets::Event::Up((at.0 as f32, at.1 as f32), mods));
+                    running.give_focused(up);
                     // A bar pressed on its track or dragged by its thumb hides a moment after;
                     // a click on nothing that scrolls arms nothing.
                     if running.bars_linger() {
@@ -9159,11 +9246,9 @@ impl App {
                     return;
                 }
                 if let Some(Drag::Edge(edge)) = drag {
-                    // Let go wherever the pointer is, then put out: the handle is lit only under
+                    // Let go where the press is let go, then put out: the handle is lit only under
                     // the pointer and while it is dragged.
-                    if let Some(at) = running.cursor {
-                        let mods = mods_of(running.modifiers);
-                        let up = widgets::Event::Up((at.0 as f32, at.1 as f32), mods);
+                    if let Some(up) = up {
                         running.give_sash(edge, up);
                     }
                     running.give_sash(edge, widgets::Event::FocusLost);
@@ -13082,6 +13167,41 @@ mod tests {
     use super::*;
     use t3dd_controls::widgets::test_kit::canvas as test_canvas;
 
+    /// A press on the button that closes a tab, let go after the pointer left the window, closes
+    /// nothing: the click is given up, as a desktop application gives it up; let go over it, it
+    /// closes the tab.
+    #[test]
+    fn a_tab_pressed_then_let_go_out_of_the_window_is_not_closed() {
+        use crate::documents::{DocumentAsk, Documents};
+        let text = crate::test_kit::text(2.0);
+        let look = crate::test_kit::look(2.0);
+        let setup = (&text, &look);
+        let band = crate::ui::Rect::new(0, 0, 2000, look.control);
+        let mut documents = Documents::new();
+        documents.open_document(2);
+        let Some(close) = documents.close_place(setup, band) else {
+            panic!("the button that closes the tab laid");
+        };
+        let at = close.middle();
+        let over = (f64::from(at.0), f64::from(at.1));
+        let mods = widgets::Mods::default();
+        let mut let_go = |cursor| {
+            documents.event_band(widgets::Event::Down(at, mods), setup, band);
+            let Some(point) = release_point(cursor, Some(over)) else {
+                panic!("a point to let go at");
+            };
+            documents.event_band(widgets::Event::Up(point, mods), setup, band)
+        };
+        assert!(
+            !matches!(let_go(None), DocumentAsk::Close(_)),
+            "let go out of the window: given up"
+        );
+        assert!(
+            matches!(let_go(Some(over)), DocumentAsk::Close(_)),
+            "let go over it: closed"
+        );
+    }
+
     /// A place whose content shrinks a moment (a library folded then opened again) is shown at its
     /// end while it is short, then back where it is kept once it is long again: what is kept, not
     /// what was shown, is bounded.
@@ -13092,33 +13212,33 @@ mod tests {
         kept[place] = 5.0;
         let mut ends = [f32::INFINITY; SCROLL_PLACES];
         let mut seen = kept;
-        let waiting = [0.0; SCROLL_PLACES];
         ends[place] = 0.0;
-        let shown = places_to_show((&kept, &ends), (&mut seen, &waiting), false);
+        let shown = places_to_show((&kept, &ends), (&mut seen, 0), false);
         assert_eq!(
             (shown, seen[place]),
             (1 << place, 0.0),
             "folded: at its end"
         );
         ends[place] = 10.0;
-        let shown = places_to_show((&kept, &ends), (&mut seen, &waiting), false);
+        let shown = places_to_show((&kept, &ends), (&mut seen, 0), false);
         assert_eq!(
             (shown, seen[place]),
             (1 << place, 5.0),
             "opened: where kept"
         );
-        let shown = places_to_show((&kept, &ends), (&mut seen, &waiting), false);
+        let shown = places_to_show((&kept, &ends), (&mut seen, 0), false);
         assert_eq!(shown, 0, "nothing moved: nothing shown again");
-        let mut waits = waiting;
-        waits[place] = 1.0;
+        // Its gesture not sent yet, or its call not answered (a boundary may leave it for the
+        // next): left as its gesture shows it.
         ends[place] = 0.0;
-        let shown = places_to_show((&kept, &ends), (&mut seen, &waits), false);
+        let shown = places_to_show((&kept, &ends), (&mut seen, 1 << place), false);
         assert_eq!(shown, 0, "its own gesture waits: left to it");
     }
 
-    /// A value of a form is sent once while its call waits, and again once what is kept moved: a
-    /// value shown again after another one a terminal wrote is sent, not taken for the one sent
-    /// before it.
+    /// A value of a form is sent once while its call waits; once every call of a field the window
+    /// sent is answered at a boundary, kept or refused (a boundary may leave some for the next),
+    /// it is forgotten: a value shown again after another one a terminal wrote is sent, not taken
+    /// for the one sent before it.
     #[test]
     fn a_value_shown_again_after_a_write_from_elsewhere_is_sent() {
         let mut sent = SentSince::default();
@@ -13131,8 +13251,13 @@ mod tests {
             sent.first((&name, &first)),
             "the first again, its call waits no more"
         );
-        // The boundary applied it, kept or refused, and a terminal wrote the other: forgotten,
-        // the field shown again is sent.
+        // Three calls sent; a boundary answers two, and leaves one for the next: still kept.
+        sent.waiting = 1;
+        assert!(!sent.forget(), "a call still waits");
+        assert!(!sent.first((&name, &first)), "not sent again meanwhile");
+        // The last answered, kept or refused, and a terminal wrote the other: forgotten, the
+        // field shown again is sent.
+        sent.waiting = 0;
         assert!(sent.forget(), "something was sent");
         assert!(
             sent.first((&name, &first)),

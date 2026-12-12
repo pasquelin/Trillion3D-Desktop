@@ -2310,9 +2310,12 @@ fn tiles_within(
         .bottom()
             - rect.y
     });
-    let most = t3dd_controls::widgets::scroll_most(content, rect.h);
-    note_end(paint, place, most);
-    offset.clamp(0, most)
+    note_end(
+        paint,
+        place,
+        t3dd_controls::widgets::scroll_most(content, rect.h),
+    );
+    t3dd_controls::widgets::scroll_bounded(offset, content, rect.h)
 }
 
 /// Notes `pixels`, the most the place `place` among the places that scroll goes down as just

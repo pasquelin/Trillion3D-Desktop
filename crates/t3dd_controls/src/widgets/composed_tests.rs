@@ -1572,6 +1572,12 @@ fn a_number_dragged_is_given_until_it_is_let_go() {
     assert_eq!(form.editing(), Some(1), "still given while pressed");
     form.event_form(up, (&text, &look), rect, &FIELDS);
     assert_eq!(form.editing(), None, "final once let go");
+    // Pressed without moving, let go off the field (out of the window): the click is given up,
+    // nothing typed.
+    form.event_form(Event::Down(number, NONE), (&text, &look), rect, &FIELDS);
+    let off = Event::Up((number.0, -1.0), NONE);
+    form.event_form(off, (&text, &look), rect, &FIELDS);
+    assert_eq!(form.editing(), None, "a click let go off it");
 }
 
 /// A field the engine cannot apply yet is greyed and played by nothing: a click on its number

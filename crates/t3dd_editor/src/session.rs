@@ -450,6 +450,13 @@ pub(crate) struct SettingsView {
     pub(crate) asked: u64,
 }
 
+/// Fixed (structure): the folders read by the window whose call of `editor.project.open` may wait
+/// at once ([`Editor::project_read`]). The window reads one folder at a time and sends its call at
+/// once, applied at the next boundary: two wait only when a read ends before that boundary, and
+/// more only when boundaries stop while reads go on. The bound guards the memory against a call
+/// never applied; it is no choice of the person.
+pub(crate) const PROJECTS_READ_MOST: usize = 8;
+
 /// Fixed (structure): the places that scroll, kept: each panel, then the column of the folders of
 /// the file browser, then the library of the welcome.
 pub(crate) const SCROLL_PLACES: usize = PANEL_COUNT + 2;
@@ -591,11 +598,12 @@ impl Editor {
         &mut self.kept
     }
 
-    /// Notes `folder`, read by the window, for `editor.project.open` with `opened` to take: the
-    /// oldest not taken forgotten past `most` (`editor.recent_projects_most`, one at least).
-    pub(crate) fn note_project_read(&mut self, folder: String, most: usize) {
+    /// Notes `folder`, read by the window, for `editor.project.open` with `opened` to take: it
+    /// stays until that call is applied (refused, it was never there), the oldest not taken
+    /// forgotten only past [`PROJECTS_READ_MOST`].
+    pub(crate) fn note_project_read(&mut self, folder: String) {
         self.project_read.push(folder);
-        let past = self.project_read.len().saturating_sub(most.max(1));
+        let past = self.project_read.len().saturating_sub(PROJECTS_READ_MOST);
         self.project_read.drain(..past);
     }
 
@@ -779,7 +787,7 @@ pub(crate) struct Session {
 
 impl Session {
     /// How many projects opened are kept (`editor.recent_projects_most`), as a count: the one
-    /// reading of it for the list kept and the folders read ([`Editor::note_project_read`]).
+    /// reading of it.
     pub(crate) fn recent_projects_most(&self) -> usize {
         usize::try_from(self.settings.editor().recent_projects_most).unwrap_or(usize::MAX)
     }

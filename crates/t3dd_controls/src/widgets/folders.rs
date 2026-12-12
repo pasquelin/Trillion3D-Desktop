@@ -83,10 +83,14 @@ impl FolderColumns {
         )
     }
 
+    /// The height of a column of `count` folders.
+    fn content(look: &Look, count: usize) -> i64 {
+        count as i64 * Self::pitch(look) + TWICE * look.row_padding
+    }
+
     /// The farthest a column of `count` folders scrolls in `inner`.
     fn most(look: &Look, inner: Rect, count: usize) -> i64 {
-        let content = count as i64 * Self::pitch(look) + TWICE * look.row_padding;
-        super::scroll::most(content, inner.h)
+        super::scroll::most(Self::content(look, count), inner.h)
     }
 
     /// How far `column`, of `count` folders, is scrolled in `inner`: never past its end, a column
@@ -101,7 +105,7 @@ impl FolderColumns {
         if self.offsets.len() <= column {
             self.offsets.resize(column + 1, 0);
         }
-        self.offsets[column] = offset.clamp(0, Self::most(look, inner, count));
+        self.offsets[column] = super::scroll::bounded(offset, Self::content(look, count), inner.h);
     }
 
     /// The folders of a column of `count` scrolled by `offset` whose lines show, wholly or in

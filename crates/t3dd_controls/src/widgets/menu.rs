@@ -752,8 +752,7 @@ impl Menu {
                 content = row.bottom() + pad;
             }
         }
-        let most = super::scroll::most(content, rect.h);
-        let mut offset = self.scroll.offset.clamp(0, most);
+        let mut offset = super::scroll::bounded(self.scroll.offset, content, rect.h);
         if let Some((top, bottom)) = lit_span {
             if top < offset {
                 offset = top;
@@ -763,7 +762,7 @@ impl Menu {
         }
         View {
             rect,
-            offset: offset.clamp(0, most),
+            offset: super::scroll::bounded(offset, content, rect.h),
             content,
         }
     }
