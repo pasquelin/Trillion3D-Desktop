@@ -2759,7 +2759,7 @@ impl Running {
         if let Some(asked) = followed {
             self.ask_settings(asked);
         }
-        // A name `editor.setting.export_name` copied: on the clipboard of the system now.
+        // A name `editor.setting.copy_name` copied: on the clipboard of the system now.
         if let Some(name) = self.session.editor.copied.take() {
             crate::clipboard::put(&name);
         }
@@ -5896,7 +5896,7 @@ impl Running {
             SettingsAsk::CopyName(name) => {
                 let args = Box::new(command::SettingNameArgs { name: name.clone() });
                 self.send(
-                    command::commands::SettingExportNameCommand::REF.name,
+                    command::commands::SettingCopyNameCommand::REF.name,
                     args,
                     Source::Button,
                 );

@@ -7843,7 +7843,7 @@ mod tests {
         );
     }
 
-    /// « Copy the name » plays a command of the editor, `editor.setting.export_name`, which the
+    /// « Copy the name » plays a command of the editor, `editor.setting.copy_name`, which the
     /// terminal, MCP and UTCP play alike: the name of a setting of the host is given to the editor
     /// to put on the clipboard of the system; a name no setting has is refused. Fault caught: an
     /// action of the window that is no command.
@@ -7852,7 +7852,7 @@ mod tests {
         let (mut host, mut session, _on) = opened();
         let name = "history.max_steps";
         let refused = host.call(
-            "editor.setting.export_name",
+            "editor.setting.copy_name",
             Box::new(SettingNameArgs {
                 name: String::from("no.such.setting"),
             }),
@@ -7864,7 +7864,7 @@ mod tests {
             "nothing copied for a name unknown"
         );
         let asked = host.call(
-            "editor.setting.export_name",
+            "editor.setting.copy_name",
             Box::new(SettingNameArgs {
                 name: name.to_owned(),
             }),

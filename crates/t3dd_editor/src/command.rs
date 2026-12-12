@@ -2911,9 +2911,9 @@ pub mod commands {
     /// « Copy the name » of the menu of a line of the window of settings plays.
     ///
     /// Refused for a name no setting has, of the host or of the example lines of the window.
-    #[command(name = "editor.setting.export_name", effect = control, errors = codes::SETTING,
+    #[command(name = "editor.setting.copy_name", effect = control, errors = codes::SETTING,
               example(args = r#"{"name": "general.autosave"}"#))]
-    pub(crate) fn setting_export_name(
+    pub(crate) fn setting_copy_name(
         args: &SettingNameArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -2924,7 +2924,7 @@ pub mod commands {
         Ok(NoResult::default())
     }
     #[plan]
-    fn setting_export_name_plan(
+    fn setting_copy_name_plan(
         args: &SettingNameArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
@@ -6099,9 +6099,9 @@ mod tests {
     /// The name of a setting no line has is refused by the plan of a dry run as by the call; a
     /// name a line has is planned. Fault caught: a dry run that foresees a copy the call refuses.
     #[test]
-    fn exporting_the_name_of_a_setting_refuses_in_its_plan_what_its_call_refuses() {
+    fn copying_the_name_of_a_setting_refuses_in_its_plan_what_its_call_refuses() {
         let (mut host, mut session) = opened();
-        let name = "editor.setting.export_name";
+        let name = "editor.setting.copy_name";
         assert_eq!(
             codes_planned_and_applied(
                 (&mut host, &mut session),

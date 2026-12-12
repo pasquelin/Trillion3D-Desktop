@@ -342,7 +342,7 @@ was refused, a profile that gives a value) are in English until they are transla
 **What each line of the engine says.** Its title, as its declaration gives it (its technical name
 until it declares one), its sentence always written under it, and its technical name in small under
 the sentence, the one a terminal types; « Copy the name » in the menu of the line (a right click)
-plays `editor.setting.export_name {name}`, which puts it on the clipboard of the system (the same
+plays `editor.setting.copy_name {name}`, which puts it on the clipboard of the system (the same
 command from a terminal or an agent). After the title, a mark names the level that gives the value:
 Default, Global, Project, Player, Trial, Platform <name>, Scene, Level <selector>. Resting the
 pointer on the mark asks the host once for the whole provenance (`setting.source.list`): every

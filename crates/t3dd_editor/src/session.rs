@@ -339,7 +339,7 @@ pub(crate) struct Editor {
     pub(crate) making: Option<u64>,
     /// The window of settings was asked again while open: it is brought to the front.
     pub(crate) settings_front: bool,
-    /// The technical name of a setting `editor.setting.export_name` copied: put on the clipboard of
+    /// The technical name of a setting `editor.setting.copy_name` copied: put on the clipboard of
     /// the system by the editor once the command is played.
     pub(crate) copied: Option<String>,
     /// The other windows asked again while open, brought to the front.
