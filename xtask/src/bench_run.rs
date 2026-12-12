@@ -120,9 +120,10 @@ pub struct Asked {
     /// (`dev.build_time.failed_log_lines`, at least one): the end of a long output, never all
     /// of it.
     pub kept_lines: NonZeroUsize,
-    /// How the run looks whether the bench ended, and how long it still reads its error stream
-    /// once it was seen ended (`dev.bench.end_look_ms`, `dev.bench.read_after_end_ms`): a
-    /// program the bench left running, which holds the stream, never holds the run.
+    /// How the run looks whether the bench ended, how long it waits for the mark of its end and
+    /// how long it still reads its error stream past it (`dev.bench.end_look_ms`,
+    /// `dev.bench.end_mark_wait_ms`, `dev.bench.read_after_end_ms`): a program the bench left
+    /// running, which holds the stream, never holds the run.
     pub end: EndOfReading,
 }
 
@@ -512,10 +513,24 @@ pub fn run(
     });
     // The end is said whatever happened since the start, the run that could not end well too.
     events(RunEvent::Ended(match &read {
-        Ok((_, status)) => Ending::of(*status),
+        Ok(read) => Ending::of(read.status),
         Err(_) => Ending::Unknown,
     }));
-    let (said, status) = read?;
+    let process::ReadErrors {
+        read: said,
+        status,
+        mark_missed,
+    } = read?;
+    if let Some(waited) = mark_missed {
+        process::say(
+            progress,
+            &format!(
+                "warning: the end of what the bench wrote was not seen within {} ms \
+                 (dev.bench.end_mark_wait_ms): its last lines may be missing",
+                waited.as_millis()
+            ),
+        )?;
+    }
     outcome(&asked.bench, status, &said)?;
     Ok(Ran {
         line,
@@ -717,6 +732,7 @@ mod tests {
     pub(super) const END: EndOfReading = EndOfReading {
         look_every: Duration::from_millis(20),
         after_end: Duration::from_millis(300),
+        mark_wait: Duration::from_secs(30),
     };
 
     /// What `pass_on` keeps of `text`, at most `most` lines of each part.
@@ -961,7 +977,7 @@ mod shell_tests {
     use crate::error::Answer;
     use crate::settings::{MachineGiven, PROJECT_FILE, Session, machine_values, resolve};
     use crate::test_support::{
-        StopsWhenDropped, TemporaryDirectory, executable_script, process_exists,
+        StopsWhenDropped, TemporaryDirectory, executable_script, process_exists, within,
     };
 
     /// Where the fake Cargo writes what it receives.
@@ -1137,10 +1153,15 @@ mod shell_tests {
         Ok(())
     }
 
-    /// Fixed (structure): how long the program the bench of the test leaves running sleeps, far
-    /// longer than any run, loaded machine or not: still running when the run answers, it proves
-    /// the run did not wait for the end of its stream. Stopped by the test when it ends.
-    const LEFT_RUNNING_SECONDS: u32 = 600;
+    /// Fixed (structure): how long the program the bench of the test leaves running sleeps, past
+    /// the bound of the run: still running when the run answers, it proves the run did not wait
+    /// for the end of its stream. Stopped by the test when it ends.
+    const LEFT_RUNNING_SECONDS: u32 = 120;
+
+    /// Fixed (structure): the longest the run of the test is waited for: only the bound of a
+    /// defect, below the sleep of the program left running, so that a run that waits for that
+    /// program fails at once past it, not once the program ends.
+    const RUN_DEFECT_WAIT: Duration = Duration::from_secs(60);
 
     /// A program the bench leaves running, which holds its error stream, does not hold the run:
     /// the end of the bench decides, and the run answers once it read for its delay after it.
@@ -1157,7 +1178,7 @@ mod shell_tests {
         let tools = TemporaryDirectory::create("bench-run-tools")?;
         let number = tools.path().join("left-running.pid");
         // Nothing is left behind, however the test ends.
-        let _left_running = StopsWhenDropped(vec![number.clone()]);
+        let mut left_running = StopsWhenDropped(vec![number.clone()]);
         let cargo = fake_cargo(
             &tools,
             "cargo",
@@ -1168,7 +1189,9 @@ mod shell_tests {
             ),
         )?;
         let asked = asked(&root, &MachineGiven::default(), true)?;
-        let (ran, events) = run_with(&asked, &root, &tools, &cargo);
+        let (ran, events) = within(RUN_DEFECT_WAIT, &mut left_running, || {
+            run_with(&asked, &root, &tools, &cargo)
+        });
         ran?;
         let left = fs::read_to_string(&number).map_err(Error::io("read", &number))?;
         assert!(

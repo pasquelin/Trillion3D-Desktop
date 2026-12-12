@@ -611,11 +611,28 @@ pub struct BenchSettings {
               origin = "reasoning: a look is one call to the system, nothing beside a bench that runs for minutes, and a tenth of a second is soon enough for a person waiting for the answer",
               sources = "project", writer = author)]
     pub end_look_ms: u32,
+
+    /// The longest `dev.bench.run` waits, once the bench was seen ended, for the mark it then
+    /// writes on the error stream of the bench, behind everything the bench wrote: only the
+    /// bound of a defect, a system that did not keep the mark whole among the writes of a
+    /// program the bench left running. Past it, the run goes on to the grace of
+    /// `dev.bench.read_after_end_ms` and warns that the last lines of the bench may be missing.
+    /// Never 0, which would give up the mark before the thread that reads the stream can read
+    /// it. Read by the tool alone, never by a bench nor a series.
+    #[reflect(range(END_MARK_WAIT_LEAST..=u32::MAX), unit = "ms")]
+    #[setting(default = 60_000, machine = none,
+              origin = "reasoning: the mark comes as soon as the thread that reads the stream reads what is before it, a fraction of a second even on a loaded machine; a minute is only reached by a mark a system cut, and a run that waits a minute for it is still short beside a bench",
+              sources = "project", writer = author)]
+    pub end_mark_wait_ms: u32,
 }
 
 /// Setting bound (dev.bench.end_look_ms): the least step between two looks at a bench, a
 /// millisecond: a step of nothing would look without a pause.
 pub const END_LOOK_LEAST: u32 = 1;
+
+/// Setting bound (dev.bench.end_mark_wait_ms): the least wait for the mark of the end of a
+/// bench, a millisecond: a wait of nothing would give the mark up before it is read.
+pub const END_MARK_WAIT_LEAST: u32 = 1;
 
 /// The settings of `dev.conformity.check`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]

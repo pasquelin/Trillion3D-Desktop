@@ -132,6 +132,7 @@ format = "t3dd.settings.v1"
 | `dev.bench.noise_iqr_permille` | the factor of the noise rule of every verdict a bench gives, in thousandths of the larger interquartile range of the two values: a gap is read only past it; read once by each process of a bench, and written in the rule of each result. A bench run by [`dev.bench.run`](#run-a-bench-devbenchrun) is given it by its variable of the machine side, `T3DD_BENCH_NOISE_IQR_PERMILLE`; a bench run by hand reads only that variable. Never read by a series | `2000` | `1` to `100000` | project, session |
 | `dev.bench.read_after_end_ms` | how long `dev.bench.run` still reads the error stream of a bench once everything the bench wrote before its end was read, whatever this grace: what a program the bench left running writes then, until it lets the stream go; such a program never holds the run longer. `0`: the run answers as soon as what the bench wrote is read. Read by the tool alone | `1000` | `0` to `4294967295` | project |
 | `dev.bench.end_look_ms` | how often `dev.bench.run` looks whether the bench ended while its error stream says nothing: how late the end of a bench whose stream a program it left running still holds is seen, before the grace of `dev.bench.read_after_end_ms`. Never `0`, which would look without a pause. Read by the tool alone | `100` | `1` to `4294967295` | project |
+| `dev.bench.end_mark_wait_ms` | the longest `dev.bench.run` waits, once the bench was seen ended, for the mark it then writes on the error stream of the bench, behind everything the bench wrote: only the bound of a defect, a system that did not keep the mark whole among the writes of a program the bench left running. Past it, the run goes on to the grace of `dev.bench.read_after_end_ms` and warns that the last lines of the bench may be missing. Never `0`, which would give up the mark before the thread that reads the stream can read it. Read by the tool alone | `60000` | `1` to `4294967295` | project |
 | `dev.bench.*` | the other settings of the machine side of a series and of the benches (see [Run a series](#run-a-series-devbuild_timerun_series) and [Run a bench](#run-a-bench-devbenchrun)) | those of the benches | those of the benches | project, session |
 | `dev.conformity.threads` | the threads of `dev.conformity.check`, `0` for one per core, never more than the cores | `0` | `0` to `4294967295` | project, session |
 | `dev.conformity.files_per_batch` | the files a thread of `dev.conformity.check` takes at a time: how the work is shared, never what the check finds | `8` | `1` to `4294967295` | project, session |
@@ -741,8 +742,9 @@ What a run does, in order:
    quoted), or with the status of the bench. The end of the bench decides: while its error
    stream says nothing, the run looks whether the bench ended every `dev.bench.end_look_ms`;
    once it was seen ended, the tool writes a mark on the stream and reads it up to the mark, so
-   that everything the bench wrote before its end is given, however loaded the machine; past the
-   mark, the stream is still read for at most `dev.bench.read_after_end_ms`, then the run
+   that everything the bench wrote before its end is given, however loaded the machine (a mark
+   that does not come within `dev.bench.end_mark_wait_ms` is given up, with a warning that the
+   last lines of the bench may be missing); past the mark, the stream is still read for at most `dev.bench.read_after_end_ms`, then the run
    answers, so that a program the bench left running, which holds the stream, never holds the
    run. A refusal and a usage error are said by what the bench said of itself last, from
    its last line `<name>: …` to the end of its output, over several lines when it writes several

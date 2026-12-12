@@ -169,13 +169,21 @@ pub fn waits_for_end(pid: &str, longest: std::time::Duration) -> bool {
 
 /// Stops, when it is dropped, however the test ends, the process whose number one of `files`
 /// holds, the first that can be read: what a test started and a defect left running does not
-/// outlive it. A process already ended, or a number never written, is nothing to stop.
+/// outlive it. A process already ended, or a number never written, is nothing to stop. Disarmed
+/// once the test saw the process gone: its number may then be another's.
 #[cfg(unix)]
 pub struct StopsWhenDropped(pub Vec<PathBuf>);
 
 #[cfg(unix)]
-impl Drop for StopsWhenDropped {
-    fn drop(&mut self) {
+impl StopsWhenDropped {
+    /// Stops nothing when dropped: the process it named is gone, and its number may be given to
+    /// another process.
+    pub fn disarm(&mut self) {
+        self.0.clear();
+    }
+
+    /// Stops the process it names now, and nothing when dropped.
+    fn stop_now(&mut self) {
         if let Some(number) = self.0.iter().find_map(|file| fs::read_to_string(file).ok()) {
             let number = number.trim();
             if !number.is_empty() {
@@ -186,7 +194,40 @@ impl Drop for StopsWhenDropped {
                     .status();
             }
         }
+        self.disarm();
     }
+}
+
+#[cfg(unix)]
+impl Drop for StopsWhenDropped {
+    fn drop(&mut self) {
+        self.stop_now();
+    }
+}
+
+/// Runs `run` on a thread of its own, at most `longest`: past it, stops what `guard` names, the
+/// program that holds what `run` waits for, so that `run` ends, then fails the test. A defect
+/// that makes `run` wait for that program fails as soon as `longest` is past, not once the
+/// program ends.
+#[cfg(unix)]
+pub fn within<T: Send>(
+    longest: std::time::Duration,
+    guard: &mut StopsWhenDropped,
+    run: impl FnOnce() -> T + Send,
+) -> T {
+    std::thread::scope(|scope| {
+        let (done, ended) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let _sent = done.send(run());
+        });
+        match ended.recv_timeout(longest) {
+            Ok(given) => given,
+            Err(error) => {
+                guard.stop_now();
+                panic!("what the test runs did not end within {longest:?}: {error}");
+            }
+        }
+    })
 }
 
 /// The surroundings of a test: no variable set but those `is_set` names, the Cargo `cargo`, and

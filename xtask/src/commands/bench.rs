@@ -169,6 +169,7 @@ impl BenchRunArgs {
             end: crate::process::EndOfReading {
                 look_every: Duration::from_millis(u64::from(bench.end_look_ms)),
                 after_end: Duration::from_millis(u64::from(bench.read_after_end_ms)),
+                mark_wait: Duration::from_millis(u64::from(bench.end_mark_wait_ms)),
             },
         })
     }

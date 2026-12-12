@@ -699,18 +699,19 @@ mod tests {
     /// Fixed (structure): the longest time past which the stand-in build is not run again with a
     /// longer one: only the bound of a defect, far above what a loaded machine needs.
     #[cfg(unix)]
-    const STAND_IN_LAST_LIMIT_SECONDS: u64 = 64;
+    const STAND_IN_LAST_LIMIT_SECONDS: u64 = 32;
 
-    /// Fixed (structure): how long the child of the stand-in build sleeps, far past every limit
-    /// and every wait of the test: still running, it would be a child the stop missed. Stopped
-    /// by the test when it ends, however it ends.
+    /// Fixed (structure): how long the child of the stand-in build sleeps, past the last limit
+    /// and the wait for its end together: still running, it would be a child the stop missed,
+    /// never one that ended of itself. Stopped by the test when it ends, however it ends.
     #[cfg(unix)]
-    const STAND_IN_CHILD_SECONDS: u64 = 600;
+    const STAND_IN_CHILD_SECONDS: u64 = 120;
 
     /// Fixed (structure): the longest a test waits for the child of the stopped stand-in to be
-    /// gone: only the bound of a defect.
+    /// gone: only the bound of a defect, so that a defect fails the test before the child would
+    /// end of itself.
     #[cfg(unix)]
-    const STOPPED_CHILD_WAIT: Duration = Duration::from_secs(120);
+    const STOPPED_CHILD_WAIT: Duration = Duration::from_secs(60);
 
     /// A build that starts a process of its own and outlives its limit, run as the measure
     /// runs a timed build: it stays in the group of the tool (Ctrl-C reaches it), and stopping
@@ -731,7 +732,8 @@ mod tests {
             let group_file = directory.path().join("group");
             let child_file = directory.path().join("child");
             let child_part = directory.path().join("child.part");
-            let _child = test_support::StopsWhenDropped(vec![child_file.clone(), child_part]);
+            let mut child =
+                test_support::StopsWhenDropped(vec![child_file.clone(), child_part.clone()]);
             let options = crate::build_time::fixture::options(crate::build_time::Measure::Cold)?;
             let outcome = builder_in(&directory, &options, |builder| {
                 // A stand-in for Cargo: says its group, starts a child far longer than the limit,
@@ -756,7 +758,17 @@ mod tests {
                 "{outcome:?}"
             );
             let Ok(grandchild) = fs::read_to_string(&child_file) else {
-                // Stopped before it said its child: too slow a machine for this limit.
+                // Stopped before it said its child: too slow a machine for this limit. A child it
+                // started, stopped with it, is waited for until gone; then its number, maybe
+                // another's already, is not stopped.
+                let started = fs::read_to_string(&child_part).unwrap_or_default();
+                assert!(
+                    started.trim().is_empty()
+                        || test_support::waits_for_end(started.trim(), STOPPED_CHILD_WAIT),
+                    "the child of the stand-in ({}) still runs",
+                    started.trim()
+                );
+                child.disarm();
                 assert!(
                     limit < STAND_IN_LAST_LIMIT_SECONDS,
                     "the stand-in did not say its child within {limit} s"
@@ -773,6 +785,8 @@ mod tests {
                 test_support::waits_for_end(grandchild, STOPPED_CHILD_WAIT),
                 "the child of the stand-in ({grandchild}) still runs"
             );
+            // Gone: its number may already be another process's.
+            child.disarm();
             return Ok(());
         }
     }

@@ -1,12 +1,15 @@
 //! Running the external programs the tool relies on: Cargo, the compiler, git, and the
 //! tools of the system.
 
+use std::cell::Cell;
 use std::env;
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CStr, OsStr, OsString};
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, BufRead, BufReader, PipeWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -63,11 +66,28 @@ pub struct EndOfReading {
     /// read: what a program it left running writes then, until that program lets the stream
     /// go. Nothing: the reading ends as soon as what the command wrote is read.
     pub after_end: Duration,
+    /// The longest the mark of the end is waited for once written: only the bound of a defect,
+    /// a mark a system did not keep whole. Past it, the reading goes on as past the mark, and
+    /// says it ([`ReadErrors::mark_missed`]).
+    pub mark_wait: Duration,
+}
+
+/// What the reading of the error stream of a command gave ([`run_reading_errors`]).
+#[derive(Debug)]
+pub struct ReadErrors<T> {
+    /// What the reading gave.
+    pub read: T,
+    /// The status the command ended with.
+    pub status: ExitStatus,
+    /// When the mark of the end did not come within its bound, how long it was waited for:
+    /// what the command wrote last may be missing, which the caller says.
+    pub mark_missed: Option<Duration>,
 }
 
 /// Fixed (format): what opens the mark the tool writes on the error stream of a command once it
-/// saw it ended: a byte no text writes, then the name of the mark; a number drawn for each run
-/// follows, so that no program writes the same.
+/// saw it ended: the byte 0, which no text writes and which the search of the mark looks for,
+/// then the name of the mark; a number drawn for each run follows, so that no program writes
+/// the same.
 const END_MARK_HEAD: &[u8] = b"\0t3dd-seen-ended-";
 
 /// Fixed (format): what closes the mark of the end of a command, after its number.
@@ -75,7 +95,8 @@ const END_MARK_TAIL: &[u8] = b"\0";
 
 /// A mark of the end of a command no program writes: its head, a number of 128 bits drawn for
 /// this run by the hashing of the standard library, whose keys are random, and its tail. Far
-/// shorter than the least write a pipe keeps whole (`PIPE_BUF`, 512 bytes at least).
+/// shorter than the least write a pipe keeps whole on a POSIX system (`PIPE_BUF`, 512 bytes at
+/// least).
 fn end_mark() -> Vec<u8> {
     let draw = || RandomState::new().hash_one(std::process::id());
     let mut mark = END_MARK_HEAD.to_vec();
@@ -85,15 +106,17 @@ fn end_mark() -> Vec<u8> {
 }
 
 /// Runs `command` to its end, its standard input closed and its error stream given to `read` as
-/// it comes: what `read` gave, and the status the command ended with ([`run_with`]). The end of
-/// the command decides: a thread reads the pipe; the command is looked at every
-/// `end.look_every` while the stream says nothing. Once it is seen ended, the tool writes a mark
-/// on the stream, through a copy of its writing end it kept, and the stream is read up to that
-/// mark: everything the command wrote before its end comes before it in the pipe, and is given,
-/// however late the thread reads, whatever `end.after_end`. Past the mark, the stream is still
-/// read until its end, at most `end.after_end`: a program the command left running, which holds
-/// the stream, never holds the caller longer; the thread still held by such a program is left to
-/// it. A thread the system does not give, or a pipe it does not give, fails the call.
+/// it comes: what `read` gave, the status the command ended with ([`run_with`]), and whether the
+/// mark of its end came. The end of the command decides: a thread reads the pipe; the command
+/// is looked at every `end.look_every` while the stream says nothing. Once it is seen ended, the
+/// tool writes a mark on the stream, through a copy of its writing end it kept, and the stream
+/// is read up to that mark: everything the command wrote before its end comes before it in the
+/// pipe, and is given, however late the thread reads, whatever `end.after_end`. Past the mark,
+/// the stream is still read until its end, at most `end.after_end`: a program the command left
+/// running, which holds the stream, never holds the caller longer; the thread still held by such
+/// a program is left to it. A mark that does not come within `end.mark_wait` (a system that cut
+/// it among the writes of a program left running) is given up, and the result says it. A thread
+/// the system does not give, or a pipe it does not give, fails the call.
 ///
 /// The way of the standard library (`Child::wait_with_output`) reads a stream to its end, which
 /// a program left running holding it delays without bound; a bound alone, from the end of the
@@ -103,29 +126,44 @@ pub fn run_reading_errors<T>(
     command: &mut Command,
     end: EndOfReading,
     read: impl FnOnce(StreamReader<'_>) -> Result<T>,
-) -> Result<(T, ExitStatus)> {
+) -> Result<ReadErrors<T>> {
     run_reading_errors_through(command, end, |stream, _| stream, read)
 }
 
 /// [`run_reading_errors`], the thread reading what `wrap` makes of the reading end of the pipe
-/// once the child started: the reading end itself, but for a test that holds it back.
+/// once the child started, given the flag the reading raises once it wrote the mark: the reading
+/// end itself, but for a test that holds it back.
+///
+/// The command is given another stream once it started, or could not: it holds its copy of the
+/// writing end until then, and the stream would never end while it does, nor would the writing
+/// end be let go while the caller keeps the command.
 fn run_reading_errors_through<S: Read + Send + 'static, T>(
     command: &mut Command,
     end: EndOfReading,
-    wrap: impl FnOnce(io::PipeReader, &Child) -> S,
+    wrap: impl FnOnce(io::PipeReader, &Arc<AtomicBool>) -> S,
     read: impl FnOnce(StreamReader<'_>) -> Result<T>,
-) -> Result<(T, ExitStatus)> {
+) -> Result<ReadErrors<T>> {
     let (stream, writer) = io::pipe().map_err(Error::io("open", "a pipe for the error stream"))?;
     let kept = writer
         .try_clone()
         .map_err(Error::io("copy", "the writing end of the error stream"))?;
     command.stderr(writer);
-    run_with(command, |command, child| {
-        // The command holds its copy of the writing end until it is given another stream: the
-        // stream would never end while it holds it.
+    let missed = Cell::new(None);
+    let ran = run_with(command, |command, child| {
         command.stderr(Stdio::null());
-        let stream = wrap(stream, child);
-        read(StreamReader::reading(stream, kept, child, end)?)
+        let written = Arc::new(AtomicBool::new(false));
+        let stream = wrap(stream, &written);
+        read(StreamReader::reading(
+            stream, kept, written, child, end, &missed,
+        )?)
+    });
+    // A command that could not start still holds the writing end it was given.
+    command.stderr(Stdio::null());
+    let (read, status) = ran?;
+    Ok(ReadErrors {
+        read,
+        status,
+        mark_missed: missed.get(),
     })
 }
 
@@ -169,8 +207,9 @@ enum Passed {
 enum Reading {
     /// The command was not seen ended yet.
     Running,
-    /// The command was seen ended and its mark written: the stream is read up to it.
-    ToTheMark,
+    /// The command was seen ended and its mark written at that instant: the stream is read up
+    /// to it, at most `mark_wait` from it.
+    ToTheMark(Instant),
     /// The mark was read at that instant: what a program left running writes is still read,
     /// at most `after_end` from it.
     PastTheMark(Instant),
@@ -190,29 +229,37 @@ pub struct StreamReader<'c> {
     given: usize,
     /// The child: looked at, never waited for here.
     child: &'c mut Child,
-    /// How the child is looked at, and how long the stream is read past the mark.
+    /// How the child is looked at, and how long the stream is read to and past the mark.
     end: EndOfReading,
     /// The copy of the writing end of the stream the tool kept, and the mark it writes there
     /// once it sees the child ended; given up then.
     marker: Option<(PipeWriter, Vec<u8>)>,
+    /// Raised before the mark is written: the thread looks for it only from then on.
+    written: Arc<AtomicBool>,
     /// Where the reading is.
     reading: Reading,
+    /// How long the mark was waited for, when it did not come within `mark_wait`.
+    missed: &'c Cell<Option<Duration>>,
 }
 
 impl<'c> StreamReader<'c> {
     /// The reading of `stream`, the error stream of `child`, by a thread of its own, the tool
-    /// holding `kept`, a copy of its writing end. A thread the system does not give fails it.
+    /// holding `kept`, a copy of its writing end, and raising `written` before it writes the
+    /// mark; `missed` says a mark that did not come. A thread the system does not give fails it.
     fn reading(
         stream: impl Read + Send + 'static,
         kept: PipeWriter,
+        written: Arc<AtomicBool>,
         child: &'c mut Child,
         end: EndOfReading,
+        missed: &'c Cell<Option<Duration>>,
     ) -> Result<Self> {
         let mark = end_mark();
         let (sender, pieces) = mpsc::channel();
         let searched = mark.clone();
+        let searching = Arc::clone(&written);
         std::thread::Builder::new()
-            .spawn(move || pass_pieces(stream, &searched, &sender))
+            .spawn(move || pass_pieces(stream, &searched, &searching, &sender))
             .map_err(|error| Error::Failed {
                 message: format!("the system gives no thread to read the error stream: {error}"),
             })?;
@@ -223,20 +270,26 @@ impl<'c> StreamReader<'c> {
             child,
             end,
             marker: Some((kept, mark)),
+            written,
             reading: Reading::Running,
+            missed,
         })
     }
 
-    /// Writes the mark of the end on the stream and gives up the writing end the tool kept: the
-    /// stream is then read up to the mark. A mark that cannot be written (the thread no longer
-    /// reads) leaves the reading past it at once, bounded by `after_end`.
+    /// Raises the flag the thread reads, writes the mark of the end on the stream and gives up
+    /// the writing end the tool kept: the stream is then read up to the mark. A mark that cannot
+    /// be written (the thread no longer reads) leaves the reading past it at once, bounded by
+    /// `after_end`.
     fn mark_the_end(&mut self) {
+        // Raised before the write: whatever the thread reads after it may hold the mark, nothing
+        // it read before does.
+        self.written.store(true, Ordering::SeqCst);
         let written = self
             .marker
             .take()
             .is_some_and(|(mut kept, mark)| kept.write_all(&mark).is_ok());
         self.reading = if written {
-            Reading::ToTheMark
+            Reading::ToTheMark(Instant::now())
         } else {
             Reading::PastTheMark(Instant::now())
         };
@@ -246,7 +299,7 @@ impl<'c> StreamReader<'c> {
     /// `after_end` ago and every piece the thread passed on was given.
     fn next_piece(&mut self) -> io::Result<Option<Vec<u8>>> {
         loop {
-            // How long the thread is waited for; `None`: whatever it takes.
+            // How long the thread is waited for.
             let wait = match self.reading {
                 Reading::Closed(closed) => {
                     // What the thread read before the close, and nothing after: a program that
@@ -263,13 +316,20 @@ impl<'c> StreamReader<'c> {
                     }
                     // Not seen ended yet: looked at again after a short step, while the stream
                     // says nothing.
-                    Some(self.end.look_every)
+                    self.end.look_every
                 }
                 // Everything the command wrote comes before the mark: waited for whatever it
-                // takes the thread to read, which ends when the stream does.
-                Reading::ToTheMark => None,
+                // takes the thread to read it, but for a mark a system did not keep whole.
+                Reading::ToTheMark(at) => match self.end.mark_wait.checked_sub(at.elapsed()) {
+                    Some(left) if !left.is_zero() => left,
+                    _ => {
+                        self.missed.set(Some(at.elapsed()));
+                        self.reading = Reading::PastTheMark(Instant::now());
+                        continue;
+                    }
+                },
                 Reading::PastTheMark(at) => match self.end.after_end.checked_sub(at.elapsed()) {
-                    Some(left) if !left.is_zero() => Some(left),
+                    Some(left) if !left.is_zero() => left,
                     // Past the mark long enough: what still holds the stream is not the command.
                     // What the thread read already is given first, then the reading ends.
                     _ => {
@@ -278,17 +338,11 @@ impl<'c> StreamReader<'c> {
                     }
                 },
             };
-            let passed = match wait {
-                Some(wait) => match self.pieces.recv_timeout(wait) {
-                    Err(RecvTimeoutError::Timeout) => continue,
-                    received => received.ok(),
-                },
-                None => self.pieces.recv().ok(),
-            };
-            match passed {
-                Some((_, Passed::Piece(piece))) => return Ok(Some(piece)),
-                Some((_, Passed::Mark)) => self.reading = Reading::PastTheMark(Instant::now()),
-                None => return Ok(None),
+            match self.pieces.recv_timeout(wait) {
+                Ok((_, Passed::Piece(piece))) => return Ok(Some(piece)),
+                Ok((_, Passed::Mark)) => self.reading = Reading::PastTheMark(Instant::now()),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Ok(None),
             }
         }
     }
@@ -326,20 +380,57 @@ impl BufRead for StreamReader<'_> {
     }
 }
 
+/// What the search of the mark makes of a piece read: the text before the mark and, when the
+/// mark is there whole, where what follows it starts; otherwise, where the end that could start
+/// the mark starts, held back for the next piece.
+enum Split {
+    Mark { text_end: usize, after: usize },
+    NoMark { held_from: usize },
+}
+
+/// Where the mark is in `bytes`, or what of their end could start it.
+fn split_at_mark(bytes: &[u8], mark: &[u8]) -> Split {
+    match find_mark(bytes, mark) {
+        Some(at) => Split::Mark {
+            text_end: at,
+            after: at + mark.len(),
+        },
+        None => Split::NoMark {
+            held_from: bytes.len() - mark_start_at_end(bytes, mark),
+        },
+    }
+}
+
 /// Reads `stream` to its end, each piece the system gives passed to `sender`, and `mark`, the
-/// first time it comes, passed as the mark, never as text; stops early when no one reads any
-/// more. A read the system interrupts is read again; any other error of the stream ends it as
-/// its end would.
+/// first time it comes once `written` is raised, passed as the mark, never as text; stops early
+/// when no one reads any more. A read the system interrupts is read again; any other error of
+/// the stream ends it as its end would.
 ///
-/// Until the mark, the end of what was read that could start it is held back for the next
-/// piece; with a mark that opens with a byte no text writes, that is nothing, almost always.
-/// Each byte is copied once, and searched for the first byte of the mark alone but where it is.
-fn pass_pieces(stream: impl Read, mark: &[u8], sender: &Sender<(Instant, Passed)>) {
+/// Before `written` is raised, nothing read can hold the mark: each piece is passed as it is,
+/// unsearched. From then on, until the mark, the end of a piece that could start it is held back
+/// and passed as a piece of its own when the next one shows it is text; only the joint, that end
+/// and the first bytes of the next piece, is put together, and the search looks for the byte 0
+/// the mark opens with by the search of the standard library (`CStr::from_bytes_until_nul`, a
+/// `memchr`), then compares the mark there.
+fn pass_pieces(
+    stream: impl Read,
+    mark: &[u8],
+    written: &AtomicBool,
+    sender: &Sender<(Instant, Passed)>,
+) {
     let mut stream = BufReader::new(stream);
-    // A start of the mark the last piece ended on, while the mark is still awaited.
+    // An end of the last piece that could start the mark, while it is still awaited.
     let mut held: Vec<u8> = Vec::new();
+    let mut searching = false;
     let mut marked = false;
     let pass = |passed: Passed| sender.send((Instant::now(), passed)).is_ok();
+    // Passes the text, then, when the mark was found, the mark and what follows it.
+    let pass_split = |text: &[u8], after: Option<&[u8]>| -> bool {
+        (text.is_empty() || pass(Passed::Piece(text.to_vec())))
+            && after.is_none_or(|after| {
+                pass(Passed::Mark) && (after.is_empty() || pass(Passed::Piece(after.to_vec())))
+            })
+    };
     loop {
         let read = match stream.fill_buf() {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -353,67 +444,93 @@ fn pass_pieces(stream: impl Read, mark: &[u8], sender: &Sender<(Instant, Passed)
             Ok(read) => read,
         };
         let length = read.len();
-        let (text, after_mark) = if marked {
-            (read.to_vec(), None)
+        // Read after the read returned: a piece that holds the mark was read after it was raised.
+        searching = searching || written.load(Ordering::SeqCst);
+        let going_on = if marked || !searching {
+            pass(Passed::Piece(read.to_vec()))
         } else {
-            // What is searched: what was held, then what was read.
-            let joined: Vec<u8>;
-            let searched: &[u8] = if held.is_empty() {
-                read
-            } else {
-                held.extend_from_slice(read);
-                joined = std::mem::take(&mut held);
-                &joined
-            };
-            match find_mark(searched, mark) {
-                Some(at) => (
-                    searched[..at].to_vec(),
-                    Some(searched[at + mark.len()..].to_vec()),
-                ),
-                None => {
-                    let cut = searched.len() - mark_start_at_end(searched, mark);
-                    held = searched[cut..].to_vec();
-                    (searched[..cut].to_vec(), None)
+            let mut from = 0;
+            let mut going_on = true;
+            if !held.is_empty() {
+                // The joint: a mark that starts in what was held ends in the first bytes read.
+                let joint_end = read.len().min(mark.len() - 1);
+                let mut joint = std::mem::take(&mut held);
+                let held_length = joint.len();
+                joint.extend_from_slice(&read[..joint_end]);
+                match split_at_mark(&joint, mark) {
+                    Split::Mark { text_end, after } if text_end < held_length => {
+                        going_on = pass_split(&joint[..text_end], Some(&joint[after..]))
+                            && pass_split(&read[joint_end..], None);
+                        marked = true;
+                        from = length;
+                    }
+                    // A short read: the joint is all that was read.
+                    Split::NoMark { held_from } if joint_end == read.len() => {
+                        going_on = pass_split(&joint[..held_from], None);
+                        held = joint[held_from..].to_vec();
+                        from = length;
+                    }
+                    // What was held is text: passed as a piece of its own.
+                    _ => going_on = pass_split(&joint[..held_length], None),
                 }
             }
+            if going_on && from < length {
+                let rest = &read[from..];
+                going_on = match split_at_mark(rest, mark) {
+                    Split::Mark { text_end, after } => {
+                        marked = true;
+                        pass_split(&rest[..text_end], Some(&rest[after..]))
+                    }
+                    Split::NoMark { held_from } => {
+                        held = rest[held_from..].to_vec();
+                        pass_split(&rest[..held_from], None)
+                    }
+                };
+            }
+            going_on
         };
         stream.consume(length);
-        if !text.is_empty() && !pass(Passed::Piece(text)) {
+        if !going_on {
             return;
-        }
-        if let Some(after) = after_mark {
-            if !pass(Passed::Mark) {
-                return;
-            }
-            marked = true;
-            if !after.is_empty() && !pass(Passed::Piece(after)) {
-                return;
-            }
         }
     }
 }
 
-/// Where `mark` starts in `bytes`, if it is there whole: looked for only where its first byte is.
-fn find_mark(bytes: &[u8], mark: &[u8]) -> Option<usize> {
-    let first = *mark.first()?;
-    bytes
-        .iter()
-        .enumerate()
-        .filter(|&(_, &byte)| byte == first)
-        .map(|(at, _)| at)
-        .find(|&at| bytes[at..].starts_with(mark))
+/// Where the byte 0 first is in `bytes`, by the search of the standard library.
+fn first_nul(bytes: &[u8]) -> Option<usize> {
+    CStr::from_bytes_until_nul(bytes)
+        .ok()
+        .map(CStr::count_bytes)
 }
 
-/// How many bytes at the end of `bytes` could start `mark`: the longest end of `bytes` that is a
-/// start of `mark`, shorter than the mark; looked for only where the first byte of the mark is.
+/// Where `mark`, which opens with the byte 0, starts in `bytes`, if it is there whole: looked for
+/// only where a byte 0 is.
+fn find_mark(bytes: &[u8], mark: &[u8]) -> Option<usize> {
+    let mut from = 0;
+    while let Some(found) = bytes.get(from..).and_then(first_nul) {
+        let at = from + found;
+        if bytes[at..].starts_with(mark) {
+            return Some(at);
+        }
+        from = at + 1;
+    }
+    None
+}
+
+/// How many bytes at the end of `bytes` could start `mark`, which opens with the byte 0: the
+/// longest end of `bytes` that is a start of `mark`, shorter than the mark; looked for only
+/// where a byte 0 is, among the last bytes.
 fn mark_start_at_end(bytes: &[u8], mark: &[u8]) -> usize {
-    let Some(&first) = mark.first() else {
-        return 0;
-    };
-    let from = bytes.len().saturating_sub(mark.len().saturating_sub(1));
-    (from..bytes.len())
-        .find(|&at| bytes[at] == first && mark.starts_with(&bytes[at..]))
-        .map_or(0, |at| bytes.len() - at)
+    let tail_from = bytes.len().saturating_sub(mark.len().saturating_sub(1));
+    let mut from = tail_from;
+    while let Some(found) = bytes.get(from..).and_then(first_nul) {
+        let at = from + found;
+        if mark.starts_with(&bytes[at..]) {
+            return bytes.len() - at;
+        }
+        from = at + 1;
+    }
+    0
 }
 
 /// What the commands that run on the machine of a bench read of it: whether a variable is set
@@ -614,28 +731,28 @@ mod tests {
         Ok(())
     }
 
-    /// A stream given one byte at a time: the mark of the end, cut at every byte, is still
-    /// read whole, and nothing of the text around it is lost or held.
-    struct ByteByByte<'b>(&'b [u8]);
+    /// A stream given in pieces of `size` bytes at most: the mark of the end, cut anywhere, is
+    /// still read whole, and nothing of the text around it is lost or held.
+    struct InPieces<'b> {
+        left: &'b [u8],
+        size: usize,
+    }
 
-    impl Read for ByteByByte<'_> {
+    impl Read for InPieces<'_> {
         fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-            match (self.0.split_first(), into.first_mut()) {
-                (Some((&byte, rest)), Some(first)) => {
-                    *first = byte;
-                    self.0 = rest;
-                    Ok(1)
-                }
-                _ => Ok(0),
-            }
+            let count = self.size.min(into.len()).min(self.left.len());
+            let (piece, rest) = self.left.split_at(count);
+            into[..count].copy_from_slice(piece);
+            self.left = rest;
+            Ok(count)
         }
     }
 
-    /// What the thread passes on of `stream`, `mark` searched: the text before the mark, whether
-    /// it was read, and the text after.
-    fn passed_of(stream: impl Read, mark: &[u8]) -> (Vec<u8>, bool, Vec<u8>) {
+    /// What the thread passes on of `stream`, `mark` searched once `written` is raised: the text
+    /// before the mark, whether it was read, and the text after.
+    fn passed_of(stream: impl Read, mark: &[u8], written: bool) -> (Vec<u8>, bool, Vec<u8>) {
         let (sender, pieces) = mpsc::channel();
-        pass_pieces(stream, mark, &sender);
+        pass_pieces(stream, mark, &AtomicBool::new(written), &sender);
         drop(sender);
         let (mut before, mut marked, mut after) = (Vec::new(), false, Vec::new());
         for (_, passed) in pieces {
@@ -648,94 +765,153 @@ mod tests {
         (before, marked, after)
     }
 
-    /// The mark is found whatever the pieces it comes in, given as the mark and never as text;
-    /// a start of the mark the stream ends on is text; a second mark is text.
+    /// The mark is found whatever the pieces it comes in, given as the mark and never as text,
+    /// with a byte 0 of text before it and starts of it in the text; a start of the mark the
+    /// stream ends on is text; a second mark is text; before the flag of the mark written,
+    /// nothing is searched.
     #[test]
     fn the_mark_of_the_end_is_found_in_any_pieces() {
         let mark = end_mark();
-        let mut stream = b"one\ntwo".to_vec();
+        let mut before = b"one\0two".to_vec();
+        before.extend_from_slice(&mark[..mark.len() / 2]);
+        before.extend_from_slice(b"\nthree");
+        let mut stream = before.clone();
         stream.extend_from_slice(&mark);
         stream.extend_from_slice(b"left running\n");
         stream.extend_from_slice(&mark);
         let mut second = b"left running\n".to_vec();
         second.extend_from_slice(&mark);
-        for given in [
-            passed_of(stream.as_slice(), &mark),
-            passed_of(ByteByByte(&stream), &mark),
-        ] {
-            assert_eq!(given, (b"one\ntwo".to_vec(), true, second.clone()));
+        let sizes = [
+            1,
+            2,
+            3,
+            mark.len() - 1,
+            mark.len(),
+            mark.len() + 1,
+            stream.len(),
+        ];
+        for size in sizes {
+            let given = passed_of(
+                InPieces {
+                    left: &stream,
+                    size,
+                },
+                &mark,
+                true,
+            );
+            assert_eq!(given, (before.clone(), true, second.clone()), "{size}");
         }
         let mut cut = b"one\n".to_vec();
         cut.extend_from_slice(&mark[..mark.len() / 2]);
-        assert_eq!(passed_of(ByteByByte(&cut), &mark), (cut, false, Vec::new()));
+        for size in sizes {
+            let given = passed_of(InPieces { left: &cut, size }, &mark, true);
+            assert_eq!(given, (cut.clone(), false, Vec::new()), "{size}");
+        }
+        assert_eq!(
+            passed_of(stream.as_slice(), &mark, false),
+            (stream.clone(), false, Vec::new())
+        );
         assert_ne!(end_mark(), mark, "a mark is drawn for each run");
     }
 
-    /// A stream whose first read waits until the command is gone: seen ended and collected by
-    /// the reading, which wrote its mark. The thread that reads it reads nothing before the end.
+    /// A stream whose first read waits until the reading raised the flag of the mark written,
+    /// once it saw the command ended: the thread that reads it reads nothing before the end.
     #[cfg(unix)]
     struct ReadAfterTheEnd {
         stream: io::PipeReader,
-        command: String,
-        /// Whether the first read came after the end; unset before it.
-        after_the_end: std::sync::Arc<std::sync::OnceLock<bool>>,
+        written: Arc<AtomicBool>,
+        /// Whether the first read came after the mark was written; unset before it.
+        after_the_end: Arc<std::sync::OnceLock<bool>>,
     }
 
     #[cfg(unix)]
     impl Read for ReadAfterTheEnd {
         fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
             self.after_the_end.get_or_init(|| {
-                crate::test_support::waits_for_end(&self.command, COMMAND_END_WAIT)
+                let started = Instant::now();
+                while !self.written.load(Ordering::SeqCst) {
+                    if started.elapsed() >= DEFECT_WAIT {
+                        return false;
+                    }
+                    std::thread::sleep(FLAG_LOOK_EVERY);
+                }
+                true
             });
             self.stream.read(into)
         }
     }
 
-    /// Fixed (structure): the longest a test waits for the command it runs to be gone: only the
-    /// bound of a defect.
+    /// Fixed (structure): the longest a test of the reading waits for what it waits for: only
+    /// the bound of a defect, far below the sleep of the program a command leaves running, so
+    /// that a defect fails the test long before that program ends.
     #[cfg(unix)]
-    const COMMAND_END_WAIT: Duration = Duration::from_secs(60);
+    const DEFECT_WAIT: Duration = Duration::from_secs(30);
+
+    /// Fixed (structure): how long a test waits between two looks at the flag of the mark.
+    #[cfg(unix)]
+    const FLAG_LOOK_EVERY: Duration = Duration::from_millis(1);
+
+    /// Fixed (structure): how long the program a command of the tests leaves running sleeps, past
+    /// every bound of the tests: still running, it holds the stream; stopped by the test at its
+    /// end, however it ends.
+    #[cfg(unix)]
+    const LEFT_RUNNING_SECONDS: u64 = 120;
+
+    /// A command of the tests that writes `text` on its error stream, then leaves running a
+    /// program that holds it, whose number goes to `left_running`.
+    #[cfg(unix)]
+    fn writes_and_leaves_running(text: &str, left_running: &Path) -> Command {
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg(format!(
+                "printf '{text}' >&2; sleep {LEFT_RUNNING_SECONDS} & echo $! > \"$1\""
+            ))
+            .arg("writes")
+            .arg(left_running);
+        command
+    }
 
     /// What a command wrote before its end is given, however late the thread reads it, with no
     /// grace after the end, and a program it left running holding its stream: the reading reads
-    /// up to the mark, then ends at once. The thread is held, by its stream, until the command
-    /// was seen ended: a condition, not a duration, so that the test proves the worst order of a
+    /// up to the mark, then ends at once. The thread is held, by its stream, until the reading
+    /// wrote the mark: a flag, not a duration, so that the test proves the worst order of a
     /// loaded machine on any machine.
     #[cfg(unix)]
     #[test]
     fn what_a_command_wrote_is_given_however_late_its_stream_is_read() -> Result<()> {
         let directory = crate::test_support::TemporaryDirectory::create("late-reading")?;
         let left_running = directory.path().join("left-running");
-        let _left_running = crate::test_support::StopsWhenDropped(vec![left_running.clone()]);
-        let mut command = Command::new("sh");
-        command
-            .arg("-c")
-            .arg("printf 'one\\ntwo\\n' >&2; sleep 600 & echo $! > \"$1\"")
-            .arg("writes")
-            .arg(&left_running);
-        let after_the_end = std::sync::Arc::new(std::sync::OnceLock::new());
+        let mut guard = crate::test_support::StopsWhenDropped(vec![left_running.clone()]);
+        let mut command = writes_and_leaves_running("one\\ntwo\\n", &left_running);
+        let after_the_end = Arc::new(std::sync::OnceLock::new());
         let end = EndOfReading {
-            look_every: Duration::from_millis(1),
+            look_every: FLAG_LOOK_EVERY,
             after_end: Duration::ZERO,
+            mark_wait: DEFECT_WAIT,
         };
-        let (text, status) = run_reading_errors_through(
-            &mut command,
-            end,
-            |stream, child| ReadAfterTheEnd {
-                stream,
-                command: child.id().to_string(),
-                after_the_end: std::sync::Arc::clone(&after_the_end),
-            },
-            |mut reader| {
-                let mut text = String::new();
-                reader
-                    .read_to_string(&mut text)
-                    .map_err(Error::io("read", "the error stream"))?;
-                Ok(text)
-            },
-        )?;
-        assert!(status.success());
-        assert_eq!(text, "one\ntwo\n");
+        let first = Arc::clone(&after_the_end);
+        let ran = crate::test_support::within(DEFECT_WAIT, &mut guard, || {
+            run_reading_errors_through(
+                &mut command,
+                end,
+                |stream, written| ReadAfterTheEnd {
+                    stream,
+                    written: Arc::clone(written),
+                    after_the_end: first,
+                },
+                |mut reader| {
+                    let mut text = String::new();
+                    reader
+                        .read_to_string(&mut text)
+                        .map_err(Error::io("read", "the error stream"))?;
+                    Ok(text)
+                },
+            )
+        })?;
+        assert!(ran.status.success());
+        assert_eq!(ran.read, "one\ntwo\n");
+        assert_eq!(ran.mark_missed, None);
         let first = after_the_end.get().copied();
         assert_eq!(first, Some(true), "the stream was read only after the end");
         assert!(
@@ -743,6 +919,65 @@ mod tests {
                 .is_ok_and(|number| crate::test_support::process_exists(number.trim())),
             "the program left running still holds the stream"
         );
+        Ok(())
+    }
+
+    /// A stream whose bytes 0 are left out: the mark never comes whole, as on a system that cut
+    /// it among the writes of a program left running.
+    #[cfg(unix)]
+    struct WithoutNul(io::PipeReader);
+
+    #[cfg(unix)]
+    impl Read for WithoutNul {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            loop {
+                let count = self.0.read(into)?;
+                let mut kept = 0;
+                for at in 0..count {
+                    if into[at] != 0 {
+                        into[kept] = into[at];
+                        kept += 1;
+                    }
+                }
+                // A read of nothing but bytes 0 is not the end of the stream.
+                if kept > 0 || count == 0 {
+                    return Ok(kept);
+                }
+            }
+        }
+    }
+
+    /// A mark that does not come is waited for at most its bound: what the command wrote is
+    /// still given, the reading goes on past it as past the mark, and the result says it.
+    #[cfg(unix)]
+    #[test]
+    fn a_mark_that_does_not_come_is_given_up_and_said() -> Result<()> {
+        let directory = crate::test_support::TemporaryDirectory::create("mark-missed")?;
+        let left_running = directory.path().join("left-running");
+        let mut guard = crate::test_support::StopsWhenDropped(vec![left_running.clone()]);
+        let mut command = writes_and_leaves_running("one\\n", &left_running);
+        let end = EndOfReading {
+            look_every: FLAG_LOOK_EVERY,
+            after_end: Duration::ZERO,
+            mark_wait: FLAG_LOOK_EVERY,
+        };
+        let ran = crate::test_support::within(DEFECT_WAIT, &mut guard, || {
+            run_reading_errors_through(
+                &mut command,
+                end,
+                |stream, _| WithoutNul(stream),
+                |mut reader| {
+                    let mut text = String::new();
+                    reader
+                        .read_to_string(&mut text)
+                        .map_err(Error::io("read", "the error stream"))?;
+                    Ok(text)
+                },
+            )
+        })?;
+        assert!(ran.status.success());
+        assert!(ran.read.starts_with("one\n"), "{}", ran.read);
+        assert!(ran.mark_missed.is_some(), "{:?}", ran.mark_missed);
         Ok(())
     }
 
