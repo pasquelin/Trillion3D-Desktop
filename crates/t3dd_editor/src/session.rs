@@ -413,6 +413,8 @@ pub(crate) struct Kept {
     pub(crate) files_tile: f64,
     /// The collections made, by their names, which the engine does not keep yet.
     pub(crate) collections: Vec<String>,
+    /// The values of the fields of the panels that carry no setting of the engine.
+    pub(crate) fields: crate::panels::FieldValues,
 }
 
 /// The panels open at the opening, by [`PanelId::index`]: the palette, the tree, the properties
@@ -469,6 +471,7 @@ impl Editor {
                 files_grid: false,
                 files_tile: 0.0,
                 collections: Vec::new(),
+                fields: crate::panels::FieldValues::opening(),
             },
             camera: Camera::start(),
             history: History::new(depth),

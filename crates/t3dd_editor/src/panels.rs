@@ -30,6 +30,295 @@ use t3dd_controls::widgets::{
     TileSpec, ToolHost, TreeSpec,
 };
 
+/// What a library keeps: the kind it looks at, or, for the welcome, its recent documents in front;
+/// and the template chosen, by its rank among those of its kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LibraryChoice {
+    pub(crate) kind: usize,
+    pub(crate) recent: bool,
+    pub(crate) template: Option<usize>,
+}
+
+impl LibraryChoice {
+    /// What the library of `view` looks at.
+    pub(crate) fn of(view: &crate::ui::LibraryView) -> Self {
+        Self {
+            kind: view.kind,
+            recent: view.recent,
+            template: view.template,
+        }
+    }
+
+    /// Whether `view` shows it; else it is given to it (its tile chosen found again at its next
+    /// event). Whether it changed.
+    pub(crate) fn show_in(self, view: &mut crate::ui::LibraryView) -> bool {
+        if Self::of(view) == self {
+            return false;
+        }
+        (view.kind, view.recent, view.template) = (self.kind, self.recent, self.template);
+        view.tiles.chosen = self.template;
+        true
+    }
+}
+
+/// The values the fields of the panels keep that carry no setting of the engine (data of example
+/// until the engine has them): the lists, the fields of a file, the model of the generation, the
+/// category of the palette, the libraries, the fields of the forms validated, the axes held by
+/// entity. What the editor keeps (docs/design/editeur.md, amendment 16, point 1, lines 9 to 14),
+/// written by `editor.field.set` alone; the panels show a copy.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FieldValues {
+    pub(crate) lists: [usize; LISTS],
+    pub(crate) assets: [Option<usize>; crate::sample_data::ASSET_FIELDS],
+    pub(crate) model: usize,
+    pub(crate) palette: Option<usize>,
+    /// By [`library_rank`]: the band's, the welcome's.
+    pub(crate) libraries: [LibraryChoice; LIBRARY_PLACES],
+    /// The words of each field of a form validated: its form, its field, its words.
+    pub(crate) forms: Vec<(u8, usize, String)>,
+    pub(crate) held_axes: Vec<(t3dd_ecs::EntityHandle, [bool; crate::numbers::AXES])>,
+}
+
+/// Fixed (structure): the places a library is shown at.
+pub(crate) const LIBRARY_PLACES: usize = 2;
+
+/// The rank of `place` among the places of a library, and its name in a field.
+pub(crate) fn library_rank(place: LibraryPlace) -> (usize, &'static str) {
+    match place {
+        LibraryPlace::Band => (0, "band"),
+        LibraryPlace::Start => (1, "welcome"),
+    }
+}
+
+/// Why a value is refused for a field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FieldRefusal {
+    /// No field has the name given (or it carries a setting of the engine: written by its own
+    /// name).
+    Unknown,
+    /// The value does not fit the field.
+    Unfit,
+    /// An axis held is named for no entity.
+    NoEntity,
+}
+
+/// Fixed (format): the word of a field that holds nothing chosen.
+pub(crate) const NONE_WORD: &str = "none";
+/// Fixed (format): the word of the recent documents in front of the welcome's library, and of all
+/// the categories of the palette shown.
+pub(crate) const RECENT_WORD: &str = "recent";
+pub(crate) const ALL_WORD: &str = "all";
+
+impl FieldValues {
+    /// The values at the opening: the first of each list, no file, the first model, every
+    /// category, the band's library on its first kind, the welcome's on the scenes, no form
+    /// written, no axis held.
+    pub(crate) fn opening() -> Self {
+        let welcome = crate::ui::LibraryView::scenes();
+        Self {
+            lists: [0; LISTS],
+            assets: [None; crate::sample_data::ASSET_FIELDS],
+            model: 0,
+            palette: None,
+            libraries: [
+                LibraryChoice::of(&crate::ui::LibraryView::default()),
+                LibraryChoice::of(&welcome),
+            ],
+            forms: Vec::new(),
+            held_axes: Vec::new(),
+        }
+    }
+
+    /// Gives the field named `field` the value `words` (`editor.field.set`), `entity` for an axis
+    /// held: `list.<name>` (a rank), `asset.<rank>` (a rank, or `none`), `model` (a rank),
+    /// `palette.category` (a rank, or `all`), `library.<band|welcome>.kind` (a rank, or `recent`
+    /// for the welcome), `library.<band|welcome>.template` (a rank, or `none`),
+    /// `form.<form>.<field>` (`true`, a number, a text, `#rrggbb`, or two numbers for a span),
+    /// `axis_held.<axis>` (`true` or `false`).
+    pub(crate) fn set(
+        &mut self,
+        field: &str,
+        words: &str,
+        entity: Option<t3dd_ecs::EntityHandle>,
+    ) -> Result<(), FieldRefusal> {
+        let rank = |most: usize| {
+            words
+                .parse::<usize>()
+                .ok()
+                .filter(|rank| *rank < most)
+                .ok_or(FieldRefusal::Unfit)
+        };
+        let rank_or = |word: &str, most: usize| {
+            if words == word {
+                Ok(None)
+            } else {
+                rank(most).map(Some)
+            }
+        };
+        let (head, rest) = field.split_once('.').unwrap_or((field, ""));
+        match head {
+            "list" => {
+                let place = list_named(rest).filter(|place| list_setting(*place).is_none());
+                let place = place.ok_or(FieldRefusal::Unknown)?;
+                let count = kept_choices(place, Language::English, &self.lists).1;
+                let line = rank(count)?;
+                // Another family: its operations, the first chosen.
+                if place == LIST_GEN_FAMILY && self.lists[usize::from(place)] != line {
+                    self.lists[usize::from(LIST_GEN_OPERATION)] = 0;
+                }
+                self.lists[usize::from(place)] = line;
+            }
+            "asset" => {
+                let place: usize = rest.parse().map_err(|_| FieldRefusal::Unknown)?;
+                let files = crate::sample_data::ASSET_FILES
+                    .get(place)
+                    .ok_or(FieldRefusal::Unknown)?;
+                self.assets[place] = rank_or(NONE_WORD, files.len())?;
+            }
+            "model" if rest.is_empty() => self.model = rank(SampleModels.count())?,
+            "palette" if rest == "category" => {
+                self.palette = rank_or(ALL_WORD, PALETTE_CATEGORIES)?;
+            }
+            "library" => {
+                let (place, what) = rest.split_once('.').ok_or(FieldRefusal::Unknown)?;
+                let welcome = match place {
+                    "band" => false,
+                    "welcome" => true,
+                    _ => return Err(FieldRefusal::Unknown),
+                };
+                let choice = &mut self.libraries[usize::from(welcome)];
+                match what {
+                    "kind" if welcome && words == RECENT_WORD => {
+                        (choice.recent, choice.template) = (true, None);
+                    }
+                    "kind" => {
+                        let kind = rank(LIBRARY_KIND_COUNT)?;
+                        *choice = LibraryChoice {
+                            kind,
+                            recent: false,
+                            template: None,
+                        };
+                    }
+                    "template" => {
+                        let count = library_templates(choice.kind, "", Language::English).1;
+                        choice.template = rank_or(NONE_WORD, count)?;
+                    }
+                    _ => return Err(FieldRefusal::Unknown),
+                }
+            }
+            "form" => {
+                let (form, index) = rest.split_once('.').ok_or(FieldRefusal::Unknown)?;
+                let form: u8 = form.parse().map_err(|_| FieldRefusal::Unknown)?;
+                let index: usize = index.parse().map_err(|_| FieldRefusal::Unknown)?;
+                let (fields, count) = form_fields(form, Language::English);
+                let kind = fields[..count]
+                    .get(index)
+                    .map(|field| field.kind)
+                    .ok_or(FieldRefusal::Unknown)?;
+                if form_value(kind, words).is_none() {
+                    return Err(FieldRefusal::Unfit);
+                }
+                match self
+                    .forms
+                    .iter_mut()
+                    .find(|(at, field, _)| (*at, *field) == (form, index))
+                {
+                    Some((_, _, kept)) => words.clone_into(kept),
+                    None => self.forms.push((form, index, words.to_owned())),
+                }
+            }
+            "axis_held" => {
+                let axis: usize = rest.parse().map_err(|_| FieldRefusal::Unknown)?;
+                if axis >= crate::numbers::AXES {
+                    return Err(FieldRefusal::Unknown);
+                }
+                let held = words.parse::<bool>().map_err(|_| FieldRefusal::Unfit)?;
+                let entity = entity.ok_or(FieldRefusal::NoEntity)?;
+                let kept = &mut self.held_axes;
+                let place = kept
+                    .iter()
+                    .position(|(known, _)| *known == entity)
+                    .unwrap_or_else(|| {
+                        kept.push((entity, [false; crate::numbers::AXES]));
+                        kept.len() - 1
+                    });
+                kept[place].1[axis] = held;
+            }
+            _ => return Err(FieldRefusal::Unknown),
+        }
+        Ok(())
+    }
+}
+
+/// The value of a field of a form of `kind` the words `words` write, as `editor.field.set` reads
+/// them: `true` or `false`, a number, a text, a colour `#rrggbb`, a span as two numbers apart.
+/// None for words that write no value of that kind.
+pub(crate) fn form_value(
+    kind: t3dd_controls::widgets::FormKind,
+    words: &str,
+) -> Option<FormValue<'_>> {
+    use t3dd_controls::widgets::FormKind;
+    let number = |words: &str| {
+        words
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+    };
+    Some(match kind {
+        FormKind::Switch => FormValue::On(words.parse().ok()?),
+        FormKind::Number(_) => FormValue::Number(number(words)?),
+        FormKind::Text(..) => FormValue::Text(words),
+        FormKind::Colour => {
+            let hex = words
+                .strip_prefix('#')
+                .filter(|hex| hex.len() == HEX_DIGITS)?;
+            FormValue::Colour(t3dd_controls::canvas::rgb_word(
+                u32::from_str_radix(hex, HEX_BASE).ok()?,
+            ))
+        }
+        FormKind::Span(..) => {
+            let (from, to) = words.split_once(' ')?;
+            FormValue::Span(number(from)?, number(to)?)
+        }
+    })
+}
+
+/// The words `editor.field.set` reads for `value` ([`form_value`] reads them back).
+pub(crate) fn form_words(value: FormValue<'_>) -> String {
+    match value {
+        FormValue::On(on) => on.to_string(),
+        FormValue::Number(number) => number.to_string(),
+        FormValue::Text(text) => text.to_owned(),
+        FormValue::Colour([blue, green, red, _]) => format!("#{red:02x}{green:02x}{blue:02x}"),
+        FormValue::Span(from, to) => format!("{from} {to}"),
+    }
+}
+
+/// The name of the list of place `place` in a field of `editor.field.set` (`list.<name>`), if it
+/// has one ([`list_named`] reads it back).
+pub(crate) fn list_name(place: u8) -> Option<String> {
+    let named = match place {
+        LIST_BACKGROUND => "properties.background",
+        LIST_GEN_FAMILY => "generation.family",
+        LIST_GEN_OPERATION => "generation.operation",
+        LIST_GAME_VIEW => "game_setup.view",
+        LIST_SCENE_VIEW => "scene.view",
+        LIST_QUALITY_SCOPE => "quality.scope",
+        LIST_QUALITY_MODE => "quality.mode",
+        LIST_SCENE_ORDER => "scene_tree.order",
+        _ => {
+            let rank = place.checked_sub(LIST_QUALITY_FIRST)?;
+            return (place < LIST_QUALITY_END).then(|| format!("quality.{rank}"));
+        }
+    };
+    Some(named.to_owned())
+}
+
+/// Fixed (format): the digits of a colour written `#rrggbb`, and their base.
+const HEX_DIGITS: usize = 6;
+const HEX_BASE: u32 = 16;
+
 /// The sections folded, per panel, and the family of the recent documents of the welcome past
 /// them ([`WELCOME_FOLDS`]): a bit per section, set when folded. What the editor keeps, written
 /// by `editor.fold.set` alone (the categories of the palette are its sections).
@@ -994,6 +1283,7 @@ pub(crate) fn list_named(name: &str) -> Option<u8> {
         "scene.view" => LIST_SCENE_VIEW,
         "quality.scope" => LIST_QUALITY_SCOPE,
         "quality.mode" => LIST_QUALITY_MODE,
+        "scene_tree.order" => LIST_SCENE_ORDER,
         _ => {
             let rank: u8 = name.strip_prefix("quality.")?.parse().ok()?;
             let place = LIST_QUALITY_FIRST.checked_add(rank)?;
@@ -1648,11 +1938,18 @@ pub(crate) fn give_form(
     text: &t3dd_controls::text::Text,
     (place, language): (u8, Language),
     (event, rect): (t3dd_controls::widgets::Event<'_>, Rect),
-) {
+) -> Option<(String, String)> {
     let (fields, count, offset) = form_laid(inputs, place, language);
     let crate::ui::Inputs { forms, look, .. } = inputs;
-    if let Some(form) = forms.get_mut(usize::from(place)) {
-        let _ = form.event_form(event, (text, look), (rect, offset), &fields[..count]);
+    let form = forms.get_mut(usize::from(place))?;
+    match form.event_form(event, (text, look), (rect, offset), &fields[..count]) {
+        // The value validated, or given back, is the field's: by `editor.field.set`.
+        t3dd_controls::widgets::FormIntent::Committed(index)
+        | t3dd_controls::widgets::FormIntent::Cancelled(index) => {
+            let words = form_words(form.value(index)?);
+            Some((format!("form.{place}.{index}"), words))
+        }
+        _ => None,
     }
 }
 

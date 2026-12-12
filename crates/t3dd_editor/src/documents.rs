@@ -102,6 +102,11 @@ impl DocumentsKept {
         there
     }
 
+    /// Whether no document is open: the welcome shows.
+    pub(crate) fn none_open(&self) -> bool {
+        self.open.is_empty()
+    }
+
     /// Closes the tab `tab`: the one after it is chosen in its place, else the one before; whether
     /// there is one.
     pub(crate) fn close(&mut self, tab: usize) -> bool {

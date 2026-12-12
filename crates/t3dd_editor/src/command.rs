@@ -358,6 +358,18 @@ pub struct RankResult {
     pub rank: u32,
 }
 
+/// A field of a panel that carries no setting of the engine, by its name, and its value in words;
+/// for an axis held, the entity it is held for (an index and a generation of 0: none).
+#[t3dd_command::command_args]
+#[reflect(name = "editor.field_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FieldArgs {
+    pub field: String,
+    pub value: String,
+    pub entity_index: u32,
+    pub entity_generation: u32,
+}
+
 /// A row of a list.
 #[t3dd_command::command_args]
 #[reflect(name = "editor.row_args", default)]
@@ -600,7 +612,7 @@ pub mod commands {
         SettingNameArgs, ShortcutArgs, ShowArgs, SlideArgs, SpeedArgs, SwitchArgs, TabArgs,
         UnbuiltField, UnbuiltList, WindowArgs, Writ, codes,
     };
-    use super::{FilesViewArgs, NamedArgs, RankResult, ViewToolArgs};
+    use super::{FieldArgs, FilesViewArgs, NamedArgs, RankResult, ViewToolArgs};
     use crate::engine_settings::Refusal;
     use crate::history::Edit;
     use crate::session::{PanelId, PanelZone, Session, WindowKind};
@@ -1693,9 +1705,15 @@ pub mod commands {
     #[command(name = "editor.document.close", effect = control,
               example(args = r#"{"tab": 0}"#))]
     fn document_close(args: &TabArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        let documents = &mut session(ctx)?.editor.kept_mut(writ()).documents;
-        let tab = tab_of(documents, args.tab)?;
-        documents.close(tab);
+        let kept = session(ctx)?.editor.kept_mut(writ());
+        let tab = tab_of(&kept.documents, args.tab)?;
+        kept.documents.close(tab);
+        // The centre empty: the welcome's library back on the scenes.
+        if kept.documents.none_open() {
+            let welcome = crate::panels::library_rank(crate::ui::LibraryPlace::Start).0;
+            kept.fields.libraries[welcome] =
+                crate::panels::FieldValues::opening().libraries[welcome];
+        }
         Ok(NoResult::default())
     }
     #[plan]
@@ -1821,6 +1839,85 @@ pub mod commands {
                 t3dd_base::message!("{tile} is no side of a tile", tile = args.tile),
             ))
         }
+    }
+
+    /// The values of the fields `fields` with the value `args` gives its field: refused for no
+    /// field of that name (`editor.unknown_name`; a field that carries a setting of the engine is
+    /// written by `setting.set`), a value that does not fit it (`editor.setting_refused`), an
+    /// axis held for an entity gone (`editor.gone`).
+    fn field_written(
+        session: &Session,
+        args: &FieldArgs,
+    ) -> Result<crate::panels::FieldValues, CommandError> {
+        use crate::panels::FieldRefusal;
+        let entity = (args.entity_generation != 0)
+            .then(|| {
+                handle(&EntityArgs {
+                    index: args.entity_index,
+                    generation: args.entity_generation,
+                })
+            })
+            .transpose()?;
+        let mut fields = session.editor.kept().fields.clone();
+        match fields.set(&args.field, &args.value, entity) {
+            Ok(()) => Ok(fields),
+            Err(FieldRefusal::Unknown) => Err(refuse(
+                &codes::UNKNOWN_NAME,
+                t3dd_base::message!(
+                    "no field of the panels is named {field} (a field that shows a setting of \
+                     the engine is written by setting.set)",
+                    field = args.field
+                ),
+            )),
+            Err(FieldRefusal::Unfit) => Err(refuse(
+                &codes::SETTING_REFUSED,
+                t3dd_base::message!(
+                    "{value} does not fit the field {field}",
+                    value = args.value,
+                    field = args.field
+                ),
+            )),
+            Err(FieldRefusal::NoEntity) => Err(refuse(
+                &codes::GONE,
+                t3dd_base::message!("an axis is held for an entity: none is named"),
+            )),
+        }
+    }
+
+    /// Give a field of a panel that carries no setting of the engine its value.
+    ///
+    /// `field` names it: `list.<name>` (a rank), `asset.<rank>` (a rank, or `none`), `model` (a
+    /// rank), `palette.category` (a rank, or `all`), `library.<band|welcome>.kind` (a rank, or
+    /// `recent`), `library.<band|welcome>.template` (a rank, or `none`), `form.<form>.<field>`
+    /// (`true`, a number, a text, `#rrggbb`, two numbers for a span), `axis_held.<axis>` (`true`
+    /// or `false`, for the entity named). The panels show it at the image. Data of example until
+    /// the engine has them; never undone.
+    #[command(name = "editor.field.set", effect = control,
+              example(args = r#"{"field": "generation.family", "value": "1"}"#))]
+    fn field_set(args: &FieldArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        let fields = field_written(session, args)?;
+        // An axis is held for an entity that is there.
+        if args.entity_generation != 0 {
+            let entity = handle(&EntityArgs {
+                index: args.entity_index,
+                generation: args.entity_generation,
+            })?;
+            session.swarm.read(entity).ok_or_else(entity_gone)?;
+        }
+        session.editor.kept_mut(writ()).fields = fields;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn field_set_plan(args: &FieldArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        if let Some(session) = observed(ctx) {
+            field_written(session, args)?;
+        }
+        Ok(plan_of(format!(
+            "the field {field} takes {value}",
+            field = args.field,
+            value = args.value
+        )))
     }
 
     /// Make a collection, in the column of the folders of the file browser.
@@ -5437,6 +5534,105 @@ mod tests {
             Some(codes::NO_NAME)
         );
         assert_eq!(session.editor.kept().collections.len(), 2, "none made");
+    }
+
+    /// The fields of the panels that carry no setting of the engine keep their values by their
+    /// command (`editor.field.set`): a list (another family puts its operations back on the
+    /// first), a field of a file, the model, the category of the palette, the libraries, a field
+    /// of a form, an axis held for an entity; a field of no such name is refused
+    /// (`editor.unknown_name`), a value that does not fit (`editor.setting_refused`), an axis held
+    /// for no entity (`editor.gone`), by the plan of a dry run too, and nothing moves.
+    #[test]
+    fn the_fields_of_the_panels_keep_their_values_by_their_command() {
+        use crate::panels::{LIST_GEN_FAMILY, LIST_GEN_OPERATION};
+        let (mut host, mut session) = opened();
+        let name = "editor.field.set";
+        let json =
+            |field: &str, value: &str| format!(r#"{{"field": "{field}", "value": "{value}"}}"#);
+        let fields = |session: &crate::session::Session| session.editor.kept().fields.clone();
+        let mut set = |session: &mut crate::session::Session, field: &str, value: &str| {
+            code_of((&mut host, session), name, &json(field, value))
+        };
+        assert_eq!(set(&mut session, "list.generation.operation", "1"), None);
+        assert_eq!(set(&mut session, "list.generation.family", "1"), None);
+        let kept = fields(&session);
+        assert_eq!(kept.lists[usize::from(LIST_GEN_FAMILY)], 1);
+        assert_eq!(
+            kept.lists[usize::from(LIST_GEN_OPERATION)],
+            0,
+            "the first operation"
+        );
+        assert_eq!(set(&mut session, "asset.0", "1"), None);
+        assert_eq!(set(&mut session, "model", "1"), None);
+        assert_eq!(set(&mut session, "palette.category", "2"), None);
+        assert_eq!(set(&mut session, "library.welcome.kind", "recent"), None);
+        assert_eq!(set(&mut session, "library.band.kind", "3"), None);
+        assert_eq!(set(&mut session, "library.band.template", "0"), None);
+        let kept = fields(&session);
+        assert_eq!(kept.assets[0], Some(1));
+        assert_eq!((kept.model, kept.palette), (1, Some(2)));
+        assert!(
+            kept.libraries[1].recent,
+            "the welcome on its recent documents"
+        );
+        assert_eq!(
+            (kept.libraries[0].kind, kept.libraries[0].template),
+            (3, Some(0))
+        );
+        assert_eq!(set(&mut session, "asset.0", "none"), None);
+        assert_eq!(set(&mut session, "palette.category", "all"), None);
+        assert_eq!(
+            (fields(&session).assets[0], fields(&session).palette),
+            (None, None)
+        );
+        // A field of a form: its words as the field reads them.
+        let (form_fields, _) = crate::panels::form_fields(0, crate::labels::Language::English);
+        let words = match form_fields[0].kind {
+            t3dd_controls::widgets::FormKind::Switch => "true",
+            t3dd_controls::widgets::FormKind::Number(_) => "2",
+            t3dd_controls::widgets::FormKind::Text(..) => "a castle",
+            t3dd_controls::widgets::FormKind::Colour => "#102030",
+            t3dd_controls::widgets::FormKind::Span(..) => "1 2",
+        };
+        assert_eq!(set(&mut session, "form.0.0", words), None);
+        assert_eq!(fields(&session).forms, [(0, 0, words.to_owned())]);
+        // An axis held, for the box made.
+        assert_eq!(
+            code_of((&mut host, &mut session), "editor.entity.create", "{}"),
+            None
+        );
+        let Some(entity) = session.editor.kept().chosen else {
+            panic!("the box made is chosen");
+        };
+        let raw = entity_args(entity);
+        let held = format!(
+            r#"{{"field": "axis_held.1", "value": "true", "entity_index": {}, "entity_generation": {}}}"#,
+            raw.index, raw.generation
+        );
+        assert_eq!(code_of((&mut host, &mut session), name, &held), None);
+        assert_eq!(fields(&session).held_axes, [(entity, [false, true, false])]);
+        let before = fields(&session);
+        for (field, value, code) in [
+            ("list.nothing", "0", codes::UNKNOWN_NAME),
+            ("nothing", "0", codes::UNKNOWN_NAME),
+            ("list.game_setup.view", "99", codes::SETTING_REFUSED),
+            ("model", "x", codes::SETTING_REFUSED),
+            ("library.welcome.template", "999", codes::SETTING_REFUSED),
+            ("axis_held.1", "true", codes::GONE),
+        ] {
+            let refused = json(field, value);
+            assert_eq!(
+                dry_code_of((&mut host, &mut session), name, &refused),
+                Some(code),
+                "{field} {value}, planned"
+            );
+            assert_eq!(
+                code_of((&mut host, &mut session), name, &refused),
+                Some(code),
+                "{field} {value}"
+            );
+        }
+        assert_eq!(fields(&session), before, "nothing moved");
     }
 
     /// The declaration of the command `name`.

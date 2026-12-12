@@ -177,7 +177,7 @@ pub use empty::EmptyState;
 pub use field::{FieldFace, FieldKind, TextField};
 pub use file_name::FileNameField;
 pub use folders::{FolderColumns, FolderTree};
-pub use form::{Form, FormField, FormKind, FormValue};
+pub use form::{Form, FormField, FormIntent, FormKind, FormValue};
 pub use found::holds;
 pub use log_bar::{FACETS, Facet, LogBar, LogIntent, LogWords, bit};
 pub use marks::{

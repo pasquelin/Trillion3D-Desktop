@@ -255,8 +255,7 @@ impl Shelves {
         self.scroll.lingers()
     }
 
-    /// The words searched: the tests read them.
-    #[cfg(test)]
+    /// The words searched: what the host keeps of them.
     pub fn query(&self) -> &str {
         self.search.text()
     }
@@ -397,6 +396,14 @@ impl Shelves {
             head.open = open;
         }
         self.folds = self.folds.wrapping_add(1);
+    }
+
+    /// Writes `words` in its search, as the host keeps them, when it holds others: the things
+    /// found follow at the next drawing.
+    pub fn set_query(&mut self, words: &str) {
+        if self.search.text() != words {
+            self.search.set(words);
+        }
     }
 
     /// How many categories it has.

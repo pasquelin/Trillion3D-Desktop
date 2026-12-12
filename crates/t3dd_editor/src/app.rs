@@ -2211,6 +2211,7 @@ impl Running {
         let moved_outside = std::mem::take(&mut self.moved_outside);
         let applied = self.apply_calls();
         self.follow_documents();
+        self.follow_fields();
         // The last size of a handle let go applied: what the layout keeps is shown again.
         if self.sash_to.is_none() && !matches!(self.drag, Some(Drag::Edge(_))) {
             self.sash_echo = None;
@@ -2938,6 +2939,12 @@ impl Running {
     /// The categories of the palette folded or opened by their heads, as the panel shows them
     /// at once: kept by their commands, one call each that changed.
     fn take_palette_folds(&mut self) {
+        // The one category shown, kept by its command.
+        let shown = self.inputs.shelves.shown();
+        if shown != self.session.editor.kept().fields.palette {
+            let words = shown.map_or_else(|| panels::ALL_WORD.to_owned(), |rank| rank.to_string());
+            self.set_field("palette.category".to_owned(), words, None);
+        }
         let place = PanelId::Palette.index();
         let kept = self.session.editor.kept().folds.folded_at(place);
         let shown = self.inputs.shelves.folded();
@@ -3021,9 +3028,112 @@ impl Running {
                 if let Some(chosen) = chosen.get_mut(usize::from(place)) {
                     *chosen = now;
                 }
+                // Shown at once, kept by its command.
+                if let Some(name) = panels::list_name(place) {
+                    self.set_field(format!("list.{name}"), now.to_string(), None);
+                }
             }
         }
         self.layer_stale = true;
+    }
+
+    /// Gives the field `field` of a panel that carries no setting of the engine the value `value`,
+    /// by its command (`editor.field.set`), `entity` the one an axis is held for.
+    fn set_field(&mut self, field: String, value: String, entity: Option<EntityHandle>) {
+        let (entity_index, entity_generation) = entity.map_or((0, 0), |entity| {
+            let args = command::entity_args(entity);
+            (args.index, args.generation)
+        });
+        let args = command::FieldArgs {
+            field,
+            value,
+            entity_index,
+            entity_generation,
+        };
+        self.send("editor.field.set", Box::new(args), Source::Mouse);
+    }
+
+    /// The model `index` of the generation chosen: shown at once, kept by its command.
+    fn choose_model(&mut self, index: usize) {
+        self.inputs.model_chosen = index;
+        self.set_field("model".to_owned(), index.to_string(), None);
+    }
+
+    /// What the library at `place` looks at, changed by a gesture: shown at once, its kind and
+    /// its template kept by their commands.
+    fn take_library(&mut self, place: crate::ui::LibraryPlace) {
+        let (rank, name) = panels::library_rank(place);
+        let shown = panels::LibraryChoice::of(self.inputs.library_at(place));
+        let kept = self.session.editor.kept().fields.libraries[rank];
+        if (shown.kind, shown.recent) != (kept.kind, kept.recent) {
+            let kind = if shown.recent {
+                panels::RECENT_WORD.to_owned()
+            } else {
+                shown.kind.to_string()
+            };
+            self.set_field(format!("library.{name}.kind"), kind, None);
+        }
+        if shown.template != kept.template || (shown.kind, shown.recent) != (kept.kind, kept.recent)
+        {
+            let template = shown
+                .template
+                .map_or_else(|| panels::NONE_WORD.to_owned(), |rank| rank.to_string());
+            self.set_field(format!("library.{name}.template"), template, None);
+        }
+    }
+
+    /// The panels show the values of their fields kept, after the commands of the boundary.
+    fn follow_fields(&mut self) {
+        let fields = &self.session.editor.kept().fields;
+        let inputs = &mut self.inputs;
+        let mut moved = inputs.list_chosen != fields.lists
+            || inputs.asset_chosen != fields.assets
+            || inputs.model_chosen != fields.model
+            || inputs.held_axes != fields.held_axes;
+        inputs.list_chosen = fields.lists;
+        inputs.asset_chosen = fields.assets;
+        inputs.model_chosen = fields.model;
+        if inputs.held_axes != fields.held_axes {
+            inputs.held_axes.clone_from(&fields.held_axes);
+        }
+        if inputs.shelves.shown() != fields.palette {
+            inputs.shelves.show(fields.palette);
+            moved = true;
+        }
+        // The search of the palette, which a command may write too.
+        if let Some(place) = crate::ui::search_of(PanelId::Palette)
+            && let Some(words) = self.session.editor.kept().filters.get(usize::from(place))
+            && inputs.shelves.query() != words
+        {
+            inputs.shelves.set_query(words);
+            moved = true;
+        }
+        for place in [
+            crate::ui::LibraryPlace::Band,
+            crate::ui::LibraryPlace::Start,
+        ] {
+            let kept = fields.libraries[panels::library_rank(place).0];
+            moved |= kept.show_in(inputs.library_at_mut(place));
+        }
+        for (place, index, words) in &fields.forms {
+            let (form_fields, count) = panels::form_fields(*place, self.language);
+            let Some(form) = inputs.forms.get_mut(usize::from(*place)) else {
+                continue;
+            };
+            let value = form_fields[..count]
+                .get(*index)
+                .and_then(|field| panels::form_value(field.kind, words));
+            if let Some(value) = value
+                && form.value(*index) != Some(value)
+            {
+                form.set(*index, value);
+                moved = true;
+            }
+        }
+        if moved {
+            self.layer_stale = true;
+            self.woken = true;
+        }
     }
 
     /// What the field of a file of place `place` meant: a file of example chosen is kept.
@@ -3033,6 +3143,8 @@ impl Running {
                 if let Some(chosen) = self.inputs.asset_chosen.get_mut(usize::from(place)) {
                     *chosen = Some(index);
                 }
+                // Shown at once, kept by its command.
+                self.set_field(format!("asset.{place}"), index.to_string(), None);
             }
             // « Parcourir… »: the system's box of files.
             widgets::AssetIntent::Browse => self.file_asked = true,
@@ -3348,7 +3460,7 @@ impl Running {
                     size,
                 );
                 if let widgets::ModelIntent::Chosen(index) = intent {
-                    self.inputs.model_chosen = index;
+                    self.choose_model(index);
                 }
                 self.layer_stale = true;
             }
@@ -5330,7 +5442,6 @@ impl Running {
             (&catalog, all),
         );
         self.take_shelf(intent);
-        self.take_palette_folds();
     }
 
     /// Gives `event` to the tree of the scene and plays what it asks: a row chosen chooses its
@@ -5661,6 +5772,15 @@ impl Running {
     /// What the panel of things to place meant: drawn again only when what it shows changed; a
     /// thing taken is placed, if the engine places it.
     fn take_shelf(&mut self, intent: widgets::ShelfIntent) {
+        // What the palette shows that is kept (its categories folded, the one shown, its
+        // search), by their commands.
+        self.take_palette_folds();
+        if intent == widgets::ShelfIntent::Searched
+            && let Some(place) = crate::ui::search_of(PanelId::Palette)
+        {
+            let words = self.inputs.shelves.query().to_owned();
+            self.filter(place, words);
+        }
         if intent == widgets::ShelfIntent::None {
             return;
         }
@@ -5802,12 +5922,16 @@ impl Running {
                 return used;
             }
             Hit::Form(place) => {
-                panels::give_form(
+                let validated = panels::give_form(
                     &mut self.inputs,
                     &self.text,
                     (place, self.language),
                     (event, rect),
                 );
+                // A value validated, or given back, is kept by its command.
+                if let Some((field, words)) = validated {
+                    self.set_field(field, words, None);
+                }
                 self.stale_hit(focus);
                 return true;
             }
@@ -5838,7 +5962,7 @@ impl Running {
                     size,
                 );
                 if let widgets::ModelIntent::Chosen(index) = intent {
-                    self.inputs.model_chosen = index;
+                    self.choose_model(index);
                 }
                 self.layer_stale = true;
                 self.woken = true;
@@ -5875,6 +5999,7 @@ impl Running {
                     panels::library_column_event(&mut self.inputs, (place, rect), event, language);
                 if changed {
                     self.stale_hit(focus);
+                    self.take_library(place);
                 }
                 return changed || event.is_pointer();
             }
@@ -5978,6 +6103,9 @@ impl Running {
             (event, &self.text),
             found,
         );
+        if ask == crate::documents::DocumentAsk::Changed {
+            self.take_library(place);
+        }
         self.take_documents(ask);
         ask == crate::documents::DocumentAsk::Changed
     }
@@ -6036,6 +6164,8 @@ impl Running {
                 }
             }
             VectorIntent::Held(axis, held) => {
+                // Shown at once, kept by its command.
+                self.set_field(format!("axis_held.{axis}"), held.to_string(), Some(entity));
                 let kept = &mut self.inputs.held_axes;
                 let index = kept
                     .iter()
