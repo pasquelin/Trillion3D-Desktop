@@ -11,7 +11,7 @@
 //! The line lays and writes all its words: the window that places it never does.
 
 use super::empty::{Align, draw_lines, lines_height};
-use super::{Button, Glyph, Look, Rect, Tag, Words};
+use super::{AlertLine, Glyph, Look, Rect, Tag, Words};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
 use crate::numbers::{PERMILLE, centred_in};
@@ -246,12 +246,12 @@ impl SettingLine {
             let height = lines_height(text, style, sentence, width);
             return (Rect::new(x, top, width, height), Rect::new(end, top, 0, 0));
         }
-        let wide = Button::width(text, look, action).min((end - x).max(0));
-        let button = Rect::new(end - wide, top, wide, look.control);
-        let width = (button.x - look.gap - x).max(0);
+        // The words and the button of a line that acts, as an alert lays them.
+        let row = Rect::new(x, top, (end - x).max(0), look.control);
+        let (words, button) = AlertLine::parts(text, look, row, action);
         let words_top = centred_in(top, look.control, text.line_height(style));
-        let height = lines_height(text, style, sentence, width);
-        (Rect::new(x, words_top, width, height), button)
+        let height = lines_height(text, style, sentence, words.w);
+        (Rect::new(x, words_top, words.w, height), button)
     }
 
     /// The row of a line of alert ([`super::AlertLine`]) at `rect`, under a line of setting: from
@@ -309,14 +309,13 @@ impl SettingLine {
             let at = (self.label.x, self.label.middle().1);
             super::name::draw_mark(canvas, look, at, look.accent);
         }
-        text.draw_within(
+        Words::write_at(
             canvas,
+            text,
             (self.name.x, self.name.y),
-            look.setting_style,
-            look.text,
+            (look.setting_style, look.text),
             words.name,
-            self.name.w,
-            Cut::End,
+            (self.name.w, Cut::End),
         );
         if let Some(icon) = words.glyph {
             let at = (self.glyph.x, self.glyph.y);
@@ -327,14 +326,13 @@ impl SettingLine {
         }
         let (ink, style) = look.caption;
         if !words.help.is_empty() {
-            text.draw_within(
+            Words::write_at(
                 canvas,
+                text,
                 (self.help.x, self.help.y),
-                style,
-                ink,
+                (style, ink),
                 words.help,
-                self.help.w,
-                Cut::End,
+                (self.help.w, Cut::End),
             );
         }
         if !words.technical.is_empty() {
@@ -390,15 +388,6 @@ mod tests {
         let mut sheet = canvas(WIDTH as u32, line.row.h as u32);
         line.draw_with(&mut sheet, sides, words, false);
         sheet
-    }
-
-    /// The smallest rectangle that holds all of `parts`.
-    fn around(parts: &[Rect]) -> Rect {
-        let left = parts.iter().map(|part| part.x).min().unwrap_or(0);
-        let top = parts.iter().map(|part| part.y).min().unwrap_or(0);
-        let right = parts.iter().map(|part| part.right()).max().unwrap_or(0);
-        let bottom = parts.iter().map(|part| part.bottom()).max().unwrap_or(0);
-        Rect::new(left, top, right - left, bottom - top)
     }
 
     #[test]
@@ -460,7 +449,8 @@ mod tests {
         let parts = [line.glyph, line.level, line.technical];
         let changed = changed_box(&alone, &shown);
         assert!(
-            changed.is_some_and(|changed| changed.within(&around(&parts))),
+            changed.is_some_and(|changed| changed
+                .within(&line.glyph.bounding(&line.level).bounding(&line.technical))),
             "{changed:?} out of {parts:?}"
         );
         for part in parts {

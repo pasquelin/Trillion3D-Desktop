@@ -662,17 +662,19 @@ impl NumberField {
     ) {
         let disabled = self.disabled;
         let style = look.value_style;
-        if !spec.unit.is_empty() {
-            let room = padded(rect, spec, look);
-            Words::write_right(
-                canvas,
-                text,
-                (room.right(), room.y, room.h),
-                (style, look.faded(look.muted, disabled)),
-                spec.unit,
-            );
-        }
-        let room = inner(rect, spec, (text, look));
+        // The unit written, the room it leaves before it: the one of `inner`, measured once.
+        let padded = padded(rect, spec, look);
+        let end = write_unit(
+            canvas,
+            text,
+            (padded.right(), padded.y, padded.h),
+            (style, look.faded(look.muted, disabled)),
+            spec.unit,
+        );
+        let room = Rect {
+            w: end - padded.x,
+            ..padded
+        };
         if self.is_editing() {
             self.field.draw_text(canvas, text, look, room, "");
         } else {
@@ -752,10 +754,27 @@ fn padded(rect: Rect, spec: &NumberSpec, look: &Look) -> Rect {
 /// it (« 12 ms », « 50 % »): one space.
 const UNIT_SPACE: &str = " ";
 
-/// The width of the space that parts a number from its unit in `style`: the one measure of the
-/// field of a number and of the readout of a slider.
-pub(super) fn unit_space(text: &Text, style: Style) -> i64 {
+/// The width of the space that parts a number from its unit in `style`.
+fn unit_space(text: &Text, style: Style) -> i64 {
     text.width(style, UNIT_SPACE)
+}
+
+/// Writes `unit` in `style` and `ink`, ending at `right`, in the middle of the band from `y`,
+/// `height` high; where the room of the number before it ends, a space short of it (`right` when
+/// there is no unit): the one writing of the unit of the field of a number and of the readout of a
+/// slider.
+pub(super) fn write_unit(
+    canvas: &mut Canvas,
+    text: &Text,
+    (right, y, height): (i64, i64, i64),
+    (style, ink): (Style, Pixel),
+    unit: &str,
+) -> i64 {
+    if unit.is_empty() {
+        return right;
+    }
+    let start = Words::write_right(canvas, text, (right, y, height), (style, ink), unit);
+    start - unit_space(text, style)
 }
 
 /// The band of an axis of `color` on the start edge of the field at `rect`, following its rounded
