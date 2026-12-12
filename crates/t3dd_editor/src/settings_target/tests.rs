@@ -970,3 +970,38 @@ fn a_target_chosen_after_another_holds_while_the_first_answers() {
     host.quiet();
     assert_eq!(host.settings.target(), SaveTarget::Trial);
 }
+
+/// A value kept by OK while the provenance of what masks it is still to come: the window closes,
+/// what it foresaw of values never applied goes, but the note of this value kept stays, and the
+/// value that masks it comes to it. The order is forced: the dry run answered, Apply and the close,
+/// then the provenance read. Fault caught: the close moving the generation of the dry runs of a
+/// note kept, the warning never said.
+#[test]
+fn a_value_kept_by_ok_before_the_provenance_keeps_its_warning() {
+    let mut host = Alone::on(&format!("\"{PAGE_SIZE}\" = 40\n"));
+    let user = host.call(
+        "setting.user.set",
+        &serde_json::json!({"name": PAGE_SIZE, "value": "12"}).to_string(),
+    );
+    assert_eq!(user.pointer("/status"), Some(&serde_json::json!("done")));
+    assert_eq!(host.settings.foresee(PAGE_SIZE, "30"), Ok(()));
+    host.settings.send_calls(&mut host.link);
+    let key = host.key(PAGE_SIZE);
+    let link = &mut host.link;
+    assert!(host.settings.serve_until(link, PATIENCE, |settings| {
+        matches!(settings.note(key), Some(LineNote::Masked { .. }))
+    }));
+    // OK: the values applied, then the window closed.
+    assert_eq!(host.settings.write(PAGE_SIZE, "30"), Ok(Level::Project));
+    host.settings.forget_foreseen(None);
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    let Some(LineNote::Masked { by, value, .. }) = host.settings.note(key).cloned() else {
+        panic!("the warning stays: {:?}", host.settings.note(key));
+    };
+    assert_eq!(
+        (&*by, &*value),
+        ("user", "12"),
+        "the value that masks it said"
+    );
+}

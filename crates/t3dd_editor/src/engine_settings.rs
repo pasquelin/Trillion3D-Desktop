@@ -246,11 +246,11 @@ struct Line {
     /// own events of that version say what the line holds.
     version: u64,
     answered_by: u64,
-    /// The version of the answer to the window's last write of the trial, and whether the call in
-    /// flight is such a write: a change of the line newer than it, before the value is kept, is
-    /// another writer's.
+    /// The version of the window's last write of the trial (its answer's, else the one the line held
+    /// when it was sent, kept in `sent_at`): a change of the line newer than it, before the value is
+    /// kept, is another writer's.
     trial_version: Option<u64>,
-    sent_trial: bool,
+    sent_at: u64,
     /// The generation of its dry runs, moved by a new gesture and by what forgets the value that
     /// waited: the answer of a dry run of a generation gone is left.
     foresee_generation: u32,
@@ -281,7 +281,7 @@ impl Line {
         self.version = old.version;
         self.answered_by = old.answered_by;
         self.trial_version = old.trial_version;
-        self.sent_trial = old.sent_trial;
+        self.sent_at = old.sent_at;
         self.kept = old.kept;
         self.foreseen = old.foreseen;
         self.foresee_next = old.foresee_next;
@@ -304,8 +304,8 @@ impl Line {
 enum Asked {
     /// A page of `setting.list`.
     Page,
-    /// A write or a return of the line.
-    Write(SettingKey),
+    /// A write or a return of the line, and whether it is a write of the trial.
+    Write(SettingKey, bool),
     /// The session read again before the values of the lines to keep at a level go to its file.
     Recheck(Level),
     /// The `setting.save` of the lines kept at a level.
@@ -754,7 +754,9 @@ impl EngineSettings {
     fn rekey(&mut self, moved: &[Option<SettingKey>]) {
         let to = |key: SettingKey| moved.get(key.index()).copied().flatten();
         let asked = |asked: Asked| match asked {
-            Asked::Write(key) => to(key).map_or(Asked::Dropped, Asked::Write),
+            Asked::Write(key, trial) => {
+                to(key).map_or(Asked::Dropped, |key| Asked::Write(key, trial))
+            }
             Asked::Settled(key) => to(key).map_or(Asked::Dropped, Asked::Settled),
             Asked::Foresee(key, level, generation) => {
                 to(key).map_or(Asked::Dropped, |key| Asked::Foresee(key, level, generation))
@@ -1165,7 +1167,10 @@ impl EngineSettings {
         // of this one, now kept.
         let mut foreseen = self
             .note(key)
-            .filter(|note| matches!(note, LineNote::Masked { written, .. } if *written == level))
+            .filter(|note| {
+                matches!(note, LineNote::Masked { written, words: foreseen, .. }
+                    if *written == level && **foreseen == *words)
+            })
             .cloned();
         if let Some(LineNote::Masked { kept, .. }) = &mut foreseen {
             *kept = true;
@@ -1228,10 +1233,7 @@ impl EngineSettings {
             }
             keys.sort_unstable();
             for key in &keys {
-                self.gesture(*key, |line| {
-                    line.gesture.saving();
-                    line.sent_trial = false;
-                });
+                self.gesture(*key, |line| line.gesture.saving());
             }
             let args = serde_json::json!({ "names": self.names_json(&keys) }).to_string();
             self.saving.push((level, keys));
@@ -1261,7 +1263,7 @@ impl EngineSettings {
                     continue;
                 }
                 // A refusal reads nothing back.
-                let _ = self.written(key, envelope);
+                let _ = self.written(key, envelope, false);
                 self.next_step(key, true);
             }
             self.keep_ready();
@@ -1320,13 +1322,18 @@ impl EngineSettings {
         let (_, keys) = self.saving.remove(at);
         let mut reread = Vec::new();
         for key in keys {
-            // Applied again meanwhile: what it keeps now is the new gesture's.
-            if let Some(line) = self.lines.get_mut(key.index())
-                && line.gesture.keeping().is_none()
+            // Applied again meanwhile: its new gesture goes on, this save is not its.
+            if self
+                .line(key)
+                .is_some_and(|line| line.gesture.keeping().is_some())
             {
+                self.next_step(key, false);
+                continue;
+            }
+            if let Some(line) = self.lines.get_mut(key.index()) {
                 line.kept = None;
             }
-            if self.written(key, envelope) {
+            if self.written(key, envelope, false) {
                 reread.push(key);
             }
             self.next_step(key, envelope.error.is_some());
@@ -1465,8 +1472,15 @@ impl EngineSettings {
 
     /// [`Self::forget_foreseen`] of the line `key`.
     fn forget_foreseen_of(&mut self, key: SettingKey) {
+        // A note of a value kept (Apply, OK) stays, and its dry run's generation with it: the
+        // value of what masks it still comes; only a dry run asked since is forgotten.
+        let kept = matches!(self.note(key), Some(LineNote::Masked { kept: true, .. }));
         if let Some(line) = self.lines.get_mut(key.index()) {
-            line.forget_foresee();
+            if kept {
+                line.foresee_next = None;
+            } else {
+                line.forget_foresee();
+            }
         }
         if matches!(self.note(key), Some(LineNote::Masked { kept: false, .. })) {
             self.say(key, None);
@@ -1490,9 +1504,6 @@ impl EngineSettings {
         };
         let args = serde_json::json!({"platform": &**platform, "names": [name]}).to_string();
         self.forget_said(key);
-        if let Some(line) = self.lines.get_mut(key.index()) {
-            line.sent_trial = false;
-        }
         self.call("setting.platform.clear", args, Asked::Settled(key));
         Ok(())
     }
@@ -1588,11 +1599,13 @@ impl EngineSettings {
             Step::Write(level, value) => (level.set_command(), write_args(line, value)),
             Step::Clear(level) => (level.clear_command(), names()),
         };
+        // A write of the trial: the version the line holds as it goes, which its answer, without
+        // a version of its own, stands for.
         let trial = matches!(step, Step::Write(Level::Trial, _));
-        if let Some(line) = self.lines.get_mut(key.index()) {
-            line.sent_trial = trial;
+        if trial && let Some(line) = self.lines.get_mut(key.index()) {
+            line.sent_at = line.version;
         }
-        self.call(command, args, Asked::Write(key));
+        self.call(command, args, Asked::Write(key, trial));
     }
 
     /// Calls `name` with `args` for `asked`, at the next look of the link ([`Self::serve`]).
@@ -1768,6 +1781,8 @@ impl EngineSettings {
                     line.would_return = None;
                     self.version += 1;
                 }
+                // The target chosen in the window gives way to a newer one of the host, once read.
+                self.target_from_host(key);
             }
             None => {
                 if !self.reread.contains(&key) {
@@ -1775,8 +1790,6 @@ impl EngineSettings {
                 }
             }
         }
-        // The target chosen in the window gives way to a newer one of the host, once read.
-        self.target_from_host(key);
     }
 
     /// Reads the lines `keys` again, by one `setting.get`; nothing for none.
@@ -1790,8 +1803,8 @@ impl EngineSettings {
 
     /// [`Self::written`] of the answer of one line's call: the line read again if it read nothing
     /// back.
-    fn written_alone(&mut self, key: SettingKey, envelope: &Envelope) {
-        if self.written(key, envelope) {
+    fn written_alone(&mut self, key: SettingKey, envelope: &Envelope, trial: bool) {
+        if self.written(key, envelope, trial) {
             self.read_again(&[key]);
         }
     }
@@ -1831,8 +1844,8 @@ impl EngineSettings {
                     }
                 }
             }
-            Asked::Write(key) => {
-                self.written_alone(key, envelope);
+            Asked::Write(key, trial) => {
+                self.written_alone(key, envelope, trial);
                 self.next_step(key, envelope.error.is_some());
                 self.keep_ready();
             }
@@ -1842,7 +1855,7 @@ impl EngineSettings {
                 self.rechecked(level, envelope);
             }
             Asked::Saved(level) => self.saved(level, envelope),
-            Asked::Settled(key) => self.written_alone(key, envelope),
+            Asked::Settled(key) => self.written_alone(key, envelope, false),
             Asked::Foresee(key, level, generation) => {
                 self.foreseen(key, (level, generation), envelope);
             }
@@ -1859,6 +1872,7 @@ impl EngineSettings {
             for state in read.states.iter().filter(|state| state.target.is_empty()) {
                 if let Some(key) = self.key(&state.name) {
                     self.take_state(key, state);
+                    self.target_from_host(key);
                 }
             }
         }
@@ -1868,7 +1882,7 @@ impl EngineSettings {
     /// window: the states it reads back, and what it says on the line, a refusal (said in the log
     /// of the window too, and the line read again), a file changed on the disk. It moves only when
     /// its value, its mark or its note moved ([`Self::take_state`]).
-    fn written(&mut self, key: SettingKey, envelope: &Envelope) -> bool {
+    fn written(&mut self, key: SettingKey, envelope: &Envelope, trial: bool) -> bool {
         let mut note = None;
         if let Some(error) = &envelope.error {
             // A refusal of the window's own choice of target: the host's holds.
@@ -1899,7 +1913,7 @@ impl EngineSettings {
         let mut read_back = false;
         for state in states {
             if state.target.is_empty() && state.name == self.line_name(key.0) {
-                self.take_answered(key, state, (version, call));
+                self.take_answered(key, state, (version, call), trial);
                 read_back = true;
             }
         }
@@ -2037,27 +2051,25 @@ impl EngineSettings {
         key: SettingKey,
         state: &SettingState,
         (version, call): (Option<u64>, u64),
+        trial: bool,
     ) {
         let Some(line) = self.lines.get_mut(key.index()) else {
             return;
         };
-        match version {
-            Some(version) => {
-                if newer(version, line.version) {
-                    return;
-                }
-                line.version = version;
-                // The call that gave the value: an event of its version from another call is
-                // read again.
-                line.answered_by = call;
-                if line.sent_trial {
-                    line.trial_version = Some(version);
-                }
+        // The version of the window's write of the trial, whatever the line read before its answer
+        // (an event of a teammate's newer change): its answer's; for a write that changed nothing,
+        // the version the line held when it was sent.
+        if trial {
+            line.trial_version = Some(version.unwrap_or(line.sent_at));
+        }
+        if let Some(version) = version {
+            if newer(version, line.version) {
+                return;
             }
-            // A write of the trial that changed nothing (the value was already the effective
-            // one): the line's version is the one it holds the window's value at.
-            None if line.sent_trial => line.trial_version = Some(line.version),
-            None => {}
+            line.version = version;
+            // The call that gave the value: an event of its version from another call is read
+            // again.
+            line.answered_by = call;
         }
         self.take_state(key, state);
         self.target_from_host(key);
@@ -2243,7 +2255,7 @@ fn line_of(name: &str, entry: &serde_json::Value, table: ChoiceTable) -> Line {
         foresee_next: None,
         answered_by: 0,
         trial_version: None,
-        sent_trial: false,
+        sent_at: 0,
         foresee_generation: 0,
         gesture: LineGesture::default(),
         note: None,
@@ -2758,7 +2770,12 @@ mod tests {
     #[test]
     fn an_older_event_of_the_window_leaves_the_newer_answer() {
         let (_turn, mut settings, _link, key) = versioned_line();
-        settings.take_answered(key, &state_of(VERSIONED, "611"), (Some(11), WINDOW_CALL));
+        settings.take_answered(
+            key,
+            &state_of(VERSIONED, "611"),
+            (Some(11), WINDOW_CALL),
+            false,
+        );
         let older = event_of(&settings, VERSIONED, (10, WINDOW_CALL), 610);
         settings.changed_by(&older);
         assert_eq!(settings.value(key), Some(&SettingValue::Unsigned(611)));
@@ -2769,7 +2786,12 @@ mod tests {
     #[test]
     fn an_older_event_of_another_writer_leaves_the_newer_answer() {
         let (_turn, mut settings, _link, key) = versioned_line();
-        settings.take_answered(key, &state_of(VERSIONED, "611"), (Some(11), WINDOW_CALL));
+        settings.take_answered(
+            key,
+            &state_of(VERSIONED, "611"),
+            (Some(11), WINDOW_CALL),
+            false,
+        );
         let older = event_of(&settings, VERSIONED, (10, OTHER_CALL), 610);
         settings.changed_by(&older);
         assert_eq!(settings.value(key), Some(&SettingValue::Unsigned(611)));
@@ -2782,7 +2804,12 @@ mod tests {
         let (_turn, mut settings, _link, key) = versioned_line();
         let newer = event_of(&settings, VERSIONED, (12, OTHER_CALL), 612);
         settings.changed_by(&newer);
-        settings.take_answered(key, &state_of(VERSIONED, "611"), (Some(11), WINDOW_CALL));
+        settings.take_answered(
+            key,
+            &state_of(VERSIONED, "611"),
+            (Some(11), WINDOW_CALL),
+            false,
+        );
         assert_eq!(settings.value(key), Some(&SettingValue::Unsigned(612)));
     }
 
@@ -2792,7 +2819,12 @@ mod tests {
     #[test]
     fn an_event_of_the_window_on_another_line_is_taken() {
         let (_turn, mut settings, _link, key) = versioned_line();
-        settings.take_answered(key, &state_of(VERSIONED, "611"), (Some(11), WINDOW_CALL));
+        settings.take_answered(
+            key,
+            &state_of(VERSIONED, "611"),
+            (Some(11), WINDOW_CALL),
+            false,
+        );
         let other = "setting.list_page_size";
         let moved = event_of(&settings, other, (11, WINDOW_CALL), 77);
         settings.changed_by(&moved);
@@ -2808,7 +2840,12 @@ mod tests {
     #[test]
     fn an_event_of_the_same_pass_from_another_call_is_read_again() {
         let (_turn, mut settings, _link, key) = versioned_line();
-        settings.take_answered(key, &state_of(VERSIONED, "611"), (Some(11), WINDOW_CALL));
+        settings.take_answered(
+            key,
+            &state_of(VERSIONED, "611"),
+            (Some(11), WINDOW_CALL),
+            false,
+        );
         let own = event_of(&settings, VERSIONED, (11, WINDOW_CALL), 611);
         settings.changed_by(&own);
         assert!(!settings.reread.contains(&key), "its own change: left");
@@ -2951,6 +2988,60 @@ mod tests {
         assert!(settings.outbox.is_empty(), "nothing written");
         assert!(settings.saving.is_empty() && settings.keeping.is_empty());
         assert_eq!(settings.line(key).and_then(|line| line.kept.clone()), None);
+    }
+
+    /// The window's write of the trial of `key` sent, a teammate's newer change read before its
+    /// answer, then its answer of version `answered` (none: it changed nothing), and the session
+    /// read again before the save: what the line says. The order is forced: sent, the teammate's
+    /// event, the answer, the reading.
+    fn teammate_before_the_answer(answered: Option<u64>) -> Option<LineNote> {
+        let (_turn, _folder, mut settings, mut link, key) = keeping_line();
+        let names = serde_json::json!({ "names": [VERSIONED] }).to_string();
+        let read = answered_read(&mut link, &names);
+        let base = settings.line(key).map_or(0, |line| line.version);
+        settings.gesture(key, |line| {
+            line.kept = Some(SettingValue::Unsigned(60));
+            line.gesture.end(Level::Project);
+        });
+        settings.send(key, &Step::Write(Level::Trial, SettingValue::Unsigned(60)));
+        let teammate = event_of(&settings, VERSIONED, (base + 2, OTHER_CALL), 65);
+        settings.changed_by(&teammate);
+        let answer = answered.map(|offset| base + offset);
+        settings.take_answered(key, &state_of(VERSIONED, "60"), (answer, WINDOW_CALL), true);
+        settings.gesture(key, |line| line.gesture.saving());
+        settings.saving.push((Level::Project, vec![key]));
+        settings.outbox.clear();
+        settings.rechecked(Level::Project, &read);
+        settings.note(key).cloned()
+    }
+
+    /// The reading `names` asks of the host on `link`.
+    fn answered_read(link: &mut EngineHostLink, names: &str) -> Box<Envelope> {
+        answered(link, "setting.get", names)
+    }
+
+    /// A teammate's change read before the answer of the window's write of the trial, which has a
+    /// version older than it: the teammate wrote after, and the line says it. Fault caught: the
+    /// version of the write taken only when the answer is newer than the line, the teammate's change
+    /// lost in the save.
+    #[test]
+    fn a_teammate_read_before_an_answer_with_a_version_is_another_writer() {
+        assert_eq!(
+            teammate_before_the_answer(Some(1)),
+            Some(LineNote::SessionChanged(Level::Project))
+        );
+    }
+
+    /// The same, the window's write having changed nothing (no version): the version the line held
+    /// when it was sent stands for it, and the teammate's newer change is another writer's. Fault
+    /// caught: the line's version at the answer taken, the teammate's change counted as the
+    /// window's.
+    #[test]
+    fn a_teammate_read_before_an_answer_without_a_version_is_another_writer() {
+        assert_eq!(
+            teammate_before_the_answer(None),
+            Some(LineNote::SessionChanged(Level::Project))
+        );
     }
 
     /// The guard of the commands of the window: what it calls to read and write a setting is a
@@ -3468,7 +3559,7 @@ mod tests {
             panic!("an answer");
         };
         let counted = allocation_counter::measure(|| {
-            settings.answer(Asked::Write(key), &envelope);
+            settings.answer(Asked::Write(key, true), &envelope);
         });
         assert_eq!(counted.count_total, 0, "the answer allocated");
         assert_eq!(settings.value(key), Some(&SettingValue::Unsigned(321)));

@@ -1738,8 +1738,16 @@ impl Config {
         self.page = before.page;
         self.search.set(before.search.text());
         self.asking = before.asking;
-        // The dry runs asked of the values carried, not sent yet, go on.
-        self.dry_runs.extend(before.dry_runs);
+        // The dry runs asked of the values carried, and the provenance a bubble asked, not sent
+        // yet, go on, for the lines the window has still.
+        let still = |name: &str, rows: &[Row]| rows.iter().any(|row| row.name == name);
+        let carried: Vec<(String, String)> = before
+            .dry_runs
+            .into_iter()
+            .filter(|(name, _)| still(name, &self.rows))
+            .collect();
+        self.dry_runs.extend(carried);
+        self.origin_asked = before.origin_asked.filter(|name| still(name, &self.rows));
         (self.nav, self.scroll, self.offset) = (before.nav, before.scroll, before.offset);
         self.show(text, look);
         if let Some(held) = before.conflict {
@@ -3025,7 +3033,10 @@ impl Config {
             return;
         }
         row.kept.foreseen = Some(words.clone());
-        self.dry_runs.push((row.name.to_string(), words));
+        // One dry run waiting a line: the newer words replace the older.
+        let name = row.name.to_string();
+        self.dry_runs.retain(|(waiting, _)| *waiting != name);
+        self.dry_runs.push((name, words));
     }
 
     /// The next question to the host the window keeps for an event: the dry runs waiting, all in
@@ -3069,6 +3080,10 @@ impl Config {
         }
         row.staged = None;
         row.kept.foreseen = None;
+        // The dry run waiting for its value goes with it.
+        let name = row.name.to_string();
+        self.dry_runs.retain(|(waiting, _)| *waiting != name);
+        let row = self.rows.get_mut(index)?;
         // A line of the engine with only a value waiting: forgotten, with what a dry run foresaw
         // of it, the line shows the host's value again; no level gives it anything to take back.
         if matches!(row.source, Source::Engine(_)) && row.kept.back.is_none() {
