@@ -2055,10 +2055,19 @@ pub mod commands {
     }
     #[plan]
     fn field_set_plan(args: &FieldArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        if let Some(session) = observed(ctx) {
-            let entity = field_entity(args)?;
-            field_written(&mut session.editor.kept().fields.clone(), args, entity)?;
-        }
+        // Judged as the call judges: the entity an axis is held for, then the field and its
+        // value, against what is kept (where the world is lent), else the values of the opening.
+        let entity = field_entity(args)?;
+        let mut fields = match observed(ctx) {
+            Some(session) => {
+                if entity.is_some_and(|entity| !session.swarm.holds(entity)) {
+                    return Err(entity_gone());
+                }
+                session.editor.kept().fields.clone()
+            }
+            None => crate::panels::FieldValues::opening(),
+        };
+        field_written(&mut fields, args, entity)?;
         Ok(plan_of(format!(
             "the field {field} takes {value}",
             field = args.field,
@@ -3938,7 +3947,11 @@ impl Shortcuts {
     ) -> Option<Action> {
         let pressed = pressed(logical, modifiers);
         let played = |action: Action| action.context() != KeyContext::Flight;
-        self.action_where((logical, physical, modifiers), pressed, played)
+        self.action_where(
+            (logical, physical, modifiers),
+            pressed,
+            (played, |_, _| false),
+        )
     }
 
     /// The way the key at `physical` (`logical` as it types), pressed with `modifiers`, flies the
@@ -3963,7 +3976,9 @@ impl Shortcuts {
         let pressed = placed_key(physical, logical).map(|key| (key, mods_of(held)));
         let flies = |action: Action| action.context() == KeyContext::Flight;
         let plain = held - ModifiersState::SHIFT - ModifiersState::ALT;
-        let action = self.action_where((logical, physical, plain), pressed, flies)?;
+        // Given under another key of the boost, a combination the rule refuses now holds nothing.
+        let void = |action: Action, combination| !may_hold(action, combination, boost);
+        let action = self.action_where((logical, physical, plain), pressed, (flies, void))?;
         FLY_WAYS
             .iter()
             .find(|(_, known)| *known == action)
@@ -3977,11 +3992,23 @@ impl Shortcuts {
         &self,
         (logical, physical, modifiers): (&Key, PhysicalKey, ModifiersState),
         pressed: Option<Combination>,
-        wanted: impl Fn(Action) -> bool,
+        (wanted, void): (
+            impl Fn(Action) -> bool,
+            impl Fn(Action, Combination) -> bool,
+        ),
     ) -> Option<Action> {
+        // A combination given that the rule of its action refuses now (a way of the flight
+        // given the key that became the key of the boost) holds nothing: its keys by default
+        // play in its place.
+        let held = |rank: usize, slot: usize| match self.held[rank][slot] {
+            Held::Given(Some(combination)) if void(BOUND[rank], combination) => Held::Default,
+            held => held,
+        };
         if let Some(pressed) = pressed {
-            for (rank, places) in self.held.iter().enumerate() {
-                if wanted(BOUND[rank]) && places.contains(&Held::Given(Some(pressed))) {
+            for rank in 0..BOUND_COUNT {
+                if wanted(BOUND[rank])
+                    && (0..SLOTS).any(|slot| held(rank, slot) == Held::Given(Some(pressed)))
+                {
                     return Some(BOUND[rank]);
                 }
             }
@@ -3989,7 +4016,7 @@ impl Shortcuts {
         KEYS.iter()
             .find(|(key, action, slot)| {
                 let kept =
-                    bound_rank(*action).is_some_and(|rank| self.held[rank][*slot] == Held::Default);
+                    bound_rank(*action).is_some_and(|rank| held(rank, *slot) == Held::Default);
                 wanted(*action) && kept && key.matches(logical, physical, modifiers)
             })
             .map(|(_, action, _)| *action)
@@ -8088,6 +8115,37 @@ mod capture_tests {
         assert_eq!(read.places(back), [Held::Default; SLOTS]);
         let option_up = (Key::Up, Mods::NONE.with_alt(true));
         assert_eq!(read.places(left)[0], Held::Given(Some(option_up)));
+    }
+
+    /// A way given Option and ↑ while Shift is the key of the boost holds nothing once Option
+    /// becomes it: its keys by default fly in its place (S back), and Option and ↑ is the boost
+    /// and ↑, which flies forward.
+    #[test]
+    fn a_way_given_the_key_that_becomes_the_boost_gives_back_its_keys_by_default() {
+        use crate::navigation::Way;
+        use crate::settings::BoostKey;
+        let mut shortcuts = Shortcuts::new();
+        let back = super::FLY_WAYS[1].1;
+        let option_up = (Key::Up, Mods::NONE.with_alt(true));
+        assert!(shortcuts.set(back, 0, Held::Given(Some(option_up))));
+        let s_key = Logical::Character("s".into());
+        let s_place = PhysicalKey::Code(KeyCode::KeyS);
+        let none = ModifiersState::empty();
+        assert_eq!(
+            shortcuts.way_of((s_place, &s_key), none, BoostKey::Shift),
+            None
+        );
+        assert_eq!(
+            shortcuts.way_of((s_place, &s_key), none, BoostKey::Alt),
+            Some(Way::Back),
+            "its keys by default in its place"
+        );
+        let up = Logical::Named(NamedKey::ArrowUp);
+        let up_place = PhysicalKey::Code(KeyCode::ArrowUp);
+        assert_eq!(
+            shortcuts.way_of((up_place, &up), ModifiersState::ALT, BoostKey::Alt),
+            Some(Way::Forward)
+        );
     }
 
     /// A way of the flight is read by the place of its key on the keyboard, whatever the layout

@@ -642,6 +642,11 @@ impl Swarm {
         (self.world.rules().facts.step_nanos, self.anchor.rate)
     }
 
+    /// Whether `entity` is in the world, read without walking it.
+    pub(crate) fn holds(&self, entity: EntityHandle) -> bool {
+        self.world.contains(entity)
+    }
+
     /// The edits made to what the view shows since the world was made.
     pub(crate) fn changes(&self) -> u64 {
         self.changes
