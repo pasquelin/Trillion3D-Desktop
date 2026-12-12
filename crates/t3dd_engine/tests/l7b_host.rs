@@ -4039,6 +4039,69 @@ fn a_read_waits(
     Ok((reader, std::time::Instant::now()))
 }
 
+/// The answer of the read of `setting.changed` `reader` waits for, taken as soon as it comes,
+/// its patience spent at most (`Patience`): how long after `asked` the event of the write of
+/// `command.list_limit` at 2 came, done, before the deadline. Other writers emit on the topic
+/// at any time — the facts of the machine the pump of the scheduler or the reader of the memory
+/// pressure gives, taken by the lot of the main track, maybe the lot of the write —: an answer
+/// without the write is read past, by a read that waits again after its last event, within the
+/// same deadline.
+fn served_with_the_write(
+    registry: &Registry,
+    (reader, asked): (&mut t3dd_command::CallSource, std::time::Instant),
+) -> Result<std::time::Duration, String> {
+    let the_write = |words: &serde_json::Value| {
+        let words: Option<Vec<u64>> = words
+            .as_array()
+            .map(|words| words.iter().filter_map(count_of).collect());
+        words
+            .as_deref()
+            .and_then(t3dd_settings::commands::SettingChangedEvent::from_words)
+            .is_some_and(|event| {
+                event.cause == t3dd_settings::Cause::Write
+                    && event.new == Some(t3dd_settings::SettingValue::Unsigned(2))
+            })
+    };
+    let mut patience = Patience::new();
+    let mut answered = None;
+    loop {
+        if let Some(answer) = answered.take().or_else(|| {
+            registry
+                .service_waits(reader)
+                .first()
+                .map(|envelope| envelope_json(registry, envelope))
+        }) {
+            let waited = asked.elapsed();
+            let events = answer["result"]["events"].as_array();
+            if answer["status"] != "done" || waited >= EVENT_WAIT || events.is_none() {
+                return Err(format!("the read answered after {waited:?}: {answer}"));
+            }
+            if events.is_some_and(|events| events.iter().any(|event| the_write(&event["payload"])))
+            {
+                return Ok(waited);
+            }
+            let last = count_of(&answer["result"]["last"])
+                .ok_or_else(|| format!("the read says its last event: {answer}"))?;
+            // Read again after the last event: answered at once when the write is already
+            // numbered, else waiting for it.
+            let read = format!(
+                r#"{{"topics":["setting.changed"],"after":{last},"wait_ms":{}}}"#,
+                EVENT_WAIT.as_millis()
+            );
+            answered = registry
+                .call(reader, CallRequest::json("event.read", &read))
+                .ready()
+                .filter(|envelope| envelope.status != t3dd_command::Status::Pending)
+                .map(|envelope| envelope_json(registry, &envelope));
+            continue;
+        }
+        if patience.spent(registry) {
+            return Err(format!("the read: not answered within {}", patience.said()));
+        }
+        std::thread::sleep(DRIVER_LOOK);
+    }
+}
+
 /// The answer of the read `reader` waits for, taken as soon as it comes, its patience spent at
 /// most (`Patience`): how long after `asked` it came, done with one event, before its deadline.
 fn served_with_one_event(
@@ -4066,8 +4129,10 @@ fn served_with_one_event(
 
 /// A read of `setting.changed` that waits, then a `setting.set` made after it, in a host with a
 /// conductor: the lot of the write sorts its event at its return, which serves the read with
-/// that event, well before its deadline (`core.md` amendments 64 point 5 and 66). Fault posed:
-/// no sorter in the facade → the read is answered at its deadline, without an event.
+/// that event, well before its deadline (`core.md` amendments 64 point 5 and 66). Two events of
+/// the topic emitted out of a lot first, as the facts of the machine may bring at any time, do
+/// not hide it. Fault posed: no sorter in the facade → the read is answered at its deadline,
+/// without an event.
 #[test]
 fn a_waiting_event_read_is_served_before_its_deadline_with_a_conductor() {
     let _alone = alone();
@@ -4077,12 +4142,14 @@ fn a_waiting_event_read_is_served_before_its_deadline_with_a_conductor() {
         let _kept = Heard::sorted_by_the_host(lent, &["setting.changed"])?;
         wait_until(lent, "the main track falls asleep", main_track_asleep)?;
         let (mut reader, asked) = a_read_waits(lent, "setting.changed")?;
+        emitted_out_of_a_lot(lent, "setting.changed")?;
+        emitted_out_of_a_lot(lent, "setting.changed")?;
         written_asleep(
             lent,
             "setting.set",
             r#"{"name":"command.list_limit","value":"2"}"#,
         )?;
-        served_with_one_event(lent, (&mut reader, asked)).map(drop)
+        served_with_the_write(lent, (&mut reader, asked)).map(drop)
     })
     .unwrap_or_else(|said| panic!("{said}"));
 }
