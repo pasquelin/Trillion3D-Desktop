@@ -265,7 +265,7 @@ pub struct Options {
     /// (`dev.build_time.log_read_chunk_bytes`).
     pub log_read_chunk_bytes: NonZeroU64,
     /// How many times the stop of a build past `trial_timeout` tries each reading of the
-    /// processes (`dev.bench.stop_reads`).
+    /// processes (`dev.build_time.stop_reads`).
     pub stop_reads: NonZeroU32,
 }
 

@@ -295,7 +295,7 @@ fn trial_step(index: usize) -> String {
 type ReadProcesses<'a> = &'a mut dyn FnMut() -> std::result::Result<ProcessList, String>;
 
 /// One reading of the processes by `read`, tried up to `attempts` times
-/// (`dev.bench.stop_reads`); none when every try failed.
+/// (`dev.build_time.stop_reads`); none when every try failed.
 #[cfg(any(unix, windows))]
 fn read_trying(attempts: NonZeroU32, read: ReadProcesses<'_>) -> Option<ProcessList> {
     (0..attempts.get()).find_map(|_| read().ok())
@@ -335,6 +335,8 @@ fn stop_tree(
 ) {
     send(FREEZE_SIGNAL, &[id]);
     let mut frozen = BTreeSet::new();
+    // The numbers of the frozen, the build first, kept beside them.
+    let mut frozen_numbers = BTreeSet::from([id]);
     let mut before: Option<ProcessList> = None;
     let last = loop {
         let Some(now) = read_trying(attempts, read) else {
@@ -348,9 +350,6 @@ fn stop_tree(
         if new.is_empty() {
             break Some(now);
         }
-        let frozen_numbers: BTreeSet<u32> = std::iter::once(id)
-            .chain(frozen.iter().map(|p: &ProcessStart| p.pid))
-            .collect();
         let mut to_freeze: BTreeSet<ProcessStart> = now
             .born_of(&frozen_numbers)
             .into_iter()
@@ -360,10 +359,9 @@ fn stop_tree(
             to_freeze.extend(before.still_as_seen(&new));
         }
         if !to_freeze.is_empty() {
-            send(
-                FREEZE_SIGNAL,
-                &to_freeze.iter().map(|p| p.pid).collect::<Vec<_>>(),
-            );
+            let numbers: Vec<u32> = to_freeze.iter().map(|p| p.pid).collect();
+            send(FREEZE_SIGNAL, &numbers);
+            frozen_numbers.extend(numbers);
             frozen.extend(to_freeze);
         }
         before = Some(now);
@@ -768,14 +766,18 @@ mod tests {
         .filter(|group| !group.is_empty())
     }
 
-    /// Fixed (test): how many times the stops of the tests try each reading, the default of
-    /// `dev.bench.stop_reads`.
+    /// How many times the stops of the tests try each reading: the default of
+    /// `dev.build_time.stop_reads`.
     #[cfg(unix)]
-    const TRIES: u32 = 3;
+    fn tries() -> NonZeroU32 {
+        crate::settings::BuildTimeSettings::default()
+            .stop_tries()
+            .unwrap_or(NonZeroU32::MIN)
+    }
 
     /// The signals [`stop_tree`] sends when it reads `listings`, one listing a reading, the last
     /// one again once they are used (each written as the listing of `ps` the stop reads, `None` a
-    /// reading that fails), for the build numbered 10, each reading tried [`TRIES`] times; and
+    /// reading that fails), for the build numbered 10, each reading tried [`tries`] times; and
     /// how many readings it made.
     #[cfg(unix)]
     fn stop_of(listings: &[Option<&str>]) -> (Vec<(String, Vec<u32>)>, usize) {
@@ -789,8 +791,7 @@ mod tests {
                 .and_then(ProcessList::from_listing)
         };
         let mut sent = Vec::new();
-        let tries = NonZeroU32::new(TRIES).unwrap_or(NonZeroU32::MIN);
-        stop_tree(10, tries, &mut read, &mut |signal, ids| {
+        stop_tree(10, tries(), &mut read, &mut |signal, ids| {
             sent.push((signal.to_owned(), ids.to_vec()));
         });
         (sent, count)
@@ -929,7 +930,7 @@ mod tests {
                 sent(STOP_SIGNAL, &[10, 42]),
             ]
         );
-        assert_eq!(readings, 1 + TRIES as usize);
+        assert_eq!(readings, 1 + tries().get() as usize);
     }
 
     #[test]
@@ -940,7 +941,7 @@ mod tests {
             signals,
             [sent(FREEZE_SIGNAL, &[10]), sent(STOP_SIGNAL, &[10])]
         );
-        assert_eq!(readings, TRIES as usize);
+        assert_eq!(readings, tries().get() as usize);
     }
 
     /// What `run` gives with a builder of the workspace of the tests, its directory of logs

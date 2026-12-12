@@ -2301,6 +2301,14 @@ struct Lineage {
     ppid: u32,
 }
 
+impl Lineage {
+    /// Whether this process is the child of one of `parents`. No parent is written as the
+    /// process's own number, a link never followed.
+    fn child_of(&self, parents: &BTreeSet<u32>) -> bool {
+        self.start.pid != self.ppid && parents.contains(&self.ppid)
+    }
+}
+
 /// A process seen at one reading: its number, and when it started. Two processes given the same
 /// number one after the other are two values: the second started later.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -2404,7 +2412,7 @@ impl ProcessList {
     pub fn born_of(&self, parents: &BTreeSet<u32>) -> BTreeSet<ProcessStart> {
         self.members
             .iter()
-            .filter(|p| p.start.pid != p.ppid && parents.contains(&p.ppid))
+            .filter(|p| p.child_of(parents))
             .map(|p| p.start.clone())
             .collect()
     }
@@ -2437,9 +2445,23 @@ const PARENT_FIELD: usize = 4;
 const START_FIELD: usize = 22;
 
 /// Fixed (format): the first field of `/proc/<pid>/stat` after the name of the program (field 2,
-/// between parentheses), the state of the process.
-#[cfg(any(target_os = "linux", test))]
-const FIRST_FIELD_AFTER_NAME: usize = 3;
+/// between parentheses), the state of the process: the first [`stat_fields_after_name`] gives.
+/// Fields are counted from 1, as `proc_pid_stat(5)` counts them.
+pub const STAT_FIRST_FIELD_AFTER_NAME: usize = 3;
+
+/// The number of the process (field 1) of a line of `/proc/<pid>/stat`, and its fields after the
+/// name of the program, the first of them field [`STAT_FIRST_FIELD_AFTER_NAME`]. The name, field
+/// 2, is between parentheses and may hold spaces and parentheses itself: the fields after it are
+/// read from the last `)`. None for a text without a number before a name between parentheses.
+/// The one reading of such a line, for the stop of a tree and for a bench that reads the time of
+/// a process.
+pub fn stat_fields_after_name(text: &str) -> Option<(u32, std::str::SplitWhitespace<'_>)> {
+    let (head, tail) = text.rsplit_once(')')?;
+    let pid = head
+        .split_once('(')
+        .and_then(|(pid, _)| pid.trim().parse::<u32>().ok())?;
+    Some((pid, tail.split_whitespace()))
+}
 
 /// The processes `folder` shows, a folder by number each holding its `stat` file, as Linux shows
 /// them under `/proc`: each read in one reading of its own file, with its parent and its start
@@ -2449,41 +2471,41 @@ const FIRST_FIELD_AFTER_NAME: usize = 3;
 fn proc_lineage(folder: &Path) -> Result<Vec<Lineage>, String> {
     let entries = fs::read_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let mut members = Vec::new();
+    // One path and one text, reused for every process.
+    let mut path = folder.to_path_buf();
+    let mut text = String::new();
     for entry in entries {
         let entry = entry.map_err(|e| format!("{}: {e}", folder.display()))?;
-        if entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<u32>().ok())
-            .is_none()
-        {
+        let name = entry.file_name();
+        if name.to_str().and_then(|n| n.parse::<u32>().ok()).is_none() {
             continue;
         }
+        path.push(&name);
+        path.push("stat");
+        text.clear();
         // A file that no longer reads is a process that ended since the folder was listed.
-        if let Ok(text) = fs::read_to_string(entry.path().join("stat")) {
+        let read = File::open(&path).and_then(|mut file| file.read_to_string(&mut text));
+        path.pop();
+        path.pop();
+        if read.is_ok() {
             members.push(stat_lineage(&text)?);
         }
     }
     Ok(members)
 }
 
-/// The process `/proc/<pid>/stat` describes in `text`. The name of the program, field 2, is
-/// between parentheses and may hold spaces and parentheses itself: the fields after it are read
-/// from the last `)`.
+/// The process `/proc/<pid>/stat` describes in `text` ([`stat_fields_after_name`]).
 #[cfg(any(target_os = "linux", test))]
 fn stat_lineage(text: &str) -> Result<Lineage, String> {
     let unread = || unread_line(text.trim());
-    let (head, tail) = text.rsplit_once(')').ok_or_else(unread)?;
-    let pid = head
-        .split_once('(')
-        .and_then(|(pid, _)| pid.trim().parse::<u32>().ok())
-        .ok_or_else(unread)?;
-    let fields: Vec<&str> = tail.split_whitespace().collect();
-    let field = |number: usize| fields.get(number - FIRST_FIELD_AFTER_NAME).copied();
-    let ppid = field(PARENT_FIELD)
+    // The fields are walked once, in order: the parent comes before the start.
+    let (pid, mut fields) = stat_fields_after_name(text).ok_or_else(unread)?;
+    let ppid = fields
+        .nth(PARENT_FIELD - STAT_FIRST_FIELD_AFTER_NAME)
         .and_then(|f| f.parse::<u32>().ok())
         .ok_or_else(unread)?;
-    let started = field(START_FIELD)
+    let started = fields
+        .nth(START_FIELD - PARENT_FIELD - 1)
         .filter(|f| f.parse::<u64>().is_ok())
         .ok_or_else(unread)?;
     Ok(Lineage {
@@ -2507,7 +2529,7 @@ fn tree_below(listing: &[Lineage], root: u32) -> BTreeSet<u32> {
     loop {
         let before = tree.len();
         for p in listing {
-            if p.start.pid != p.ppid && tree.contains(&p.ppid) {
+            if p.child_of(&tree) {
                 tree.insert(p.start.pid);
             }
         }
@@ -2560,7 +2582,7 @@ fn windows_lineage(listing: &str) -> Result<Vec<Lineage>, String> {
                 pid,
                 started: at.to_string(),
             },
-            // No parent is written as the process's own number, a link `tree_below` never
+            // No parent is written as the process's own number, a link `Lineage::child_of` never
             // follows.
             ppid: match created.get(&ppid) {
                 Some(&parent_at) if at != 0 && parent_at != 0 && parent_at > at => pid,

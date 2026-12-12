@@ -923,7 +923,7 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
         cargo_arguments: vec!["--package".to_owned(), "leaf".to_owned()],
         failed_log_lines: crate::settings::BuildTimeSettings::default().shown_log_lines(),
         log_read_chunk_bytes: crate::settings::BuildTimeSettings::default().log_chunk()?,
-        stop_reads: crate::settings::BenchSettings::default().stop_tries()?,
+        stop_reads: crate::settings::BuildTimeSettings::default().stop_tries()?,
     };
     let arguments = replay_arguments(&options, Some("leaf"), "target/b", None);
     assert_eq!(arguments["mode"], "incremental");
@@ -968,19 +968,18 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
 #[test]
 fn an_incremental_measure_naming_no_crate_leaves_the_leaf_to_the_measure() -> Result<()> {
     let settings = crate::settings::BuildTimeSettings::default();
-    let bench = crate::settings::BenchSettings::default();
     let measure = |mode, modified_crate| build_time::MeasureArgs {
         mode: Some(mode),
         modified_crate,
         ..build_time::MeasureArgs::default()
     };
-    let unnamed = measure(build_time::MeasureMode::Incremental, None).options(&settings, &bench)?;
+    let unnamed = measure(build_time::MeasureMode::Incremental, None).options(&settings)?;
     assert_eq!(unnamed.modified_crate, None);
     let named = measure(
         build_time::MeasureMode::Incremental,
         Some("t3dd_base".to_owned()),
     )
-    .options(&settings, &bench)?;
+    .options(&settings)?;
     assert_eq!(named.modified_crate.as_deref(), Some("t3dd_base"));
     Ok(())
 }
@@ -1042,10 +1041,7 @@ fn the_label_of_the_home_directory_is_refused_in_every_argument() {
     ] {
         assert!(
             matches!(
-                args.options(
-                    &crate::settings::BuildTimeSettings::default(),
-                    &crate::settings::BenchSettings::default()
-                ),
+                args.options(&crate::settings::BuildTimeSettings::default()),
                 Err(Error::Usage(message)) if message.contains("<home>")
             ),
             "{args:?}"

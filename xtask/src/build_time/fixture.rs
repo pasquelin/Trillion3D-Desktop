@@ -87,6 +87,6 @@ pub(super) fn options(measure: Measure) -> Result<Options> {
         cargo_arguments: Vec::new(),
         failed_log_lines: settings.shown_log_lines(),
         log_read_chunk_bytes: settings.log_chunk()?,
-        stop_reads: crate::settings::BenchSettings::default().stop_tries()?,
+        stop_reads: settings.stop_tries()?,
     })
 }
