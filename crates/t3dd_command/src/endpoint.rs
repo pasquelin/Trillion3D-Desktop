@@ -149,6 +149,10 @@ pub(crate) struct ArgsLog {
     /// before is lost.
     floor: u64,
     capacity: usize,
+    /// Made whole at once, at its capacity, so that it never grows again: the ring of a source
+    /// that keeps envelopes, made whole ahead of its calls by [`ArgsLog::make_whole_at`], or at
+    /// its next write once its reserve is made at a first give back.
+    whole: bool,
     /// The calls applied whose arguments were not kept: the serializer refused them (a float
     /// that is not finite, an error of the reflection), or wrote them otherwise the second time.
     not_kept: u64,
@@ -180,10 +184,9 @@ impl ArgsLog {
     }
 
     /// Makes the ring hold `place..place + len`: grown up to it on its first turn, never past
-    /// its capacity; or, for a source that keeps envelopes (`whole`), made whole at once, so
-    /// that it never grows again.
-    fn make_room(&mut self, place: usize, len: usize, whole: bool) {
-        if whole {
+    /// its capacity; or, for a ring kept whole, made whole again after a change of its capacity.
+    fn make_room(&mut self, place: usize, len: usize) {
+        if self.whole {
             self.make_whole();
         } else if place + len > self.bytes.len() {
             self.bytes.resize(place + len, 0);
@@ -205,6 +208,7 @@ impl ArgsLog {
     /// Makes the ring whole ahead of the calls of a source that keeps envelopes, at
     /// `session.args_log_bytes` (`capacity`): out of the path of a call.
     pub(crate) fn make_whole_at(&mut self, capacity: u64) {
+        self.whole = true;
         self.follow(capacity);
         self.make_whole();
     }
@@ -225,7 +229,7 @@ impl ArgsLog {
             return ArgsRef::default();
         }
         let (at, place) = self.place_of(len);
-        self.make_room(place, len, false);
+        self.make_room(place, len);
         self.bytes[place..place + len].copy_from_slice(args);
         self.written(at, len)
     }
@@ -235,9 +239,8 @@ impl ArgsLog {
     /// same serializer twice, first into a counter, then into the place of the length counted.
     /// Nothing is written, nor any kept entry touched, for arguments empty or longer than the
     /// ring. Arguments the serializer refuses, or writes otherwise the second time, are not
-    /// kept, and are counted; the place of a second pass is used all the same. `whole`: the
-    /// source keeps envelopes, and its ring is made whole at its first write.
-    pub(crate) fn write_with(&mut self, capacity: u64, args: &dyn Reflect, whole: bool) -> ArgsRef {
+    /// kept, and are counted; the place of a second pass is used all the same.
+    pub(crate) fn write_with(&mut self, capacity: u64, args: &dyn Reflect) -> ArgsRef {
         self.follow(capacity);
         let mut counter = ByteCounter::unbounded();
         if serde_json::to_writer(&mut counter, &ValueToSerde(args)).is_err() {
@@ -249,7 +252,7 @@ impl ArgsLog {
             return ArgsRef::default();
         }
         let (at, place) = self.place_of(len);
-        self.make_room(place, len, whole);
+        self.make_room(place, len);
         let mut slot = ArgsSlot {
             out: &mut self.bytes[place..place + len],
             written: 0,
@@ -360,7 +363,11 @@ impl EnvelopeReserve {
         if self.kept.capacity() == 0 {
             return None;
         }
-        let command = command?;
+        let Some(command) = command else {
+            // A name the index does not know: a miss, nothing taken.
+            self.misses = self.misses.saturating_add(1);
+            return None;
+        };
         if let Some(at) = self
             .kept
             .iter()
@@ -371,8 +378,7 @@ impl EnvelopeReserve {
             return Some(self.kept.remove(at));
         }
         self.misses = self.misses.saturating_add(1);
-        let most = usize::try_from(self.most).unwrap_or(usize::MAX);
-        if self.kept.is_empty() || self.kept.len() < most.min(self.kept.capacity()) {
+        if self.kept.is_empty() || !self.is_full() {
             return None;
         }
         let mut oldest = self.kept.remove(0);
@@ -384,9 +390,10 @@ impl EnvelopeReserve {
     }
 
     /// Keeps `envelope`, read by its caller: its arguments and its result go back to its kept
-    /// boxes, made at its first give back. Let go and counted when the reserve is full, or
-    /// holds no place (`most` at 0). The reserve is made at the first give back, at `most`
-    /// places; a smaller `most` lets go what passes it, a greater waits for
+    /// boxes, made at its first give back. A full reserve lets its oldest envelope go, counted,
+    /// and keeps the one that comes back, the one a gesture calls again; a reserve of no place
+    /// (`most` at 0) lets the envelope go, counted. The reserve is made at the first give back,
+    /// at `most` places; a smaller `most` lets the oldest past it go, a greater waits for
     /// [`CallSource::reserve_envelopes`].
     fn keep(&mut self, mut envelope: Box<Envelope>) {
         let most = usize::try_from(self.most).unwrap_or(usize::MAX);
@@ -394,9 +401,12 @@ impl EnvelopeReserve {
             self.kept = Vec::with_capacity(most);
         }
         self.let_go_past(most);
-        if self.kept.len() >= most.min(self.kept.capacity()) {
+        if self.is_full() {
             self.dropped = self.dropped.saturating_add(1);
-            return;
+            if self.kept.is_empty() {
+                return;
+            }
+            self.kept.remove(0);
         }
         let boxes = envelope.kept.get_or_insert_with(Box::default);
         if let Some(args) = envelope.args.take() {
@@ -408,10 +418,17 @@ impl EnvelopeReserve {
         self.kept.push(envelope);
     }
 
-    /// Lets go, and counts, the envelopes kept past the first `most`.
+    /// Whether the reserve holds as many envelopes as `most` and its places allow: a give back
+    /// is let go, and a call of another command takes the oldest.
+    fn is_full(&self) -> bool {
+        let most = usize::try_from(self.most).unwrap_or(usize::MAX);
+        self.kept.len() >= most.min(self.kept.capacity())
+    }
+
+    /// Lets go, and counts, the oldest envelopes kept past `most`: the most recent stay.
     fn let_go_past(&mut self, most: usize) {
         let over = self.kept.len().saturating_sub(most);
-        self.kept.truncate(most);
+        self.kept.drain(..over);
         self.dropped = self
             .dropped
             .saturating_add(u64::try_from(over).unwrap_or(u64::MAX));
@@ -1035,6 +1052,8 @@ impl CallSource {
             return;
         }
         self.reserve.keep(envelope);
+        // A reserve made at a first give back: the ring is kept whole from its next write.
+        self.args_log.whole |= self.keeps_envelopes();
     }
 
     /// Makes the reserve of envelopes ahead of the first give back, at
@@ -1042,6 +1061,8 @@ impl CallSource {
     /// envelopes back calls when it opens. A greater value set since is taken here.
     pub fn reserve_envelopes(&mut self, registry: &crate::Registry) {
         self.reserve.make(registry.envelope_reserve());
+        // A reserve of no place: the ring grows again only as far as it is written.
+        self.args_log.whole = false;
         if self.keeps_envelopes() {
             self.args_log.make_whole_at(registry.args_log_bytes());
         }

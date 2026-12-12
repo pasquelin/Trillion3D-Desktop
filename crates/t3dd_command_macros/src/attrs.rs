@@ -674,14 +674,14 @@ fn doc_line(attr: &Attribute) -> Option<String> {
     }
 }
 
-/// Fixed (format): the keys of the reflection that say how far a text is to be trusted: a
-/// result's, never an argument's.
-pub(crate) const TRUST_KEYS: &[&str] = &["untrusted", "trusted"];
-
 /// Fixed (format): the key of the reflection that leaves a field out of the walk: never on a
 /// field of the arguments or of the result of a command, whose box is kept from one call to
 /// the next and written by a copy that walks the fields (docs/design/commandes.md, amendment 85).
-pub(crate) const SKIP_KEYS: &[&str] = &["skip"];
+pub(crate) const SKIP_KEY: &str = "skip";
+
+/// Fixed (format): the keys of the reflection a type of a command refuses on a field: `skip`,
+/// and the keys that say how far a text is to be trusted, a result's, never an argument's.
+pub(crate) const REFUSED_KEYS: &[&str] = &[SKIP_KEY, "untrusted", "trusted"];
 
 /// The keys of `#[reflect(…)]` among `keys`, with where each is written; every other key is
 /// the reflection's, and passed over.

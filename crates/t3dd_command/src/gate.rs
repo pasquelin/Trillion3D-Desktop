@@ -733,6 +733,13 @@ impl Registry {
                 CallTicket::Queued(first)
             }
             Err(error) => {
+                // Refused once its arguments were read: their box goes back to the boxes the
+                // envelope keeps, for the next call of its command (amendment 85 point 11).
+                if let Some(boxes) = envelope.kept.as_deref_mut()
+                    && let Some(args) = envelope.args.take()
+                {
+                    boxes.args = Some(args);
+                }
                 envelope.fail(error);
                 CallTicket::Ready(envelope)
             }
@@ -758,7 +765,7 @@ impl Registry {
                 t3dd_base::message!("a remote origin sends game actions only"),
             ));
         }
-        let confirm = self.admit(id, decl, source.grants, decl.gate_check.is_none())?;
+        let mut confirm = self.admit(id, decl, source.grants, decl.gate_check.is_none())?;
         self.check_available(decl, envelope.track, envelope.invocation)?;
         // 4. The arguments, then the stamp of a game action.
         let args = match &request.args {
@@ -766,40 +773,16 @@ impl Registry {
             CallArgs::Value(value) => copied_args(decl, envelope, value.as_ref())?,
             CallArgs::Lent(value) => copied_args(decl, envelope, *value)?,
         };
-        let mut held = Some(args);
-        let checked = self.check_with_args(source, request, envelope, decl, id, &mut held, confirm);
-        // The call went no further than its arguments: their box goes back to the boxes the
-        // envelope keeps, for the next call of its command.
-        if let (Some(args), Some(boxes)) = (held, envelope.kept.as_deref_mut()) {
-            boxes.args = Some(args);
-        }
-        checked
-    }
-
-    /// The checks that read the arguments `held`, then the end of the gate, which moves them
-    /// into the envelope; `held` keeps them when the call stops before.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the parts of a call checked so far, each borrowed apart"
-    )]
-    fn check_with_args(
-        &self,
-        source: &mut CallSource,
-        request: &CallRequest<'_>,
-        envelope: &mut Envelope,
-        decl: &'static CommandDecl,
-        id: CommandId,
-        held: &mut Option<Box<dyn Reflect>>,
-        mut confirm: bool,
-    ) -> Result<Checked, CommandError> {
-        let args = held.as_deref().ok_or_else(internal)?;
+        // In the envelope from here: a call that stops before it runs gives its box back with
+        // the envelope, for the next call of its command; a refusal moves it to its kept boxes.
+        let args: &dyn Reflect = &**envelope.args.insert(args);
         if let Some(check) = decl.gate_check {
             confirm = check(self, args, source.grants)?;
         }
         if let Some(field) = decl.switches_module {
             self.admit_switch(decl, field, args, source.grants)?;
         }
-        self.finish_check(source, request, envelope, decl, id, held, confirm)
+        self.finish_check(source, request, envelope, decl, id, confirm)
     }
 
     /// The one scope that follows from an argument (§3.5.1, step 4; amendment 42 point 1): a
@@ -923,10 +906,6 @@ impl Registry {
     /// confirmation. The key is read first, a dry run aside: a call again whose first call ran
     /// or runs still is never logged, stamped nor asked of a person again. An unknown key is
     /// noted in flight just before the call is parked for a person or dispatched.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the parts of a call checked so far, each borrowed apart"
-    )]
     fn finish_check(
         &self,
         source: &mut CallSource,
@@ -934,7 +913,6 @@ impl Registry {
         envelope: &mut Envelope,
         decl: &'static CommandDecl,
         id: crate::decl::CommandId,
-        held: &mut Option<Box<dyn Reflect>>,
         confirm: bool,
     ) -> Result<Checked, CommandError> {
         // 6. The key of request, read before the confirmation, the step 5 below
@@ -967,7 +945,7 @@ impl Registry {
             && self
                 .track(envelope.track)
                 .is_some_and(|inbound| inbound.players.issued() <= 1);
-        let args = held.as_deref().ok_or_else(internal)?;
+        let args = envelope.args.as_deref().ok_or_else(internal)?;
         if !solo_play {
             let log_bytes = self.args_log_bytes();
             envelope.args_ref = if crate::batch::carries_nested_args(decl) {
@@ -977,11 +955,9 @@ impl Registry {
                 let canonical = serde_json::to_vec(&value).unwrap_or_default();
                 source.args_log.write(&canonical, log_bytes)
             } else {
-                let whole = source.keeps_envelopes();
-                source.args_log.write_with(log_bytes, args, whole)
+                source.args_log.write_with(log_bytes, args)
             };
         }
-        envelope.args = held.take();
         envelope.result = Some(result_box(decl, envelope)?);
         if decl.play == PlayKind::Input {
             envelope.stamp = Some(self.stamp(source, request, envelope.track)?);
@@ -1796,10 +1772,14 @@ fn copied_args(
             format!("the arguments are not of the type of {}", decl.name),
         )
     };
-    // A kept box that takes no copy gives way: a new box is tried, and the kept one goes.
+    // A kept box that takes no copy stays kept: a new box is tried, which replaces it when the
+    // envelope comes back.
     if let Some(boxes) = envelope.kept.as_deref_mut()
-        && let Some(mut spare) = boxes.args.take()
-        && t3dd_reflect::copy_value(spare.as_mut(), value).is_ok()
+        && boxes
+            .args
+            .as_deref_mut()
+            .is_some_and(|spare| t3dd_reflect::copy_value(spare, value).is_ok())
+        && let Some(spare) = boxes.args.take()
     {
         return Ok(spare);
     }
