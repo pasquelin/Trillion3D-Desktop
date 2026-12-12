@@ -39,14 +39,23 @@ pub(crate) const HOST_THREAD: &str = "t3dd-editor-engine-host";
 
 /// Fixed (structure): the topics the window follows: what an agent, a terminal or a file read again changes while it
 /// is open.
-pub(crate) const FOLLOWED_TOPICS: [&str; 3] = [
+pub(crate) const FOLLOWED_TOPICS: [&str; 5] = [
     SETTING_CHANGED_TOPIC,
-    "setting.pending.changed",
+    SETTING_PENDING_TOPIC,
     "setting.file.changed",
+    MODULE_TOPICS[0],
+    MODULE_TOPICS[1],
 ];
+
+/// Fixed (structure): the topics whose events say a module was turned on or off: the lines of its
+/// settings say it (docs/design/editeur-reglages.md §3.5).
+const MODULE_TOPICS: [&str; 2] = ["module.started", "module.stopped"];
 
 /// The topic whose events carry the value of a setting changed.
 const SETTING_CHANGED_TOPIC: &str = "setting.changed";
+
+/// The topic whose events say a value began or ceased to wait for a reload.
+const SETTING_PENDING_TOPIC: &str = "setting.pending.changed";
 
 /// The module `gpu`, for its declarations alone: no realization, the editor opens no device
 /// through it.
@@ -626,6 +635,10 @@ pub(crate) struct EngineHostLink {
     subscription: Option<SubscriptionId>,
     /// The topic `setting.changed`: the one whose events carry a value of a setting.
     changed: Option<TopicId>,
+    /// The topic `setting.pending.changed`: a value began or ceased to wait for a reload.
+    pending: Option<TopicId>,
+    /// The topics that say a module was turned on or off.
+    modules: [Option<TopicId>; MODULE_TOPICS.len()],
     /// The lines of the window the thread of the host makes from the schema, until they come.
     schema: Option<Receiver<Result<crate::engine_settings::Schema, String>>>,
     wake: Arc<HostWake>,
@@ -664,11 +677,15 @@ impl EngineHostLink {
             .collect();
         let subscription = commands.subscribe(source.id(), &topics);
         let changed = commands.topic(SETTING_CHANGED_TOPIC);
+        let pending = commands.topic(SETTING_PENDING_TOPIC);
+        let modules = MODULE_TOPICS.map(|name| commands.topic(name));
         Ok(Self {
             commands,
             source,
             subscription,
             changed,
+            pending,
+            modules,
             schema: None,
             wake,
             ending,
@@ -785,6 +802,16 @@ impl EngineHostLink {
     /// The topic `setting.changed`, by its number: an event of another topic carries no value.
     pub(crate) fn changed_topic(&self) -> Option<TopicId> {
         self.changed
+    }
+
+    /// The topic `setting.pending.changed`, by its number.
+    pub(crate) fn pending_topic(&self) -> Option<TopicId> {
+        self.pending
+    }
+
+    /// Whether `topic` says a module was turned on or off.
+    pub(crate) fn is_module_topic(&self, topic: TopicId) -> bool {
+        self.modules.contains(&Some(topic))
     }
 
     /// The events of the followed topics sorted since the last read; `None` without a

@@ -214,6 +214,42 @@ pub(crate) fn fill(out: &mut String, template: &str, values: &[&str]) {
     }
 }
 
+/// The words of the unit `unit` of a schema (`t3dd_reflect::Unit`, a closed list) in `language`,
+/// as a field or a slider writes them after its value (docs/design/editeur-reglages.md §3.5,
+/// amendment 3 point 1): a symbol of the International System is the same in every language (the
+/// SI brochure of the BIPM, §5.2: a symbol is a mathematical entity, not an abbreviation), written
+/// as it is printed; a unit that is a word (bytes, ticks, frames, samples) is translated; nothing
+/// for no unit, a ratio, and a count, whose noun waits for the words of the language (demand G).
+pub(crate) fn unit_words(unit: &str, language: Language) -> &'static str {
+    match unit {
+        "m2" => "m²",
+        "m3" => "m³",
+        "us" => "µs",
+        "deg" => "°",
+        "m/s2" => "m/s²",
+        "deg/s" => "°/s",
+        "kg/m3" => "kg/m³",
+        "N.m" => "N·m",
+        "percent" => "%",
+        "ev100" => "EV100",
+        "bytes" => Label::UnitBytes.text(language),
+        "ticks" => Label::UnitTicks.text(language),
+        "frames" => Label::UnitFrames.text(language),
+        "samples" => Label::UnitSamples.text(language),
+        _ => UNIT_SYMBOLS
+            .iter()
+            .find(|symbol| **symbol == unit)
+            .map_or("", |symbol| symbol),
+    }
+}
+
+/// Fixed (format): the symbols of the units a schema writes as they are printed (`t3dd_reflect`'s
+/// closed list, its units of light): the same in every language.
+const UNIT_SYMBOLS: [&str; 23] = [
+    "m", "mm", "cm", "km", "s", "ms", "ns", "Hz", "rad", "m/s", "rad/s", "kg", "N", "Pa", "K",
+    "px", "lm", "cd", "lx", "nit", "dB", "dBTP", "LKFS",
+];
+
 /// A word, or a phrase, of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Label {
@@ -983,6 +1019,34 @@ pub(crate) enum Label {
     TrialNotTaken,
     SetFixedByBuild,
     SetNotAppliedYet,
+    // Where the value of a line comes from, and what holds it (docs/design/editeur-reglages.md
+    // §3.5, lot L3).
+    SourceProfile,
+    NoteWaitsModule,
+    NoteWaitsHost,
+    NoteWaitsScene,
+    NoteWaitsResource,
+    NoteModuleOff,
+    NoteClampedAsked,
+    NoteClamped,
+    ActionReloadModule,
+    ActionTurnOn,
+    LimitBetween,
+    LimitAtLeast,
+    LimitAtMost,
+    OriginCandidate,
+    OriginMasked,
+    OriginLimit,
+    OriginReads,
+    OriginOutweighed,
+    TipOrigin,
+    TipAdminTitle,
+    TipAdmin,
+    BuildReason,
+    UnitBytes,
+    UnitTicks,
+    UnitFrames,
+    UnitSamples,
     // The window of settings without the host of the engine: why is said under it.
     EngineHostAbsent,
     // The window of settings whose host runs but whose schema could not be read: why is said under it.
@@ -2283,6 +2347,32 @@ impl Label {
             L::NoMotionToReduce => ["Aucune animation à réduire pour l’instant : l’éditeur n’en a pas encore.", "No animation to reduce for now: the editor has none yet.", "Derzeit keine Animation zu reduzieren: Der Editor hat noch keine.", "Por ahora no hay animaciones que reducir: el editor aún no tiene ninguna.", "अभी कम करने के लिए कोई एनिमेशन नहीं: एडिटर में अभी कोई एनिमेशन नहीं है।", "Belum ada animasi untuk dikurangi: editor belum memilikinya.", "Per ora nessuna animazione da ridurre: l’editor non ne ha ancora.", "現在、減らすアニメーションはありません。エディターにはまだアニメーションがありません。", "지금은 줄일 애니메이션이 없습니다: 편집기에 아직 애니메이션이 없습니다.", "Por enquanto não há animações a reduzir: o editor ainda não tem nenhuma.", "Пока нечего сокращать: в редакторе ещё нет анимаций.", "Şimdilik azaltılacak animasyon yok: düzenleyicide henüz animasyon yok.", "Hiện chưa có hoạt ảnh nào để giảm: trình chỉnh sửa chưa có hoạt ảnh.", "目前没有可减少的动画：编辑器尚无动画。", "لا توجد رسوم متحركة لتقليلها حاليًا: لا يحتوي المحرر على أي منها بعد."],
             L::SystemBubblesNotYet => ["system (pas encore dans le moteur : aucune bulle hors celle du compteur)", "system (not in the engine yet: no bubble but the readout’s)", "system (noch nicht in der Engine: keine Blase außer der des Zählers)", "system (aún no en el motor: ninguna burbuja salvo la del contador)", "system (अभी इंजन में नहीं: काउंटर के सिवा कोई बबल नहीं)", "system (belum ada di mesin: tidak ada balon selain milik penghitung)", "system (non ancora nel motore: nessun fumetto tranne quello del contatore)", "system（まだエンジンにありません：カウンター以外の吹き出しは出ません）", "system (아직 엔진에 없음: 카운터 말고는 말풍선이 없음)", "system (ainda não está no motor: nenhum balão além do contador)", "system (пока нет в движке: никаких подсказок, кроме счётчика)", "system (henüz motorda değil: sayacınki dışında baloncuk yok)", "system (chưa có trong engine: không có bong bóng nào ngoài của bộ đếm)", "system（引擎中尚无：除计数器外没有气泡）", "system (ليس في المحرك بعد: لا فقاعة سوى فقاعة العدّاد)"],
             L::SetNotAppliedYet => ["L’éditeur n’applique pas encore ce réglage : la fenêtre ne le change pas, sauf pour remettre sa valeur par défaut.", "The editor does not apply this setting yet: the window does not change it, except to put back its default value.", "Der Editor wendet diese Einstellung noch nicht an: Das Fenster ändert sie nicht, außer um ihren Standardwert wiederherzustellen.", "El editor aún no aplica este ajuste: la ventana no lo cambia, salvo para restablecer su valor predeterminado.", "एडिटर अभी यह सेटिंग लागू नहीं करता: विंडो इसे नहीं बदलती, सिवाय इसका डिफ़ॉल्ट मान वापस लाने के।", "Editor belum menerapkan pengaturan ini: jendela tidak mengubahnya, kecuali untuk mengembalikan nilai bawaannya.", "L’editor non applica ancora questa impostazione: la finestra non la cambia, se non per ripristinarne il valore predefinito.", "エディターはこの設定をまだ適用しません。ウィンドウは既定値に戻す場合を除き、変更しません。", "편집기는 아직 이 설정을 적용하지 않습니다: 창은 기본값으로 되돌리는 경우를 빼고는 바꾸지 않습니다.", "O editor ainda não aplica esta configuração: a janela não a altera, exceto para restaurar seu valor padrão.", "Редактор пока не применяет эту настройку: окно не меняет её, кроме как чтобы вернуть значение по умолчанию.", "Düzenleyici bu ayarı henüz uygulamıyor: pencere, varsayılan değerine döndürmek dışında onu değiştirmez.", "Trình chỉnh sửa chưa áp dụng cài đặt này: cửa sổ không thay đổi nó, trừ khi để khôi phục giá trị mặc định.", "编辑器尚未应用此设置：窗口不会更改它，除非恢复其默认值。", "لا يطبّق المحرر هذا الإعداد بعد: لا تغيّره النافذة إلا لإعادة قيمته الافتراضية."],
+            L::SourceProfile => ["Niveau", "Level", "Stufe", "Nivel", "स्तर", "Tingkat", "Livello", "レベル", "수준", "Nível", "Уровень", "Seviye", "Mức", "级别", "المستوى"],
+            L::NoteWaitsModule => ["{} maintenant · {} après le rechargement du module {}", "{} now · {} once the module {} reloads", "{} jetzt · {} nach dem Neuladen des Moduls {}", "{} ahora · {} tras recargar el módulo {}", "{} अभी · {} (मॉड्यूल {} दोबारा लोड होने के बाद)", "{} sekarang · {} setelah modul {} dimuat ulang", "{} ora · {} dopo il ricaricamento del modulo {}", "現在 {} · 再読み込み後は {}（モジュール {}）", "지금 {} · 다시 불러온 뒤 {} (모듈 {})", "{} agora · {} após recarregar o módulo {}", "{} сейчас · {} после перезагрузки модуля {}", "{} şimdi · {} ({} modülü yeniden yüklenince)", "{} bây giờ · {} sau khi tải lại mô-đun {}", "当前 {} · 重新加载后为 {}（模块 {}）", "{} الآن · {} بعد إعادة تحميل الوحدة {}"],
+            L::NoteWaitsHost => ["{} maintenant · {} au prochain lancement de l’éditeur", "{} now · {} at the next launch of the editor", "{} jetzt · {} beim nächsten Start des Editors", "{} ahora · {} en el próximo inicio del editor", "{} अभी · एडिटर के अगले लॉन्च पर {}", "{} sekarang · {} saat editor dibuka berikutnya", "{} ora · {} al prossimo avvio dell’editor", "現在 {} · 次回エディター起動時は {}", "지금 {} · 다음 편집기 실행 때 {}", "{} agora · {} na próxima abertura do editor", "{} сейчас · {} при следующем запуске редактора", "{} şimdi · düzenleyicinin bir sonraki açılışında {}", "{} bây giờ · {} ở lần mở trình chỉnh sửa tới", "当前 {} · 编辑器下次启动时为 {}", "{} الآن · {} عند التشغيل التالي للمحرر"],
+            L::NoteWaitsScene => ["{} maintenant · {} après le rechargement de la scène", "{} now · {} once the scene reloads", "{} jetzt · {} nach dem Neuladen der Szene", "{} ahora · {} tras recargar la escena", "{} अभी · सीन दोबारा लोड होने के बाद {}", "{} sekarang · {} setelah adegan dimuat ulang", "{} ora · {} dopo il ricaricamento della scena", "現在 {} · シーンの再読み込み後は {}", "지금 {} · 씬을 다시 불러온 뒤 {}", "{} agora · {} após recarregar a cena", "{} сейчас · {} после перезагрузки сцены", "{} şimdi · sahne yeniden yüklenince {}", "{} bây giờ · {} sau khi tải lại cảnh", "当前 {} · 场景重新加载后为 {}", "{} الآن · {} بعد إعادة تحميل المشهد"],
+            L::NoteWaitsResource => ["{} maintenant · {} après le rechargement de {}", "{} now · {} once {} reloads", "{} jetzt · {} nach dem Neuladen von {}", "{} ahora · {} tras recargar {}", "{} अभी · {} ({} दोबारा लोड होने के बाद)", "{} sekarang · {} setelah {} dimuat ulang", "{} ora · {} dopo il ricaricamento di {}", "現在 {} · 再読み込み後は {}（{}）", "지금 {} · 다시 불러온 뒤 {} ({})", "{} agora · {} após recarregar {}", "{} сейчас · {} после перезагрузки {}", "{} şimdi · yeniden yüklenince {} ({})", "{} bây giờ · {} sau khi tải lại {}", "当前 {} · 重新加载后为 {}（{}）", "{} الآن · {} بعد إعادة تحميل {}"],
+            L::NoteModuleOff => ["Le module {} est éteint : cette valeur prendra effet quand il sera allumé.", "The module {} is off: this value takes effect once it is on.", "Das Modul {} ist aus: Dieser Wert wirkt, sobald es an ist.", "El módulo {} está apagado: este valor surtirá efecto cuando se encienda.", "मॉड्यूल {} बंद है: यह मान उसके चालू होने पर लागू होगा।", "Modul {} mati: nilai ini berlaku setelah modul menyala.", "Il modulo {} è spento: questo valore avrà effetto quando sarà acceso.", "モジュール {} はオフです。オンになるとこの値が有効になります。", "모듈 {}이(가) 꺼져 있습니다: 켜지면 이 값이 적용됩니다.", "O módulo {} está desligado: este valor terá efeito quando ele for ligado.", "Модуль {} выключен: это значение вступит в силу, когда он будет включён.", "{} modülü kapalı: bu değer modül açılınca etkili olur.", "Mô-đun {} đang tắt: giá trị này có hiệu lực khi nó được bật.", "模块 {} 已关闭：开启后此值才生效。", "الوحدة {} متوقفة: تسري هذه القيمة عند تشغيلها."],
+            L::NoteClampedAsked => ["Demandé {}, pris {} : la limite de cet appareil est {}.", "Asked {}, taken {}: the limit of this device is {}.", "Verlangt {}, genommen {}: Die Grenze dieses Geräts ist {}.", "Pedido {}, tomado {}: el límite de este dispositivo es {}.", "माँगा {}, लिया {}: इस डिवाइस की सीमा {} है।", "Diminta {}, diambil {}: batas perangkat ini {}.", "Richiesto {}, preso {}: il limite di questo dispositivo è {}.", "要求 {}、採用 {}：この機器の上限は {} です。", "요청 {}, 적용 {}: 이 기기의 한도는 {}입니다.", "Pedido {}, aplicado {}: o limite deste dispositivo é {}.", "Запрошено {}, принято {}: предел этого устройства {}.", "İstenen {}, alınan {}: bu aygıtın sınırı {}.", "Yêu cầu {}, lấy {}: giới hạn của thiết bị này là {}.", "请求 {}，采用 {}：此设备的限制为 {}。", "المطلوب {}، المأخوذ {}: حدّ هذا الجهاز {}."],
+            L::NoteClamped => ["Pris {} : la limite de cet appareil est {}.", "Taken {}: the limit of this device is {}.", "Genommen {}: Die Grenze dieses Geräts ist {}.", "Tomado {}: el límite de este dispositivo es {}.", "लिया {}: इस डिवाइस की सीमा {} है।", "Diambil {}: batas perangkat ini {}.", "Preso {}: il limite di questo dispositivo è {}.", "採用 {}：この機器の上限は {} です。", "적용 {}: 이 기기의 한도는 {}입니다.", "Aplicado {}: o limite deste dispositivo é {}.", "Принято {}: предел этого устройства {}.", "Alınan {}: bu aygıtın sınırı {}.", "Lấy {}: giới hạn của thiết bị này là {}.", "采用 {}：此设备的限制为 {}。", "المأخوذ {}: حدّ هذا الجهاز {}."],
+            L::ActionReloadModule => ["Recharger le module", "Reload the module", "Modul neu laden", "Recargar el módulo", "मॉड्यूल दोबारा लोड करें", "Muat ulang modul", "Ricarica il modulo", "モジュールを再読み込み", "모듈 다시 불러오기", "Recarregar o módulo", "Перезагрузить модуль", "Modülü yeniden yükle", "Tải lại mô-đun", "重新加载模块", "إعادة تحميل الوحدة"],
+            L::ActionTurnOn => ["Allumer", "Turn on", "Einschalten", "Encender", "चालू करें", "Nyalakan", "Accendi", "オンにする", "켜기", "Ligar", "Включить", "Aç", "Bật", "开启", "تشغيل"],
+            L::LimitBetween => ["{} à {}", "{} to {}", "{} bis {}", "{} a {}", "{} से {}", "{} sampai {}", "da {} a {}", "{}〜{}", "{}~{}", "{} a {}", "от {} до {}", "{} ile {} arası", "{} đến {}", "{} 至 {}", "{} إلى {}"],
+            L::LimitAtLeast => ["au moins {}", "at least {}", "mindestens {}", "al menos {}", "कम से कम {}", "paling sedikit {}", "almeno {}", "{} 以上", "{} 이상", "pelo menos {}", "не меньше {}", "en az {}", "ít nhất {}", "至少 {}", "{} على الأقل"],
+            L::LimitAtMost => ["au plus {}", "at most {}", "höchstens {}", "como máximo {}", "अधिकतम {}", "paling banyak {}", "al massimo {}", "{} 以下", "{} 이하", "no máximo {}", "не больше {}", "en çok {}", "nhiều nhất {}", "至多 {}", "{} على الأكثر"],
+            L::OriginCandidate => ["{} : {}", "{}: {}", "{}: {}", "{}: {}", "{}: {}", "{}: {}", "{}: {}", "{}：{}", "{}: {}", "{}: {}", "{}: {}", "{}: {}", "{}: {}", "{}：{}", "{}: {}"],
+            L::OriginMasked => ["masquée", "masked", "verdeckt", "oculto", "ढका हुआ", "tertutup", "nascosto", "上書きされている", "가려짐", "mascarado", "перекрыто", "örtülü", "bị che", "被覆盖", "محجوبة"],
+            L::OriginLimit => ["Limite de cet appareil : {}", "Limit of this device: {}", "Grenze dieses Geräts: {}", "Límite de este dispositivo: {}", "इस डिवाइस की सीमा: {}", "Batas perangkat ini: {}", "Limite di questo dispositivo: {}", "この機器の上限：{}", "이 기기의 한도: {}", "Limite deste dispositivo: {}", "Предел этого устройства: {}", "Bu aygıtın sınırı: {}", "Giới hạn của thiết bị này: {}", "此设备的限制：{}", "حدّ هذا الجهاز: {}"],
+            L::OriginReads => ["Son défaut suit cette machine : il lit {}", "Its default follows this machine: it reads {}", "Sein Standard folgt dieser Maschine: Er liest {}", "Su valor predeterminado sigue a esta máquina: lee {}", "इसका डिफ़ॉल्ट इस मशीन के अनुसार है: यह {} पढ़ता है", "Nilai bawaannya mengikuti mesin ini: membaca {}", "Il suo predefinito segue questa macchina: legge {}", "既定値はこのマシンに従います：{} を読みます", "기본값은 이 컴퓨터를 따릅니다: {}을(를) 읽습니다", "Seu padrão segue esta máquina: lê {}", "Значение по умолчанию зависит от этой машины: читает {}", "Varsayılanı bu makineyi izler: {} okur", "Giá trị mặc định theo máy này: đọc {}", "默认值随本机而定：读取 {}", "قيمته الافتراضية تتبع هذا الجهاز: يقرأ {}"],
+            L::OriginOutweighed => ["Agit à sa place : {}", "Acts in its place: {}", "Wirkt an seiner Stelle: {}", "Actúa en su lugar: {}", "इसकी जगह काम करता है: {}", "Berlaku menggantikannya: {}", "Agisce al suo posto: {}", "代わりに働く設定：{}", "대신 적용되는 설정: {}", "Age em seu lugar: {}", "Действует вместо него: {}", "Onun yerine geçen: {}", "Có hiệu lực thay nó: {}", "代替其生效：{}", "يعمل بدلًا منه: {}"],
+            L::TipOrigin => ["D’où vient sa valeur", "Where its value comes from", "Woher sein Wert kommt", "De dónde viene su valor", "इसका मान कहाँ से आता है", "Asal nilainya", "Da dove viene il suo valore", "値の出どころ", "값의 출처", "De onde vem seu valor", "Откуда его значение", "Değerinin kaynağı", "Giá trị đến từ đâu", "值的来源", "مصدر قيمته"],
+            L::TipAdminTitle => ["Réglage d’administration", "Administration setting", "Administrationseinstellung", "Ajuste de administración", "प्रशासन सेटिंग", "Pengaturan administrasi", "Impostazione di amministrazione", "管理の設定", "관리 설정", "Configuração de administração", "Настройка администрирования", "Yönetim ayarı", "Cài đặt quản trị", "管理设置", "إعداد إداري"],
+            L::TipAdmin => ["Il décide de ce qu’un agent peut faire, ou d’où viennent les fichiers : vous l’écrivez ici sans confirmation ; l’écriture d’un agent attend votre accord.", "It decides what an agent may do, or where files come from: you write it here without confirming; an agent’s write waits for your consent.", "Sie bestimmt, was ein Agent darf oder woher Dateien kommen: Sie schreiben sie hier ohne Bestätigung; das Schreiben eines Agenten wartet auf Ihre Zustimmung.", "Decide qué puede hacer un agente o de dónde vienen los archivos: aquí lo escribe sin confirmar; la escritura de un agente espera su acuerdo.", "यह तय करता है कि एजेंट क्या कर सकता है या फ़ाइलें कहाँ से आती हैं: आप इसे यहाँ बिना पुष्टि के लिखते हैं; एजेंट का लिखना आपकी सहमति का इंतज़ार करता है।", "Menentukan apa yang boleh dilakukan agen, atau dari mana berkas berasal: Anda menulisnya di sini tanpa konfirmasi; penulisan oleh agen menunggu persetujuan Anda.", "Decide cosa può fare un agente o da dove vengono i file: qui la scrivi senza conferma; la scrittura di un agente attende il tuo consenso.", "エージェントができることやファイルの出どころを決めます。ここでは確認なしで書き込めます。エージェントの書き込みはあなたの承認を待ちます。", "에이전트가 할 수 있는 일이나 파일의 출처를 정합니다: 여기서는 확인 없이 쓰며, 에이전트의 쓰기는 당신의 동의를 기다립니다.", "Decide o que um agente pode fazer ou de onde vêm os arquivos: aqui você o escreve sem confirmar; a escrita de um agente espera seu consentimento.", "Определяет, что может агент или откуда берутся файлы: здесь вы пишете её без подтверждения; запись агента ждёт вашего согласия.", "Bir ajanın ne yapabileceğini ya da dosyaların nereden geldiğini belirler: burada onaysız yazarsınız; bir ajanın yazması onayınızı bekler.", "Quyết định tác tử được làm gì hoặc tệp đến từ đâu: bạn ghi ở đây không cần xác nhận; lần ghi của tác tử chờ bạn đồng ý.", "它决定代理可以做什么或文件来自何处：您在此直接写入无需确认；代理的写入需等待您同意。", "يحدد ما يمكن للوكيل فعله أو مصدر الملفات: تكتبه هنا دون تأكيد؛ وكتابة الوكيل تنتظر موافقتك."],
+            L::BuildReason => ["Pourquoi : {}. Au terminal : project.build_setting.set.", "Why: {}. In a terminal: project.build_setting.set.", "Warum: {}. Im Terminal: project.build_setting.set.", "Por qué: {}. En un terminal: project.build_setting.set.", "क्यों: {}। टर्मिनल में: project.build_setting.set।", "Alasan: {}. Di terminal: project.build_setting.set.", "Perché: {}. In un terminale: project.build_setting.set.", "理由：{}。ターミナルでは project.build_setting.set。", "이유: {}. 터미널에서는 project.build_setting.set.", "Por quê: {}. No terminal: project.build_setting.set.", "Почему: {}. В терминале: project.build_setting.set.", "Neden: {}. Terminalde: project.build_setting.set.", "Lý do: {}. Trong terminal: project.build_setting.set.", "原因：{}。终端中：project.build_setting.set。", "السبب: {}. في الطرفية: project.build_setting.set."],
+            L::UnitBytes => ["octets", "bytes", "Bytes", "bytes", "बाइट", "bita", "byte", "バイト", "바이트", "bytes", "байт", "bayt", "byte", "字节", "بايت"],
+            L::UnitTicks => ["pas", "ticks", "Schritte", "pasos", "टिक", "tik", "passi", "ティック", "틱", "passos", "такты", "adım", "nhịp", "步", "خطوات"],
+            L::UnitFrames => ["images", "frames", "Bilder", "fotogramas", "फ़्रेम", "bingkai", "fotogrammi", "フレーム", "프레임", "quadros", "кадры", "kare", "khung hình", "帧", "إطارات"],
+            L::UnitSamples => ["échantillons", "samples", "Samples", "muestras", "सैंपल", "sampel", "campioni", "サンプル", "샘플", "amostras", "сэмплы", "örnek", "mẫu", "采样", "عيّنات"],
             L::SetFixedByBuild => ["Fixé au build : ce réglage se change par la configuration du build, jamais dans la fenêtre.", "Fixed by the build: this setting changes through the configuration of the build, never in the window.", "Vom Build festgelegt: Diese Einstellung ändert sich über die Konfiguration des Builds, nie im Fenster.", "Fijado por la compilación: este ajuste cambia con la configuración de la compilación, nunca en la ventana.", "बिल्ड द्वारा तय: यह सेटिंग बिल्ड के विन्यास से बदलती है, विंडो में कभी नहीं।", "Ditetapkan oleh build: pengaturan ini berubah lewat konfigurasi build, tidak pernah di jendela.", "Fissata dalla build: questa impostazione cambia con la configurazione della build, mai nella finestra.", "ビルドで固定：この設定はビルドの構成で変わり、ウィンドウでは変わりません。", "빌드로 고정됨: 이 설정은 빌드 구성으로 바뀌며, 창에서는 바뀌지 않습니다.", "Fixada pelo build: esta configuração muda pela configuração do build, nunca na janela.", "Задано сборкой: эта настройка меняется конфигурацией сборки, а не в окне.", "Derleme tarafından sabit: bu ayar derleme yapılandırmasıyla değişir, pencerede asla.", "Cố định bởi bản dựng: cài đặt này thay đổi qua cấu hình bản dựng, không bao giờ trong cửa sổ.", "由构建固定：此设置通过构建配置更改，绝不在窗口中更改。", "مثبّت عند البناء: يتغيّر هذا الإعداد عبر إعداد البناء، ولا يتغيّر في النافذة أبدًا."],
             L::EngineHostNotStopped => ["L’hôte du moteur démarré avant ne s’arrête pas : aucun autre n’est démarré.", "The host of the engine started before does not stop: no other is started.", "Der zuvor gestartete Host der Engine hält nicht an: Kein anderer wird gestartet.", "El anfitrión del motor iniciado antes no se detiene: no se inicia ningún otro.", "पहले शुरू किया गया इंजन का होस्ट नहीं रुकता: कोई दूसरा शुरू नहीं किया जाता।", "Host mesin yang dimulai sebelumnya tidak berhenti: tidak ada yang lain dimulai.", "L’host del motore avviato prima non si ferma: non ne viene avviato un altro.", "先に起動したエンジンのホストが停止しません。ほかのホストは起動しません。", "먼저 시작한 엔진 호스트가 멈추지 않습니다: 다른 호스트를 시작하지 않습니다.", "O host do motor iniciado antes não para: nenhum outro é iniciado.", "Ранее запущенный хост движка не останавливается: другой не запускается.", "Önce başlatılan motor ana bilgisayarı durmuyor: başka biri başlatılmıyor.", "Máy chủ của động cơ khởi động trước không dừng: không khởi động máy chủ khác.", "先前启动的引擎主机没有停止：不会启动其他主机。", "مضيف المحرك الذي بدأ قبلُ لا يتوقف: لا يُشغَّل مضيف آخر."],
             L::EngineSettingsUnreadable => ["Les réglages du moteur n’ont pas pu être lus", "The settings of the engine could not be read", "Die Einstellungen der Engine konnten nicht gelesen werden", "No se pudieron leer los ajustes del motor", "इंजन की सेटिंग्स पढ़ी नहीं जा सकीं", "Pengaturan mesin tidak dapat dibaca", "Non è stato possibile leggere le impostazioni del motore", "エンジンの設定を読み取れませんでした", "엔진 설정을 읽을 수 없습니다", "Não foi possível ler as configurações do motor", "Не удалось прочитать настройки движка", "Motorun ayarları okunamadı", "Không thể đọc các cài đặt của động cơ", "无法读取引擎的设置", "تعذّرت قراءة إعدادات المحرك"],

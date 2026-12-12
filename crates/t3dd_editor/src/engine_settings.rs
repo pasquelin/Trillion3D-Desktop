@@ -34,13 +34,15 @@ use t3dd_reflect::{Reflect, Reflected, TypeDesc, value_as};
 // The start of the line of the plan of a dry run that says a stronger position masks the value
 // written: the registry's own, never written again here (demand K of editeur-reglages.md).
 use t3dd_settings::commands::forms::{
-    FileWritten, GetResult, ListResult, ProvenanceResult, SchemaResult, SettingState, Written,
+    FileWritten, GetResult, ListResult, PendingResult, ProvenanceResult, SchemaResult,
+    SettingState, Written,
 };
 use t3dd_settings::commands::{MASKED_PLAN, SettingChangedEvent, invocation_word};
 use t3dd_settings::{SettingKey, SettingSetDecl, SettingSetValue, SettingValue};
 
 use crate::engine_host::{Copier, EngineHostLink};
 use crate::settings::WindowTarget;
+use crate::settings_origin::{Declared, Effect, Limit, Live, Origin, StateNote};
 use crate::settings_target::{
     Admits, Level, LineGesture, Placed, SAVE_TARGET, Step, TARGETS, newer, target_words,
 };
@@ -168,12 +170,20 @@ pub(crate) enum Given {
     Level(Level),
     /// The file of the platform of this name.
     Platform(Box<str>),
-    /// Another position: a scene, a profile chosen, a value imposed.
-    Other,
+    /// The table of settings of a scene.
+    Scene,
+    /// A level of quality: the profile its selector of this name chose.
+    Profile(Box<str>),
+    /// Another position, in the host's words: a value imposed by a world.
+    Other(Box<str>),
 }
 
+/// Fixed (format): the rank of the word that names the selector in the position of a profile
+/// chosen, as the host writes it (`profile chosen by <selector> in the <source>`).
+const PROFILE_SELECTOR_WORD: usize = 3;
+
 impl Given {
-    /// What `position` names; allocates only for a platform.
+    /// What `position` names; allocates only for a platform, a profile, a value imposed.
     pub(crate) fn of(position: &str) -> Self {
         match crate::settings_target::first_word(position) {
             DEFAULT_SOURCE => Self::Default,
@@ -185,7 +195,15 @@ impl Given {
                     .trim_start_matches("platform")
                     .trim(),
             )),
-            _ => Level::of_position(position).map_or(Self::Other, Self::Level),
+            "scene" => Self::Scene,
+            "profile" => Self::Profile(Box::from(
+                position
+                    .split(' ')
+                    .nth(PROFILE_SELECTOR_WORD)
+                    .unwrap_or(position),
+            )),
+            _ => Level::of_position(position)
+                .map_or_else(|| Self::Other(Box::from(position)), Self::Level),
         }
     }
 }
@@ -232,8 +250,12 @@ struct Line {
     category: Option<&'static str>,
     /// The levels the window writes it at (`x-t3dd-sources`).
     admits: Admits,
-    /// Whether the build fixes it: the window writes it at no level.
-    build: bool,
+    /// What it declares beyond its kind: its title, its unit, its lock, when it takes effect (the
+    /// build fixing it, the window writes it at no level), its module.
+    declared: Declared,
+    /// What the host says of it now beyond its value: its module on or off, a value waiting for a
+    /// reload, the limit of the device, its whole provenance once asked.
+    live: Live,
     /// Whether the editor's host puts it in force ([`APPLIED_MODULES`]).
     applied: bool,
     value: Option<SettingValue>,
@@ -268,12 +290,19 @@ struct Line {
     gesture: LineGesture,
     /// What it says after a write of the window.
     note: Option<LineNote>,
-    /// What would give its value if the level that gives it went, and that value, once read
-    /// (`setting.source.list`): what its button that takes a value back says.
-    would_return: Option<(Box<str>, Box<str>)>,
 }
 
 impl Line {
+    /// Whether the build fixes it: the window writes it at no level.
+    fn build(&self) -> bool {
+        matches!(self.declared.effect, Effect::Build(_))
+    }
+
+    /// Its value moved: its provenance, read for the value before, is read again when asked.
+    fn forget_origin(&mut self) {
+        self.live.origin = None;
+    }
+
     /// What the line `old`, of the schema before, holds and does carried over to this line of
     /// the same setting in a new schema: its value, its version, its gesture, its note, what
     /// waited; the declaration is the new one's.
@@ -292,7 +321,7 @@ impl Line {
         self.foresee_generation = old.foresee_generation;
         self.gesture = old.gesture;
         self.note = old.note;
-        self.would_return = old.would_return;
+        self.live = old.live;
     }
 
     /// What its dry runs were for is gone: the one asked next goes, and a dry run in flight
@@ -327,6 +356,11 @@ enum Asked {
     /// A write of the line out of its gesture (the file of a platform): its answer read, the
     /// gesture left as it is.
     Settled(SettingKey),
+    /// `setting.pending.list`: the values that wait for a reload.
+    Pending,
+    /// A switch of the module of the line: `module.disable` of a reload, which turns it on again
+    /// once answered (`true`), or `module.enable`.
+    Module(SettingKey, bool),
     /// A reading a test waits on, its answer dropped ([`EngineSettings::fence`]).
     #[cfg(test)]
     Fence,
@@ -768,6 +802,9 @@ impl EngineSettings {
             Asked::Origin(key, masked) => {
                 to(key).map_or(Asked::Dropped, |key| Asked::Origin(key, masked))
             }
+            Asked::Module(key, reload) => {
+                to(key).map_or(Asked::Dropped, |key| Asked::Module(key, reload))
+            }
             other => other,
         };
         for (_, waiting) in &mut self.asked {
@@ -917,7 +954,7 @@ impl EngineSettings {
     /// `editor.unbuilt.list`, never in silence.
     pub(crate) fn greyed(&self, key: SettingKey) -> Option<crate::labels::Label> {
         let line = self.line(key)?;
-        if line.build {
+        if line.build() {
             Some(crate::labels::Label::SetFixedByBuild)
         } else if !line.admits.any() {
             Some(crate::labels::Label::SetByPlatformOrScene)
@@ -945,13 +982,13 @@ impl EngineSettings {
     /// Whether the window writes `key`: at some level, the build not fixing it.
     pub(crate) fn settable(&self, key: SettingKey) -> bool {
         self.line(key)
-            .is_some_and(|line| !line.build && line.admits.any())
+            .is_some_and(|line| !line.build() && line.admits.any())
     }
 
     /// The level a command, a terminal or a test writes `key` at by [`Self::set`]: the session,
     /// else the file of the player of this project; none for a setting neither admits.
     fn direct_level(line: &Line) -> Option<Level> {
-        if line.build {
+        if line.build() {
             return None;
         }
         [Level::Trial, Level::Player]
@@ -1133,8 +1170,68 @@ impl EngineSettings {
     /// What would give the value of `key` if the level that gives it went, and that value, once
     /// read ([`Self::ask_origin`]).
     pub(crate) fn would_return(&self, key: SettingKey) -> Option<(&str, &str)> {
-        let (position, value) = self.line(key)?.would_return.as_ref()?;
-        Some((position, value))
+        let back = self
+            .line(key)?
+            .live
+            .origin
+            .as_ref()?
+            .would_return
+            .as_ref()?;
+        Some((&back.position, &back.value))
+    }
+
+    /// What the line of `key` declares beyond its kind.
+    pub(crate) fn declared(&self, key: SettingKey) -> Option<&Declared> {
+        Some(&self.line(key)?.declared)
+    }
+
+    /// The whole provenance of the value of `key`, once read ([`Self::ask_origin`]), and the limit
+    /// of the device on it.
+    pub(crate) fn origin(&self, key: SettingKey) -> Option<(&Origin, Option<&Limit>)> {
+        let live = &self.line(key)?.live;
+        Some((live.origin.as_ref()?, live.limit.as_ref()))
+    }
+
+    /// What the line of `key` says of the state of its value, when the window has no note of its
+    /// own for it: a reload awaited, its module off, a limit.
+    pub(crate) fn state_note(&self, key: SettingKey) -> Option<&StateNote> {
+        self.line(key)?.live.note.as_ref()
+    }
+
+    /// Reloads the module that declares `name` (`module.disable`, then `module.enable` once the
+    /// first answered), for a value that waits for it.
+    pub(crate) fn reload_module(&mut self, name: &str) -> Result<(), Refusal> {
+        self.switch_module(name, true)
+    }
+
+    /// Turns on the module that declares `name` (`module.enable`).
+    pub(crate) fn turn_on(&mut self, name: &str) -> Result<(), Refusal> {
+        self.switch_module(name, false)
+    }
+
+    /// Switches the module that declares `name`: off then on again (`reload`), else on.
+    fn switch_module(&mut self, name: &str, reload: bool) -> Result<(), Refusal> {
+        if self.absent.is_some() {
+            return Err(Refusal::NoHost);
+        }
+        let key = self.key(name).ok_or(Refusal::Unknown)?;
+        self.send_switch(key, reload);
+        Ok(())
+    }
+
+    /// Sends the switch of the module of the line `key`: `module.disable` of a reload, else
+    /// `module.enable`.
+    fn send_switch(&mut self, key: SettingKey, reload: bool) {
+        let Some(line) = self.line(key) else {
+            return;
+        };
+        let args = serde_json::json!({ "name": &*line.declared.module }).to_string();
+        let command = if reload {
+            "module.disable"
+        } else {
+            "module.enable"
+        };
+        self.call(command, args, Asked::Module(key, reload));
     }
 
     /// The line of `name` the window writes, with its value of the words `words`.
@@ -1442,7 +1539,7 @@ impl EngineSettings {
     /// the menu of a line offers.
     pub(crate) fn placed_for(&self, key: SettingKey, chosen: WindowTarget) -> Option<Placed> {
         let line = self.line(key)?;
-        if line.build {
+        if line.build() {
             return None;
         }
         crate::settings_target::place(chosen, line.admits)
@@ -1473,7 +1570,7 @@ impl EngineSettings {
     fn forget_said(&mut self, key: SettingKey) {
         self.say(key, None);
         if let Some(line) = self.lines.get_mut(key.index())
-            && line.would_return.take().is_some()
+            && line.live.origin.take().is_some()
         {
             self.version += 1;
         }
@@ -1544,7 +1641,7 @@ impl EngineSettings {
         let Given::Level(from) = line.given else {
             return Err(Refusal::Fixed);
         };
-        if from == to || !line.admits.level(to) || line.build {
+        if from == to || !line.admits.level(to) || line.build() {
             return Err(Refusal::Fixed);
         }
         let value = line.value.clone().ok_or(Refusal::Unfit)?;
@@ -1627,6 +1724,16 @@ impl EngineSettings {
         };
         let trial = matches!(step, Step::Write(Level::Trial, _));
         self.call(command, args, Asked::Write(key, trial));
+        // The value the window asked: what a limit of the device brought within it was. A scalar,
+        // kept with no allocation.
+        if let Step::Write(
+            _,
+            value @ (SettingValue::Signed(_) | SettingValue::Unsigned(_) | SettingValue::Float(_)),
+        ) = step
+            && let Some(line) = self.lines.get_mut(key.index())
+        {
+            line.live.asked = Some(value.clone());
+        }
     }
 
     /// Calls `name` with `args` for `asked`, at the next look of the link ([`Self::serve`]).
@@ -1745,9 +1852,10 @@ impl EngineSettings {
     /// stale. Reads until a read comes back empty: a read stops at its limit with marks of losses
     /// counted, fewer events than the limit does not say none wait.
     fn read_events(&mut self, link: &EngineHostLink) {
-        let mut lost = false;
+        let (mut lost, mut pending) = (false, false);
         // Only `setting.changed` carries a value: the other topics' words read as none.
         let changed = link.changed_topic();
+        let waits = link.pending_topic();
         let limit =
             usize::try_from(self.followed.engine_host.now().events_per_read).unwrap_or(usize::MAX);
         while let Some(read) = link.read_events(limit) {
@@ -1757,7 +1865,12 @@ impl EngineSettings {
                 break;
             }
             for record in &read.events {
-                if Some(t3dd_command::TopicId(record.topic)) == changed
+                let topic = Some(t3dd_command::TopicId(record.topic));
+                // A value began or ceased to wait for a reload: read once for the burst.
+                pending |= topic == waits;
+                // A module turned on or off: every value read again, whose rows say it.
+                lost |= link.is_module_topic(t3dd_command::TopicId(record.topic));
+                if topic == changed
                     && let Some(event) = SettingChangedEvent::from_words(&record.payload)
                     && event.target.is_none()
                 {
@@ -1767,6 +1880,9 @@ impl EngineSettings {
         }
         if lost {
             self.ask_page(None);
+        }
+        if pending {
+            self.ask_pending();
         }
         if !self.reread.is_empty() {
             let args = serde_json::json!({ "names": self.names_json(&self.reread) }).to_string();
@@ -1819,8 +1935,8 @@ impl EngineSettings {
                     line.value = Some(value);
                     line.changed = changed;
                     line.given = given;
-                    // What would come back was read for the value before.
-                    line.would_return = None;
+                    // Its provenance was read for the value before.
+                    line.forget_origin();
                     self.version += 1;
                 }
                 // The target chosen in the window gives way to a newer one of the host, once read.
@@ -1875,16 +1991,24 @@ impl EngineSettings {
         match asked {
             Asked::Page => {
                 if let Some(page) = envelope.result_as::<ListResult>() {
-                    let mut moved = false;
+                    let (mut moved, mut unknown) = (false, false);
                     for row in &page.rows {
                         if let Some(key) = self.key(&row.name)
                             && let Some(line) = self.lines.get_mut(key.index())
                         {
                             moved |= show(line, &row.value, &row.source);
+                            let (said, waits) = line.live.take_row(row, &line.declared);
+                            moved |= said;
+                            unknown |= waits;
                         }
                     }
                     if moved {
                         self.version += 1;
+                    }
+                    // A value waits whose running value the line does not know: read, once for
+                    // the page.
+                    if unknown {
+                        self.ask_pending();
                     }
                     if let Some(next) = &page.next {
                         self.ask_page(Some(next));
@@ -1907,6 +2031,12 @@ impl EngineSettings {
                 self.foreseen(key, (level, generation), envelope);
             }
             Asked::Origin(key, masked) => self.originated(key, masked, envelope),
+            Asked::Pending => {
+                if let Some(pending) = envelope.result_as::<PendingResult>() {
+                    self.take_pending(pending);
+                }
+            }
+            Asked::Module(key, reload) => self.switched(key, reload, envelope),
             #[cfg(test)]
             Asked::Fence => {}
             Asked::Read => self.read_states(envelope),
@@ -2075,16 +2205,16 @@ impl EngineSettings {
                     self.say(key, Some(note));
                 }
             }
+            // Its whole provenance, for the bubble of its mark and its button that takes a value
+            // back; the limit, the module and a reload awaited its state says.
             None => {
-                let back = row
-                    .would_return
-                    .as_ref()
-                    .map(|back| (back.position.as_str().into(), back.value.as_str().into()));
-                if let Some(line) = self.lines.get_mut(key.index())
-                    && line.would_return != back
-                {
-                    line.would_return = back;
-                    self.version += 1;
+                let origin = Origin::of(row);
+                if let Some(line) = self.lines.get_mut(key.index()) {
+                    let moved = line.live.take_state(&row.state, &line.declared);
+                    if moved || line.live.origin.as_ref() != Some(&origin) {
+                        line.live.origin = Some(origin);
+                        self.version += 1;
+                    }
                 }
             }
         }
@@ -2127,13 +2257,55 @@ impl EngineSettings {
         self.target_from_host(key, true);
     }
 
-    /// The line of `key` shows `state`, the value the host gives it now: in place, a scalar with
-    /// no allocation.
+    /// The line of `key` shows `state`, the value the host gives it now, and what the state says
+    /// beyond it (its module, a reload awaited, a limit): in place, a scalar with no allocation.
     fn take_state(&mut self, key: SettingKey, state: &SettingState) {
-        if let Some(line) = self.lines.get_mut(key.index())
-            && show(line, &state.value, &state.position)
-        {
+        if let Some(line) = self.lines.get_mut(key.index()) {
+            let shown = show(line, &state.value, &state.position);
+            if line.live.take_state(state, &line.declared) || shown {
+                self.version += 1;
+            }
+        }
+    }
+
+    /// Asks the values that wait for a reload (`setting.pending.list`): once a page of values that
+    /// names some, once a burst of events of `setting.pending.changed`.
+    fn ask_pending(&mut self) {
+        self.call("setting.pending.list", String::from("{}"), Asked::Pending);
+    }
+
+    /// The values that wait for a reload, as `pending` says them: each line takes its common
+    /// value's row, or none when nothing of it waits any more.
+    fn take_pending(&mut self, pending: &PendingResult) {
+        let mut moved = false;
+        for line in &mut self.lines {
+            let row = pending
+                .rows
+                .iter()
+                .find(|row| row.target.is_empty() && *row.name == *line.name);
+            // A line that knew of no value waiting, and none waits: nothing to compare.
+            if row.is_some() || line.live.waiting.is_some() {
+                moved |= line.live.take_pending(row, &line.declared);
+            }
+        }
+        if moved {
             self.version += 1;
+        }
+    }
+
+    /// The switch of the module of the line `key` answered: a refusal said on the line and in the
+    /// log; a module turned off to be reloaded is turned on again. The lines read again come with
+    /// the events of the module (`module.started`, `module.stopped`, [`Self::read_events`]).
+    fn switched(&mut self, key: SettingKey, reload: bool, envelope: &Envelope) {
+        if let Some(error) = &envelope.error {
+            let why: Box<str> = error.to_string().into();
+            self.refused
+                .push((self.line_name(key.0).into(), why.clone()));
+            self.say(key, Some(LineNote::Refused(why)));
+            return;
+        }
+        if reload {
+            self.send_switch(key, false);
         }
     }
 
@@ -2273,15 +2445,20 @@ fn line_of(name: &str, entry: &serde_json::Value, table: ChoiceTable) -> Line {
             .flatten()
             .filter_map(Value::as_str),
     );
-    // A setting the build fixes: its effect is `{"build": reason}`.
-    let build = entry
-        .get("x-t3dd-takes-effect")
-        .and_then(|effect| effect.get("build"))
-        .is_some();
     let module = entry
         .get("x-t3dd-module")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let field = declared_field(table, name);
+    let declared = Declared {
+        title: field.and_then(|field| field.title),
+        display: field.and_then(|field| field.display),
+        unit: Box::from(text("x-t3dd-unit").unwrap_or_default()),
+        admin: entry.get("x-t3dd-admin").and_then(Value::as_bool) == Some(true),
+        // A setting the build fixes: its effect is `{"build": reason}`.
+        effect: Effect::of(entry.get("x-t3dd-takes-effect")),
+        module: Box::from(module),
+    };
     Line {
         name: Box::from(name),
         kind,
@@ -2296,7 +2473,8 @@ fn line_of(name: &str, entry: &serde_json::Value, table: ChoiceTable) -> Line {
         ),
         category: own_category(name),
         admits,
-        build,
+        declared,
+        live: Live::default(),
         applied: APPLIED_MODULES.contains(&module),
         value: None,
         changed: false,
@@ -2312,7 +2490,6 @@ fn line_of(name: &str, entry: &serde_json::Value, table: ChoiceTable) -> Line {
         foresee_generation: 0,
         gesture: LineGesture::default(),
         note: None,
-        would_return: None,
     }
 }
 
@@ -2322,29 +2499,42 @@ fn line_of(name: &str, entry: &serde_json::Value, table: ChoiceTable) -> Line {
 /// (`name.*.field`) is found by its template. None for a setting whose field the editor does not
 /// read as a choice. The table is made once, at the first schema read, from the declarations.
 fn static_choices(table: ChoiceTable, name: &str) -> Option<&'static [t3dd_reflect::VariantDesc]> {
+    declared_field(table, name).map(|field| field.variants)
+}
+
+/// The declaration of the setting `name` among the sets the editor links: a setting per key
+/// (`name.*.field`) is found by its template.
+fn declared_field(table: ChoiceTable, name: &str) -> Option<&'static ChoiceEntry> {
     // A template per key (`head.*tail`) takes a name whose key, between both, is one word.
-    table.iter().find_map(|(template, variants)| {
-        let found = match template.split_once(".*") {
+    table
+        .iter()
+        .find(|entry| match entry.name.split_once(".*") {
             Some((head, tail)) => name
                 .strip_prefix(head)
                 .and_then(|rest| rest.strip_prefix('.'))
                 .and_then(|rest| rest.strip_suffix(tail))
                 .is_some_and(|key| !key.is_empty() && !key.contains('.')),
-            None => *template == name,
-        };
-        found.then_some(*variants)
-    })
+            None => entry.name == name,
+        })
 }
 
-/// Every setting holding a choice, by its name (a template for a setting per key), with the
-/// variants of its declaration.
+/// Every setting the sets the editor links declare, by its name (a template for a setting per
+/// key), with what its declaration says that the schema does not carry yet.
 type ChoiceTable = &'static [ChoiceEntry];
 
-/// A setting holding a choice, and the variants of its declaration.
-type ChoiceEntry = (&'static str, &'static [t3dd_reflect::VariantDesc]);
+/// A setting as the declaration of its set says it: its name, the variants of the choice it holds
+/// (none for another kind), its title and the form it is shown in (`editor(title, display)`: the
+/// demand B brings them to the schema).
+#[derive(Debug, Clone, Copy)]
+struct ChoiceEntry {
+    name: &'static str,
+    variants: &'static [t3dd_reflect::VariantDesc],
+    title: Option<&'static str>,
+    display: Option<t3dd_reflect::EditorDisplay>,
+}
 
-/// The table of the choices ([`static_choices`]), made once from the sets the editor links; why
-/// it cannot be made, when the editor cannot list them (what makes the schema unreadable).
+/// The table of the declarations ([`declared_field`]), made once from the sets the editor links;
+/// why it cannot be made, when the editor cannot list them (what makes the schema unreadable).
 fn choice_table() -> Result<ChoiceTable, String> {
     static TABLE: std::sync::OnceLock<Result<Vec<ChoiceEntry>, String>> =
         std::sync::OnceLock::new();
@@ -2368,9 +2558,17 @@ fn choice_table() -> Result<ChoiceTable, String> {
                         (variants, _) => variants,
                     }
                 });
-                if !variants.is_empty() {
-                    table.push((setting.name, variants));
-                }
+                let texts = values
+                    .type_desc()
+                    .fields
+                    .get(*rank as usize)
+                    .map(|field| field.texts);
+                table.push(ChoiceEntry {
+                    name: setting.name,
+                    variants,
+                    title: texts.and_then(|texts| texts.title()),
+                    display: texts.and_then(|texts| texts.display()),
+                });
             }
         }
         Ok(table)
@@ -2419,9 +2617,9 @@ fn show(line: &mut Line, text: &str, source: &str) -> bool {
     let changed = source.split(',').next() != Some(DEFAULT_SOURCE);
     let given = Given::of(source);
     let other = line.value != value || line.given != given;
-    // What would come back was read for the value before.
+    // Its provenance was read for the value before.
     if other {
-        line.would_return = None;
+        line.forget_origin();
     }
     let moved = other || line.changed != changed;
     line.value = value;
@@ -3154,7 +3352,7 @@ mod tests {
             };
             let preference =
                 line.name.starts_with("editor.") || line.name.starts_with("controls.look");
-            if !preference || line.build {
+            if !preference || line.build() {
                 continue;
             }
             seen += 1;
@@ -3220,6 +3418,9 @@ mod tests {
             .filter(|name| !LEFT_OUT.iter().any(|(left, _)| left == *name))
             // A setting the window reads by its name, not a command.
             .filter(|name| **name != STOP_BUDGET && **name != SAVE_TARGET)
+            // The switches of the module of a line, which docs/design/editeur-reglages.md §9 lists
+            // with the commands of the window (« Turn on », « Reload the module », lot L3).
+            .filter(|name| !["module.enable", "module.disable"].contains(*name))
             .collect();
         assert!(
             foreign.is_empty(),
@@ -3789,7 +3990,12 @@ mod tests {
     /// choice of the template.
     #[test]
     fn a_template_per_key_takes_one_word_of_key() {
-        static TABLE: ChoiceTable = &[("a.*.b", &[])];
+        static TABLE: ChoiceTable = &[ChoiceEntry {
+            name: "a.*.b",
+            variants: &[],
+            title: None,
+            display: None,
+        }];
         let table = TABLE;
         assert!(static_choices(table, "a.key.b").is_some());
         assert!(static_choices(table, "a..b").is_none());

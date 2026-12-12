@@ -582,7 +582,8 @@ impl ActionLine {
 }
 
 /// Draws a readout ending at `right` in the middle of `row`: muted, digits of one width, within the
-/// width of a readout and the room `row` leaves before `right`.
+/// room `row` leaves before `right` and the wider of a readout of the look and `row` (a row sized
+/// for the widest value it may show is never cut short of it).
 pub fn draw_readout(
     canvas: &mut Canvas,
     text: &Text,
@@ -592,7 +593,7 @@ pub fn draw_readout(
     value: &str,
 ) {
     let style = Style::Figures;
-    let room = look.readout_width.min(right - row.x).max(0);
+    let room = look.readout_width.max(row.w).min(right - row.x).max(0);
     let fitted = text.fit_cut(style, value, room, Cut::End);
     let top = text.centred(style, row.y, row.h);
     text.draw_fitted(

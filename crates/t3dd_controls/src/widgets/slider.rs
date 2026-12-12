@@ -3,7 +3,7 @@
 //! when the caller gives it the keys. The caller pairs it with the field of its number, read and
 //! typed, at its end, or with its readout ([`Slider::draw_readout`]): its value, then its unit.
 
-use super::number::{on_step, write_unit};
+use super::number::{on_step, unit_width, write_unit};
 use super::{Cursor, Event, Intent, Key, Look, Rect, draw_readout, paint};
 use crate::canvas::Canvas;
 use crate::numbers::{BACKWARD_F64, HALF, HALF_WIDE, HALVES};
@@ -37,6 +37,14 @@ impl SliderSpec {
     /// The same, its readout writing `unit` after the value.
     pub const fn unit(self, unit: &'static str) -> Self {
         Self { unit, ..self }
+    }
+
+    /// The width of a readout that holds `widest`, the widest value it may show (written by the
+    /// caller as it writes its value), then a space and its unit: never less than a readout of the
+    /// look. Measured once, with the line that shows it, never at an image.
+    pub fn readout_width(&self, text: &Text, look: &Look, widest: &str) -> i64 {
+        let value = text.width(crate::text::Style::Figures, widest);
+        (value + unit_width(text, look.value_style, self.unit)).max(look.readout_width)
     }
 
     /// The value at `t` of the way, on the step.

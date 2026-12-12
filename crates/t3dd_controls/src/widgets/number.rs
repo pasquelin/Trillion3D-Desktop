@@ -745,6 +745,17 @@ fn unit_space(text: &Text, style: Style) -> i64 {
     text.width(style, UNIT_SPACE)
 }
 
+/// The room `unit` takes after a number in `style`: the space before it and its words; nothing
+/// without a unit. What [`unit_split`] leaves the unit and its space, for a caller that sizes a
+/// room to hold a number and its unit.
+pub(super) fn unit_width(text: &Text, style: Style, unit: &str) -> i64 {
+    if unit.is_empty() {
+        0
+    } else {
+        unit_space(text, style) + text.width(style, unit)
+    }
+}
+
 /// The room of a number and that of its `unit` in `style` within `room`: the unit at its end, as
 /// wide as its words and never wider than `room`; the number from its start to a space before the
 /// unit, never less than nothing wide (all of `room` when there is no unit). The one split of the
