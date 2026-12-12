@@ -325,7 +325,8 @@ mod tests {
         };
         let words = SettingWords {
             technical: "history.max_steps",
-            glyph: Some(Icon::Eye),
+            // The lock of a setting only an administrator writes.
+            glyph: Some(Icon::Padlock),
             level: Some(("Project", look.accent)),
             ..plain_words
         };

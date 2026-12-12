@@ -205,9 +205,9 @@ impl Slider {
     }
 
     /// Draws the readout of a slider of `spec` in the middle of `row`, ending at its end: `words`
-    /// (its value, written by the caller) muted, digits of one width, then its unit, if it has one,
-    /// muted in the style of a value, a space after them; the three within the row, the value cut
-    /// with an ellipsis first. The slider writes its unit; the panel that places it never does.
+    /// (its value, written by the caller) muted, digits of one width, then, if it has one, a space
+    /// and its unit, muted in the style of a value: the space lies between the value and the unit;
+    /// the three within the row, the value cut with an ellipsis first. The slider writes its unit; the panel that places it never does.
     pub fn draw_readout(
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
