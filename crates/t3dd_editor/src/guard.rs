@@ -676,12 +676,7 @@ const TEST_MODULES: [&str; 2] = ["#[cfg(test)]\nmod ", "#[cfg(all(test"];
 
 /// The texts that go to the terminal or to the journal of the events by a name a function gives
 /// them, never to the window, each with where it goes.
-const TEXTS_NOT_SHOWN: [(&str, &str); 21] = [
-    (
-        "masked by the ",
-        "the host's words: the start of the line of the plan of a dry run that says a stronger \
-         position masks the value written, read by the window, never shown",
-    ),
+const TEXTS_NOT_SHOWN: [(&str, &str); 20] = [
     (
         "trillion3d-editor-recent-projects 1",
         "a file: the first line of the file of the projects opened, what it is and its version",

@@ -439,6 +439,9 @@ pub(crate) enum SettingsAsk {
     WriteAt(String, String, Level),
     /// The value of a line taken back from the file of its platform.
     RemoveFromPlatform(String),
+    /// What a dry run foresaw of a value that waited for Apply, forgotten with it: of a line, or
+    /// of every line (Cancel).
+    Forget(Option<String>),
 }
 
 impl SettingsAsk {
@@ -451,7 +454,9 @@ impl SettingsAsk {
             | Self::RemoveFrom(name, _)
             | Self::MoveTo(name, _)
             | Self::WriteAt(name, _, _)
-            | Self::RemoveFromPlatform(name) => name,
+            | Self::RemoveFromPlatform(name)
+            | Self::Forget(Some(name)) => name,
+            Self::Forget(None) => "",
         }
     }
 }
@@ -530,6 +535,8 @@ struct Kept {
     note: Option<LineNote>,
     note_act: Option<NoteAct>,
     note_line: ActionLine,
+    /// The words of the value waiting a dry run was last asked for: asked again when they change.
+    foreseen: Option<String>,
 }
 
 impl Row {
@@ -1652,7 +1659,7 @@ impl Config {
         self.pages.get(self.page).map(|page| page.id)
     }
 
-    /// Where the values are written: the whole project (0) or this scene only (1).
+    /// The target of where the values are kept, as the head of the window shows it.
     #[cfg(test)]
     pub(crate) fn target(&self) -> SaveTarget {
         self.target
@@ -1789,6 +1796,7 @@ impl Config {
         };
         if let Some((index, reset)) = back
             && let Some(row) = self.rows.get(index)
+            && row.reset_differs() == Some(true)
             && let (Source::Engine(key), Some(level)) = (row.source, row.kept.back)
         {
             let language = self.language;
@@ -2351,8 +2359,11 @@ impl Config {
             end_typed(&mut self.typed_before, &mut row.staged, false);
         }
         self.colour_before = None;
+        // A dry run asked for a value that waited goes with it.
+        self.asked = None;
         for row in &mut self.rows {
             row.staged = None;
+            row.kept.foreseen = None;
         }
     }
 
@@ -2562,9 +2573,7 @@ impl Config {
                         return ConfigIntent::None;
                     }
                     let control = self.own_control(index, rect);
-                    let was = self.rows.get(index).is_some_and(|row| row.staged.is_some());
                     self.row_event(index, event, control, (text, look));
-                    self.foresee(index, was);
                 }
                 Item::Conflict => {
                     // Kept by a row of the menus of the system: no button to press.
@@ -2591,9 +2600,10 @@ impl Config {
                 continue;
             }
             return match index {
+                // What a dry run foresaw of the values given up goes with them.
                 0 => {
                     self.cancel(session);
-                    ConfigIntent::None
+                    ConfigIntent::Settings(SettingsAsk::Forget(None))
                 }
                 1 => ConfigIntent::Calls(self.take_staged(), false),
                 _ => ConfigIntent::Calls(self.take_staged(), true),
@@ -2949,22 +2959,28 @@ impl Config {
         true
     }
 
-    /// The line `index` took a value waiting for Apply it did not have (`was`): whether a stronger
-    /// level would mask it is asked of the host before it is written (§3.4).
-    fn foresee(&mut self, index: usize, was: bool) {
-        let Some(row) = self.rows.get(index) else {
+    /// The line `index` holds a value waiting for Apply whose words a dry run was not asked for:
+    /// whether a stronger level would mask it is asked of the host before it is written (§3.4),
+    /// again each time the words change.
+    fn foresee(&mut self, index: usize) {
+        let Some(row) = self.rows.get_mut(index) else {
             return;
         };
-        if was || !matches!(row.source, Source::Engine(_)) {
+        if !matches!(row.source, Source::Engine(_)) {
             return;
         }
-        if let Some(words) = row
+        let Some(words) = row
             .staged
             .as_ref()
             .and_then(|staged| value_words(staged, row.whole))
-        {
-            self.asked = Some(SettingsAsk::Foresee(row.name.to_string(), words));
+        else {
+            return;
+        };
+        if row.kept.foreseen.as_deref() == Some(words.as_str()) {
+            return;
         }
+        row.kept.foreseen = Some(words.clone());
+        self.asked = Some(SettingsAsk::Foresee(row.name.to_string(), words));
     }
 
     /// The button that puts the default back, at `rect` of the line `index`: what its press asks,
@@ -2986,11 +3002,13 @@ impl Config {
             return Some(ConfigIntent::None);
         }
         row.staged = None;
-        // A line of the engine with only a value waiting: forgotten, the line shows the host's value
-        // again; no level gives it anything to take back.
+        row.kept.foreseen = None;
+        // A line of the engine with only a value waiting: forgotten, with what a dry run foresaw
+        // of it, the line shows the host's value again; no level gives it anything to take back.
         if matches!(row.source, Source::Engine(_)) && row.kept.back.is_none() {
+            let forget = SettingsAsk::Forget(Some(row.name.to_string()));
             self.skipped = Some(index);
-            return Some(ConfigIntent::None);
+            return Some(ConfigIntent::Settings(forget));
         }
         // A line that shows a setting puts the setting back, by its own name.
         let name: Option<&str> = match row.source {
@@ -3126,6 +3144,8 @@ impl Config {
         if staged.is_some() {
             row.staged = staged;
         }
+        // A value given here, by the pointer, the keys or an open list: foreseen.
+        self.foresee(index);
     }
 
     /// Draws the window, its open list left to its surface, the picker of a colour to its window.
@@ -3299,14 +3319,13 @@ impl Config {
         let Some(row) = self.rows.get_mut(index) else {
             return ConfigIntent::None;
         };
-        let was = row.staged.is_some();
         if let Control::Choice(select, options, chosen) = &mut row.control
             && let Intent::Chosen(now) = select.event_surface(event, look, (options, *chosen), size)
             && let Some(value) = choose_option(chosen, now)
         {
             row.staged = Some(value);
         }
-        self.foresee(index, was);
+        self.foresee(index);
         self.asked
             .take()
             .map_or(ConfigIntent::None, ConfigIntent::Settings)
@@ -4001,6 +4020,14 @@ fn note_said(note: &LineNote, language: Language) -> Option<(NoteWords, Option<N
             words.push_str(Label::NoteChangedOnDisk.text(language));
             Some(((words, "", false), None))
         }
+        LineNote::SessionChanged(level) => {
+            crate::labels::fill(
+                &mut words,
+                Label::NoteSessionChanged.text(language),
+                &[where_words(*level, language)],
+            );
+            Some(((words, "", false), None))
+        }
     }
 }
 
@@ -4690,6 +4717,45 @@ mod tests {
         session.settings.forget_target();
         crate::test_kit::settle(&mut session, &mut on.link);
         assert_eq!(session.settings.target(), SaveTarget::Auto);
+    }
+
+    /// A value typed at the keys asks the dry run of its words once, and again when they change:
+    /// the note of a value masked comes to a value typed as to one clicked. Fault caught: a dry run
+    /// asked only by the pointer, a value typed never foreseen.
+    #[test]
+    fn a_value_typed_at_the_keys_is_foreseen_once_a_word() {
+        let (_host, session, _on) = opened();
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let setup = (&text, &look);
+        let name = "setting.list_page_size";
+        let mut config = window(&session, setup, PageId::Project);
+        let (_, field) = shown_line(&mut config, PageId::Project, &|row| row.name == name, setup);
+        let mods = Mods::default();
+        let mut asked = Vec::new();
+        let mut type_in = |config: &mut Config, words: &str| {
+            let _ = click(config, Rect::middle(field), setup, &session);
+            let _ = config.event(Event::Key(Key::End, mods), setup, &session);
+            for _ in 0..8 {
+                let _ = config.event(Event::Key(Key::Backspace, mods), setup, &session);
+            }
+            let _ = config.event(Event::Text(words), setup, &session);
+            let intent = config.event(Event::Key(Key::Enter, mods), setup, &session);
+            if let ConfigIntent::Settings(SettingsAsk::Foresee(named, words)) = intent {
+                asked.push((named, words));
+            }
+        };
+        type_in(&mut config, "55");
+        type_in(&mut config, "55");
+        type_in(&mut config, "56");
+        assert_eq!(
+            asked,
+            [
+                (name.to_owned(), "55".to_owned()),
+                (name.to_owned(), "56".to_owned()),
+            ],
+            "once a word"
+        );
     }
 
     /// A line whose value the trial gives offers, at a right click, to put it in the project, and

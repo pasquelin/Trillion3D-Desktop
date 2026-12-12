@@ -2718,8 +2718,10 @@ impl Running {
             },
             (Some(_), false) => {
                 self.config = None;
-                // The target the window chose goes with it: reopened, it starts from « auto ».
+                // The target the window chose goes with it: reopened, it starts from « auto »; and
+                // what a dry run foresaw of a value never applied.
                 self.session.settings.forget_target();
+                self.session.settings.forget_foreseen(None);
                 if let Some(link) = self.host_link.as_mut() {
                     self.session.settings.send_calls(link);
                 }
@@ -5683,9 +5685,17 @@ impl Running {
         match intent {
             ConfigIntent::None | ConfigIntent::Close => {}
             ConfigIntent::Calls(calls, _) => {
+                // The values of the engine applied together: one save a level for them all.
+                let mut applied: Vec<(String, String)> = Vec::new();
                 for (name, value) in calls {
-                    self.call_setting(name, value);
+                    match value {
+                        Some(words) if crate::sample_data::Samples::rank(&name).is_none() => {
+                            applied.push((name, words));
+                        }
+                        value => self.call_setting(name, value),
+                    }
                 }
+                self.apply_settings(&applied);
             }
             ConfigIntent::Ask(words) => {
                 self.asked = Some((Question::of(words), Asker::Settings));
@@ -5823,6 +5833,23 @@ impl Running {
         self.sent_settings(&name, sent);
     }
 
+    /// The values `applied` of the engine, given together by Apply or OK, each kept where the
+    /// target chosen places it, by one save a level ([`EngineSettings::apply`]); a refusal said
+    /// for each.
+    fn apply_settings(&mut self, applied: &[(String, String)]) {
+        if applied.is_empty() {
+            return;
+        }
+        let values: Vec<(&str, &str)> = applied
+            .iter()
+            .map(|(name, words)| (name.as_str(), words.as_str()))
+            .collect();
+        let sent = self.session.settings.apply(&values);
+        for ((name, _), sent) in applied.iter().zip(sent) {
+            self.sent_settings(name, sent.map(|_| ()));
+        }
+    }
+
     /// Plays what the window of settings asks of the host of the engine (its target, a dry run, a
     /// provenance, a value moved or taken back), by its commands `setting.*`.
     fn ask_settings(&mut self, asked: crate::config::SettingsAsk) {
@@ -5836,6 +5863,10 @@ impl Running {
             SettingsAsk::MoveTo(name, level) => settings.move_to(name, *level),
             SettingsAsk::WriteAt(name, words, level) => settings.write_at(name, words, *level),
             SettingsAsk::RemoveFromPlatform(name) => settings.remove_from_platform(name),
+            SettingsAsk::Forget(name) => {
+                settings.forget_foreseen(name.as_deref());
+                Ok(())
+            }
         };
         self.sent_settings(asked.name(), sent);
     }

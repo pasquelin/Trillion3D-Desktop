@@ -31,17 +31,18 @@ use arc_swap::ArcSwapOption;
 use t3dd_command::{CallTicket, Envelope, InvocationId, Plan, Status};
 use t3dd_controls::settings::{LookValues, TextValues};
 use t3dd_reflect::{Reflect, Reflected, TypeDesc, value_as};
-use t3dd_settings::commands::SettingChangedEvent;
+// The start of the line of the plan of a dry run that says a stronger position masks the value
+// written: the registry's own, never written again here (demand K of editeur-reglages.md).
 use t3dd_settings::commands::forms::{
-    Cleared, FileWritten, GetResult, ListResult, ProvenanceResult, SchemaResult, SettingState,
-    Written,
+    FileWritten, GetResult, ListResult, ProvenanceResult, SchemaResult, SettingState, Written,
 };
+use t3dd_settings::commands::{MASKED_PLAN, SettingChangedEvent};
 use t3dd_settings::{SettingKey, SettingSetDecl, SettingSetValue, SettingValue};
 
 use crate::engine_host::{Copier, EngineHostLink};
 use crate::settings::SaveTarget;
 use crate::settings_target::{
-    Admits, Level, LineGesture, Placed, SAVE_TARGET, Step, TARGETS, target_words,
+    Admits, Level, LineGesture, Placed, SAVE_TARGET, Step, TARGETS, newer, target_words,
 };
 
 /// The sets of settings the crates of the engine declare that the host of the editor does not
@@ -122,10 +123,6 @@ const DEFAULT_SOURCE: &str = "default";
 /// its close, with its margin.
 const STOP_BUDGET: &str = "engine.stop.user_files_budget_ms";
 
-/// The start of a line of the plan of a dry run that says a stronger position masks the value
-/// written (`setting.project.set`, `setting.all_projects.set`): the position follows it.
-const MASKED_PLAN: &str = "masked by the ";
-
 /// Why a setting refused a value: what the command that writes it answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
@@ -203,6 +200,9 @@ pub(crate) enum LineNote {
         written: Level,
         /// The value written, in words: what « Write for this project » writes there.
         words: Box<str>,
+        /// Whether the value was kept (applied); a value foreseen and never kept is forgotten
+        /// with what waited for Apply.
+        kept: bool,
         /// The position that wins over it, as the host says it.
         by: Box<str>,
         /// Its value.
@@ -213,6 +213,9 @@ pub(crate) enum LineNote {
     /// The file had changed on the disk since the host read it: the value is written over it, its
     /// changes kept.
     ChangedOnDisk,
+    /// Another writer changed the value of the session before the window kept it: the window's
+    /// value is written straight at this level, the other's left in the session.
+    SessionChanged(Level),
 }
 
 /// A line of the engine, made at the opening from the schema.
@@ -238,8 +241,16 @@ struct Line {
     changed: bool,
     /// What gives its value.
     given: Given,
-    /// The words of the value a dry run was asked for, until it answers.
+    /// The version of the value it holds: an older event or answer is left
+    /// ([`crate::settings_target::newer`]).
+    version: u64,
+    /// The value the window gave the session to keep at the end of its gesture: what the session
+    /// must still hold when the window keeps it.
+    kept: Option<SettingValue>,
+    /// The words of the value a dry run is in flight for, and the dry run asked meanwhile: one in
+    /// flight a line, the last asked next.
     foreseen: Option<Box<str>>,
+    foresee_next: Option<(Box<str>, Level)>,
     /// Its gesture: the call in flight, the value waiting, the keeping at its end.
     gesture: LineGesture,
     /// What it says after a write of the window.
@@ -254,8 +265,12 @@ struct Line {
 enum Asked {
     /// A page of `setting.list`.
     Page,
-    /// A write, a return or a keeping of the line.
+    /// A write or a return of the line.
     Write(SettingKey),
+    /// The session read again before the values of the lines to keep at a level go to its file.
+    Recheck(Level),
+    /// The `setting.save` of the lines kept at a level.
+    Saved(Level),
     /// The dry run of a write at a level of a file: whether a stronger level masks it.
     Foresee(SettingKey, Level),
     /// The provenance of a line: what masks the value foreseen at a level, or what would come
@@ -441,6 +456,11 @@ pub(crate) struct EngineSettings {
     /// Whether a line admits Global (`all_projects`): the host has its source, and the window
     /// offers it.
     all_projects: bool,
+    /// The target the window chose, as soon as it chose it: what it writes by, before the host
+    /// answers; forgotten at its close.
+    chosen: Option<SaveTarget>,
+    /// The lines whose values go to the file of a level, in one save a level at a time.
+    saving: Vec<(Level, Vec<SettingKey>)>,
 }
 
 /// The lines of the window made from the schema of the host, sorted by their names: made on the
@@ -538,6 +558,8 @@ impl EngineSettings {
             refused: Vec::new(),
             schema_version: 0,
             all_projects: false,
+            chosen: None,
+            saving: Vec::new(),
         }
     }
 
@@ -889,8 +911,17 @@ impl EngineSettings {
     pub(crate) fn set(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
         let (key, level) = self.direct_line(name)?;
         let value = self.value_of_words(key, words)?;
+        self.restart(key);
         self.give(key, Step::Write(level, value));
         Ok(())
+    }
+
+    /// A new gesture on the line `key`: what the one before was to keep is forgotten.
+    fn restart(&mut self, key: SettingKey) {
+        if let Some(line) = self.lines.get_mut(key.index()) {
+            line.gesture.restart();
+            line.kept = None;
+        }
     }
 
     /// Clears the value [`Self::set`] gives `name`: what is under shows again, once the host
@@ -901,9 +932,12 @@ impl EngineSettings {
         Ok(())
     }
 
-    /// The target chosen at the head of the window (`editor.settings.save_target`), as the host
-    /// holds it: « auto » until its line is read.
+    /// The target chosen at the head of the window: the one the window chose, at once; else
+    /// `editor.settings.save_target` as the host holds it; « auto » until its line is read.
     pub(crate) fn target(&self) -> SaveTarget {
+        if let Some(chosen) = self.chosen {
+            return chosen;
+        }
         let chosen = self.key(SAVE_TARGET).and_then(|key| {
             let line = self.line(key)?;
             match line.value.as_ref()? {
@@ -959,32 +993,196 @@ impl EngineSettings {
     }
 
     /// The window gives `name` the value the words `words` say, at the end of a gesture, kept at
-    /// the level the target chosen places it at (§3.3, §3.4): the session at once, then one
-    /// `setting.save` that moves it to its file once the last value of the line is answered; a
-    /// setting the session does not admit is written straight in its file; a trial stays in the
-    /// session. The level written; refused now as [`Self::set`].
+    /// the level the target chosen places it at ([`Self::apply`] of one line). The level written;
+    /// refused now as [`Self::set`].
     pub(crate) fn write(&mut self, name: &str, words: &str) -> Result<Level, Refusal> {
+        self.apply(&[(name, words)])
+            .pop()
+            .unwrap_or(Err(Refusal::Unknown))
+    }
+
+    /// The window gives each line of `values` its value in words, at the end of a gesture (Apply,
+    /// OK), each kept at the level the target chosen places it at (§3.3, §3.4): the session at
+    /// once (`setting.set`), then, once the writes of the session of every line to keep at a level
+    /// are answered, one `setting.save` of all their names to the file of that level: one write,
+    /// one previous version, however many lines. A setting the session does not admit is written
+    /// straight in its file; a trial stays in the session. The level of each, or why it is
+    /// refused now, in the order of `values`.
+    pub(crate) fn apply(&mut self, values: &[(&str, &str)]) -> Vec<Result<Level, Refusal>> {
+        let mut done = Vec::with_capacity(values.len());
+        for (name, words) in values {
+            done.push(self.apply_one(name, words));
+        }
+        self.keep_ready();
+        done
+    }
+
+    /// [`Self::apply`] of one line, its keeping left to the save of its level.
+    fn apply_one(&mut self, name: &str, words: &str) -> Result<Level, Refusal> {
         let (key, value) = self.written_line(name, words)?;
         let placed = self.placed(key).ok_or(Refusal::Fixed)?;
         let level = placed.level;
         let session = self
             .line(key)
             .is_some_and(|line| line.admits.level(Level::Trial));
-        if let Some(line) = self.lines.get_mut(key.index()) {
-            // A new gesture: what the line said of the one before goes, but what a dry run
-            // foresaw of this one.
-            if !matches!(line.note, Some(LineNote::Masked { written, .. }) if written == level) {
-                line.note = None;
-            }
-            line.would_return = None;
-        }
+        // A new gesture: what the line said of the one before goes, but what a dry run foresaw
+        // of this one, now kept.
+        let foreseen = match self.note(key) {
+            Some(LineNote::Masked {
+                written,
+                words,
+                by,
+                value,
+                ..
+            }) if *written == level => Some(LineNote::Masked {
+                written: *written,
+                words: words.clone(),
+                kept: true,
+                by: by.clone(),
+                value: value.clone(),
+            }),
+            _ => None,
+        };
+        self.forget_said(key);
+        self.say(key, foreseen);
+        self.restart(key);
         if level == Level::Trial || !session {
             self.give(key, Step::Write(level, value));
         } else {
+            if let Some(line) = self.lines.get_mut(key.index()) {
+                line.kept = Some(value.clone());
+                line.gesture.end(level);
+            }
             self.give(key, Step::Write(Level::Trial, value));
-            self.end(key, level);
         }
         Ok(level)
+    }
+
+    /// Sends, for each level, the keeping of the lines to keep there once none of them has a call
+    /// in flight, and no save of that level is in flight: the session read again first
+    /// (`setting.get`), then one `setting.save` of all their names ([`Self::rechecked`]).
+    fn keep_ready(&mut self) {
+        for level in [Level::AllProjects, Level::Project, Level::Player] {
+            if self.saving.iter().any(|(saving, _)| *saving == level) {
+                continue;
+            }
+            let to_keep = |line: &Line| line.gesture.keeping() == Some(level);
+            if self
+                .lines
+                .iter()
+                .any(|line| to_keep(line) && line.gesture.busy())
+            {
+                continue;
+            }
+            let keys: Vec<SettingKey> = (0..self.lines.len())
+                .filter(|rank| self.lines.get(*rank).is_some_and(to_keep))
+                .filter_map(|rank| u32::try_from(rank).ok().map(SettingKey))
+                .collect();
+            if keys.is_empty() {
+                continue;
+            }
+            for key in &keys {
+                if let Some(line) = self.lines.get_mut(key.index()) {
+                    line.gesture.saving();
+                }
+            }
+            let names: Vec<&str> = keys.iter().map(|key| self.line_name(key.0)).collect();
+            let args = serde_json::json!({ "names": names }).to_string();
+            self.saving.push((level, keys));
+            self.call("setting.get", args, Asked::Recheck(level));
+        }
+    }
+
+    /// The session read again before the keeping at `level`: a line whose session still holds the
+    /// window's value goes into the one save of the level; one another writer changed meanwhile
+    /// has the window's value written straight at the level, and says so (the other's stays in
+    /// the session, the stronger).
+    fn rechecked(&mut self, level: Level, envelope: &Envelope) {
+        let Some(at) = self.saving.iter().position(|(saving, _)| *saving == level) else {
+            return;
+        };
+        let states = envelope
+            .result_as::<GetResult>()
+            .map_or(&[][..], |read| read.states.as_slice());
+        let mut kept = Vec::new();
+        let keys = self
+            .saving
+            .get_mut(at)
+            .map(|(_, keys)| std::mem::take(keys))
+            .unwrap_or_default();
+        for key in keys {
+            let Some(line) = self.lines.get(key.index()) else {
+                continue;
+            };
+            let state = states
+                .iter()
+                .find(|state| state.target.is_empty() && *state.name == *line.name);
+            let same = state.is_some_and(|state| {
+                Level::of_position(&state.position) == Some(Level::Trial)
+                    && value_of(line, &state.value) == line.kept
+            });
+            if same || line.kept.is_none() {
+                kept.push(key);
+                continue;
+            }
+            let value = line.kept.clone();
+            if let Some(line) = self.lines.get_mut(key.index()) {
+                line.kept = None;
+            }
+            self.say(key, Some(LineNote::SessionChanged(level)));
+            if let Some(value) = value {
+                // In flight already, by the save it leaves: this write takes its place.
+                self.send(key, &Step::Write(level, value));
+            }
+        }
+        if kept.is_empty() {
+            self.saving.remove(at);
+            self.keep_ready();
+            return;
+        }
+        let names: Vec<&str> = kept.iter().map(|key| self.line_name(key.0)).collect();
+        let args = serde_json::json!({
+            "names": names,
+            "to": level.source(),
+            "keep_in_session": false,
+        })
+        .to_string();
+        if let Some((_, keys)) = self.saving.get_mut(at) {
+            *keys = kept;
+        }
+        self.call("setting.save", args, Asked::Saved(level));
+    }
+
+    /// The save of the lines kept at `level` answered: each line reads its state back (or is read
+    /// again), a refusal is said on each, and each sends what waited.
+    fn saved(&mut self, level: Level, envelope: &Envelope) {
+        let Some(at) = self.saving.iter().position(|(saving, _)| *saving == level) else {
+            return;
+        };
+        let (_, keys) = self.saving.remove(at);
+        for key in keys {
+            if let Some(line) = self.lines.get_mut(key.index()) {
+                line.kept = None;
+            }
+            self.written(key, envelope);
+            self.next_step(key, envelope.error.is_some());
+        }
+        self.keep_ready();
+    }
+
+    /// The call in flight of the line `key` answered (`refused` when the host refused it): what
+    /// followed it goes only on a success; the value waiting goes.
+    fn next_step(&mut self, key: SettingKey, refused: bool) {
+        let next = self.lines.get_mut(key.index()).and_then(|line| {
+            if refused {
+                line.gesture.refused();
+                line.kept = None;
+            }
+            line.gesture.answered()
+        });
+        if let Some(next) = next {
+            self.send(key, &next);
+        }
     }
 
     /// Foresees, by a dry run of the command of its level, whether a stronger level would mask a
@@ -993,21 +1191,26 @@ impl EngineSettings {
     pub(crate) fn foresee(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
         let (key, _) = self.written_line(name, words)?;
         let placed = self.placed(key).ok_or(Refusal::Fixed)?;
-        if let Some(line) = self.lines.get_mut(key.index()) {
-            line.note = None;
-        }
+        self.say(key, None);
         if matches!(placed.level, Level::AllProjects | Level::Project) {
-            if let Some(line) = self.lines.get_mut(key.index()) {
-                line.foreseen = Some(Box::from(words));
-            }
-            let args = serde_json::json!({"name": name, "value": words}).to_string();
-            self.call_dry(
-                placed.level.set_command(),
-                args,
-                Asked::Foresee(key, placed.level),
-            );
+            self.ask_foresee(key, Box::from(words), placed.level);
         }
         Ok(())
+    }
+
+    /// Asks the dry run of `words` at `level` for the line `key`, or keeps it for when the one in
+    /// flight answers: one in flight a line, the last asked next, its words kept with it.
+    fn ask_foresee(&mut self, key: SettingKey, words: Box<str>, level: Level) {
+        let Some(line) = self.lines.get_mut(key.index()) else {
+            return;
+        };
+        if line.foreseen.is_some() {
+            line.foresee_next = Some((words, level));
+            return;
+        }
+        let args = serde_json::json!({"name": &*line.name, "value": &*words}).to_string();
+        line.foreseen = Some(words);
+        self.call_dry(level.set_command(), args, Asked::Foresee(key, level));
     }
 
     /// Writes the words `words` as the value of `name` straight at `level`, one write of its file:
@@ -1060,9 +1263,30 @@ impl EngineSettings {
     /// What the line of `key` said of a write before, and what its button that takes a value back
     /// would show again, forgotten: a new move of its value.
     fn forget_said(&mut self, key: SettingKey) {
-        if let Some(line) = self.lines.get_mut(key.index()) {
-            line.note = None;
-            line.would_return = None;
+        self.say(key, None);
+        if let Some(line) = self.lines.get_mut(key.index())
+            && line.would_return.take().is_some()
+        {
+            self.version += 1;
+        }
+    }
+
+    /// The note of a value foreseen masked and never kept goes with the value that waited for
+    /// Apply: of the line `name`, or of every line (Cancel, the window closed).
+    pub(crate) fn forget_foreseen(&mut self, name: Option<&str>) {
+        let keys: Vec<SettingKey> = match name {
+            Some(name) => self.key(name).into_iter().collect(),
+            None => (0..self.lines.len())
+                .filter_map(|rank| u32::try_from(rank).ok().map(SettingKey))
+                .collect(),
+        };
+        for key in keys {
+            if let Some(line) = self.lines.get_mut(key.index()) {
+                line.foresee_next = None;
+            }
+            if matches!(self.note(key), Some(LineNote::Masked { kept: false, .. })) {
+                self.say(key, None);
+            }
         }
     }
 
@@ -1103,10 +1327,22 @@ impl EngineSettings {
         let value = line.value.clone().ok_or(Refusal::Unfit)?;
         self.forget_said(key);
         if from == Level::Trial {
-            self.end(key, to);
+            if let Some(line) = self.lines.get_mut(key.index()) {
+                line.kept = Some(value);
+                line.gesture.end(to);
+            }
+            self.keep_ready();
         } else {
-            self.give(key, Step::Write(to, value));
-            self.give(key, Step::Clear(from));
+            // The removal from the first level follows only a write the host took.
+            let Some(line) = self.lines.get_mut(key.index()) else {
+                return Err(Refusal::Unknown);
+            };
+            if let Some(now) = line
+                .gesture
+                .give_then(Step::Write(to, value), Some(Step::Clear(from)))
+            {
+                self.send(key, &now);
+            }
         }
         Ok(())
     }
@@ -1129,17 +1365,15 @@ impl EngineSettings {
             .iter()
             .position(|choice| *choice == target_words(target))
             .ok_or(Refusal::Unfit)?;
-        self.set(SAVE_TARGET, &rank.to_string())
+        self.set(SAVE_TARGET, &rank.to_string())?;
+        self.chosen = Some(target);
+        Ok(())
     }
 
     /// The window closes: the target it chose in the session goes; reopened, it starts from what
     /// the files say (« auto » by default).
     pub(crate) fn forget_target(&mut self) {
-        let chosen_here = self
-            .key(SAVE_TARGET)
-            .and_then(|key| self.given(key))
-            .is_some_and(|given| *given == Given::Level(Level::Trial));
-        if chosen_here {
+        if self.chosen.take().is_some() {
             // Refused only without a host, which then holds no choice.
             let _taken_back = self.reset(SAVE_TARGET);
         }
@@ -1156,17 +1390,6 @@ impl EngineSettings {
         }
     }
 
-    /// Ends the gesture of the line `key`: its value moves from the session to `level` once its
-    /// last value is answered.
-    fn end(&mut self, key: SettingKey, level: Level) {
-        let Some(line) = self.lines.get_mut(key.index()) else {
-            return;
-        };
-        if let Some(now) = line.gesture.end(level) {
-            self.send(key, &now);
-        }
-    }
-
     /// Sends `step` for the line `key`: its arguments written in JSON now.
     fn send(&mut self, key: SettingKey, step: &Step) {
         let Some(line) = self.line(key) else {
@@ -1176,15 +1399,6 @@ impl EngineSettings {
         let (command, args) = match step {
             Step::Write(level, value) => (level.set_command(), write_args(line, value)),
             Step::Clear(level) => (level.clear_command(), names()),
-            Step::Save(level) => (
-                "setting.save",
-                serde_json::json!({
-                    "names": [&*line.name],
-                    "to": level.source(),
-                    "keep_in_session": false,
-                })
-                .to_string(),
-            ),
         };
         self.call(command, args, Asked::Write(key));
     }
@@ -1291,7 +1505,6 @@ impl EngineSettings {
         let mut lost = false;
         // Only `setting.changed` carries a value: the other topics' words read as none.
         let changed = link.changed_topic();
-        let own = link.source_word();
         let limit =
             usize::try_from(self.followed.engine_host.now().events_per_read).unwrap_or(usize::MAX);
         while let Some(read) = link.read_events(limit) {
@@ -1301,11 +1514,6 @@ impl EngineSettings {
                 break;
             }
             for record in &read.events {
-                // The window's own calls: their answers hold the states, and an event of a lot is
-                // sorted after the answers of the next one may have gone out, older than them.
-                if record.invocation.0 == own {
-                    continue;
-                }
                 if Some(t3dd_command::TopicId(record.topic)) == changed
                     && let Some(event) = SettingChangedEvent::from_words(&record.payload)
                     && event.target.is_none()
@@ -1336,6 +1544,11 @@ impl EngineSettings {
         let Some(line) = self.lines.get_mut(key.index()) else {
             return;
         };
+        // An event older than the value the line holds (an answer read before it) is left.
+        if !newer(line.version, event.version) {
+            return;
+        }
+        line.version = event.version;
         let changed = event.source != t3dd_settings::Source::Declared;
         let given = Given::of(event.source.as_str());
         // A platform is named by the position a reading gives, not by the event.
@@ -1354,6 +1567,8 @@ impl EngineSettings {
                     line.value = Some(value);
                     line.changed = changed;
                     line.given = given;
+                    // What would come back was read for the value before.
+                    line.would_return = None;
                     self.version += 1;
                 }
             }
@@ -1388,26 +1603,29 @@ impl EngineSettings {
             }
             Asked::Write(key) => {
                 self.written(key, envelope);
-                let next = self
-                    .lines
-                    .get_mut(key.index())
-                    .and_then(|line| line.gesture.answered());
-                if let Some(next) = next {
-                    self.send(key, &next);
-                }
+                self.next_step(key, envelope.error.is_some());
+                self.keep_ready();
             }
+            Asked::Recheck(level) => {
+                self.read_states(envelope);
+                self.rechecked(level, envelope);
+            }
+            Asked::Saved(level) => self.saved(level, envelope),
             Asked::Settled(key) => self.written(key, envelope),
             Asked::Foresee(key, level) => self.foreseen(key, level, envelope),
             Asked::Origin(key, masked) => self.originated(key, masked, envelope),
             #[cfg(test)]
             Asked::Fence => {}
-            Asked::Read => {
-                if let Some(read) = envelope.result_as::<GetResult>() {
-                    for state in read.states.iter().filter(|state| state.target.is_empty()) {
-                        if let Some(key) = self.key(&state.name) {
-                            self.take_state(key, state);
-                        }
-                    }
+            Asked::Read => self.read_states(envelope),
+        }
+    }
+
+    /// The lines of the states a reading `envelope` gives (`setting.get`) show them.
+    fn read_states(&mut self, envelope: &Envelope) {
+        if let Some(read) = envelope.result_as::<GetResult>() {
+            for state in read.states.iter().filter(|state| state.target.is_empty()) {
+                if let Some(key) = self.key(&state.name) {
+                    self.take_state(key, state);
                 }
             }
         }
@@ -1432,20 +1650,20 @@ impl EngineSettings {
         {
             note = Some(LineNote::ChangedOnDisk);
         }
-        // The states read back of this line, its common value: no copy of its name.
-        let states: &[SettingState] = if let Some(written) = envelope.result_as::<Written>() {
-            std::slice::from_ref(&written.state)
-        } else if let Some(cleared) = envelope.result_as::<Cleared>() {
-            &cleared.states
-        } else if let Some(files) = envelope.result_as::<FileWritten>() {
-            &files.states
-        } else {
-            &[]
-        };
+        // The states read back of this line, its common value, with the version they go out in: no
+        // copy of its name. A return (`Cleared`) has no version: its line is read again.
+        let (states, version): (&[SettingState], Option<u64>) =
+            if let Some(written) = envelope.result_as::<Written>() {
+                (std::slice::from_ref(&written.state), written.version)
+            } else if let Some(files) = envelope.result_as::<FileWritten>() {
+                (&files.states, files.version)
+            } else {
+                (&[], None)
+            };
         let mut read_back = false;
         for state in states {
             if state.target.is_empty() && state.name == self.line_name(key.0) {
-                self.take_state(key, state);
+                self.take_answered(key, state, version);
                 read_back = true;
             }
         }
@@ -1479,17 +1697,23 @@ impl EngineSettings {
                 .find_map(|change| change.strip_prefix(MASKED_PLAN))
                 .filter(|position| Level::of_position(position) != Some(Level::Trial))
         });
-        let words = self
+        let (words, next) = self
             .lines
             .get_mut(key.index())
-            .and_then(|line| line.foreseen.take())
+            .map(|line| (line.foreseen.take(), line.foresee_next.take()))
             .unwrap_or_default();
+        // A dry run asked meanwhile, for other words: its answer says what this one would.
+        if let Some((words, level)) = next {
+            self.ask_foresee(key, words, level);
+            return;
+        }
         let Some(by) = masker else {
             return;
         };
         let note = LineNote::Masked {
             written: level,
-            words,
+            words: words.unwrap_or_default(),
+            kept: false,
             by: by.into(),
             value: Box::default(),
         };
@@ -1510,9 +1734,13 @@ impl EngineSettings {
         };
         match masked {
             Some(written) => {
-                let Some(LineNote::Masked { by, words, .. }) = self.note(key) else {
+                let Some(LineNote::Masked {
+                    by, words, kept, ..
+                }) = self.note(key)
+                else {
                     return;
                 };
+                let kept = *kept;
                 let value = row
                     .candidates
                     .iter()
@@ -1523,6 +1751,7 @@ impl EngineSettings {
                     let note = LineNote::Masked {
                         written,
                         words,
+                        kept,
                         by,
                         value,
                     };
@@ -1542,6 +1771,22 @@ impl EngineSettings {
                 }
             }
         }
+    }
+
+    /// The line of `key` shows `state`, the answer of a write of the window going out in `version`:
+    /// left when the line holds a newer value (an event read before the answer); taken, and its
+    /// version kept, otherwise. An answer that changed nothing has no version, and is taken.
+    fn take_answered(&mut self, key: SettingKey, state: &SettingState, version: Option<u64>) {
+        if let Some(version) = version {
+            let Some(line) = self.lines.get_mut(key.index()) else {
+                return;
+            };
+            if newer(version, line.version) {
+                return;
+            }
+            line.version = version;
+        }
+        self.take_state(key, state);
     }
 
     /// The line of `key` shows `state`, the value the host gives it now: in place, a scalar with
@@ -1718,7 +1963,10 @@ fn line_of(name: &str, entry: &serde_json::Value, table: ChoiceTable) -> Line {
         value: None,
         changed: false,
         given: Given::Default,
+        version: 0,
+        kept: None,
         foreseen: None,
+        foresee_next: None,
         gesture: LineGesture::default(),
         note: None,
         would_return: None,
@@ -1828,6 +2076,10 @@ fn show(line: &mut Line, text: &str, source: &str) -> bool {
     let changed = source.split(',').next() != Some(DEFAULT_SOURCE);
     let given = Given::of(source);
     let moved = line.value != value || line.changed != changed || line.given != given;
+    // What would come back was read for the value before.
+    if line.value != value || line.given != given {
+        line.would_return = None;
+    }
     line.value = value;
     line.changed = changed;
     line.given = given;
@@ -2162,6 +2414,113 @@ mod tests {
                 .and_then(|key| settings.value(key))
                 .is_some_and(|held| held == value)
         })
+    }
+
+    /// An event of `name` going out in `version`, caused by the call `invocation`, giving the value
+    /// `value` from the session.
+    fn event_of(
+        settings: &EngineSettings,
+        name: &str,
+        (version, invocation): (u64, u64),
+        value: u64,
+    ) -> SettingChangedEvent {
+        let Some(key) = settings.key(name) else {
+            panic!("{name} has a line");
+        };
+        SettingChangedEvent {
+            key,
+            target: None,
+            cause: t3dd_settings::Cause::Write,
+            source: t3dd_settings::Source::Session,
+            version,
+            invocation,
+            old: None,
+            new: Some(SettingValue::Unsigned(value)),
+        }
+    }
+
+    /// The state of `name` an answer reads back, the value `words` from the session.
+    fn state_of(name: &str, words: &str) -> SettingState {
+        SettingState {
+            name: name.to_owned(),
+            value: words.to_owned(),
+            position: String::from("session"),
+            ..SettingState::default()
+        }
+    }
+
+    /// Fixed (test): the call of the window an event names, and a call of another writer.
+    const WINDOW_CALL: u64 = (1 << 32) | 7;
+    const OTHER_CALL: u64 = (2 << 32) | 9;
+
+    /// The settings of a window on the host of the program, its lines read, and the key of
+    /// `history.max_steps`, which the events and answers of these tests write in the window alone
+    /// (nothing is sent).
+    fn versioned_line() -> (
+        crate::test_kit::HostTurn,
+        EngineSettings,
+        EngineHostLink,
+        SettingKey,
+    ) {
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        let Some(key) = settings.key(VERSIONED) else {
+            panic!("{VERSIONED} has a line");
+        };
+        (turn, settings, link, key)
+    }
+
+    /// Fixed (test): the setting the tests of the versions write.
+    const VERSIONED: &str = "history.max_steps";
+
+    /// An event of the window's own call older than the answer the line holds is left. Fault
+    /// caught: a value of version 10 shown over the one of version 11.
+    #[test]
+    fn an_older_event_of_the_window_leaves_the_newer_answer() {
+        let (_turn, mut settings, _link, key) = versioned_line();
+        settings.take_answered(key, &state_of(VERSIONED, "611"), Some(11));
+        let older = event_of(&settings, VERSIONED, (10, WINDOW_CALL), 610);
+        settings.changed_by(&older);
+        assert_eq!(settings.value(key), Some(&SettingValue::Unsigned(611)));
+    }
+
+    /// An event of another writer older than the answer the line holds is left alike. Fault
+    /// caught: the source of an event taken for its age.
+    #[test]
+    fn an_older_event_of_another_writer_leaves_the_newer_answer() {
+        let (_turn, mut settings, _link, key) = versioned_line();
+        settings.take_answered(key, &state_of(VERSIONED, "611"), Some(11));
+        let older = event_of(&settings, VERSIONED, (10, OTHER_CALL), 610);
+        settings.changed_by(&older);
+        assert_eq!(settings.value(key), Some(&SettingValue::Unsigned(611)));
+    }
+
+    /// An answer older than an event the line read before it is left. Fault caught: the answer
+    /// of version 11 read after the event of version 12, and shown over it.
+    #[test]
+    fn an_older_answer_leaves_the_newer_event() {
+        let (_turn, mut settings, _link, key) = versioned_line();
+        let newer = event_of(&settings, VERSIONED, (12, OTHER_CALL), 612);
+        settings.changed_by(&newer);
+        settings.take_answered(key, &state_of(VERSIONED, "611"), Some(11));
+        assert_eq!(settings.value(key), Some(&SettingValue::Unsigned(612)));
+    }
+
+    /// An event of the window's own call on a line it did not write (a setting its write moved
+    /// with it) is taken. Fault caught: the events of the window left by their source, a line
+    /// whose value moved never shown again.
+    #[test]
+    fn an_event_of_the_window_on_another_line_is_taken() {
+        let (_turn, mut settings, _link, key) = versioned_line();
+        settings.take_answered(key, &state_of(VERSIONED, "611"), Some(11));
+        let other = "setting.list_page_size";
+        let moved = event_of(&settings, other, (11, WINDOW_CALL), 77);
+        settings.changed_by(&moved);
+        let Some(other_key) = settings.key(other) else {
+            panic!("{other} has a line");
+        };
+        assert_eq!(settings.value(other_key), Some(&SettingValue::Unsigned(77)));
     }
 
     /// The guard of the commands of the window: what it calls to read and write a setting is a

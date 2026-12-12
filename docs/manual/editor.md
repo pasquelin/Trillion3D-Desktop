@@ -310,9 +310,12 @@ goes to the file of the player of this project, and the tooltip of its line says
 any line where a value goes elsewhere than the target means (the nearest level the setting takes).
 The target chosen lives in the session and goes when the window closes.
 
-A value is written at Apply or OK: in the session of the host first (`setting.set`), then moved to
-its file by one `setting.save` once its last value is answered: one write of the file, one previous
-version kept (`backup.list`), one line of the file changed, its comments and its order kept. A
+A value is written at Apply or OK: in the session of the host first (`setting.set`); once the
+values of every line applied are answered, the session is read again, and the values of the lines
+kept at a level go to its file by one `setting.save` with all their names: one write of the file, one
+previous version kept (`backup.list`), one line of the file changed a setting, its comments and its
+order kept. A line whose value of the trial another writer changed meanwhile has the window's value
+written straight at its level, and says so. A
 setting the session does not take is written straight in its file (`setting.project.set`,
 `setting.user.set`). Before a value is kept in a file, the window asks the host by a dry run whether
 a stronger level would mask it: the line then says, under its sentence, which level sets which value

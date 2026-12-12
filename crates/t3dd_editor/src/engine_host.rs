@@ -782,11 +782,6 @@ impl EngineHostLink {
         crate::engine_settings::read_schema(&self.commands, &mut self.source)
     }
 
-    /// The source of the window's calls, as an event names the call that caused it.
-    pub(crate) fn source_word(&self) -> u64 {
-        self.source.id().to_word()
-    }
-
     /// The topic `setting.changed`, by its number: an event of another topic carries no value.
     pub(crate) fn changed_topic(&self) -> Option<TopicId> {
         self.changed

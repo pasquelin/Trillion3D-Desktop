@@ -14,8 +14,9 @@
 //!   until then a preference of the editor goes to the player's file of this project, and its line
 //!   says so; nothing here changes when the source comes (the schema says which lines admit it).
 //! - **The gesture** ([`LineGesture`]): one call in flight per line, the last value waiting in its
-//!   place; at its end, one `setting.save` moves the value of the session to its file: one write,
-//!   one previous version kept, however many values the gesture gave.
+//!   place; at its end (Apply, OK), one `setting.save` a level moves the values of the session of
+//!   every line applied to its file: one write, one previous version kept, however many values and
+//!   lines the gesture gave.
 
 use t3dd_settings::SettingValue;
 
@@ -187,18 +188,19 @@ pub(crate) enum Step {
     Write(Level, SettingValue),
     /// The value of a level taken back.
     Clear(Level),
-    /// The value of the session moved to the file of a level, leaving the session: the end of a
-    /// gesture.
-    Save(Level),
 }
 
 /// The gesture of a line (§3.3): one call in flight, the last value given waiting in its place
-/// (the values between replaced, never queued), and the move of the value to its file once the
-/// last one is answered. A scalar waits with no allocation.
+/// (the values between replaced, never queued), a step that follows only the success of the one
+/// before (the removal from a level once the value is written in another), and the level its
+/// value is to be kept at once its last value is answered: the window moves the values of every
+/// line ready to the file of their level in one `setting.save`. A scalar waits with no
+/// allocation.
 #[derive(Debug, Default)]
 pub(crate) struct LineGesture {
     in_flight: bool,
-    waiting: Option<Step>,
+    waiting: Option<(Step, Option<Step>)>,
+    then: Option<Step>,
     keep: Option<Level>,
 }
 
@@ -207,49 +209,98 @@ impl LineGesture {
     /// replacing what waited). A value taken back, or written straight in a file, ends what the
     /// gesture was to keep.
     pub(crate) fn give(&mut self, step: Step) -> Option<Step> {
+        self.give_then(step, None)
+    }
+
+    /// `step` given, and `then` to follow it only once it succeeded: what to send now.
+    pub(crate) fn give_then(&mut self, step: Step, then: Option<Step>) -> Option<Step> {
         if !matches!(step, Step::Write(Level::Trial, _)) {
             self.keep = None;
         }
         if self.in_flight {
-            self.waiting = Some(step);
+            self.waiting = Some((step, then));
             return None;
         }
         self.in_flight = true;
+        self.then = then;
         Some(step)
     }
 
-    /// The gesture ends: its value moves from the session to `level` once its last value is
-    /// answered; what to send now, if nothing is in flight.
-    pub(crate) fn end(&mut self, level: Level) -> Option<Step> {
-        if self.in_flight {
-            self.keep = Some(level);
-            return None;
-        }
-        self.in_flight = true;
-        Some(Step::Save(level))
+    /// A new gesture begins on the line: what the gesture before was to keep is forgotten, so that
+    /// a value of a trial never goes to the file the gesture before chose.
+    pub(crate) fn restart(&mut self) {
+        self.keep = None;
     }
 
-    /// The call in flight is answered: what to send next, the value waiting before the keeping.
+    /// The gesture ends: its value is to be kept at `level`, once its last value is answered.
+    pub(crate) fn end(&mut self, level: Level) {
+        self.keep = Some(level);
+    }
+
+    /// The call in flight was refused: nothing that followed it, nor the keeping, goes; a value
+    /// the person gave since waits still.
+    pub(crate) fn refused(&mut self) {
+        self.then = None;
+        self.keep = None;
+    }
+
+    /// The call in flight is answered: what to send next, the step that follows it before the
+    /// value waiting.
     pub(crate) fn answered(&mut self) -> Option<Step> {
         self.in_flight = false;
-        let next = self
-            .waiting
-            .take()
-            .or_else(|| self.keep.take().map(Step::Save))?;
+        let next = match self.then.take() {
+            Some(then) => then,
+            None => {
+                let (step, then) = self.waiting.take()?;
+                self.then = then;
+                step
+            }
+        };
         self.in_flight = true;
         Some(next)
     }
+
+    /// The level its value is to be kept at, if it is to be kept, whether every call of the line
+    /// is answered or not.
+    pub(crate) const fn keeping(&self) -> Option<Level> {
+        self.keep
+    }
+
+    /// Whether a call of the line is in flight or waits.
+    pub(crate) const fn busy(&self) -> bool {
+        self.in_flight || self.waiting.is_some() || self.then.is_some()
+    }
+
+    /// Its value goes to the file of its level, in a save of several lines: in flight until the
+    /// save answers ([`Self::answered`]).
+    pub(crate) fn saving(&mut self) {
+        self.keep = None;
+        self.in_flight = true;
+    }
 }
 
-/// The words of the choice `target` as the setting names it (`all_projects`…): what the window
-/// writes in the session when the person chooses it.
-pub(crate) const fn target_words(target: SaveTarget) -> &'static str {
-    match target {
-        SaveTarget::Auto => "auto",
-        SaveTarget::AllProjects => "all_projects",
-        SaveTarget::Project => "project",
-        SaveTarget::Trial => "trial",
-    }
+/// Whether a value of version `incoming` is newer than the one a line holds at `line`. An event is
+/// taken only when newer: an older one is left (the events of a lot are sorted after the answers
+/// of the next one may have gone out), and one of the same version is a change the line holds
+/// already, from the answer it took, left so that it never undoes what an answer without a
+/// version moved since (a save to a file). An answer of the window is taken unless the line holds
+/// a newer one (`!newer(incoming, line)`): the answers of a line come in the order of its calls,
+/// one in flight, and two calls may go out in one pass.
+pub(crate) const fn newer(line: u64, incoming: u64) -> bool {
+    incoming > line
+}
+
+/// The words of the choice `target` as the declaration of the setting names it (`all_projects`…):
+/// its variant, of the rank of `target` in [`TARGETS`], the order of the declaration.
+pub(crate) fn target_words(target: SaveTarget) -> &'static str {
+    let rank = TARGETS
+        .iter()
+        .position(|chosen| *chosen == target)
+        .unwrap_or_default();
+    <SaveTarget as t3dd_reflect::Reflected>::TYPE_DESC
+        .variants
+        .get(rank)
+        .map_or("", |variant| variant.name)
 }
 
 #[cfg(test)]

@@ -144,7 +144,12 @@ fn start(folder: &TestFolder) -> (EngineHostLink, EngineSettings) {
         Err(why) => panic!("the host starts: {why}"),
     };
     let mut settings = EngineSettings::of_host(served.follows);
-    settings.read_schema_now(&mut link);
+    // The schema the thread of the host reads at its start, as the editor takes it: read once more
+    // on the calling thread, it would come again and make the lines anew in the middle of a test.
+    assert!(
+        settings.serve_until(&mut link, PATIENCE, |settings| !settings.schema_pending()),
+        "the schema comes"
+    );
     assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
     (link, settings)
 }
@@ -256,9 +261,10 @@ fn a_choice_the_line_does_not_take_goes_to_the_nearest_level_and_says_it() {
     assert_eq!(placed(SaveTarget::Auto, Admits::of(["platform"])), None);
 }
 
-/// A gesture keeps one call in flight, the last value waiting in its place, and moves the value to
-/// its file once, after the last value is answered. Fault caught: the values queued and all sent,
-/// or the keeping sent before the last value (the file holding a value before the last).
+/// A gesture keeps one call in flight, the last value waiting in its place, and is to be kept at
+/// its level only once its last value is answered. Fault caught: the values queued and all sent, or
+/// a line ready to keep while a value of it is still in flight (the file holding a value before the
+/// last).
 #[test]
 fn a_gesture_keeps_one_value_in_flight_and_its_end_after_the_last() {
     let mut gesture = LineGesture::default();
@@ -267,16 +273,92 @@ fn a_gesture_keeps_one_value_in_flight_and_its_end_after_the_last() {
     for number in 2..10 {
         assert_eq!(gesture.give(value(number)), None, "waits");
     }
-    assert_eq!(gesture.end(Level::Project), None, "kept after the last");
+    gesture.end(Level::Project);
+    assert_eq!(gesture.keeping(), Some(Level::Project));
+    assert!(gesture.busy(), "not ready while a value is in flight");
     assert_eq!(gesture.answered(), Some(value(9)), "the last, alone");
-    assert_eq!(gesture.answered(), Some(Step::Save(Level::Project)));
+    assert!(gesture.busy());
     assert_eq!(gesture.answered(), None, "once");
+    assert!(!gesture.busy(), "ready to keep");
+    gesture.saving();
+    assert_eq!(gesture.keeping(), None, "kept once");
+    assert!(gesture.busy(), "in flight with the save");
+    assert_eq!(gesture.answered(), None);
     // A value taken back ends what the gesture was to keep.
     assert_eq!(gesture.give(value(1)), Some(value(1)));
-    assert_eq!(gesture.end(Level::Project), None);
+    gesture.end(Level::Project);
     assert_eq!(gesture.give(Step::Clear(Level::Trial)), None);
+    assert_eq!(gesture.keeping(), None, "nothing kept");
     assert_eq!(gesture.answered(), Some(Step::Clear(Level::Trial)));
-    assert_eq!(gesture.answered(), None, "nothing kept");
+    assert_eq!(gesture.answered(), None);
+}
+
+/// A value of the trial given after a gesture that was to be kept in a file starts a new gesture:
+/// it is never kept in that file. Fault caught: a value of 70 « in the trial » that inherits the
+/// save the gesture before left, and ends in `project.toml`.
+#[test]
+fn a_trial_value_after_a_gesture_never_inherits_its_save() {
+    let mut gesture = LineGesture::default();
+    let value = |number: u64| Step::Write(Level::Trial, SettingValue::Unsigned(number));
+    assert_eq!(gesture.give(value(1)), Some(value(1)));
+    gesture.end(Level::Project);
+    gesture.restart();
+    assert_eq!(gesture.give(value(2)), None, "waits behind the first");
+    assert_eq!(gesture.answered(), Some(value(2)));
+    assert_eq!(gesture.answered(), None);
+    assert_eq!(gesture.keeping(), None, "nothing to keep in the project");
+}
+
+/// A step the host refused takes what followed it, and the keeping, with it; a value the person
+/// gave since waits still. Fault caught: a removal from a level sent after the write in the other
+/// was refused (the value lost from both), or a value kept in a file after its write was refused.
+#[test]
+fn a_refused_step_lets_nothing_that_followed_it_go() {
+    let mut gesture = LineGesture::default();
+    let write = Step::Write(Level::Project, SettingValue::Unsigned(7));
+    let clear = Step::Clear(Level::AllProjects);
+    assert_eq!(
+        gesture.give_then(write.clone(), Some(clear.clone())),
+        Some(write.clone())
+    );
+    gesture.refused();
+    assert_eq!(gesture.answered(), None, "the removal never goes");
+    // The same, the write succeeding: the removal follows it.
+    assert_eq!(
+        gesture.give_then(write.clone(), Some(clear.clone())),
+        Some(write)
+    );
+    assert_eq!(gesture.answered(), Some(clear));
+    assert_eq!(gesture.answered(), None);
+    // A value of the trial to keep, refused: not kept.
+    let value = Step::Write(Level::Trial, SettingValue::Unsigned(3));
+    assert_eq!(gesture.give(value.clone()), Some(value));
+    gesture.end(Level::Project);
+    gesture.refused();
+    assert_eq!(gesture.answered(), None);
+    assert_eq!(gesture.keeping(), None, "a value refused is not kept");
+}
+
+/// Applied together, two lines kept in the project are written by one save: one write of the
+/// file, one previous version. Fault caught: a save a line, as many writes and previous versions
+/// as lines applied.
+#[test]
+fn two_lines_applied_together_write_the_project_once() {
+    let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n\"{PAGE_SIZE}\" = 40\n"));
+    let applied = host.settings.apply(&[(STEPS, "71"), (PAGE_SIZE, "41")]);
+    assert_eq!(applied, [Ok(Level::Project), Ok(Level::Project)]);
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    let file = host.project_file();
+    assert!(file.contains(&format!("\"{STEPS}\" = 71")), "{file}");
+    assert!(file.contains(&format!("\"{PAGE_SIZE}\" = 41")), "{file}");
+    assert_eq!(host.given(STEPS), Given::Level(Level::Project));
+    assert_eq!(host.given(PAGE_SIZE), Given::Level(Level::Project));
+    assert_eq!(
+        host.previous_versions(),
+        1,
+        "one save, one previous version"
+    );
 }
 
 /// A drag gives many values to the session, then its end writes the project file once, one
