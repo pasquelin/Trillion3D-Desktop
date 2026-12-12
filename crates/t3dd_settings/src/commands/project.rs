@@ -778,10 +778,14 @@ pub(crate) fn profile_table_lines(
             )
         })
     };
-    let new_in = match (used, profile_def(registry, key, name)) {
-        // Every writing of the project, as the removal finds them, in the order of the rule:
-        // the kept one first.
-        (ProfileTableUse::Remove, _) => {
+    let new_in = match used {
+        ProfileTableUse::Remove => {
+            // Refused as the call refuses it: no table named.
+            if removal_refused(registry, (key, name), (selector, profile)).is_err() {
+                return Vec::new();
+            }
+            // Every writing of the project, as the removal finds them, in the order of the
+            // rule: the kept one first.
             let mut writings: Vec<_> = project_writings(registry, key, name).collect();
             writings.sort_by_key(|&(layer, snapshot, def)| {
                 written_rank(layer, file_path(snapshot), def.at)
@@ -791,16 +795,30 @@ pub(crate) fn profile_table_lines(
                 .filter_map(|(_, snapshot, def)| table(def, snapshot))
                 .collect();
         }
-        // Refused: it exists; or no such profile.
-        (ProfileTableUse::Create(_), Some(_))
-        | (ProfileTableUse::Set(_) | ProfileTableUse::Clear, None) => return Vec::new(),
-        (_, Some((def, layer, snapshot))) if layer != FileLayer::EngineProfiles => {
-            return table(def, snapshot).into_iter().collect();
+        ProfileTableUse::Create(file) => {
+            // Refused: it exists.
+            if profile_def(registry, key, name).is_some() {
+                return Vec::new();
+            }
+            file
         }
-        // A profile of the engine is never cleared.
-        (ProfileTableUse::Clear, Some(_)) => return Vec::new(),
-        // A profile created; a profile of the engine replaced in the project.
-        (ProfileTableUse::Create(file) | ProfileTableUse::Set(file), _) => file,
+        ProfileTableUse::Set(file) => match profile_def(registry, key, name) {
+            // Refused: no such profile.
+            None => return Vec::new(),
+            Some((def, layer, snapshot)) if layer != FileLayer::EngineProfiles => {
+                return table(def, snapshot).into_iter().collect();
+            }
+            // A profile of the engine, replaced in the project.
+            Some(_) => file,
+        },
+        // Refused when unknown or of the engine, as the call refuses it.
+        ProfileTableUse::Clear => {
+            return editable_profile(registry, key, name, (selector, profile))
+                .ok()
+                .and_then(|(def, _, snapshot, _)| table(def, snapshot))
+                .into_iter()
+                .collect();
+        }
     };
     let Ok((_, path, _)) = profile_file(registry, selector, new_in) else {
         return Vec::new();
@@ -1123,6 +1141,25 @@ fn context_target(context: &crate::registry::Context) -> crate::registry::publis
     }
 }
 
+/// The refusal of the removal of the profile `profile` of `selector`, which the call and its
+/// dry run share: unknown, of the engine (never removed), or in use by a source that chooses
+/// it or a profile that extends it.
+fn removal_refused(
+    registry: &SettingsRegistry,
+    (selector, profile): (SettingKey, NameKey),
+    names: (&str, &str),
+) -> Result<(), CommandError> {
+    editable_profile(registry, selector, profile, names)?;
+    let users = users_of(registry, selector, profile);
+    if users.is_empty() {
+        return Ok(());
+    }
+    Err(failure(
+        codes::PROFILE_IN_USE,
+        format!("{} {}: in use by {}", names.0, names.1, users.join(", ")),
+    ))
+}
+
 /// `setting.profile.remove`: a profile removed from its file; refused while a source chooses it
 /// or a profile extends it.
 pub(crate) fn profile_remove(
@@ -1131,20 +1168,11 @@ pub(crate) fn profile_remove(
 ) -> Result<AuthorWork, CommandError> {
     let registry = service.registry();
     let (selector, _, profile) = selector_named(registry, &args.selector, &args.profile)?;
-    // Known and of the project: a profile of the engine is never removed.
-    editable_profile(registry, selector, profile, (&args.selector, &args.profile))?;
-    let users = users_of(registry, selector, profile);
-    if !users.is_empty() {
-        return Err(failure(
-            codes::PROFILE_IN_USE,
-            format!(
-                "{} {}: in use by {}",
-                args.selector,
-                args.profile,
-                users.join(", ")
-            ),
-        ));
-    }
+    removal_refused(
+        registry,
+        (selector, profile),
+        (&args.selector, &args.profile),
+    )?;
     // From every file of the project that writes it: a writing left would be read as the
     // profile removed.
     let mut files: Vec<FileWork> = Vec::new();

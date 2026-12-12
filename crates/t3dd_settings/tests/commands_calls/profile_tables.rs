@@ -488,3 +488,122 @@ fn an_array_of_tables_is_no_writing_of_a_profile() -> Outcome {
     assert_eq!(value(&mut host, "calls.quality")?, "7");
     Ok(())
 }
+
+/// `high` written as an array of tables, under the name of its group, and as a table, under the
+/// name of the setting.
+const ARRAY_AND_TABLE: &str = "format = \"t3dd.settings.v1\"\n\n[[profiles.calls_tier.high]]\n\"calls.quality\" = 6\n\n[profiles.\"calls.tier\".high]\n\"calls.quality\" = 2\n";
+
+/// `setting.profile.remove` removes the profile under every name of its selector, whatever its
+/// form: nothing of it stays, the array of tables neither. Fault seen failing (review round 3):
+/// the array of tables left, a writing the reader refuses on every reading.
+#[test]
+fn a_profile_removed_leaves_no_writing_of_any_form() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(ARRAY_AND_TABLE),
+        ..Start::default()
+    });
+    let removed = host.run(
+        "setting.profile.remove",
+        r#"{"selector":"calls.tier","profile":"high"}"#,
+    );
+    assert_eq!(removed.status, Status::Done, "{removed:?}");
+    let written = project_text(&host)?;
+    assert!(!written.contains("high"), "{written}");
+    Ok(())
+}
+
+/// `low` extends `high`: a removal of `high` is refused, and its dry run names no table, by the
+/// same check as the call. Fault seen failing (review round 3): the tables of `high` named.
+#[test]
+fn a_refused_removal_names_no_table() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(
+            "format = \"t3dd.settings.v1\"\n\n[profiles.calls_tier.high]\n\"calls.quality\" = 6\n\n[profiles.calls_tier.low]\nextends = \"high\"\n",
+        ),
+        ..Start::default()
+    });
+    let remove = r#"{"selector":"calls.tier","profile":"high"}"#;
+    let refused = host.run("setting.profile.remove", remove);
+    assert_eq!(
+        refused.error_code(),
+        Some(t3dd_settings::codes::PROFILE_IN_USE),
+        "{refused:?}"
+    );
+    let dry = host.run_dry("setting.profile.remove", remove);
+    let plan = plan_changes(&dry);
+    assert!(
+        !plan.iter().any(|line| line.contains("table")),
+        "{plan:?} {dry:?}"
+    );
+    assert_eq!(
+        dry.error_code(),
+        Some(t3dd_settings::codes::PROFILE_IN_USE),
+        "{dry:?}"
+    );
+    Ok(())
+}
+
+/// The free profile `night`, and a profile of another name under its selector, which the
+/// compiler refuses.
+const FREE_AND_OTHER: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.night.night]\n\"calls.count\" = 3\n\n[profiles.night.other]\n\"calls.count\" = 5\n";
+
+/// A free selector has one profile, of its own name: the description of another name under it
+/// shows none of the values of the free profile. Fault seen failing (review round 3): the
+/// values of `night` shown as those of `other`.
+#[test]
+fn a_profile_of_another_name_under_a_free_selector_shows_no_values() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(FREE_AND_OTHER),
+        ..Start::default()
+    });
+    let described = host.run(
+        "setting.profile.describe",
+        r#"{"selector":"calls.night","profile":"other"}"#,
+    );
+    if let Some(row) = described.result_as::<t3dd_settings::commands::forms::ProfileRow>() {
+        assert!(row.values.is_empty(), "{row:?}");
+    }
+    Ok(())
+}
+
+/// The parent of `top`, in the project file: its value on line 5, column 1.
+const PARENT_IN_PROJECT: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.calls_tier.base]\n# the parent\n\"calls.quality\" = 5\n";
+
+/// `top`, in a file of profiles: it extends `base`, its value on line 5, column 1 too.
+const CHILD_IN_PROFILES: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.calls_tier.top]\nextends = \"base\"\n\"calls.detail\" = 4\n";
+
+/// The origin of each value of a described profile names the file the compiler took it from,
+/// its parent's included, even when two values of two files lie at the same line and column.
+#[test]
+fn each_value_of_a_profile_names_its_own_file() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(PARENT_IN_PROJECT),
+        files: &[("settings/profiles/x.toml", CHILD_IN_PROFILES)],
+        ..Start::default()
+    });
+    let row = host
+        .run(
+            "setting.profile.describe",
+            r#"{"selector":"calls.tier","profile":"top"}"#,
+        )
+        .result_as::<t3dd_settings::commands::forms::ProfileRow>()
+        .cloned()
+        .ok_or("the row")?;
+    let origin = |name: &str| {
+        row.values
+            .iter()
+            .find(|value| value.name == name)
+            .map(|value| value.origin.clone())
+    };
+    assert_eq!(
+        origin("calls.quality").as_deref(),
+        Some("project:settings/project.toml, line 5, column 1"),
+        "{row:?}"
+    );
+    assert_eq!(
+        origin("calls.detail").as_deref(),
+        Some("project:settings/profiles/x.toml, line 5, column 1"),
+        "{row:?}"
+    );
+    Ok(())
+}

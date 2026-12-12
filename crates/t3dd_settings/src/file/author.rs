@@ -871,25 +871,27 @@ fn selector_names(index: &DeclIndex, selector: SettingKey) -> impl Iterator<Item
         .chain(former.iter().copied())
 }
 
-/// The keys of the tables `[profiles.<key>]` of the text as read that name `selector` and hold
-/// its profile `name`, in the order of the place of the profile (`profile_place`): the first
-/// is the one the reader keeps, the others it says `setting.profile_exists`.
-fn profile_writings(
+/// Whether the key `key` of a table `[profiles.<key>]` names `selector`: one of its names, which
+/// resolves to it as the reader resolves it.
+fn names_selector(index: &DeclIndex, selector: SettingKey, key: &str) -> bool {
+    selector_names(index, selector).any(|named| named == key)
+        && selector_of_table(index, key) == Some(selector)
+}
+
+/// The key of the table `[profiles.<key>]` of the text as read that holds the writing of the
+/// profile `name` of `selector` the reader keeps: the first by the place of the profile
+/// (`profile_place`); the others it says `setting.profile_exists`.
+fn kept_writing(
     root: &Table,
     index: &DeclIndex,
     selector: SettingKey,
     name: NameKey,
-) -> Vec<String> {
-    let Some(selectors) = root.get(PROFILES).and_then(Item::as_table_like) else {
-        return Vec::new();
-    };
-    let mut held: Vec<(usize, &str)> = selectors
+) -> Option<String> {
+    let selectors = root.get(PROFILES).and_then(Item::as_table_like)?;
+    selectors
         .iter()
         // Only a name the selector can have is resolved.
-        .filter(|(key, _)| {
-            selector_names(index, selector).any(|named| named == *key)
-                && selector_of_table(index, key) == Some(selector)
-        })
+        .filter(|(key, _)| names_selector(index, selector, key))
         .filter_map(|(key, item)| {
             let profiles = table_like(Node::of(item)?)?;
             let profile = Node::of(profiles.get(name.as_str())?)?;
@@ -898,9 +900,8 @@ fn profile_writings(
             table_like(profile)?;
             Some((profile_place(profiles, name.as_str(), profile).start, key))
         })
-        .collect();
-    held.sort_by_key(|(place, _)| *place);
-    held.into_iter().map(|(_, key)| String::from(key)).collect()
+        .min_by_key(|(place, _)| *place)
+        .map(|(_, key)| String::from(key))
 }
 
 /// A profile an edit names, found once for the whole edit.
@@ -910,8 +911,6 @@ struct FoundProfile {
     /// The path of the table the edits write in: the writing the reader keeps, or a new table
     /// under the name of the group.
     path: [String; 3],
-    /// The keys of every table of the text that holds it, the one kept first.
-    held: Vec<String>,
     /// Whether its path was checked for an inline table: once, by the first change that
     /// writes in it.
     checked: bool,
@@ -924,8 +923,9 @@ struct ProfileTables {
 }
 
 impl ProfileTables {
-    /// Finds the tables of the profiles `edits` name in `root`, the text as read; refuses at
-    /// once, before any change, a profile to write in that the text holds in an inline table.
+    /// Finds the tables of the profiles `edits` write in, in `root`, the text as read; refuses
+    /// at once, before any change, a profile the text holds in an inline table. A removal needs
+    /// none: it removes under every name of the selector.
     fn resolve(
         root: &Table,
         edits: &[FileEdit],
@@ -933,7 +933,7 @@ impl ProfileTables {
     ) -> Result<Self, SettingsFileError> {
         let mut found: Vec<FoundProfile> = Vec::new();
         for edit in edits {
-            let (selector, name, writes) = match edit {
+            let (selector, name) = match edit {
                 FileEdit::Set {
                     section: FileSection::Profile { selector, name },
                     ..
@@ -942,8 +942,7 @@ impl ProfileTables {
                     section: FileSection::Profile { selector, name },
                     ..
                 }
-                | FileEdit::SetProfileLinks { selector, name, .. } => (*selector, *name, true),
-                FileEdit::RemoveProfile { selector, name } => (*selector, *name, false),
+                | FileEdit::SetProfileLinks { selector, name, .. } => (*selector, *name),
                 _ => continue,
             };
             let at = match found
@@ -952,8 +951,7 @@ impl ProfileTables {
             {
                 Some(at) => at,
                 None => {
-                    let held = profile_writings(root, index, selector, name);
-                    let key = held.first().cloned().unwrap_or_else(|| {
+                    let key = kept_writing(root, index, selector, name).unwrap_or_else(|| {
                         String::from(
                             selected_name(index, selector).unwrap_or_else(|| index.name(selector)),
                         )
@@ -962,14 +960,12 @@ impl ProfileTables {
                         selector,
                         name,
                         path: [String::from(PROFILES), key, String::from(name.as_str())],
-                        held,
                         checked: false,
                     });
                     found.len() - 1
                 }
             };
-            if writes
-                && let Some(profile) = found.get_mut(at)
+            if let Some(profile) = found.get_mut(at)
                 && !profile.checked
             {
                 refuse_inline(root, &profile.path)?;
@@ -1393,23 +1389,23 @@ fn apply(
             settle_conflicts(document, &path.join("."), Some(&[EXTENDS, AFTER]));
         }
         FileEdit::RemoveProfile { selector, name } => {
-            // Under every name of its selector: a table left would be read as the profile.
-            let held = &tables.get(*selector, *name)?.held;
-            for key in held {
-                if let Some(table) = section_table(document, &[PROFILES, key], false)? {
-                    table.remove(name.as_str());
+            // Under every name of its selector, whatever its form (a table, an inline table, an
+            // array of tables): a writing left would be read as the profile, or refused.
+            let names: Vec<&str> = selector_names(index, *selector)
+                .filter(|key| names_selector(index, *selector, key))
+                .collect();
+            if let Some(selectors) = document.get_mut(PROFILES).and_then(Item::as_table_like_mut) {
+                for key in &names {
+                    if let Some(profiles) = selectors.get_mut(key).and_then(Item::as_table_like_mut)
+                    {
+                        profiles.remove(name.as_str());
+                    }
                 }
             }
             // The conflicts in the profile, and the one on the profile itself: kept when one
             // side did not hold it as a table, or by an earlier merge; under every name of its
-            // selector, and under each table that held it.
-            let mut keys: Vec<&str> = selector_names(index, *selector).collect();
-            for key in held {
-                if !keys.contains(&key.as_str()) {
-                    keys.push(key);
-                }
-            }
-            for key in keys {
+            // selector.
+            for key in selector_names(index, *selector) {
                 settle_conflicts(document, &[PROFILES, key, name.as_str()].join("."), None);
                 settle_conflicts(document, &[PROFILES, key].join("."), Some(&[name.as_str()]));
             }

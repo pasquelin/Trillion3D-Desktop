@@ -936,7 +936,9 @@ fn compiled(
         Selects::Group(_) => registry
             .book
             .find(selector, t3dd_collections::find_name(name.as_str())?),
-        Selects::Free(_) => registry.book.free(selector),
+        // A free selector has one profile, of its own name: any other name is none.
+        Selects::Free(free) if free == name.as_str() => registry.book.free(selector),
+        Selects::Free(_) => None,
     }
 }
 
