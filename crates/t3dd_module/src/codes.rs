@@ -47,7 +47,7 @@ t3dd_base::error_codes! {
     /// A module names, as the time its threads may take to end, a setting that none of its
     /// sets declares.
     pub STOP_WAIT_UNKNOWN = "module.stop_wait_unknown";
-    /// A module declares it gives a capability that no host has (`Capabilities::NAMES`), or
+    /// A module declares it gives a capability that no host has (`Capabilities::WORDS`), or
     /// an installation withholds a capability its module did not declare it gives.
     pub CAPABILITY_UNKNOWN = "module.capability_unknown";
     /// A module takes an offer of a module it does not require.

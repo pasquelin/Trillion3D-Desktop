@@ -35,8 +35,8 @@
 //! | `TextField` | a line of text, a search | `event` → `Edited`, `Submitted`, `Reverted`; `draw` |
 //! | `FileNameField` | the name of a file to create: its name above, the field, its extension after | `event` → the field's intents; `draw`; `height` |
 //! | `FolderColumns` (with `FolderTree`) | the folders in columns, each the content of the one chosen before it; the path above | `event` → `Chosen`; `draw` |
-//! | `NumberField`, `VectorField` | a number dragged or typed; X Y Z | `event` → `Changed`, `Committed` |
-//! | `Slider` | a value on a rail | `event` → `Changed`, `Committed` |
+//! | `NumberField`, `VectorField` | a number dragged or typed, its unit at its end (`NumberSpec::unit`); X Y Z | `event` → `Changed`, `Committed` |
+//! | `Slider` | a value on a rail; its readout, the value then its unit (`SliderSpec::unit`) | `event` → `Changed`, `Committed`; `draw`; `draw_readout` |
 //! | `Select` | a list to choose from | `event_field` → `Opened`, `Chosen`; `draw`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `Menu` | the list of a menu, a submenu (`Level`) | `open_under`, `open_beside`; `event_opener`; `surface`, `sub_surface`, `event_surface` → `Chosen`, `ChosenIn` |
 //! | `ColorField` | a swatch, its value, its picker | `event_field` → `ColorIntent`; `draw`; its picker, in a window of its own, one open at a time: `window_size`, `event_window`, `draw_window`, `close_window` |
@@ -53,11 +53,11 @@
 //! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
 //! | `TileCard` | the card of a thing chosen among tiles: its picture, its title, a line, its button | drawn only; gives where its button lies |
 //! | `KeyCapture` (with `KeyWords`) | a shortcut replaced by the next combination pressed, on a button | `event` → `CaptureIntent`; `draw_with_help`; `shortcut_words` writes a combination, `single_key` reads one typed |
-//! | `Chip` | a filter | `ButtonState` |
+//! | `Chip` | a filter; its ground, its space and its style shared with `Tag` | `ButtonState` |
 //! | `Form` (with `FormField`) | a form drawn from a schema: a line of property per field | `event_form` → `FormIntent`; `value`; `draw` |
 //! | `PropertyLine`, `ResetButton` | a line of property | `PropertyLine::at(look, row)` gives its parts |
-//! | `SettingLine` | a line of a window of settings | `SettingLine::at`, then its control and reset |
-//! | `AlertLine` | a line of alert with a button that acts on it (a shortcut held: replace it) | under a setting at `SettingLine::alert_row`; `event` → `Pressed`; `draw`; `parts` |
+//! | `SettingLine` (with `SettingWords`) | a line of a window of settings: its name, after it a glyph (the lock) and the tag of the level its value comes from, its words that explain, its technical name in small under them, its note (an `ActionLine`) | `lay` once (its parts and its height, kept until the width or the words change), `at` at each place; then its control, its reset and the line of its note; `draw` |
+//! | `ActionLine` (with `ActionWords`) | a line that acts on what it says: its words, in their ink, wrapped or cut, and its button (an alert under a setting, the note of a setting) | under a setting at `SettingLine::alert_row` or `SettingLine::note`; `event` → `Pressed`; `draw`; `button_at` (where its button lies, no word of the line measured); `parts`, `height` (to lay it out) |
 //! | `SectionHead` | the head of a section that folds | `event` → `Opened`, `Closed`, `Toggled` |
 //! | `TabStrip`, `NavList` | tabs; the categories of a window, two levels, scrolling | `event` → `TabIntent`; `Chosen`; `event_pages` → `NavIntent` |
 //! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |
@@ -83,6 +83,7 @@
 //! | `draw_about`, `about_height` | the sentence of a section, wrapped on its lines | drawn only |
 //! | `draw_page_title`, `page_title_height`, `draw_value` | the title of a page; a value read only | drawn only |
 //! | `Words`, `Glyph`, `Tagged` | a line of words; a glyph; a glyph with its words | drawn only |
+//! | `Tag` | short words on a ground that say what a thing is (the level a value comes from), read and never played: no state, no event | `width`, `height`; drawn only |
 //! | `Rule`, `Ground` | a rule; the ground of a window, a bar, a card | drawn only |
 //! | `AxisMark` | the mark of the axes over the view, turned with the camera, and the readout of the camera under it | drawn only |
 //! | `ModuleLine` | a line of the list of modules: its name, its sentence, what it needs, its switch, its rule | `height`; `draw` |
@@ -177,11 +178,11 @@ pub use empty::EmptyState;
 pub use field::{FieldFace, FieldKind, TextField};
 pub use file_name::FileNameField;
 pub use folders::{FolderColumns, FolderTree};
-pub use form::{Form, FormField, FormKind, FormValue};
+pub use form::{Form, FormField, FormIntent, FormKind, FormValue};
 pub use found::holds;
 pub use log_bar::{FACETS, Facet, LogBar, LogIntent, LogWords, bit};
 pub use marks::{
-    Glyph, Ground, Rule, Tagged, Words, draw_page_title, draw_value, page_title_height,
+    Glyph, Ground, Rule, Tag, Tagged, Words, draw_page_title, draw_value, page_title_height,
 };
 pub use menu::{Entries, Level, Lines, Menu, MenuEntry, MenuItem, Pictures};
 pub use menu_button::{MenuButton, OneMenu};
@@ -193,16 +194,16 @@ pub use paint::{Shadow, floating};
 pub use panel_head::{PanelHead, ToolPlaces};
 pub use progress::{draw_status_task, draw_task, status_task_width};
 pub use property::{
-    AlertLine, ChooserColumns, PropertyLine, ResetButton, about_height, draw_about, draw_block,
-    draw_field_name, draw_legend, draw_readout, legend_height,
+    ActionLine, ActionWords, ChooserColumns, PropertyLine, ResetButton, about_height, draw_about,
+    draw_block, draw_field_name, draw_legend, draw_readout, legend_height,
 };
 pub use rail_drag::RailDrag;
 pub use rename::{NameEdit, NameIntent};
 pub use sash::{Sash, SashAxis, SashSpec};
-pub use scroll::{ScrollBar, ScrollShown};
+pub use scroll::{ScrollBar, ScrollShown, bounded as scroll_bounded, most as scroll_most};
 pub use section::{FoldShown, SectionHead, SectionSpec};
 pub use select::Select;
-pub use setting::SettingLine;
+pub use setting::{SettingLine, SettingWords};
 pub use slider::{Slider, SliderSpec};
 pub use status::{StatusFlyout, StatusLine};
 pub use surface::Surface;

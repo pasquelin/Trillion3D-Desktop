@@ -24,57 +24,30 @@ pub enum RunOwner {
     Output(OutputId),
 }
 
-/// What waits for the service point of a track: a set of reasons, read by the conductor at
-/// each cycle where the track is home.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct ServiceDemand(u32);
-
-impl ServiceDemand {
-    /// Nothing waits.
-    pub const NONE: Self = Self(0);
-    /// A module to start, stop or install, or a set of its settings changed.
-    pub const MODULES: Self = Self(1);
-    /// Caches to trim: the number of the trim moved, or memory is short.
-    pub const TRIM: Self = Self(1 << 1);
-    /// A graph compiled for the track waits to be bound.
-    pub const GRAPHS: Self = Self(1 << 2);
-    /// The ring of slots or the history asks to be resized.
-    pub const RESIZE: Self = Self(1 << 3);
-    /// New facts, or entries for the settings service, wait.
-    pub const FACTS: Self = Self(1 << 4);
-    /// The scene has work for the track.
-    pub const SCENE: Self = Self(1 << 5);
-    /// Global work waits for node S2 (an end of a global job, room made, a pass cut by its
-    /// budget): read by the conductor for the main track, through the mark of the global work
-    /// (`Registry::global_wake_taken`), never asked by the facade.
-    pub const COMMANDS: Self = Self(1 << 6);
-    /// Tracks to be born or removed wait for the lot of service of the main track
-    /// (`ServiceBundle::births`, `ServiceBundle::removals`).
-    pub const TRACKS: Self = Self(1 << 7);
-
-    /// Whether nothing waits.
-    #[inline]
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    /// Both sets of reasons.
-    #[inline]
-    #[must_use]
-    pub const fn with(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    /// Whether every reason of `other` is in this set.
-    #[inline]
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    /// The reasons as bits, for the journal.
-    #[inline]
-    pub(crate) const fn bits(self) -> u32 {
-        self.0
+t3dd_base::define_flags! {
+    /// What waits for the service point of a track: a set of reasons, read by the conductor at
+    /// each cycle where the track is home.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct ServiceDemand(u32) {
+        /// A module to start, stop or install, or a set of its settings changed.
+        MODULES,
+        /// Caches to trim: the number of the trim moved, or memory is short.
+        TRIM,
+        /// A graph compiled for the track waits to be bound.
+        GRAPHS,
+        /// The ring of slots or the history asks to be resized.
+        RESIZE,
+        /// New facts, or entries for the settings service, wait.
+        FACTS,
+        /// The scene has work for the track.
+        SCENE,
+        /// Global work waits for node S2 (an end of a global job, room made, a pass cut by its
+        /// budget): read by the conductor for the main track, through the mark of the global
+        /// work (`Registry::global_wake_taken`), never asked by the facade.
+        COMMANDS,
+        /// Tracks to be born or removed wait for the lot of service of the main track
+        /// (`ServiceBundle::births`, `ServiceBundle::removals`).
+        TRACKS,
     }
 }
 

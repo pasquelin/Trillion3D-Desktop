@@ -881,6 +881,18 @@ fn check_keys_in_place(command: &Command, refusals: &mut Refusals) {
             ),
         );
     }
+    if let Some(connection_state) = attrs.connection_state
+        && command.effect != EffectWord::Observe
+    {
+        refusals.at(
+            connection_state,
+            format!(
+                "`connection_state` says that an `observe` command opens or ends a state of its \
+                 own connection; the command `{name}` is `{}`",
+                command.effect.word()
+            ),
+        );
+    }
     if let Some(destructive) = attrs.destructive
         && command.effect != EffectWord::External
     {
@@ -1476,7 +1488,7 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
             .iter()
             .fold(quote!(#c::Capabilities::NONE), |all, word| {
                 let constant = Ident::new(&word.unraw().to_string().to_uppercase(), word.span());
-                quote!(#all.union(#c::Capabilities::#constant))
+                quote!(#all.with(#c::Capabilities::#constant))
             });
         fields.extend(quote!(requires: #requires,));
     }
@@ -1491,6 +1503,7 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
     let flags = [
         (attrs.admin, quote!(admin)),
         (attrs.destructive, quote!(destructive)),
+        (attrs.connection_state, quote!(connection_state)),
         (attrs.idempotent, quote!(idempotent)),
         (attrs.alloc_free, quote!(alloc_free)),
     ];

@@ -16,7 +16,7 @@ use t3dd_settings::{
 use t3dd_tasks::OrderConstraint;
 
 use super::trial::{core, idle, trial_world};
-use crate::l2_common::facts::{registry_of, session_write};
+use crate::l2_common::facts::{named_session_write, registry_of};
 use crate::l2_common::{Rig, STEP_120, spec, within};
 
 /// The count of passes of the tests.
@@ -71,7 +71,7 @@ fn passes_system_runs_n_nodes_in_order() {
         assert_ne!(PASSES, TallyPassesSettings::default().count);
         let mut batch = SettingsBatch::new();
         let value = SettingValue::Unsigned(u64::from(PASSES));
-        batch.push(1, session_write("tally.passes.count", value));
+        batch.push(1, named_session_write("tally.passes.count", value));
         let mut out = VersionOut::new();
         let _ = registry.apply_batch(&mut batch, &mut out);
         assert!(

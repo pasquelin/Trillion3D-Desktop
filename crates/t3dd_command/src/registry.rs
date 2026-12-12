@@ -1535,6 +1535,12 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
     if !decl.details.is_empty() && decl.details == decl.summary {
         return Err(invalid("its details say more than its summary"));
     }
+    if decl.connection_state && decl.effect() != crate::decl::Effect::Observe {
+        return Err(invalid(
+            "only an observe command opens or ends a state of its connection; the other classes \
+             say what they change by their class",
+        ));
+    }
     if decl.destructive && decl.effect() != crate::decl::Effect::External {
         return Err(invalid(
             "only an external command is declared destructive; a destroy command always is",

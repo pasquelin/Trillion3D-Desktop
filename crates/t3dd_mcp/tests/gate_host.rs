@@ -183,7 +183,7 @@ fn hold_in_the_gate(held: &Mutex<Option<(Sender<()>, Receiver<()>)>>) {
 static DIRECTORY: &[KnownModule] = &[KnownModule {
     name: ModuleName("relay"),
     extra_domains: &[],
-    hosts: HostSet::of(&HostKind::ALL),
+    hosts: HostSet::ALL,
 }];
 
 /// A registry of the foundation and of `relay`, frozen, in its `Arc`; its main track opened.
@@ -1312,6 +1312,32 @@ fn gate_host_source_is_an_agent_without_approve() -> Outcome {
         agent_source(7, false).id(),
         "the call went by the source given"
     );
+    Ok(())
+}
+
+/// A subscription an agent takes by `tools/call` through the gate is its connection's, and goes
+/// with it: the connection lives while one handle of the gate does (the server's, the host's);
+/// when the last one goes, the connection ends, and the topic it kept keeps nothing more
+/// (docs/design/commandes.md §3.7.3, amendments 4 point 8 and 79). Fault posed: the gate never
+/// ends its source → the subscription outlives the connection, a place of
+/// `event.max_subscriptions` taken for nothing; or it ends it with the first handle that goes →
+/// the subscription is lost while the other handle still serves.
+#[test]
+fn the_end_of_the_gate_gives_its_subscriptions_back() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let finished = registry.topic("job.finished").ok_or("job.finished")?;
+    let server = gate(&registry)?;
+    let host = server.clone();
+    let args = json!({"topics": ["job.finished"]}).to_string();
+    let subscribed = json_of(&server.call(&HostCall::new("event.subscribe", &args)))?;
+    assert_eq!(subscribed["status"], "done", "{subscribed}");
+    assert_eq!(registry.subscribers(finished), 1);
+    // The server's handle goes: the host still holds the connection, and its subscription.
+    drop(server);
+    assert_eq!(registry.subscribers(finished), 1);
+    // The last handle goes: the connection ends, its subscription with it.
+    drop(host);
+    assert_eq!(registry.subscribers(finished), 0);
     Ok(())
 }
 
@@ -2534,7 +2560,7 @@ fn a_call_again_waits_its_bound_once_no_key_is_kept_any_more() -> Outcome {
         &none_kept,
         &t3dd_command::CommandSettingsChanged::between(&before, &none_kept),
     );
-    assert_eq!(refused, t3dd_command::CommandSettingsChanged::default());
+    assert_eq!(refused, t3dd_command::CommandSettingsChanged::NONE);
     let started = std::time::Instant::now();
     let again = called_by_name(
         &gate,

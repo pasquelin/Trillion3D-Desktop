@@ -1074,12 +1074,19 @@ fn a_category_lies_where_the_list_says_scrolled_or_not() {
 #[test]
 fn a_line_of_setting_holds_its_name_its_control_and_its_reset_in_order() {
     let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
-    let plain = SettingLine::height(&text, &look, false);
-    let explained = SettingLine::height(&text, &look, true);
-    assert!(explained >= plain);
+    let named = SettingWords {
+        name: "Densité",
+        ..SettingWords::default()
+    };
+    let explained = SettingWords {
+        help: "L'espace entre les lignes",
+        ..named
+    };
+    let plain = SettingLine::lay(&text, &look, 600, &named).row.h;
+    let line = SettingLine::lay(&text, &look, 600, &explained);
+    let row = line.row;
+    assert!(row.h >= plain);
     assert!(plain >= look.control + 2 * look.setting_padding);
-    let row = Rect::new(0, 0, 600, explained);
-    let line = SettingLine::at(&text, &look, row);
     assert!(line.label.right() <= line.control.x);
     assert!(line.control.right() <= line.reset.x);
     assert_eq!(line.reset.right(), row.right());
@@ -1089,38 +1096,47 @@ fn a_line_of_setting_holds_its_name_its_control_and_its_reset_in_order() {
 #[test]
 fn a_line_of_alert_under_a_setting_says_it_in_danger_and_its_button_ends_under_the_control() {
     let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
-    let explained = SettingLine::height(&text, &look, true);
-    let line = SettingLine::at(&text, &look, Rect::new(0, 0, 600, explained));
-    let under = Rect::new(0, explained, 600, look.control + look.setting_padding);
-    let row = SettingLine::alert_row(&text, &look, under);
-    assert_eq!((row.x, row.y, row.h), (line.label.x, under.y, look.control));
+    let words = SettingWords {
+        name: "Pause",
+        help: "Met la lecture en pause",
+        ..SettingWords::default()
+    };
+    let line = SettingLine::lay(&text, &look, 600, &words);
+    let under = line.row.bottom();
+    let row = line.alert_row(under);
+    assert_eq!((row.x, row.y, row.h), (line.label.x, under, look.control));
     assert_eq!(
         row.right(),
         line.control.right(),
         "under the end of the control"
     );
-    const WORDS: (&str, &str) = ("Déjà pris par Pause", "Remplacer");
-    let (room, button) = AlertLine::parts(&text, &look, row, WORDS.1);
+    let said = ActionWords {
+        words: "Déjà pris par Pause",
+        action: "Remplacer",
+        ink: look.danger,
+        wrap: false,
+    };
+    let (room, button) = ActionLine::parts(&text, &look, row, &said);
     assert_eq!(button.right(), row.right());
     assert!(room.right() + look.gap <= button.x);
-    let mut alert = AlertLine::default();
+    let mut alert = ActionLine::default();
     let mut canvas = canvas(600, 200);
-    alert.draw(&mut canvas, (&text, &look), row, WORDS);
+    alert.draw(&mut canvas, (&text, &look), row, &said);
     let danger = (room.y..room.bottom())
         .any(|y| (room.x..room.right()).any(|x| canvas.pixel(x, y) == Some(look.danger)));
     assert!(danger, "its words in the color of danger");
     let pressed: Vec<Intent> = click(Rect::middle(button))
         .into_iter()
-        .map(|event| alert.event(event, (&text, &look), row, WORDS.1))
+        .map(|event| alert.event(event, (&text, &look), row, &said))
         .collect();
     assert_eq!(pressed, [Intent::None, Intent::Pressed]);
     let away: Vec<Intent> = click(Rect::middle(room))
         .into_iter()
-        .map(|event| alert.event(event, (&text, &look), row, WORDS.1))
+        .map(|event| alert.event(event, (&text, &look), row, &said))
         .collect();
     assert_eq!(away, [Intent::None, Intent::None], "its words do nothing");
     let counted =
-        allocation_counter::measure(|| alert.draw(&mut canvas, (&text, &look), row, WORDS));
+        allocation_counter::measure(|| alert.draw(&mut canvas, (&text, &look), row, &said));
     assert_eq!(counted.count_total, 0, "{counted:?}");
 }
 
@@ -1898,16 +1914,14 @@ fn draw_panels(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut PanelS
         Rect::new(nav.right(), nav.y, look.gutter, nav.h),
     );
     let left = nav.right() + look.gutter + unit / 2;
-    let height = SettingLine::height(text, look, true);
-    let row = Rect::new(left, nav.y, 16 * unit, height);
-    let line = SettingLine::at(text, look, row);
-    line.draw(
-        canvas,
-        text,
-        look,
-        ("Densité", "L'espace entre les lignes"),
-        true,
-    );
+    let words = SettingWords {
+        name: "Densité",
+        help: "L'espace entre les lignes",
+        ..SettingWords::default()
+    };
+    let line = SettingLine::lay(text, look, 16 * unit, &words).at((left, nav.y));
+    let row = line.row;
+    line.draw(canvas, (text, look), &words, true);
     state
         .reset
         .draw_kept(canvas, (text, look), line.reset, true);

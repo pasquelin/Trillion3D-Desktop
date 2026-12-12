@@ -71,14 +71,14 @@ const AFTER_COLOUR: SyncCut = SyncCut::Stages {
     before: StageMask::COLOR_OUTPUT,
     after: StageMask::COPY,
     before_access: AccessMask::COLOR_WRITE,
-    after_access: AccessMask(AccessMask::COPY_READ.0 | AccessMask::COPY_WRITE.0),
+    after_access: AccessMask::COPY_READ.with(AccessMask::COPY_WRITE),
 };
 /// The copies written made visible to the copies that follow.
 pub(crate) const AFTER_COPY: SyncCut = SyncCut::Stages {
     before: StageMask::COPY,
     after: StageMask::COPY,
     before_access: AccessMask::COPY_WRITE,
-    after_access: AccessMask(AccessMask::COPY_READ.0 | AccessMask::COPY_WRITE.0),
+    after_access: AccessMask::COPY_READ.with(AccessMask::COPY_WRITE),
 };
 
 /// `chosen`, the adapter `auto` chose, or `None` when no adapter of this machine meets the floor,

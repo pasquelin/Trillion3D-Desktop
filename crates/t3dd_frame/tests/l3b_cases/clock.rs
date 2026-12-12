@@ -27,6 +27,7 @@ use t3dd_frame::settings::{
 };
 use t3dd_frame::track::TrackState;
 use t3dd_settings::commands::SettingsService;
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{Address, SettingSetDecl, SettingValue, SettingsEntry, TrackName};
 use t3dd_tasks::{ExclusiveOutcome, RunInput, TaskContext, TaskFault};
 
@@ -38,11 +39,12 @@ use super::service::{
     two_tracks_with,
 };
 use super::trial::{
-    HOLD, HOLDER, SECOND, TestSettings, add_served_track, core, install_copies, play, service_graph,
+    HOLD, HOLDER, SECOND, TestSettings, add_served_track, born_copies, core, install_copies, play,
+    service_graph,
 };
-use crate::l2_common::facts::session_write;
+use crate::l2_common::facts::named_session_write;
 use crate::l2_common::journal::journal_lines_after;
-use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
+use crate::l2_common::settings::TrialTrack;
 use crate::l2_common::{
     ImageProbe, ImageSeen, Lift, Rig, STEP_120, TestStage, cycle_with, first_step_time,
     image_graph, locked, lot, service_lots, settle_but_held, wait_for, within, within_alone,
@@ -55,7 +57,7 @@ const SETS: [(&str, &SettingSetDecl); 6] = [
     ("frame", FramePipelineSettings::DECL),
     ("frame", FrameVariableStepSettings::DECL),
     ("frame", FrameLockstepSettings::DECL),
-    ("trial", &TRIAL_TRACK_SET),
+    ("trial", TrialTrack::DECL),
 ];
 
 /// A conductor of two tracks, `one` and `two`, born in the settings of `SETS`, kept awake so
@@ -173,7 +175,7 @@ fn written(name: &str, value: SettingValue, project: bool) -> (Rig, TrackId, Tra
             let entry = if project {
                 project_write(service.registry().decl_index(), name, value, 1)
             } else {
-                session_write(name, value)
+                named_session_write(name, value)
             };
             assert!(service.push(entry).is_ok());
         },
@@ -318,7 +320,7 @@ fn a_track_keeps_its_own_substeps_when_a_stage_is_added() {
         let now = rig.conductor.time();
         rig.sim_mut(other).clock.set_mode(ClockMode::Lockstep, now);
         let graph = image_graph(&rig.scheduler, &images);
-        rig.add_stage(key("side"), TestStage::new(graph, 30, start));
+        rig.add_stage(name_key("side"), TestStage::new(graph, 30, start));
         assert_eq!(substeps_of(&rig, other), Some(3));
     });
 }
@@ -346,7 +348,7 @@ fn in_lockstep_at_60(rig: &mut Rig, track: TrackId, images: &Arc<ImageProbe>) {
     rig.sim_mut(track)
         .clock
         .set_mode(ClockMode::Lockstep, start);
-    image_stage(rig, key("first"), 60, images);
+    image_stage(rig, name_key("first"), 60, images);
     assert_eq!(substeps_of(rig, track), Some(2));
 }
 
@@ -585,9 +587,7 @@ fn reloads_after_tracks_added_while_the_main_lot_is_out_allocate_nothing() {
         rig.settle(at);
         assert!(!rig.conductor.in_flight_of(main));
         for (&track, name) in tracks[2..].iter().zip(&names) {
-            let copies = super::home_settings::home_settings(&mut rig)
-                .registry_mut()
-                .track_born(track, Some(key(name)), None);
+            let copies = born_copies(super::home_settings::home_settings(&mut rig), track, name);
             install_copies(&mut rig, track, copies);
         }
         reloads_allocate_nothing(&mut rig, main, &tracks, start, 2);
@@ -793,7 +793,7 @@ fn stage_added_while_a_ring_reload_waits() {
         1,
         "the reload waits"
     );
-    image_stage(&mut rig, key("side"), 30, &images);
+    image_stage(&mut rig, name_key("side"), 30, &images);
     open.store(false, Ordering::Release);
     rig.ask_service(track);
     rig.settle(at);
@@ -833,7 +833,7 @@ fn stage_added_while_a_ring_reload_is_out() {
                 service_lots(&rig, track) > served_before && rig.conductor.in_flight_of(track)
             },
         );
-        image_stage(&mut rig, key("side"), 30, &second);
+        image_stage(&mut rig, name_key("side"), 30, &second);
     }
     // Paused, its slots come home through the images: the ring takes its place then.
     pause(&mut rig, track);
@@ -951,7 +951,7 @@ fn written_while_out(values: [u32; 2]) -> Written {
             rig.conductor.in_flight_of(other)
         });
         for value in values {
-            let write = session_write(LOTS, SettingValue::Unsigned(u64::from(value)));
+            let write = named_session_write(LOTS, SettingValue::Unsigned(u64::from(value)));
             assert!(
                 super::home_settings::home_settings(&mut rig)
                     .push(write)

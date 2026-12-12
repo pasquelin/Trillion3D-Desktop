@@ -54,14 +54,15 @@ use t3dd_frame::settings::{
 };
 use t3dd_frame::step::{STEP_RESOURCES, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{
-    CpuLevel, DefaultRule, FactSet, FactValue, FactView, FieldIndex, PublishTarget, SettingSetDecl,
+    CpuLevel, DefaultRule, FactSet, FactValue, FactView, PublishTarget, SettingSetDecl,
     SettingValue,
 };
 use t3dd_tasks::ExclusiveOutcome;
 
 use drift::{DRIFT, DRIFT_TYPES, Drift};
-use l2_common::settings::{TRIAL_OUTPUT_SET, TRIAL_TRACK_SET, TrialSettings, key};
+use l2_common::settings::{TrialOutput, TrialSettings, TrialTrack};
 use l2_common::{MS, Rig, TestStage, graph_of, locked, within};
 use l4_common::{TRACK, account};
 
@@ -156,7 +157,7 @@ fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
 fn weight(settings: &SlotSettings, rank: usize) -> Option<SettingValue> {
     settings
         .advanced(rank)
-        .map(|(_, copy)| copy.read(FieldIndex(0)))
+        .map(|(_, copy)| copy.read(TrialTrack::WEIGHT.field))
 }
 
 #[test]
@@ -167,8 +168,8 @@ fn render_settings_are_copied_only_when_their_version_advanced() {
     assert!(world.install_settings(copies).is_ok());
     // The preparation reads the two sets of the world, and one the world does not read.
     let mut extraction = SettingsExtraction::new(&[
-        &TRIAL_TRACK_SET,
-        &TRIAL_OUTPUT_SET,
+        TrialTrack::DECL,
+        TrialOutput::DECL,
         FrameCadenceSettings::DECL,
     ]);
     let mut first = SlotSettings::default();
@@ -196,9 +197,7 @@ fn render_settings_are_copied_only_when_their_version_advanced() {
         variable_step: false,
     };
     assert!(world.open_step(step, time).is_ok());
-    let Some(mut version) = registry.write("trial.track.weight@l4_world", 7) else {
-        panic!("a version");
-    };
+    let mut version = registry.written("trial.track.weight@l4_world", 7);
     let Some(mut delta) = version.take_delta(PublishTarget::Track(TRACK)) else {
         panic!("a buffer for the track");
     };
@@ -303,7 +302,7 @@ fn a_skipped_slot_still_gives_its_settings() {
     let mut world = l2_common::world();
     let copies = registry.track_born(TRACK, "l4_skip");
     assert!(world.install_settings(copies).is_ok());
-    let mut extraction = SettingsExtraction::new(&[&TRIAL_TRACK_SET]);
+    let mut extraction = SettingsExtraction::new(&[TrialTrack::DECL]);
     // The phase master, then a stage that may skip steps.
     let Ok(mut ring) = FrameRing::new(TRACK, 4, 4, RingOrder::new(2, 1)) else {
         panic!("a ring");
@@ -368,7 +367,7 @@ fn copy_saturation_is_the_first_count_without_gain() {
 /// The levels of a machine whose fastest has `fast` units the process may use, of `most`.
 fn levels(fast: u32, most: u32) -> FactValue {
     let level = |name: &str, available, max| CpuLevel {
-        name: t3dd_base::NameKey::new(name).unwrap_or_else(|_| panic!("a level name")),
+        name: name_key(name),
         available,
         max,
         l1d_bytes: 65_536,
@@ -486,7 +485,7 @@ fn seen_by(views: usize) -> Vec<Vec<StepSeen>> {
         let mut stage = TestStage::new(graph, 120, start);
         stage.every_step = true;
         stage.catch_up = true;
-        let _ = rig.add_stage(key(&format!("view_{view}")), stage);
+        let _ = rig.add_stage(name_key(&format!("view_{view}")), stage);
     }
     for ms in 0..VIEW_MS {
         rig.settle(start.saturating_add(NanoDuration(ms * MS)));

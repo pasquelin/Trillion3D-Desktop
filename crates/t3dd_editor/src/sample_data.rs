@@ -1,7 +1,7 @@
 //! The sample data of the window of settings, in one place: the lines whose setting the engine
 //! does not declare yet (the language, the appearance, the quality, the sound…), with their
 //! values of example; the accounts of the keys of services; the devices. A panel never writes a
-//! value of example itself: it reads this table, and the commands `preview.setting.*` change the
+//! value of example itself: it reads this table, and the commands `editor.sample.*` change the
 //! values here as they change the engine's settings in its registry.
 
 use crate::labels::{Label, Language};
@@ -30,9 +30,6 @@ pub(crate) enum PageId {
     Input,
     Shortcuts,
     Mcp,
-    /// The values the frame of the editor keeps outside the window of settings (where the values
-    /// of the window go, the panels' lines of example): no page of the window lists them.
-    Frame,
 }
 
 /// Fixed (structure): the groups of the rendering, each a section of the page « Rendu ».
@@ -206,10 +203,6 @@ const RULES: &[Choice] = &[
     Choice::Word(Label::RuleStopQuietest),
 ];
 const VIEWS: &[Choice] = &[Choice::Word(Label::ViewBeauty)];
-const SCOPES: &[Choice] = &[
-    Choice::Word(Label::ScopeProject),
-    Choice::Word(Label::ScopeThisScene),
-];
 const SCHEMES: &[Choice] = &[
     Choice::Word(Label::NavStudio),
     Choice::Word(Label::NavBlender),
@@ -378,7 +371,6 @@ pub(crate) static ROWS: &[SampleRow] = &[
     row(PageId::Mcp, "mcp.connect", (Label::McpConnect, Some(Label::McpConnectHelp)), Kind::Toggle, Initial::Bool(true)),
     row(PageId::Mcp, "mcp.copy_command", (Label::McpCommand, Some(Label::McpCommandHelp)), Kind::Action(Label::McpCopy), Initial::None),
     row(PageId::Mcp, "mcp.copy_config", (Label::McpConfig, Some(Label::McpConfigHelp)), Kind::Action(Label::McpCopy), Initial::None),
-    row(PageId::Frame, "settings.scope", (Label::ScopeProject, Some(Label::ScopeProjectHint)), Kind::Choice(SCOPES), Initial::Choice(0)),
 ];
 
 /// An account of a service of generation: the service, the name its owner gave its key, and
@@ -424,7 +416,7 @@ pub(crate) const PROJECT_NAME: &str = "sample-project";
 /// Fixed (structure): data of example: the count of the modules of example.
 pub(crate) const MODULE_COUNT: usize = 6;
 
-/// Fixed (structure): data of example: the modules of example (the engine does not list its modules to the preview yet).
+/// Fixed (structure): data of example: the modules of example (the engine does not list its modules to the editor yet).
 pub(crate) static MODULES: [SampleModule; MODULE_COUNT] = [
     SampleModule {
         name: Label::ModuleAnimation,
@@ -464,7 +456,7 @@ pub(crate) static MODULES: [SampleModule; MODULE_COUNT] = [
     },
 ];
 
-/// Fixed (structure): data of example: a program or a set of glyphs the preview ships, as the window of the licences lists it: its
+/// Fixed (structure): data of example: a program or a set of glyphs the editor ships, as the window of the licences lists it: its
 /// name, its version, its licence (the libraries at the version its lock file pins, the icons at
 /// the version their outlines were copied from).
 pub(crate) static LICENCES: &[[&str; 3]] = &[

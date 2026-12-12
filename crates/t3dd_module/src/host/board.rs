@@ -395,52 +395,41 @@ impl BoardEntry {
     }
 }
 
-/// What waits on the board, as one word: the facade reads it in one atomic load
-/// (`ModuleBoard::demand`), and clears a bit before it empties what the bit says is ready, so
-/// that nothing is lost.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct ModuleDemand(u8);
+t3dd_base::define_flags! {
+    /// What waits on the board, as one word: the facade reads it in one atomic load
+    /// (`ModuleBoard::demand`), and clears a bit before it empties what the bit says is ready, so
+    /// that nothing is lost.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct ModuleDemand(u8) {
+        /// Node S3 has work: a switch asked, a preparation ended, a service asked, graphs in
+        /// force.
+        WORK,
+        /// A module published facts the registry has not taken yet.
+        FACTS,
+        /// A recipe of graphs waits for the facade (`ModuleBoard::take_recipe`).
+        RECIPE_READY,
+        /// The trim of the modules stopped between two modules: the next lot goes on from there.
+        TRIM_LEFT,
+        /// A compilation of the graphs posted its result.
+        COMPILED,
+        /// Values of the settings of the scheduler wait to be applied.
+        TASK_VALUES,
+        /// A track was asked to be born or removed (`world.track.open`, `world.track.close`),
+        /// or a world being born was prepared: the lot of the main track carries it
+        /// (`docs/design/core.md` amendment 59).
+        TRACKS,
+    }
+}
 
 impl ModuleDemand {
-    /// Nothing waits.
-    pub const NONE: Self = Self(0);
-    /// Node S3 has work: a switch asked, a preparation ended, a service asked, graphs in force.
-    pub const WORK: Self = Self(1);
-    /// A module published facts the registry has not taken yet.
-    pub const FACTS: Self = Self(1 << 1);
-    /// A recipe of graphs waits for the facade (`ModuleBoard::take_recipe`).
-    pub const RECIPE_READY: Self = Self(1 << 2);
-    /// The trim of the modules stopped between two modules: the next lot goes on from there.
-    pub const TRIM_LEFT: Self = Self(1 << 3);
-    /// A compilation of the graphs posted its result.
-    pub const COMPILED: Self = Self(1 << 4);
-    /// Values of the settings of the scheduler wait to be applied.
-    pub const TASK_VALUES: Self = Self(1 << 5);
-    /// A track was asked to be born or removed (`world.track.open`, `world.track.close`), or a
-    /// world being born was prepared: the lot of the main track carries it
-    /// (`docs/design/core.md` amendment 59).
-    pub const TRACKS: Self = Self(1 << 6);
     /// The bits the facade turns into a lot (`ServiceSource::pending`): only they wake the
     /// conductor. `RECIPE_READY` and `TASK_VALUES` are raised in a lot or as it comes back,
     /// and read by that return: they never wake alone, and never keep a wake from coming.
-    pub const ASKS_A_LOT: Self =
-        Self(Self::WORK.0 | Self::FACTS.0 | Self::TRIM_LEFT.0 | Self::COMPILED.0 | Self::TRACKS.0);
-
-    /// Whether nothing waits.
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    /// Whether every bit of `other` is set.
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    /// Both sets of bits.
-    #[must_use]
-    pub const fn with(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
+    pub const ASKS_A_LOT: Self = Self::WORK
+        .with(Self::FACTS)
+        .with(Self::TRIM_LEFT)
+        .with(Self::COMPILED)
+        .with(Self::TRACKS);
 }
 
 /// What `module.status` reads of the host, kept on the board: written at a change only.
@@ -808,8 +797,11 @@ impl ModuleBoard {
     /// that read sees the bit and launches the lot.
     pub fn raise(&self, bits: ModuleDemand) {
         let before = self.demand.fetch_or(bits.0, Ordering::SeqCst);
-        let asks = ModuleDemand::ASKS_A_LOT.0;
-        if bits.0 & asks != 0 && before & asks == 0 && !self.lent.load(Ordering::SeqCst) {
+        let asks = ModuleDemand::ASKS_A_LOT;
+        if bits.intersects(asks)
+            && !ModuleDemand(before).intersects(asks)
+            && !self.lent.load(Ordering::SeqCst)
+        {
             self.wake_conductor();
         }
     }
@@ -824,7 +816,7 @@ impl ModuleBoard {
     /// Clears the bits `bits` of the word of demand: whether any was up. The facade clears a
     /// bit before it empties what the bit says is ready.
     pub fn take(&self, bits: ModuleDemand) -> bool {
-        self.demand.fetch_and(!bits.0, Ordering::SeqCst) & bits.0 != 0
+        ModuleDemand(self.demand.fetch_and(!bits.0, Ordering::SeqCst)).intersects(bits)
     }
 
     /// Says node S3 has work; the conductor is woken only when the word was empty.
