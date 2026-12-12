@@ -743,6 +743,16 @@ impl EngineSettings {
         self.lines.get(rank as usize).map_or("", |line| &*line.name)
     }
 
+    /// The key of every line, in the order of their ranks.
+    fn keys(&self) -> impl Iterator<Item = SettingKey> + use<> {
+        (0..self.lines.len()).filter_map(|rank| u32::try_from(rank).ok().map(SettingKey))
+    }
+
+    /// The names of the lines `keys`, as the arguments of a command list them (`names`).
+    fn names_json(&self, keys: &[SettingKey]) -> serde_json::Value {
+        keys.iter().map(|key| self.line_name(key.0)).collect()
+    }
+
     fn line(&self, key: SettingKey) -> Option<&Line> {
         self.lines.get(key.index())
     }
@@ -806,9 +816,8 @@ impl EngineSettings {
 
     /// Every setting the window greys, by its name, and why ([`Self::greyed`]).
     pub(crate) fn all_greyed(&self) -> impl Iterator<Item = (&str, crate::labels::Label)> + '_ {
-        (0..self.lines.len())
-            .filter_map(|rank| u32::try_from(rank).ok())
-            .filter_map(|rank| Some((self.line_name(rank), self.greyed(SettingKey(rank))?)))
+        self.keys()
+            .filter_map(|key| Some((self.line_name(key.0), self.greyed(key)?)))
     }
 
     /// The names of the choices `key` holds, in the order of their ranks.
@@ -1027,22 +1036,13 @@ impl EngineSettings {
             .is_some_and(|line| line.admits.level(Level::Trial));
         // A new gesture: what the line said of the one before goes, but what a dry run foresaw
         // of this one, now kept.
-        let foreseen = match self.note(key) {
-            Some(LineNote::Masked {
-                written,
-                words,
-                by,
-                value,
-                ..
-            }) if *written == level => Some(LineNote::Masked {
-                written: *written,
-                words: words.clone(),
-                kept: true,
-                by: by.clone(),
-                value: value.clone(),
-            }),
-            _ => None,
-        };
+        let mut foreseen = self
+            .note(key)
+            .filter(|note| matches!(note, LineNote::Masked { written, .. } if *written == level))
+            .cloned();
+        if let Some(LineNote::Masked { kept, .. }) = &mut foreseen {
+            *kept = true;
+        }
         self.forget_said(key);
         self.say(key, foreseen);
         self.restart(key);
@@ -1062,23 +1062,31 @@ impl EngineSettings {
     /// in flight, and no save of that level is in flight: the session read again first
     /// (`setting.get`), then one `setting.save` of all their names ([`Self::rechecked`]).
     fn keep_ready(&mut self) {
+        // Nothing to keep (the answers of a gesture before its end): no line walked again.
+        if !self
+            .lines
+            .iter()
+            .any(|line| line.gesture.keeping().is_some())
+        {
+            return;
+        }
         for level in [Level::AllProjects, Level::Project, Level::Player] {
             if self.saving.iter().any(|(saving, _)| *saving == level) {
                 continue;
             }
-            let to_keep = |line: &Line| line.gesture.keeping() == Some(level);
-            if self
-                .lines
-                .iter()
-                .any(|line| to_keep(line) && line.gesture.busy())
-            {
-                continue;
+            // The lines to keep at the level, in one pass; none while one of them is busy.
+            let mut keys = Vec::new();
+            let mut busy = false;
+            for (key, line) in self.keys().zip(&self.lines) {
+                if line.gesture.keeping() == Some(level) {
+                    busy = line.gesture.busy();
+                    if busy {
+                        break;
+                    }
+                    keys.push(key);
+                }
             }
-            let keys: Vec<SettingKey> = (0..self.lines.len())
-                .filter(|rank| self.lines.get(*rank).is_some_and(to_keep))
-                .filter_map(|rank| u32::try_from(rank).ok().map(SettingKey))
-                .collect();
-            if keys.is_empty() {
+            if busy || keys.is_empty() {
                 continue;
             }
             for key in &keys {
@@ -1086,8 +1094,7 @@ impl EngineSettings {
                     line.gesture.saving();
                 }
             }
-            let names: Vec<&str> = keys.iter().map(|key| self.line_name(key.0)).collect();
-            let args = serde_json::json!({ "names": names }).to_string();
+            let args = serde_json::json!({ "names": self.names_json(&keys) }).to_string();
             self.saving.push((level, keys));
             self.call("setting.get", args, Asked::Recheck(level));
         }
@@ -1140,9 +1147,8 @@ impl EngineSettings {
             self.keep_ready();
             return;
         }
-        let names: Vec<&str> = kept.iter().map(|key| self.line_name(key.0)).collect();
         let args = serde_json::json!({
-            "names": names,
+            "names": self.names_json(&kept),
             "to": level.source(),
             "keep_in_session": false,
         })
@@ -1274,19 +1280,27 @@ impl EngineSettings {
     /// The note of a value foreseen masked and never kept goes with the value that waited for
     /// Apply: of the line `name`, or of every line (Cancel, the window closed).
     pub(crate) fn forget_foreseen(&mut self, name: Option<&str>) {
-        let keys: Vec<SettingKey> = match name {
-            Some(name) => self.key(name).into_iter().collect(),
-            None => (0..self.lines.len())
-                .filter_map(|rank| u32::try_from(rank).ok().map(SettingKey))
-                .collect(),
-        };
-        for key in keys {
-            if let Some(line) = self.lines.get_mut(key.index()) {
-                line.foresee_next = None;
+        match name {
+            Some(name) => {
+                if let Some(key) = self.key(name) {
+                    self.forget_foreseen_of(key);
+                }
             }
-            if matches!(self.note(key), Some(LineNote::Masked { kept: false, .. })) {
-                self.say(key, None);
+            None => {
+                for key in self.keys() {
+                    self.forget_foreseen_of(key);
+                }
             }
+        }
+    }
+
+    /// [`Self::forget_foreseen`] of the line `key`.
+    fn forget_foreseen_of(&mut self, key: SettingKey) {
+        if let Some(line) = self.lines.get_mut(key.index()) {
+            line.foresee_next = None;
+        }
+        if matches!(self.note(key), Some(LineNote::Masked { kept: false, .. })) {
+            self.say(key, None);
         }
     }
 
@@ -1526,12 +1540,7 @@ impl EngineSettings {
             self.ask_page(None);
         }
         if !self.reread.is_empty() {
-            let names: Vec<&str> = self
-                .reread
-                .iter()
-                .map(|key| self.line_name(key.0))
-                .collect();
-            let args = serde_json::json!({ "names": names }).to_string();
+            let args = serde_json::json!({ "names": self.names_json(&self.reread) }).to_string();
             self.reread.clear();
             self.call("setting.get", args, Asked::Read);
         }
@@ -1669,7 +1678,7 @@ impl EngineSettings {
         }
         // A write that reads nothing back (a value moved to the player's file): its line read again.
         if !read_back && envelope.error.is_none() {
-            let args = serde_json::json!({ "names": [self.line_name(key.0)] }).to_string();
+            let args = serde_json::json!({ "names": self.names_json(&[key]) }).to_string();
             self.call("setting.get", args, Asked::Read);
         }
         if let Some(note) = note {
@@ -2075,11 +2084,12 @@ fn show(line: &mut Line, text: &str, source: &str) -> bool {
     let value = value_of(line, text);
     let changed = source.split(',').next() != Some(DEFAULT_SOURCE);
     let given = Given::of(source);
-    let moved = line.value != value || line.changed != changed || line.given != given;
+    let other = line.value != value || line.given != given;
     // What would come back was read for the value before.
-    if line.value != value || line.given != given {
+    if other {
         line.would_return = None;
     }
+    let moved = other || line.changed != changed;
     line.value = value;
     line.changed = changed;
     line.given = given;

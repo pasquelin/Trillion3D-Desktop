@@ -3042,6 +3042,8 @@ impl Config {
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
+        // A text typed ends (validated or given up): what waits now is given, as a value clicked.
+        let mut typed_end = false;
         let staged = match &mut row.control {
             Control::Toggle(toggle, on) => {
                 let switch = Toggle::at_end(look, rect, 0);
@@ -3110,6 +3112,7 @@ impl Config {
                     // nothing waiting ends as `end_typed` says.
                     Intent::Reverted | Intent::Submitted if typing => {
                         if let Some((_, waited)) = self.typing.take() {
+                            typed_end = true;
                             let given_up = intent == Intent::Reverted || !field.changed();
                             match (&mut row.staged, waited, given_up) {
                                 (Some(Value::Text(typed)), true, true) => {
@@ -3141,11 +3144,15 @@ impl Config {
             }
             Control::Capture(_) | Control::Readout(_) | Control::None => None,
         };
+        let given = staged.is_some() || typed_end;
         if staged.is_some() {
             row.staged = staged;
         }
-        // A value given here, by the pointer, the keys or an open list: foreseen.
-        self.foresee(index);
+        // A value given here, by the pointer, the keys or an open list: foreseen; nothing asked
+        // of the host, nor written, at an event that gave none (a move, a key while typing).
+        if given {
+            self.foresee(index);
+        }
     }
 
     /// Draws the window, its open list left to its surface, the picker of a colour to its window.
