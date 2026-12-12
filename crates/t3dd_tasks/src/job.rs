@@ -1653,6 +1653,12 @@ impl BackgroundRunner for JobRunner {
         Ok(())
     }
 
+    /// A refusal because the scheduler stops (`task.stopping`): the job refused keeps every
+    /// point it could resume from.
+    fn refused_for_stop(&self, error: &CommandError) -> bool {
+        error.code() == crate::participant::codes::STOPPING
+    }
+
     /// The registry cancelled `job`: paused for energy, it is queued again, so that its last
     /// step sees the cancel and gives its place back (`command_job_cancelled`).
     fn cancelled(&self, job: JobId) {
@@ -2100,5 +2106,20 @@ pub(crate) mod panic_tests {
             left.is_none(),
             "the stack of a panic the registry caught outlives it"
         );
+    }
+
+    /// A refusal because the scheduler stops says a stop; a refusal of a full table does not
+    /// (`commandes.md` amendment 75, `ordonnanceur.md` amendment 65).
+    #[test]
+    fn a_refusal_says_a_stop_by_its_code() {
+        let Ok(topology) = CpuTopology::given_one_level(1) else {
+            panic!("no topology");
+        };
+        let Ok(scheduler) = start_without_workers(&topology, Box::new(NoThreads)) else {
+            panic!("no scheduler");
+        };
+        let runner = scheduler.job_runner(std::sync::Weak::new());
+        assert!(runner.refused_for_stop(&super::refusal(&crate::TaskError::Stopping)));
+        assert!(!runner.refused_for_stop(&super::refusal(&crate::TaskError::JobTableFull)));
     }
 }
