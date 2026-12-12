@@ -57,7 +57,7 @@
 //! | `Form` (with `FormField`) | a form drawn from a schema: a line of property per field | `event_form` → `FormIntent`; `value`; `draw` |
 //! | `PropertyLine`, `ResetButton` | a line of property | `PropertyLine::at(look, row)` gives its parts |
 //! | `SettingLine` (with `SettingWords`) | a line of a window of settings: its name, after it a glyph (the lock) and the tag of the level its value comes from, its words that explain, its technical name in small under them, its note (an `ActionLine`) | `lay` once (its parts and its height, kept until the width or the words change), `at` at each place; then its control, its reset and the line of its note; `draw` |
-//! | `ActionLine` (with `ActionWords`) | a line that acts on what it says: its words, in their ink, wrapped or cut, and its button (an alert under a setting, the note of a setting) | under a setting at `SettingLine::alert_row` or `SettingLine::note`; `event` → `Pressed`; `draw`; `parts`; `height` |
+//! | `ActionLine` (with `ActionWords`) | a line that acts on what it says: its words, in their ink, wrapped or cut, and its button (an alert under a setting, the note of a setting) | under a setting at `SettingLine::alert_row` or `SettingLine::note`; `event` → `Pressed`; `draw`; `button_at` (where its button lies, no word of the line measured); `parts`, `height` (to lay it out) |
 //! | `SectionHead` | the head of a section that folds | `event` → `Opened`, `Closed`, `Toggled` |
 //! | `TabStrip`, `NavList` | tabs; the categories of a window, two levels, scrolling | `event` → `TabIntent`; `Chosen`; `event_pages` → `NavIntent` |
 //! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |

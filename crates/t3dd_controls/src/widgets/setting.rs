@@ -508,9 +508,12 @@ mod tests {
 
     #[test]
     fn a_note_drawn_or_played_lays_no_word_but_what_it_writes() {
-        use super::super::empty::{Align, draw_lines};
+        use super::super::Event;
+        use super::super::empty::lines_height;
         use super::super::test_kit::NONE;
-        use super::super::{ButtonKind, ButtonState, Event};
+        /// Fixed (test): the times the words of the button are laid out in a drawing: measured
+        /// for its place, then by the button that writes them.
+        const BUTTON_WORDS: usize = 3;
         let (look, text) = (look(1.0), text(1.0));
         let note = ActionWords {
             words: "The windows of the system stay in the language the system gives the program. \
@@ -542,33 +545,23 @@ mod tests {
             Button::width(&text, &look, note.action);
         });
         assert_eq!(moved, button_words, "the sentence laid out by an event");
-        // Drawn, it lays out what it writes, once: its sentence wrapped as it is written, its
-        // button.
+        // Drawn, it lays out its sentence once, wrapping it as it writes it, and the words of its
+        // button: within the budget of one wrapping, one writing of each of its lines and the
+        // words of its button, measured and written. A second wrapping passes it.
         let drawn = counted(&mut || acting.draw(&mut sheet, (&text, &look), row, &note));
-        let width = Button::width(&text, &look, note.action);
-        let button = Rect::new(row.right() - width, row.y, width, look.control);
-        let written = counted(&mut || {
-            Button::width(&text, &look, note.action);
-            let top = text.centred(look.menu_style, row.y, look.control);
-            let room = button.x - look.gap - row.x;
-            draw_lines(
-                &mut sheet,
-                &text,
-                ((row.x, top), room),
-                (look.menu_style, note.ink, Align::Start),
-                note.words,
-            );
-            let state = ButtonState::default();
-            let kind = ButtonKind::Neutral;
-            Button::draw(
-                &mut sheet,
-                &text,
-                &look,
-                button,
-                (note.action, kind),
-                &state,
-            );
+        let (_, room) = ActionLine::button_at(&text, &look, row, note.action);
+        let style = look.menu_style;
+        let wrapped = counted(&mut || {
+            lines_height(&text, style, note.words, room);
         });
-        assert_eq!(drawn, written, "the sentence laid out again to be drawn");
+        let lines =
+            usize::try_from(lines_height(&text, style, note.words, room) / text.line_height(style))
+                .unwrap_or(0);
+        let budget = wrapped + lines + BUTTON_WORDS * button_words;
+        assert!(wrapped > lines, "{wrapped} {lines}");
+        assert!(
+            drawn <= budget,
+            "the sentence laid out again to be drawn: {drawn} > {budget}"
+        );
     }
 }

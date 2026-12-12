@@ -480,8 +480,8 @@ pub struct ActionLine {
 impl ActionLine {
     /// The words and the button of the line at `row` saying `line`: the room of its words (from
     /// the top of the row, as high as they run), the button at its end (empty at the end of the
-    /// row when it has none). For laying only: it measures the words, wrapped; the line's own
-    /// drawing and events never call it.
+    /// row when it has none). For laying only: it measures the words, wrapped; drawing, events and
+    /// whoever needs only the button take [`Self::button_at`].
     pub fn parts(text: &Text, look: &Look, row: Rect, line: &ActionWords<'_>) -> (Rect, Rect) {
         let (button, width) = Self::button_at(text, look, row, line.action);
         let height = Self::words_height(text, look, width, line);
@@ -492,7 +492,7 @@ impl ActionLine {
     /// row when there is none), and the width of the words of the line, from the start of `row` to
     /// a gap before it (never less than nothing): no word of the line measured, only the words of
     /// the button, as the button draws them.
-    fn button_at(text: &Text, look: &Look, row: Rect, action: &str) -> (Rect, i64) {
+    pub fn button_at(text: &Text, look: &Look, row: Rect, action: &str) -> (Rect, i64) {
         let (button, end) = if action.is_empty() {
             (Rect::new(row.right(), row.y, 0, 0), row.right())
         } else {

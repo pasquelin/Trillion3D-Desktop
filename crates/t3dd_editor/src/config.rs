@@ -36,8 +36,8 @@ use t3dd_controls::widgets::{
     self, ActionLine, ActionWords, Button, ButtonKind, ButtonState, CaptureIntent, Chip,
     ColorField, ColorIntent, Cursor, DialogWords, EmptyState, Event, FieldKind, Intent, Key,
     KeyCapture, Look, Mods, NavIntent, NavList, NavPage, NumberField, NumberSpec, ResetButton,
-    ScrollBar, SectionHead, SectionSpec, Select, SettingLine, SettingWords, Slider, SliderSpec,
-    TextField, Toggle,
+    ScrollBar, SectionHead, SectionSpec, Select, SettingLine, Slider, SliderSpec, TextField,
+    Toggle,
 };
 
 /// The value of the frame that says where the values of the window go: the whole project, or the
@@ -250,9 +250,15 @@ struct Conflict {
     replace: ActionLine,
 }
 
-/// What the warning of a combination held says: `words` in the color of danger, cut on one line,
-/// and the button of `action` (none when empty).
-fn warning<'a>(words: &'a str, action: &'a str, look: &Look) -> ActionWords<'a> {
+/// What the warning of a combination held by `holder` says, in `language`: `words` in the color of
+/// danger, cut on one line, and the button that replaces, only when the line of another command
+/// holds it (nothing takes it from a row of the menus of the system, nor gives the flight keys held
+/// with a key). The one writing of the warning, for its laying, its events and its drawing.
+fn warning<'a>(words: &'a str, holder: Holder, language: Language, look: &Look) -> ActionWords<'a> {
+    let action = match holder {
+        Holder::Line(_) => Label::ShortcutReplace.text(language),
+        Holder::Menu(_) | Holder::KeyAlone => "",
+    };
     ActionWords {
         words,
         action,
@@ -302,6 +308,73 @@ impl std::ops::Deref for Help {
     }
 }
 
+/// The words of a line and its parts laid for them, kept together: the words are given once, when
+/// the line is made, and are read only, so that no change of its words leaves its parts laid for
+/// other words; new words come with a new [`said::Said`], laid again.
+mod said {
+    use super::Help;
+    use std::borrow::Cow;
+    use t3dd_controls::text::Text;
+    use t3dd_controls::widgets::{Look, SettingLine, SettingWords};
+
+    /// The title and the sentence of a line, and its parts laid for them at a width.
+    #[derive(Debug)]
+    pub(super) struct Said {
+        title: Cow<'static, str>,
+        help: Help,
+        /// Its parts, at the top left of the line ([`SettingLine::lay`]).
+        line: SettingLine,
+        /// The width its parts were laid at; none until they are laid, and once what measures
+        /// them changed ([`Self::forget`]).
+        laid_width: Option<i64>,
+    }
+
+    impl Said {
+        /// The words `title` and `help`, not laid yet.
+        pub(super) fn new(title: Cow<'static, str>, help: Help) -> Self {
+            Self {
+                title,
+                help,
+                line: SettingLine::default(),
+                laid_width: None,
+            }
+        }
+
+        /// The title.
+        pub(super) fn title(&self) -> &str {
+            &self.title
+        }
+
+        /// What its line of setting writes besides its control.
+        pub(super) fn setting_words(&self) -> SettingWords<'_> {
+            SettingWords {
+                name: &self.title,
+                help: &self.help,
+                ..SettingWords::default()
+            }
+        }
+
+        /// Its parts at `width`: laid again only when the width changed or they were forgotten.
+        pub(super) fn laid(&mut self, (text, look): (&Text, &Look), width: i64) -> SettingLine {
+            if self.laid_width != Some(width) {
+                self.line = SettingLine::lay(text, look, width, &self.setting_words());
+                self.laid_width = Some(width);
+            }
+            self.line
+        }
+
+        /// Its parts as last laid, at the top left of the line.
+        pub(super) fn line(&self) -> SettingLine {
+            self.line
+        }
+
+        /// Forgets its parts: what measures them (the look, the text) changed.
+        pub(super) fn forget(&mut self) {
+            self.laid_width = None;
+        }
+    }
+}
+
 /// A line of a page.
 #[derive(Debug)]
 struct Row {
@@ -309,8 +382,8 @@ struct Row {
     section: Option<usize>,
     /// The name its commands give it.
     name: Cow<'static, str>,
-    title: Cow<'static, str>,
-    help: Help,
+    /// Its title and its sentence, and its parts laid for them: the one place they change.
+    said: said::Said,
     /// Its title and name, for the search ([`widgets::holds`], letters of either case alike).
     words: String,
     source: Source,
@@ -331,25 +404,9 @@ struct Row {
     fixed: bool,
     /// The width of its control ([`own_width`]), measured when the page area shows it.
     width: Option<i64>,
-    /// Its parts, laid when the page shows it ([`SettingLine::lay`]), at the top left of the line:
-    /// kept until the width of the lines or its words change, moved to its place when placed.
-    line: SettingLine,
-    /// The width its line was laid at; none until it is laid, and once what measures it changed
-    /// (the look, the text: [`Config::forget_measures`]) or its words did (whoever changes them
-    /// forgets it).
-    laid_width: Option<i64>,
 }
 
 impl Row {
-    /// What its line of setting writes besides its control.
-    fn setting_words(&self) -> SettingWords<'_> {
-        SettingWords {
-            name: &self.title,
-            help: &self.help,
-            ..SettingWords::default()
-        }
-    }
-
     /// Whether the window sets it: not greyed.
     fn settable(&self) -> bool {
         self.greyed.is_none()
@@ -830,8 +887,10 @@ impl Config {
                 page: row.page,
                 section: None,
                 name: Cow::Borrowed(row.name),
-                title: Cow::Borrowed(title),
-                help: Help::Static(row.help.map_or("", |help| help.text(language))),
+                said: said::Said::new(
+                    Cow::Borrowed(title),
+                    Help::Static(row.help.map_or("", |help| help.text(language))),
+                ),
                 // The setting of the engine it writes, if any, found by its name too.
                 words: match Samples::setting_of(rank) {
                     Some(setting) => format!("{title} {} {setting}", row.name),
@@ -846,8 +905,6 @@ impl Config {
                 greyed,
                 fixed: false,
                 width: None,
-                line: SettingLine::default(),
-                laid_width: None,
             });
         }
     }
@@ -861,8 +918,7 @@ impl Config {
                 page,
                 section: None,
                 name: Cow::Borrowed(""),
-                title,
-                help: Help::Static(help),
+                said: said::Said::new(title, Help::Static(help)),
                 words,
                 source: Source::Shown,
                 control,
@@ -873,8 +929,6 @@ impl Config {
                 greyed: None,
                 fixed: false,
                 width: None,
-                line: SettingLine::default(),
-                laid_width: None,
             });
         };
         for account in sample_data::ACCOUNTS {
@@ -958,8 +1012,10 @@ impl Config {
                 page: PageId::General,
                 section: None,
                 name: Cow::Borrowed(""),
-                title: Cow::Borrowed(title),
-                help: Help::Shared(std::sync::Arc::from(why)),
+                said: said::Said::new(
+                    Cow::Borrowed(title),
+                    Help::Shared(std::sync::Arc::from(why)),
+                ),
                 words: title.to_owned(),
                 source: Source::Shown,
                 control: Control::None,
@@ -970,8 +1026,6 @@ impl Config {
                 greyed: None,
                 fixed: false,
                 width: None,
-                line: SettingLine::default(),
-                laid_width: None,
             });
         }
         // The lines of each section, counted as they come.
@@ -1088,9 +1142,8 @@ impl Config {
                 page,
                 section: Some(section),
                 words: name.to_owned(),
-                title: Cow::Owned(name.to_owned()),
+                said: said::Said::new(Cow::Owned(name.to_owned()), help),
                 name: Cow::Owned(name.to_owned()),
-                help,
                 source: Source::Engine(key),
                 control,
                 staged: None,
@@ -1100,8 +1153,6 @@ impl Config {
                 greyed,
                 fixed,
                 width: None,
-                line: SettingLine::default(),
-                laid_width: None,
             });
         }
         for (section, count) in self.sections.iter_mut().zip(counts) {
@@ -1251,11 +1302,7 @@ impl Config {
                     if row.width.is_none() {
                         row.width = own_width(&row.control, (text, look));
                     }
-                    if row.laid_width != Some(width) {
-                        row.line = SettingLine::lay(text, look, width, &row.setting_words());
-                        row.laid_width = Some(width);
-                    }
-                    row.line.row.h
+                    row.said.laid((text, look), width).row.h
                 }),
                 Item::Conflict => look.control + look.setting_padding,
                 Item::Empty => look.empty_width,
@@ -1274,7 +1321,7 @@ impl Config {
     fn forget_measures(&mut self) {
         for row in &mut self.rows {
             row.width = None;
-            row.laid_width = None;
+            row.said.forget();
         }
     }
 
@@ -1297,7 +1344,9 @@ impl Config {
     fn line_at(&self, index: usize, rect: Rect) -> SettingLine {
         self.rows
             .get(index)
-            .map_or_else(SettingLine::default, |row| row.line.at((rect.x, rect.y)))
+            .map_or_else(SettingLine::default, |row| {
+                row.said.line().at((rect.x, rect.y))
+            })
     }
 
     /// Where its parts lie.
@@ -1497,7 +1546,7 @@ impl Config {
                 .get(usize::try_from(id - TIP_SCOPE).ok()?)?
         } else {
             let row = self.rows.get(usize::try_from(id - TIP_ROW).ok()?)?;
-            (&*row.title, row.greyed?)
+            (row.said.title(), row.greyed?)
         };
         Some((
             rect,
@@ -1698,8 +1747,8 @@ impl Config {
         match event {
             Event::Key(Key::Escape, _) | Event::FocusLost => true,
             Event::Down(point, _) => !self
-                .conflict_parts(text, look)
-                .is_some_and(|(_, button)| button.contains(point)),
+                .conflict_button(text, look)
+                .is_some_and(|button| button.contains(point)),
             _ => false,
         }
     }
@@ -1728,17 +1777,16 @@ impl Config {
             .is_some_and(|conflict| matches!(conflict.holder, Holder::Line(_)))
     }
 
-    /// The words and the button of the warning of a combination held, if the view shows it and
-    /// it offers to replace it.
-    fn conflict_parts(&self, text: &Text, look: &Look) -> Option<(Rect, Rect)> {
+    /// The button of the warning of a combination held, if the view shows it and it offers to
+    /// replace it: no word of the warning measured.
+    fn conflict_button(&self, text: &Text, look: &Look) -> Option<Rect> {
         if !self.replaceable() {
             return None;
         }
         let row = self.conflict_row()?;
         let conflict = self.conflict.as_ref()?;
-        let replace = Label::ShortcutReplace.text(self.language);
-        let said = warning(&conflict.words, replace, look);
-        Some(ActionLine::parts(text, look, row, &said))
+        let said = warning(&conflict.words, conflict.holder, self.language, look);
+        Some(ActionLine::button_at(text, look, row, said.action).0)
     }
 
     /// The combination of the warning goes to the place of its line: the command that held it
@@ -1788,7 +1836,7 @@ impl Config {
         let taken = Label::ShortcutTaken.text(self.language);
         match holder {
             Holder::Line(line) => {
-                let name = self.rows.get(line).map_or("", |row| &*row.title);
+                let name = self.rows.get(line).map_or("", |row| row.said.title());
                 crate::labels::fill(&mut words, taken, &[name]);
             }
             Holder::Menu(row) => {
@@ -2223,9 +2271,9 @@ impl Config {
                     let Some(row) = self.conflict_row().filter(|_| self.replaceable()) else {
                         continue;
                     };
-                    let replace = Label::ShortcutReplace.text(self.language);
+                    let language = self.language;
                     let pressed = self.conflict.as_mut().is_some_and(|conflict| {
-                        let said = warning(&conflict.words, replace, look);
+                        let said = warning(&conflict.words, conflict.holder, language, look);
                         conflict.replace.event(event, (text, look), row, &said) == Intent::Pressed
                     });
                     if pressed {
@@ -2731,13 +2779,7 @@ impl Config {
                     if let Some(conflict) = &self.conflict
                         && let Some(row) = self.warning_row(rect)
                     {
-                        // Nothing takes it from a row of the menus of the system, nor gives the
-                        // flight keys held with a key: no button.
-                        let replace = match conflict.holder {
-                            Holder::Line(_) => Label::ShortcutReplace.text(self.language),
-                            Holder::Menu(_) | Holder::KeyAlone => "",
-                        };
-                        let said = warning(&conflict.words, replace, look);
+                        let said = warning(&conflict.words, conflict.holder, self.language, look);
                         conflict.replace.draw(canvas, (text, look), row, &said);
                     }
                 }
@@ -2864,7 +2906,7 @@ impl Config {
     pub(crate) fn colour_field(&mut self, index: usize) -> Option<(&mut ColorField, &str)> {
         let row = self.rows.get_mut(index)?;
         match &mut row.control {
-            Control::Color(field) => Some((&mut **field, &*row.title)),
+            Control::Color(field) => Some((&mut **field, row.said.title())),
             _ => None,
         }
     }
@@ -3113,7 +3155,7 @@ impl Config {
         session: &Session,
     ) -> bool {
         self.place(look);
-        let Some((_, button)) = self.conflict_parts(text, look) else {
+        let Some(button) = self.conflict_button(text, look) else {
             return false;
         };
         self.press_at(Rect::middle(button), (text, look), session);
@@ -3180,11 +3222,11 @@ impl Config {
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
-        let line = row.line.at((rect.x, rect.y));
+        let line = row.said.line().at((rect.x, rect.y));
         line.draw(
             canvas,
             (text, look),
-            &row.setting_words(),
+            &row.said.setting_words(),
             row.staged.is_some(),
         );
         match &mut row.control {
@@ -4400,9 +4442,11 @@ mod tests {
         let said = config
             .rows
             .iter()
-            .find(|row| row.page == PageId::General && *row.help == *why);
+            .find(|row| row.page == PageId::General && row.said.setting_words().help == why);
         assert!(
-            said.is_some_and(|row| row.title == Label::EngineHostAbsent.text(Language::French)),
+            said.is_some_and(
+                |row| row.said.title() == Label::EngineHostAbsent.text(Language::French)
+            ),
             "the window says why"
         );
     }
