@@ -341,6 +341,13 @@ impl SliderField {
                     if let Intent::Changed(now) | Intent::Committed(now) = intent {
                         self.field.set(now);
                     }
+                    // A press away from the rail ends its drag and is the field's too: the first
+                    // click in the field is not lost. That press only starts its own gesture.
+                    if let Event::Down(point, _) = event
+                        && !rail.contains(point)
+                    {
+                        let _ = self.field.event(event, room, spec, look, text);
+                    }
                     return intent;
                 }
             }

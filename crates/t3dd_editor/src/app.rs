@@ -1517,10 +1517,15 @@ impl Running {
         let Some(config) = self.config.as_mut() else {
             return;
         };
-        if config.keys_gone((&self.text, &self.inputs.look))
-            && let Some(pane) = self.settings_pane.as_mut()
-        {
+        let ended = config.keys_gone((&self.text, &self.inputs.look), &self.session);
+        // What the gesture ended asked of the host (a dry run, a provenance) goes now, not with
+        // the next event of the window, which may come late.
+        let asked = config.take_asked();
+        if ended && let Some(pane) = self.settings_pane.as_mut() {
             pane.stale = true;
+        }
+        if let Some(asked) = asked {
+            self.ask_settings(asked);
         }
     }
 
@@ -2754,12 +2759,12 @@ impl Running {
         if let Some(asked) = followed {
             self.ask_settings(asked);
         }
-        // Asked again from elsewhere while open (never by the window itself, which asks to stay
-        // in place): brought to the front.
         // A name `editor.setting.export_name` copied: on the clipboard of the system now.
         if let Some(name) = self.session.editor.copied.take() {
             crate::clipboard::put(&name);
         }
+        // Asked again from elsewhere while open (never by the window itself, which asks to stay
+        // in place): brought to the front.
         if std::mem::take(&mut self.session.editor.settings_front)
             && let Some(pane) = self.settings_pane.as_ref()
         {

@@ -709,6 +709,21 @@ fn a_slider_and_its_field_commit_only_a_value_that_moved() {
     let far = (rail.right() as f32 - 1.0, rail.centre().1 as f32);
     let moved = play(&[Event::Down(far, NONE), Event::Up(far, NONE)], &mut pair);
     assert_eq!(moved.last(), Some(&Intent::Committed(100.0)));
+    // A press in the field while the rail is dragged ends the drag and is the field's too: the
+    // click types in it. Fault caught: the first click in the field eaten by the drag's end.
+    let ended = play(
+        &[
+            Event::Down(left, NONE),
+            Event::Down(inside, NONE),
+            Event::Up(inside, NONE),
+        ],
+        &mut pair,
+    );
+    assert!(
+        ended.contains(&Intent::Committed(0.0)),
+        "the drag ended: {ended:?}"
+    );
+    assert!(pair.field.is_editing(), "the click typed in the field");
 }
 
 #[test]
@@ -1593,6 +1608,55 @@ fn a_drag_whose_release_was_lost_ends_on_what_it_dragged_to() {
         Intent::Committed(70.0)
     );
     assert!(!slider.is_dragging());
+}
+
+/// The thumb pressed away from its center is taken with its offset: the press puts down nothing,
+/// the drag follows the pointer less that offset. Fault caught: the value jumping to the point of
+/// the press. And the box of a number dragged keeps its value when the pointer leaves every window.
+#[test]
+fn the_thumb_is_taken_where_it_is_held_and_a_pointer_gone_moves_no_box() {
+    let look = crate::widgets::test_kit::look(1.0);
+    let spec = SliderSpec::new(0.0, 100.0, 1.0);
+    let rect = Rect::new(0, 0, 100 + look.slider_thumb, look.control);
+    let center = look.slider_thumb as f32 / 2.0 + 40.0;
+    let off = look.slider_thumb as f32 / 4.0;
+    let mut slider = Slider::default();
+    assert_eq!(
+        slider.event(
+            Event::Down((center + off, 1.0), NONE),
+            rect,
+            &look,
+            &spec,
+            40.0
+        ),
+        Intent::Changed(40.0),
+        "no jump"
+    );
+    assert_eq!(
+        slider.event(
+            Event::Up((center + off + 10.0, 1.0), NONE),
+            rect,
+            &look,
+            &spec,
+            40.0
+        ),
+        Intent::Committed(50.0)
+    );
+    let (text, numbers) = (text(1.0), NumberSpec::new(1.0, 0).within(0.0, 100.0));
+    let mut field = NumberField::new(30.0);
+    let intents = play_number(
+        &mut field,
+        &[
+            Event::Down((40.0, 20.0), NONE),
+            Event::Move((80.0, 20.0), NONE),
+            super::pointer_gone(NONE),
+        ],
+        &numbers,
+        &look,
+        &text,
+    );
+    assert_ne!(intents.last(), Some(&Intent::Changed(0.0)), "{intents:?}");
+    assert_ne!(field.value(), 0.0);
 }
 
 /// A slider no wider than its thumb has no way to travel: a press, a drag and a release keep
