@@ -17,7 +17,6 @@
 //! function by function (`deterministic_transcendentals_error_published`).
 #![cfg(feature = "deterministic")]
 
-use std::error::Error;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 

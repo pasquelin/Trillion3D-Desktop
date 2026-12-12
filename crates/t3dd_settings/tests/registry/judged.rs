@@ -85,6 +85,7 @@ pub static PAIR_SET: SettingSetDecl = SettingSetDecl {
     settings: &[base("pair.low", &[0]), base("pair.high", &[1])],
     new_default: |_| Box::new(PairSettings::default()),
     check: Some(pair_ordered),
+    outweighs: None,
 };
 
 settings_set!(PairSettings, PAIR_SET, "pair.settings", PAIR_FIELDS, [
@@ -128,6 +129,7 @@ pub static LANE_SET: SettingSetDecl = SettingSetDecl {
     ],
     new_default: |_| Box::new(LaneSettings::default()),
     check: Some(lane_ordered),
+    outweighs: None,
 };
 
 settings_set!(LaneSettings, LANE_SET, "lane.settings", PAIR_FIELDS, [
@@ -1005,7 +1007,7 @@ fn a_birth_gives_its_refusal() {
     );
     let copies = registry.track_born(second, Some(name_key("second")), Some(*prepared(born)));
     assert_eq!(
-        refusals(copies.refused()),
+        crate::copy_refusals(copies.refused()),
         [(
             String::from("scenes/main.toml"),
             codes::INVALID_COMBINATION,
@@ -1027,7 +1029,7 @@ fn a_birth_gives_its_refusal() {
     );
     let copies = registry.user_born(person, Some(*prepared(own)));
     assert_eq!(
-        refusals(copies.refused()),
+        crate::copy_refusals(copies.refused()),
         [(
             String::from("users/p1.json"),
             codes::INVALID_COMBINATION,
@@ -1072,7 +1074,7 @@ fn a_birth_gives_the_lines_its_file_refuses_at_its_reading() {
     let copies = registry.track_born(second, Some(name_key("second")), Some(*prepared(born)));
     // Said in the order the registry checks the settings, not that of the file: compared by
     // line.
-    let mut said = refusals(copies.refused());
+    let mut said = crate::copy_refusals(copies.refused());
     said.sort_by_key(|(_, _, line, _)| *line);
     assert_eq!(
         said,
@@ -1113,7 +1115,7 @@ fn a_birth_gives_the_lines_its_file_refuses_at_its_reading() {
     );
     let copies = registry.user_born(person, Some(*prepared(own)));
     assert_eq!(
-        refusals(copies.refused()),
+        crate::copy_refusals(copies.refused()),
         [(String::from("users/p1.json"), codes::NOT_PER_USER, 1, 1)]
     );
     // A scene refused both at its check (its high bound out of its range, line 2) and by the
@@ -1131,7 +1133,7 @@ fn a_birth_gives_the_lines_its_file_refuses_at_its_reading() {
     );
     let copies = registry.track_born(fourth, Some(name_key("fourth")), Some(*prepared(both)));
     assert_eq!(
-        refusals(copies.refused()),
+        crate::copy_refusals(copies.refused()),
         [
             (String::from(path), codes::OUT_OF_RANGE, 2, 1),
             (String::from(path), codes::INVALID_COMBINATION, 1, 1),
@@ -1217,7 +1219,7 @@ fn a_source_that_goes_or_a_selector_that_changes_is_judged() {
     else {
         panic!("the choice is refused: {replies:?}");
     };
-    let [(path, error)] = &refused[..] else {
+    let [(path, _, error)] = &refused[..] else {
         panic!("one line refused: {refused:?}");
     };
     assert_eq!(&**path, "");
@@ -1495,7 +1497,7 @@ fn a_common_line_refused_in_one_world_says_where() {
     let [ReplyOutcome::Swapped(swap)] = &replies[..] else {
         panic!("one swap: {replies:?}");
     };
-    let [(path, error)] = &swap.refused[..] else {
+    let [(path, _, error)] = &swap.refused[..] else {
         panic!("one line refused: {:?}", swap.refused);
     };
     assert_eq!(&**path, PROJECT_FILE_PATH);
@@ -1539,7 +1541,7 @@ fn a_refusal_says_the_others_in_cause_and_their_sources() {
     let [ReplyOutcome::Swapped(swap)] = &replies[..] else {
         panic!("one swap: {replies:?}");
     };
-    let [(_, error)] = &swap.refused[..] else {
+    let [(_, _, error)] = &swap.refused[..] else {
         panic!("one line refused: {:?}", swap.refused);
     };
     assert_eq!(

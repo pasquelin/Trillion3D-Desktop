@@ -17,7 +17,7 @@ use std::cell::{Ref, RefCell};
 use super::found::{Searched, digest, holds, searches};
 use super::menu::{Lines, MenuEntry, MenuItem};
 use super::paint;
-use super::scroll::{Scroller, bounded, revealed};
+use super::scroll::{Scroller, bounded, most, revealed};
 use super::section::FoldShown;
 use super::surface::Surface;
 use super::tile::{draw_greyed_line, draw_tile_line};
@@ -201,6 +201,10 @@ struct Hover {
     rect: Rect,
 }
 
+/// Fixed (structure): the categories whose fold a host keeps, a bit each of a word
+/// ([`Shelves::folded`]): those past it are never said folded.
+const FOLDS_KEPT: usize = u32::BITS as usize;
+
 /// The state of a panel of categories, kept by the caller.
 #[derive(Clone, Debug)]
 pub struct Shelves {
@@ -255,8 +259,7 @@ impl Shelves {
         self.scroll.lingers()
     }
 
-    /// The words searched: the tests read them.
-    #[cfg(test)]
+    /// The words searched: what the host keeps of them.
     pub fn query(&self) -> &str {
         self.search.text()
     }
@@ -397,6 +400,60 @@ impl Shelves {
             head.open = open;
         }
         self.folds = self.folds.wrapping_add(1);
+    }
+
+    /// Writes `words` in its search, as the host keeps them, when it holds others: the things
+    /// found follow at the next drawing.
+    pub fn set_query(&mut self, words: &str) {
+        if self.search.text() != words {
+            self.search.set(words);
+        }
+    }
+
+    /// The pixels its body is scrolled down: what the host keeps of it.
+    pub fn offset(&self) -> i64 {
+        self.scroll.offset
+    }
+
+    /// Scrolls its body down by `offset` pixels from its top (a place asked from outside: a
+    /// command); its drawing keeps it within its end.
+    pub fn scroll_to(&mut self, offset: i64) {
+        self.scroll.offset = offset.max(0);
+    }
+
+    /// How many categories it has.
+    pub fn categories(&self) -> usize {
+        self.heads.len()
+    }
+
+    /// The categories folded, a bit each, the first category's the lowest (a category past the
+    /// bits of the word is never said folded): what the host keeps of them.
+    pub fn folded(&self) -> u32 {
+        self.heads
+            .iter()
+            .enumerate()
+            .take(FOLDS_KEPT)
+            .filter(|(_, head)| !head.open)
+            .fold(0, |folded, (category, _)| folded | 1 << category)
+    }
+
+    /// Folds the categories `folded` says (a bit each, as [`Self::folded`]) and opens the others:
+    /// what the host keeps of them, given back. Nothing changes, and no fold is counted, when
+    /// they already are so.
+    pub fn set_folded(&mut self, folded: u32) {
+        if self.folded() == folded {
+            return;
+        }
+        for (category, head) in self.heads.iter_mut().enumerate().take(u32::BITS as usize) {
+            head.open = folded & (1 << category) == 0;
+        }
+        self.folds = self.folds.wrapping_add(1);
+    }
+
+    /// Shows the one category `shown`, or all of them with `None`, as its list chooses: what the
+    /// host keeps of it, given back. A category past the last shows all.
+    pub fn show(&mut self, shown: Option<usize>) {
+        self.shown = shown.filter(|category| *category < self.heads.len());
     }
 
     /// Whether the category `category` shows its things.
@@ -903,7 +960,9 @@ impl Shelves {
     }
 
     /// Draws the panel at `rect` showing `catalog`, the list of its categories at the end of its
-    /// bar showing the category shown or `all`, `placeholder` in its empty search.
+    /// bar showing the category shown or `all`, `placeholder` in its empty search. Answers the most
+    /// pixels its body scrolls down, as laid: its last line at the foot of the body, naught when
+    /// all fit (what the host bounds a scroll asked from outside with).
     pub fn draw_listed(
         &mut self,
         canvas: &mut Canvas,
@@ -911,17 +970,18 @@ impl Shelves {
         rect: Rect,
         (catalog, all): (&dyn Catalog, &str),
         placeholder: &str,
-    ) {
+    ) -> i64 {
         self.paint(
             canvas,
             (text, look),
             (rect, Some(all)),
             catalog,
             placeholder,
-        );
+        )
     }
 
-    /// Draws the panel at `rect` showing `catalog`, with the list of its categories if `all`.
+    /// Draws the panel at `rect` showing `catalog`, with the list of its categories if `all`;
+    /// answers the most pixels its body scrolls down.
     fn paint(
         &mut self,
         canvas: &mut Canvas,
@@ -929,7 +989,7 @@ impl Shelves {
         (rect, all): (Rect, Option<&str>),
         catalog: &dyn Catalog,
         placeholder: &str,
-    ) {
+    ) -> i64 {
         let (field, list, body) = Self::parts(look, rect, all.is_some());
         self.search.draw(canvas, text, look, field, placeholder);
         if let (Some(list), Some(all)) = (list, all) {
@@ -998,5 +1058,6 @@ impl Shelves {
         self.over_head = over_head;
         canvas.restore(before);
         self.scroll.draw(canvas, look, body, content);
+        most(content, body.h)
     }
 }

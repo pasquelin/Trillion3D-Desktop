@@ -118,6 +118,7 @@ pub static KIT_SET: SettingSetDecl = SettingSetDecl {
     ],
     new_default: |_| Box::new(KitSettings::default()),
     check: None,
+    outweighs: None,
 };
 
 impl Reflected for KitSettings {
@@ -452,6 +453,7 @@ static LOOP_SET: SettingSetDecl = SettingSetDecl {
     ],
     new_default: |_| Box::new(LoopSettings::default()),
     check: None,
+    outweighs: None,
 };
 
 crate::sets::settings_set!(LoopSettings, LOOP_SET, "loop.settings", LOOP_FIELDS, [

@@ -155,7 +155,7 @@ pub(crate) fn refusal_text(refusal: &Refusal, close: &[&str]) -> String {
         Refusal::InvalidCombination { error } => error.to_string(),
         Refusal::Judged { refused } => refused
             .iter()
-            .map(|(path, error)| line_refusal_text(path, error))
+            .map(|(path, _, error)| line_refusal_text(path, error))
             .collect::<Vec<_>>()
             .join("; "),
         Refusal::TextTooLong { max } => {
@@ -206,6 +206,15 @@ pub(crate) fn settings_file_error(error: &crate::file::SettingsFileError) -> Com
 /// a command answers it: [`crate::file::SettingsFileError::author_files_absent`].
 pub(crate) fn author_files_absent() -> CommandError {
     settings_file_error(&crate::file::SettingsFileError::author_files_absent())
+}
+
+/// The refusal of a command aimed at the source for all the projects where this host has none
+/// (`docs/design/reglages.md`, amendment 26, point 8): its profile named.
+pub(crate) fn all_projects_absent(registry: &SettingsRegistry) -> CommandError {
+    failure(
+        codes::ALL_PROJECTS_ABSENT,
+        codes::all_projects_absent_text(registry.profile),
+    )
 }
 
 /// Reads the value `text` of the setting `target` (`name`, `name@world`…), written as on the
@@ -290,6 +299,12 @@ pub(crate) fn position_text(registry: &SettingsRegistry, position: Position) -> 
                         || String::from("platform"),
                         |state| format!("platform {}", state.name),
                     ),
+                // The file for all the projects lies outside the project: its path is said, so
+                // that a person finds the file of a value that is not the project's.
+                Source::AllProjects => registry.all_projects.origin.as_ref().map_or_else(
+                    || String::from(source.as_str()),
+                    |origin| format!("{}, {}", source.as_str(), origin.path),
+                ),
                 other => String::from(other.as_str()),
             };
             if addressed {

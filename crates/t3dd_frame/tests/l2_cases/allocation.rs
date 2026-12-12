@@ -15,9 +15,9 @@ use t3dd_frame::commands::StatusBoard;
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, MAIN_OUTPUT};
 use t3dd_frame::ring::{FrameRing, FrameSlot, RingOrder};
 use t3dd_frame::track::TrackState;
+use t3dd_settings::test_support::name_key;
 
 use super::lots::with_refused_track;
-use crate::l2_common::settings::key;
 use crate::l2_common::{
     IMAGE_60, ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service,
     image_graph, images_made, locked, main_service, service_lots, settle_but_held, within,
@@ -126,7 +126,11 @@ fn many_tracks_and_stages_allocate_nothing() {
         let _holding = rig.hold_at_home(waiting, waited);
         let start = rig.conductor.time();
         let mut stages = Vec::new();
-        for (name, hz) in [(MAIN_OUTPUT, 120), (key("wall"), 60), (key("side"), 30)] {
+        for (name, hz) in [
+            (MAIN_OUTPUT, 120),
+            (name_key("wall"), 60),
+            (name_key("side"), 30),
+        ] {
             let images = Arc::new(ImageProbe::default());
             let graph = image_graph(&rig.scheduler, &images);
             stages.push(rig.add_stage(name, TestStage::new(graph, hz, start)));
@@ -269,7 +273,7 @@ fn two_stages_that_skip_allocate_nothing() {
         let master = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         let wall_images = Arc::new(ImageProbe::default());
         let graph = image_graph(&rig.scheduler, &wall_images);
-        let wall = rig.add_stage(key("wall"), TestStage::new(graph, 30, start));
+        let wall = rig.add_stage(name_key("wall"), TestStage::new(graph, 30, start));
         let mut now = start.0;
         // The images of the second stage held now and then: its slots wait, and are taken back.
         // A phase holds for 30 steps once an image of the second stage is out (it is held when
@@ -356,7 +360,7 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
         // A second stage while they are out: one slot more in the ring.
         let wall_images = Arc::new(ImageProbe::default());
         let graph = image_graph(&rig.scheduler, &wall_images);
-        rig.add_stage(key("wall"), TestStage::new(graph, 60, start));
+        rig.add_stage(name_key("wall"), TestStage::new(graph, 60, start));
         let grown = rig.conductor.pipeline_slots(track).map(|(_, slots)| slots);
         assert_eq!(grown, slots.map(|slots| slots + 1));
         let mut paused = false;
@@ -507,7 +511,7 @@ fn a_service_lot_back_after_an_adding_allocates_nothing() {
         );
         // A stage while it is out: one owner more.
         let graph = image_graph(&rig.scheduler, &Arc::new(ImageProbe::default()));
-        rig.add_stage(key("wall"), TestStage::new(graph, 60, start));
+        rig.add_stage(name_key("wall"), TestStage::new(graph, 60, start));
         // The lot asked does nothing, which the conductor says once in the journal: the ring of
         // this thread in the journal is made before, as at the first write of any thread.
         t3dd_journal::journal!(
@@ -546,7 +550,7 @@ fn a_service_lot_back_with_its_lists_allocates_nothing() {
         // Three stages that take the settings of the outputs: each fills its list of returns.
         for name in ["main", "wall_a", "wall_b"] {
             let graph = image_graph(&rig.scheduler, &Arc::new(ImageProbe::default()));
-            let output = rig.add_stage(key(name), TestStage::new(graph, 120, start));
+            let output = rig.add_stage(name_key(name), TestStage::new(graph, 120, start));
             let copies = locked(&script.settings).output_born(name);
             if let Some(input) = rig.conductor.image_input(output) {
                 input.copies = copies;
@@ -577,7 +581,7 @@ fn a_service_lot_back_with_its_lists_allocates_nothing() {
         // Stages while it is out, past the first room of the spare lists.
         for name in ["late_a", "late_b", "late_c", "late_d"] {
             let graph = image_graph(&rig.scheduler, &Arc::new(ImageProbe::default()));
-            rig.add_stage(key(name), TestStage::new(graph, 60, start));
+            rig.add_stage(name_key(name), TestStage::new(graph, 60, start));
         }
         let given_back = script.given_back.load(Ordering::Acquire);
         let allocations = allocation_counter::measure(|| {

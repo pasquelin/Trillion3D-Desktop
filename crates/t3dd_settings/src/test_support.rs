@@ -6,12 +6,13 @@
 //! or applied to a service by name), the profile of a person, a file written by hand, the registry
 //! of the sets of a crate, the facts of a synthetic machine, the waits of a reload a lot said, the
 //! rows of `setting.pending.list`, a list of notes long enough to meet a cap of lists, a path
-//! of the project, and the settings service of a registry of the tests (reglages.md amendment
-//! 43).
+//! of the project, the settings service of a registry of the tests (reglages.md amendment
+//! 43), and a chain of derived defaults under a check.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::{ContentHash, NameId, intern};
 use t3dd_command::{CallSource, MemoryStorage, StoragePath, StorageRoot};
+use t3dd_reflect::Reflect;
 
 use crate::{
     Address, DeclIndex, EntryValue, FactSet, FactValue, FactView, FileLayer, FileOrigin,
@@ -19,6 +20,7 @@ use crate::{
     SettingTarget, SettingValue, SettingsBuilder, SettingsEntry, SettingsError, SettingsRegistry,
     Source, UserProfileId, WriteRequest,
 };
+use crate::{CombinationError, SettingSetValue, Settings};
 
 /// Fixed (format): the path of the project file of the tests.
 pub const PROJECT_FILE_PATH: &str = "settings/project.toml";
@@ -284,4 +286,59 @@ pub fn test_settings_service(
 ) -> crate::commands::SettingsService {
     let compiler = registry.profile_compiler();
     crate::commands::SettingsService::new(registry, compiler, CallSource::interface(saves).id())
+}
+
+/// A chain of derived defaults under a check, for the dry runs that recompute them: `cx.half`
+/// reads `cx.top`, `cx.low` reads `cx.half`, and `cx.low` stays under `cx.top`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "cx.settings", version = 1, default)]
+#[settings(domain = "cx", group = none, check = chain_valid)]
+pub struct ChainSettings {
+    /// What the chain starts from.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 20, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub top: u32,
+    /// Half of `cx.top`.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = derived(half_of_top, reads = ["cx.top"]), origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub half: u32,
+    /// `cx.half` again: a rule that reads another rule.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = derived(low_of_half, reads = ["cx.half"]), origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub low: u32,
+}
+
+/// The check of the chain: its end strictly under its start.
+fn chain_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    match (
+        set.read(ChainSettings::LOW.field).as_unsigned(),
+        set.read(ChainSettings::TOP.field).as_unsigned(),
+    ) {
+        (Some(low), Some(top)) if low >= top => Err(CombinationError {
+            settings: &["cx.low", "cx.top"],
+            reason: "the end of the chain stays under its start",
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Half of `cx.top`.
+fn half_of_top(view: &FactView<'_>) -> SettingValue {
+    let top = view
+        .setting("cx.top")
+        .and_then(SettingValue::as_unsigned)
+        .unwrap_or_default();
+    SettingValue::Unsigned(top / 2)
+}
+
+/// `cx.half` again.
+fn low_of_half(view: &FactView<'_>) -> SettingValue {
+    SettingValue::Unsigned(
+        view.setting("cx.half")
+            .and_then(SettingValue::as_unsigned)
+            .unwrap_or_default(),
+    )
 }

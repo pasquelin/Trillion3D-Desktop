@@ -31,13 +31,13 @@ use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_frame::test_support::NeverDueStage;
 use t3dd_frame::track::FrameError;
 use t3dd_settings::PublishedCopies;
+use t3dd_settings::test_support::name_key;
 use t3dd_tasks::test_support::exclusive_node;
 use t3dd_tasks::{
     AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, GraphSpec, Scheduler,
     SchedulerConfig, graph_codes,
 };
 
-use l2_common::settings::key;
 use l2_common::{
     Lift, MODULE, MS, Probe, Rig, ServiceScript, config, graph_of, hold_while, idle_service,
     images_made, locked, main_service, start_scheduler, step_lots, wait_for, wakes, within,
@@ -168,7 +168,7 @@ fn spin_for(ns: u64) {
 /// A request of the stage `stage` named `name`, the graph of its image `graph`.
 fn asked(name: &str, stage: impl OutputStage + 'static, graph: BoundGraph) -> StageRequest {
     StageRequest {
-        name: key(name),
+        name: name_key(name),
         stage: Box::new(stage),
         graph,
     }
@@ -739,7 +739,11 @@ fn a_full_board_gives_the_request_back() {
         let Err(back) = board.add_stage(quiet(&rig.scheduler, "second")) else {
             panic!("a second request in flight passed the bound of one");
         };
-        assert_eq!(back.name, key("second"), "the request comes back whole");
+        assert_eq!(
+            back.name,
+            name_key("second"),
+            "the request comes back whole"
+        );
         let start = rig.conductor.time();
         rig.settle(start);
         let conductor = status(&registry).conductor;
@@ -925,7 +929,7 @@ fn race_a_deposit_against(end: impl Fn(FrameConductor, &Scheduler)) {
         let _ = conductor
             .add_output_stage(
                 &scheduler,
-                key("main"),
+                name_key("main"),
                 Box::new(QUIET),
                 quiet_graph(&scheduler),
             )
@@ -1076,7 +1080,8 @@ fn a_led_image_waits_for_its_group() {
         let mut outputs = Vec::new();
         for (name, id) in [("main", 1), ("window", 2)] {
             let graph = shot_graph(&rig.scheduler, &shots, id);
-            let (output, _) = rig.add_output(key(name), Box::new(Window::new(0, Some(3))), graph);
+            let (output, _) =
+                rig.add_output(name_key(name), Box::new(Window::new(0, Some(3))), graph);
             outputs.push(output);
         }
         let (master, window) = (outputs[0], outputs[1]);
@@ -1707,9 +1712,7 @@ fn a_stage_removed_gives_its_returns_to_the_service() {
         let mut version = {
             let mut settings = locked(&script.settings);
             let _ = settings.track_born(track, "main");
-            settings
-                .write("trial.track.weight@main", 7)
-                .unwrap_or_else(|| panic!("a version"))
+            settings.written("trial.track.weight@main", 7)
         };
         let mut applied = 0;
         if let Some(input) = rig.conductor.image_input(output) {

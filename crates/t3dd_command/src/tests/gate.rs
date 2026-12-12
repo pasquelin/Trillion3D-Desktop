@@ -1540,3 +1540,22 @@ fn capabilities_follow_the_installed_modules() -> Outcome {
     assert_eq!(refused.error_code(), Some(codes::UNSUPPORTED_IN_MODE));
     Ok(())
 }
+
+/// Every registry ranks the general codes any command may answer — those the gate writes for
+/// the modules among them —, a registry of no module included: the record of a call refused
+/// `module.blocked` or `module.starting` keeps its code.
+#[test]
+fn every_registry_ranks_the_codes_the_gate_writes_for_the_modules() -> Outcome {
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    let registry = builder.freeze()?;
+    for code in codes::GENERAL {
+        assert_ne!(
+            registry.code_rank(**code),
+            crate::record::NO_CODE,
+            "{}",
+            code.as_str()
+        );
+    }
+    Ok(())
+}

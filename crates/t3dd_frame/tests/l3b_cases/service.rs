@@ -29,11 +29,11 @@ use t3dd_tasks::{ExclusiveOutcome, RunInput, TaskContext, TaskFault};
 use super::boundary::AWAKE;
 use super::commands::{project_write, test_commands, test_settings_service};
 use super::trial::{
-    SECOND, add_served_track, add_track, core, install_copies, main_settings, play, service_graph,
+    SECOND, add_served_track, add_track, core, install_born, main_settings, play, service_graph,
 };
-use crate::l2_common::facts::{registry_of, session_write};
+use crate::l2_common::facts::{named_session_write, registry_of};
 use crate::l2_common::journal::journal_lines_after;
-use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
+use crate::l2_common::settings::TrialTrack;
 use crate::l2_common::{
     MODULE, Rig, STEP_120, ServiceScript, locked, lot, main_graph, main_service, service_lots,
     wait_for, within, within_alone,
@@ -57,7 +57,7 @@ fn two_tracks(
     prepare: impl FnOnce(&mut SettingsService),
     fanout: Option<Box<dyn SettingsFanout>>,
 ) -> (Rig, TrackId, TrackId) {
-    two_tracks_of(&[("trial", &TRIAL_TRACK_SET)], prepare, fanout)
+    two_tracks_of(&[("trial", TrialTrack::DECL)], prepare, fanout)
 }
 
 /// `two_tracks`, the settings service of the sets `sets`.
@@ -121,10 +121,7 @@ pub(crate) fn serve_settings(
 ) {
     let mut settings = Box::new(test_settings_service(registry_of(sets)));
     for &(track, name) in tracks {
-        let copies = settings
-            .registry_mut()
-            .track_born(track, Some(key(name)), None);
-        install_copies(rig, track, copies);
+        install_born(rig, &mut settings, track, name);
     }
     prepare(&mut settings);
     let mut given = main_settings(registry, settings);
@@ -160,7 +157,8 @@ fn fanout_gets_the_dated_step() {
         locked(&TOLD).clear();
         let (mut rig, main, other) = two_tracks(
             |service| {
-                let entry = session_write("trial.track.weight@other", SettingValue::Unsigned(7));
+                let entry =
+                    named_session_write("trial.track.weight@other", SettingValue::Unsigned(7));
                 assert!(service.push(entry).is_ok());
             },
             Some(Box::new(Told)),
@@ -263,14 +261,14 @@ fn setting_due_opens_the_pass_on_time() {
         // The settings of the waits of the service, short: what follows waits on the clock. The
         // registry declares its own (`setting.fact_settle_ms`); those of the files are added.
         let sets: [(&'static str, &'static SettingSetDecl); 2] = [
-            ("trial", &TRIAL_TRACK_SET),
+            ("trial", TrialTrack::DECL),
             (SETTING_MODULE.0, FileSettings::DECL),
         ];
         let (mut rig, main, other) = two_tracks_of(
             &sets,
             |service| {
                 for name in ["setting.fact_settle_ms", "setting.user_save_delay_ms"] {
-                    let entry = session_write(name, SettingValue::Unsigned(1));
+                    let entry = named_session_write(name, SettingValue::Unsigned(1));
                     assert!(service.push(entry).is_ok());
                 }
                 let cores = FactSet::new().with("cpu.available_total", FactValue::Unsigned(4));
@@ -422,7 +420,7 @@ fn main_service_overrunning(
 fn service_respects_budget() {
     within(|| {
         let sets: [(&'static str, &'static SettingSetDecl); 2] = [
-            ("trial", &TRIAL_TRACK_SET),
+            ("trial", TrialTrack::DECL),
             ("frame", FrameServiceSettings::DECL),
         ];
         let mut rig = Rig::new(2, &FrameSettings::default());
@@ -466,7 +464,7 @@ fn service_respects_budget() {
 fn the_lot_budget_is_read_again_on_a_change_only() {
     within(|| {
         let sets: [(&'static str, &'static SettingSetDecl); 2] = [
-            ("trial", &TRIAL_TRACK_SET),
+            ("trial", TrialTrack::DECL),
             ("frame", FrameServiceSettings::DECL),
         ];
         let write = |service: &mut SettingsService, value: u64, made: u64| {
@@ -731,7 +729,7 @@ fn a_note_is_written_once_per_series() {
         // Less memory: the base its rule gives passes the top, and no line can leave; no answer
         // takes the refusal, so the series that takes the fact leaves a note.
         let sets: [(&'static str, &'static SettingSetDecl); 2] =
-            [("trial", &TRIAL_TRACK_SET), ("trial", NotedSettings::DECL)];
+            [("trial", TrialTrack::DECL), ("trial", NotedSettings::DECL)];
         let (mut rig, main, other) = two_tracks_of(
             &sets,
             |service| {

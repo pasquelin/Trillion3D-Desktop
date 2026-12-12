@@ -28,6 +28,10 @@ impl FieldIndex {
 pub enum Source {
     /// The default of the declaration, in the code.
     Declared,
+    /// The file of the person for all the projects on this computer (shown « Global »), kept
+    /// outside every project, read by a host of development only (`docs/design/reglages.md`,
+    /// amendment 26).
+    AllProjects,
     /// `settings/project.toml` of the project.
     Project,
     /// The platform files whose conditions hold, in the order the project writes.
@@ -41,9 +45,10 @@ pub enum Source {
 }
 
 impl Source {
-    /// The six sources, from the weakest to the strongest.
+    /// The seven sources, from the weakest to the strongest.
     pub const ALL: &[Source] = &[
         Self::Declared,
+        Self::AllProjects,
         Self::Project,
         Self::Platform,
         Self::Scene,
@@ -55,12 +60,21 @@ impl Source {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Declared => "default",
+            Self::AllProjects => "all_projects",
             Self::Project => "project",
             Self::Platform => "platform",
             Self::Scene => "scene",
             Self::User => "user",
             Self::Session => "session",
         }
+    }
+
+    /// Whether a host of `profile` has this source: the file for all the projects is read by a
+    /// host of development alone (`docs/design/reglages.md`, amendment 26, point 5); every other
+    /// source, by any host. The one place of that rule: the start, the freeze, the swap and the
+    /// commands ask it here.
+    pub const fn read_by(self, profile: HostProfile) -> bool {
+        !matches!(self, Self::AllProjects) || matches!(profile, HostProfile::Development)
     }
 
     const fn bit(self) -> u8 {
@@ -93,9 +107,21 @@ impl SourceSet {
         Self(bits)
     }
 
+    /// The set with `source` in it.
+    #[must_use]
+    pub const fn with(self, source: Source) -> Self {
+        Self(self.0 | source.bit())
+    }
+
     /// Whether `source` is in the set.
     pub const fn contains(self, source: Source) -> bool {
         self.0 & source.bit() != 0
+    }
+
+    /// The sources of the set a file or a command writes: the default taken out.
+    #[must_use]
+    pub const fn writable(self) -> Self {
+        Self(self.0 & !Source::Declared.bit())
     }
 
     /// Whether the set holds a source other than the default: otherwise the setting is a
@@ -436,10 +462,34 @@ pub struct SettingSetDecl {
     pub new_default: fn(&DefaultContext) -> Box<dyn SettingSetValue>,
     /// A pure check of a combination of fields, on the set as it would be after a write.
     pub check: Option<SetCheck>,
+    /// Which field of the set outweighs the value of another: a floor that lifts it, a ceiling
+    /// that lowers it (REG-14, `docs/design/reglages.md`, amendment 45).
+    pub outweighs: Option<SetOutweighs>,
 }
 
 /// The check of a combination of the fields of a set (REG-6).
 pub type SetCheck = fn(&dyn SettingSetValue) -> Result<(), CombinationError>;
+
+/// The field of a set whose value outweighs the value of `field` in the set as it is — a floor
+/// that lifts it, a ceiling that lowers it —; `None` when the value of `field` is the one that
+/// acts. Pure, like a [`SetCheck`]: the rule stays written once, by the consumer that applies
+/// it (`docs/design/reglages.md`, amendment 45).
+pub type SetOutweighs = fn(&dyn SettingSetValue, FieldIndex) -> Option<FieldIndex>;
+
+/// Whether a rule [`SetOutweighs`] of `set` may say that `by` outweighs `field`: two settings of
+/// the set, of one scope, neither per key — the value of one then stands beside the value of the
+/// other in every world, output or profile (`docs/design/reglages.md`, amendment 45).
+pub(crate) fn outweighs_admitted(set: &SettingSetDecl, field: FieldIndex, by: FieldIndex) -> bool {
+    match (
+        set.settings.get(field.index()),
+        set.settings.get(by.index()),
+    ) {
+        (Some(field), Some(by)) => {
+            field.scope == by.scope && field.keys.is_none() && by.keys.is_none()
+        }
+        _ => false,
+    }
+}
 
 impl SettingSetDecl {
     /// The address of this static declaration: what tells two sets apart, a set being

@@ -938,3 +938,134 @@ fn an_offer_of_a_module_that_offers_nothing_is_refused() -> Outcome {
     scheduler.stop();
     Ok(())
 }
+
+/// The name of the value the program of the host offers in the tests.
+const HOST_VALUE: &str = "test.host_value";
+
+/// The value the program of the host offers in the tests.
+const HOST_NUMBER: u32 = 251;
+
+/// What a module that takes the value of the host saw at each of its preparations: the number
+/// it read, or the code of the refusal.
+struct HostTaker {
+    seen: &'static Mutex<Vec<Result<u32, t3dd_base::ErrorCode>>>,
+}
+
+impl ModuleDefinition for HostTaker {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        super::common::declaring(|declared| declared.takes_from_host(HOST_VALUE))
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        let read = match context.take_host_offer(HOST_VALUE) {
+            Ok(mut lease) => lease
+                .value_mut()
+                .downcast_mut::<u32>()
+                .copied()
+                .ok_or(codes::OFFER_UNDECLARED),
+            Err(error) => Err(error.code),
+        };
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(read);
+        // The module goes on without the value: an absent value is no failure.
+        Ok(Box::new(Inert))
+    }
+}
+
+static REACHED_SEEN: Mutex<Vec<Result<u32, t3dd_base::ErrorCode>>> = Mutex::new(Vec::new());
+static REACHED: HostTaker = HostTaker {
+    seen: &REACHED_SEEN,
+};
+static P_REACHED: PresentModule = present("host_taker", &[], &REACHED);
+
+/// A value the program of the host offers at its launch reaches the module that takes it, at
+/// each of its lives: the lease gives it back to its place, and the next switch-on takes it
+/// again.
+#[test]
+fn a_host_offer_reaches_its_module() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host =
+        ModuleHost::declare(&[&P_REACHED], DIRECTORY, values(), MonotonicClock::start())?;
+    host.host_offer(HOST_VALUE, Box::new(HOST_NUMBER));
+    super::common::prepare_and_attach(&mut host, true, &scheduler, &commands, commands.clock())?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    install_launch(&mut host, &mut ctx)?;
+    switch_and_serve(&mut host, &mut ctx, "host_taker", false)?;
+    switch_and_serve(&mut host, &mut ctx, "host_taker", true)?;
+    assert_eq!(
+        *REACHED_SEEN.lock().unwrap_or_else(PoisonError::into_inner),
+        [Ok(HOST_NUMBER), Ok(HOST_NUMBER)]
+    );
+    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static MISSING_SEEN: Mutex<Vec<Result<u32, t3dd_base::ErrorCode>>> = Mutex::new(Vec::new());
+static MISSING: HostTaker = HostTaker {
+    seen: &MISSING_SEEN,
+};
+static P_MISSING: PresentModule = present("host_taker", &[], &MISSING);
+
+/// A value the program of the host did not offer is absent, `module.offer_absent`, and the
+/// module that takes it starts without it: no failure.
+#[test]
+fn a_missing_host_offer_is_absent_not_a_failure() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_MISSING], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+        output: None,
+    };
+    install_launch(&mut host, &mut ctx)?;
+    assert_eq!(
+        *MISSING_SEEN.lock().unwrap_or_else(PoisonError::into_inner),
+        [Err(codes::OFFER_ABSENT)]
+    );
+    assert_eq!(host.board().state_of("host_taker"), Some(ModuleState::On));
+    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    scheduler.stop();
+    assert!(closed(host), "the host kept its board");
+    Ok(())
+}
+
+static TWICE_SEEN: Mutex<Vec<Result<u32, t3dd_base::ErrorCode>>> = Mutex::new(Vec::new());
+static TWICE: HostTaker = HostTaker { seen: &TWICE_SEEN };
+static P_TAKER_ONE: PresentModule = present("host_taker_one", &[], &TWICE);
+static P_TAKER_TWO: PresentModule = present("host_taker_two", &[], &TWICE);
+
+/// Two modules that take one value of the host are refused at the launch, both named: the second
+/// would find the value held at each of its switch-ons.
+#[test]
+fn a_host_offer_taken_twice_is_refused_at_the_launch() {
+    let refused = ModuleHost::declare(
+        &[&P_TAKER_ONE, &P_TAKER_TWO],
+        DIRECTORY,
+        values(),
+        MonotonicClock::start(),
+    );
+    let Err(error) = refused else {
+        panic!("two takers of one value of the host were declared");
+    };
+    assert_eq!(error.code, codes::OFFER_TAKEN_TWICE);
+    let text = error.to_string();
+    assert!(
+        text.contains("host_taker_one") && text.contains("host_taker_two"),
+        "{text}"
+    );
+}

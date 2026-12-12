@@ -591,13 +591,16 @@ const MOST_SERVES: u64 = 5;
 /// The fewest: it keeps looking for a window and for `present`, once per wait.
 const FEWEST_SERVES: u64 = 2;
 
-/// The script of the module `window` switched off under the example.
-static WINDOW_OFF: [Step; 3] = [
+/// The script of the module `window` switched off under the example, then the list of the
+/// modules read once it is watched.
+static WINDOW_OFF: [Step; 5] = [
     Step::Call("module.disable", r#"{"name":"window"}"#),
     Step::Answers,
     Step::Serves {
         over_ms: WATCHED_MS,
     },
+    Step::Call("module.list", "{}"),
+    Step::Answers,
 ];
 
 /// Without a window — the module `window` switched off while the example runs, `present` off —,
@@ -618,8 +621,22 @@ fn without_a_window_the_module_is_served_once_per_wait() {
         ],
         &WINDOW_OFF,
     );
+    // The switch-off answers at the end of its request (`core.md` amendment 25 points 48 and
+    // 265, amendment 62): asked from the point of service of the module, which cannot wait, it
+    // answers `pending` at once and names what reads its outcome; the module is off once watched.
     let disabled = seen.answer("module.disable");
-    assert_eq!(disabled["status"], "done", "{disabled}");
+    assert_eq!(disabled["status"], "pending", "{disabled}");
+    assert_eq!(
+        disabled["hint_command"], "module.get_switch_outcome",
+        "{disabled}"
+    );
+    let listed = seen.answer("module.list");
+    let window = listed["result"]["modules"]
+        .as_array()
+        .and_then(|modules| modules.iter().find(|module| module["name"] == "window"))
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(window["state"], "off", "{listed}");
     assert!(
         (FEWEST_SERVES..=MOST_SERVES).contains(&seen.serves),
         "served {} times in {WATCHED_MS} ms",

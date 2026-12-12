@@ -405,12 +405,10 @@ fn families_and_their_budget_keys_come_from_the_modules() -> Outcome {
 
 /// The codes of the keyed module of the tests.
 mod keyed_codes {
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// A code of the tests.
-        pub KEYED_FAILED = "keyed.failed"
-    );
-    /// Every code of the keyed module of the tests.
-    pub static ALL: &[&t3dd_base::ErrorCode] = &[&KEYED_FAILED];
+        pub KEYED_FAILED = "keyed.failed";
+    }
 }
 
 /// A module that declares, under `keys`, a set of keys and a set of resources, and its error
@@ -429,7 +427,7 @@ impl ModuleDefinition for Keyed {
             declared.resources(&KEYED_RESOURCES);
         }
         if self.codes {
-            declared.error_codes(keyed_codes::ALL);
+            declared.error_codes(&keyed_codes::LIST);
         }
         Ok(declared)
     }

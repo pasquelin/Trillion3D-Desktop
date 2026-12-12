@@ -12,13 +12,13 @@ use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_frame::clock::ClockMode;
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, LockstepPhase, MAIN_OUTPUT, codes};
 use t3dd_frame::track::TrackState;
+use t3dd_settings::test_support::name_key;
 use t3dd_tasks::{
     AttachedRole, Band, Count, Counter, ExclusiveOutcome, TaskContext, TaskKind, TaskPayload,
     TaskTraits, ThreadKind,
 };
 
 use crate::l2_common::journal::{journal_holds, journal_holds_after};
-use crate::l2_common::settings::key;
 use crate::l2_common::{
     ImageProbe, Lift, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, graph_of,
     idle_service, image_graph, images_made, locked, main_service, overlap, settle_but_held,
@@ -576,7 +576,7 @@ fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
         wall.every_step = true;
         let stalled = Arc::clone(&wall.stalled);
         stalled.store(true, Ordering::Release);
-        rig.add_stage(key("wall"), wall);
+        rig.add_stage(name_key("wall"), wall);
         // The port holds a lot per track and one per stage.
         assert!(rig.conductor.port_capacity() >= settings.tracks_limit + 2);
         let pending = |rig: &Rig| {
@@ -747,7 +747,7 @@ fn the_master_sees_each_step_at_its_next_image() {
         let graph = image_graph(&rig.scheduler, &Arc::new(ImageProbe::default()));
         let wall = TestStage::new(graph, 120, start);
         wall.stalled.store(true, Ordering::Release);
-        let wall = rig.add_stage(key("wall"), wall);
+        let wall = rig.add_stage(name_key("wall"), wall);
         for step in 1..=60 {
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
@@ -796,7 +796,7 @@ fn a_slow_skipping_stage_never_starves_the_master() {
             let slow = Arc::new(ImageProbe::default());
             let graph = image_graph(&rig.scheduler, &slow);
             let wall = rig.add_stage(
-                key("wall"),
+                name_key("wall"),
                 TestStage::new(graph, 30, start.saturating_add(NanoDuration(2 * third))),
             );
             let mut now = start.0;
@@ -868,7 +868,7 @@ fn in_lockstep_each_image_shows_its_own_turn() {
         let graph = image_graph(&rig.scheduler, &recorded);
         let mut recording = TestStage::new(graph, 60, start);
         recording.every_step = true;
-        let recording = rig.add_stage(key("recording"), recording);
+        let recording = rig.add_stage(name_key("recording"), recording);
         // The recording's images held 12 cycles each, while the steps and images go on.
         let mut now = start.0;
         let mut out_for = 0;
@@ -1330,7 +1330,7 @@ fn a_service_refused_while_its_track_waits_for_a_slot_keeps_a_deadline() {
         let mut recording = TestStage::new(graph, 120, start);
         recording.every_step = true;
         recording.stalled.store(true, Ordering::Release);
-        rig.add_stage(key("recording"), recording);
+        rig.add_stage(name_key("recording"), recording);
         let mut now = start.0;
         while rig
             .conductor

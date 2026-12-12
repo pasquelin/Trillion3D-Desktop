@@ -48,72 +48,38 @@ pub use ring::{
 
 /// The error codes of the domain `input` raised by the rings, the table and the injection.
 pub mod codes {
-    use t3dd_base::ErrorCode;
-
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// The injection queue is full, a warning: the event of the call that did not fit and
         /// those after it are not injected, and the answer says those that passed; retry
         /// after the next step.
-        pub RING_FULL = "input.ring_full"
-    );
-    t3dd_base::error_code!(
+        pub RING_FULL = "input.ring_full";
         /// An element past what a device slot holds (`BUTTON_CODES`, `AXIS_CODES`) or past
         /// the places of the fingers (`input.touch.max_points`).
-        pub UNKNOWN_CODE = "input.unknown_code"
-    );
-    t3dd_base::error_code!(
+        pub UNKNOWN_CODE = "input.unknown_code";
+        /// Every slot of the table of the devices is taken: the device is not read. Detach a
+        /// device, or raise `input.devices.max` (taken when the module starts again).
+        pub DEVICE_TABLE_FULL = "input.device_table_full";
+        /// This device no longer exists, or, for an injection, is not an injected device:
+        /// `input.device.list` says which exist.
+        pub UNKNOWN_DEVICE = "input.unknown_device";
         /// An attach and a detach are not injected: the injected devices are opened by the
         /// module (`input.inject.devices`).
-        pub KIND_NOT_INJECTABLE = "input.kind_not_injectable"
-    );
-    t3dd_base::error_code!(
+        pub KIND_NOT_INJECTABLE = "input.kind_not_injectable";
         /// The kind `touch` needs `phase`; the kind `text` needs a non-empty `text`.
-        pub MISSING_ARGUMENT = "input.missing_argument"
-    );
-    t3dd_base::error_code!(
+        pub MISSING_ARGUMENT = "input.missing_argument";
         /// The text needs more pieces than `input.inject.max_events`: cut it into several
         /// calls; or a piece given alone to the door of the injection is longer than
         /// `TEXT_PIECE_BYTES` bytes.
-        pub TEXT_TOO_LONG = "input.text_too_long"
-    );
-    t3dd_base::error_code!(
+        pub TEXT_TOO_LONG = "input.text_too_long";
         /// The host gives more than 251 producers of the kit of a console: one byte numbers
         /// them.
-        pub TOO_MANY_PLATFORM_PRODUCERS = "input.too_many_platform_producers"
-    );
-    t3dd_base::error_code!(
-        /// Every slot of the table of the devices is taken: the device is not read. Detach a
-        /// device, or raise `input.devices.max` (taken when the module starts again).
-        pub DEVICE_TABLE_FULL = "input.device_table_full"
-    );
-    t3dd_base::error_code!(
-        /// This device no longer exists, or, for an injection, is not an injected device:
-        /// `input.device.list` says which exist.
-        pub UNKNOWN_DEVICE = "input.unknown_device"
-    );
-    t3dd_base::error_code!(
+        pub TOO_MANY_PLATFORM_PRODUCERS = "input.too_many_platform_producers";
         /// The time an injected event gives (`at_ns`) is farther than
         /// `input.inject.time_window_ms` from the moment the call is accepted, before or after;
         /// the message gives that moment, on the clock of the engine.
-        pub TIME_OUT_OF_RANGE = "input.time_out_of_range"
-    );
-    t3dd_base::error_code!(
+        pub TIME_OUT_OF_RANGE = "input.time_out_of_range";
         /// The value of an injected event is past what its kind takes: an axis from −1 to 1, a
         /// motion or a wheel of at most `input.inject.max_motion`, a finite position.
-        pub VALUE_OUT_OF_RANGE = "input.value_out_of_range"
-    );
-
-    /// Every code that this crate declares.
-    pub static ALL: &[&ErrorCode] = &[
-        &RING_FULL,
-        &UNKNOWN_CODE,
-        &DEVICE_TABLE_FULL,
-        &UNKNOWN_DEVICE,
-        &KIND_NOT_INJECTABLE,
-        &MISSING_ARGUMENT,
-        &TEXT_TOO_LONG,
-        &TOO_MANY_PLATFORM_PRODUCERS,
-        &TIME_OUT_OF_RANGE,
-        &VALUE_OUT_OF_RANGE,
-    ];
+        pub VALUE_OUT_OF_RANGE = "input.value_out_of_range";
+    }
 }

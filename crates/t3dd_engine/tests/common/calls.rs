@@ -11,8 +11,14 @@ use crate::common::wait_for_value;
 
 /// Calls `name` with `args` on `host` as a person, running lots until it is answered.
 pub fn call(host: &mut RunningHost, name: &str, args: &str) -> Envelope {
+    call_request(host, CallRequest::json(name, args))
+}
+
+/// Makes `request` on `host` as a person, running lots until it is answered: a dry run too.
+pub fn call_request(host: &mut RunningHost, request: CallRequest<'_>) -> Envelope {
+    let name = request.name;
     let commands = Arc::clone(host.commands());
-    match commands.call(&mut interface_person(), CallRequest::json(name, args)) {
+    match commands.call(&mut interface_person(), request) {
         CallTicket::Ready(envelope) => *envelope,
         CallTicket::Queued(invocation) => {
             // A job runs on a worker meanwhile: the lots go on until its answer comes.

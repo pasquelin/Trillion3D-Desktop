@@ -591,13 +591,14 @@ pub struct BenchSettings {
               sources = "project, session", writer = author)]
     pub noise_iqr_permille: u32,
 
-    /// How long `dev.bench.run` still reads what a bench writes on its error stream once the
-    /// bench was seen ended, before it gives what was read and answers: a program the bench left
-    /// running, which holds the stream, never holds the run. 0: what was read already is given,
-    /// and the run answers at once. Read by the tool alone, never by a bench nor a series.
+    /// How long `dev.bench.run` still reads the error stream of a bench once everything the
+    /// bench wrote before its end was read, whatever this grace: what a program the bench left
+    /// running writes then, until it lets the stream go; such a program never holds the run
+    /// longer. 0: the run answers as soon as what the bench wrote is read. Read by the tool
+    /// alone, never by a bench nor a series.
     #[reflect(range(0..=u32::MAX), unit = "ms")]
     #[setting(default = 1_000, machine = none,
-              origin = "reasoning: the last lines a bench writes are in the pipe when it ends, and passed on in far less than a second even on a loaded machine; what comes later is a program it left running, which the run does not wait for",
+              origin = "reasoning: what a bench writes before its end is always read, up to the mark the tool writes once it saw it ended; what comes later is a program it left running, which a second is enough to hear out and which the run does not wait for longer",
               sources = "project", writer = author)]
     pub read_after_end_ms: u32,
 
@@ -610,11 +611,28 @@ pub struct BenchSettings {
               origin = "reasoning: a look is one call to the system, nothing beside a bench that runs for minutes, and a tenth of a second is soon enough for a person waiting for the answer",
               sources = "project", writer = author)]
     pub end_look_ms: u32,
+
+    /// The longest `dev.bench.run` waits, once the bench was seen ended, for the mark it then
+    /// writes on the error stream of the bench, behind everything the bench wrote: only the
+    /// bound of a defect, a system that did not keep the mark whole among the writes of a
+    /// program the bench left running. Past it, the run goes on to the grace of
+    /// `dev.bench.read_after_end_ms` and warns that the last lines of the bench may be missing.
+    /// Never 0, which would give up the mark before the thread that reads the stream can read
+    /// it. Read by the tool alone, never by a bench nor a series.
+    #[reflect(range(END_MARK_WAIT_LEAST..=u32::MAX), unit = "ms")]
+    #[setting(default = 60_000, machine = none,
+              origin = "reasoning: the mark comes as soon as the thread that reads the stream reads what is before it, a fraction of a second even on a loaded machine; a minute is only reached by a mark a system cut, and a run that waits a minute for it is still short beside a bench",
+              sources = "project", writer = author)]
+    pub end_mark_wait_ms: u32,
 }
 
 /// Setting bound (dev.bench.end_look_ms): the least step between two looks at a bench, a
 /// millisecond: a step of nothing would look without a pause.
 pub const END_LOOK_LEAST: u32 = 1;
+
+/// Setting bound (dev.bench.end_mark_wait_ms): the least wait for the mark of the end of a
+/// bench, a millisecond: a wait of nothing would give the mark up before it is read.
+pub const END_MARK_WAIT_LEAST: u32 = 1;
 
 /// The settings of `dev.conformity.check`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -885,7 +903,7 @@ pub fn resolve(root: &Path, session: &Session) -> Result<Resolved, CommandError>
             Vec::new(),
         )
     })?;
-    if let Some((path, error)) = report.file_errors.first() {
+    if let Some((path, _, error)) = report.file_errors.first() {
         return Err(project_error(format!(
             "{path}, line {}: {} ({})",
             error.at.line, error.message, error.code

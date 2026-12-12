@@ -475,20 +475,22 @@ fn engine_role_needs_what_it_needs() {
     );
 }
 
-/// A code of a module of the tests: in its own domain.
-static OWN_CODE: t3dd_base::ErrorCode = t3dd_base::ErrorCode::declare("coded.own_code");
+/// The codes of a module of the tests, each with its description.
+mod coded_codes {
+    t3dd_base::error_codes! {
+        list OWN_CODES;
+        /// A code of a module of the tests: in its own domain.
+        pub OWN_CODE = "coded.own_code";
+    }
+    t3dd_base::error_codes! {
+        list TAKEN_CODES;
+        /// A code the foundation holds already.
+        pub TAKEN_CODE = "base.text_invalid";
+    }
+}
 
-/// A code the foundation holds already.
-static TAKEN_CODE: t3dd_base::ErrorCode = t3dd_base::ErrorCode::declare("base.text_invalid");
-
-/// The code of its own, as a list.
-static OWN_CODES: [&t3dd_base::ErrorCode; 1] = [&OWN_CODE];
-
-/// The code of the foundation, as a list.
-static TAKEN_CODES: [&t3dd_base::ErrorCode; 1] = [&TAKEN_CODE];
-
-/// The codes the module of the tests that declares codes declares.
-static CODES: Mutex<&'static [&'static t3dd_base::ErrorCode]> = Mutex::new(&[]);
+/// The list of codes the module of the tests that declares codes declares, none by default.
+static CODES: Mutex<Option<&'static t3dd_base::CodeList>> = Mutex::new(None);
 
 /// A module of the tests that declares the codes of `CODES`, and is prepared as the watcher is.
 struct Coded;
@@ -496,7 +498,9 @@ struct Coded;
 impl ModuleDefinition for Coded {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
-        declared.error_codes(*CODES.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some(list) = *CODES.lock().unwrap_or_else(PoisonError::into_inner) {
+            declared.error_codes(list);
+        }
         Ok(declared)
     }
 
@@ -540,7 +544,8 @@ fn error_list(registry: &Registry) -> (Vec<(String, String, String)>, String) {
 }
 
 /// Every code of the table has a description and one owner; the version of the list changes
-/// when a module adds a code, which `error.list` gives under its module.
+/// when a module adds a code, which `error.list` gives under its module, with its description:
+/// the documentation of its declaration.
 #[test]
 fn error_list_describes_every_code_of_the_foundation() {
     let _alone = alone();
@@ -556,20 +561,28 @@ fn error_list_describes_every_code_of_the_foundation() {
         assert!(!about.is_empty(), "{code} has a description");
         assert!(!owner.is_empty(), "{code} has an owner");
     }
-    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = &OWN_CODES;
+    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = Some(&coded_codes::OWN_CODES);
     let (engine, lent) = started_with(builder(&project, &[]), &CODED_LIST);
     let (with_module, version_with_module) = error_list(&lent);
     drop(lent);
     drop(engine);
+    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = None;
     assert_ne!(
         version, version_with_module,
         "a code added changes the version"
     );
-    assert!(
-        with_module
-            .iter()
-            .any(|(code, _, owner)| code == "coded.own_code" && owner == "coded"),
-        "the code of the module is given under it"
+    let of_module: Vec<_> = with_module
+        .iter()
+        .filter(|(_, _, owner)| owner == "coded")
+        .collect();
+    assert_eq!(
+        of_module,
+        [&(
+            "coded.own_code".to_owned(),
+            "A code of a module of the tests: in its own domain.".to_owned(),
+            "coded".to_owned()
+        )],
+        "the code of the module is given under it, with its description"
     );
 }
 
@@ -579,13 +592,13 @@ fn error_list_describes_every_code_of_the_foundation() {
 fn a_module_code_taken_by_the_foundation_is_refused() {
     let _alone = alone();
     let project = Project::new(None);
-    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = &TAKEN_CODES;
+    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = Some(&coded_codes::TAKEN_CODES);
     let refused = builder(&project, &[])
         .modules(&CODED_LIST, &DIRECTORY, BuildMark(""))
         .start()
         .err()
         .unwrap_or_else(|| panic!("a code of the foundation taken by a module is refused"));
-    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = &[];
+    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = None;
     assert_eq!(refused.code, t3dd_module::codes::DECLARED_TWICE);
     let said = t3dd_engine::error_text(&refused);
     for name in ["base.text_invalid", "t3dd_base", "coded"] {
@@ -705,7 +718,8 @@ fn braces(line: &str) -> i64 {
 }
 
 /// Each code the foundation declares, read in its sources, is in the table of the host: no list
-/// forgotten, `link.interrupted` included.
+/// forgotten. `link.interrupted`, written by the commands with the envelope of a link broken, is
+/// there too in a host without the module `link`, under that one owner.
 #[test]
 fn the_code_table_holds_every_code_of_the_foundation() {
     let _alone = alone();
@@ -721,6 +735,12 @@ fn the_code_table_holds_every_code_of_the_foundation() {
             "{code} is declared and absent from the table"
         );
     }
+    let owners: Vec<_> = table
+        .iter()
+        .filter(|(code, _, _)| code == "link.interrupted")
+        .map(|(_, _, owner)| owner.as_str())
+        .collect();
+    assert_eq!(owners, ["link"], "one entry, under the owner link");
 }
 
 /// The answers of `registry` to `calls`, in their order: those that wait for a boundary
@@ -1341,7 +1361,9 @@ fn asked_asleep(
     asked(registry, name, args)
 }
 
-/// Calls `name` with `args` on `registry` as a person: the invocation of the call taken.
+/// Calls `name` with `args` on `registry` as a person: the invocation of the call taken. A
+/// command whose end is an event (`module.enable`, `module.disable`) answers `pending` at once,
+/// nobody waiting: its end is read by the command that answer names (`ended_by_outcome`).
 fn asked(
     registry: &Registry,
     name: &str,
@@ -1349,11 +1371,39 @@ fn asked(
 ) -> Result<t3dd_command::InvocationId, String> {
     match registry.call(&mut interface_person(), CallRequest::json(name, args)) {
         CallTicket::Queued(invocation) => Ok(invocation),
+        CallTicket::Ready(envelope)
+            if envelope.status == t3dd_command::Status::Pending
+                && envelope.after_pending.is_some() =>
+        {
+            Ok(envelope.invocation)
+        }
         CallTicket::Ready(envelope) => Err(format!(
             "{name} answered at once: {}",
             envelope_json(registry, &envelope)
         )),
     }
+}
+
+/// For a command `name` whose end is an event, whether the call `invocation` has its end, read
+/// by the command its `pending` names: `Some(Ok(true))` once done or `unchanged`, an error for
+/// any other end; `None` for a command without such an end, answered by the outbound queue.
+fn ended_by_outcome(
+    registry: &Registry,
+    name: &str,
+    invocation: t3dd_command::InvocationId,
+) -> Option<Result<bool, String>> {
+    let reader = registry
+        .decls()
+        .find(|decl| decl.name == name)
+        .and_then(|decl| decl.ending)?
+        .after_pending;
+    let args = format!(r#"{{"invocation":"{}"}}"#, invocation.number());
+    let outcome = answer(registry, reader, &args).unwrap_or_default();
+    Some(match outcome["result"]["status"].as_str() {
+        Some("done" | "unchanged") => Ok(true),
+        Some("not_applied" | "waiting") => Ok(false),
+        _ => Err(format!("{name}: {outcome}")),
+    })
 }
 
 /// `call_asleep`, then its final answer taken from the outbound queue, done, its patience spent
@@ -1403,6 +1453,9 @@ fn answered_within(
                 return Err(format!("{name}: {}", envelope_json(registry, &envelope)));
             }
             return Ok(envelope.applied_at_tick);
+        }
+        if ended_by_outcome(registry, name, invocation).transpose()? == Some(true) {
+            return Ok(None);
         }
         if patience.spent(registry) {
             return Err(format!("{name}: not answered within {}", patience.said()));
@@ -1753,6 +1806,7 @@ fn waits_of_a_call(
             }
             answered = true;
         }
+        answered |= ended_by_outcome(registry, name, invocation).transpose()? == Some(true);
         if patience.spent(registry) {
             return Err(format!(
                 "{name}: no answer or no effect within {}",
@@ -2522,8 +2576,10 @@ const LAUNCH_ONE_SERVICE_ONE_WAITED: &str = concat!(
 
 /// An engine whose main track plays without rest (`frame.idle.sleep = false`), with one worker of
 /// service asked at `idle` and one waited worker (`ordonnanceur.md` amendment 51), its module the
-/// noting one: `drive` runs once that one worker of service is held; the main track played steps
-/// meanwhile.
+/// noting one: `drive` runs once that one worker of service is held; the main track goes on
+/// playing its steps. A switch of a module answers without a boundary of the track (`core.md`
+/// amendment 62 point 11): the drive may end within one step, so the track is seen playing a step
+/// past the count read before it, within the patience of the driver, never stuck.
 fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static) {
     let _alone = alone();
     let project = Project::new(Some(ONE_SERVICE_ONE_WAITED));
@@ -2535,13 +2591,9 @@ fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Se
         let _held = service_held(lent)?;
         let before = steps_played(lent)?;
         drive(lent)?;
-        let after = steps_played(lent)?;
-        if after <= before {
-            return Err(format!(
-                "the main track played no step during the wait: {before} then {after}"
-            ));
-        }
-        Ok(())
+        wait_until(lent, "the main track plays a step past the wait", |lent| {
+            steps_played(lent).is_ok_and(|after| after > before)
+        })
     })
     .unwrap_or_else(|said| panic!("{said}"));
 }

@@ -15,15 +15,15 @@ use crate::decl::{
     CombinationError, DefaultRule, FieldIndex, ReloadTarget, Scope, Selects, Source, TakesEffect,
     Writer,
 };
-use crate::fact::{FactSet, FactValue, known_fact, name_matches};
+use crate::fact::{FactSet, FactValue, SettingLookup, known_fact, name_matches};
 use crate::index::{Lookup, SettingKey};
 use crate::own::RegistrySettings;
 use crate::registry::kind::{KindRefusal, Shape};
 use crate::registry::publish::{PublishTarget, PublishedCopies, SettingsVersion, TrackDelta};
 use crate::registry::types::{
-    Cause, ClearOutcome, ClearRequest, ClearWhat, FactsOutcome, Note, Position, ReadRequest,
-    Refusal, ReplyOutcome, SettingChanged, SettingTarget, SettingsBatch, SettingsEntry,
-    SettingsReply, SwapOutcome, VersionOut, WriteOutcome, WriteRequest, WriteStatus,
+    Cause, ClearOutcome, ClearRequest, ClearWhat, FactsOutcome, Note, Outweighing, Position,
+    ReadRequest, Refusal, ReplyOutcome, SettingChanged, SettingTarget, SettingsBatch,
+    SettingsEntry, SettingsReply, SwapOutcome, VersionOut, WriteOutcome, WriteRequest, WriteStatus,
 };
 use crate::registry::{
     CandidateRef, Context, ContextName, Ctx, ImposedValues, Limit, Pending, Resolved,
@@ -110,12 +110,13 @@ pub(crate) enum WaitStep {
 
 /// Whether a value at `position` follows its rule, so the facts of the platform: its derived
 /// default, or `"auto"` from a source the person does not write (the project, a platform
-/// file). What the person or the session chose is theirs, never posed for them.
+/// file). What the person or the session chose is theirs, never posed for them: the file for
+/// all the projects is the person's choice too (`docs/design/reglages.md`, amendment 49).
 fn follows_rule(position: Position) -> bool {
     match position {
         Position::Default { derived } => derived,
         Position::Direct { auto, source, .. } => {
-            auto && !matches!(source, Source::User | Source::Session)
+            auto && !matches!(source, Source::AllProjects | Source::User | Source::Session)
         }
         _ => false,
     }
@@ -532,25 +533,38 @@ impl SettingsRegistry {
     // (`judge_tried`, through `check_posed`, the check of the judgment, the value tried moved in
     // and given back, nothing copied of the set nor allocated for scalars), a copy where it only
     // reads it (`judge_tried_on_copy`, for `try_write`); and the steps of a dry run are written
-    // once, `dry_run_steps`, for both. What it does not play again, and leaves to the judgment of
-    // the series: another line that would leave in place of the one written, and the derived
-    // defaults that read the setting written.
+    // once, `dry_run_steps`, for both. The derived defaults of the set judged that read a setting
+    // tried, or a default recomputed, are resolved again on the values tried, in the order of the
+    // dependencies (`dry_derived`). What it does not play again, and leaves to the judgment of the
+    // series: another line that would leave in place of the one written, and a derived default of
+    // another set that reads the setting written (only the set of a setting tried is judged).
 
     /// The values the check of `set` in `ctx` is given, each to `pose`: every member whose
     /// resolved value differs from the running one, and, for a dry run, for each setting of
     /// `tried` the resolution puts in force at `posed`, the value it gives, which the check may
-    /// take and give back (`DryValue::Tried`).
+    /// take and give back (`DryValue::Tried`). For a dry run, first, each derived default of the
+    /// set that reads a setting tried in force, or a default already recomputed, resolved again
+    /// with its rule reading those values (`dry_derived`), in the order of the dependencies:
+    /// the check sees the defaults the write would give, not the running ones. They are kept in
+    /// `derived`, a buffer of the caller (empty when given; the caller releases its values), and
+    /// posed before any value tried is taken; a rule's value not of its kind goes to `released`.
     fn dry_values(
         &self,
         (set, ctx): (usize, Ctx),
         mut tried: Option<(Position, &mut [(SettingKey, Resolved)])>,
+        (derived, released): (&mut Vec<(SettingKey, SettingValue)>, &mut Vec<SettingValue>),
         pose: &mut dyn FnMut(SettingKey, DryValue<'_>),
     ) {
-        let members = self
-            .sets
-            .get(set)
-            .map_or(&[][..], |state| &state.members[..]);
-        for &member in members {
+        let Some(state) = self.sets.get(set) else {
+            return;
+        };
+        if let Some((posed, tried)) = tried.as_mut() {
+            self.dry_derived(state, ctx, (*posed, tried), (&mut *derived, &mut *released));
+            for (member, value) in derived.iter() {
+                pose(*member, DryValue::Resolved(value));
+            }
+        }
+        for &member in &state.members {
             if let Some((posed, tried)) = tried.as_mut()
                 && let Some((_, after)) = tried.iter_mut().find(|(key, _)| *key == member)
             {
@@ -559,11 +573,98 @@ impl SettingsRegistry {
                 }
                 continue;
             }
+            if derived.iter().any(|(key, _)| *key == member) {
+                continue;
+            }
             let at_ctx = self.ctx_for(member, ctx);
             if let Some(resolved) = self.resolved_at(member, at_ctx)
                 && self.running_at(member, at_ctx) != Some(&resolved.value)
             {
                 pose(member, DryValue::Resolved(&resolved.value));
+            }
+        }
+    }
+
+    /// For a dry run, in the order of the dependencies (`derived_members`), each derived default
+    /// of `state` whose rule reads (`reads_settings`, a family included) a setting of `tried` in
+    /// force at `posed`, or a default already recomputed, its rule reading those values first
+    /// (`TriedLookup`):
+    /// - not itself tried: resolved again in `ctx` as the resolution resolves it (an `auto` at
+    ///   any position, the rule's bounds, the limit of the device), and kept in `derived` only
+    ///   when it differs from its resolved value, so that what reads it is not recomputed for
+    ///   nothing;
+    /// - tried as an `auto` in force at `posed`: its value tried computed again on the other
+    ///   values tried, in place in `tried`, with the limit of the device, as `resolve_tried`
+    ///   gives it.
+    ///
+    /// A member the setting tried reaches only through a derived default or a derived fact of
+    /// another set is not followed: its rule reads that default or fact at its running value.
+    ///
+    /// A rule is user code, and may panic: nothing tried has been taken yet, nothing is posed
+    /// in a reference, and the buffers the caller took out of the registry only lose their
+    /// room (the values in `released` are dropped by the unwinding); the registry stays as a
+    /// panic of a rule leaves it in any resolution. Nothing is allocated once `derived` has its
+    /// room.
+    fn dry_derived(
+        &self,
+        state: &crate::registry::SetState,
+        ctx: Ctx,
+        (posed, tried): (Position, &mut [(SettingKey, Resolved)]),
+        (derived, released): (&mut Vec<(SettingKey, SettingValue)>, &mut Vec<SettingValue>),
+    ) {
+        for &member in &state.derived_members {
+            let tried_at = tried.iter().position(|(key, _)| *key == member);
+            if let Some(at) = tried_at
+                && !tried.get(at).is_some_and(|(_, after)| {
+                    matches!(after.position, Position::Direct { auto: true, .. })
+                        && same_place(after.position, posed)
+                })
+            {
+                continue;
+            }
+            let Some(info) = self.info(member) else {
+                continue;
+            };
+            let moved = info.reads_settings.iter().any(|read| {
+                tried
+                    .iter()
+                    .any(|(key, after)| key == read && same_place(after.position, posed))
+                    || derived.iter().any(|(key, _)| key == read)
+            });
+            if !moved {
+                continue;
+            }
+            let at_ctx = self.ctx_for(member, ctx);
+            let lookup = TriedLookup {
+                registry: self,
+                ctx: at_ctx,
+                posed,
+                tried: &*tried,
+                derived: &derived[..],
+            };
+            match tried_at {
+                Some(at) => {
+                    let (value, _) = self.derive_through(member, &lookup, &mut *released);
+                    let (value, _) = match self.limit_of(member) {
+                        Some(limit) => crate::registry::clamp_to_limit(value, limit),
+                        None => (value, false),
+                    };
+                    if let Some((_, after)) = tried.get_mut(at) {
+                        let before = core::mem::replace(&mut after.value, value);
+                        release_into(before, released);
+                    }
+                }
+                None => {
+                    let again = self.resolve_through(member, at_ctx, &lookup, &mut *released);
+                    let unchanged = self
+                        .resolved_at(member, at_ctx)
+                        .is_some_and(|held| held.value == again.value);
+                    if unchanged {
+                        release_into(again.value, released);
+                    } else {
+                        derived.push((member, again.value));
+                    }
+                }
             }
         }
     }
@@ -637,12 +738,25 @@ impl SettingsRegistry {
         if !self.dry_in_force(set, posed, tried) {
             return Ok(());
         }
-        self.dry_values((set, ctx), Some((posed, &mut *tried)), &mut |key, value| {
-            if let Some(info) = self.info(key) {
-                let written = put_at(&mut *copy, info.field, info.key_slot, value.read(), leaving);
-                debug_assert!(written.is_ok(), "a resolved value fits its field");
-            }
-        });
+        // On copies this call makes and frees: the defaults recomputed in a buffer of its own.
+        let mut derived = Vec::new();
+        let mut released = Vec::new();
+        self.dry_values(
+            (set, ctx),
+            Some((posed, &mut *tried)),
+            (&mut derived, &mut released),
+            &mut |key, value| {
+                if let Some(info) = self.info(key) {
+                    let written =
+                        put_at(&mut *copy, info.field, info.key_slot, value.read(), leaving);
+                    debug_assert!(written.is_ok(), "a resolved value fits its field");
+                }
+            },
+        );
+        for (_, value) in derived {
+            release_into(value, leaving);
+        }
+        leaving.append(&mut released);
         let refused = check(&*copy).err();
         self.dry_verdict(set, (posed, tried), refused)
     }
@@ -964,10 +1078,23 @@ impl SettingsRegistry {
     ) -> Option<CombinationError> {
         let mut held = core::mem::take(&mut self.judging.held);
         held.clear();
+        let mut derived = core::mem::take(&mut self.judging.derived);
+        let mut released = core::mem::take(&mut self.leaving);
         let given = tried.as_mut().map(|(posed, tried)| (*posed, &mut **tried));
-        self.dry_values((set, ctx), given, &mut |key, value| {
-            held.push((key, value.held()));
-        });
+        self.dry_values(
+            (set, ctx),
+            given,
+            (&mut derived, &mut released),
+            &mut |key, value| {
+                held.push((key, value.held()));
+            },
+        );
+        // The defaults recomputed were copied into `held`: their buffer keeps its room.
+        for (_, value) in derived.drain(..) {
+            release_into(value, &mut released);
+        }
+        self.judging.derived = derived;
+        self.leaving = released;
         // Posed in the reference, the values posed first in the buffer: a value that does not
         // go in stays after them, never taken back.
         let mut posed_count = 0;
@@ -1123,22 +1250,26 @@ impl SettingsRegistry {
             message.push_str("; refused in ");
             message.push_str(&self.context_text(ctx));
         }
-        let (entry, path, file) = self.take_line(key, at_ctx, line, restore)?;
+        let (entry, path, layer, file) = self.take_line(key, at_ctx, line, restore)?;
         // A place only for a line of a file, the file it names.
         let at = if path.is_empty() {
             FilePosition::default()
         } else {
             entry.origin.place()
         };
-        self.judging.errors.push((
-            path,
-            FileError::of_entry(
-                codes::INVALID_COMBINATION,
-                at,
-                message.into_boxed_str(),
-                Some(key),
-            ),
-        ));
+        let refusal = FileError::of_entry(
+            codes::INVALID_COMBINATION,
+            at,
+            message.into_boxed_str(),
+            Some(key),
+        );
+        // A line of the file for all the projects that leaves is said on its row too, at a place
+        // kept: it goes again if the line comes back.
+        let all_projects_said = matches!(line, Line::AllProjects).then(|| {
+            self.all_projects_errors.push(refusal.clone());
+            self.all_projects_errors.len() - 1
+        });
+        self.judging.errors.push((path, layer, refusal));
         // In a series of values imposed, the line is kept: it comes back if the imposition itself
         // leaves.
         if self.judging.imposing {
@@ -1149,6 +1280,7 @@ impl SettingsRegistry {
                 entry,
                 file,
                 said: self.judging.errors.len() - 1,
+                all_projects_said,
             });
         } else if let EntryValue::Value(value) = entry.value {
             release_into(value, &mut self.leaving);
@@ -1276,11 +1408,23 @@ impl SettingsRegistry {
                 self.judging
                     .errors
                     .get(kept.said)
-                    .is_some_and(|(_, error)| error.key == Some(kept.key)),
+                    .is_some_and(|(_, _, error)| error.key == Some(kept.key)),
                 "the refusal of a line kept lies at its place"
             );
             if kept.said < self.judging.errors.len() {
                 self.judging.errors.remove(kept.said);
+            }
+            // A line of the file for all the projects that comes back is no longer refused on its
+            // row: the last kept first, so its place is still its own.
+            if let Some(at) = kept.all_projects_said
+                && at < self.all_projects_errors.len()
+            {
+                let removed = self.all_projects_errors.remove(at);
+                debug_assert_eq!(
+                    removed.key,
+                    Some(kept.key),
+                    "the refusal of a line of the file for all the projects lies at its place"
+                );
             }
             let everywhere = !kept.line.is_own();
             self.put_line(kept.key, kept.ctx, kept.line, kept.entry, kept.file);
@@ -1290,8 +1434,10 @@ impl SettingsRegistry {
                 self.mark(kept.key, kept.ctx);
             }
         }
+        // Values imposed are no line of a file: they count as the session.
         self.judging.errors.push((
             Box::default(),
+            FileLayer::Session,
             FileError::of_entry(
                 codes::INVALID_COMBINATION,
                 FilePosition::default(),
@@ -1487,6 +1633,10 @@ impl SettingsRegistry {
                 source: Source::Project,
                 ..
             } => (Line::Project, self.project.get(key)?.origin),
+            Position::Direct {
+                source: Source::AllProjects,
+                ..
+            } => (Line::AllProjects, self.all_projects.get(key)?.origin),
             Position::Profile { selector, .. } => {
                 let name = match self.info(selector)?.decl.selects? {
                     Selects::Group(_) => match self
@@ -1563,7 +1713,7 @@ impl SettingsRegistry {
         ctx: Ctx,
         line: Line,
         restore: bool,
-    ) -> Option<(SourceEntry, Box<str>, usize)> {
+    ) -> Option<(SourceEntry, Box<str>, FileLayer, usize)> {
         // The path of the file of a line, only when it comes from a file: a line a command posed
         // has none.
         let path_of =
@@ -1586,45 +1736,56 @@ impl SettingsRegistry {
                 } else {
                     Box::default()
                 };
-                (taken, path, 0)
+                (taken, path, FileLayer::Session, 0)
             }
             Line::SessionAimed => {
                 let taken = sorted_pose(&mut self.context_mut(ctx)?.session, key, None)?;
-                (taken, Box::default(), 0)
+                (taken, Box::default(), FileLayer::Session, 0)
             }
             Line::UserCommon => {
                 let taken = self.user.get_mut(key.index())?.take()?;
                 let path = path_of(&taken, self.user_origin.as_ref());
-                (taken, path, 0)
+                (taken, path, FileLayer::User, 0)
             }
             Line::UserOwn | Line::Scene => {
-                let own = &mut self.context_mut(ctx)?.own;
+                let context = self.context_mut(ctx)?;
+                let layer = context.name.own_layer();
+                let own = &mut context.own;
                 let taken = sorted_pose(&mut own.values, key, None)?;
                 let path = path_of(&taken, own.origin.as_ref());
-                (taken, path, 0)
+                (taken, path, layer, 0)
             }
             Line::Platform(at) => {
-                let snapshot = &mut self.platforms.get_mut(at)?.snapshot;
+                let platform = self.platforms.get_mut(at)?;
+                let layer = FileLayer::Platform(platform.name);
+                let snapshot = &mut platform.snapshot;
                 let taken = sorted_pose(&mut snapshot.values, key, None)?;
                 let path = path_of(&taken, snapshot.origin.as_ref());
-                (taken, path, 0)
+                (taken, path, layer, 0)
             }
             Line::Project => {
                 let taken = sorted_pose(&mut self.project.values, key, None)?;
                 let path = path_of(&taken, self.project.origin.as_ref());
-                (taken, path, 0)
+                (taken, path, FileLayer::Project, 0)
             }
-            // A value of a profile names the file of its profile.
+            Line::AllProjects => {
+                let taken = sorted_pose(&mut self.all_projects.values, key, None)?;
+                let path = path_of(&taken, self.all_projects.origin.as_ref());
+                (taken, path, FileLayer::AllProjects, 0)
+            }
+            // A value of a profile names the file of its profile, and its layer.
             Line::Profile(selector, name) => {
                 let profile = self.book.profile_mut(selector, name)?;
                 let taken = profile.take(key)?;
-                let path = profile.file_of(&taken);
+                let (path, layer) =
+                    crate::registry::profiles::profile_file(&profile.files, taken.file);
                 (
                     SourceEntry {
                         value: taken.value,
                         origin: taken.origin,
                     },
                     path,
+                    layer,
                     taken.file,
                 )
             }
@@ -1665,6 +1826,7 @@ impl SettingsRegistry {
                 .get_mut(at)
                 .and_then(|held| sorted_pose(&mut held.snapshot.values, key, Some(entry))),
             Line::Project => sorted_pose(&mut self.project.values, key, Some(entry)),
+            Line::AllProjects => sorted_pose(&mut self.all_projects.values, key, Some(entry)),
             Line::Profile(selector, name) => {
                 if let Some(profile) = self.book.profile_mut(selector, name) {
                     profile.put(
@@ -1725,7 +1887,7 @@ impl SettingsRegistry {
     /// Takes the refusals of the judgment that no answer took (a write, a clear, facts): each
     /// a note of the batch, with its file and its place.
     fn note_judged_refusals(&mut self, out: &mut VersionOut) {
-        for (path, error) in self.judging.errors.drain(..) {
+        for (path, _, error) in self.judging.errors.drain(..) {
             out.notes
                 .push(crate::registry::types::line_refusal_note(&path, &error));
         }
@@ -1741,6 +1903,7 @@ impl SettingsRegistry {
             keys_only,
         };
         match layer {
+            FileLayer::AllProjects => Some(common(Source::AllProjects, false)),
             FileLayer::Project => Some(common(Source::Project, false)),
             FileLayer::User => Some(common(Source::User, false)),
             FileLayer::Session => Some(common(Source::Session, true)),
@@ -1878,6 +2041,77 @@ impl SettingsRegistry {
         }
     }
 
+    /// What the other settings of the set of `key` do to it in `ctx`, `value` being its
+    /// effective value (REG-14, `docs/design/reglages.md`, amendment 45): the setting whose
+    /// value outweighs it, and those whose value it outweighs, by the rule its set declares
+    /// (`SettingSetDecl::outweighs`). Read on the reference of the set for `ctx`, what the
+    /// consumers read, `value` posed in a copy of the set only when it differs from the value
+    /// there (a dry run, a value that waits for a reload: the copy is then made whether the
+    /// setting takes part in a pair or not, the rule saying it only on the values). A pair the
+    /// declaration does not admit (two scopes, a setting per key) is set aside. A read of the
+    /// commands, never of a frame: nothing is allocated for a set without a rule or a setting
+    /// per key; with a rule and the value in place, no list when nothing is outweighed.
+    pub(crate) fn outweighing(
+        &self,
+        key: SettingKey,
+        ctx: Ctx,
+        value: &SettingValue,
+    ) -> Outweighing {
+        // The rule first: a set without one, almost every set, looks up nothing more.
+        let Some((info, state, rule)) = self
+            .info(key)
+            .filter(|info| info.key_slot.is_none())
+            .and_then(|info| {
+                let state = self.sets.get(info.set)?;
+                Some((info, state, state.decl.outweighs?))
+            })
+        else {
+            return Outweighing::default();
+        };
+        let Some(reference) = self.reference(info.set, ctx) else {
+            return Outweighing::default();
+        };
+        let posed;
+        let set = if reference.read(info.field) == *value {
+            reference
+        } else {
+            let mut copy = reference.clone_set();
+            if copy.write(info.field, value).is_err() {
+                return Outweighing::default();
+            }
+            posed = copy;
+            &*posed
+        };
+        // Each other field of the set, with its key.
+        let fields = state
+            .keys
+            .iter()
+            .enumerate()
+            .filter_map(|(at, other)| Some((FieldIndex(u16::try_from(at).ok()?), (*other)?)));
+        let admitted = |field: FieldIndex, by: FieldIndex| {
+            crate::decl::outweighs_admitted(state.decl, field, by)
+        };
+        let by = rule(set, info.field)
+            .filter(|&by| admitted(info.field, by))
+            .and_then(|field| {
+                let other = state.keys.get(field.index()).copied().flatten()?;
+                Some((other, set.read(field)))
+            });
+        Outweighing {
+            by,
+            over: fields
+                .filter(|&(field, _)| {
+                    // The declaration first, a comparison of two scopes: the rule, which reads
+                    // the set, only for a pair it admits.
+                    field != info.field
+                        && admitted(field, info.field)
+                        && rule(set, field) == Some(info.field)
+                })
+                .map(|(field, other)| (other, set.read(field)))
+                .collect(),
+        }
+    }
+
     /// The reference of `set` for `ctx`, to read: that of the context for a set with fields
     /// of its scope, the common one otherwise.
     fn reference(
@@ -1960,9 +2194,11 @@ impl SettingsRegistry {
     /// The same verdict as the write: admitted or refused alike, with the same code,
     /// `setting.invalid_combination`. The form of a refusal differs: the write answers the
     /// judgment of its series (`Refusal::Judged`, the lines that left), a dry run the error of
-    /// the check (`Refusal::InvalidCombination`), since nothing left. What it does not play
-    /// again, and the judgment of the series alone decides: another line that would leave in
-    /// place of the one written, and the derived defaults that read the setting written.
+    /// the check (`Refusal::InvalidCombination`), since nothing left. The derived defaults of
+    /// the set judged that read the setting written are resolved again on it, in the order of
+    /// the dependencies. What it does not play again, and the judgment of the series alone
+    /// decides: another line that would leave in place of the one written, and a derived default
+    /// of another set that reads the setting written.
     pub fn try_write(&self, request: &WriteRequest) -> Result<WriteOutcome, Refusal> {
         let (key, ctx, set) = self.admit_write(&request.target, &request.value, request.source)?;
         let mut value = request.value.clone();
@@ -2015,6 +2251,41 @@ impl SettingsRegistry {
         Some(copy)
     }
 
+    /// The settings `request` would remove an entry of, nothing removed, each with the address
+    /// its states are read back at: its own for a name; the common one, which reads every
+    /// context, for a prefix or every entry (`docs/design/reglages.md`, amendment 45). A
+    /// command's read, before the clear: never on the path of a frame.
+    pub(crate) fn cleared_keys(&self, request: &ClearRequest) -> Vec<(SettingKey, Address)> {
+        match &request.what {
+            ClearWhat::One(target) => self
+                .target_key(target)
+                .ok()
+                .filter(|&(key, address)| {
+                    self.address_ctx(key, address)
+                        .is_ok_and(|ctx| self.has_entry(key, ctx, request.source))
+                })
+                .into_iter()
+                .collect(),
+            ClearWhat::Prefix(_) | ClearWhat::All => self
+                .keys_reached(&request.what)
+                .filter(|&key| self.contexts_holding(key, request.source).next().is_some())
+                .map(|key| (key, Address::Common))
+                .collect(),
+        }
+    }
+
+    /// The settings a clear by a prefix, or of every entry, reaches; every setting for a name,
+    /// which its caller resolves on its own.
+    fn keys_reached<'a>(&'a self, what: &'a ClearWhat) -> impl Iterator<Item = SettingKey> + 'a {
+        let prefix = match what {
+            ClearWhat::Prefix(prefix) => Some(&**prefix),
+            ClearWhat::One(_) | ClearWhat::All => None,
+        };
+        (0..self.settings.len())
+            .filter_map(crate::registry::key_at)
+            .filter(move |key| prefix.is_none_or(|prefix| self.name(*key).starts_with(prefix)))
+    }
+
     /// The verdict of a clear, with nothing removed: the count of entries it would remove.
     /// The same admission as the clear itself.
     pub fn try_clear(&self, request: &ClearRequest) -> Result<ClearOutcome, Refusal> {
@@ -2025,13 +2296,8 @@ impl SettingsRegistry {
                 let ctx = self.address_ctx(key, address)?;
                 u32::from(self.has_entry(key, ctx, request.source))
             }
-            ClearWhat::Prefix(prefix) => (0..self.settings.len())
-                .filter_map(crate::registry::key_at)
-                .filter(|key| self.name(*key).starts_with(&**prefix))
-                .map(|key| self.entries_everywhere(key, request.source))
-                .sum(),
-            ClearWhat::All => (0..self.settings.len())
-                .filter_map(crate::registry::key_at)
+            ClearWhat::Prefix(_) | ClearWhat::All => self
+                .keys_reached(&request.what)
                 .map(|key| self.entries_everywhere(key, request.source))
                 .sum(),
         };
@@ -2301,7 +2567,7 @@ impl SettingsRegistry {
 
     /// The refusals of the judgment of a change, for its answer: none taken, nothing allocated,
     /// the list kept with its capacity.
-    fn take_judged_refusals(&mut self) -> Vec<(Box<str>, FileError)> {
+    fn take_judged_refusals(&mut self) -> crate::registry::build::RefusedLines {
         if self.judging.errors.is_empty() {
             Vec::new()
         } else {
@@ -2490,12 +2756,15 @@ impl SettingsRegistry {
 
     /// The entries of `key` in `source`, common and aimed at a context.
     fn entries_everywhere(&self, key: SettingKey, source: Source) -> u32 {
+        t3dd_base::noise::saturated_u32(self.contexts_holding(key, source).count())
+    }
+
+    /// The contexts, the common one first, where `source` holds an entry of `key`.
+    fn contexts_holding(&self, key: SettingKey, source: Source) -> impl Iterator<Item = Ctx> + '_ {
         let scope = self.info(key).map_or(Scope::Global, |info| info.decl.scope);
-        let count = core::iter::once(Ctx::Common)
+        core::iter::once(Ctx::Common)
             .chain(self.contexts_of_scope(scope))
-            .filter(|ctx| self.has_entry(key, *ctx, source))
-            .count();
-        t3dd_base::noise::saturated_u32(count)
+            .filter(move |ctx| self.has_entry(key, *ctx, source))
     }
 
     fn read(
@@ -2541,8 +2810,29 @@ impl SettingsRegistry {
     ) -> SwapOutcome {
         // Its content moves out; the box, with what is left (the list of its changes, its
         // kept entries), leaves to be freed off the frame.
-        let (layer, shape_changed, moved) =
-            (prepared.layer, prepared.shape_changed, prepared.moved);
+        let (layer, shape_changed, moved, whole_refused) = (
+            prepared.layer,
+            prepared.shape_changed,
+            prepared.moved,
+            prepared.whole_refused,
+        );
+        // The file for all the projects, on a host without that source (`Source::read_by`), is
+        // never swapped in, so that no reading makes it enter (`docs/design/reglages.md`,
+        // amendment 26, point 5). Nothing of it is posed; the refusal is its one error.
+        if layer == FileLayer::AllProjects && !Source::AllProjects.read_by(self.profile) {
+            out.released_prepared.push(prepared);
+            let errors = vec![FileError::at_start(
+                codes::ALL_PROJECTS_ABSENT,
+                codes::all_projects_absent_text(self.profile),
+            )];
+            return SwapOutcome {
+                changed: 0,
+                posed: 0,
+                read_errors: errors.len(),
+                errors,
+                refused: Vec::new(),
+            };
+        }
         let mut snapshot = core::mem::take(&mut prepared.snapshot);
         let mut errors = core::mem::take(&mut prepared.errors);
         let shape = prepared.shape.take();
@@ -2583,6 +2873,11 @@ impl SettingsRegistry {
         // when a file of platform or of profiles comes in.
         let mut reshape = shape_changed;
         let ctx = match layer {
+            FileLayer::AllProjects => {
+                let former = core::mem::replace(&mut self.all_projects, snapshot);
+                out.released_sources.push(former);
+                Ctx::Common
+            }
             FileLayer::Project => {
                 let former = core::mem::replace(&mut self.project, snapshot);
                 out.released_sources.push(former);
@@ -2736,6 +3031,12 @@ impl SettingsRegistry {
             }
             None => {}
         }
+        // The faults of the reading of the file for all the projects, before the refusals of the
+        // cap and of the judgment of this swap, which add to them on its row.
+        if layer == FileLayer::AllProjects {
+            self.all_projects_errors.clone_from(&errors);
+            self.all_projects_unreadable = whole_refused;
+        }
         // The cap went down: every list the registry holds is judged at it in this swap, before
         // the pass publishes, as a launch with the same files would. Each list refused falls to
         // the next source, resolved in this pass; its refusal goes with those of the swap, and
@@ -2743,7 +3044,7 @@ impl SettingsRegistry {
         let mut cap_refused = Vec::new();
         if rejudged {
             self.refuse_held_lists(self.own.max_list_items, &mut cap_refused, true);
-            for (path, error) in &cap_refused {
+            for (path, _, error) in &cap_refused {
                 out.notes
                     .push(crate::registry::types::line_refusal_note(path, error));
             }
@@ -2778,7 +3079,7 @@ impl SettingsRegistry {
         // may be another one, in the order of the files.
         let mut refused = self.take_judged_refusals();
         refused.append(&mut cap_refused);
-        refused.sort_by(|(a, first), (b, second)| {
+        refused.sort_by(|(a, _, first), (b, _, second)| {
             (a, first.at.line, first.at.column).cmp(&(b, second.at.line, second.at.column))
         });
         SwapOutcome {
@@ -2793,6 +3094,7 @@ impl SettingsRegistry {
     /// The entry `layer` holds for `key` now, before a swap replaces it.
     fn layer_entry(&self, layer: FileLayer, key: SettingKey) -> Option<&SourceEntry> {
         match layer {
+            FileLayer::AllProjects => self.all_projects.get(key),
             FileLayer::Project => self.project.get(key),
             FileLayer::Platform(name) => self
                 .platforms
@@ -2827,15 +3129,7 @@ impl SettingsRegistry {
         snapshot: &mut SourceSnapshot,
         errors: &mut Vec<FileError>,
     ) {
-        let source = match layer {
-            FileLayer::Project | FileLayer::EngineProfiles | FileLayer::ProjectProfiles => {
-                Source::Project
-            }
-            FileLayer::Platform(_) => Source::Platform,
-            FileLayer::User | FileLayer::UserProfile(_) => Source::User,
-            FileLayer::Scene(_) => Source::Scene,
-            FileLayer::Session => Source::Session,
-        };
+        let source = crate::file::source_of(layer);
         // The file of a world or of a user profile poses only the settings of its scope.
         let only = match layer {
             FileLayer::Scene(_) => Some((Scope::Track, codes::NOT_PER_TRACK)),
@@ -4290,14 +4584,17 @@ impl SettingsRegistry {
         // takes out.
         let before = self.judging.errors.len();
         if !errors.is_empty() {
-            let path = self
-                .context(ctx)
+            // The file and the layer of the context when it is there; otherwise no file, the
+            // session's layer: the refusals are kept all the same.
+            let context = self.context(ctx);
+            let path = context
                 .and_then(|context| context.own.origin.as_ref())
                 .map(|origin| origin.path.clone())
                 .unwrap_or_default();
+            let layer = context.map_or(FileLayer::Session, |context| context.name.own_layer());
             self.judging
                 .errors
-                .extend(errors.into_iter().map(|error| (path.clone(), error)));
+                .extend(errors.into_iter().map(|error| (path.clone(), layer, error)));
         }
         if let (Some(position), true, true) = (own, self.judging.on, own_lines) {
             self.judging.arriving = Some(Arriving {
@@ -4326,8 +4623,12 @@ impl SettingsRegistry {
                     self.context_text(at_ctx)
                 )
                 .into_boxed_str();
+                let layer = self
+                    .context(at_ctx)
+                    .map_or(FileLayer::Session, |context| context.name.own_layer());
                 self.judging.errors.push((
                     Box::default(),
+                    layer,
                     FileError::unplaced(codes::INVALID_COMBINATION, message),
                 ));
             }
@@ -4686,6 +4987,8 @@ enum Place {
     PlatformProfile,
     Project,
     ProjectProfile,
+    AllProjects,
+    AllProjectsProfile,
     DeclaredProfile,
     Default,
 }
@@ -4704,6 +5007,7 @@ fn place_of(position: Position) -> Place {
             (Source::Scene, _) => Place::Scene,
             (Source::Platform, _) => Place::Platform,
             (Source::Project, _) => Place::Project,
+            (Source::AllProjects, _) => Place::AllProjects,
             (Source::Declared, _) => Place::Default,
         },
         Position::Profile { source, .. } => match source {
@@ -4712,6 +5016,7 @@ fn place_of(position: Position) -> Place {
             Source::Scene => Place::SceneProfile,
             Source::Platform => Place::PlatformProfile,
             Source::Project => Place::ProjectProfile,
+            Source::AllProjects => Place::AllProjectsProfile,
             Source::Declared => Place::DeclaredProfile,
         },
         Position::Default { .. } => Place::Default,
@@ -4768,6 +5073,38 @@ enum DryValue<'v> {
     Resolved(&'v SettingValue),
     /// A value tried: in place, taken, then given back, never copied; on a copy, read.
     Tried(&'v mut SettingValue),
+}
+
+/// The settings the rule of a derived default reads in a dry run, in `ctx`: a setting tried in
+/// force at `posed` by its value tried, a default already recomputed by its new value, any other
+/// as the registry resolved it.
+struct TriedLookup<'r> {
+    registry: &'r SettingsRegistry,
+    ctx: Ctx,
+    posed: Position,
+    tried: &'r [(SettingKey, Resolved)],
+    derived: &'r [(SettingKey, SettingValue)],
+}
+
+impl SettingLookup for TriedLookup<'_> {
+    fn setting(&self, name: &str) -> Option<&SettingValue> {
+        let Lookup::Found { key, .. } = self.registry.decl_index().lookup(name) else {
+            return None;
+        };
+        if let Some((_, after)) = self
+            .tried
+            .iter()
+            .find(|(tried_key, after)| *tried_key == key && same_place(after.position, self.posed))
+        {
+            return Some(&after.value);
+        }
+        if let Some((_, value)) = self.derived.iter().find(|(held, _)| *held == key) {
+            return Some(value);
+        }
+        self.registry
+            .resolved_at(key, self.registry.ctx_for(key, self.ctx))
+            .map(|resolved| &resolved.value)
+    }
 }
 
 impl DryValue<'_> {
@@ -5167,6 +5504,8 @@ enum Line {
     Platform(usize),
     /// The entry of the file of the project.
     Project,
+    /// The entry of the file for all the projects.
+    AllProjects,
     /// The value of the profile of this selector, by its name (none for a free one).
     Profile(SettingKey, Option<t3dd_collections::NameId>),
 }
@@ -5202,8 +5541,10 @@ pub(crate) struct JudgeScratch {
     noted: t3dd_collections::FastSet<(usize, Ctx)>,
     /// The fields held in a reference for a check: the setting and the value it held.
     held: Vec<(SettingKey, SettingValue)>,
+    /// The derived defaults a dry run recomputes, before they are held (`dry_derived`).
+    derived: Vec<(SettingKey, SettingValue)>,
     /// The lines refused, each with the path of its file.
-    pub(crate) errors: Vec<(Box<str>, FileError)>,
+    pub(crate) errors: crate::registry::build::RefusedLines,
     /// The source whose lines arrive, if one does.
     arriving: Option<Arriving>,
     /// Whether only the lines of a context may leave: its birth.
@@ -5245,6 +5586,9 @@ struct Withdrawn {
     file: usize,
     /// Where its refusal lies in the refusals of the series.
     said: usize,
+    /// For a line of the file for all the projects, where its refusal lies on the row of that
+    /// file (`all_projects_errors`).
+    all_projects_said: Option<usize>,
 }
 
 impl JudgeScratch {
@@ -5511,5 +5855,42 @@ mod tests {
             ]
         );
         assert!(places.is_sorted(), "{places:?}");
+    }
+
+    /// Values a file would write together, `cx.top` lowered and `cx.half` given back to its
+    /// rule (`auto`), checked before the file is written: the `auto` tried is computed on the
+    /// other value tried (2, half of 4), and `cx.low`, which reads it, after it, in the order
+    /// of the dependencies; the check sees 2 under 4 and admits them (`docs/design/reglages.md`,
+    /// amendment 46). Fault posed: the `auto` tried computed on the running `cx.top` (10, half
+    /// of 20) → `cx.low` at 10, not under 4, refused.
+    #[cfg(feature = "author-files")]
+    #[test]
+    fn an_auto_tried_with_the_value_it_reads_is_computed_on_it() {
+        let mut start = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        if let Err(error) =
+            start.add_set(ModuleName("cx"), crate::test_support::ChainSettings::DECL)
+        {
+            panic!("the chain is declared: {error}");
+        }
+        let Ok((mut registry, _)) = start.freeze() else {
+            panic!("the registry freezes");
+        };
+        let named = |name: &str| match registry.decl_index().lookup(name) {
+            Lookup::Found { key, .. } => key,
+            _ => panic!("{name} is declared"),
+        };
+        let (top, half) = (named("cx.top"), named("cx.half"));
+        let posed = registry.posed_in(Source::Project, None);
+        let mut entries = vec![
+            (top, EntryValue::Value(SettingValue::Unsigned(4))),
+            (half, EntryValue::Auto),
+        ];
+        assert_eq!(registry.check_for_file(posed, &mut entries), Ok(()));
+        // The same with `cx.top` at 0: the chain is 0, not under 0, refused.
+        let mut entries = vec![
+            (top, EntryValue::Value(SettingValue::Unsigned(0))),
+            (half, EntryValue::Auto),
+        ];
+        assert!(registry.check_for_file(posed, &mut entries).is_err());
     }
 }

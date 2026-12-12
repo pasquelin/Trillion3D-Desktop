@@ -442,7 +442,7 @@ pub fn main_service(scheduler: &Scheduler, script: &Arc<ServiceScript>) -> Bound
         // S2: one write, one version, its buffers on the route.
         let write = locked(&script.writes).pop_front();
         if let Some((name, value)) = write
-            && let Some(mut version) = settings.write(name, value)
+            && let Ok(mut version) = settings.write(name, value)
         {
             locked(&script.versions).push(version.number());
             for delta in version.drain() {
@@ -498,8 +498,9 @@ pub struct ImageSeen {
     pub spans: Vec<(u64, u32)>,
     /// The buffers of settings it applied first.
     pub applied: u32,
-    /// The value of `trial.output.rate` in its copies, after it applied them.
-    pub rate_setting: t3dd_settings::SettingValue,
+    /// The value of `trial.output.rate` in its copies, after it applied them, when they hold
+    /// its set.
+    pub rate_setting: Option<t3dd_settings::SettingValue>,
 }
 
 impl ImageSeen {
@@ -550,7 +551,7 @@ pub fn image_graph(scheduler: &Scheduler, probe: &Arc<ImageProbe>) -> BoundGraph
             .iter()
             .map(|slot| (slot.first().0, slot.ticks()))
             .collect();
-        let rate_setting = settings::value_of(&image.copies, &settings::TRIAL_OUTPUT_SET);
+        let rate_setting = settings::value_of(&image.copies, settings::TrialOutput::RATE);
         locked(&probe.images).push(ImageSeen {
             image: image.image.0,
             spans,
@@ -655,9 +656,9 @@ impl OutputStage for TestStage {
     }
 
     fn image_done(&mut self, _: &ImageReport, copies: &PublishedCopies) {
-        if let t3dd_settings::SettingValue::Unsigned(hz) =
-            settings::value_of(copies, &settings::TRIAL_OUTPUT_SET)
-            && let Ok(hz) = u32::try_from(hz)
+        if let Some(hz) = settings::value_of(copies, settings::TrialOutput::RATE)
+            .as_ref()
+            .and_then(settings::as_u32)
             && hz > 0
         {
             self.rate = Rate::whole(hz);

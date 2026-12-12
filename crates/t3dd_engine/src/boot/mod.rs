@@ -41,9 +41,9 @@ use t3dd_settings::commands::{
 };
 use t3dd_settings::file::{FileLimits, SettingsFileError, UserFilePlace};
 use t3dd_settings::{
-    DeclIndex, DefaultContext, FactSet, FactValue, ParsedSettingsFile, RegistrySettings,
+    DeclIndex, DefaultContext, FactSet, FactValue, FileLayer, ParsedSettingsFile, RegistrySettings,
     SettingSetDecl, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry,
-    VersionOut, value_before_freeze,
+    Source, VersionOut, value_before_freeze,
 };
 use t3dd_tasks::{Scheduler, SchedulerHandle, TASK_SET};
 use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
@@ -95,7 +95,8 @@ pub struct HostLaunch {
 
 /// What a host that runs a conductor adds to its launch (amendment 28 point 2 (a)), filled by
 /// `EngineBuilder`: the modules present, in the order of the start, the directory of every
-/// module of the engine, the build mark, and the seed of the session when one is given.
+/// module of the engine, the build mark, the seed of the session when one is given, and the
+/// values the program offers its modules.
 pub(crate) struct ConductorLaunch {
     /// The modules present, in the order of the start.
     pub(crate) present: &'static [&'static PresentModule],
@@ -105,6 +106,9 @@ pub(crate) struct ConductorLaunch {
     pub(crate) mark: BuildMark,
     /// The seed of the session given by the program; none: `id.session_seed`, else the entropy.
     pub(crate) seed: Option<SessionSeed>,
+    /// The values the program offers the modules that take them, each under its name
+    /// (`EngineBuilder::host_offer`); none by default.
+    pub(crate) host_offers: Vec<(&'static str, Box<dyn core::any::Any + Send>)>,
 }
 
 impl ConductorLaunch {
@@ -346,6 +350,15 @@ impl Written<'_> {
             name,
         )
     }
+
+    /// The text the setting `name` takes from what is written so far, taken as it is: no copy
+    /// of its own; none when it is empty.
+    fn text(&self, name: &str) -> Option<Box<str>> {
+        match self.value(name) {
+            Some(SettingValue::Text(text)) if !text.is_empty() => Some(text),
+            _ => None,
+        }
+    }
 }
 
 /// The limits of a file of settings before the freeze, as the sources written so far set them
@@ -373,20 +386,42 @@ fn player_place(
     written: &Written<'_>,
     context: DefaultContext,
 ) -> Option<UserFilePlace> {
-    // The text the value holds, taken as it is: no copy of its own.
-    let text = |name| match written.value(name) {
-        Some(SettingValue::Text(text)) if !text.is_empty() => Some(text),
-        _ => None,
-    };
     if context.profile == HostProfile::ShippedGame {
-        let file = text("setting.user_file")?;
+        let file = written.text("setting.user_file")?;
         return StoragePath::new(StorageRoot::User, &file).map(UserFilePlace::at);
     }
     // Empty where the system gives no folder of configuration, or where an author says none:
     // no place.
-    let folder = text("setting.dev_user_dir")?;
+    let folder = written.text("setting.dev_user_dir")?;
     let identity = project.file_name()?.to_str()?;
     UserFilePlace::development(&folder, identity)
+}
+
+/// The place of the file for all the projects of the person: `setting.all_projects_file` under the
+/// root `user`, on a host that has that source (`Source::read_by`); none on any other host, or
+/// when the setting is empty (no such source: nothing read).
+fn all_projects_place(written: &Written<'_>, context: DefaultContext) -> Option<StoragePath> {
+    // A host that never reads the file says nothing of its setting.
+    if !Source::AllProjects.read_by(context.profile) {
+        return None;
+    }
+    // The text is the one the reader admitted: a place refused by the pattern of the setting
+    // never comes here (`--set` refuses the start with its argument, a line of a file of the
+    // session is refused at its place and the default holds, its file read).
+    let text = written.text("setting.all_projects_file")?;
+    t3dd_settings::commands::all_projects_file_of(context.profile, &text)
+}
+
+/// A refusal the start says of a file of settings.
+struct Refused {
+    /// The source its file feeds, when known.
+    layer: Option<FileLayer>,
+    /// Whether the whole file is refused, not one line of it.
+    whole: bool,
+    /// The file.
+    path: String,
+    /// Why.
+    why: String,
 }
 
 /// Applies `facts` to the registry, after its freeze: the derived defaults that read them
@@ -701,6 +736,7 @@ fn freeze(
         profile: launch.profile,
     };
     let mut files = FilesRead::default();
+    let all_projects;
     let place = {
         let reader = Reader {
             storage: &*storage,
@@ -712,6 +748,22 @@ fn freeze(
         reader.check_project(&project)?;
         reader.project_files(&mut files);
         reader.session_files(&launched.read.files, &mut files);
+        // The file for all the projects, on a host that has that source: its place comes from
+        // the session, so it is known once the files of the session are read; it is read under
+        // the same limits, and the freeze ranks it under the project (docs/design/reglages.md,
+        // amendment 26, point 5).
+        all_projects = all_projects_place(
+            &Written {
+                launched: &launched,
+                files: &files.parsed,
+                index: builder.decl_index(),
+                facts: &machine.facts,
+            },
+            context,
+        );
+        if let Some(path) = &all_projects {
+            reader.all_projects_file(path, &mut files);
+        }
         let written = Written {
             launched: &launched,
             files: &files.parsed,
@@ -742,6 +794,14 @@ fn freeze(
         }
         place
     };
+    // The files refused whole, by their layer and their path as read: what the journal says of
+    // their faults (a file refused, not a line).
+    let whole_refused: Vec<(FileLayer, Box<str>)> = files
+        .parsed
+        .iter()
+        .filter(|parsed| parsed.whole_refused)
+        .map(|parsed| (parsed.origin.layer, parsed.origin.path.clone()))
+        .collect();
     for parsed in files.parsed {
         builder.add_source_file(parsed);
     }
@@ -752,35 +812,67 @@ fn freeze(
         .map_err(|refused| error::freeze("settings", &refused))?;
     steps.push(BootStep::SettingsFrozen);
     let file_settings = resolved::<FileSettings>(&registry, FileSettings::DECL);
-    let mut refused_files: Vec<(String, String)> = files.unreadable;
-    for (path, refused) in &report.file_errors {
+    // Each refusal with the source of its file, when known, and whether the whole file is
+    // refused or one line of it.
+    let mut refused_files: Vec<Refused> = files
+        .unreadable
+        .into_iter()
+        .map(|(layer, path, why)| Refused {
+            layer,
+            whole: true,
+            path,
+            why,
+        })
+        .collect();
+    for (path, layer, refused) in &report.file_errors {
+        let whole = whole_refused
+            .iter()
+            .any(|(held, file)| held == layer && file == path);
+        let layer = Some(*layer);
         // Each fault on its own line: the error, then each further fault of its sort.
         let mut said = |at: t3dd_settings::FilePosition, message: &str| {
-            refused_files.push((
-                path.to_string(),
-                format!(
+            refused_files.push(Refused {
+                layer,
+                whole,
+                path: path.to_string(),
+                why: format!(
                     "{}: line {}, column {}: {message}",
                     refused.code, at.line, at.column
                 ),
-            ));
+            });
         };
         said(refused.at, &refused.message);
         refused.write_further(&mut said);
     }
-    if let Some((path, why)) = refused_files.first() {
-        if file_settings.strict_files {
-            return Err(error::file(path, why));
-        }
-        for (path, why) in &refused_files {
-            // The standard output belongs to the server: what the start says goes to the
-            // standard error, and to the journal, which an agent reads.
-            eprintln!("warning: {path}: {why}");
+    // A fault of the file for all the projects never stops a start, strict or not: the CI never
+    // reads it, and a file of the person must not keep any of its projects from opening
+    // (docs/design/reglages.md, amendment 26, point 4). Known by its layer, never by its text.
+    if file_settings.strict_files
+        && let Some(refused) = refused_files
+            .iter()
+            .find(|refused| refused.layer != Some(FileLayer::AllProjects))
+    {
+        return Err(error::file(&refused.path, &refused.why));
+    }
+    for refused in &refused_files {
+        // The standard output belongs to the server: what the start says goes to the standard
+        // error, and to the journal, which an agent reads.
+        eprintln!("warning: {}: {}", refused.path, refused.why);
+        if refused.whole {
             t3dd_journal::journal!(
                 warn,
                 "engine",
                 "a file of settings is refused, the host starts without it: {}: {}",
-                path.clone(),
-                why.clone()
+                refused.path.clone(),
+                refused.why.clone()
+            );
+        } else {
+            t3dd_journal::journal!(
+                warn,
+                "engine",
+                "a line of a file of settings is refused, the host starts without it: {}: {}",
+                refused.path.clone(),
+                refused.why.clone()
             );
         }
     }
@@ -1098,7 +1190,7 @@ fn common_start(
         modules
             .iter()
             .flat_map(ModuleHost::declarations)
-            .map(|(module, declared)| (module, declared.codes())),
+            .map(|(module, declared)| (module, declared.code_lists())),
     )?;
     builder.with_storage(storage_of(storage_roots(early, &commands_values)));
     // One origin per host: the registry reads its deadlines on the clock of the freeze.

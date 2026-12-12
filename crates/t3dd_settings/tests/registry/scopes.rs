@@ -10,7 +10,7 @@ use t3dd_settings::{
 
 use crate::sets::{ACCESS_SET, FRAME_SET, SHADOW_SET};
 use crate::{builder, file, freeze, key, prepared, registry_with, run, set, value, write};
-use t3dd_settings::test_support::{name_key, user_profile};
+use t3dd_settings::test_support::{name_key, registry_of_sets, user_profile};
 
 #[test]
 fn track_setting_differs_per_track() {
@@ -586,4 +586,50 @@ fn command_line_setting_of_the_build_says_build_time() {
     };
     assert!(matches!(refusal, Refusal::BuildTime), "{refusal:?}");
     assert_eq!(refusal.code(), Some(t3dd_settings::codes::BUILD_TIME));
+}
+
+/// A value per world and a floor common to every world: a rule `outweighs` across two scopes.
+#[derive(Clone, Debug, PartialEq, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+#[reflect(name = "spread.settings", version = 1, default)]
+#[settings(domain = "spread", group = none, outweighs = spread_outweighs)]
+pub struct SpreadSettings {
+    /// A value per world.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, scene, session", writer = player)]
+    pub wanted: u32,
+    /// The least value, common to every world.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 2, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub least: u32,
+}
+
+/// `spread.least` acts in place of a `spread.wanted` under it.
+fn spread_outweighs(
+    set: &dyn t3dd_settings::SettingSetValue,
+    field: t3dd_settings::FieldIndex,
+) -> Option<t3dd_settings::FieldIndex> {
+    let (wanted, least) = (SpreadSettings::WANTED.field, SpreadSettings::LEAST.field);
+    let whole = |field| set.read(field).as_unsigned();
+    (field == wanted && whole(wanted)? < whole(least)?).then_some(least)
+}
+
+/// A rule `outweighs` links settings of one scope only (`docs/design/reglages.md`,
+/// amendment 45): a floor common to every world over a value per world is refused when the
+/// set comes in, named by the setting outweighed. Fault seen failing: the set taken in.
+#[test]
+fn a_rule_of_outweighing_across_scopes_is_refused() {
+    let refused = registry_of_sets(
+        t3dd_base::HostKind::Game,
+        &[("spread", SpreadSettings::DECL)],
+        t3dd_settings::FactSet::new(),
+        None,
+    );
+    assert_eq!(
+        refused.err(),
+        Some(t3dd_settings::SettingsError::OutweighsAcrossScopes(
+            "spread.wanted"
+        ))
+    );
 }

@@ -1,4 +1,4 @@
-//! Resolution and provenance: six sources in a fixed order, the profiles chosen in each, the
+//! Resolution and provenance: seven sources in a fixed order, the profiles chosen in each, the
 //! platforms in the order the project writes, the limits of the device.
 
 use t3dd_base::HostProfile;
@@ -35,6 +35,7 @@ pub(crate) fn profile(
             .map(|(line, (setting, value))| entry(registry, setting, value.clone(), line))
             .collect(),
         at: position(0),
+        inline: None,
     }
 }
 
@@ -893,7 +894,7 @@ fn file_value_refused_by_its_set_check() {
     let refused: Vec<(&str, t3dd_base::ErrorCode, u32)> = report
         .file_errors
         .iter()
-        .map(|(path, error)| (&**path, error.code, error.at.line))
+        .map(|(path, _, error)| (&**path, error.code, error.at.line))
         .collect();
     assert_eq!(
         refused,
@@ -977,7 +978,7 @@ fn profile_value_refused_by_its_set_check() {
     else {
         panic!("the choice is refused: {replies:?}");
     };
-    let [(path, error)] = &refused[..] else {
+    let [(path, _, error)] = &refused[..] else {
         panic!("one line refused: {refused:?}");
     };
     // The line of a write is in no file.

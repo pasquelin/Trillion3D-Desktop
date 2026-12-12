@@ -17,7 +17,7 @@ use t3dd_settings::{
 
 use crate::sets::{FRAME_SET, LEVEL_SET, SHADOW_SET, THROTTLE_SET};
 use crate::{builder, entry, file, file_origin, freeze, key, names, position, under};
-use t3dd_settings::test_support::{interned, name_key, session_write};
+use t3dd_settings::test_support::{ChainSettings, interned, name_key, session_write};
 
 /// A stride an authority imposes on a world, under a cap: a set with a check that the value
 /// imposed passes each round.
@@ -150,11 +150,15 @@ fn settings_task_allocates_nothing_in_steady_state() {
                 0,
             )],
             at: position(0),
+            inline: None,
         })
         .collect();
     let mut second = builder(HostProfile::Development);
     if let Err(error) = second.add_set(ModuleName("stride"), StrideSettings::DECL) {
         panic!("the stride is declared: {error}");
+    }
+    if let Err(error) = second.add_set(ModuleName("cx"), ChainSettings::DECL) {
+        panic!("the chain is declared: {error}");
     }
     let stride = key(second.decl_index(), "stride.rate");
     for parsed in [project(1), platform(1.0), user(1.0), profiles] {
@@ -257,6 +261,17 @@ fn settings_task_allocates_nothing_in_steady_state() {
         };
         tried.dry_run = true;
         batch.push(step, SettingsEntry::Write(tried));
+        // A dry run of a setting two derived defaults of its set read, one through the other,
+        // judged in place: both recomputed on the value tried, in a buffer the judgment keeps.
+        let SettingsEntry::Write(mut tried) = session_write(
+            ChainSettings::TOP,
+            Address::Common,
+            SettingValue::Unsigned(4 + parity),
+        ) else {
+            panic!("a write");
+        };
+        tried.dry_run = true;
+        batch.push(step, SettingsEntry::Write(tried));
         // A switch of profile, a color space a project names, a clear by constant.
         let odd = usize::from(parity == 1);
         batch.push(
@@ -300,12 +315,13 @@ fn settings_task_allocates_nothing_in_steady_state() {
             assert_eq!(
                 (task.count_total, task.count_current),
                 (0, 0),
-                "round {step}: the task allocates and frees nothing for scalars, two dry runs, \
-                 clears, profiles, color spaces, files and a value imposed"
+                "round {step}: the task allocates and frees nothing for scalars, three dry runs \
+                 (one that recomputes derived defaults), clears, profiles, color spaces, files \
+                 and a value imposed"
             );
             assert_eq!(step_1c, 0, "round {step}: step 1c allocates nothing");
         }
-        assert_eq!(out.replies.len(), 11);
+        assert_eq!(out.replies.len(), 12);
         assert!(all_done(out), "{:?}", out.replies);
         // The profile chosen reached the main world: low gives two cascades, high three.
         let Some(shadow) = worlds[0].get(&SHADOW_SET) else {

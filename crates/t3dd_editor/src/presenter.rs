@@ -1,4 +1,4 @@
-//! What presents the images of the preview, through the engine's bridge to Metal
+//! What presents the images of the editor, through the engine's bridge to Metal
 //! (`t3dd_metal_bridge`): the device and its queue, opened once for every window ([`Gpu`]); and
 //! for each window ([`Presenter`]) its surface and its display link, the upload ring the composed
 //! image goes through, and its thread of presentation (`handoff.rs`), which holds the surface, the
@@ -57,7 +57,7 @@ const LAYER_FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
 
 /// Fixed (structure): the images in flight the display link keeps, the deeper of the two a link
 /// admits, so that a late image is never shown late by more than one period. Fixed, not a
-/// setting: the preview reads no setting of the presentation (the setting of the images in flight
+/// setting: the editor reads no setting of the presentation (the setting of the images in flight
 /// is the engine's presentation's, chosen while it runs, presentation.md §3.12), and its images,
 /// composed on the processor, do not hold in one period at the size of a large screen.
 const LINK_LATENCY_FRAMES: u8 = 2;
@@ -65,7 +65,7 @@ const LINK_LATENCY_FRAMES: u8 = 2;
 /// Fixed (structure): the updates of the screen in a row with nothing to present after which the
 /// display link of a window pauses (its delegate, on the main thread, wakes the loop at each
 /// update): two, so that an image asked within a period of the last never waits for the link to
-/// start again. At rest, nothing wakes. Fixed, not a setting: it is how the preview rests, not a
+/// start again. At rest, nothing wakes. Fixed, not a setting: it is how the editor rests, not a
 /// behaviour of the engine a project chooses, and a value of one would pause the link between two
 /// images of a window that is live.
 const REST_UPDATES: u64 = 2;
@@ -209,10 +209,10 @@ const READBACK_RINGS: usize = 1;
 const CLOSE_STEP: Duration = Duration::from_millis(1);
 
 /// Fixed (count): the reserves of presentation each surface brings to the background reservoir
-/// of its queue, the fewest the bridge takes: the preview presents from its own pools.
+/// of its queue, the fewest the bridge takes: the editor presents from its own pools.
 const PRESENT_RESERVES: NonZeroU32 = NonZeroU32::MIN;
 
-/// The reservoirs of command pools of the bridge: the smallest; the preview makes its own pools.
+/// The reservoirs of command pools of the bridge: the smallest; the editor makes its own pools.
 /// The bound of the pools of the queue counts every pool that may live on it at once, so that no
 /// path of Metal refuses one: the growth of the reservoirs, (spare + background) × growth factor;
 /// the reserves of presentation of every window that presents at once; and the pools each of
@@ -765,7 +765,7 @@ impl Gpu {
     }
 }
 
-/// The adapter the preview opens: one at the floor of the engine that drives a screen, the
+/// The adapter the editor opens: one at the floor of the engine that drives a screen, the
 /// integrated one last.
 pub(crate) fn choose_adapter() -> Result<AdapterInfo, String> {
     adapters()
@@ -1545,7 +1545,7 @@ impl WindowScreen {
 }
 
 /// Lets go the images `surface` holds, acquired and not presented, and gives how many: the one
-/// place the preview does it, after an image put off by a busy queue (editeur.md, amendment 5,
+/// place the editor does it, after an image put off by a busy queue (editeur.md, amendment 5,
 /// point 4), through the bridge's `BridgeSurface::let_go_held` (gpu.md, amendment 37). The image
 /// of the newest update, the updates waiting and the generation of the surface are kept.
 ///

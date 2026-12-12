@@ -25,7 +25,7 @@ use crate::commands::forms::{
     Cleared, NamesArgs, SaveArgs, SetArgs, UserArgs, UserCreateArgs, UserCreated, UserSaved,
     Written,
 };
-use crate::commands::observe::states_of;
+use crate::commands::observe::{Aim, Said, states_of, written_said};
 use crate::commands::service::{SettingsService, replayed};
 use crate::commands::session::{
     clear, internal, session_keys, try_write, warnings_of, write, written,
@@ -90,7 +90,7 @@ pub(crate) fn user_set(
             Ok::<_, CommandError>(outcome)
         })
         .map_err(|_| no_service())??;
-    for code in warnings_of(&outcome) {
+    for code in warnings_of(&outcome, &result.state) {
         ctx.site().warn(code);
     }
     Ok(Prepared::Answered(match outcome.status {
@@ -107,10 +107,11 @@ pub(crate) fn user_clear(
 ) -> Result<Prepared, CommandError> {
     let call = ctx.site().invocation();
     let dry_run = ctx.site().dry_run();
-    *result = ctx
+    let said;
+    (*result, said) = ctx
         .with_module_state::<SettingsService, _>(|service| {
             if dry_run {
-                return Ok(Cleared {
+                let cleared = Cleared {
                     removed: crate::commands::session::clear_count(
                         service.registry(),
                         args,
@@ -118,11 +119,15 @@ pub(crate) fn user_clear(
                     )?,
                     states: Vec::new(),
                     refused: Vec::new(),
-                });
+                };
+                return Ok((cleared, Said::default()));
             }
             clear(service, call, args, Source::User)
         })
         .map_err(|_| no_service())??;
+    for code in said.codes() {
+        ctx.site().warn(code);
+    }
     Ok(Prepared::Answered(if result.removed == 0 {
         Applied::Unchanged
     } else {
@@ -236,15 +241,22 @@ pub(crate) fn save_to_user(
                 requests.push((name, request));
             }
             if dry_run {
-                return Ok(changes);
+                return Ok((changes, Said::default()));
             }
             let mut saved = 0_u32;
+            let mut posed = Vec::with_capacity(requests.len());
+            // The settings whose lines a judgment refused: nothing more said of them.
+            let mut refused_keys: std::collections::HashSet<crate::index::SettingKey> =
+                std::collections::HashSet::new();
             for (name, request) in requests {
                 match service.apply_call(call, SettingsEntry::Write(request)) {
                     ReplyOutcome::Written(Ok(outcome)) => {
                         if outcome.status == WriteStatus::Done {
                             saved += 1;
                         }
+                        posed.push(outcome.key);
+                        refused_keys
+                            .extend(outcome.refused.iter().filter_map(|(_, _, error)| error.key));
                         service.note_refused(&outcome.refused);
                     }
                     ReplyOutcome::Written(Err(refusal)) => {
@@ -260,13 +272,36 @@ pub(crate) fn save_to_user(
                     if let ReplyOutcome::Cleared(Ok(cleared)) =
                         service.apply_call(call, SettingsEntry::Clear(request))
                     {
+                        refused_keys
+                            .extend(cleared.refused.iter().filter_map(|(_, _, error)| error.key));
                         service.note_refused(&cleared.refused);
                     }
                 }
             }
-            Ok(saved)
+            // What the values saved say once the session gave them up, as any write
+            // (`docs/design/reglages.md`, amendment 45): masked when the session keeps them.
+            // Judged on the common row alone, no state of another row built.
+            let registry = service.registry();
+            let mut texts = ValueTexts::new(registry.decl_index());
+            let aim = Aim::Direct(crate::Position::direct(Source::User, false));
+            let said = posed
+                .into_iter()
+                .filter(|key| !refused_keys.contains(key))
+                .fold(Said::default(), |said, key| {
+                    said.and(written_said(
+                        registry,
+                        &mut texts,
+                        (key, Address::Common),
+                        aim,
+                    ))
+                });
+            Ok((saved, said))
         })
         .map_err(|_| no_service())??;
+    let (saved, said) = saved;
+    for code in said.codes() {
+        ctx.site().warn(code);
+    }
     Ok(Prepared::Answered(if saved == 0 {
         Applied::Unchanged
     } else {

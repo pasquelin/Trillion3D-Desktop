@@ -8,7 +8,7 @@
 //! off — and, first, the modules that require it — never the engine. Without a panic, a call
 //! costs a call.
 
-use core::sync::atomic::{AtomicBool, Ordering, fence};
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -23,14 +23,15 @@ use t3dd_tasks::{JobSpawner, JobTraits, OwnedReport, TaskOpener, TaskOwner};
 
 use super::board::{HostCounts, ModuleBoard};
 use super::history::{ChangeCause, ModuleChange, RecordedState};
-use super::prepare_job::{Launching, Outcome, PrepareJob};
+use super::prepare_job::{Launching, Outcome, PrepareJob, missing_need};
 use super::recipe::{GraphRecipe, RecipeId};
 use super::switch_outcomes::{Direction, OutcomeHead, SwitchDecision, SwitchRequest};
 use super::switch_queue::{PlaceUse, Taken};
 use super::switch_rules::{Act, Answered, BlockedBy, HostEvent, Start};
 use super::waiting::{Waiting, sweep};
-use super::{ModuleHost, Phase, SetOwner, SupplierOffer, step_failed};
+use super::{ModuleHost, Phase, SetOwner, SupplierOffer, TakenPlace, step_failed};
 use crate::codes;
+use crate::commands::Ends;
 use crate::commands::{ChangeSaid, name_head};
 use crate::contract::ServiceContext;
 use crate::declarations::ModuleDeclarations;
@@ -192,8 +193,7 @@ pub(super) fn caught<R>(call: impl FnOnce() -> R) -> Option<R> {
 /// (`module.status`, `drop_panicked`) and said in the journal (`module.drop_panicked`); without
 /// a panic, a call.
 pub(super) fn drop_caught<T>(counts: &HostCounts, module: ModuleName, value: T) {
-    if caught(move || drop(value)).is_none() {
-        counts.drop_panicked.fetch_add(1, Ordering::Relaxed);
+    if panicked_as_dropped(counts, value) {
         t3dd_journal::journal!(
             error,
             "module",
@@ -201,6 +201,27 @@ pub(super) fn drop_caught<T>(counts: &HostCounts, module: ModuleName, value: T) 
             module.0
         );
     }
+}
+
+/// Drops a value the program of the host offered its modules (`ModuleHost::host_offer`),
+/// caught: a panic is counted and said, the host going on.
+pub(super) fn drop_host_offer<T>(counts: &HostCounts, value: T) {
+    if panicked_as_dropped(counts, value) {
+        t3dd_journal::journal!(
+            error,
+            "module",
+            "module.drop_panicked: a value the program of the host offered its modules panicked as the host dropped it (panicked: yes): the panic is caught, the host goes on"
+        );
+    }
+}
+
+/// Drops `value`, caught: whether it panicked, the panic counted in `counts`.
+fn panicked_as_dropped<T>(counts: &HostCounts, value: T) -> bool {
+    let panicked = caught(move || drop(value)).is_none();
+    if panicked {
+        counts.drop_panicked.fetch_add(1, Ordering::Relaxed);
+    }
+    panicked
 }
 
 /// Empties the places of the offers of the module `module`, each dropped caught, a panic counted
@@ -554,6 +575,7 @@ impl ModuleHost {
         let mut graph_waits = false;
         let mut module_waits = false;
         let mut module_waits_missed = false;
+        let mut needs_met = false;
         if let Some(service) = settings.as_deref_mut() {
             let ranks = service.take_changed_sets();
             if !ranks.is_empty() {
@@ -563,6 +585,9 @@ impl ModuleHost {
             }
             (generation_moved, facts_moved) =
                 self.reads.moved(service.registry().facts_generation());
+            if generation_moved && self.any_needs {
+                needs_met = self.ask_needs_met(service.registry().facts());
+            }
             // The values that wait for a new graph of steps (`graph_reload`), with those of the
             // lots that came without the host.
             let waits_missed = take_flag(&self.board.counts.graph_waits_missed);
@@ -593,7 +618,7 @@ impl ModuleHost {
         if look_due {
             self.wait_due = None;
         }
-        let had_work = had_work || look_due || graph_waits;
+        let had_work = had_work || look_due || graph_waits || needs_met;
         // The core is told the facts moved, before the modules and whether a module reads one.
         if generation_moved
             && let (Some(sink), Some(service)) = (&mut self.sink, settings.as_deref())
@@ -684,6 +709,37 @@ impl ModuleHost {
         }
         self.renew_nearest_due();
         report
+    }
+
+    /// Asks again the preparation of each module asked on that waits blocked for a fact it
+    /// needs, once `facts` gives every fact it needs: its flag of service raised, as a thread of
+    /// its own asks it. Whether one was. At a change of the facts only, when a module present
+    /// needs one: a walk of the modules present.
+    fn ask_needs_met(&self, facts: &FactSet) -> bool {
+        let mut asked = false;
+        for place in 0..self.modules.len() {
+            asked |= self.ask_if_need_met(place, facts);
+        }
+        asked
+    }
+
+    /// Raises the flag of service of the module at `place` when it waits blocked for a fact it
+    /// needs, asked on, and `facts` gives every fact it needs. Whether it was raised.
+    fn ask_if_need_met(&self, place: usize, facts: &FactSet) -> bool {
+        let Some(module) = self.modules.get(place) else {
+            return false;
+        };
+        if !module.blocked_on_need
+            || !matches!(module.phase, Phase::Blocked(_))
+            || !self.rules.asked(place)
+            || missing_need(module.present, facts).is_some()
+        {
+            return false;
+        }
+        self.board.entries.get(place).is_some_and(|entry| {
+            entry.raise_service();
+            true
+        })
     }
 
     /// Each module running whose due passed at `now` has its due cleared, then its flag of
@@ -1315,6 +1371,10 @@ impl ModuleHost {
         self.refuse_deposited();
         // Every due fell with its life: the nearest is made again.
         self.renew_nearest_due();
+        // The capabilities in force once every module is off: those of the kind of host.
+        self.publish_capabilities();
+        // The values the program offered drop with the stop, caught, their takers all stopped.
+        self.drop_host_offers();
         core::mem::take(&mut self.left_by_acts)
     }
 
@@ -1578,6 +1638,7 @@ impl ModuleHost {
             Err(_) if let Some(blocked) = blocked => {
                 drop_caught(&self.board.counts, name, offered);
                 // Its life stays: its handles, its outbox and its threads live on.
+                module.blocked_on_need = module.present.needs.contains(&blocked.capability);
                 module.phase = Phase::Blocked(blocked.keep);
                 module.was_blocked = true;
                 // What it misses is written before its state says blocked; the reason is kept
@@ -1616,6 +1677,12 @@ impl ModuleHost {
                 );
                 if let Some(commands) = &self.commands {
                     crate::commands::say_blocked(commands, place, blocked.head);
+                }
+                // Blocked on a fact, then looked at again on the facts of now: one that came
+                // during its preparation, or earlier in this pass, moved no generation the host
+                // still has to see, and would wake it never.
+                if facts.is_some_and(|facts| self.ask_if_need_met(place, facts)) {
+                    self.board.wake();
                 }
                 Ok(true)
             }
@@ -1783,6 +1850,7 @@ impl ModuleHost {
             let _ = self.modules[place].record.clear_left_over(ctx.world);
         }
         self.end_life(place, facts);
+        self.gate_says(self.modules[place].present.name, false);
         // Switched off in the registry of the settings by the end of this pass.
         self.settings_owed = true;
         self.want_another_set();
@@ -1792,6 +1860,26 @@ impl ModuleHost {
             code: self.heads.panicked,
         };
         self.record_change(place, RecordedState::Off, ChangeCause::Failure, said)
+    }
+
+    /// Raises or lowers the flag the gate of the commands reads for the module `name`, when the
+    /// registry of the commands is attached: one atomic store, at an installation or a stop
+    /// only. Raised once its installation put its state in the world, lowered once its stop
+    /// and the removal of what it left took that state out: a command never passes the gate
+    /// before the state it reads exists, nor after it is gone. The capabilities in force follow
+    /// (`publish_capabilities`): what the module gives comes and goes with it.
+    pub(super) fn gate_says(&self, name: ModuleName, on: bool) {
+        // Switched on, what it gives is in force before its commands pass; switched off, its
+        // commands stop before what it gave goes.
+        if on {
+            self.publish_capabilities();
+        }
+        if let Some(commands) = &self.commands {
+            commands.set_module_on(name.0, on);
+        }
+        if !on {
+            self.publish_capabilities();
+        }
     }
 
     /// A failure took modules out of the set wanted: the generation wanted rises, and node S3
@@ -1878,6 +1966,8 @@ impl ModuleHost {
         if let Some(service) = settings.as_deref_mut() {
             service.registry_mut().set_module_on(name, true);
         }
+        // Its state is in the world: its commands pass the gate from now on, with what it gives.
+        self.gate_says(name, true);
         let cause = self.rules.cause_of_change(place);
         let said = self.record_change(place, RecordedState::On, cause, ChangeSaid::default());
         let facts = facts_of(settings.as_deref());
@@ -2029,6 +2119,9 @@ impl ModuleHost {
         if let Some(service) = settings {
             service.registry_mut().set_module_on(name, false);
         }
+        // Its state is out of the world: its commands stop at the gate from now on, and what
+        // it gave goes with it.
+        self.gate_says(name, false);
         say_left_over(name, left);
         if let Some(commands) = &self.commands {
             crate::commands::say_left_over(commands, place, name, left);
@@ -2119,7 +2212,7 @@ impl ModuleHost {
     /// living life of the module that makes it offered it.
     fn offers_to_take(&self, place: usize) -> Vec<OfferToTake> {
         let module = &self.modules[place];
-        module
+        let of_modules = module
             .declarations
             .taken()
             .iter()
@@ -2128,8 +2221,23 @@ impl ModuleHost {
                 from,
                 name,
                 place: self.offer_place(offer).cloned(),
-            })
-            .collect()
+            });
+        // The values of the host, each in the place the launch gave it; none for a value the
+        // program did not give.
+        let of_host = module
+            .declarations
+            .taken_from_host()
+            .iter()
+            .map(|&name| OfferToTake {
+                from: crate::prepare::OFFERED_BY_HOST,
+                name,
+                place: self
+                    .host_offers
+                    .iter()
+                    .find(|(offered, _)| *offered == name)
+                    .map(|(_, place)| Arc::clone(place)),
+            });
+        of_modules.chain(of_host).collect()
     }
 
     /// The place of the offer `offer` — the module that makes it, and its rank among the offers
@@ -2286,7 +2394,11 @@ impl ModuleHost {
             .ok()
             .and_then(|at| self.taken.get_mut(at))
         {
-            *slot = (taken.place.count, taken.request);
+            *slot = TakenPlace {
+                count: taken.place.count,
+                request: taken.request,
+                source: taken.source,
+            };
         }
         Some(taken)
     }
@@ -2323,7 +2435,12 @@ impl ModuleHost {
         }
         for &module in &self.effects.changed {
             if let Some(entry) = self.board.entries.get(module) {
-                entry.publish(self.rules.published(module));
+                let published = self.rules.published(module);
+                entry.publish(published);
+                // A module starting or blocked is not off at the gate: it says so.
+                if let Some(commands) = &self.commands {
+                    entry.tell_gate(commands, published);
+                }
             }
         }
         let failed_starts = self.effects.failed_starts.len();
@@ -2340,14 +2457,16 @@ impl ModuleHost {
                 && matches!(self.modules[failed.module].phase, Phase::Off);
             if recorded {
                 let said = self.record_unstarted(failed.module, (failed.cause, failed.code));
-                self.say_change(&said, crate::commands::change_invocation(&said.change));
+                let invocation = crate::commands::change_invocation(&said.change);
+                self.say_change(&said, (invocation, Ends::Nothing));
             }
         }
         let carried = said.and_then(|said| self.answer_carrying(&said));
         if carried.is_none()
             && let Some(said) = &said
         {
-            self.say_change(said, crate::commands::change_invocation(&said.change));
+            let invocation = crate::commands::change_invocation(&said.change);
+            self.say_change(said, (invocation, Ends::Nothing));
         }
         let answers = self.effects.answers.len();
         for at in 0..answers {
@@ -2357,7 +2476,8 @@ impl ModuleHost {
             self.write_answer(answered);
             match (carried, said) {
                 (Some(carrier), Some(said)) if carrier == at => {
-                    self.say_change(&said, answered.invocation);
+                    let ends = self.ends_of(answered.place);
+                    self.say_change(&said, (answered.invocation, ends));
                 }
                 _ => self.say_answer(answered, said.as_ref()),
             }
@@ -2399,27 +2519,35 @@ impl ModuleHost {
 
     /// The module the request at `place` names, by its place in the order of the start.
     fn module_of(&self, place: u32) -> u32 {
+        self.taken_at(place).map_or(u32::MAX, |taken| {
+            SwitchRequest::of_word(taken.request).module
+        })
+    }
+
+    /// What the host took of the request at `place`, `None` past the reserve.
+    fn taken_at(&self, place: u32) -> Option<&TakenPlace> {
         usize::try_from(place)
             .ok()
             .and_then(|at| self.taken.get(at))
-            .map_or(u32::MAX, |&(_, request)| {
-                SwitchRequest::of_word(request).module
-            })
+    }
+
+    /// What the events of the answer of the request at `place` say of its end: the request of
+    /// its invocation, from its source, its turn of replay included.
+    fn ends_of(&self, place: u32) -> Ends {
+        let source = self.taken_at(place).map_or(0, |taken| taken.source);
+        Ends::Request(t3dd_command::SourceId::from_word(source))
     }
 
     /// Writes the outcome of `answered` in its place, then its copy in the ring of the
     /// outcomes, then marks the place answered by a sequentially consistent exchange — the
-    /// place given back when the wait of its command ended already —, then passes a fence,
-    /// so that a wait that counted itself before sees the place answered, or the event that
-    /// follows sees the wait counted.
+    /// place given back when the wait of its command ended already. The event that follows
+    /// passes the fence of its emission (`Registry::emit_after_outcome`), so that a wait that
+    /// counted itself before sees the place answered, or that event sees the wait counted.
     fn write_answer(&mut self, answered: Answered) {
         let Some(switches) = &self.board.switches else {
             return;
         };
-        let count = usize::try_from(answered.place)
-            .ok()
-            .and_then(|at| self.taken.get(at))
-            .map_or(0, |&(count, _)| count);
+        let count = self.taken_at(answered.place).map_or(0, |taken| taken.count);
         let used = PlaceUse {
             rank: answered.place,
             count,
@@ -2434,7 +2562,6 @@ impl ModuleHost {
         self.ring
             .copy(answered.invocation, held, named, self.modules.len());
         switches.answer(used);
-        fence(Ordering::SeqCst);
     }
 
     /// Says `answered` by the event of its end: `module.started` or `module.stopped` for a
@@ -2448,19 +2575,19 @@ impl ModuleHost {
         };
         let name = hosted.present.name;
         let head = answered.head;
+        let invocation = answered.invocation;
+        let ends = self.ends_of(answered.place);
         match (head.kind.sense(), head.decision) {
             (Direction::On, SwitchDecision::Failed) => crate::commands::say_start_failed(
                 commands,
-                place,
-                name,
-                answered.invocation,
+                (place, name),
+                (invocation, ends),
                 (head.code, head.capability),
             ),
             (Direction::Off, SwitchDecision::Failed) => crate::commands::say_stop_cancelled(
                 commands,
-                place,
-                name,
-                answered.invocation,
+                (place, name),
+                (invocation, ends),
                 head.code,
             ),
             (sense, SwitchDecision::Done | SwitchDecision::Unchanged) => {
@@ -2487,13 +2614,14 @@ impl ModuleHost {
                     unchanged: head.unchanged,
                     code: 0,
                 };
-                crate::commands::say_change(commands, name, &change, answered.invocation, said);
+                crate::commands::say_change(commands, name, &change, (invocation, ends), said);
             }
         }
     }
 
-    /// Says the change `said` with `invocation`: `module.started` or `module.stopped`.
-    fn say_change(&self, said: &Said, invocation: u64) {
+    /// Says the change `said` with `invocation`, for what `ends` says: `module.started` or
+    /// `module.stopped`.
+    fn say_change(&self, said: &Said, invocation: (u64, Ends)) {
         let place = usize::try_from(said.change.place).unwrap_or(usize::MAX);
         if let (Some(commands), Some(module)) = (&self.commands, self.modules.get(place)) {
             crate::commands::say_change(
@@ -2512,9 +2640,8 @@ impl ModuleHost {
         if let (Some(commands), Some(module)) = (&self.commands, self.modules.get(place)) {
             crate::commands::say_start_failed(
                 commands,
-                place,
-                module.present.name,
-                invocation,
+                (place, module.present.name),
+                (invocation, Ends::Nothing),
                 heads,
             );
         }
@@ -2605,12 +2732,23 @@ impl ModuleHost {
         }
         self.refuse_deposited();
         for place in (0..self.modules.len()).rev() {
+            // What it placed in the world stays there: the gate keeps its flag up, its
+            // commands reading that state.
             self.drop_phase(place);
             let module = &mut self.modules[place];
             drop_offers(&self.board.counts, module.present.name, &mut module.offered);
             // The value the module kept for the host drops with it, after what its life made.
             self.outcomes.drop_kept_at(place);
             self.tell(HostEvent::ModuleDropped(place), None, None, None);
+        }
+        // The values the program offered drop with the host, caught, after every module.
+        self.drop_host_offers();
+    }
+
+    /// Drops the values the program of the host offered its modules, each caught.
+    fn drop_host_offers(&mut self) {
+        for (_, place) in core::mem::take(&mut self.host_offers) {
+            drop_host_offer(&self.board.counts, place);
         }
     }
 }

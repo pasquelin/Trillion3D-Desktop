@@ -280,7 +280,7 @@ fn invalid_combination_names_settings() {
         panic!("refused: {replies:?}");
     };
     assert_eq!(refusal.code(), Some(codes::INVALID_COMBINATION));
-    let [(path, error)] = refused.as_slice() else {
+    let [(path, _, error)] = refused.as_slice() else {
         panic!("the line written, refused: {refused:?}");
     };
     assert!(path.is_empty(), "a line of no file: {path}");
@@ -776,6 +776,7 @@ fn former_values_leave_to_be_freed_off_the_frame() {
                 at: crate::position(0),
             }],
             at: crate::position(0),
+            inline: None,
         }];
         let mut swapped = prepare_source(&held, profiles);
         compiler.compile(&mut swapped, registry.registry_settings());

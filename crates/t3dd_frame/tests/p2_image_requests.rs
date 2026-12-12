@@ -25,10 +25,10 @@ use t3dd_base::{NameKey, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::conductor::{FrameSettings, LotKind, MAIN_OUTPUT, OutputId};
 use t3dd_frame::test_support::OnDemandStage;
 use t3dd_frame::track::TrackState;
+use t3dd_settings::test_support::name_key;
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, Scheduler};
 
 use asleep::put_to_sleep;
-use l2_common::settings::key;
 use l2_common::{
     Probe, Rig, STEP_120, TestStage, graph_of, hold_while, idle_service, image, locked, within,
     within_alone,
@@ -101,7 +101,7 @@ fn on_demand(rig: &mut Rig, name: &str) -> (OutputId, Arc<Drawings>, Arc<AtomicU
 fn on_demand_of(rig: &mut Rig, name: &str, graph: BoundGraph) -> (OutputId, Arc<AtomicU64>) {
     let stage = OnDemandStage::new();
     let calls = stage.calls();
-    let (output, _) = rig.add_output(key(name), Box::new(stage), graph);
+    let (output, _) = rig.add_output(name_key(name), Box::new(stage), graph);
     (output, calls)
 }
 
@@ -564,7 +564,7 @@ fn a_request_raised_before_the_rest_keeps_the_conductor_from_sleeping() {
         );
         if let Err(error) = rig.conductor.add_output_stage(
             &rig.scheduler,
-            key("relay"),
+            name_key("relay"),
             Box::new(relay),
             drawing_graph(&rig.scheduler, &unused),
         ) {

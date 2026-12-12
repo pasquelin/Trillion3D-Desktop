@@ -26,10 +26,11 @@ use t3dd_frame::conductor::{
 use t3dd_frame::publish::{ChannelDecls, PublishChannel};
 use t3dd_frame::service::ServiceContext;
 use t3dd_frame::settings::OutputBoardSettings;
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{PublishTarget, PublishedCopies};
 use t3dd_tasks::{AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, Scheduler};
 
-use crate::l2_common::settings::{TrialSettings, key};
+use crate::l2_common::settings::TrialSettings;
 use crate::l2_common::{
     MS, Rig, config, graph_of, idle_service, image, images_made, locked, lot, main_graph, spec,
     wakes, within, within_alone, world,
@@ -228,7 +229,7 @@ fn rest_stage(rig: &mut Rig, name: &str, hz: u64, start: Nanos) -> (OutputId, Ar
         dated: None,
         told: Arc::clone(&told),
     };
-    let (output, _) = rig.add_output(key(name), Box::new(stage), graph);
+    let (output, _) = rig.add_output(name_key(name), Box::new(stage), graph);
     (output, told)
 }
 
@@ -839,10 +840,8 @@ fn resting_stage_told_once_and_woken_by_each_news() {
         play(&mut rig, start, 120, 21..40);
         assert_eq!(told.rests().last(), Some(&true));
         // An input for its image.
-        let Some(mut version) = settings.write("trial.output.rate", 120) else {
-            panic!("a version");
-        };
-        let Some(delta) = version.take_delta(PublishTarget::Output(key("main"))) else {
+        let mut version = settings.written("trial.output.rate", 120);
+        let Some(delta) = version.take_delta(PublishTarget::Output(name_key("main"))) else {
             panic!("the buffer of the stage");
         };
         if let Some(input) = rig.conductor.image_input(stage) {
@@ -1020,7 +1019,7 @@ fn continuous_stage_draws_each_due_image_at_rest() {
         let told = Arc::new(Told::new());
         let graph = drawing_graph(&rig.scheduler, &told);
         let (stage, _) = rig.add_output(
-            key("main"),
+            name_key("main"),
             Box::new(Untimed {
                 period: 1_000_000_000 / 120,
                 next: start.0,
@@ -1055,7 +1054,7 @@ fn untimed_stage_draws_a_dated_request_at_once_then_rests_without_a_wake() {
         let told = Arc::new(Told::new());
         let graph = drawing_graph(&rig.scheduler, &told);
         let (stage, _) = rig.add_output(
-            key("main"),
+            name_key("main"),
             Box::new(Untimed {
                 period: 1_000_000_000 / 120,
                 next: start.0,

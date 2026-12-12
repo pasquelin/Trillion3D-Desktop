@@ -23,7 +23,9 @@ use t3dd_command::{CallRequest, Envelope, Status};
 use t3dd_engine::settings::boundary::BOUNDARY_READER;
 use t3dd_engine::settings::build::BUILD_SETS;
 use t3dd_engine::settings::command::COMMAND_SETS;
-use t3dd_engine::settings::command::{CommandPlaySettings, CommandSettings, JobSettings};
+use t3dd_engine::settings::command::{
+    CommandPlaySettings, CommandSettings, EventSettings, JobSettings,
+};
 use t3dd_engine::settings::foundation::FOUNDATION_SETS;
 use t3dd_engine::settings::foundation::{JournalSettings, LOT_BUDGET_US_UNTIL_RATE};
 use t3dd_engine::settings::memory::{MEMORY_SETS, MemoryPressureSettings};
@@ -34,7 +36,7 @@ use t3dd_settings::commands::{DEV_USER_FOLDER, FileSettings};
 use t3dd_settings::file::{PLAYER_FILE_NAME, stamp_of_today};
 use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, SettingsEntry};
 
-use self::calls::{call, json};
+use self::calls::{call, call_request, json};
 use self::common::{
     Project, RecordAtRest, RestCounts, RestLook, Served, a_record_wakes_the_loop_at_rest, alone,
     counts_at_rest, look_for, started, text, wait_for, wait_for_line,
@@ -566,6 +568,62 @@ fn a_host_without_frames_lifts_a_written_idle_to_the_floor() {
         service.iter().all(|requested| requested == lifted),
         "{service:?}"
     );
+}
+
+/// A class of service written below its floor is lifted to it: the answer says so and names
+/// the floor and its value (`setting.masked`, REG-14, `reglages.md` amendment 45); a class at
+/// or above the floor answers without warning; a floor written above the class set says that
+/// it outweighs it (`setting.outweighs`). The floor is written by the project, so that the
+/// test reads the same on every system.
+#[test]
+fn a_class_written_below_its_floor_names_the_floor() {
+    let _alone = alone();
+    let project = Project::new(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_class_floor\" = \"economy\"\n",
+    ));
+    let mut host = project.launch(&[], &[]);
+    let mut write = |name: &str, value: &str| {
+        let written = call(
+            &mut host,
+            "setting.project.set",
+            &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+        );
+        assert_eq!(written.status, Status::Done, "{:?}", written.error);
+        let answer = json(&host, &written);
+        let warned = |code: &str| {
+            answer["warnings"]
+                .as_array()
+                .is_some_and(|warnings| warnings.iter().any(|warning| warning == code))
+        };
+        let state = &answer["result"]["states"][0];
+        let over: Vec<String> = state["outweighs"]
+            .as_array()
+            .map(|over| {
+                over.iter()
+                    .filter_map(|text| text.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        (
+            (warned("setting.masked"), warned("setting.outweighs")),
+            state["outweighed_by"].as_str().map(String::from),
+            over,
+        )
+    };
+    let (warned, by, over) = write("task.service_class", "idle");
+    assert_eq!(warned, (true, false), "idle under the floor is said masked");
+    assert_eq!(
+        by.as_deref(),
+        Some(r#"task.service_class_floor: "economy""#)
+    );
+    assert!(over.is_empty(), "{over:?}");
+    let (warned, by, over) = write("task.service_class", "standard");
+    assert_eq!(warned, (false, false), "standard is above the floor");
+    assert_eq!((by, over.len()), (None, 0));
+    let (warned, by, over) = write("task.service_class_floor", "prompt");
+    assert_eq!(warned, (false, true), "the floor lifts the class set");
+    assert_eq!(by, None);
+    assert_eq!(over, [r#"task.service_class: "standard""#]);
 }
 
 #[test]
@@ -1895,5 +1953,102 @@ fn journal_ring_rule_reads_its_declared_settings() {
     assert_eq!(
         defaults.rings_derived_cap_bytes,
         t3dd_journal::rules::DEFAULT_RINGS_DERIVED_CAP_BYTES
+    );
+}
+
+/// The set `event.*` the registry resolves with `values` in the file of the project.
+fn events_with(values: &str) -> EventSettings {
+    let project = Project::new(Some(&format!(
+        "format = \"t3dd.settings.v1\"\n[values]\n{values}\n"
+    )));
+    let host = project.launch(&[], &[]);
+    current::<EventSettings>(&host, EventSettings::DECL)
+}
+
+/// `event.max_source_subscriptions` derives from `event.max_subscriptions` divided by
+/// `event.source_subscriptions_divisor` (4, a quarter), at least one: a project that lowers the places of a topic alone is admitted, its bound per connection
+/// following; a bound per connection written above the places of a topic is refused, the set
+/// left at values that hold the rule (docs/design/commandes.md, amendment 79 point 7). Fault
+/// posed: a fixed default of 16 → `event.max_subscriptions = 8` alone refused, back to 64.
+#[test]
+fn the_bound_of_a_connection_follows_the_places_of_a_topic() {
+    let _alone = alone();
+    let defaults = events_with("");
+    assert_eq!(
+        (
+            defaults.max_subscriptions,
+            defaults.max_source_subscriptions
+        ),
+        (64, 16)
+    );
+    let lowered = events_with("\"event.max_subscriptions\" = 8");
+    assert_eq!(
+        (lowered.max_subscriptions, lowered.max_source_subscriptions),
+        (8, 2)
+    );
+    // The divisor is a setting too: at 2, half of 8 places for one connection.
+    let halved =
+        events_with("\"event.max_subscriptions\" = 8\n\"event.source_subscriptions_divisor\" = 2");
+    assert_eq!(
+        (
+            halved.source_subscriptions_divisor,
+            halved.max_source_subscriptions
+        ),
+        (2, 4)
+    );
+    let one = events_with("\"event.max_subscriptions\" = 1");
+    assert_eq!(
+        (one.max_subscriptions, one.max_source_subscriptions),
+        (1, 1)
+    );
+    let above =
+        events_with("\"event.max_subscriptions\" = 8\n\"event.max_source_subscriptions\" = 9");
+    assert_ne!(above.max_source_subscriptions, 9, "{above:?}");
+    assert!(
+        above.max_source_subscriptions <= above.max_subscriptions,
+        "{above:?}"
+    );
+}
+
+/// The places of a topic lowered alone, written by the command of the file of the project and by
+/// a dry run, are admitted: the check of `event.*` sees the bound per connection its rule gives on
+/// the value tried (2), not the one in force (16, of 64). A bound per connection written above
+/// them is refused, the line and its message naming both settings (docs/design/commandes.md,
+/// amendment 79 point 7). Fault posed: a dry run that checks the running derived default →
+/// `event.max_subscriptions = 8` refused, `setting.invalid_combination`.
+#[test]
+fn the_places_of_a_topic_lowered_alone_are_written() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&[], &[]);
+    let lower = r#"{"name":"event.max_subscriptions","value":"8"}"#;
+    // Its source is the project alone: tried by a dry run of the command of its file.
+    let tried = call_request(
+        &mut host,
+        CallRequest::json("setting.project.set", lower).dry_run(),
+    );
+    assert_eq!(tried.status, Status::Done, "{:?}", tried.error);
+    let written = call(&mut host, "setting.project.set", lower);
+    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    let above = call(
+        &mut host,
+        "setting.project.set",
+        r#"{"name":"event.max_source_subscriptions","value":"9"}"#,
+    );
+    let said = json(&host, &above).to_string();
+    assert_ne!(above.status, Status::Done, "{said}");
+    assert!(
+        said.contains("setting.invalid_combination")
+            && said.contains("event.max_source_subscriptions")
+            && said.contains("event.max_subscriptions"),
+        "{said}"
+    );
+    // The next launch reads the file: 8 places, 2 per connection.
+    drop(host);
+    let next = project.launch(&[], &[]);
+    let read = current::<EventSettings>(&next, EventSettings::DECL);
+    assert_eq!(
+        (read.max_subscriptions, read.max_source_subscriptions),
+        (8, 2)
     );
 }

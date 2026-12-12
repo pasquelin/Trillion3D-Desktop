@@ -104,7 +104,9 @@ impl ProfileCompiler {
                     }
                 }
             }
-            FileLayer::User
+            // Values and choices only: no shape (`docs/design/reglages.md`, amendment 26).
+            FileLayer::AllProjects
+            | FileLayer::User
             | FileLayer::UserProfile(_)
             | FileLayer::Scene(_)
             | FileLayer::Session => {

@@ -158,7 +158,7 @@ impl ModuleDefinition for WindowModule {
         for set in SETTING_SETS {
             declared.settings(set);
         }
-        declared.error_codes(codes::LIST.codes);
+        declared.error_codes(&codes::LIST);
         declared.resources(&WINDOW_RESOURCES);
         declared.commands(&commands::SET);
         for fact in FACTS {
@@ -1093,6 +1093,67 @@ mod tests {
         switch(&host, "window", false, 3)?;
         assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
         assert!(!client.shared.link.awaits_display());
+        let Some(asker) = asker else {
+            return Err("the door is published".into());
+        };
+        asker.ask();
+        assert!(main.join().unwrap_or(false));
+        host.stop_all(&mut ctx, ChangeCause::HostStop);
+        scheduler.stop();
+        Ok(())
+    }
+
+    /// The module asked on without a display waits blocked: its commands are refused at the gate
+    /// by `module.blocked`, with what it misses, never by a gate that would say it off, nor
+    /// passed to a state the module has not made.
+    #[test]
+    fn a_window_without_a_display_says_blocked_at_the_gate() -> Outcome {
+        let (mut host, given, asker, scheduler, commands) =
+            prepared_listening(&P_WINDOW_BARE, true, true)?;
+        let mut world = test_world(types_of(&host))?;
+        let mut ctx = ServiceContext {
+            track: TEST_TRACK,
+            world: &mut world,
+            output: None,
+        };
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::On));
+        let Some(run) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() else {
+            return Err("a loop was given".into());
+        };
+        let main = std::thread::spawn(move || run.run(&NoEnd).is_ok());
+        let client = ctx.world.resource::<WindowState>()?.client.clone();
+        assert!(until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || {
+            client.shared.link.displays_seen() == crate::client::DisplaysSeen::None
+        }));
+        switch(&host, "window", false, 1)?;
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
+        switch(&host, "window", true, 2)?;
+        assert!(serve_until(
+            &mut host,
+            &mut ctx,
+            "window",
+            ModuleState::Blocked {
+                capability: super::DISPLAY_CAPABILITY
+            }
+        ));
+        let status = t3dd_command::test_support::answered_now(
+            &commands,
+            &mut t3dd_command::test_support::local_person(false),
+            t3dd_command::CallRequest::json("window.status", "{}"),
+        )?;
+        assert_eq!(
+            status.error_code(),
+            Some(t3dd_module::codes::BLOCKED),
+            "{status:?}"
+        );
+        let said = status
+            .error
+            .as_ref()
+            .map(|error| error.0.to_string())
+            .unwrap_or_default();
+        assert!(said.contains(super::DISPLAY_CAPABILITY), "{said}");
+        switch(&host, "window", false, 3)?;
+        assert!(serve_until(&mut host, &mut ctx, "window", ModuleState::Off));
         let Some(asker) = asker else {
             return Err("the door is published".into());
         };
