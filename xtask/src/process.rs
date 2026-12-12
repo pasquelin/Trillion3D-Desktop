@@ -92,6 +92,10 @@ const END_MARK_HEAD: &[u8] = b"\0t3dd-seen-ended-";
 /// Fixed (format): what closes the mark of the end of a command, after its number.
 const END_MARK_TAIL: &[u8] = b"\0";
 
+/// Fixed (format): how many hexadecimal digits write the number of the mark, between its head
+/// and its tail: 128 bits, four bits a digit.
+const END_MARK_DIGITS: usize = 32;
+
 /// A mark of the end of a command no program writes: its head, a number of 128 bits drawn for
 /// this run by the hashing of the standard library, whose keys are random, and its tail. Far
 /// shorter than the least write a pipe keeps whole on a POSIX system (`PIPE_BUF`, 512 bytes at
@@ -99,7 +103,8 @@ const END_MARK_TAIL: &[u8] = b"\0";
 fn end_mark() -> Vec<u8> {
     let draw = || RandomState::new().hash_one(std::process::id());
     let mut mark = END_MARK_HEAD.to_vec();
-    mark.extend_from_slice(format!("{:016x}{:016x}", draw(), draw()).as_bytes());
+    let half = END_MARK_DIGITS / 2;
+    mark.extend_from_slice(format!("{:0half$x}{:0half$x}", draw(), draw()).as_bytes());
     mark.extend_from_slice(END_MARK_TAIL);
     mark
 }
@@ -282,7 +287,7 @@ impl<'c> StreamReader<'c> {
         // it read before does.
         self.written.store(true, Ordering::SeqCst);
         // Read before the write, which waits while the pipe is full: the bound of the mark
-        // counts that wait too.
+        // counts that wait too, without cutting it, since nothing interrupts `write_all`.
         let at = Instant::now();
         let written = self
             .marker
@@ -996,6 +1001,7 @@ mod tests {
             !written.starts_with(given)
         } else {
             !given.starts_with(&written)
+                || given.len() - written.len() > END_MARK_DIGITS
                 || !given[written.len()..]
                     .chars()
                     .all(|digit| digit.is_ascii_hexdigit())

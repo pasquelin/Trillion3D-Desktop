@@ -1164,8 +1164,9 @@ mod shell_tests {
     const RUN_DEFECT_WAIT: Duration = Duration::from_secs(60);
 
     /// Fixed (structure): the bound of the mark in the test of a program left running: a few
-    /// seconds, far below the bound of the run, so that a mark missed shows as a run that ends
-    /// with its warning, not as a run held to the bound.
+    /// seconds, far below the bound of the run, so that a mark missed ends the run before that
+    /// bound rather than holding it there. The test does not check the mark, which a loaded
+    /// machine may make it miss.
     const LEFT_RUNNING_MARK_WAIT: Duration = Duration::from_secs(5);
 
     /// A program the bench leaves running, which holds its error stream, does not hold the run:

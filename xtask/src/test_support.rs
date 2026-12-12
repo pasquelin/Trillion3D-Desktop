@@ -202,9 +202,9 @@ impl StopsWhenDropped {
             .filter(|number| !number.is_empty())
     }
 
-    /// Waits, at most `longest`, until the process it names is gone, then disarms: `Ok` once
-    /// gone, or when no number was written, then kept armed: a number written later still names
-    /// a process the test started; the number still running otherwise, kept armed.
+    /// Waits, at most `longest`, until the process it names is gone: `Ok` once the process is
+    /// gone (disarmed) or when no number was written (kept armed: a number written later still
+    /// names a process of the test); the number still running otherwise, kept armed.
     pub fn waits_gone(&mut self, longest: std::time::Duration) -> std::result::Result<(), String> {
         match self.number() {
             Some(number) if !waits_for_end(&number, longest) => Err(number),
