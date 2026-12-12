@@ -216,8 +216,9 @@ pub struct PaneSplit {
     shares: [f64; EDGES],
     /// The handles of the two boundaries.
     sashes: [Sash; EDGES],
-    /// The boundary whose handle the pointer holds, while it does.
-    held: Option<SplitEdge>,
+    /// Whether the boundary of each handle moved since the press that took it: a release with
+    /// no move writes no share.
+    dragged: [bool; EDGES],
     /// What it was last drawn as.
     drawn: Option<Drawn>,
 }
@@ -237,7 +238,7 @@ impl PaneSplit {
             layout,
             shares: [share; EDGES],
             sashes: [Sash::default(); EDGES],
-            held: None,
+            dragged: [false; EDGES],
             drawn: None,
         }
     }
@@ -251,7 +252,6 @@ impl PaneSplit {
                 *sash = Sash::default();
             }
         }
-        self.held = self.held.filter(|held| layout.has(*held));
     }
 
     /// Puts the boundary `edge` at `share` of its room (a command, an undo).
@@ -363,9 +363,10 @@ impl PaneSplit {
             };
             let spec = Self::spec(edge, look, rect);
             let boundary = (edge.along(rect).0 + self.first(edge, look, rect)) as f64;
+            let held_before = self.sashes[edge.index()].holds();
             let intent = self.sashes[edge.index()].event(event, look, (hit, &spec), boundary);
-            if matches!(event, Event::Down(..)) && hit != Rect::default() {
-                self.held = Some(edge);
+            if !held_before && self.sashes[edge.index()].holds() {
+                self.dragged[edge.index()] = false;
             }
             let (Intent::Changed(moved) | Intent::Committed(moved)) = intent else {
                 continue;
@@ -380,10 +381,17 @@ impl PaneSplit {
                     return SplitIntent::None;
                 };
                 self.shares[edge.index()] = share;
+                self.dragged[edge.index()] = true;
                 return SplitIntent::Changed(edge, share);
             }
-            self.held = self.held.filter(|held| *held != edge);
-            // Let go or stepped: the share where it lands, or the one kept with no room.
+            let released = held_before && !self.sashes[edge.index()].holds();
+            if released && !std::mem::take(&mut self.dragged[edge.index()]) {
+                // Pressed and let go without a move: the boundary drawn, held to the least side
+                // of a pane, is not the share kept, which nothing changed.
+                return SplitIntent::None;
+            }
+            // Let go after a move, or stepped: the share where it lands, or the one kept with no
+            // room.
             let share = Self::share_at(edge, look, rect, at).unwrap_or(self.shares[edge.index()]);
             self.shares[edge.index()] = share;
             return SplitIntent::Committed(edge, share);
@@ -394,7 +402,12 @@ impl PaneSplit {
     /// What the pointer looks like at `point`: over a gutter, the bar that moves it.
     pub fn cursor_at(&self, point: (f32, f32), look: &Look, rect: Rect) -> Option<Cursor> {
         // While a handle is held, its bar, wherever the pointer is.
-        if let Some(edge) = self.held {
+        if let Some((_, edge)) = self
+            .sashes
+            .iter()
+            .zip(SplitEdge::BOTH)
+            .find(|(sash, _)| sash.holds())
+        {
             return Some(Sash::cursor(&Self::spec(edge, look, rect)));
         }
         let laid = self.lay(look, rect);
@@ -632,12 +645,24 @@ mod tests {
             SplitIntent::None,
             "less than a pixel"
         );
-        let squeezed = Rect::new(0, 0, look.gutter, 400);
         assert_eq!(
-            split.event(Event::Up((x, y), NONE), &look, squeezed),
-            SplitIntent::Committed(SplitEdge::Across, 0.5),
-            "no room: the share kept"
+            split.event(Event::Move((x + 50.0, y), NONE), &look, rect),
+            SplitIntent::Changed(SplitEdge::Across, 0.55)
         );
+        split.focus(Some(SplitEdge::Across));
+        split.event(Event::Key(Key::Right, NONE), &look, rect);
+        assert_eq!(
+            split.cursor_at(far, &look, rect),
+            Some(crate::widgets::Cursor::ColumnResize),
+            "an arrow during the drag keeps the bar"
+        );
+        split.focus(None);
+        let squeezed = Rect::new(0, 0, look.gutter, 400);
+        let kept = match split.event(Event::Up((x, y), NONE), &look, squeezed) {
+            SplitIntent::Committed(SplitEdge::Across, share) => share,
+            other => panic!("{other:?}: no room, the share kept"),
+        };
+        assert!(kept > 0.5, "{kept}");
         assert_eq!(split.cursor_at(far, &look, rect), None, "let go");
         split.event(Event::Down((x, y), NONE), &look, rect);
         split.set_layout(PaneLayout::Stacked);
@@ -648,6 +673,40 @@ mod tests {
             "the handle let go with its boundary"
         );
         assert_eq!(split.cursor_at(far, &look, rect), None);
+    }
+
+    /// A press and a release on a gutter, with no move, write no share: the boundary drawn at the
+    /// least side of a pane is not the share kept. A real move does.
+    #[test]
+    fn a_press_and_a_release_with_no_move_write_no_share() {
+        let look = look(1.0);
+        let rect = Rect::new(0, 0, 1000 + look.gutter, 400);
+        let mut split = PaneSplit::new(PaneLayout::SideBySide, 0.0);
+        let gutter = split.lay(&look, rect).gutters()[0].1;
+        let (x, y) = (gutter.x as f32, 100.0);
+        split.event(Event::Down((x, y), NONE), &look, rect);
+        assert_eq!(
+            split.event(Event::Up((x, y), NONE), &look, rect),
+            SplitIntent::None
+        );
+        split.event(Event::Down((x, y), NONE), &look, rect);
+        assert_eq!(
+            split.event(Event::FocusLost, &look, rect),
+            SplitIntent::None,
+            "the focus lost"
+        );
+        let narrow = Rect::new(0, 0, 100 + look.gutter, 400);
+        assert_eq!(
+            split.lay(&look, narrow).panes()[0].w,
+            0,
+            "the share kept at zero"
+        );
+        split.event(Event::Down((x, y), NONE), &look, rect);
+        split.event(Event::Move((x + 100.0, y), NONE), &look, rect);
+        assert_eq!(
+            split.event(Event::Up((x + 100.0, y), NONE), &look, rect),
+            SplitIntent::Committed(SplitEdge::Across, 0.24)
+        );
     }
 
     /// A split already drawn, unchanged, is not stale; its layout, a share, the focus of a handle

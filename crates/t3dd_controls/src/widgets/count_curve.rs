@@ -51,6 +51,9 @@ pub struct CountCurve {
     held: usize,
     /// The values read so far, each one a change to draw.
     read: u64,
+    /// The rows of the last columns of the line, as many as it is thick: the ring the line is
+    /// thickened across through. Grows only for a thicker line than any before.
+    spans: Vec<(i64, i64)>,
     /// What it was last drawn as.
     drawn: Option<Drawn>,
 }
@@ -64,6 +67,7 @@ impl CountCurve {
             next: 0,
             held: 0,
             read: 0,
+            spans: Vec::new(),
             drawn: None,
         }
     }
@@ -154,6 +158,15 @@ impl CountCurve {
             let zero = row_of(0.0, (rect, line), range).round() as i64;
             canvas.fill(rect.x, zero, rect.w, look.edge, look.border);
         }
+        let mut spans = std::mem::take(&mut self.spans);
+        spans.clear();
+        spans.resize(line.max(1) as usize, (0, 0));
+        let mut thick = Thick {
+            spans: &mut spans,
+            line: line.max(1),
+            first: None,
+            last: 0,
+        };
         let mut column: Option<Column> = None;
         let mut before_point: Option<(f64, f64)> = None;
         let first_slot = self.values.len() - self.held;
@@ -166,14 +179,16 @@ impl CountCurve {
                 if let Some(open) = column.as_mut().filter(|open| open.x == x) {
                     open.rows = (open.rows.0.min(rows.0), open.rows.1.max(rows.1));
                 } else if let Some(done) = column.replace(Column { x, rows }) {
-                    draw_column(canvas, look, done, line);
+                    thick.push(canvas, look, done);
                 }
             });
             before_point = Some(point);
         }
         if let Some(open) = column {
-            draw_column(canvas, look, open, line);
+            thick.push(canvas, look, open);
         }
+        thick.finish(canvas, look);
+        self.spans = spans;
         canvas.restore(before);
     }
 }
@@ -219,18 +234,67 @@ fn walk_segment(from: (f64, f64), to: (f64, f64), mut column: impl FnMut(i64, (f
     }
 }
 
-/// Draws a column of the curve: the rows it spans, thickened by the line down and across (the
-/// line's columns centred on it, cut to the box by the clip).
-fn draw_column(canvas: &mut Canvas, look: &Look, column: Column, line: i64) {
-    let top = column.rows.0.round() as i64 - (line - 1).max(0) / HALVES;
-    let bottom = column.rows.1.round() as i64 + line / HALVES;
-    canvas.fill(
-        centred_in(column.x, 1, line),
-        top,
-        line.max(1),
-        bottom - top + 1,
-        look.accent,
-    );
+/// The line thickened across: each column of the curve covers the `line` columns of pixels centred
+/// on it; each column of pixels is filled once, over the union of the rows of the columns of the
+/// curve that cover it (their least top and greatest bottom, sliding along a ring as thick as the
+/// line). The columns of the curve come in order, with no gap.
+struct Thick<'a> {
+    /// The rows of the last columns of the curve, each at its column modulo the thickness.
+    spans: &'a mut [(i64, i64)],
+    /// The thickness of the line, in pixels, at least one.
+    line: i64,
+    /// The first column of the curve, once one came.
+    first: Option<i64>,
+    /// The last column of the curve that came.
+    last: i64,
+}
+
+impl Thick<'_> {
+    /// The first column of pixels the column of the curve `x` covers.
+    fn start(&self, x: i64) -> i64 {
+        centred_in(x, 1, self.line)
+    }
+
+    /// Takes the column `column` of the curve, its rows thickened down by the line, then fills the
+    /// column of pixels no column of the curve after it can reach any more.
+    fn push(&mut self, canvas: &mut Canvas, look: &Look, column: Column) {
+        let top = column.rows.0.round() as i64 - (self.line - 1) / HALVES;
+        let bottom = column.rows.1.round() as i64 + self.line / HALVES;
+        let at = column.x.rem_euclid(self.line) as usize;
+        self.spans[at] = (top, bottom);
+        self.first.get_or_insert(column.x);
+        self.last = column.x;
+        self.fill(canvas, look, self.start(column.x));
+    }
+
+    /// Fills the columns of pixels the last columns of the curve still reach, past the last.
+    fn finish(&mut self, canvas: &mut Canvas, look: &Look) {
+        if self.first.is_some() {
+            let start = self.start(self.last);
+            for pixel in start + 1..start + self.line {
+                self.fill(canvas, look, pixel);
+            }
+        }
+    }
+
+    /// Fills the column of pixels `pixel`: the union of the rows of the columns of the curve that
+    /// cover it, once.
+    fn fill(&self, canvas: &mut Canvas, look: &Look, pixel: i64) {
+        let Some(first) = self.first else {
+            return;
+        };
+        // The columns of the curve whose line covers it.
+        let reach = pixel - self.start(pixel);
+        let reached = pixel + reach;
+        let highest = reached.min(self.last);
+        let lowest = (reached - self.line + 1).max(first);
+        let rows = (lowest..=highest)
+            .map(|x| self.spans[x.rem_euclid(self.line) as usize])
+            .reduce(|(top, bottom), (up, down)| (top.min(up), bottom.max(down)));
+        if let Some((top, bottom)) = rows {
+            canvas.fill(pixel, top, 1, bottom - top + 1, look.accent);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -329,6 +393,87 @@ mod tests {
                 assert!(
                     !lit_rows(&canvas, rect, end, look.accent).is_empty(),
                     "{values:?}: the newest drawn"
+                );
+            }
+        }
+    }
+
+    /// The line drawn as blocks, as before the line was thickened column by column: each column of
+    /// the curve a block as wide and as high as the line makes it, laid over the others.
+    fn drawn_as_blocks(
+        curve: &CountCurve,
+        canvas: &mut Canvas,
+        look: &crate::widgets::Look,
+        rect: Rect,
+    ) {
+        let before = super::paint::clip(canvas, rect);
+        canvas.fill(rect.x, rect.y, rect.w, rect.h, look.surface);
+        let line = super::line_in(look, rect);
+        let range = curve.range();
+        if range.0 < 0.0 {
+            let zero = super::row_of(0.0, (rect, line), range).round() as i64;
+            canvas.fill(rect.x, zero, rect.w, look.edge, look.border);
+        }
+        let mut columns: Vec<(i64, (f64, f64))> = Vec::new();
+        let mut before_point: Option<(f64, f64)> = None;
+        let first_slot = curve.values.len() - curve.held;
+        for (slot, value) in (first_slot..).zip(curve.oldest_first()) {
+            let point = (
+                curve.column_of(rect, slot),
+                super::row_of(value, (rect, line), range),
+            );
+            super::walk_segment(
+                before_point.unwrap_or(point),
+                point,
+                |x, rows| match columns.last_mut() {
+                    Some((at, open)) if *at == x => {
+                        *open = (open.0.min(rows.0), open.1.max(rows.1));
+                    }
+                    _ => columns.push((x, rows)),
+                },
+            );
+            before_point = Some(point);
+        }
+        for (x, rows) in columns {
+            let top = rows.0.round() as i64 - (line - 1).max(0) / 2;
+            let bottom = rows.1.round() as i64 + line / 2;
+            let left = crate::numbers::centred_in(x, 1, line);
+            canvas.fill(left, top, line.max(1), bottom - top + 1, look.accent);
+        }
+        canvas.restore(before);
+    }
+
+    /// Thickened column by column, each column of pixels filled once, the line is the same as
+    /// the blocks laid over each other gave, at every thickness, for peaks, slopes and few values.
+    #[test]
+    fn a_thick_line_filled_once_by_column_is_the_line_of_the_blocks() {
+        for line in 1..=7 {
+            let look = crate::widgets::Look {
+                curve: (64, line),
+                ..look(1.0)
+            };
+            let rect = Rect::new(3, 2, 90, 40);
+            for values in [
+                &[0.0, 10.0, 0.0, 10.0][..],
+                &[1.0, 1.0, 1.0, 50.0, 1.0, -8.0, 3.0, 3.0, 30.0, 0.0],
+                &[7.0],
+            ] {
+                let mut curve = CountCurve::new(if values.len() > 5 { 64 } else { 4 });
+                for value in values {
+                    curve.push(*value);
+                }
+                let mut once = filled_canvas(96, 44, rgb(0, 0, 0));
+                curve.draw(&mut once, &look, rect);
+                let mut blocks = filled_canvas(96, 44, rgb(0, 0, 0));
+                drawn_as_blocks(&curve, &mut blocks, &look, rect);
+                let differ: Vec<(i64, i64)> = (0..44)
+                    .flat_map(|y| (0..96).map(move |x| (x, y)))
+                    .filter(|(x, y)| once.pixel(*x, *y) != blocks.pixel(*x, *y))
+                    .take(12)
+                    .collect();
+                assert!(
+                    once.bytes() == blocks.bytes(),
+                    "line {line}, {values:?} {differ:?}"
                 );
             }
         }

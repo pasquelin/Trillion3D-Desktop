@@ -2005,7 +2005,7 @@ recevant une image des mêmes côtés : prouvé par des essais.
 |---|---|---|---|---|---|---|---|
 | `controls.look.pane_least` | réel | 140, **par raisonnement** : aussi étroit que la plus petite colonne de l'éditeur (`editor.layout.column_least`), un volet n'est jamais plus étroit qu'un panneau | 0 à 4 096 | point | utilisateur | immédiat | — |
 | `controls.look.pane_split` | réel | 0,5, **Trillion3D** : les quatre vues de la scène du web se partagent leur place à parts égales (`trillion3d-interface.md` §7.3) | 0 à 1 | part | utilisateur | à la prochaine division faite | — |
-| `controls.look.curve_values` | entier | 2 048, **par raisonnement** : environ trente-quatre secondes à soixante images par seconde, et au moins une valeur pour chacune des deux mille colonnes de pixels d'un volet d'un demi-écran large de quatre mille pixels ; au-delà, la méthode M4 | 2 à 65 536 | valeur | utilisateur | à la prochaine courbe faite (l'anneau est réservé à sa création) | — |
+| `controls.look.curve_values` | entier | 2 048, **par raisonnement** : environ trente-quatre secondes d'un compte lu à chaque image d'une mire à soixante images par seconde ; une boîte plus large que les valeurs les joint droit, une plus étroite trace la méthode M4 (rien n'est promis d'une largeur d'écran) | 2 à 65 536 | valeur | utilisateur | à la prochaine courbe faite (l'anneau est réservé à sa création) | — |
 | `controls.look.curve_line` | réel | 1, **par raisonnement** : l'épaisseur d'un filet de la charte (un pixel à un pixel par point, `trillion3d-interface.md` §4.10) | 0 à 64 | point | utilisateur | immédiat | — |
 | `controls.look.image_pixels_kept` | booléen | vrai, **par raisonnement** : un volet montre une image du moteur à juger, et les visionneuses d'images des outils graphiques montrent un pixel agrandi comme un carré | — | — | utilisateur | immédiat (l'image est remise à l'échelle) | — |
 
@@ -2038,7 +2038,7 @@ recevant une image des mêmes côtés : prouvé par des essais.
   les bords nets dont une image d'essai est faite ; le triangle n'en fait aucune et garde la moyenne.
 
 **6. Les essais**, chacun vu rouge avec sa faute posée, puis vert (`cargo test -p t3dd_controls`,
-450 verts et 2 ignorés après le tour 1) :
+452 verts et 2 ignorés après le tour 2) :
 
 | Essai | Fichier | La faute qu'il voit (posée, vue rouge) |
 |---|---|---|
@@ -2110,6 +2110,24 @@ part non finie prise pour zéro), `a_handle_held_keeps_its_bar_moves_by_whole_pi
 gardée quand sa frontière disparaît), `a_thick_line_is_thick_across_and_held_by_a_low_box` (une ligne
 d'une colonne) ; et dans `a_pane_unchanged_is_not_drawn_again_and_a_new_image_allocates_nothing`, `stale`
 aveugle aux pixels gardés ou au fond.
+
+**Repris au tour 2 (2026-12-12).** **`sash.rs` entre au lot** : la poignée gagne `Sash::holds()` (sur le
+modèle de `ScrollBar::holds`), que `PaneSplit` lit au lieu d'une marque à lui : le curseur de
+redimensionnement reste aussi quand une flèche est pressée pendant un glisser. **Un appui et un lâcher
+sur une gouttière sans mouvement n'écrivent aucune part** (au lâcher ou à la perte du focus sans
+`Changed` depuis l'appui, `SplitIntent::None`) : la frontière dessinée, tenue au plus petit côté d'un
+volet, n'est pas la part gardée ; seuls un vrai déplacement ou un pas au clavier en écrivent une (essai
+`a_press_and_a_release_with_no_move_write_no_share`, rouge quand le lâcher rend la frontière dessinée,
+`Committed(Across, 0.14)` pour une part de 0). La ligne épaisse de la courbe ne pose plus de blocs qui
+se chevauchent : chaque colonne de pixels est remplie une fois, sur l'union des rangées des colonnes de
+la courbe qui la couvrent (plus petit haut et plus grand bas, glissants dans un anneau aussi large que
+la ligne, réservé une fois et qui ne grandit que pour une ligne plus épaisse) ; essai
+`a_thick_line_filled_once_by_column_is_the_line_of_the_blocks` (le même rendu que les blocs, de 1 à 7
+pixels d'épaisseur ; vu rouge sur la dernière colonne de la boîte quand la fenêtre glissante était
+coupée au bout de la courbe). La doc de `ImagePane::stale` dit que le reste du `Look` et les mots de
+l'état vide sont à l'appelant. Le défaut de `curve_values` reste 2 048 ; son origine ne promet plus une
+valeur par colonne d'une largeur d'écran (point 4). `TapTable::most` est porté par les deux tables, lu
+par celle des rangées seulement : sa doc dit pourquoi.
 
 **8. Ce que cet amendement touche.** Le §3.5 gagne trois composants à sa liste (`PaneSplit`, `ImagePane`,
 `CountCurve`) ; le §9 gagne les cinq lignes du point 4 ; la ligne `composants-calibreur` du §14.2 garde

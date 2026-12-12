@@ -162,7 +162,10 @@ struct TapTable {
     taps: Vec<Taps>,
     /// Their weights, one after another.
     weights: Vec<u32>,
-    /// The most pixels of the image a pixel shown takes.
+    /// The most pixels of the image a pixel shown takes. Only the table of the rows reads it (the
+    /// height of the ring of rows scaled across); the table of the columns carries it too because
+    /// both sides are laid by the one writing of [`TapTable::lay`], where it costs one comparison
+    /// a pixel shown beside the weights it lays.
     most: usize,
 }
 
@@ -340,7 +343,10 @@ impl ImagePane {
 
     /// Whether it must be drawn again at `rect` with `look`: an image shown or cleared, another
     /// rectangle, the pixels of an enlarged image kept or smoothed, or another ground, since it
-    /// was last drawn. A change of the words of its empty state is the caller's to know.
+    /// was last drawn. The rest of the look (the text, the scale, the colours and measures of the
+    /// empty state) and the words of its empty state are the caller's to know: a change of them
+    /// repaints the whole window (docs/design/editeur.md, amendment 11, point 2), this pane with
+    /// it.
     pub fn stale(&self, look: &Look, rect: Rect) -> bool {
         self.drawn != Some(self.key(look, rect))
     }
