@@ -55,9 +55,15 @@ const SIMULATION_NOT_ALL_PROJECTS: &str = "a simulation setting never comes from
                                            all-projects file: two people in one game would see \
                                            two worlds";
 /// The beginnings of the names of the settings that take the file for all the projects without
-/// the project: the preferences of the editor, its first use (`docs/design/reglages.md`,
-/// amendment 26, point 7).
-const ALL_PROJECTS_WITHOUT_PROJECT: &[&str] = &["editor.", "controls.look."];
+/// the project: the preferences of the editor, its first use, and the looks of the controls, the
+/// light and the compact ones too, the same preferences of appearance
+/// (`docs/design/reglages.md`, amendments 26 point 7 and 49).
+const ALL_PROJECTS_WITHOUT_PROJECT: &[&str] = &[
+    "editor.",
+    "controls.look.",
+    "controls.look_light.",
+    "controls.look_compact.",
+];
 
 /// Why the setting `name` never comes from the file for all the projects, when it never does: a
 /// setting of the registry, of the tooling or of the simulation. The one rule that both refuses
@@ -590,6 +596,18 @@ fn check_field(
                     refusals.at(
                         sources.span,
                         format!("the setting `{name}` takes the source `all_projects`: {why}"),
+                    );
+                }
+                // The file for all the projects is never read by a shipped game, a headless
+                // host or the CI: alone, it would leave them a constant.
+                if sources.value.len() == 1 {
+                    refusals.at(
+                        sources.span,
+                        format!(
+                            "the setting `{name}` takes the source `all_projects` alone: a shipped \
+                             game, the CI and a server never read it; add `session`, `user` or \
+                             `project`"
+                        ),
                     );
                 }
             }

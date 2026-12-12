@@ -701,6 +701,19 @@ fn all_projects_refused_on_simulation_registry_and_tooling() -> Result<(), Strin
         "the setting `dev.enabled` takes the source `all_projects`: a setting of the tooling \
          never comes from the all-projects file: the hosts of the tooling never read it",
     )?;
+    // The file for all the projects alone: a shipped game, the CI and a server would never read
+    // a value of it.
+    let alone = refused(&in_domain(
+        "world",
+        quote::quote! {
+            default = false, machine = none, origin = "reasoning: off by default",
+            sources = "all_projects", writer = author
+        },
+    ))?;
+    holds(
+        &alone,
+        "the setting `world.enabled` takes the source `all_projects` alone",
+    )?;
     written(&in_domain(
         "world",
         quote::quote! {
@@ -732,11 +745,13 @@ fn the_rule_adds_all_projects_by_the_whole_name() -> Result<(), String> {
     };
     assert_eq!(declared("world", plain.clone())?, 1, "admits project");
     assert_eq!(declared("editor", user_only.clone())?, 1, "editor.*");
-    assert_eq!(
-        declared("controls.look", user_only.clone())?,
-        1,
-        "controls.look.*"
-    );
+    for looks in [
+        "controls.look",
+        "controls.look_light",
+        "controls.look_compact",
+    ] {
+        assert_eq!(declared(looks, user_only.clone())?, 1, "{looks}.*");
+    }
     assert_eq!(declared("world", user_only.clone())?, 0, "neither");
     assert_eq!(
         declared("controls", user_only)?,

@@ -176,13 +176,11 @@ pub mod commands {
     /// A name and its address.
     const READ: &[&ErrorCode] = read_codes![];
     /// A list of the settings, which may keep those of the file for all the projects alone.
-    const LIST: &[&ErrorCode] = codes_of![codes::ALL_PROJECTS_ABSENT];
+    const LIST: &[&ErrorCode] = codes_of![codes::ALL_PROJECTS_ABSENT, codes::AUTHOR_FILES_ABSENT];
     /// A name of a profile and of its selector.
     const READ_PROFILE: &[&ErrorCode] = read_codes![codes::PROFILE_UNKNOWN];
     /// A write of a value.
     const WRITE: &[&ErrorCode] = write_codes![];
-    /// A write of the values a file holds, which it reads.
-    const WRITE_FROM_FILE: &[&ErrorCode] = with_file_codes![write_codes;];
     /// A file read.
     const READS_FILE: &[&ErrorCode] = with_file_codes![codes_of; codes::WRONG_TYPE];
     /// A file written.
@@ -268,8 +266,10 @@ pub mod commands {
     /// A file read, which may be the file for all the projects named by its path.
     const READS_FILE_BY_PATH: &[&ErrorCode] =
         with_file_codes![codes_of; codes::WRONG_TYPE, codes::ALL_PROJECTS_ABSENT];
-    /// A comparison, which may read a file or the source for all the projects.
-    const DIFF: &[&ErrorCode] = with_file_codes![write_codes; codes::ALL_PROJECTS_ABSENT];
+    /// A write of values a file or a source gives, which may be the file or the source for all
+    /// the projects (`setting.diff`, `setting.import`).
+    const WRITE_FROM_FILE_OR_ALL_PROJECTS: &[&ErrorCode] =
+        with_file_codes![write_codes; codes::ALL_PROJECTS_ABSENT];
     /// A write of the values of a profile, which refuses a setting kept out of the profiles.
     const AUTHOR_PROFILE_VALUES: &[&ErrorCode] = profile_codes![codes::PROFILE_ADMIN_SETTING];
 
@@ -1046,9 +1046,9 @@ pub mod commands {
 
     /// Set a value, or choose a profile, in the file for all your projects (« Global »).
     ///
-    /// The file keeps its form, and is made when absent. The values of the person for all the projects on this computer, under the project, which
-    /// wins, profiles included. Read by a host of development alone: any other answers
-    /// `setting.all_projects_absent`.
+    /// It holds the person's values for all the projects on this computer; the project wins over
+    /// it, profiles included. The file keeps its form, and is made when absent. Read by a host
+    /// of development alone: any other answers `setting.all_projects_absent`.
     #[command(name = "setting.all_projects.set", effect = persist, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = all_projects_set_prepare,
@@ -1848,7 +1848,7 @@ pub mod commands {
               checked_by = import_check,
               example(args = r#"{"values":[{"name":"setting.list_page_size","value":"20"}]}"#),
               example(args = r#"{"path":"project:exports/settings.json"}"#),
-              errors = WRITE_FROM_FILE)]
+              errors = WRITE_FROM_FILE_OR_ALL_PROJECTS)]
     fn import(
         _args: &ImportArgs,
         result: &mut ImportResult,
@@ -1945,7 +1945,7 @@ pub mod commands {
     #[command(name = "setting.diff", effect = observe, phase = background, scope = global,
               priority = interactive, prepared_at_boundary = diff_prepare,
               example(args = r#"{"a":{"source":"project"},"b":{"source":"effective"}}"#),
-              errors = DIFF)]
+              errors = WRITE_FROM_FILE_OR_ALL_PROJECTS)]
     fn diff(
         _args: &DiffArgs,
         result: &mut DiffResult,

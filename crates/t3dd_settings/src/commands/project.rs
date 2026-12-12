@@ -2,8 +2,8 @@
 //! job (`docs/design/reglages.md` §9, amendment 16, point 8): `setting.project.set` and
 //! `clear`, `setting.platform.*` that write, `setting.profile.*` that write, and
 //! `setting.save {to: project|platform|all_projects}`, `setting.all_projects.set` and `clear`
-//! (the file for all the projects, `docs/design/reglages.md`, amendment 26). Each gives the work its job carries out
-//! (`edit.rs`); a build without the files of the author has none of them.
+//! (the file for all the projects, `docs/design/reglages.md`, amendment 26). Each gives the work
+//! its job carries out (`edit.rs`); a build without the files of the author has none of them.
 
 use t3dd_base::NameKey;
 use t3dd_collections::find_name;

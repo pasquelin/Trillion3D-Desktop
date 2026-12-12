@@ -54,7 +54,9 @@ const ALL_PROJECTS_EXTENSION: &str = ".toml";
 /// folders separated by `/` alone, none empty nor `.` nor `..`, without `\`, `:` or a control
 /// character, that ends with `.toml`. An absolute path (`/a/b.toml`) is refused: it would name
 /// `user:a/b.toml`, never the file it says (`docs/design/reglages.md`, amendment 49, point 12).
-pub(crate) fn all_projects_path_refusal(text: &str) -> Option<&'static str> {
+/// The rule of the pattern of `setting.all_projects_file`, said with its reason: what the facade
+/// says of a text the command line gives, before the freeze refuses it by that pattern.
+pub fn all_projects_path_refusal(text: &str) -> Option<&'static str> {
     if text.is_empty() {
         return None;
     }
@@ -78,7 +80,7 @@ pub(crate) fn all_projects_path_refusal(text: &str) -> Option<&'static str> {
 
 /// The place of the file for all the projects on a host of `profile`: the path `text` names, on a
 /// host that has that source ([`Source::read_by`]); none on any other.
-pub fn all_projects_place(profile: HostProfile, text: &str) -> Option<StoragePath> {
+pub fn all_projects_file_of(profile: HostProfile, text: &str) -> Option<StoragePath> {
     if !Source::AllProjects.read_by(profile) {
         return None;
     }
@@ -173,7 +175,11 @@ pub struct FileSettings {
     /// « Global »), a path in the user's storage, outside every project; read by a host of
     /// development alone. Empty: no such source, nothing read nor written. Its place comes from
     /// the session alone: a project never moves the file of a person, and the file cannot say
-    /// where it is itself.
+    /// where it is itself. A path relative to the folder of configuration, its folders separated
+    /// by `/` alone, none empty nor `.` nor `..`, that ends with `.toml`; or empty.
+    #[reflect(
+        pattern = "^(?:(?:(?:[^./\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}][^/\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}]*|\\.[^./\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}][^/\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}]*|\\.\\.[^/\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}]+)/)*[^/\\\\:\u{0}-\u{1f}\u{7f}-\u{9f}]*\\.toml)?$"
+    )]
     #[setting(default = derived(all_projects_file_rule, reads = ["os.user_config_dir"]),
               origin = "fact: os.user_config_dir: outside every project, one file for all the \
                         projects of the person",
@@ -283,20 +289,14 @@ pub struct FileSettings {
 }
 
 /// The check of the settings of the files: the path of the schema is a path of the project, the
-/// one check a call of `setting.schema.generate` passes for its own `path`; the file for all the
-/// projects is empty or a file of the author in the storage of the user.
+/// one check a call of `setting.schema.generate` passes for its own `path`. The place of the file
+/// for all the projects is held by the pattern of its field, which the schema publishes: a value
+/// refused never reaches this check.
 fn file_settings_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     let path = set.read(FileSettings::SCHEMA_PATH.field);
-    if let Some(reason) = path.as_text().and_then(project_path_refusal) {
-        return Err(CombinationError {
-            settings: &["setting.schema_path"],
-            reason,
-        });
-    }
-    let global = set.read(FileSettings::ALL_PROJECTS_FILE.field);
-    match global.as_text().and_then(all_projects_path_refusal) {
+    match path.as_text().and_then(project_path_refusal) {
         Some(reason) => Err(CombinationError {
-            settings: &["setting.all_projects_file"],
+            settings: &["setting.schema_path"],
             reason,
         }),
         None => Ok(()),

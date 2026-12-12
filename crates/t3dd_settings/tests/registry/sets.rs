@@ -196,6 +196,7 @@ pub static SHADOW_SET: SettingSetDecl = SettingSetDecl {
         SettingDecl {
             scope: Scope::Track,
             sources: SourceSet::of(&[
+                Source::AllProjects,
                 Source::Project,
                 Source::Platform,
                 Source::Scene,

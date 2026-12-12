@@ -1,14 +1,16 @@
 //! The files of settings read at the start (docs/design/reglages.md §3.11 and §3.20):
-//! the file for all the projects of the person on a host of development (shown « Global »,
-//! `setting.all_projects_file`, docs/design/reglages.md amendment 26), `settings/project.toml`,
+//! `settings/project.toml`,
 //! `settings/platforms/*.toml` and `settings/profiles/*.toml` of the folder of the project, the
-//! file of the player, the files of `--settings-file` and the file of
-//! `setting.facts_override`. Every file goes through the storage of the host, by a logical path,
+//! file of the player, the files of `--settings-file`, the file for all the projects of the
+//! person on a host of development (shown « Global », `setting.all_projects_file`, read after the
+//! files of the session, ranked by its layer at the freeze, docs/design/reglages.md amendments
+//! 26 and 49) and the file of `setting.facts_override`. Every file goes through the storage of the host, by a logical path,
 //! with the limits of the files; nothing of the facade touches the file system itself. What cannot
 //! be read is said after the freeze, which knows `setting.strict_files`.
 
 use std::path::{Component, Path, PathBuf};
 
+use t3dd_collections::ContentHash;
 use t3dd_command::{NativeFiles, StorageBackend, StorageCalls, StoragePath, StorageRoot};
 use t3dd_settings::file::{
     FileLimits, SettingsFileArgument, SettingsFileError, SettingsFileFormat, UserFilePlace,
@@ -16,8 +18,8 @@ use t3dd_settings::file::{
     stamp_of_today,
 };
 use t3dd_settings::{
-    DeclIndex, FileError, FileLayer, Lookup, ParsedSettingsFile, RegistrySettings, SettingKey,
-    codes,
+    DeclIndex, FileError, FileLayer, FileOrigin, FilePosition, Lookup, ParsedSettingsFile,
+    RegistrySettings, SettingKey, codes,
 };
 
 use super::arguments::PROJECT_SETTING;
@@ -123,8 +125,9 @@ pub fn set_aside_player_file(storage: &dyn StorageBackend, place: &UserFilePlace
 pub struct FilesRead {
     /// The files parsed, in the order read.
     pub parsed: Vec<ParsedSettingsFile>,
-    /// The files not read: their path and why.
-    pub unreadable: Vec<(String, String)>,
+    /// The files not read: the source each feeds when it is known (none for a folder that
+    /// cannot be listed, a name that is no file of a source), their path and why.
+    pub unreadable: Vec<(Option<FileLayer>, String, String)>,
     /// Whether the file of the player is no file of settings (too big, not UTF-8): it is set
     /// aside once the registry is frozen, which knows the suffix of its new name.
     pub player_unreadable: bool,
@@ -170,10 +173,29 @@ impl Reader<'_> {
                 };
                 out.parsed.push(parsed);
             }
+            // The file for all the projects, not read at all, is handed to the registry all the
+            // same: its row says it cannot be read, and why (docs/design/reglages.md,
+            // amendment 49).
+            Err(refused) if layer == FileLayer::AllProjects => {
+                let origin = FileOrigin {
+                    layer,
+                    path: path.to_text().into_boxed_str(),
+                    content: ContentHash::of(&[]),
+                };
+                let error = FileError::of_entry(
+                    refused.code(),
+                    FilePosition { line: 1, column: 1 },
+                    refused.to_string().into_boxed_str(),
+                    None,
+                );
+                out.parsed
+                    .push(ParsedSettingsFile::refused_whole(origin, error));
+            }
             Err(refused) => {
                 out.player_unreadable |=
                     layer == FileLayer::User && matches!(refused, SettingsFileError::Invalid(_));
-                out.unreadable.push((path.to_text(), refused.to_string()));
+                out.unreadable
+                    .push((Some(layer), path.to_text(), refused.to_string()));
             }
         }
     }
@@ -221,7 +243,7 @@ impl Reader<'_> {
         let mut names = match StorageCalls::immediate(self.storage).list(&path) {
             Ok(names) => names,
             Err(refused) => {
-                out.unreadable.push((path.to_text(), refused.cause));
+                out.unreadable.push((None, path.to_text(), refused.cause));
                 return;
             }
         };
@@ -232,7 +254,7 @@ impl Reader<'_> {
             };
             let (Some(layer), Some(file)) = (layer_of(stem), path.join(&name)) else {
                 out.unreadable
-                    .push((format!("{folder}/{name}"), refused.to_owned()));
+                    .push((None, format!("{folder}/{name}"), refused.to_owned()));
                 continue;
             };
             self.read(layer, &file, SettingsFileFormat::Toml, out);
@@ -259,9 +281,9 @@ impl Reader<'_> {
     }
 
     /// The file for all the projects of the person, at `path` under the root `user`, read on a
-    /// host that has that source. Its place among the files read does not matter: the freeze
-    /// ranks every file by its source. A file that is not there gives nothing; its faults are
-    /// said, never a stop.
+    /// host that has that source, after the files of the session: the freeze ranks it by its
+    /// layer. A file that is not there gives nothing; one that cannot be read at all is handed to
+    /// the registry refused whole; its faults are said, never a stop.
     pub fn all_projects_file(&self, path: &StoragePath, out: &mut FilesRead) {
         self.read(FileLayer::AllProjects, path, SettingsFileFormat::Toml, out);
     }
@@ -280,9 +302,11 @@ impl Reader<'_> {
         for file in files {
             match session_path(&file.path, self.working) {
                 Some(path) => self.read(FileLayer::Session, &path, file.format, out),
-                None => out
-                    .unreadable
-                    .push((file.path.to_string(), out_of_the_session(self.working))),
+                None => out.unreadable.push((
+                    Some(FileLayer::Session),
+                    file.path.to_string(),
+                    out_of_the_session(self.working),
+                )),
             }
         }
         if let Lookup::Found { key, .. } = self.index.lookup(PROJECT_SETTING) {

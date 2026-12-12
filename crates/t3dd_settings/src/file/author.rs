@@ -778,6 +778,7 @@ pub fn parse_settings_file(
                 lines.error(codes::FILE_INVALID, span, error.message())
             };
             parsed.errors.push(error);
+            parsed.whole_refused = true;
             return parsed;
         }
     };
@@ -798,6 +799,7 @@ pub fn parse_settings_file(
             Some(FormatCheck::TooNew) => {
                 reading.error(codes::FILE_VERSION_TOO_NEW, node.span(), TOO_NEW);
                 parsed.errors = reading.errors;
+                parsed.whole_refused = true;
                 return parsed;
             }
             _ => reading.error(

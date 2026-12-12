@@ -435,9 +435,15 @@ pub(crate) fn import_prepare(
         // An import poses in the session whatever the file is: it is read as the session.
         let read = ctx
             .with_module_state::<SettingsService, _>(|service| {
-                FileRead::of(service, vec![path], None, Some(FileLayer::Session))
+                all_projects_path_admitted(service.registry(), &path)?;
+                Ok::<_, CommandError>(FileRead::of(
+                    service,
+                    vec![path],
+                    None,
+                    Some(FileLayer::Session),
+                ))
             })
-            .map_err(|_| no_service())?;
+            .map_err(|_| no_service())??;
         return Ok(Prepared::Job(Box::new(ImportRead {
             read,
             prepared: None,
@@ -692,6 +698,7 @@ fn side_of(
 ) -> Result<Side, CommandError> {
     if let Some(file) = &side.file {
         let path = storage_path(file)?;
+        all_projects_path_admitted(registry, &path)?;
         return Ok(Side::File(layer_of(registry, &path, place), path));
     }
     if let Some(source) = &side.source {

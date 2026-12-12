@@ -301,6 +301,9 @@ pub struct ParsedSettingsFile {
     pub kept: Vec<KeptEntry>,
     /// The errors.
     pub errors: Vec<FileError>,
+    /// Whether the file could not be read as settings at all (its text not read, not of the
+    /// format, of a newer engine): nothing of it applies, its one error says why.
+    pub whole_refused: bool,
 }
 
 impl ParsedSettingsFile {
@@ -315,7 +318,16 @@ impl ParsedSettingsFile {
             limits: Vec::new(),
             kept: Vec::new(),
             errors: Vec::new(),
+            whole_refused: false,
         }
+    }
+
+    /// A file of `origin` that could not be read as settings at all, `error` saying why.
+    pub fn refused_whole(origin: FileOrigin, error: FileError) -> Self {
+        let mut parsed = Self::new(origin);
+        parsed.errors.push(error);
+        parsed.whole_refused = true;
+        parsed
     }
 
     /// Adds the entry `name = value`, named through `index`: a name of an absent module is
@@ -452,6 +464,8 @@ pub struct PreparedSource {
     pub errors: Vec<FileError>,
     /// The entries of absent modules, kept.
     pub kept: Vec<KeptEntry>,
+    /// Whether the file could not be read as settings at all: nothing of it applies.
+    pub whole_refused: bool,
     /// For a file of the session, each setting it gives a list, sorted, with the path of the
     /// file, made off the frame: the swap moves the path of each list it poses into the table
     /// of the files of the lists of the session, without a copy. Empty for any other source.
@@ -470,6 +484,7 @@ impl PreparedSource {
             shape: None,
             errors: Vec::new(),
             kept: Vec::new(),
+            whole_refused: false,
             session_lists: Vec::new(),
         }
     }
@@ -488,6 +503,7 @@ pub fn prepare_source(old: &SourceSnapshot, new: ParsedSettingsFile) -> Prepared
         mut limits,
         kept,
         mut errors,
+        whole_refused,
     } = new;
     let layer = origin.layer;
     let mut sorted: Vec<(SettingKey, SourceEntry)> = Vec::with_capacity(values.len());
@@ -543,6 +559,7 @@ pub fn prepare_source(old: &SourceSnapshot, new: ParsedSettingsFile) -> Prepared
         shape: None,
         errors,
         kept,
+        whole_refused,
         session_lists,
     }
 }

@@ -34,7 +34,8 @@ simulation, a setting of the registry itself (`setting.*`) and a setting of the 
 (`dev.*`) never take a value from it: a line of one of them is refused with its place and
 stays in the file. The file holds values (`[values]`) and choices of profiles (`[select]`)
 only; profiles and platforms belong to the project. It has no line naming a schema: write it
-from the Settings window of the editor, with its target “Global”, or with
+from the Settings window of the editor, with its target “Global” (with the editor's settings
+target, coming with the next editor lot), or with
 `setting.all_projects.set` and `setting.all_projects.clear`; `setting.save {to:
 all_projects}` moves values of the session there. Each write keeps the comments and the order
 of the file, changes only its line, and keeps the version before; a file you changed by hand
@@ -47,7 +48,10 @@ on: the faulty line is said (its line and column, in the answer of the start, th
 `setting.file.list`), the others apply. `setting.list {winning_source: all_projects}` lists
 the settings whose value comes from it: what a shipped game, which never reads the file, will
 not have. An empty `setting.all_projects_file` (a system without a
-configuration folder) means no such source.
+configuration folder) means no such source; otherwise it is a path relative to your
+configuration folder that ends with `.toml` (an absolute path such as `/a/b.toml` is refused). A
+file that cannot be read at all (too big, not text, written by a newer engine) shows on its row
+of `setting.file.list` with the state `unreadable` and why, and gives no value.
 
 Writing to a weaker source is never refused because a stronger one is set: the value is kept,
 masked, and the answer names what masks it. It takes effect as soon as the stronger value is
@@ -429,7 +433,7 @@ of the registry itself. Each module adds its own.
 | `setting.user_file` | text | rule on `os.user_config_dir` | — | global | project, session | author | restart of the program |
 | `setting.user_save_delay_ms` | integer 0 to 60000 | `500` | ms | global | project, user, session | player | next step |
 
-- `setting.all_projects_file`: The file of the values of the person for all the projects on this computer (shown « Global »), a path in the user's storage, outside every project; read by a host of development alone. Empty: no such source, nothing read nor written. Its place comes from the session alone: a project never moves the file of a person, and the file cannot say where it is itself. Why this default: it follows the machine (`os.user_config_dir`): outside every project, one file for all the projects of the person. Writing it needs the scope admin; without it, a person confirms each change at the moment it is asked.
+- `setting.all_projects_file`: The file of the values of the person for all the projects on this computer (shown « Global »), a path in the user's storage, outside every project; read by a host of development alone. Empty: no such source, nothing read nor written. Its place comes from the session alone: a project never moves the file of a person, and the file cannot say where it is itself. A path relative to the folder of configuration, its folders separated by `/` alone, none empty nor `.` nor `..`, that ends with `.toml`; or empty. Why this default: it follows the machine (`os.user_config_dir`): outside every project, one file for all the projects of the person. Writing it needs the scope admin; without it, a person confirms each change at the moment it is asked.
 - `setting.author_files`: Whether this build reads and edits the author's TOML files. Off in a shipped game, which reads only its prepared table and the player's file. Why this default: measured, reading the author's TOML files against reading the prepared table.
 - `setting.delta_capacity`: How many changed fields the buffer of one world holds without growing. Why this default: a first choice, to be measured.
 - `setting.dev_user_dir`: The folder, in the user's storage, that holds one user file per project for a development host, never inside the project. Empty when the system has no configuration folder. Why this default: it follows the machine (`os.user_config_dir`): outside the project, one file per project. Writing it needs the scope admin; without it, a person confirms each change at the moment it is asked.

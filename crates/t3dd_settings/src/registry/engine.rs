@@ -110,12 +110,13 @@ pub(crate) enum WaitStep {
 
 /// Whether a value at `position` follows its rule, so the facts of the platform: its derived
 /// default, or `"auto"` from a source the person does not write (the project, a platform
-/// file). What the person or the session chose is theirs, never posed for them.
+/// file). What the person or the session chose is theirs, never posed for them: the file for
+/// all the projects is the person's choice too (`docs/design/reglages.md`, amendment 49).
 fn follows_rule(position: Position) -> bool {
     match position {
         Position::Default { derived } => derived,
         Position::Direct { auto, source, .. } => {
-            auto && !matches!(source, Source::User | Source::Session)
+            auto && !matches!(source, Source::AllProjects | Source::User | Source::Session)
         }
         _ => false,
     }
@@ -1256,15 +1257,17 @@ impl SettingsRegistry {
         } else {
             entry.origin.place()
         };
-        self.judging.errors.push((
-            path,
-            FileError::of_entry(
-                codes::INVALID_COMBINATION,
-                at,
-                message.into_boxed_str(),
-                Some(key),
-            ),
-        ));
+        let refusal = FileError::of_entry(
+            codes::INVALID_COMBINATION,
+            at,
+            message.into_boxed_str(),
+            Some(key),
+        );
+        // A line of the file for all the projects that leaves is said on its row too.
+        if matches!(line, Line::AllProjects) {
+            self.all_projects_errors.push(refusal.clone());
+        }
+        self.judging.errors.push((path, refusal));
         // In a series of values imposed, the line is kept: it comes back if the imposition itself
         // leaves.
         if self.judging.imposing {
@@ -2784,8 +2787,12 @@ impl SettingsRegistry {
     ) -> SwapOutcome {
         // Its content moves out; the box, with what is left (the list of its changes, its
         // kept entries), leaves to be freed off the frame.
-        let (layer, shape_changed, moved) =
-            (prepared.layer, prepared.shape_changed, prepared.moved);
+        let (layer, shape_changed, moved, whole_refused) = (
+            prepared.layer,
+            prepared.shape_changed,
+            prepared.moved,
+            prepared.whole_refused,
+        );
         // The file for all the projects, on a host without that source (`Source::read_by`), is
         // never swapped in, so that no reading makes it enter (`docs/design/reglages.md`,
         // amendment 26, point 5). Nothing of it is posed; the refusal is its one error.
@@ -3048,6 +3055,7 @@ impl SettingsRegistry {
         });
         if layer == FileLayer::AllProjects {
             self.all_projects_errors.clone_from(&errors);
+            self.all_projects_unreadable = whole_refused;
         }
         SwapOutcome {
             changed: count,

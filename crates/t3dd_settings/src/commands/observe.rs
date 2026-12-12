@@ -1420,6 +1420,10 @@ fn format_word(path: &str, layer: crate::source::FileLayer) -> &'static str {
 /// Fixed (format): the state of a file the registry read, on its row.
 const FILE_READ: &str = "read";
 
+/// Fixed (format): the state of the file for all the projects that could not be read as settings
+/// at all (too big, not text, of a newer engine, refused by the storage), on its row.
+const FILE_UNREADABLE: &str = "unreadable";
+
 /// Fixed (format): the state of the file for all the projects not written yet, on its row.
 const FILE_ABSENT: &str = "absent";
 
@@ -1429,16 +1433,21 @@ const FILE_ABSENT: &str = "absent";
 fn all_projects_row(registry: &SettingsRegistry) -> Option<FileRow> {
     let source = Source::AllProjects.as_str();
     if let Some(mut row) = file_row(source, &registry.all_projects) {
-        row.errors = registry
-            .all_projects_errors
-            .iter()
-            .map(|error| {
-                format!(
-                    "line {}, column {}: {}: {}",
-                    error.at.line, error.at.column, error.code, error.message
-                )
-            })
-            .collect();
+        if registry.all_projects_unreadable {
+            row.state = String::from(FILE_UNREADABLE);
+        }
+        // Each fault on its line: the faults of its reading, its lists past the cap, its lines a
+        // check of a set took out; then each further fault of the same sort.
+        for error in &registry.all_projects_errors {
+            let mut said = |at: crate::source::FilePosition, message: &str| {
+                row.errors.push(format!(
+                    "line {}, column {}: {}: {message}",
+                    at.line, at.column, error.code
+                ));
+            };
+            said(error.at, &error.message);
+            error.write_further(&mut said);
+        }
         return Some(row);
     }
     let path = crate::commands::edit::all_projects_place(registry)

@@ -230,3 +230,42 @@ fn a_broken_all_projects_file_never_stops_the_start() {
         "a fault of the project still stops a strict start"
     );
 }
+
+/// A file for all the projects that cannot be read at all (not text) never stops a strict
+/// start either: it is handed to the registry refused whole, and its row of `setting.file.list`
+/// says `unreadable` with why. Faults seen failing: the start stopped; the row absent or said
+/// read.
+#[test]
+fn an_unreadable_all_projects_file_never_stops_a_strict_start() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let path = project.user().join(ALL_PROJECTS_FILE_NAME);
+    let written = path
+        .parent()
+        .map(std::fs::create_dir_all)
+        .transpose()
+        .and_then(|_| std::fs::write(&path, [0xff_u8, 0xfe, 0x00, 0x80]));
+    if let Err(error) = written {
+        panic!("the file for all the projects is written: {error}");
+    }
+    let strict = ["--set", "setting.strict_files=true"];
+    let mut host = launch(&project, HostProfile::Development, &strict);
+    assert_eq!(get(&mut host, "probe.count").0, "3");
+    let envelope = call(&mut host, "setting.file.list", "{}");
+    let value = json(&host, &envelope);
+    let rows = value["result"]["files"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let row = rows
+        .iter()
+        .find(|row| row["source"].as_str() == Some("all_projects"))
+        .unwrap_or_else(|| panic!("a row of the file for all the projects: {rows:?}"));
+    assert_eq!(row["state"].as_str(), Some("unreadable"), "{row}");
+    assert!(
+        row["errors"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty()),
+        "{row}"
+    );
+}

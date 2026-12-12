@@ -648,7 +648,8 @@ mod with_files {
 
     /// `setting.all_projects_file` holds an empty text or a file of the author in the storage of
     /// the user: an absolute path, a path of another system, a file that is no TOML are refused
-    /// with the reason, the place in force kept. Fault seen failing: the setting not checked,
+    /// by the pattern of its field, the place in force kept; the reason of each is the rule
+    /// `all_projects_path_refusal` says. Fault seen failing: the setting not checked,
     /// `/a/b.toml` taken as `user:a/b.toml`.
     #[test]
     fn the_all_projects_file_setting_is_a_toml_path_of_the_user() -> Outcome {
@@ -662,9 +663,14 @@ mod with_files {
                 &mut host,
                 "setting.set",
                 &json!({"name": "setting.all_projects_file", "value": text}).to_string(),
-                codes::INVALID_COMBINATION,
+                codes::WRONG_TYPE,
             )?;
-            assert!(message.contains(reason), "{text}: {message}");
+            assert!(message.contains("pattern"), "{text}: {message}");
+            let said = t3dd_settings::commands::all_projects_path_refusal(text);
+            assert!(
+                said.is_some_and(|said| said.contains(reason)),
+                "{text}: {said:?}"
+            );
         }
         assert_eq!(
             value(&mut host, "setting.all_projects_file")?,

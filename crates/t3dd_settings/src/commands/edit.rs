@@ -347,7 +347,7 @@ pub(crate) fn all_projects_place(registry: &SettingsRegistry) -> Result<StorageP
     if !cfg!(feature = "author-files") {
         return Err(author_files_absent());
     }
-    crate::commands::declared::all_projects_place(registry.profile, all_projects_text(registry))
+    crate::commands::declared::all_projects_file_of(registry.profile, all_projects_text(registry))
         .ok_or_else(|| all_projects_absent(registry))
 }
 

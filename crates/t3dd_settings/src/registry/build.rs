@@ -111,6 +111,11 @@ pub enum SettingsError {
         /// The rule it breaks.
         fault: KeySetFault,
     },
+    /// A setting of the simulation, of the registry itself (`setting.*`) or of the tooling
+    /// (`dev.*`) that takes the source for all the projects, which none of them ever does: the
+    /// rule of the derivation, held for a declaration written by hand (`docs/design/reglages.md`,
+    /// amendments 26 point 7 and 49).
+    AllProjectsNotAdmitted(&'static str),
     /// A file for all the projects given to a host of another profile than development, which
     /// never reads one (`docs/design/reglages.md`, amendment 26, point 5): nothing of it posed.
     AllProjectsAbsent(HostProfile),
@@ -197,6 +202,7 @@ impl SettingsError {
             Self::KeyDefaultRefused { refusal, .. } => refusal.code(),
             Self::BadName(_) | Self::Duplicate(_) | Self::OutsideDomain(_) => Some(codes::UNKNOWN),
             Self::AllProjectsAbsent(_) => Some(codes::ALL_PROJECTS_ABSENT),
+            Self::AllProjectsNotAdmitted(_) => Some(codes::SOURCE_NOT_ALLOWED),
             _ => None,
         }
     }
@@ -291,6 +297,12 @@ impl fmt::Display for SettingsError {
                 write_refusal(f, refusal, &[])
             }
             Self::BadKeySet { keys, fault } => write!(f, "the set of keys `{keys}`: {fault}"),
+            Self::AllProjectsNotAdmitted(name) => write!(
+                f,
+                "`{name}` takes the source `all_projects`: a setting of the simulation, of the \
+                 registry (`setting.*`) or of the tooling (`dev.*`) never comes from the \
+                 all-projects file"
+            ),
             Self::AllProjectsAbsent(profile) => {
                 f.write_str(&codes::all_projects_absent_text(*profile))
             }
@@ -331,6 +343,20 @@ pub struct FreezeReport {
     pub notes: Vec<Note>,
     /// The errors of the files, each at its place, with the path of its file.
     pub file_errors: Vec<(Box<str>, FileError)>,
+    /// Each file installed, by its path: the source it feeds, and whether it could not be read
+    /// as settings at all. What a host reads the layer of a refusal from, never from a text.
+    pub files: Vec<(Box<str>, FileLayer, bool)>,
+}
+
+impl FreezeReport {
+    /// The source the file of `path` feeds, and whether it was refused whole; none for a path no
+    /// file installed has (a value of the command line).
+    pub fn file_of(&self, path: &str) -> Option<(FileLayer, bool)> {
+        self.files
+            .iter()
+            .find(|(held, _, _)| &**held == path)
+            .map(|(_, layer, whole)| (*layer, *whole))
+    }
 }
 
 /// Whether the profile of the host is a shipped game.
@@ -658,6 +684,12 @@ fn key_twice(keys: &[DeclaredKey]) -> Option<KeySetFault> {
     None
 }
 
+/// The beginnings of the names of the settings that never take the source for all the projects:
+/// those of the registry itself and those of the tooling. The rule of the derivation
+/// (`t3dd_settings_macros`, which may not depend on this crate, holds its texts), held again at
+/// the freeze for a declaration written by hand.
+const NEVER_ALL_PROJECTS: &[&str] = &["setting.", "dev."];
+
 /// Checks one declaration against the rules the derivation enforces; a declaration written by
 /// hand goes through them too.
 fn check_declaration(
@@ -686,6 +718,14 @@ fn check_declaration(
     }
     if setting.simulation && setting.scope != Scope::Track {
         return Err(SettingsError::SimulationNotPerTrack(name));
+    }
+    if setting.sources.contains(Source::AllProjects)
+        && (setting.simulation
+            || NEVER_ALL_PROJECTS
+                .iter()
+                .any(|start| name.starts_with(start)))
+    {
+        return Err(SettingsError::AllProjectsNotAdmitted(name));
     }
     match setting.takes_effect {
         TakesEffect::Reload { reason, .. } | TakesEffect::Build { reason } if reason.is_empty() => {
@@ -729,6 +769,7 @@ impl SettingsRegistry {
             session_list_files: Vec::new(),
             all_projects: SourceSnapshot::default(),
             all_projects_errors: Vec::new(),
+            all_projects_unreadable: false,
             project: SourceSnapshot::default(),
             platforms: Vec::new(),
             applying: Vec::new(),
@@ -1177,8 +1218,14 @@ impl SettingsRegistry {
         for file in files {
             let mut prepared = prepare_source(&SourceSnapshot::default(), file);
             self.validate_snapshot(prepared.layer, &mut prepared.snapshot, &mut prepared.errors);
+            if let Some(origin) = &prepared.snapshot.origin {
+                report
+                    .files
+                    .push((origin.path.clone(), prepared.layer, prepared.whole_refused));
+            }
             if prepared.layer == FileLayer::AllProjects {
                 self.all_projects_errors.clone_from(&prepared.errors);
+                self.all_projects_unreadable = prepared.whole_refused;
             }
             if !prepared.errors.is_empty() {
                 // Each error keeps the file it comes from: two files may err at the same place.

@@ -41,7 +41,7 @@ use t3dd_settings::commands::{
 };
 use t3dd_settings::file::{FileLimits, SettingsFileError, UserFilePlace};
 use t3dd_settings::{
-    DeclIndex, DefaultContext, FactSet, FactValue, ParsedSettingsFile, RegistrySettings,
+    DeclIndex, DefaultContext, FactSet, FactValue, FileLayer, ParsedSettingsFile, RegistrySettings,
     SettingSetDecl, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry,
     VersionOut, value_before_freeze,
 };
@@ -400,11 +400,35 @@ fn player_place(
 /// The place of the file for all the projects of the person: `setting.all_projects_file` under the
 /// root `user`, on a host that has that source (`Source::read_by`); none on any other host, or
 /// when the setting is empty (no such source: nothing read).
-fn all_projects_place(written: &Written<'_>, context: DefaultContext) -> Option<StoragePath> {
-    t3dd_settings::commands::all_projects_place(
-        context.profile,
-        &written.text("setting.all_projects_file")?,
-    )
+fn global_file_place(written: &Written<'_>, context: DefaultContext) -> Option<StoragePath> {
+    let text = written.text("setting.all_projects_file")?;
+    // A text that is no place of that file (an absolute path, a path of another system, a file
+    // that is no TOML) is said, never read as another file: the freeze refuses the value by the
+    // check of its set.
+    if let Some(reason) = t3dd_settings::commands::all_projects_path_refusal(&text) {
+        eprintln!("warning: setting.all_projects_file = {text:?}: {reason}");
+        t3dd_journal::journal!(
+            warn,
+            "engine",
+            "the file for all the projects is not read: setting.all_projects_file = {}: {}",
+            String::from(&*text),
+            reason
+        );
+        return None;
+    }
+    t3dd_settings::commands::all_projects_file_of(context.profile, &text)
+}
+
+/// A refusal the start says of a file of settings.
+struct Refused {
+    /// The source its file feeds, when known.
+    layer: Option<FileLayer>,
+    /// Whether the whole file is refused, not one line of it.
+    whole: bool,
+    /// The file.
+    path: String,
+    /// Why.
+    why: String,
 }
 
 /// Applies `facts` to the registry, after its freeze: the derived defaults that read them
@@ -735,7 +759,7 @@ fn freeze(
         // the session, so it is known once the files of the session are read; it is read under
         // the same limits, and the freeze ranks it under the project (docs/design/reglages.md,
         // amendment 26, point 5).
-        all_projects = all_projects_place(
+        all_projects = global_file_place(
             &Written {
                 launched: &launched,
                 files: &files.parsed,
@@ -787,43 +811,68 @@ fn freeze(
         .map_err(|refused| error::freeze("settings", &refused))?;
     steps.push(BootStep::SettingsFrozen);
     let file_settings = resolved::<FileSettings>(&registry, FileSettings::DECL);
-    let mut refused_files: Vec<(String, String)> = files.unreadable;
+    // Each refusal with the source of its file, when known, and whether the whole file is
+    // refused or one line of it.
+    let mut refused_files: Vec<Refused> = files
+        .unreadable
+        .into_iter()
+        .map(|(layer, path, why)| Refused {
+            layer,
+            whole: true,
+            path,
+            why,
+        })
+        .collect();
     for (path, refused) in &report.file_errors {
+        let (layer, whole) = report
+            .file_of(path)
+            .map_or((None, false), |(layer, whole)| (Some(layer), whole));
         // Each fault on its own line: the error, then each further fault of its sort.
         let mut said = |at: t3dd_settings::FilePosition, message: &str| {
-            refused_files.push((
-                path.to_string(),
-                format!(
+            refused_files.push(Refused {
+                layer,
+                whole,
+                path: path.to_string(),
+                why: format!(
                     "{}: line {}, column {}: {message}",
                     refused.code, at.line, at.column
                 ),
-            ));
+            });
         };
         said(refused.at, &refused.message);
         refused.write_further(&mut said);
     }
     // A fault of the file for all the projects never stops a start, strict or not: the CI never
     // reads it, and a file of the person must not keep any of its projects from opening
-    // (docs/design/reglages.md, amendment 26, point 4).
-    let all_projects_text = all_projects.as_ref().map(StoragePath::to_text);
+    // (docs/design/reglages.md, amendment 26, point 4). Known by its layer, never by its text.
     if file_settings.strict_files
-        && let Some((path, why)) = refused_files
+        && let Some(refused) = refused_files
             .iter()
-            .find(|(path, _)| all_projects_text.as_deref() != Some(path.as_str()))
+            .find(|refused| refused.layer != Some(FileLayer::AllProjects))
     {
-        return Err(error::file(path, why));
+        return Err(error::file(&refused.path, &refused.why));
     }
-    for (path, why) in &refused_files {
+    for refused in &refused_files {
         // The standard output belongs to the server: what the start says goes to the standard
         // error, and to the journal, which an agent reads.
-        eprintln!("warning: {path}: {why}");
-        t3dd_journal::journal!(
-            warn,
-            "engine",
-            "a file of settings is refused, the host starts without it: {}: {}",
-            path.clone(),
-            why.clone()
-        );
+        eprintln!("warning: {}: {}", refused.path, refused.why);
+        if refused.whole {
+            t3dd_journal::journal!(
+                warn,
+                "engine",
+                "a file of settings is refused, the host starts without it: {}: {}",
+                refused.path.clone(),
+                refused.why.clone()
+            );
+        } else {
+            t3dd_journal::journal!(
+                warn,
+                "engine",
+                "a line of a file of settings is refused, the host starts without it: {}: {}",
+                refused.path.clone(),
+                refused.why.clone()
+            );
+        }
     }
     // Past the refusals of a strict start, which stops before: a file of the player that is no
     // file of settings is set aside, and the host starts on the other sources.

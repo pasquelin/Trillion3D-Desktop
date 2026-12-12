@@ -283,6 +283,9 @@ pub struct SettingsRegistry {
     /// The faults of the last reading of the file for all the projects, which never stop a
     /// start: `setting.file.list` says them on its row.
     pub(crate) all_projects_errors: Vec<crate::source::FileError>,
+    /// Whether the file for all the projects could not be read as settings at all, at its last
+    /// reading: its row says `unreadable`.
+    pub(crate) all_projects_unreadable: bool,
     pub(crate) project: SourceSnapshot,
     pub(crate) platforms: Vec<PlatformState>,
     /// The platforms that apply, by index, in the order of the project.
@@ -856,7 +859,7 @@ impl SettingsRegistry {
                 self.all_projects.get(key),
                 visit,
             )
-            || profile(Source::AllProjects, visit)
+            || (sources.contains(Source::AllProjects) && profile(Source::AllProjects, visit))
             || profile(Source::Declared, visit)
         {
             return;

@@ -557,3 +557,34 @@ fn a_resolution_through_the_fourteen_positions_allocates_nothing() {
         SettingValue::Unsigned(2)
     );
 }
+
+/// A set written by hand that gives a setting of the simulation the source for all the projects:
+/// the rule of the derivation holds at the freeze too.
+static WIND_SET: t3dd_settings::SettingSetDecl = t3dd_settings::SettingSetDecl {
+    domain: "wind",
+    type_name: "wind.settings",
+    group: t3dd_settings::GroupName::None,
+    settings: &[t3dd_settings::SettingDecl {
+        scope: t3dd_settings::Scope::Track,
+        simulation: true,
+        ..crate::sets::base("wind.gust", &[0])
+    }],
+    new_default: |_| Box::new(GravitySettings { on: true }),
+    check: None,
+    outweighs: None,
+};
+
+/// A declaration written by hand that gives a setting of the simulation the source for all the
+/// projects is refused when its set is added, the code `setting.source_not_allowed`. Fault seen
+/// failing: the rule held by the derivation alone, the set added.
+#[test]
+fn a_hand_written_simulation_setting_never_takes_all_projects() {
+    let mut start = builder(HostProfile::Development);
+    match start.add_set(t3dd_base::ModuleName("wind"), &WIND_SET) {
+        Ok(()) => panic!("the set is refused"),
+        Err(error) => {
+            assert_eq!(error.code(), Some(codes::SOURCE_NOT_ALLOWED));
+            assert!(error.to_string().contains("wind.gust"), "{error}");
+        }
+    }
+}
