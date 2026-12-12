@@ -27,13 +27,13 @@ use crate::commands::service::SettingsService;
 use crate::decl::{GroupName, Selects, Source, TakesEffect, Writer};
 use crate::index::{Lookup, SettingKey};
 use crate::registry::ProfileCompiler;
-use crate::registry::profiles::CompiledProfile;
+use crate::registry::profiles::{CompiledProfile, file_path, profile_sources, written_rank};
 use crate::registry::types::{
     Candidate, Outweighing, Position, Provenance, ProvenanceRow, Refusal,
 };
 use crate::registry::{ContextName, Ctx, SettingsRegistry};
 use crate::source::{
-    ConditionTest, EntryValue, FileLayer, FilePosition, ProfileDef, SourceSnapshot, ValueOrigin,
+    ConditionTest, EntryValue, FileLayer, ProfileDef, SourceSnapshot, ValueOrigin,
 };
 use crate::value::SettingValue;
 
@@ -900,27 +900,27 @@ pub(crate) fn pending_list(service: &SettingsService) -> PendingResult {
     PendingResult { rows }
 }
 
-/// Every profile definition of the files of the author, with its file: the project's first.
-/// The files are borrowed: only the rows answered copy theirs.
-fn profile_defs(registry: &SettingsRegistry) -> Vec<(&ProfileDef, &str)> {
-    fn file_of(snapshot: &SourceSnapshot) -> &str {
-        snapshot.origin.as_ref().map_or("", |origin| &origin.path)
-    }
-    let mut defs: Vec<(&ProfileDef, &str)> = registry
-        .project
-        .profiles
-        .iter()
-        .map(|def| (def, file_of(&registry.project)))
+/// A writing of a profile: its definition, its file, its layer.
+type ProfileWriting<'r> = (&'r ProfileDef, &'r str, FileLayer);
+
+/// Every profile definition of the files of the author, with its file, in the order of the
+/// rule the compiler keeps them by (`written_rank`, `docs/design/reglages.md`, amendment 48):
+/// for one selector and name, the writing kept comes first, so that a search finds it. The
+/// files are borrowed: only the rows answered copy theirs.
+fn profile_defs(registry: &SettingsRegistry) -> Vec<ProfileWriting<'_>> {
+    let mut defs: Vec<ProfileWriting<'_>> = profile_sources(registry)
+        .flat_map(|(layer, snapshot)| {
+            let file = file_path(snapshot);
+            snapshot.profiles.iter().map(move |def| (def, file, layer))
+        })
         .collect();
-    // The files of the project before those of the engine: a profile of the project replaces
-    // one of the engine.
-    for wanted in [FileLayer::ProjectProfiles, FileLayer::EngineProfiles] {
-        for (layer, snapshot) in &registry.profile_files {
-            if *layer == wanted {
-                defs.extend(snapshot.profiles.iter().map(|def| (def, file_of(snapshot))));
-            }
-        }
-    }
+    defs.sort_by_key(|&(def, file, layer)| {
+        (
+            def.selector,
+            def.name.as_str(),
+            written_rank(layer, file, def.at),
+        )
+    });
     defs
 }
 
@@ -936,7 +936,9 @@ fn compiled(
         Selects::Group(_) => registry
             .book
             .find(selector, t3dd_collections::find_name(name.as_str())?),
-        Selects::Free(_) => registry.book.free(selector),
+        // A free selector has one profile, of its own name: any other name is none.
+        Selects::Free(free) if free == name.as_str() => registry.book.free(selector),
+        Selects::Free(_) => None,
     }
 }
 
@@ -970,8 +972,8 @@ pub(crate) fn profile_list(
         .transpose()?;
     let mut profiles: Vec<ProfileRow> = profile_defs(registry)
         .into_iter()
-        .filter(|(def, _)| only.is_none_or(|selector| def.selector == selector))
-        .map(|(def, file)| profile_row(registry, def, file))
+        .filter(|(def, _, _)| only.is_none_or(|selector| def.selector == selector))
+        .map(|(def, file, _)| profile_row(registry, def, file))
         .collect();
     profiles.sort_by(|a, b| (&a.selector, &a.profile).cmp(&(&b.selector, &b.profile)));
     Ok(ProfileList { profiles })
@@ -982,7 +984,6 @@ pub(crate) fn profile_list(
 /// included.
 fn profile_values(
     registry: &SettingsRegistry,
-    defs: &[(&ProfileDef, &str)],
     texts: &mut ValueTexts<'_>,
     selector: SettingKey,
     name: NameKey,
@@ -992,13 +993,13 @@ fn profile_values(
             .values
             .iter()
             .map(|(key, entry)| {
-                let origin = match entry.origin {
-                    ValueOrigin::File(at) => written_in(defs, (selector, name), *key, at)
-                        .map_or_else(
-                            || origin_text(entry.origin),
-                            |file| format!("{file}, line {}, column {}", at.line, at.column),
-                        ),
-                    other => origin_text(other),
+                // The file the compiler took the value from, its parents' and the files of the
+                // project and of the engine told apart: never found again by its line alone.
+                let origin = match (entry.origin, profile.files.get(entry.file)) {
+                    (ValueOrigin::File(at), Some(file)) if !file.is_empty() => {
+                        format!("{file}, line {}, column {}", at.line, at.column)
+                    }
+                    (other, _) => origin_text(other),
                 };
                 ProfileValue {
                     name: String::from(registry.name(*key)),
@@ -1030,43 +1031,6 @@ fn profile_pairs(
             })
             .collect()
     })
-}
-
-/// The file whose line `at` poses `key` in the profile `name` of `selector`: looked for in the
-/// profile, then in its parents by `extends`, in the order the compiler resolves them (a
-/// profile of the project before one of the engine of the same name). A value of none of them
-/// (a free selector merges all its profiles) is looked for among the profiles of the selector.
-fn written_in<'a>(
-    defs: &[(&ProfileDef, &'a str)],
-    (selector, name): (SettingKey, NameKey),
-    key: SettingKey,
-    at: FilePosition,
-) -> Option<&'a str> {
-    let poses = |def: &ProfileDef| {
-        def.values
-            .iter()
-            .any(|value| value.key == key && value.at == at)
-    };
-    let mut next = Some(name);
-    // A chain holds each profile once at most: a cycle, which the compiler refuses, ends there.
-    for _ in 0..defs.len() {
-        let Some(wanted) = next else {
-            break;
-        };
-        let Some((def, file)) = defs
-            .iter()
-            .find(|(def, _)| def.selector == selector && def.name == wanted)
-        else {
-            break;
-        };
-        if poses(def) {
-            return Some(file);
-        }
-        next = def.extends;
-    }
-    defs.iter()
-        .find(|(def, _)| def.selector == selector && poses(def))
-        .map(|(_, file)| *file)
 }
 
 /// The refusal of a profile no file declares for `selector`.
@@ -1114,13 +1078,13 @@ pub(crate) fn profile_describe(
     let registry = service.registry();
     let (selector, name) = profile_named(registry, &args.selector, &args.profile)?;
     let defs = profile_defs(registry);
-    let (def, file) = defs
+    let (def, file, _) = defs
         .iter()
-        .find(|(def, _)| def.selector == selector && def.name == name)
+        .find(|(def, _, _)| def.selector == selector && def.name == name)
         .ok_or_else(|| unknown_profile(&args.selector, &args.profile))?;
     let mut row = profile_row(registry, def, file);
     let mut texts = ValueTexts::new(registry.decl_index());
-    row.values = profile_values(registry, &defs, &mut texts, selector, name);
+    row.values = profile_values(registry, &mut texts, selector, name);
     Ok(row)
 }
 
@@ -1138,7 +1102,7 @@ pub(crate) fn profile_diff(
     for (name, text) in [(a, &args.a), (b, &args.b)] {
         if !defs
             .iter()
-            .any(|(def, _)| def.selector == selector && def.name == name)
+            .any(|(def, _, _)| def.selector == selector && def.name == name)
         {
             return Err(unknown_profile(&args.selector, text));
         }
@@ -1263,8 +1227,8 @@ pub(crate) fn selector_list(service: &SettingsService) -> SelectorList {
             let common = registry.resolved_at(key, Ctx::Common)?;
             let mut profiles: Vec<String> = defs
                 .iter()
-                .filter(|(def, _)| def.selector == key)
-                .map(|(def, _)| String::from(def.name.as_str()))
+                .filter(|(def, _, _)| def.selector == key)
+                .map(|(def, _, _)| String::from(def.name.as_str()))
                 .collect();
             profiles.sort();
             profiles.dedup();

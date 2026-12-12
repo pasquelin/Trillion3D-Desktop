@@ -894,8 +894,14 @@ struct Gate {
 }
 
 impl Drop for Gate {
+    /// The end of the connection: every call that waits hears it and the router ends, then the
+    /// source ends with the registry (`Registry::end_source`): its subscriptions, its calls
+    /// waiting for a person and its waits go with it. No call holds the source any more: the
+    /// last handle is gone, and the router ended before `close` returned.
     fn drop(&mut self) {
         self.answers.close();
+        let mut source = self.source.lock().unwrap_or_else(PoisonError::into_inner);
+        self.commands.end_source(&mut source);
     }
 }
 

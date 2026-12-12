@@ -14,4 +14,6 @@ mod keyed;
 mod later;
 mod order;
 mod player;
+#[cfg(feature = "author-files")]
+mod profile_tables;
 mod surface;

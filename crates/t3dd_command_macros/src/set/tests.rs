@@ -960,6 +960,11 @@ fn keys_stand_in_their_place() -> Result<(), String> {
              command `demo.sim.step` is `control`",
         ),
         (
+            quote!(connection_state),
+            "`connection_state` says that an `observe` command opens or ends a state of its own \
+             connection; the command `demo.sim.step` is `control`",
+        ),
+        (
             quote!(rate = 3 per second),
             "`rate` is the quota of a game action: the command `demo.sim.step` is not `play = input`",
         ),

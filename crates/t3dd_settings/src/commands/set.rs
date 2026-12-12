@@ -30,6 +30,24 @@ pub static SETTING_COMMANDS: CommandSet = CommandSet {
     topics: TOPICS,
 };
 
+/// What a call does with the tables of a profile, for the lines of its dry run
+/// (`docs/design/reglages.md`, amendment 48). A build without the files of the author names
+/// none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProfileTableUse {
+    /// `setting.profile.create`: a new table, in the file given, or the default file of
+    /// profiles; none for a profile that exists.
+    Create,
+    /// `setting.profile.set`: the table the reader keeps, or, for a profile of the engine, a
+    /// new table in the project, in the file given or the default one; none for a profile
+    /// unknown.
+    Set,
+    /// `setting.profile.clear`: the table the reader keeps.
+    Clear,
+    /// `setting.profile.remove`: every table of every file of the project that writes it.
+    Remove,
+}
+
 /// Answers a work on the files of the author prepared by `make`; a build without them refuses
 /// it before anything is made.
 macro_rules! author_work {
@@ -66,6 +84,7 @@ macro_rules! author_work {
 /// ```
 #[t3dd_command::command_set]
 pub mod commands {
+    use super::ProfileTableUse;
     use t3dd_command::{
         Applied, CommandError, ControlCtx, EditCtx, HandlerResult, JobCtx, JobStep, ObserveCtx,
         PersistCtx, Plan, Prepared,
@@ -1334,24 +1353,60 @@ pub mod commands {
             args,
             ctx,
             format!("creates the profile {} of {}", args.profile, args.selector),
+            ProfileTableUse::Create,
         )
     }
 
     /// The plan of a write of the values of a profile: refused as the call refuses a value
     /// whose setting is kept out of the profiles, read on the service the lot lends at S2 (a
     /// dry run); `summary` otherwise, and at the gate, where no service is lent (the call is
-    /// checked again when it runs).
+    /// checked again when it runs); with the tables `used` names.
     fn profile_plan(
         args: &ProfileWriteArgs,
         ctx: &ObserveCtx<'_>,
         summary: String,
+        used: ProfileTableUse,
     ) -> Result<Plan, CommandError> {
         if let Ok(admitted) = ctx.with_module_state::<SettingsService, _>(|service| {
             values_admitted_in_a_profile(service.registry(), &args.values)
         }) {
             admitted?;
         }
-        file_plan(summary)
+        Ok(with_table_lines(
+            file_plan(summary)?,
+            ctx,
+            (&args.selector, &args.profile),
+            (used, args.file.as_deref()),
+        ))
+    }
+
+    /// `plan`, with the tables of the profile a call goes to, read on the service the batch
+    /// lends at S2 (a dry run); nothing more at the gate, where no service is lent
+    /// (`docs/design/reglages.md`, amendment 48).
+    #[cfg(feature = "author-files")]
+    fn with_table_lines(
+        mut plan: Plan,
+        ctx: &ObserveCtx<'_>,
+        names: (&str, &str),
+        used: (ProfileTableUse, Option<&str>),
+    ) -> Plan {
+        if let Ok(lines) = ctx.with_module_state::<SettingsService, _>(|service| {
+            crate::commands::project::profile_table_lines(service.registry(), names, used)
+        }) {
+            plan.changes.extend(lines);
+        }
+        plan
+    }
+
+    /// `plan` as it is: a build without the files of the author has no table to name.
+    #[cfg(not(feature = "author-files"))]
+    fn with_table_lines(
+        plan: Plan,
+        _: &ObserveCtx<'_>,
+        _: (&str, &str),
+        _: (ProfileTableUse, Option<&str>),
+    ) -> Plan {
+        plan
     }
 
     fn profile_create_prepare(
@@ -1395,6 +1450,7 @@ pub mod commands {
             args,
             ctx,
             format!("changes the profile {} of {}", args.profile, args.selector),
+            ProfileTableUse::Set,
         )
     }
 
@@ -1433,11 +1489,17 @@ pub mod commands {
     #[plan]
     fn profile_clear_plan(
         args: &ProfileClearArgs,
-        _ctx: &ObserveCtx<'_>,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        file_plan(format!(
+        let plan = file_plan(format!(
             "clears the profile {} of {}",
             args.profile, args.selector
+        ))?;
+        Ok(with_table_lines(
+            plan,
+            ctx,
+            (&args.selector, &args.profile),
+            (ProfileTableUse::Clear, None),
         ))
     }
 
@@ -1474,13 +1536,16 @@ pub mod commands {
 
     /// The profile removed.
     #[plan]
-    fn profile_remove_plan(
-        args: &ProfileArgs,
-        _ctx: &ObserveCtx<'_>,
-    ) -> Result<Plan, CommandError> {
-        file_plan(format!(
+    fn profile_remove_plan(args: &ProfileArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let plan = file_plan(format!(
             "removes the profile {} of {}",
             args.profile, args.selector
+        ))?;
+        Ok(with_table_lines(
+            plan,
+            ctx,
+            (&args.selector, &args.profile),
+            (ProfileTableUse::Remove, None),
         ))
     }
 

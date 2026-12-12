@@ -40,7 +40,8 @@ use crate::engine_host::{Copier, EngineHostLink};
 /// carry, each by its stable name, with its reason: every other set is carried (`linked_sets`),
 /// which the guard `every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out` holds to.
 #[cfg(test)]
-pub(crate) const LEFT_OUT: [(&str, &str); 6] = [
+pub(crate) const LEFT_OUT: [(&str, &str); 7] = [
+    ("cx.settings", TEST_SET_LEFT_OUT),
     ("project.build_mark_settings", PROJECT_LEFT_OUT),
     ("project.presence_settings", PROJECT_LEFT_OUT),
     ("project.create_settings", PROJECT_LEFT_OUT),
@@ -55,6 +56,11 @@ pub(crate) const LEFT_OUT: [(&str, &str); 6] = [
 #[cfg(test)]
 const PROJECT_LEFT_OUT: &str = "declared by the tool t3dd_project, which no host links: they wait \
                                 for a crate a host links (docs/design/editeur.md §3.14)";
+
+/// Why a set of the tests is left out: an aid of the tests of `t3dd_settings`, behind its option
+/// `test-support`, which no host carries.
+#[cfg(test)]
+const TEST_SET_LEFT_OUT: &str = "a set of the tests of t3dd_settings, behind test-support";
 
 /// Every set the editor links and its host carries, as its facade inscribes them: the registry's
 /// own, the scheduler's, the engine's, the world's, the conductor's (`start`), those of the modules
