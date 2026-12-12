@@ -226,15 +226,6 @@ pub(crate) struct KeptBoxes {
     pub(crate) result_default: Option<Box<dyn Reflect>>,
 }
 
-impl KeptBoxes {
-    /// Lets the boxes of another command go: the next call makes its own.
-    pub(crate) fn clear(&mut self) {
-        self.args = None;
-        self.result = None;
-        self.result_default = None;
-    }
-}
-
 /// What a prepared command carries from its preparation to its job, then to the end applied
 /// at the boundary (docs/design/commandes.md, amendment 25 points 4 to 8 and 14).
 pub(crate) struct PreparedCall {
@@ -431,8 +422,7 @@ impl Envelope {
 
     /// The envelope made new for the call `invocation`, without an allocation (docs/design/
     /// commandes.md, amendment 82 point 3): every field takes the value [`Envelope::new`] gives
-    /// it; what it held goes; its kept boxes stay. Taken apart whole: a field added to the
-    /// envelope does not compile here until its value is written.
+    /// it; what it held goes; its kept boxes stay.
     pub(crate) fn renew(
         &mut self,
         invocation: InvocationId,
@@ -440,67 +430,9 @@ impl Envelope {
         origin: CallOrigin,
         author: Author,
     ) {
-        let Self {
-            invocation: was_invocation,
-            command,
-            status,
-            result,
-            error,
-            track: was_track,
-            generation,
-            applied_at_tick,
-            stamp,
-            late_by,
-            undo,
-            job,
-            answer_follows,
-            after_pending,
-            dry_run,
-            warnings,
-            events_after,
-            request_key,
-            args,
-            origin: was_origin,
-            author: was_author,
-            group,
-            kind,
-            counted,
-            recorded,
-            grants,
-            spawned,
-            args_ref,
-            prepared,
-            kept: _,
-        } = self;
-        *was_invocation = invocation;
-        *command = None;
-        *status = Status::Pending;
-        *result = None;
-        *error = None;
-        *was_track = track;
-        *generation = 0;
-        *applied_at_tick = None;
-        *stamp = None;
-        *late_by = 0;
-        *undo = None;
-        *job = None;
-        *answer_follows = false;
-        *after_pending = None;
-        *dry_run = false;
-        *warnings = Warnings::default();
-        *events_after = 0;
-        *request_key = None;
-        *args = None;
-        *was_origin = origin;
-        *was_author = author;
-        *group = StepGroup::Call;
-        *kind = CallKind::Surface;
-        *counted = false;
-        *recorded = false;
-        *grants = crate::endpoint::Grants::NONE;
-        *spawned = None;
-        *args_ref = ArgsRef::default();
-        *prepared = None;
+        let kept = self.kept.take();
+        *self = Self::new(invocation, track, origin, author);
+        self.kept = kept;
     }
 
     /// The envelope of a call of `invocation` its endpoint will not answer, its link to the

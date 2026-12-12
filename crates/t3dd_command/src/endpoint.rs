@@ -352,8 +352,9 @@ impl EnvelopeReserve {
         }
         self.misses = self.misses.saturating_add(1);
         let mut other = self.kept.pop()?;
-        if let Some(boxes) = other.kept.as_mut() {
-            boxes.clear();
+        if let Some(boxes) = other.kept.as_deref_mut() {
+            // The boxes of another command go: the next call makes its own.
+            *boxes = crate::envelope::KeptBoxes::default();
         }
         Some(other)
     }
@@ -368,10 +369,7 @@ impl EnvelopeReserve {
         if self.kept.capacity() == 0 && most > 0 {
             self.kept = Vec::with_capacity(most);
         }
-        while self.kept.len() > most {
-            self.kept.pop();
-            self.dropped = self.dropped.saturating_add(1);
-        }
+        self.let_go_past(most);
         if self.kept.len() >= most.min(self.kept.capacity()) {
             self.dropped = self.dropped.saturating_add(1);
             return;
@@ -386,6 +384,15 @@ impl EnvelopeReserve {
         self.kept.push(envelope);
     }
 
+    /// Lets go, and counts, the envelopes kept past the first `most`.
+    fn let_go_past(&mut self, most: usize) {
+        let over = self.kept.len().saturating_sub(most);
+        self.kept.truncate(most);
+        self.dropped = self
+            .dropped
+            .saturating_add(u64::try_from(over).unwrap_or(u64::MAX));
+    }
+
     /// Makes the reserve at `most` places: a reserve of another capacity is made again, what
     /// it held kept as far as it holds, the rest let go and counted.
     fn make(&mut self, most: u32) {
@@ -394,14 +401,9 @@ impl EnvelopeReserve {
         if self.kept.capacity() == places {
             return;
         }
+        self.let_go_past(places);
         let mut made = Vec::with_capacity(places);
-        for envelope in self.kept.drain(..) {
-            if made.len() < places {
-                made.push(envelope);
-            } else {
-                self.dropped = self.dropped.saturating_add(1);
-            }
-        }
+        made.append(&mut self.kept);
         self.kept = made;
     }
 }
