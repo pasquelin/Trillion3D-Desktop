@@ -206,8 +206,8 @@ impl Slider {
 
     /// Draws the readout of a slider of `spec` in the middle of `row`, ending at its end: `words`
     /// (its value, written by the caller) muted, digits of one width, then its unit, if it has one,
-    /// muted in the style of a value, a space after them. The slider writes its unit; the panel that
-    /// places it never does.
+    /// muted in the style of a value, a space after them; the three within the row, the value cut
+    /// with an ellipsis first. The slider writes its unit; the panel that places it never does.
     pub fn draw_readout(
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
@@ -215,13 +215,31 @@ impl Slider {
         spec: &SliderSpec,
         words: &str,
     ) {
-        let right = write_unit(
-            canvas,
-            text,
-            (row.right(), row.y, row.h),
-            (look.value_style, look.muted),
-            spec.unit,
-        );
+        let right = write_unit(canvas, text, row, (look.value_style, look.muted), spec.unit);
         draw_readout(canvas, text, look, row, right, words);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Rect;
+    use super::super::test_kit::{canvas, changed_box, look, text};
+    use super::{Slider, SliderSpec};
+
+    #[test]
+    fn a_readout_keeps_its_value_and_its_unit_within_its_row() {
+        let (look, text) = (look(1.0), text(1.0));
+        // A row narrower than a readout: the value gives way, never the row.
+        let row = Rect::new(100, 0, 40, look.control);
+        assert!(row.w < look.readout_width);
+        let spec = SliderSpec::new(0.0, 1.0, 0.01).unit("ms");
+        let blank = canvas(200, 40);
+        let mut sheet = canvas(200, 40);
+        Slider::draw_readout(&mut sheet, (&text, &look), row, &spec, "0.25");
+        let changed = changed_box(&blank, &sheet);
+        assert!(
+            changed.is_some_and(|changed| changed.within(&row)),
+            "{changed:?} out of {row:?}"
+        );
     }
 }

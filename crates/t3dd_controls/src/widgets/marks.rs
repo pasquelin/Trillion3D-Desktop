@@ -306,19 +306,20 @@ impl Tagged<'_> {
 
 /// A tag: short words on a ground that say what a thing is (the level a value of a setting comes
 /// from), read and never played. It has no state, takes no event and changes nothing under the
-/// pointer: a filter that plays is a [`super::Chip`]. The ground of a control, small corners, no
-/// edge; its words in the words of a field, muted or in the ink of what they name.
+/// pointer: a filter that plays is a [`super::Chip`], whose ground, space at each end and style it
+/// shares (`chip::draw_short`). Its ground is that of a control; its words muted or in the ink of
+/// what they name.
 pub struct Tag;
 
 impl Tag {
     /// The width of a tag of `words`: its words and the space at each end.
     pub fn width(text: &Text, look: &Look, words: &str) -> i64 {
-        TWICE * look.chip_padding + text.width(look.field_style, words)
+        super::chip::short_width(text, look, words)
     }
 
     /// The height of a tag: a line of its words and the space above and under it.
     pub fn height(text: &Text, look: &Look) -> i64 {
-        TWICE * look.row_padding + text.line_height(look.field_style)
+        TWICE * look.row_padding + text.line_height(look.chip_style)
     }
 
     /// Draws the tag `words` in `ink` at `rect`: its ground, its words in the middle of its height,
@@ -329,20 +330,8 @@ impl Tag {
         rect: Rect,
         (words, ink): (&str, Pixel),
     ) {
-        canvas.fill_rounded(
-            (rect.x, rect.y, rect.w, rect.h),
-            look.radius_small,
-            look.surface,
-        );
-        let room = rect.w - TWICE * look.chip_padding;
-        Words::write(
-            canvas,
-            text,
-            (rect.x + look.chip_padding, rect.y, rect.h),
-            (look.field_style, ink),
-            words,
-            room,
-        );
+        let ground = Some(look.surface);
+        super::chip::draw_short(canvas, (text, look), rect, (words, ink, ground));
     }
 }
 

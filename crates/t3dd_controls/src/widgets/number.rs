@@ -667,7 +667,7 @@ impl NumberField {
         let end = write_unit(
             canvas,
             text,
-            (padded.right(), padded.y, padded.h),
+            padded,
             (style, look.faded(look.muted, disabled)),
             spec.unit,
         );
@@ -759,22 +759,32 @@ fn unit_space(text: &Text, style: Style) -> i64 {
     text.width(style, UNIT_SPACE)
 }
 
-/// Writes `unit` in `style` and `ink`, ending at `right`, in the middle of the band from `y`,
-/// `height` high; where the room of the number before it ends, a space short of it (`right` when
-/// there is no unit): the one writing of the unit of the field of a number and of the readout of a
-/// slider.
+/// Writes `unit` in `style` and `ink` at the end of `room`, in the middle of its height, within it
+/// (cut with an ellipsis when it is narrower); where the room of the number before it ends, a space
+/// short of it and never before the start of `room` (its end when there is no unit): the one
+/// writing of the unit of the field of a number and of the readout of a slider.
 pub(super) fn write_unit(
     canvas: &mut Canvas,
     text: &Text,
-    (right, y, height): (i64, i64, i64),
+    room: Rect,
     (style, ink): (Style, Pixel),
     unit: &str,
 ) -> i64 {
     if unit.is_empty() {
-        return right;
+        return room.right();
     }
-    let start = Words::write_right(canvas, text, (right, y, height), (style, ink), unit);
-    start - unit_space(text, style)
+    let width = text.width(style, unit).min(room.w.max(0));
+    let x = room.right() - width;
+    let top = text.centred(style, room.y, room.h);
+    Words::write_at(
+        canvas,
+        text,
+        (x, top),
+        (style, ink),
+        unit,
+        (width, Cut::End),
+    );
+    (x - unit_space(text, style)).max(room.x)
 }
 
 /// The band of an axis of `color` on the start edge of the field at `rect`, following its rounded

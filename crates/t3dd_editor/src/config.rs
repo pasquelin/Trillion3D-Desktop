@@ -33,10 +33,11 @@ use t3dd_controls::icons::Icon;
 use t3dd_controls::text::{Style, Text};
 use t3dd_controls::widgets::WindowHead;
 use t3dd_controls::widgets::{
-    self, AlertLine, Button, ButtonKind, ButtonState, CaptureIntent, Chip, ColorField, ColorIntent,
-    Cursor, DialogWords, EmptyState, Event, FieldKind, Intent, Key, KeyCapture, Look, Mods,
-    NavIntent, NavList, NavPage, NumberField, NumberSpec, ResetButton, ScrollBar, SectionHead,
-    SectionSpec, Select, SettingLine, Slider, SliderSpec, TextField, Toggle,
+    self, ActionLine, ActionWords, Button, ButtonKind, ButtonState, CaptureIntent, Chip,
+    ColorField, ColorIntent, Cursor, DialogWords, EmptyState, Event, FieldKind, Intent, Key,
+    KeyCapture, Look, Mods, NavIntent, NavList, NavPage, NumberField, NumberSpec, ResetButton,
+    ScrollBar, SectionHead, SectionSpec, Select, SettingLine, SettingWords, Slider, SliderSpec,
+    TextField, Toggle,
 };
 
 /// The value of the frame that says where the values of the window go: the whole project, or the
@@ -246,7 +247,18 @@ struct Conflict {
     /// The words of the warning (the name of the command that holds it).
     words: String,
     /// The line of the warning and its button that replaces.
-    replace: AlertLine,
+    replace: ActionLine,
+}
+
+/// What the warning of a combination held says: `words` in the color of danger, cut on one line,
+/// and the button of `action` (none when empty).
+fn warning<'a>(words: &'a str, action: &'a str, look: &Look) -> ActionWords<'a> {
+    ActionWords {
+        words,
+        action,
+        ink: look.danger,
+        wrap: false,
+    }
 }
 
 /// What a capture of a shortcut shows, for the self-test.
@@ -319,9 +331,21 @@ struct Row {
     fixed: bool,
     /// The width of its control ([`own_width`]), measured when the page area shows it.
     width: Option<i64>,
+    /// Its parts, laid when the page shows it ([`SettingLine::lay`]), at the top left of the line:
+    /// kept until the width of the lines or its words change, moved to its place when placed.
+    line: SettingLine,
 }
 
 impl Row {
+    /// What its line of setting writes besides its control.
+    fn setting_words(&self) -> SettingWords<'_> {
+        SettingWords {
+            name: &self.title,
+            help: &self.help,
+            ..SettingWords::default()
+        }
+    }
+
     /// Whether the window sets it: not greyed.
     fn settable(&self) -> bool {
         self.greyed.is_none()
@@ -818,6 +842,7 @@ impl Config {
                 greyed,
                 fixed: false,
                 width: None,
+                line: SettingLine::default(),
             });
         }
     }
@@ -843,6 +868,7 @@ impl Config {
                 greyed: None,
                 fixed: false,
                 width: None,
+                line: SettingLine::default(),
             });
         };
         for account in sample_data::ACCOUNTS {
@@ -938,6 +964,7 @@ impl Config {
                 greyed: None,
                 fixed: false,
                 width: None,
+                line: SettingLine::default(),
             });
         }
         // The lines of each section, counted as they come.
@@ -1066,6 +1093,7 @@ impl Config {
                 greyed,
                 fixed,
                 width: None,
+                line: SettingLine::default(),
             });
         }
         for (section, count) in self.sections.iter_mut().zip(counts) {
@@ -1203,20 +1231,27 @@ impl Config {
         if self.laid_for.as_ref() != Some(look) {
             self.forget_widths();
         }
+        // The lines are laid at the width of the view, laid out first.
+        self.layout = self.lay_out(text, look);
+        let width = self.line_width(look);
         self.heights.clear();
         for rank in 0..self.items.len() {
             let item = self.items[rank];
-            let height = self.height(item, text, look);
+            let height = match item {
+                Item::Section(_) => look.control,
+                Item::Row(index) => self.rows.get_mut(index).map_or(0, |row| {
+                    if row.width.is_none() {
+                        row.width = own_width(&row.control, (text, look));
+                    }
+                    row.line = SettingLine::lay(text, look, width, &row.setting_words());
+                    row.line.row.h
+                }),
+                Item::Conflict => look.control + look.setting_padding,
+                Item::Empty => look.empty_width,
+            };
             self.heights.push(height);
-            if let Item::Row(index) = item
-                && let Some(row) = self.rows.get_mut(index)
-                && row.width.is_none()
-            {
-                row.width = own_width(&row.control, (text, look));
-            }
         }
         self.content = self.heights.iter().sum::<i64>() as f64;
-        self.layout = self.lay_out(text, look);
         self.laid_for = Some(*look);
         self.placed = None;
         let room = self.layout.view.h as f64;
@@ -1237,17 +1272,19 @@ impl Config {
         }
     }
 
-    /// The height of `item`.
-    fn height(&self, item: Item, text: &Text, look: &Look) -> i64 {
-        match item {
-            Item::Section(_) => look.control,
-            Item::Row(index) => {
-                let explained = self.rows.get(index).is_some_and(|row| !row.help.is_empty());
-                SettingLine::height(text, look, explained)
-            }
-            Item::Conflict => look.control + look.setting_padding,
-            Item::Empty => look.empty_width,
-        }
+    /// The width of the lines: the view's, less the room of its bar of scrolling (it is drawn over
+    /// the content: what scrolls keeps its place).
+    fn line_width(&self, look: &Look) -> i64 {
+        let view = self.layout.view;
+        (view.w - look.scroll_thumb.0 - crate::numbers::TWICE * look.scroll_inset).max(0)
+    }
+
+    /// The parts of the line `index` drawn at `rect`: those laid when the page was shown, moved
+    /// there, nothing measured again.
+    fn line_at(&self, index: usize, rect: Rect) -> SettingLine {
+        self.rows
+            .get(index)
+            .map_or_else(SettingLine::default, |row| row.line.at((rect.x, rect.y)))
     }
 
     /// Where its parts lie.
@@ -1461,7 +1498,7 @@ impl Config {
 
     /// The pointer is at `point`: what it is over that has a tooltip (a choice of where the
     /// values are written; a line the window shows without setting it).
-    fn follow_tip(&mut self, point: (f32, f32), layout: &Layout, text: &Text, look: &Look) {
+    fn follow_tip(&mut self, point: (f32, f32), layout: &Layout, look: &Look) {
         let scope = layout.scopes.and_then(|rects| {
             (0u64..)
                 .zip(rects)
@@ -1482,7 +1519,7 @@ impl Config {
                 // The mark of a combination two commands hold says so: placed only on a line that
                 // has one.
                 if self.clashing(index).contains(&true) {
-                    let mark = clash_mark(look, self.own_control(index, (text, look), *rect));
+                    let mark = clash_mark(look, self.own_control(index, *rect));
                     if mark.contains(point) {
                         return Some((TIP_CLASH + index as u64, mark));
                     }
@@ -1490,10 +1527,7 @@ impl Config {
                 self.rows
                     .get(index)
                     .is_some_and(|row| !row.settable())
-                    .then(|| {
-                        let line = SettingLine::at(text, look, *rect);
-                        (TIP_ROW + index as u64, line.label)
-                    })
+                    .then(|| (TIP_ROW + index as u64, self.line_at(index, *rect).label))
             })
         });
     }
@@ -1509,10 +1543,7 @@ impl Config {
         self.visible.clear();
         let view = self.layout.view;
         let mut y = view.y - self.offset.round() as i64;
-        // The width of the lines: the view's, less the room of its bar of scrolling (it is drawn
-        // over the content: what scrolls keeps its place).
-        let width =
-            (view.w - look.scroll_thumb.0 - crate::numbers::TWICE * look.scroll_inset).max(0);
+        let width = self.line_width(look);
         for (item, height) in self.items.iter().zip(&self.heights) {
             // What follows lies under the view.
             if y >= view.bottom() {
@@ -1529,19 +1560,19 @@ impl Config {
 
     /// The rectangle of the control of the line `index`, if the view shows the line whole (after
     /// [`Self::place`]): what the window of the picker of its colour opens beside.
-    pub(crate) fn control_of(&self, index: usize, text: &Text, look: &Look) -> Option<Rect> {
+    pub(crate) fn control_of(&self, index: usize) -> Option<Rect> {
         let view = self.layout.view;
         self.visible
             .iter()
             .find(|(item, rect)| {
                 *item == Item::Row(index) && rect.y >= view.y && rect.bottom() <= view.bottom()
             })
-            .map(|(_, rect)| self.own_control(index, (text, look), *rect))
+            .map(|(_, rect)| self.own_control(index, *rect))
     }
 
     /// The rectangle of the control of the line `index` drawn at `rect` ([`own_rect`]).
-    fn own_control(&self, index: usize, (text, look): (&Text, &Look), rect: Rect) -> Rect {
-        let room = SettingLine::at(text, look, rect).control;
+    fn own_control(&self, index: usize, rect: Rect) -> Rect {
+        let room = self.line_at(index, rect).control;
         self.rows
             .get(index)
             .map_or(room, |row| own_rect(row.width, room))
@@ -1551,7 +1582,7 @@ impl Config {
     /// where the values go, a button of the foot, the control of a line or its button of the
     /// default, what that piece says (not allowed over what cannot be played); the arrow
     /// elsewhere.
-    pub(crate) fn cursor_at(&self, (text, look): (&Text, &Look), point: (f32, f32)) -> Cursor {
+    pub(crate) fn cursor_at(&self, look: &Look, point: (f32, f32)) -> Cursor {
         let layout = self.layout;
         if layout.search.contains(point) {
             return self.search.cursor();
@@ -1577,9 +1608,7 @@ impl Config {
             return Cursor::Default;
         }
         let Some((index, line)) = self.visible.iter().find_map(|(item, rect)| match item {
-            Item::Row(index) if rect.contains(point) => {
-                Some((*index, SettingLine::at(text, look, *rect)))
-            }
+            Item::Row(index) if rect.contains(point) => Some((*index, self.line_at(*index, *rect))),
             _ => None,
         }) else {
             return Cursor::Default;
@@ -1642,7 +1671,7 @@ impl Config {
         let Some(index) = self.waiting_row else {
             return false;
         };
-        let rect = self.control_of(index, text, look).unwrap_or_default();
+        let rect = self.control_of(index).unwrap_or_default();
         self.capture_event(index, Event::FocusLost, rect, (text, look));
         true
     }
@@ -1663,12 +1692,19 @@ impl Config {
     }
 
     /// The line of the warning of a combination held, if the view shows it.
-    fn conflict_row(&self, text: &Text, look: &Look) -> Option<Rect> {
+    fn conflict_row(&self) -> Option<Rect> {
         let (_, rect) = self
             .visible
             .iter()
             .find(|(item, _)| *item == Item::Conflict)?;
-        Some(SettingLine::alert_row(text, look, *rect))
+        self.warning_row(*rect)
+    }
+
+    /// The row of the warning of a combination held drawn at `rect`: under the line of its
+    /// capture, as it is laid.
+    fn warning_row(&self, rect: Rect) -> Option<Rect> {
+        let conflict = self.conflict.as_ref()?;
+        Some(self.line_at(conflict.row, rect).alert_row(rect.y))
     }
 
     /// Whether the warning of a combination held offers to replace it: the line of another command
@@ -1685,9 +1721,11 @@ impl Config {
         if !self.replaceable() {
             return None;
         }
-        let row = self.conflict_row(text, look)?;
+        let row = self.conflict_row()?;
+        let conflict = self.conflict.as_ref()?;
         let replace = Label::ShortcutReplace.text(self.language);
-        Some(AlertLine::parts(text, look, row, replace))
+        let said = warning(&conflict.words, replace, look);
+        Some(ActionLine::parts(text, look, row, &said))
     }
 
     /// The combination of the warning goes to the place of its line: the command that held it
@@ -1751,7 +1789,7 @@ impl Config {
             holder,
             combination,
             words,
-            replace: AlertLine::default(),
+            replace: ActionLine::default(),
         });
         self.show(text, look);
     }
@@ -2048,7 +2086,7 @@ impl Config {
         }
         let layout = self.layout;
         if let Some(index) = self.open_popup() {
-            let rect = self.control_of(index, text, look).unwrap_or_default();
+            let rect = self.control_of(index).unwrap_or_default();
             self.row_event(index, event, rect, (text, look));
             return ConfigIntent::None;
         }
@@ -2060,7 +2098,7 @@ impl Config {
             return self.key_event(event, text, look);
         }
         if let Event::Move(point, _) = event {
-            self.follow_tip(point, &layout, text, look);
+            self.follow_tip(point, &layout, look);
         }
         // The choices of where the values are written, in the room the bar of title keeps for
         // them.
@@ -2086,7 +2124,7 @@ impl Config {
             } else {
                 self.visible.iter().find_map(|(item, rect)| match *item {
                     Item::Row(index)
-                        if self.own_control(index, (text, look), *rect).contains(point)
+                        if self.own_control(index, *rect).contains(point)
                             && matches!(
                                 self.rows[index].control,
                                 Control::Text(_) | Control::Number(..)
@@ -2160,22 +2198,22 @@ impl Config {
                     }
                 }
                 Item::Row(index) => {
-                    let line = SettingLine::at(text, look, rect);
+                    let line = self.line_at(index, rect);
                     if let Some(asked) = self.reset_event(index, event, line.reset, (text, look)) {
                         return asked;
                     }
-                    let control = self.own_control(index, (text, look), rect);
+                    let control = self.own_control(index, rect);
                     self.row_event(index, event, control, (text, look));
                 }
                 Item::Conflict => {
                     // Kept by a row of the menus of the system: no button to press.
-                    let Some(row) = self.conflict_row(text, look).filter(|_| self.replaceable())
-                    else {
+                    let Some(row) = self.conflict_row().filter(|_| self.replaceable()) else {
                         continue;
                     };
                     let replace = Label::ShortcutReplace.text(self.language);
                     let pressed = self.conflict.as_mut().is_some_and(|conflict| {
-                        conflict.replace.event(event, (text, look), row, replace) == Intent::Pressed
+                        let said = warning(&conflict.words, replace, look);
+                        conflict.replace.event(event, (text, look), row, &said) == Intent::Pressed
                     });
                     if pressed {
                         self.replace_shortcut(text, look);
@@ -2254,7 +2292,7 @@ impl Config {
             let next = self.field_after(self.focus, backward);
             self.lose_focus(text, look);
             if let Some(next) = next {
-                self.start_field(next, text, look);
+                self.start_field(next, look);
             }
             return ConfigIntent::None;
         }
@@ -2274,7 +2312,7 @@ impl Config {
             }
             // The line scrolled out of view, or cut by its edge, comes back whole to take the key;
             // gone from the view (another page shown), its field loses the keys, its edit kept.
-            Some(Focus::Row(index)) => match self.bring_into_view(index, text, look) {
+            Some(Focus::Row(index)) => match self.bring_into_view(index, look) {
                 Some(rect) => {
                     self.row_event(index, event, rect, (text, look));
                     if !self.row_edited(index) {
@@ -2360,11 +2398,11 @@ impl Config {
 
     /// Gives the keys to the field `focus` reached by Tab, all its text selected; the line comes
     /// whole into the view first.
-    fn start_field(&mut self, focus: Focus, text: &Text, look: &Look) {
+    fn start_field(&mut self, focus: Focus, look: &Look) {
         match focus {
             Focus::Search => self.search.start_selected(),
             Focus::Row(index) => {
-                if self.bring_into_view(index, text, look).is_none() {
+                if self.bring_into_view(index, look).is_none() {
                     return;
                 }
                 match self.rows.get_mut(index).map(|row| &mut row.control) {
@@ -2388,9 +2426,9 @@ impl Config {
 
     /// Scrolls the view the least for the line `index` to show whole: the rectangle of its
     /// control; none when the view does not hold the line.
-    fn bring_into_view(&mut self, index: usize, text: &Text, look: &Look) -> Option<Rect> {
+    fn bring_into_view(&mut self, index: usize, look: &Look) -> Option<Rect> {
         self.place(look);
-        if let Some(rect) = self.control_of(index, text, look) {
+        if let Some(rect) = self.control_of(index) {
             return Some(rect);
         }
         let mut top = 0;
@@ -2411,7 +2449,7 @@ impl Config {
         };
         self.offset = offset.clamp(0.0, (self.content - room).max(0.0));
         self.place(look);
-        self.control_of(index, text, look)
+        self.control_of(index)
     }
 
     /// The control that had the focus loses it (what was typed stays, waiting).
@@ -2422,7 +2460,7 @@ impl Config {
                 self.search.event(Event::FocusLost, search, look, text);
             }
             Some(Focus::Row(index)) => {
-                let rect = self.control_of(index, text, look).unwrap_or_default();
+                let rect = self.control_of(index).unwrap_or_default();
                 self.row_event(index, Event::FocusLost, rect, (text, look));
             }
             None => {}
@@ -2677,22 +2715,17 @@ impl Config {
                 }
                 Item::Row(index) => self.draw_row(canvas, (text, look), index, rect),
                 Item::Conflict => {
-                    let replace = Label::ShortcutReplace.text(self.language);
-                    if let Some(conflict) = &self.conflict {
-                        let row = SettingLine::alert_row(text, look, rect);
-                        match conflict.holder {
-                            Holder::Line(_) => conflict.replace.draw(
-                                canvas,
-                                (text, look),
-                                row,
-                                (&conflict.words, replace),
-                            ),
-                            // Nothing takes it from a row of the menus of the system, nor
-                            // gives the flight keys held with a key.
-                            Holder::Menu(_) | Holder::KeyAlone => {
-                                AlertLine::draw_alone(canvas, (text, look), row, &conflict.words);
-                            }
-                        }
+                    if let Some(conflict) = &self.conflict
+                        && let Some(row) = self.warning_row(rect)
+                    {
+                        // Nothing takes it from a row of the menus of the system, nor gives the
+                        // flight keys held with a key: no button.
+                        let replace = match conflict.holder {
+                            Holder::Line(_) => Label::ShortcutReplace.text(self.language),
+                            Holder::Menu(_) | Holder::KeyAlone => "",
+                        };
+                        let said = warning(&conflict.words, replace, look);
+                        conflict.replace.draw(canvas, (text, look), row, &said);
                     }
                 }
                 Item::Empty => {
@@ -3036,7 +3069,7 @@ impl Config {
             return false;
         }
         let Some(reset) = self.visible.iter().find_map(|(item, rect)| {
-            (*item == Item::Row(index)).then(|| SettingLine::at(text, look, *rect).reset)
+            (*item == Item::Row(index)).then(|| self.line_at(index, *rect).reset)
         }) else {
             return false;
         };
@@ -3096,7 +3129,7 @@ impl Config {
     ) -> Option<Rect> {
         self.place(look);
         // On another page: its page is opened first.
-        if self.control_of(index, text, look).is_none()
+        if self.control_of(index).is_none()
             && let Some(line) = self
                 .pages
                 .iter()
@@ -3108,7 +3141,7 @@ impl Config {
         // Under the end of the view: the page is scrolled down to it, as the wheel would.
         let middle = Rect::middle(self.layout.view);
         for _ in 0..self.rows.len() {
-            if self.control_of(index, text, look).is_some() {
+            if self.control_of(index).is_some() {
                 break;
             }
             let _ = self.event(
@@ -3118,7 +3151,7 @@ impl Config {
             );
             self.place(look);
         }
-        self.control_of(index, text, look)
+        self.control_of(index)
     }
 
     /// Draws the line `index` at `rect`.
@@ -3129,17 +3162,16 @@ impl Config {
         index: usize,
         rect: Rect,
     ) {
-        let control = self.own_control(index, (text, look), rect);
+        let control = self.own_control(index, rect);
         let clashing = self.clashing(index);
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
-        let line = SettingLine::at(text, look, rect);
+        let line = row.line.at((rect.x, rect.y));
         line.draw(
             canvas,
-            text,
-            look,
-            (&row.title, &*row.help),
+            (text, look),
+            &row.setting_words(),
             row.staged.is_some(),
         );
         match &mut row.control {
@@ -3521,7 +3553,7 @@ mod tests {
         }) else {
             panic!("a list on the page");
         };
-        let Some(list) = config.control_of(index, &text, &look) else {
+        let Some(list) = config.control_of(index) else {
             panic!("seen whole");
         };
         click(&mut config, Rect::middle(list), setup, &session);
@@ -3551,7 +3583,7 @@ mod tests {
             config.show_page(page, setup);
             config.place(&look);
             crate::sample_data::Samples::rank(&name).is_some()
-                && config.control_of(*index, &text, &look).is_none()
+                && config.control_of(*index).is_none()
                 && config.reveal(*index, setup, &session).is_some()
         }) else {
             panic!("a line out of view from the top of its page");
@@ -3562,10 +3594,7 @@ mod tests {
         assert!(config.go_to(&name, setup, &session), "{name} found");
         assert_eq!(config.page_id(), Some(page), "on its page");
         assert!(config.offset > 0.0, "scrolled down to it");
-        assert!(
-            config.control_of(index, &text, &look).is_some(),
-            "shown whole"
-        );
+        assert!(config.control_of(index).is_some(), "shown whole");
         assert_eq!(config.focused_line(), Some(&*name), "the focus on it");
         assert!(config.open_popup().is_none(), "nothing opened over it");
         assert!(!config.go_to("no.line", setup, &session));
@@ -3685,14 +3714,14 @@ mod tests {
         // Scrolled down by the wheel until its line is seen.
         for _ in 0..100 {
             config.place(&look);
-            if config.control_of(rank, &text, &look).is_some() {
+            if config.control_of(rank).is_some() {
                 break;
             }
             let wheel = Event::Wheel(Rect::middle(layout.view), look.control as f32);
             let _ = config.event(wheel, setup, &session);
         }
         config.place(&look);
-        let Some(control) = config.control_of(rank, &text, &look) else {
+        let Some(control) = config.control_of(rank) else {
             panic!("{name} is seen")
         };
         let _ = click(
@@ -3731,12 +3760,8 @@ mod tests {
         else {
             panic!("{name} is seen");
         };
-        let intent = click(
-            &mut config,
-            Rect::middle(SettingLine::at(&text, &look, rect).reset),
-            setup,
-            &session,
-        );
+        let reset = config.line_at(rank, rect).reset;
+        let intent = click(&mut config, Rect::middle(reset), setup, &session);
         let ConfigIntent::Calls(calls, false) = intent else {
             panic!("the reset calls: {intent:?}")
         };
@@ -3749,7 +3774,7 @@ mod tests {
         let _ = config.event(up, setup, &session);
         let sample = row_named(&config, "general.autosave");
         config.place(&look);
-        let Some(control) = config.control_of(sample, &text, &look) else {
+        let Some(control) = config.control_of(sample) else {
             panic!("seen")
         };
         let _ = click(
@@ -3845,10 +3870,10 @@ mod tests {
             let Some((index, rect)) = found else {
                 panic!("a line of {page:?}")
             };
-            let Some(control) = config.control_of(index, &text, &look) else {
+            let Some(control) = config.control_of(index) else {
                 panic!("seen whole")
             };
-            (control, SettingLine::at(&text, &look, rect).control)
+            (control, config.line_at(index, rect).control)
         };
         let controls = look.setting_controls;
         // A slider of 160 and its value of 40 after it, at the end of the room.
@@ -3903,22 +3928,22 @@ mod tests {
         assert_eq!(layout.title.h, text.line_height(Style::PageTitle));
         assert!(text.line_height(Style::PageTitle) > text.line_height(Style::Title));
         assert_eq!(
-            config.cursor_at(setup, Rect::middle(layout.search)),
+            config.cursor_at(setup.1, Rect::middle(layout.search)),
             Cursor::Text
         );
         // OK and Cancel play; Apply waits for a value changed.
         assert_eq!(
-            config.cursor_at(setup, Rect::middle(layout.buttons[0])),
+            config.cursor_at(setup.1, Rect::middle(layout.buttons[0])),
             Cursor::Pointer
         );
         assert_eq!(
-            config.cursor_at(setup, Rect::middle(layout.buttons[1])),
+            config.cursor_at(setup.1, Rect::middle(layout.buttons[1])),
             Cursor::NotAllowed
         );
         // The button of the default of a line at its default: its place, not allowed.
         let reset = config.visible.iter().find_map(|(item, rect)| match item {
             Item::Row(index) if config.rows[*index].settable() && !config.rows[*index].differs => {
-                Some(SettingLine::at(&text, &look, *rect).reset)
+                Some(config.line_at(*index, *rect).reset)
             }
             _ => None,
         });
@@ -3926,10 +3951,10 @@ mod tests {
             panic!("a line at its default");
         };
         assert_eq!(
-            config.cursor_at(setup, Rect::middle(reset)),
+            config.cursor_at(setup.1, Rect::middle(reset)),
             Cursor::NotAllowed
         );
-        assert_eq!(config.cursor_at(setup, (1.0, 1999.0)), Cursor::Default);
+        assert_eq!(config.cursor_at(setup.1, (1.0, 1999.0)), Cursor::Default);
         // Drawn, its place stays empty: one color all over it.
         let mut canvas = test_canvas(2000, 1500);
         config.draw(&mut canvas, setup);
@@ -5069,7 +5094,7 @@ mod tests {
         let Some(row) = row else {
             panic!("the line of the command in view");
         };
-        let mark = clash_mark(&look, config.own_control(remove, setup, row));
+        let mark = clash_mark(&look, config.own_control(remove, row));
         let _ = config.event(Event::Move(Rect::middle(mark), Mods::NONE), setup, &session);
         let Some((at, tip)) = config.tip() else {
             panic!("the mark of the alert has a bubble");
@@ -5100,9 +5125,9 @@ mod tests {
         config.show_page(page, (text, look));
         config.place(look);
         let found = config.visible.iter().find_map(|(item, _)| match *item {
-            Item::Row(index) if pick(&config.rows[index]) => config
-                .control_of(index, text, look)
-                .map(|rect| (index, rect)),
+            Item::Row(index) if pick(&config.rows[index]) => {
+                config.control_of(index).map(|rect| (index, rect))
+            }
             _ => None,
         });
         match found {
@@ -5407,21 +5432,15 @@ mod tests {
         for down in [1.0e6, -1.0e6] {
             let _ = config.event(Event::Wheel(Rect::middle(view), down), setup, &session);
             config.place(&look);
-            if config.control_of(index, &text, &look).is_none() {
+            if config.control_of(index).is_none() {
                 break;
             }
         }
-        assert!(
-            config.control_of(index, &text, &look).is_none(),
-            "scrolled away"
-        );
+        assert!(config.control_of(index).is_none(), "scrolled away");
         // The key goes to it, and its line shows whole again.
         let _ = config.event(Event::Key(Key::End, Mods::NONE), setup, &session);
         let _ = config.event(Event::Text("5"), setup, &session);
-        assert!(
-            config.control_of(index, &text, &look).is_some(),
-            "whole again"
-        );
+        assert!(config.control_of(index).is_some(), "whole again");
         let _ = config.event(Event::Key(Key::Enter, Mods::NONE), setup, &session);
         assert!(!config.row_edited(index), "validated");
         assert!(config.rows[index].staged.is_some(), "the digit typed waits");
@@ -5448,7 +5467,7 @@ mod tests {
                         Control::Text(_) | Control::Number(..)
                     ) =>
                 {
-                    let control = config.own_control(index, setup, *rect);
+                    let control = config.own_control(index, *rect);
                     (control.y < view.bottom() && control.bottom() > view.bottom() + 1)
                         .then(|| (index, (control.middle().0, (view.bottom() + 1) as f32)))
                 }
@@ -5610,7 +5629,7 @@ mod tests {
             for x in 0..20 {
                 let point = (search.0 + x as f32, search.1);
                 let _ = config.event(Event::Move(point, Mods::NONE), setup, &session);
-                let _ = config.cursor_at(setup, point);
+                let _ = config.cursor_at(setup.1, point);
             }
         });
         assert_eq!(text.laid() - before, 0, "nothing laid out for a move");

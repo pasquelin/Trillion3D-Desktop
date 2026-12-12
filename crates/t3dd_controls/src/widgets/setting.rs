@@ -5,13 +5,16 @@
 //! [`super::ResetButton`] at [`SettingLine::reset`], drawn by [`super::ResetButton::draw_in_window`]:
 //! nothing while the value is its default); the words that explain it a gap under the head, across
 //! the line; its technical name in small right under them, the one a terminal types; its note a gap
-//! under them, across the line, the button of the note at its end, under the button of the end of
-//! the line (a [`super::Button`] at [`SettingLine::note_button`], placed by the caller with its
-//! state); a rule of the raised surface under the line, a space of 12 points above and under it.
-//! The line lays and writes all its words: the window that places it never does.
+//! under them, a line that acts ([`super::ActionLine`]) at [`SettingLine::note`], across the line,
+//! its button ending under the button of the end of the line; a rule of the raised surface under
+//! the line, a space of 12 points above and under it.
+//!
+//! A line is laid once ([`SettingLine::lay`]: its parts and its height) and kept by the window
+//! until the width of its lines or its words change; placed at each scroll by
+//! [`SettingLine::at`], which moves the parts without measuring anything again. The line lays and
+//! writes all its words: the window that places it never does.
 
-use super::empty::{Align, draw_lines, lines_height};
-use super::{AlertLine, Glyph, Look, Rect, Tag, Words};
+use super::{ActionLine, ActionWords, Glyph, Look, Rect, Tag, Words};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
 use crate::numbers::{PERMILLE, centred_in};
@@ -21,8 +24,8 @@ use crate::text::{Cut, Style, Text};
 /// explain it: 10 points, monospace, as a readout (a name of code, as the web editor writes one).
 const TECHNICAL_NAME: Style = Style::Readout;
 
-/// What a line of setting writes besides its control: given at each laying and each drawing, kept
-/// by the caller with its line (the words of the language of the interface, the state of the
+/// What a line of setting writes besides its control: given at its laying and at each drawing,
+/// kept by the caller with its line (the words of the language of the interface, the state of the
 /// value), never copied.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SettingWords<'a> {
@@ -38,14 +41,14 @@ pub struct SettingWords<'a> {
     /// The tag after the name and its glyph: the level the value comes from, and the ink of its
     /// words.
     pub level: Option<(&'a str, Pixel)>,
-    /// The note of the line: a sentence of a state, and the words of its button (no button when
-    /// empty).
-    pub note: Option<(&'a str, &'a str)>,
+    /// The note of the line: a line that acts, a sentence of a state wrapped on its lines and its
+    /// button.
+    pub note: Option<ActionWords<'a>>,
 }
 
 /// Where the parts of a line of setting lie. A part the line does not show is empty (no width or
 /// no height), where it would start.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SettingLine {
     /// The column of the name: the place of the mark, the name, its glyph and its tag.
     pub label: Rect,
@@ -59,63 +62,27 @@ pub struct SettingLine {
     pub help: Rect,
     /// The technical name, right under the words that explain.
     pub technical: Rect,
-    /// The sentence of the note, wrapped on its lines, across the line up to its button.
+    /// The row of the note, a line that acts ([`ActionLine`]), from the start of the line to the
+    /// end of the button of the default.
     pub note: Rect,
-    /// The button of the note, at the end of the note, ending under the button of the default.
-    pub note_button: Rect,
     /// The control.
     pub control: Rect,
     /// The button that puts back the default.
     pub reset: Rect,
-    /// The whole line, its rule at its bottom.
+    /// The whole line, its rule at its bottom: its height is the height of the line.
     pub row: Rect,
 }
 
 impl SettingLine {
-    /// The height of a line with only a name and words that explain or not: the head of a control
-    /// high, and the words a gap under it.
-    pub fn height(text: &Text, look: &Look, explained: bool) -> i64 {
-        Self::lay(
-            text,
-            look,
-            Rect::default(),
-            (&SettingWords::default(), explained),
-        )
-        .1
-    }
-
-    /// The height of a line `width` pixels wide showing `words`: the head of a control high, the
-    /// words that explain a gap under it, the technical name under them, the note a gap under
-    /// them, wrapped within the width of the line.
-    pub fn height_with(text: &Text, look: &Look, width: i64, words: &SettingWords<'_>) -> i64 {
-        let row = Rect::new(0, 0, width, 0);
-        Self::lay(text, look, row, (words, !words.help.is_empty())).1
-    }
-
-    /// The parts of the line at `row` with only a name and words that explain: on its head the name
-    /// in the middle of the height of a control, the control, the button of the default at the end;
-    /// under it, a gap below, the words that explain, across the line (no wider than a legend).
-    pub fn at(text: &Text, look: &Look, row: Rect) -> Self {
-        Self::lay(text, look, row, (&SettingWords::default(), true)).0
-    }
-
-    /// The parts of the line at `row` showing `words`: those of [`Self::at`], the name no wider
-    /// than the room its glyph and its tag leave after it in its column, the glyph and the tag in
-    /// the middle of the head; the technical name under the words that explain; the note a gap
-    /// under them, its button ending under the button of the default.
-    pub fn at_with(text: &Text, look: &Look, row: Rect, words: &SettingWords<'_>) -> Self {
-        Self::lay(text, look, row, (words, !words.help.is_empty())).0
-    }
-
-    /// The parts of the line at `row` showing `words`, the words that explain counted or not
-    /// (`explained`), and the height of the line: the one laying of a line of setting.
-    fn lay(
-        text: &Text,
-        look: &Look,
-        row: Rect,
-        (words, explained): (&SettingWords<'_>, bool),
-    ) -> (Self, i64) {
-        let inner = row.inset_y(look.setting_padding);
+    /// The parts of a line `width` pixels wide showing `words`, its top left at (0, 0), and its
+    /// height (that of [`Self::row`]): the one laying of a line of setting, which measures its
+    /// words. On its head the name in the middle of the height of a control, no wider than the room
+    /// its glyph and its tag leave after it in its column, the glyph and the tag in the middle of
+    /// the head, the control, the button of the default at the end; under it, a gap below, the
+    /// words that explain, across the line (no wider than a legend); the technical name right
+    /// under them; the note a gap under them, wrapped within the width of the line.
+    pub fn lay(text: &Text, look: &Look, width: i64, words: &SettingWords<'_>) -> Self {
+        let inner = Rect::new(0, look.setting_padding, width, 0);
         let head = look.control.max(text.line_height(look.setting_style));
         let column = inner.w * look.setting_share / PERMILLE;
         let side = look.window_button;
@@ -132,37 +99,30 @@ impl SettingLine {
         let first = inner.y + head + look.gap;
         let across = inner.w.min(look.legend_width);
         let help = Rect::new(inner.x, first, across, text.line_height(look.caption.1));
-        let mut bottom = if explained {
-            help.bottom()
-        } else {
+        let mut bottom = if words.help.is_empty() {
             inner.y + head
+        } else {
+            help.bottom()
         };
         let technical = if words.technical.is_empty() {
             Rect::new(inner.x, bottom, across, 0)
         } else {
-            let top = if explained { bottom } else { first };
+            let top = if words.help.is_empty() { first } else { bottom };
             let technical = Rect::new(inner.x, top, across, text.line_height(TECHNICAL_NAME));
             bottom = technical.bottom();
             technical
         };
-        let (note, note_button) = match words.note {
-            Some((sentence, action)) => {
-                let top = bottom + look.gap;
-                let (note, button) = Self::lay_note(
-                    text,
-                    look,
-                    (inner.x, top, reset.right()),
-                    (sentence, action),
-                );
-                bottom = note.bottom().max(button.bottom());
-                (note, button)
+        let note = match &words.note {
+            Some(said) => {
+                let width = (reset.right() - inner.x).max(0);
+                let height = ActionLine::height(text, look, width, said);
+                let note = Rect::new(inner.x, bottom + look.gap, width, height);
+                bottom = note.bottom();
+                note
             }
-            None => (
-                Rect::new(inner.x, bottom, 0, 0),
-                Rect::new(reset.right(), bottom, 0, 0),
-            ),
+            None => Rect::new(inner.x, bottom, 0, 0),
         };
-        let line = Self {
+        Self {
             label,
             name,
             glyph,
@@ -170,7 +130,6 @@ impl SettingLine {
             help,
             technical,
             note,
-            note_button,
             control: Rect::new(
                 control_x,
                 centred_in(inner.y, head, look.control),
@@ -178,9 +137,38 @@ impl SettingLine {
                 look.control,
             ),
             reset,
-            row,
-        };
-        (line, bottom - row.y + look.setting_padding)
+            row: Rect::new(0, 0, width, bottom + look.setting_padding),
+        }
+    }
+
+    /// The same parts, the top left of the line at `at`: nothing measured again.
+    pub fn at(&self, (x, y): (i64, i64)) -> Self {
+        let (dx, dy) = (x - self.row.x, y - self.row.y);
+        let moved = |part: Rect| Rect::new(part.x + dx, part.y + dy, part.w, part.h);
+        Self {
+            label: moved(self.label),
+            name: moved(self.name),
+            glyph: moved(self.glyph),
+            level: moved(self.level),
+            help: moved(self.help),
+            technical: moved(self.technical),
+            note: moved(self.note),
+            control: moved(self.control),
+            reset: moved(self.reset),
+            row: moved(self.row),
+        }
+    }
+
+    /// The row of a line that acts under this one (an alert), from `top`: from the start of the
+    /// name to the end of the control, a control high, so that its button ends under the end of
+    /// the control above.
+    pub fn alert_row(&self, top: i64) -> Rect {
+        Rect::new(
+            self.label.x,
+            top,
+            self.control.right() - self.label.x,
+            self.control.h,
+        )
     }
 
     /// The name, its glyph and its tag in the column `label` of a head from `top`, `head` high: the
@@ -230,75 +218,11 @@ impl SettingLine {
         (name, glyph, level)
     }
 
-    /// The note from `x`, `top` up to `end` (the end of the button of the default): its button, as
-    /// wide as the words `action`, ending at `end`, a control high (none when `action` is empty);
-    /// its `sentence` wrapped from `x` to a gap before the button, its first line in the middle of
-    /// the button.
-    fn lay_note(
-        text: &Text,
-        look: &Look,
-        (x, top, end): (i64, i64, i64),
-        (sentence, action): (&str, &str),
-    ) -> (Rect, Rect) {
-        let style = look.caption.1;
-        if action.is_empty() {
-            let width = (end - x).max(0);
-            let height = lines_height(text, style, sentence, width);
-            return (Rect::new(x, top, width, height), Rect::new(end, top, 0, 0));
-        }
-        // The words and the button of a line that acts, as an alert lays them.
-        let row = Rect::new(x, top, (end - x).max(0), look.control);
-        let (words, button) = AlertLine::parts(text, look, row, action);
-        let words_top = centred_in(top, look.control, text.line_height(style));
-        let height = lines_height(text, style, sentence, words.w);
-        (Rect::new(x, words_top, words.w, height), button)
-    }
-
-    /// The row of a line of alert ([`super::AlertLine`]) at `rect`, under a line of setting: from
-    /// the start of the name to the end of the control, a control high from the top of `rect`, so
-    /// that its button ends under the end of the control above.
-    pub fn alert_row(text: &Text, look: &Look, rect: Rect) -> Rect {
-        let line = Self::at(
-            text,
-            look,
-            Rect::new(
-                rect.x,
-                rect.y - look.setting_padding,
-                rect.w,
-                rect.h + look.setting_padding,
-            ),
-        );
-        Rect::new(
-            line.label.x,
-            line.control.y,
-            line.control.right() - line.label.x,
-            line.control.h,
-        )
-    }
-
-    /// Draws the name of the line after the place of its mark (the mark drawn there if
-    /// `modified`: the name never moves), the words that explain if any, and its rule.
+    /// Draws `words` in the parts of the line (laid with the same words): the mark if `modified`
+    /// and the name, its glyph muted, its tag, the words that explain, the technical name; and its
+    /// rule. The control, the button of the default and the line that acts of the note (an
+    /// [`ActionLine`] the caller keeps with its button, at [`Self::note`]) are the caller's.
     pub fn draw(
-        &self,
-        canvas: &mut Canvas,
-        text: &Text,
-        look: &Look,
-        (name, help): (&str, &str),
-        modified: bool,
-    ) {
-        let words = SettingWords {
-            name,
-            help,
-            ..SettingWords::default()
-        };
-        self.draw_with(canvas, (text, look), &words, modified);
-    }
-
-    /// Draws `words` in the parts of the line (laid by [`Self::at_with`] with the same words): the
-    /// mark if `modified` and the name, its glyph muted, its tag, the words that explain, the
-    /// technical name, the sentence of the note in the color of text; and its rule. The control,
-    /// the button of the default and the button of the note are the caller's, at their parts.
-    pub fn draw_with(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
@@ -345,15 +269,6 @@ impl SettingLine {
                 (self.technical.w, Cut::End),
             );
         }
-        if let Some((sentence, _)) = words.note {
-            draw_lines(
-                canvas,
-                text,
-                ((self.note.x, self.note.y), self.note.w),
-                (style, look.text, Align::Start),
-                sentence,
-            );
-        }
         canvas.fill(
             self.row.x,
             self.row.bottom() - look.edge,
@@ -366,10 +281,8 @@ impl SettingLine {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Look;
-    use super::super::empty::lines_height;
     use super::super::test_kit::{canvas, changed_box, look, text};
-    use super::super::{Button, Rect, Tag};
+    use super::super::{ActionLine, ActionWords, Button, Look, Rect, Tag};
     use super::{SettingLine, SettingWords, TECHNICAL_NAME};
     use crate::canvas::Canvas;
     use crate::icons::Icon;
@@ -383,10 +296,17 @@ mod tests {
         (one.middle_px().1 - other.middle_px().1).abs() <= 1
     }
 
-    /// The canvas of the line showing `words`, laid at its height.
-    fn drawn(sides: (&Text, &Look), line: &SettingLine, words: &SettingWords<'_>) -> Canvas {
-        let mut sheet = canvas(WIDTH as u32, line.row.h as u32);
-        line.draw_with(&mut sheet, sides, words, false);
+    /// The canvas of `height` pixels the line showing `words` is drawn on, and its note, if any.
+    fn drawn(
+        sides: (&Text, &Look),
+        (line, height): (&SettingLine, i64),
+        words: &SettingWords<'_>,
+    ) -> Canvas {
+        let mut sheet = canvas(WIDTH as u32, height as u32);
+        line.draw(&mut sheet, sides, words, false);
+        if let Some(note) = &words.note {
+            ActionLine::default().draw(&mut sheet, sides, line.note, note);
+        }
         sheet
     }
 
@@ -404,12 +324,10 @@ mod tests {
             level: Some(("Project", look.accent)),
             ..plain_words
         };
-        let height = SettingLine::height_with(&text, &look, WIDTH, &words);
+        let line = SettingLine::lay(&text, &look, WIDTH, &words);
+        let plain = SettingLine::lay(&text, &look, WIDTH, &plain_words);
         let tall = text.line_height(TECHNICAL_NAME);
-        assert_eq!(height, SettingLine::height(&text, &look, true) + tall);
-        let row = Rect::new(0, 0, WIDTH, height);
-        let line = SettingLine::at_with(&text, &look, row, &words);
-        let plain = SettingLine::at(&text, &look, row);
+        assert_eq!(line.row.h, plain.row.h + tall);
         // Its head is that of a plain line: the column of the name, the control, the default.
         assert_eq!(
             (line.label, line.control, line.reset, line.help),
@@ -429,23 +347,38 @@ mod tests {
             line.technical,
             Rect::new(line.help.x, line.help.bottom(), line.help.w, tall)
         );
-        assert!(line.technical.bottom() + look.setting_padding <= row.bottom());
+        assert!(line.technical.bottom() + look.setting_padding <= line.row.bottom());
+        // Placed elsewhere, its parts move with it, nothing laid again.
+        let moved = line.at((30, 400));
+        assert_eq!(
+            (
+                moved.level.x - line.level.x,
+                moved.technical.y - line.technical.y
+            ),
+            (30, 400)
+        );
+        assert_eq!(moved.row.h, line.row.h);
 
         // A long name gives way to its glyph and its tag, which stay whole in the column.
         let long = SettingWords {
             name: "The most steps of undo a document keeps before it forgets the first",
             ..words
         };
-        let cut = SettingLine::at_with(&text, &look, row, &long);
+        let cut = SettingLine::lay(&text, &look, WIDTH, &long);
         assert_eq!(cut.level.w, line.level.w);
         assert!(cut.level.right() <= cut.label.right(), "{cut:?}");
         assert!(cut.name.w < text.width(look.setting_style, long.name));
 
         // Drawn, the line writes each part where it lies: what the glyph, the tag and the
         // technical name add is in their rectangles.
-        let before = SettingLine::at_with(&text, &look, row, &plain_words);
-        let alone = drawn((&text, &look), &before, &plain_words);
-        let shown = drawn((&text, &look), &line, &words);
+        // The plain line as tall, so that their rules lie at one place.
+        let plain = SettingLine {
+            row: line.row,
+            ..plain
+        };
+        let height = line.row.h;
+        let alone = drawn((&text, &look), (&plain, height), &plain_words);
+        let shown = drawn((&text, &look), (&line, height), &words);
         let parts = [line.glyph, line.level, line.technical];
         let changed = changed_box(&alone, &shown);
         assert!(
@@ -462,8 +395,8 @@ mod tests {
                 sheet
             };
             let changed = changed_box(
-                &only(drawn((&text, &look), &before, &plain_words)),
-                &only(drawn((&text, &look), &line, &words)),
+                &only(drawn((&text, &look), (&plain, height), &plain_words)),
+                &only(drawn((&text, &look), (&line, height), &words)),
             );
             assert!(
                 changed.is_some_and(|changed| changed.within(&part)),
@@ -472,9 +405,9 @@ mod tests {
         }
 
         // Drawn again, nothing is allocated.
-        let mut sheet = drawn((&text, &look), &line, &words);
+        let mut sheet = drawn((&text, &look), (&line, height), &words);
         let counted = allocation_counter::measure(|| {
-            line.draw_with(&mut sheet, (&text, &look), &words, true);
+            line.draw(&mut sheet, (&text, &look), &words, true);
         });
         assert_eq!(counted.count_total, 0, "{counted:?}");
     }
@@ -490,71 +423,71 @@ mod tests {
         let sentence = "The windows of the system stay in the language the system gives the \
                         program. To change them, open the settings of the system, then the \
                         languages of the programs, and open the editor again.";
+        let note = ActionWords {
+            words: sentence,
+            action: "Open the settings",
+            ink: look.text,
+            wrap: true,
+        };
         let noted = SettingWords {
-            note: Some((sentence, "Open the settings")),
+            note: Some(note),
             ..plain
         };
-        // Without a note, the line is the one of before.
-        assert_eq!(
-            SettingLine::height_with(&text, &look, WIDTH, &plain),
-            SettingLine::height(&text, &look, true)
-        );
-        let height = SettingLine::height_with(&text, &look, WIDTH, &noted);
-        let row = Rect::new(0, 0, WIDTH, height);
-        let line = SettingLine::at_with(&text, &look, row, &noted);
-        let before = SettingLine::at_with(&text, &look, row, &plain);
+        let line = SettingLine::lay(&text, &look, WIDTH, &noted);
+        let before = SettingLine::lay(&text, &look, WIDTH, &plain);
         // The button of the end of the line keeps its place and its role.
         assert_eq!((line.reset, line.control), (before.reset, before.control));
-        // The note a gap under the words that explain, from their start; its button at its end,
-        // as wide as its words, ending under the button of the default.
-        let width = Button::width(&text, &look, "Open the settings");
+        // The note, a line that acts, a gap under the words that explain, from their start to the
+        // end of the button of the default; its button at its end, as wide as its words.
         assert_eq!(
-            line.note_button,
-            Rect::new(
-                line.reset.right() - width,
+            (line.note.x, line.note.y, line.note.right()),
+            (
+                line.help.x,
                 line.help.bottom() + look.gap,
-                width,
-                look.control
+                line.reset.right()
             )
         );
-        assert!(line.note_button.y >= line.reset.bottom());
-        assert_eq!(line.note.x, line.help.x);
-        assert_eq!(line.note.right() + look.gap, line.note_button.x);
+        let (words, button) = ActionLine::parts(&text, &look, line.note, &note);
+        let width = Button::width(&text, &look, note.action);
+        assert_eq!(
+            button,
+            Rect::new(line.reset.right() - width, line.note.y, width, look.control)
+        );
+        assert!(
+            button.y >= line.reset.bottom(),
+            "under the button of the default"
+        );
+        assert_eq!(words.right() + look.gap, button.x);
         // Its sentence wrapped on its lines, all in the line.
-        let caption = text.line_height(look.caption.1);
-        assert_eq!(
-            line.note.h,
-            lines_height(&text, look.caption.1, sentence, line.note.w)
-        );
-        assert!(line.note.h > caption, "the sentence is wrapped");
-        assert_eq!(
-            height,
-            line.note.bottom().max(line.note_button.bottom()) + look.setting_padding
-        );
+        assert!(words.h > look.control, "the sentence is wrapped");
+        assert_eq!(line.note.h, words.h);
+        assert_eq!(line.row.h, line.note.bottom() + look.setting_padding);
         // A note without a button runs to the end of the line.
-        let quiet = SettingWords {
-            note: Some((sentence, "")),
-            ..plain
-        };
-        let alone = SettingLine::at_with(&text, &look, row, &quiet);
-        assert_eq!(
-            (alone.note.right(), alone.note_button.w),
-            (alone.reset.right(), 0)
-        );
+        let quiet = ActionWords { action: "", ..note };
+        let (words, button) = ActionLine::parts(&text, &look, line.note, &quiet);
+        assert_eq!((words.right(), button.w), (line.reset.right(), 0));
 
-        // Drawn, its sentence is in its place; drawn again, nothing is allocated.
+        // Drawn, its sentence and its button are in its place; drawn again, nothing is
+        // allocated.
+        let height = line.row.h;
+        let before = SettingLine {
+            row: line.row,
+            ..before
+        };
         let changed = changed_box(
-            &drawn((&text, &look), &before, &plain),
-            &drawn((&text, &look), &line, &noted),
+            &drawn((&text, &look), (&before, height), &plain),
+            &drawn((&text, &look), (&line, height), &noted),
         );
         assert!(
             changed.is_some_and(|changed| changed.within(&line.note)),
             "{changed:?} out of {:?}",
             line.note
         );
-        let mut sheet = drawn((&text, &look), &line, &noted);
+        let mut sheet = drawn((&text, &look), (&line, height), &noted);
+        let acting = ActionLine::default();
         let counted = allocation_counter::measure(|| {
-            line.draw_with(&mut sheet, (&text, &look), &noted, false);
+            line.draw(&mut sheet, (&text, &look), &noted, false);
+            acting.draw(&mut sheet, (&text, &look), line.note, &note);
         });
         assert_eq!(counted.count_total, 0, "{counted:?}");
     }

@@ -53,11 +53,11 @@
 //! | `Tiles` (with `TileSpec`) | lines with a tile; a grid of tiles | `event` → `TileIntent`; a `TextField` renames |
 //! | `TileCard` | the card of a thing chosen among tiles: its picture, its title, a line, its button | drawn only; gives where its button lies |
 //! | `KeyCapture` (with `KeyWords`) | a shortcut replaced by the next combination pressed, on a button | `event` → `CaptureIntent`; `draw_with_help`; `shortcut_words` writes a combination, `single_key` reads one typed |
-//! | `Chip` | a filter | `ButtonState` |
+//! | `Chip` | a filter; its ground, its space and its style shared with `Tag` | `ButtonState` |
 //! | `Form` (with `FormField`) | a form drawn from a schema: a line of property per field | `event_form` → `FormIntent`; `value`; `draw` |
 //! | `PropertyLine`, `ResetButton` | a line of property | `PropertyLine::at(look, row)` gives its parts |
-//! | `SettingLine` (with `SettingWords`) | a line of a window of settings: its name, after it a glyph (the lock) and the tag of the level its value comes from, its words that explain, its technical name in small under them, its note and the button of the note | `SettingLine::at` (`at_with` for the words beyond the name and the help), then its control, its reset and the button of its note; `height` (`height_with`); `draw` (`draw_with`) |
-//! | `AlertLine` | a line of alert with a button that acts on it (a shortcut held: replace it) | under a setting at `SettingLine::alert_row`; `event` → `Pressed`; `draw`; `parts` |
+//! | `SettingLine` (with `SettingWords`) | a line of a window of settings: its name, after it a glyph (the lock) and the tag of the level its value comes from, its words that explain, its technical name in small under them, its note (an `ActionLine`) | `lay` once (its parts and its height, kept until the width or the words change), `at` at each place; then its control, its reset and the line of its note; `draw` |
+//! | `ActionLine` (with `ActionWords`) | a line that acts on what it says: its words, in their ink, wrapped or cut, and its button (an alert under a setting, the note of a setting) | under a setting at `SettingLine::alert_row` or `SettingLine::note`; `event` → `Pressed`; `draw`; `parts`; `height` |
 //! | `SectionHead` | the head of a section that folds | `event` → `Opened`, `Closed`, `Toggled` |
 //! | `TabStrip`, `NavList` | tabs; the categories of a window, two levels, scrolling | `event` → `TabIntent`; `Chosen`; `event_pages` → `NavIntent` |
 //! | `Table` (with `Cells`) | a table whose heads sort | `event` → `TableIntent` |
@@ -194,8 +194,8 @@ pub use paint::{Shadow, floating};
 pub use panel_head::{PanelHead, ToolPlaces};
 pub use progress::{draw_status_task, draw_task, status_task_width};
 pub use property::{
-    AlertLine, ChooserColumns, PropertyLine, ResetButton, about_height, draw_about, draw_block,
-    draw_field_name, draw_legend, draw_readout, legend_height,
+    ActionLine, ActionWords, ChooserColumns, PropertyLine, ResetButton, about_height, draw_about,
+    draw_block, draw_field_name, draw_legend, draw_readout, legend_height,
 };
 pub use rail_drag::RailDrag;
 pub use rename::{NameEdit, NameIntent};
