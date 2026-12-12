@@ -7,7 +7,8 @@
 //! then while `others` threads allocate and free without pause.
 
 use crate::global::{self, Count};
-use crate::harness::{Params, Record, low_byte};
+use crate::harness::{Record, low_byte};
+use bench_runner::ParamsReader;
 use serde_json::json;
 use std::hint::{black_box, spin_loop};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -134,11 +135,11 @@ fn verdict(known: Known, count: Option<Count>) -> (bool, serde_json::Value) {
 }
 
 /// Part E's exactness, alone and among `others` busy threads.
-pub fn exactness(p: &Params) -> Result<Vec<Record>, String> {
-    let blocks = p.size("e_exact_blocks")?;
-    let grow_bytes = p.size("e_exact_grow_bytes")?;
-    let others = p.size("e_other_threads")?;
-    let busy_bytes = p.size("e_busy_bytes")?.max(1);
+pub fn exactness(p: &ParamsReader) -> Result<Vec<Record>, String> {
+    let blocks = p.count("e_exact_blocks")?;
+    let grow_bytes = p.count("e_exact_grow_bytes")?;
+    let others = p.count("e_other_threads")?;
+    let busy_bytes = p.count("e_busy_bytes")?.max(1);
     let counter = global::COUNTER.unwrap_or("none");
     let mut holder: Vec<Vec<u8>> = Vec::with_capacity(blocks);
     // Once untimed and uncounted: any allocation made once by the first use of a path is done.

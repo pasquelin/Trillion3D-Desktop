@@ -28,7 +28,6 @@ mod throttle;
 mod topology;
 mod wake;
 
-use serde_json::{Value, json};
 use stats_alloc::{INSTRUMENTED_SYSTEM, StatsAlloc};
 use std::process::ExitCode;
 
@@ -39,18 +38,13 @@ static GLOBAL: &StatsAlloc<std::alloc::System> = &INSTRUMENTED_SYSTEM;
 fn main() -> ExitCode {
     stats::start_clock();
     let words: Vec<String> = std::env::args().skip(1).collect();
-    match run(&words) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("prep-ordonnanceur-probe: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    bench_runner::program_exit("prep-ordonnanceur-probe", run(&words))
 }
 
 fn run(words: &[String]) -> Result<(), String> {
     if words.first().map(String::as_str) == Some("--describe") {
-        println!("{}", describe());
+        // What this build was compiled for: the bench's command checks it before measuring.
+        println!("{}", bench_runner::build_description());
         return Ok(());
     }
     let args = bench_runner::arguments::Args::parse(words.iter().cloned())?;
@@ -70,16 +64,4 @@ fn run(words: &[String]) -> Result<(), String> {
     };
     args.finish()?;
     bench_runner::write_json(std::path::Path::new(&output), &result)
-}
-
-/// What this build was compiled for: the bench's command checks it before measuring.
-fn describe() -> Value {
-    json!({
-        "target_features": {
-            "neon": cfg!(target_feature = "neon"),
-            "bf16": cfg!(target_feature = "bf16"),
-            "i8mm": cfg!(target_feature = "i8mm"),
-        },
-        "debug_assertions": cfg!(debug_assertions),
-    })
 }

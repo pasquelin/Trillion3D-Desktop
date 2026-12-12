@@ -7,8 +7,7 @@
 
 use serde_json::{Value, json};
 
-/// Nanoseconds in a second: the one conversion of seconds to nanoseconds of the bench.
-pub const NS_PER_SECOND: u64 = 1_000_000_000;
+use bench_runner::NANOS_PER_SECOND;
 
 /// The families of indices, by the demand's words: consecutive from `k₀` (what a conductor
 /// does), and near the end of a day. The third, past 64 bits, is the bench's own, for
@@ -47,12 +46,12 @@ pub fn first_of_next_day(day_seconds: u64, num: u32, den: u32) -> u128 {
 
 /// The least index whose product `k × 10⁹ × den` reaches 2⁶⁴.
 fn first_past_64_bits(den: u32) -> u128 {
-    (1u128 << 64).div_ceil(u128::from(NS_PER_SECOND) * u128::from(den))
+    (1u128 << 64).div_ceil(u128::from(NANOS_PER_SECOND) * u128::from(den))
 }
 
 /// The instant of `k`, `⌊k × 10⁹ × den / num⌋`, in 128 bits.
 fn instant_wide(k: u128, num: u32, den: u32) -> u128 {
-    k * u128::from(NS_PER_SECOND) * u128::from(den) / u128::from(num)
+    k * u128::from(NANOS_PER_SECOND) * u128::from(den) / u128::from(num)
 }
 
 /// Whether a group of `family` at a rate of denominator `den` times forms that compute in 64
@@ -154,7 +153,7 @@ pub fn span(
         last_ns: fits(first_ns + (last - first) * stride, "last instant given")?,
     };
     if uses_64_bits(family, den)
-        && (span.last.checked_mul(NS_PER_SECOND).is_none()
+        && (span.last.checked_mul(NANOS_PER_SECOND).is_none()
             || span.last_ns.checked_mul(u64::from(num)).is_none())
     {
         return Err(format!(

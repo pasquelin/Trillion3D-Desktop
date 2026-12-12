@@ -13,8 +13,9 @@
 //! counter, no lock; the main thread takes the first range and times each sample from the
 //! release of its first pass to the end of the last range of its last pass.
 
+use crate::Line;
 use crate::stats;
-use crate::{Line, NS_PER_SECOND};
+use bench_runner::NANOS_PER_SECOND;
 use bench_runner::whole_nanos;
 use bench_runner::{Gap, ParamsReader, SplitMix64};
 use serde_json::{Value, json};
@@ -425,7 +426,7 @@ struct Gathered {
 /// median is not a positive number, as an empty case gives, never a throughput of 0.
 fn bytes_per_second(bytes: u64, median_ns: f64) -> Value {
     if median_ns.is_finite() && median_ns > 0.0 {
-        json!(bytes as f64 * NS_PER_SECOND as f64 / median_ns)
+        json!(bytes as f64 * NANOS_PER_SECOND as f64 / median_ns)
     } else {
         Value::Null
     }
@@ -445,18 +446,17 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     if let Some(bad) = passes.iter().find(|p| *p != "D1" && *p != "D2") {
         return Err(format!("unknown pass '{bad}'"));
     }
-    let sizes = r.wholes("sizes")?;
-    let threads = r.wholes("threads")?;
+    let sizes = r.counts("sizes")?;
+    let threads = r.counts("threads")?;
     if sizes.contains(&0) || threads.contains(&0) || passes.is_empty() {
         return Err("part D needs passes, sizes and thread counts above zero".into());
     }
     let runs = r.whole("runs")?.max(1);
     let samples = r.whole("samples")?;
-    let sample = Duration::from_millis(r.whole("sample_ms")?);
-    let warmup = Duration::from_millis(r.whole("warmup_ms")?);
-    let to_usize = |v: u64| usize::try_from(v).map_err(|e| e.to_string());
-    let compared = to_usize(r.whole("warmup_batches_compared")?)?;
-    let least_batch = Duration::from_micros(r.whole("least_batch_us")?);
+    let sample = r.millis("sample_ms")?;
+    let warmup = r.millis("warmup_ms")?;
+    let compared = r.count("warmup_batches_compared")?;
+    let least_batch = r.micros("least_batch_us")?;
     if compared == 0 || warmup.is_zero() || least_batch.is_zero() {
         return Err(
             "part D needs a warm-up, compares one of its batches at least, and a least batch"
@@ -469,8 +469,9 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     let mut out = Vec::new();
     let mut raw = Vec::new();
     for &n in &sizes {
-        let mut data = Data::new(to_usize(n)?, &mut rng);
-        let cases: Vec<(&str, u64)> = passes
+        let mut data = Data::new(n, &mut rng);
+        let items = u64::try_from(n).map_err(|e| e.to_string())?;
+        let cases: Vec<(&str, usize)> = passes
             .iter()
             .flat_map(|p| threads.iter().map(move |&t| (p.as_str(), t)))
             .collect();
@@ -487,7 +488,7 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
                     compared,
                     least_batch,
                 };
-                let timed = data.run(pass, to_usize(t)?, &plan)?;
+                let timed = data.run(pass, t, &plan)?;
                 let g = &mut gathered[k];
                 g.ns.extend(timed.ns_per_pass);
                 g.passes_per_sample.push(timed.passes_per_sample);
@@ -512,9 +513,9 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
                 "passes_per_sample": g.passes_per_sample,
                 "pace_batch_ns": g.pace_batch_ns,
                 "pace_under_least_batch": g.under_least_batch,
-                "bytes_read_per_pass": read * n,
-                "bytes_written_per_pass": written * n,
-                "bytes_per_second_at_median": bytes_per_second((read + written) * n, median),
+                "bytes_read_per_pass": read * items,
+                "bytes_written_per_pass": written * items,
+                "bytes_per_second_at_median": bytes_per_second((read + written) * items, median),
             }));
         }
         // Where the throughput stops rising: the fewest threads whose median time per pass is in

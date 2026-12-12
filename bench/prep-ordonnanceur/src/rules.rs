@@ -9,8 +9,8 @@
 
 use crate::params::{CHASE_LEV, FIXED_CAPACITY, LOADS, PAIRS, Params, SERVICE_SERIES};
 use bench_runner::{
-    BELOW_THE_CLOCK, Gap, IN_THE_NOISE, ONE_STEP_FACTOR, noise_gap, noise_gap_of_means, noise_iqrs,
-    noise_rule_text_with_the_clock, noise_threshold, quantile,
+    BELOW_THE_CLOCK, Gap, IN_THE_NOISE, ONE_STEP_FACTOR, Stop, noise_gap, noise_gap_of_means,
+    noise_iqrs, noise_rule_text_with_the_clock, noise_threshold, quantile,
 };
 use serde_json::{Map, Value, json};
 
@@ -302,17 +302,18 @@ fn calibration_posed(a: &Value) -> bool {
         .is_some_and(|c| posed(&c["figures"]))
 }
 
-/// The verdicts of every question whose part ran.
-pub fn decide(parts: &Value, p: &Params) -> Value {
+/// The verdicts of every question whose part ran; a setting read as another kind than it was
+/// checked as stops the run, as everywhere else.
+pub fn decide(parts: &Value, p: &Params) -> Result<Value, Stop> {
     let a = &parts["A"]["result"];
     let b = &parts["B"]["result"];
-    json!({
+    Ok(json!({
         "Q-S1_frame_class": frame_class(a),
         "Q-S2_service_class": service_class(a),
         "Q-S2_service_series": service_series(&parts["Aservice"]["result"]),
         "Q-S10_bridled_process": bridled(&parts["A5"]["result"], a),
         "Q-S10_speed_probe": speed_probe(parts),
-        "Q-S3_spin_before_sleep": spin(b, p),
+        "Q-S3_spin_before_sleep": spin(b, p)?,
         "Q-S4_wake_policy": wake_policy(b),
         "Q-S9_calibration": calibration(&parts["B4"]["result"], b),
         "Q-S5_queues": queues(&parts["C"]["result"]),
@@ -322,7 +323,7 @@ pub fn decide(parts: &Value, p: &Params) -> Value {
         "Q-S7_reread_interval": reread(&parts["E"]["result"]),
         "E2_low_power_mode": low_power(&parts["E2"]["result"]),
         "Q-S8_weight": weight(&parts["F"]["result"]),
-    })
+    }))
 }
 
 /// The run of `mode` at `threads` threads in a part A result.
@@ -1208,18 +1209,18 @@ fn primitive(park: &[&Value]) -> Value {
     })
 }
 
-fn spin(b: &Value, p: &Params) -> Value {
+fn spin(b: &Value, p: &Params) -> Result<Value, Stop> {
     if b.is_null() {
-        return not_measured("part B did not run");
+        return Ok(not_measured("part B did not run"));
     }
     let park: Vec<&Value> = PAIRS
         .into_iter()
         .flat_map(|pair| cases(b, B1, pair))
         .collect();
     if park.is_empty() {
-        return not_measured(&format!("part B has no case of {B1}"));
+        return Ok(not_measured(&format!("part B has no case of {B1}")));
     }
-    let (rate, denominator) = (p.real("FRAME_RATE"), p.real("SPIN_FRACTION_DENOMINATOR"));
+    let (rate, denominator) = (p.real("FRAME_RATE")?, p.real("SPIN_FRACTION_DENOMINATOR")?);
     let cap_ns = 1e9 / rate / denominator;
     let cap_case = park_frame_case(b, ROTATION_CAP_SLEEP_US);
     let latency = cap_case.map(|c| &c["result"]["latency_ns"]);
@@ -1294,14 +1295,14 @@ fn spin(b: &Value, p: &Params) -> Value {
             "indicative": service_indicative,
         })
     };
-    json!({
+    Ok(json!({
         "primitive": primitive(&park),
         "rotation_cap": cap,
         "service_spin": service,
         "reading": format!(
             "the cap is read against the frame-to-frame wake latency p99 asleep {ROTATION_CAP_SLEEP_US} µs (the demand does not move it with B4); the service rotation, against the worst frame-to-service p50 over the sleeps whose p50 can be read (the others indicative); the other figures are in the result"
         ),
-    })
+    }))
 }
 
 fn wake_policy(b: &Value) -> Value {
@@ -3544,7 +3545,7 @@ mod tests {
         let p = params();
         // A slow p99 at 200 ms is indicative and moves nothing.
         let b = part_b(|sleep| if sleep == 200_000 { 50_000.0 } else { 3_000.0 });
-        let v = spin(&b, &p);
+        let v = spin(&b, &p).unwrap_or_default();
         let primitive = &v["primitive"];
         assert_eq!(primitive["worst_call_p99_ns"], 3_000.0);
         assert!(
@@ -3557,13 +3558,13 @@ mod tests {
         // A slow p99 at 16 ms counts.
         let b = part_b(|sleep| if sleep == 16_000 { 6_000.0 } else { 3_000.0 });
         assert!(
-            spin(&b, &p)["primitive"]["verdict"]
+            spin(&b, &p).unwrap_or_default()["primitive"]["verdict"]
                 .as_str()
                 .is_some_and(|t| t.starts_with("B1 exceeds"))
         );
         // The cap reads 1 ms: 33 µs above a p99 of 9 µs.
         assert!(
-            spin(&b, &p)["rotation_cap"]["verdict"]
+            spin(&b, &p).unwrap_or_default()["rotation_cap"]["verdict"]
                 .as_str()
                 .is_some_and(|t| t.ends_with("1/256 stays"))
         );
@@ -3579,7 +3580,7 @@ mod tests {
                 c["result"]["latency_ns"]["p50"] = json!(2_000_000.0);
             }
         }
-        let service = &spin(&b, &p)["service_spin"];
+        let service = &spin(&b, &p).unwrap_or_default()["service_spin"];
         assert_eq!(service["verdict"], "0: service workers do not spin");
         assert_eq!(service["worst_p50_latency_ns_over_the_sleeps"], 1_000.0);
         assert_eq!(service["indicative"].as_array().map(Vec::len), Some(1));
@@ -3589,7 +3590,7 @@ mod tests {
             list.retain(|c| !(c["pair"] == "service-frame" && c["asleep_us"] == 16_000));
         }
         assert!(
-            spin(&b, &p)["primitive"]["verdict"]
+            spin(&b, &p).unwrap_or_default()["primitive"]["verdict"]
                 .as_str()
                 .is_some_and(|t| t.starts_with("not read"))
         );
@@ -3899,7 +3900,7 @@ mod tests {
             }
         }
         let p = params();
-        let v = spin(&b, &p);
+        let v = spin(&b, &p).unwrap_or_default();
         // Each case not posed says so in the same words as the rules, named by its pair and its
         // sleep.
         let unposed = v["primitive"]["indicative"]
