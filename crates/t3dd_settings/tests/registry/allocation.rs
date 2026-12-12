@@ -16,7 +16,8 @@ use t3dd_settings::{
 
 use crate::sets::{FRAME_SET, LEVEL_SET, SHADOW_SET, THROTTLE_SET};
 use crate::{builder, entry, file, file_origin, freeze, key, names, position, under};
-use t3dd_settings::test_support::{ChainSettings, interned, name_key, session_write};
+use t3dd_base::test_support::name_key;
+use t3dd_settings::test_support::{ChainSettings, interned, session_write};
 
 /// A stride an authority imposes on a world, under a cap: a set with a check that the value
 /// imposed passes each round.

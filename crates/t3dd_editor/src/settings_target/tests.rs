@@ -1,12 +1,12 @@
 //! The tests of where the window of settings keeps a value (docs/design/editeur-reglages.md §14,
 //! lot L2), each named with the fault it catches. Those that write a file start a host of their
-//! own on a folder of their own (`TestFolder`): the host the tests share keeps its project as it
+//! own on a folder of their own (`HostTestFolder`): the host the tests share keeps its project as it
 //! is.
 
 use super::*;
 use crate::engine_host::EngineHostLink;
 use crate::engine_settings::{EngineSettings, Given, LineNote, Refusal};
-use crate::test_kit::{HostTurn, TestFolder, host_turn};
+use crate::test_kit::{HostTestFolder, HostTurn, host_turn};
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_command::{CallTicket, Envelope, Status};
 use t3dd_settings::SettingKey;
@@ -28,7 +28,7 @@ const LOG_LINES: &str = "editor.log_lines";
 struct Alone {
     settings: EngineSettings,
     link: EngineHostLink,
-    folder: TestFolder,
+    folder: HostTestFolder,
     _turn: HostTurn,
 }
 
@@ -171,7 +171,7 @@ impl Alone {
 }
 
 /// A host started on `folder`, its link and the window's settings on it, the first page read.
-fn start(folder: &TestFolder) -> (EngineHostLink, EngineSettings) {
+fn start(folder: &HostTestFolder) -> (EngineHostLink, EngineSettings) {
     let (mut link, served) = match folder.start(&[]) {
         Ok(joined) => joined,
         Err(why) => panic!("the host starts: {why}"),
@@ -1236,7 +1236,7 @@ fn an_editor_preference_goes_to_all_projects_and_follows_every_project() {
     } = host;
     drop(link);
     drop(settings);
-    let other = TestFolder::new(None);
+    let other = HostTestFolder::new(None);
     let started = crate::engine_host::HostStart::begin(
         crate::engine_host::arguments(&other.project(), &[], &folder.facts()),
         (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),

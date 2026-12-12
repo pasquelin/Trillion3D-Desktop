@@ -302,7 +302,8 @@ mod on_the_table {
     };
 
     use crate::{all_values, builder, registry_with, run, value};
-    use t3dd_settings::test_support::{memory_facts, name_key, synthetic_facts, user_profile};
+    use t3dd_base::test_support::name_key;
+    use t3dd_settings::test_support::{memory_facts, synthetic_facts, user_profile};
 
     /// Every field of every set of `registry` within its bounds.
     fn all_within_bounds(registry: &SettingsRegistry, machine: &str) {

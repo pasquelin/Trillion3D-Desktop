@@ -37,6 +37,7 @@ mod trial;
 use std::sync::{Arc, Mutex};
 
 use t3dd_alloc::FrameBuffer;
+use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Rate, RateAnchor, TickIndex};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
@@ -54,7 +55,6 @@ use t3dd_frame::settings::{
 };
 use t3dd_frame::step::{STEP_RESOURCES, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
-use t3dd_settings::test_support::name_key;
 use t3dd_settings::{
     CpuLevel, DefaultRule, FactSet, FactValue, FactView, PublishTarget, SettingSetDecl,
     SettingValue,

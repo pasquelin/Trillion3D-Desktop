@@ -9,6 +9,7 @@
 use std::sync::Arc;
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, PlayerId, Rate, TrackId};
 use t3dd_command::{PlayerTable, Registry};
 use t3dd_ecs::{AuthorityCheck, WorldId};
@@ -20,7 +21,6 @@ use t3dd_frame::conductor::{
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate, TrackBirth, codes};
 use t3dd_frame::step::{StepGraph, StepTarget, StepTemplate};
 use t3dd_frame::track::FrameError;
-use t3dd_settings::test_support::name_key;
 use t3dd_settings::{SettingSetDecl, SettingValue};
 
 use super::boundary::AWAKE;

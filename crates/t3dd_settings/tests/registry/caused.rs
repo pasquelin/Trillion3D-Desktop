@@ -17,7 +17,8 @@ use crate::{
     builder, entry, file, file_origin, freeze, in_world, key, noted_refusals, position, prepared,
     refusals, run, set, swap_held, under, value, write_in,
 };
-use t3dd_settings::test_support::{ChainSettings, interned, memory_facts, name_key};
+use t3dd_base::test_support::name_key;
+use t3dd_settings::test_support::{ChainSettings, interned, memory_facts};
 
 /// The first set: `x` under `y`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]

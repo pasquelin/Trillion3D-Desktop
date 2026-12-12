@@ -3,10 +3,10 @@
 //! by the module `trial`, under the domains `trial.track` and `trial.output`: the directory of
 //! the modules of the tests is empty, so the registry takes any domain from its module.
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_ecs::World;
 use t3dd_reflect::Reflect;
-use t3dd_settings::test_support::name_key;
 use t3dd_settings::{
     PublishedCopies, SettingRef, SettingSetDecl, SettingValue, Settings, SettingsBatch,
     SettingsEntry, SettingsRegistry, SettingsVersion, VersionOut,

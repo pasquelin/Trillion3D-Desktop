@@ -21,6 +21,7 @@ mod l4_common;
 use core::num::NonZeroU32;
 
 use t3dd_alloc::FrameBuffer;
+use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex};
 use t3dd_frame::cadence::{
     CadenceCase, CadenceInputs, CadenceLock, DelayMeter, DelayRules, OutputCadence, StageRules,
@@ -33,7 +34,6 @@ use t3dd_frame::publish::TransformRecord;
 use t3dd_frame::ring::FrameSlot;
 use t3dd_frame::settings::{FrameCadenceSettings, FrameInterpolationSettings};
 use t3dd_math::Quat;
-use t3dd_settings::test_support::name_key;
 use t3dd_settings::{
     PublishTarget, PublishedCopies, SettingValue, SettingsPublisher, SettingsVersion,
 };
@@ -683,10 +683,8 @@ fn image_start(copies: &mut PublishedCopies, version: &mut SettingsVersion, name
 
 /// The version the file of the project holding `values` makes: a file swapped in whole.
 fn project(registry: &mut TrialSettings, values: &[(&str, SettingValue)]) -> SettingsVersion {
-    let written = registry.apply_with(|index, made| {
-        let values = values.iter().map(|(name, value)| (*name, value.clone()));
-        commands::project_writes(index, values, made)
-    });
+    let written = registry
+        .apply_with(|index, made| t3dd_settings::test_support::project_swap(index, values, made));
     match written {
         Ok(version) => version,
         Err(replies) => panic!("a version of the project: {replies}"),

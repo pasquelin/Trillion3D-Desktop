@@ -21,11 +21,11 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{NameKey, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::conductor::{FrameSettings, LotKind, MAIN_OUTPUT, OutputId};
 use t3dd_frame::test_support::OnDemandStage;
 use t3dd_frame::track::TrackState;
-use t3dd_settings::test_support::name_key;
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, Scheduler};
 
 use asleep::put_to_sleep;

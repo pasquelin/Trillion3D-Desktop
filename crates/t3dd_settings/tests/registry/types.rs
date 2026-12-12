@@ -10,7 +10,7 @@ use t3dd_settings::{
 
 use crate::sets::{FRAME_SET, FrameSettings};
 use crate::{builder, file, freeze, key, names, run, value, write};
-use t3dd_settings::test_support::name_key;
+use t3dd_base::test_support::name_key;
 
 #[test]
 fn rate_setting_round_trips_exactly() {

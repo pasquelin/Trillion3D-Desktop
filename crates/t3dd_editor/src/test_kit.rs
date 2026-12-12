@@ -164,8 +164,11 @@ pub(crate) const PROJECT_VALUE: (&str, t3dd_settings::SettingValue) = (
 );
 
 /// The folder of a test of the host: a project, and the folders of the person given as facts, so
-/// that no test reads or writes the person's own; removed with it.
-pub(crate) struct TestFolder {
+/// that no test reads or writes the person's own; removed with it. Not
+/// `t3dd_base::test_support::TestFolder`, which it does more than: a lock held beside it while
+/// its program lives, so that the folder of a host that lives until the end of its process is
+/// cleaned by the next program of tests once that lock is free (core.md amendment 71).
+pub(crate) struct HostTestFolder {
     root: std::path::PathBuf,
     /// The lock of the folder, held while it lives.
     held: Option<std::fs::File>,
@@ -173,7 +176,7 @@ pub(crate) struct TestFolder {
     lock: std::path::PathBuf,
 }
 
-impl TestFolder {
+impl HostTestFolder {
     /// A folder of its own, its project holding `project_toml` when given.
     pub(crate) fn new(project_toml: Option<&str>) -> Self {
         static FOLDERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -316,7 +319,7 @@ const FORMER_MAKING_PREFIX: &str = "t3dd-editor-making-";
 /// The start of the name of a folder of a test of the host.
 const FOLDER_PREFIX: &str = "t3dd-editor-tests-";
 
-impl Drop for TestFolder {
+impl Drop for HostTestFolder {
     fn drop(&mut self) {
         let _removed = std::fs::remove_dir_all(&self.root);
         // The lock let go once the folder is gone, then removed (Windows removes no open file).
@@ -331,7 +334,7 @@ impl Drop for TestFolder {
 struct SharedHost {
     link: crate::engine_host::EngineHostLink,
     served: crate::engine_host::Served,
-    _folder: TestFolder,
+    _folder: HostTestFolder,
 }
 
 /// The shared host, taken by one test at a time.
@@ -356,7 +359,7 @@ impl HostTurn {
             // A new host: no answer kept for a window of the one before.
             crate::engine_host::forget_kept_answers();
             remove_leftovers();
-            let folder = TestFolder::new(Some(&format!(
+            let folder = HostTestFolder::new(Some(&format!(
                 "format = \"t3dd.settings.v1\"\n[values]\n\"{}\" = 777\n",
                 PROJECT_VALUE.0
             )));
@@ -402,17 +405,17 @@ impl HostTurn {
 
     /// Stops the host of the program, for a test that starts its own (the facade runs one host at
     /// a time): the next turn starts it again. A folder of its own for that host.
-    pub(crate) fn alone(&mut self) -> TestFolder {
+    pub(crate) fn alone(&mut self) -> HostTestFolder {
         self.alone_on(None)
     }
 
     /// [`Self::alone`], the file of settings of its project holding `project_toml`.
-    pub(crate) fn alone_on(&mut self, project_toml: Option<&str>) -> TestFolder {
+    pub(crate) fn alone_on(&mut self, project_toml: Option<&str>) -> HostTestFolder {
         if let Some(shared) = self.0.take() {
             shared.link.stop();
         }
         crate::engine_host::forget_kept_answers();
-        TestFolder::new(project_toml)
+        HostTestFolder::new(project_toml)
     }
 }
 

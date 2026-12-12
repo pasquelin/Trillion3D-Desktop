@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use t3dd_command::HostFacts;
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{HostKind, HostProfile, IdSource, ModuleName, Nanos, TickIndex, TrackId};
 use t3dd_collections::NameId;
 use t3dd_collections::SequencedRing;
@@ -22,7 +23,7 @@ use t3dd_settings::commands::{
     SETTING_COMMANDS, SettingsCatalog, SettingsSearch, SettingsService, declare_sets,
 };
 use t3dd_settings::file::UserFilePlace;
-use t3dd_settings::test_support::{interned, name_key};
+use t3dd_settings::test_support::interned;
 use t3dd_settings::{
     CombinationError, DeclaredKey, FactView, FieldIndex, KeyedSetting, SettingDecl, SettingList,
     SettingSetDecl, SettingSetValue, SettingValue, Settings, SettingsBuilder,

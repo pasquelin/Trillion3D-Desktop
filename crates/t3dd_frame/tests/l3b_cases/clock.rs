@@ -12,6 +12,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{HasErrorCode, NameKey, NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_frame::clock::{CatchupLimits, ClockMode, SimSpeed};
@@ -27,13 +28,12 @@ use t3dd_frame::settings::{
 };
 use t3dd_frame::track::TrackState;
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::test_support::name_key;
 use t3dd_settings::{Address, SettingSetDecl, SettingValue, SettingsEntry, TrackName};
 use t3dd_tasks::{ExclusiveOutcome, RunInput, TaskContext, TaskFault};
 
 use super::STEPS_TO_SLEEP;
 use super::boundary::AWAKE;
-use super::commands::{project_write, project_writes};
+use super::commands::project_write;
 use super::service::{
     pause, served, service_held, service_with_node, two_tracks_of, two_tracks_served,
     two_tracks_with,
@@ -49,6 +49,7 @@ use crate::l2_common::{
     ImageProbe, ImageSeen, Lift, Rig, STEP_120, TestStage, cycle_with, first_step_time,
     image_graph, locked, lot, service_lots, settle_but_held, wait_for, within, within_alone,
 };
+use t3dd_settings::test_support::project_swap;
 
 /// The five sets of the clock of a track, and one set beside them.
 const SETS: [(&str, &SettingSetDecl); 6] = [
@@ -496,9 +497,9 @@ fn reloads_allocate_nothing(
     for round in 0..RELOADS_COUNTED {
         let (pending, substeps) = if round % 2 == 0 { (6, 2) } else { (5, 3) };
         let service = super::home_settings::home_settings(rig);
-        let entry = project_writes(
+        let entry = project_swap(
             service.registry().decl_index(),
-            [
+            &[
                 (
                     "frame.pipeline.max_pending_ticks",
                     SettingValue::Unsigned(pending),
@@ -773,7 +774,7 @@ fn stage_added_while_a_ring_reload_waits() {
                     SettingValue::Unsigned(5),
                 ),
             ];
-            let entry = project_writes(service.registry().decl_index(), values, 1);
+            let entry = project_swap(service.registry().decl_index(), &values, 1);
             assert!(service.push(entry).is_ok());
         },
         None,

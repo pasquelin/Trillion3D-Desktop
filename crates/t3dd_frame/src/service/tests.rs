@@ -6,11 +6,11 @@ use std::sync::Arc;
 use t3dd_base::test_support::Outcome;
 
 use t3dd_alloc::{FrameBuffer, TrimScope};
+use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::CallSource;
 use t3dd_ecs::{TypeRegistry, World};
 use t3dd_settings::commands::{SETTING_MODULE, SettingsService, UserSettings};
-use t3dd_settings::test_support::name_key;
 use t3dd_settings::{Address, Lookup, SettingValue, SettingsPublisher, TrackDelta, UserProfileId};
 use t3dd_tasks::RunInput;
 

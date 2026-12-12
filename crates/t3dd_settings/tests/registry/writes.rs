@@ -11,7 +11,7 @@ use t3dd_settings::{
 };
 
 use crate::{builder, dry_runs, file, freeze, key, prepared, run, set, value, write, write_in};
-use t3dd_settings::test_support::name_key;
+use t3dd_base::test_support::name_key;
 
 #[test]
 fn identical_write_notifies_nobody() {

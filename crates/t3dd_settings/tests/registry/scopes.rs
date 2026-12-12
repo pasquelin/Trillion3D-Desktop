@@ -9,7 +9,8 @@ use t3dd_settings::{
 
 use crate::sets::{ACCESS_SET, FRAME_SET, SHADOW_SET};
 use crate::{builder, file, freeze, key, prepared, registry_with, run, set, value, write};
-use t3dd_settings::test_support::{name_key, registry_of_sets, user_profile};
+use t3dd_base::test_support::name_key;
+use t3dd_settings::test_support::{registry_of_sets, user_profile};
 
 #[test]
 fn track_setting_differs_per_track() {

@@ -20,6 +20,15 @@ pub fn scattered(state: &mut u64) -> u64 {
     *state
 }
 
+/// The key `text`; a failure of the test when it is not one. The one writing of a key of the
+/// tests of every crate (core.md amendment 71).
+pub fn name_key(text: &str) -> crate::NameKey {
+    match crate::NameKey::new(text) {
+        Ok(key) => key,
+        Err(error) => panic!("{text} is a key: {error:?}"),
+    }
+}
+
 /// Numbers the folders of the tests of a process apart, mixed into the name of each.
 static FOLDERS: AtomicU64 = AtomicU64::new(0);
 

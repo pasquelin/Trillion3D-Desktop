@@ -20,6 +20,7 @@ use t3dd_module::{
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::SettingsService;
+use t3dd_settings::test_support::registry_of_sets;
 use t3dd_settings::{
     DeclaredKey, FactSet, FieldBits, SettingSetDecl, SettingSetValue, SettingValue, Settings,
     SettingsBuilder,
@@ -121,9 +122,12 @@ static P_TUNED: PresentModule = present("tuned", &[], &TUNED);
 fn installed_module_told_of_its_settings_with_every_field() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.add_set(ModuleName("tuned"), TunedSettings::DECL)?;
-    let (mut registry, _) = builder.freeze()?;
+    let mut registry = registry_of_sets(
+        HostKind::Game,
+        &[("tuned", TunedSettings::DECL)],
+        FactSet::new(),
+        None,
+    )?;
     let mut world = world()?;
     world.install_settings(registry.track_born(TrackId::MAIN, None, None))?;
     let mut host = prepared_host(&[&P_TUNED], true, &scheduler, &commands)?;

@@ -19,12 +19,9 @@ use t3dd_ecs::{
 };
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_reflect::Reflect;
-use t3dd_settings::test_support::{
-    PROJECT_FILE_PATH, file_origin, file_with_values, registry_of_sets,
-};
+use t3dd_settings::test_support::{project_swap, registry_of_sets};
 use t3dd_settings::{
-    FactSet, FileLayer, PublishTarget, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry,
-    SourceSnapshot, VersionOut, prepare_source,
+    FactSet, PublishTarget, SettingValue, SettingsBatch, SettingsBuilder, VersionOut,
 };
 
 use t3dd_base::test_support::Outcome;
@@ -403,15 +400,14 @@ fn spatial_rules_follow_a_settings_version() -> Outcome {
     assert_eq!(form(&mut world, 7.0)?, (1, 0));
     // A margin of 2 in the file of the project, swapped in: a version of the settings, whose
     // delta the world applies at its boundary. By depths (100 < 160).
-    let parsed = file_with_values(
-        registry.decl_index(),
-        file_origin(FileLayer::Project, PROJECT_FILE_PATH),
-        &[("ecs.spatial.level_pass_margin", SettingValue::Float(2.0))],
-    );
     let mut batch = SettingsBatch::new();
     batch.push(
         1,
-        SettingsEntry::SwapSource(Box::new(prepare_source(&SourceSnapshot::default(), parsed))),
+        project_swap(
+            registry.decl_index(),
+            &[("ecs.spatial.level_pass_margin", SettingValue::Float(2.0))],
+            1,
+        ),
     );
     let mut out = VersionOut::new();
     let mut version = registry

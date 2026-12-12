@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
+use t3dd_base::test_support::name_key;
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::test_support::{call_now, listen, local_person, result_of, test_registry};
 use t3dd_command::{CallRequest, Registry, SourceId};
@@ -26,7 +27,6 @@ use t3dd_frame::conductor::{
 use t3dd_frame::publish::{ChannelDecls, PublishChannel};
 use t3dd_frame::service::ServiceContext;
 use t3dd_frame::settings::OutputBoardSettings;
-use t3dd_settings::test_support::name_key;
 use t3dd_settings::{PublishTarget, PublishedCopies};
 use t3dd_tasks::{AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, Scheduler};
 

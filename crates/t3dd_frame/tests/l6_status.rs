@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
 use t3dd_collections::{
@@ -36,7 +37,6 @@ use t3dd_frame::conductor::{
 };
 use t3dd_frame::service::{CompiledTrackGraphs, TrackBirth};
 use t3dd_frame::track::{SimTrack, TrackGroup, TrackState, codes as track_codes};
-use t3dd_settings::test_support::name_key;
 
 use l2_common::facts::test_rules;
 use l2_common::{

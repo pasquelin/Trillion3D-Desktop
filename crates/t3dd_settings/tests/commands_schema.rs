@@ -7,13 +7,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use t3dd_settings::test_support::PROJECT_FILE_PATH;
 
 use serde_json::{Value, json};
+use t3dd_base::test_support::name_key;
 use t3dd_base::{ColorSpace, HostKind, HostProfile, ModuleName, NameKey, Rate};
 use t3dd_collections::ContentHash;
 use t3dd_math::Vec3;
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{SettingsCatalog, declare_sets};
 use t3dd_settings::file::{FORMAT, FileLimits, parse_player_file};
-use t3dd_settings::test_support::{name_key, setting_key};
+use t3dd_settings::test_support::setting_key;
 use t3dd_settings::{
     FactView, FileLayer, FileOrigin, KeyedSetting, Lookup, SettingChoice, SettingKey, SettingList,
     SettingTarget, SettingValue, Settings, SettingsBuilder, SettingsRegistry, Source,

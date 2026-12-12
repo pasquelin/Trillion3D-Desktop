@@ -5612,7 +5612,7 @@ impl JudgeScratch {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
+    use t3dd_base::{HostKind, HostProfile, ModuleName};
     use t3dd_reflect::Reflect;
 
     use super::*;
@@ -5754,15 +5754,13 @@ mod tests {
             .map(|_| SettingValue::Unsigned(1))
             .collect();
         // The list, a million items long, is moved into the file, never copied.
-        let mut parsed = ParsedSettingsFile::new(crate::test_support::file_origin(
-            FileLayer::UserProfile(id),
-            "user:profiles/player.json",
-        ));
-        parsed.push_value(
+        let parsed = crate::test_support::file_with_owned_values(
             &index,
-            "pin.pins",
-            EntryValue::Value(SettingValue::List(items)),
-            crate::source::FilePosition { line: 1, column: 1 },
+            crate::test_support::file_origin(
+                FileLayer::UserProfile(id),
+                "user:profiles/player.json",
+            ),
+            vec![("pin.pins", SettingValue::List(items))],
         );
         registry.user_born(
             id,
@@ -5807,9 +5805,7 @@ mod tests {
             panic!("the registry freezes");
         };
         let track = TrackId::MAIN;
-        let Ok(main) = NameKey::new("main") else {
-            panic!("a name");
-        };
+        let main = t3dd_base::test_support::name_key("main");
         let scene = prepare_source(
             &crate::SourceSnapshot::default(),
             file(&index, FileLayer::Scene(track), 3),

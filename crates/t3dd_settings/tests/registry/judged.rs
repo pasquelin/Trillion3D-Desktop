@@ -21,7 +21,8 @@ use crate::{
     builder, file, file_at, file_origin, freeze, in_world, key, noted_refusals, position, prepared,
     refusals, run, set, swap_errors, swap_held, swap_in, swap_refused, under, value,
 };
-use t3dd_settings::test_support::{interned, memory_facts, name_key, user_profile};
+use t3dd_base::test_support::name_key;
+use t3dd_settings::test_support::{interned, memory_facts, user_profile};
 
 /// The two float bounds of a pair, its first two fields, ordered.
 fn ordered(

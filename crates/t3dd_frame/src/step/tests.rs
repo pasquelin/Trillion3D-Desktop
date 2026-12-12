@@ -6,6 +6,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{HostKind, HostProfile, ModuleName, MonotonicClock, Rate, TickIndex, TrackId};
 use t3dd_command::{CallRequest, CallSource, CallTicket};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
@@ -14,7 +15,6 @@ use t3dd_ecs::{
     AuthorityCheck, Component, ComponentSet, EcsError, Query, ReflectedValues, TypeRegistry, World,
     WorldId, component_set, system,
 };
-use t3dd_settings::test_support::name_key;
 use t3dd_settings::{
     DeclaredKey, PublishTarget, SettingValue, SettingsBatch, SettingsBuilder, SettingsPublisher,
     SettingsRegistry, TrackDelta, VersionOut,

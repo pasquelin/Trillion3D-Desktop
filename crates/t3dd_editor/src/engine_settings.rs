@@ -3281,7 +3281,7 @@ mod tests {
     /// [`VERSIONED`]: what the tests of the keeping send nothing to.
     fn keeping_line() -> (
         crate::test_kit::HostTurn,
-        crate::test_kit::TestFolder,
+        crate::test_kit::HostTestFolder,
         EngineSettings,
         EngineHostLink,
         SettingKey,

@@ -4,6 +4,7 @@
 //! platform when asked; the service emits `setting.changed` and keeps the files of the player to
 //! write.
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey, Nanos, TrackId};
 use t3dd_command::test_support::{HeldJobs, listen, test_registry};
 use t3dd_command::{CallSource, CommandSet, Registry};
@@ -15,8 +16,7 @@ use t3dd_settings::commands::{
 };
 use t3dd_settings::test_support::PROJECT_FILE_PATH;
 use t3dd_settings::test_support::{
-    name_key, project_path, put_text, session_write, setting_key, test_settings_service,
-    user_profile,
+    project_path, put_text, session_write, setting_key, test_settings_service, user_profile,
 };
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, EntryValue, FactSet, FactValue, FactView, FieldBits,

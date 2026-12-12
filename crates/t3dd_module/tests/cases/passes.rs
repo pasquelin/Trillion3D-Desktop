@@ -20,10 +20,9 @@ use t3dd_module::{
     RecipeId, ServeLent, ServeReport, ServiceContext, codes,
 };
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::test_support::{project_file, session_write, setting_key};
+use t3dd_settings::test_support::{project_swap, session_write, setting_key};
 use t3dd_settings::{
-    Address, FactSet, SettingRef, SettingType, SettingValue, SettingsEntry, SourceSnapshot,
-    TrackName, prepare_source,
+    Address, FactSet, SettingRef, SettingType, SettingValue, SettingsEntry, TrackName,
 };
 use t3dd_tasks::{GraphSpec, Scheduler};
 
@@ -248,14 +247,11 @@ fn passes_written(service: &SettingsService, written: u32) -> Outcome<SettingsEn
         .decl()
         .ok_or("the setting is declared")?
         .name;
-    let file = project_file(
+    Ok(project_swap(
         service.registry().decl_index(),
         &[(name, SettingValue::Unsigned(u64::from(written)))],
-    );
-    Ok(SettingsEntry::SwapSource(Box::new(prepare_source(
-        &SourceSnapshot::default(),
-        file,
-    ))))
+        u64::from(written),
+    ))
 }
 
 /// A recipe of the same generation already out to be compiled when a count of passes is

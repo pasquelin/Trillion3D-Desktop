@@ -8,7 +8,7 @@ use t3dd_settings::{
 };
 
 use crate::{builder, freeze, key, run, set, write};
-use t3dd_settings::test_support::name_key;
+use t3dd_base::test_support::name_key;
 
 const AUTHORITY: TrackId = TrackId::MAIN;
 const MIRROR: TrackId = TrackId::from_raw(1);
