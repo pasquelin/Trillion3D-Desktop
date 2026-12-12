@@ -427,7 +427,6 @@ enum NoteAct {
 pub(crate) enum SettingsAsk {
     /// The target chosen at its head, written in the session.
     Target(WindowTarget),
-    /// A value staged on a line: whether a stronger level would mask it, by a dry run.
     /// Values staged on lines, each by its name and in words: whether a stronger level would mask
     /// each, by a dry run.
     Foresee(Vec<(String, String)>),

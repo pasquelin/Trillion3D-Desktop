@@ -308,7 +308,9 @@ preference never enters the versioned project. Trial keeps the value in the sess
 editor closes. A line the session does not hold is greyed while Trial is chosen, and says why: a trial never falls back to a file. Global shows once the engine has its source; until then a preference of the editor
 goes to the file of the player of this project, and the tooltip of its line says so, as it says for
 any line where a value goes elsewhere than the target means (the nearest level the setting takes).
-The target chosen lives in the session and goes when the window closes.
+The target chosen lives in the session and goes when the window closes. A target kept in a file
+(`editor.settings.save_target` in Global, or in the file of the player of this project) is the one
+the window opens on: it starts from Auto only when no file keeps another.
 
 A value is written at Apply or OK: in the session of the host first (`setting.set`); once the
 values of every line applied are answered, the session is read again, and the values of the lines

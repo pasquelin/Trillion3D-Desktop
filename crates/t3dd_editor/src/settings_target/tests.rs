@@ -699,8 +699,9 @@ fn a_value_changed_in_the_window_is_a_one_line_diff() {
 }
 
 /// The project file changed on the disk by a teammate since the host read it: a value written in
-/// the window goes into the file as it is now, the teammate's lines kept, and the line says the
-/// file had changed. Fault caught: a teammate's work written over from the copy read before.
+/// the window goes into the file as it is now, the teammate's lines of other keys kept, and the
+/// line says the file had changed. Fault caught: a teammate's work written over from the copy read
+/// before.
 #[test]
 fn a_project_file_changed_on_disk_is_never_overwritten() {
     let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
@@ -722,6 +723,37 @@ fn a_project_file_changed_on_disk_is_never_overwritten() {
     assert!(after.contains(&format!("\"{PAGE_SIZE}\" = 41")));
     assert_eq!(
         host.settings.note(host.key(PAGE_SIZE)),
+        Some(&LineNote::ChangedOnDisk),
+        "said on the line"
+    );
+}
+
+/// The teammate changed on the disk the very key the window writes: the window's value is written
+/// over the teammate's, which the line says (the file had changed); the teammate's other lines are
+/// kept. Fault caught: a write of a key a teammate changed said nothing, or took the other keys
+/// with it.
+#[test]
+fn a_key_a_teammate_changed_on_disk_is_written_over_and_said() {
+    let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
+    let teammate =
+        format!("{HEAD}\"{STEPS}\" = 99\n# Theirs.\n\"engine.stop.user_files_budget_ms\" = 900\n");
+    if let Err(error) = std::fs::write(host.project_path(), &teammate) {
+        panic!("the teammate writes: {error}");
+    }
+    assert_eq!(host.settings.write(STEPS, "70"), Ok(Level::Project));
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    let after = host.project_file();
+    assert!(after.contains(&format!("\"{STEPS}\" = 70")), "{after}");
+    assert!(!after.contains(&format!("\"{STEPS}\" = 99")), "{after}");
+    for theirs in ["# Theirs.", "\"engine.stop.user_files_budget_ms\" = 900"] {
+        assert!(
+            after.lines().any(|line| line == theirs),
+            "{theirs} kept: {after}"
+        );
+    }
+    assert_eq!(
+        host.settings.note(host.key(STEPS)),
         Some(&LineNote::ChangedOnDisk),
         "said on the line"
     );
