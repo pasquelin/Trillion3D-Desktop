@@ -56,6 +56,9 @@ pub struct NumberSpec {
     /// The unit, written muted at the end of the field (none when empty): words the caller keeps,
     /// in the language of the interface, as the letter of an axis.
     pub unit: &'static str,
+    /// Where its steps are counted from: its least value when none (a drag lands on a whole
+    /// number of steps from it), or the value given ([`Self::steps_from`]).
+    pub step_base: Option<f64>,
 }
 
 impl NumberSpec {
@@ -70,7 +73,49 @@ impl NumberSpec {
             letter: "",
             exact_typing: false,
             unit: "",
+            step_base: None,
         }
+    }
+
+    /// The same, its steps counted from `base` rather than from its least value (zero: the values
+    /// a person reads, 0.25 on a number whose least value is 0.001).
+    pub const fn steps_from(self, base: f64) -> Self {
+        Self {
+            step_base: Some(base),
+            ..self
+        }
+    }
+
+    /// Where its steps are counted from.
+    fn base(&self) -> f64 {
+        self.step_base.unwrap_or(self.min)
+    }
+
+    /// The value `steps` steps from `now`, within its bounds: what an arrow gives. A number told
+    /// where its steps count from ([`Self::steps_from`]) moves on those steps as a slider does
+    /// ([`step_from`], the value told on a step at its decimals); another moves by its step from
+    /// where it is, as it always did.
+    fn stepped(&self, now: f64, steps: f64) -> f64 {
+        match self.step_base {
+            Some(base) => self.constrain(step_from(now, (self.step, base, self.decimals), steps)),
+            None => self.constrain(now + steps * self.step),
+        }
+    }
+
+    /// The width of a field of this number that holds its widest bound as the field writes it
+    /// ([`format`]) and its unit, within its padding and the band of its axis (the frame
+    /// `padded` takes): never less than `least`. Measured once, with the line that shows it,
+    /// never at an image.
+    pub fn width_holding(&self, (text, look): (&Text, &Look), least: i64) -> i64 {
+        let widest = [self.min, self.max]
+            .map(|bound| format(bound, self, look))
+            .into_iter()
+            .map(|written| text.width(look.value_style, written.as_str()))
+            .max()
+            .unwrap_or(0);
+        // What the frame takes around the value: a field of no width, padded.
+        let frame = -padded(Rect::new(0, 0, 0, 0), self, look).w;
+        (widest + unit_width(text, look.value_style, self.unit) + frame).max(least)
     }
 
     /// The same, within `min` and `max`.
@@ -128,7 +173,7 @@ impl NumberSpec {
         if self.exact_typing || !value.is_finite() {
             return value;
         }
-        self.constrain(on_step(value, self.step, self.min))
+        self.constrain(on_step(value, self.step, self.base()))
     }
 }
 
@@ -144,8 +189,29 @@ pub(super) fn on_step(value: f64, step: f64, low: f64) -> f64 {
     round_to(stepped, step_decimals(step).max(step_decimals(origin)))
 }
 
+/// The value `steps` steps of `step` from `now`, its steps counted from `base`: from a value on a
+/// step as it is shown (at `shown` decimals: 0.7000000001 shown « 0.700 » is on 0.7), that many
+/// steps further; from a value between two (typed), the step next to it that way counts as the
+/// first, as the web steps a value on no step. The one stepping of a key, of a slider and of the
+/// field of a number; its rounding error is the caller's to take away.
+pub(super) fn step_from(now: f64, (step, base, shown): (f64, f64, usize), steps: f64) -> f64 {
+    if step <= 0.0 || !now.is_finite() {
+        return now;
+    }
+    let base = if base.is_finite() { base } else { 0.0 };
+    let nearest = on_step(now, step, base);
+    let from = if round_to(now, shown) == round_to(nearest, shown) {
+        nearest
+    } else if steps > 0.0 {
+        base + ((now - base) / step).floor() * step
+    } else {
+        base + ((now - base) / step).ceil() * step
+    };
+    from + steps * step
+}
+
 /// Fixed (format): the most decimals a value of a double holds exactly enough to be told apart.
-const MOST_DECIMALS: usize = 15;
+pub(super) const MOST_DECIMALS: usize = 15;
 
 /// Fixed (math): the units of rounding of a double a value scaled by a power of ten may be off by
 /// and still be whole: each step of the scaling rounds once.
@@ -173,7 +239,7 @@ pub(super) fn in_a_number(typed: char, sign: char) -> bool {
 }
 
 /// `value` rounded to `decimals`.
-fn round_to(value: f64, decimals: usize) -> f64 {
+pub(super) fn round_to(value: f64, decimals: usize) -> f64 {
     let power = DECIMAL_BASE_F64.powi(i32::try_from(decimals.min(MOST_DECIMALS)).unwrap_or(0));
     let rounded = (value * power).round() / power;
     if rounded.is_finite() { rounded } else { value }
@@ -287,6 +353,8 @@ impl NumberField {
                 self.press_at(point.0, mods.shift);
                 Intent::None
             }
+            // The pointer gone from every window: no point to drag to.
+            Event::Move(..) if event.is_pointer_gone() => Intent::None,
             Event::Move(point, _) => {
                 let Some(mut press) = self.press else {
                     return Intent::None;
@@ -305,7 +373,7 @@ impl NumberField {
                     };
                     let share = f64::from(along / rect.w.max(1) as f32);
                     let along = spec.min + share.clamp(0.0, 1.0) * (spec.max - spec.min);
-                    self.value = spec.constrain(on_step(along, spec.step, spec.min));
+                    self.value = spec.constrain(on_step(along, spec.step, spec.base()));
                 }
                 Intent::None
             }
@@ -437,6 +505,8 @@ impl NumberField {
                 self.press_at(point.0, mods.shift);
                 Intent::None
             }
+            // The pointer gone from every window: no point to drag to.
+            Event::Move(..) if event.is_pointer_gone() => Intent::None,
             Event::Move(point, mods) => {
                 let Some(mut press) = self.press else {
                     return Intent::None;
@@ -521,7 +591,7 @@ impl NumberField {
         if let Event::Key(key @ (Key::Up | Key::Down), mods) = event {
             let factor = if mods.shift { look.shift_factor } else { 1.0 };
             let sign = if key == Key::Up { 1.0 } else { BACKWARD_F64 };
-            self.value = spec.constrain(self.value + sign * spec.step * factor);
+            self.value = spec.stepped(self.value, sign * factor);
             self.field.replace(format(self.value, spec, look).as_str());
             return Intent::Changed(self.value);
         }
@@ -702,8 +772,8 @@ fn box_step((key, shift): (Key, bool), spec: &NumberSpec, look: &Look, value: f6
     let arrow = match key {
         Key::Home => return Some(spec.min),
         Key::End => return Some(spec.max),
-        Key::PageUp => return Some(spec.constrain(value + fast * spec.step)),
-        Key::PageDown => return Some(spec.constrain(value - fast * spec.step)),
+        Key::PageUp => return Some(spec.stepped(value, fast)),
+        Key::PageDown => return Some(spec.stepped(value, -fast)),
         Key::Right => sideways,
         Key::Left => -sideways,
         Key::Up => 1.0,
@@ -711,7 +781,7 @@ fn box_step((key, shift): (Key, bool), spec: &NumberSpec, look: &Look, value: f6
         _ => return None,
     };
     let steps = if shift { arrow * fast } else { arrow };
-    Some(spec.constrain(value + steps * spec.step))
+    Some(spec.stepped(value, steps))
 }
 
 /// The room of the text of the field framed at `rect`: inside its padding and the band of its axis,
@@ -745,6 +815,17 @@ fn unit_space(text: &Text, style: Style) -> i64 {
     text.width(style, UNIT_SPACE)
 }
 
+/// The room `unit` takes after a number in `style`: the space before it and its words; nothing
+/// without a unit. What [`unit_split`] leaves the unit and its space, for a caller that sizes a
+/// room to hold a number and its unit.
+fn unit_width(text: &Text, style: Style, unit: &str) -> i64 {
+    if unit.is_empty() {
+        0
+    } else {
+        unit_space(text, style) + text.width(style, unit)
+    }
+}
+
 /// The room of a number and that of its `unit` in `style` within `room`: the unit at its end, as
 /// wide as its words and never wider than `room`; the number from its start to a space before the
 /// unit, never less than nothing wide (all of `room` when there is no unit). The one split of the
@@ -771,7 +852,7 @@ fn unit_split(text: &Text, style: Style, room: Rect, unit: &str) -> (Rect, Rect)
 
 /// Writes `unit` in `style` and `ink` at the end of `room`, in the middle of its height, cut with
 /// an ellipsis when `room` is narrower ([`unit_split`]); the room of the number before it.
-pub(super) fn write_unit(
+fn write_unit(
     canvas: &mut Canvas,
     text: &Text,
     room: Rect,
@@ -829,12 +910,11 @@ pub fn format(value: f64, spec: &NumberSpec, look: &Look) -> Small {
 #[cfg(test)]
 mod tests {
     use super::super::test_kit::{canvas, changed_box, look, text};
-    use super::super::{NumberField, NumberSpec, Rect, Slider, SliderSpec};
-    use super::unit_space;
+    use super::super::{NumberField, NumberSpec, Rect};
     use crate::canvas::Canvas;
 
     #[test]
-    fn a_number_and_a_slider_show_their_unit_and_draw_again_without_allocating() {
+    fn a_number_shows_its_unit_and_draws_again_without_allocating() {
         let (look, text) = (look(2.0), text(2.0));
         let rect = Rect::new(10, 10, 240, look.control);
         let (width, height) = (260, 80);
@@ -871,31 +951,11 @@ mod tests {
         );
         assert!(field.give_up());
 
-        // The readout of a slider: its value, a space, its unit, ending at its end.
-        let row = Rect::new(10, 10, 120, look.control);
-        let percent = SliderSpec::new(0.0, 100.0, 1.0);
-        let read = |spec: &SliderSpec| {
-            let mut sheet = canvas(width, height);
-            Slider::draw_readout(&mut sheet, (&text, &look), row, spec, "50");
-            sheet
-        };
-        let alone = read(&percent);
-        let space = unit_space(&text, look.value_style);
-        assert!(space > 0, "a space parts the value from its unit");
-        let Some(changed) = changed_box(&alone, &read(&percent.unit("%"))) else {
-            panic!("the slider writes no unit");
-        };
-        let shown = text.width(look.value_style, "50") + space + text.width(look.value_style, "%");
-        let readout = Rect::new(row.right() - shown, row.y, shown, row.h);
-        assert!(changed.within(&readout), "{changed:?} out of {readout:?}");
-
         // Drawn again, nothing is allocated.
         let mut sheet = canvas(width, height);
-        let percent = percent.unit("%");
         let mut draw_all = |sheet: &mut Canvas| {
             field.draw(sheet, &text, &look, &timed, rect);
             field.draw_box(sheet, (&text, &look), &timed, rect);
-            Slider::draw_readout(sheet, (&text, &look), row, &percent, "50");
         };
         draw_all(&mut sheet);
         let counted = allocation_counter::measure(|| draw_all(&mut sheet));

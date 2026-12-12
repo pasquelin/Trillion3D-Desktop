@@ -1517,10 +1517,15 @@ impl Running {
         let Some(config) = self.config.as_mut() else {
             return;
         };
-        if config.keys_gone((&self.text, &self.inputs.look))
-            && let Some(pane) = self.settings_pane.as_mut()
-        {
+        let ended = config.keys_gone((&self.text, &self.inputs.look), &self.session);
+        // What the gesture ended asked of the host (a dry run, a provenance) goes now, not with
+        // the next event of the window, which may come late.
+        let asked = config.take_asked();
+        if ended && let Some(pane) = self.settings_pane.as_mut() {
             pane.stale = true;
+        }
+        if let Some(asked) = asked {
+            self.ask_settings(asked);
         }
     }
 
@@ -2685,6 +2690,9 @@ impl Running {
     /// shows in it the values the commands just wrote.
     fn follow_settings(&mut self, event_loop: &ActiveEventLoop) {
         let open = self.session.editor.kept().settings_open;
+        // What the window asks of the host as it reads the values again (the provenance of a
+        // bubble open whose value moved): played once the window is followed.
+        let mut followed = None;
         match (&mut self.config, open) {
             (None, true) => match self.open_settings_pane(event_loop) {
                 Ok(pane) => {
@@ -2744,8 +2752,16 @@ impl Running {
                 {
                     pane.stale = true;
                 }
+                followed = config.take_asked();
             }
             (None, false) => {}
+        }
+        if let Some(asked) = followed {
+            self.ask_settings(asked);
+        }
+        // A name `editor.setting.copy_name` copied: on the clipboard of the system now.
+        if let Some(name) = self.session.editor.copied.take() {
+            crate::clipboard::put(&name);
         }
         // Asked again from elsewhere while open (never by the window itself, which asks to stay
         // in place): brought to the front.
@@ -5525,11 +5541,12 @@ impl Running {
     /// The window of settings opened before the schema of the host came makes its lines again
     /// once it came (or says it could not be read), what waits in it kept.
     fn follow_schema(&mut self) {
-        // Not under a text being typed: made again once its edit ends, the focus kept meanwhile.
+        // Not under a text being typed nor a line held: made again once its edit or its gesture
+        // ends, the focus kept meanwhile.
         if !self
             .config
             .as_ref()
-            .is_some_and(|config| config.schema_moved(&self.session) && !config.typing())
+            .is_some_and(|config| config.remade_for_schema(&self.session))
         {
             return;
         }
@@ -5876,6 +5893,17 @@ impl Running {
             SettingsAsk::MoveTo(name, level) => settings.move_to(name, *level),
             SettingsAsk::WriteAt(name, words, level) => settings.write_at(name, words, *level),
             SettingsAsk::RemoveFromPlatform(name) => settings.remove_from_platform(name),
+            // The editor's own command, asked of no host: its name on the clipboard of the system.
+            SettingsAsk::CopyName(name) => {
+                let args = Box::new(command::SettingNameArgs { name: name.clone() });
+                self.send(
+                    command::commands::SettingCopyNameCommand::REF.name,
+                    args,
+                    Source::Button,
+                );
+                return;
+            }
+            SettingsAsk::Module(name, act) => settings.switch_module(name, *act),
             SettingsAsk::Forget(name) => {
                 settings.forget_foreseen(name.as_deref());
                 Ok(())
