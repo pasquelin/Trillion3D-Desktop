@@ -4,6 +4,10 @@
 //! panel; with no image, the empty state of a panel ([`EmptyState`]). (docs/design/mires.md,
 //! amendment 1, A1.2 H and A1.12; docs/design/editeur.md, amendment 15.)
 //!
+//! A « pane » here is a part of a tab of a document, inside the window, with no window of its
+//! own: not one of the windows of the system the editor opens for its settings, its dialogs or a
+//! panel taken out (the editor's `panes.rs`).
+//!
 //! The image is scaled once, when it or the size it is shown at changes, never at each image of
 //! the window; drawn again, its pixels are only copied, and nothing is allocated. A host that
 //! receives its images off the loop of its window scales them there ([`ImagePane::prepare`]).
@@ -53,9 +57,13 @@ const ENCODE_STEPS: usize = 1 << ENCODE_BITS;
 /// The bits of a linear light of sixteen bits the table does not read.
 const ENCODE_SHIFT: u32 = u16::BITS - ENCODE_BITS;
 
-/// Fixed (math): the reach of the triangle of the weights, reaching one step on each side of a
-/// pixel shown (in steps between two pixels shown): a filter of the second order with no lobe
-/// below zero, which rings on none of the sharp edges a test image is made of.
+/// Fixed (structure): the reach of the triangle of the weights, reaching one step on each side of
+/// a pixel shown (in steps between two pixels shown). A choice of the filter, fixed with it rather
+/// than a setting: the triangle is the filter of the second order with no lobe below zero, which
+/// rings on none of the sharp edges a test image is made of, and its reach of one step is what
+/// makes it that filter (a wider one blurs, a narrower one leaves pixels of the image out); the
+/// filters with lobes were turned down for the ringing (docs/design/editeur.md, amendment 15,
+/// point 5).
 const TENT_REACH: f64 = 1.0;
 
 /// Why an image is refused.
@@ -186,6 +194,7 @@ impl TapTable {
             let centre = (shown as f64 + HALF_WIDE) * step;
             if nearest {
                 self.taps.push(Taps {
+                    // The centre of a pixel shown, inside the image (positive, below its side).
                     first: (centre.floor() as usize).min(last),
                     at: self.weights.len(),
                     count: 1,
@@ -195,7 +204,10 @@ impl TapTable {
             }
             let width = step.max(1.0);
             let reach = TENT_REACH * width;
+            // At least zero after `max`, and kept to the last pixel: within a usize.
             let first = ((centre - reach).floor().max(0.0) as usize).min(last);
+            // The centre and the reach are positive and finite, at most the side of the image and
+            // a step on each side: within a usize; the end is kept within the image.
             let end = ((centre + reach).ceil() as usize).clamp(first + 1, source);
             let tent = |pixel: usize| {
                 let distance = ((pixel as f64 + HALF_WIDE - centre) / width).abs();
@@ -216,6 +228,7 @@ impl TapTable {
                 let reached = if pixel + 1 == end {
                     WEIGHT_WHOLE
                 } else {
+                    // A sum of shares of a whole lies in [0, 1]: its fourteen bits fit a u32.
                     ((summed * whole).round() as u32).min(WEIGHT_WHOLE)
                 };
                 self.weights.push(reached - given);
@@ -260,6 +273,9 @@ struct Drawn {
     sharp: bool,
     /// The ground of the panel around the image.
     ground: Pixel,
+    /// Whether the image was drawn scaled at its size; not while the size moves, when the image
+    /// scaled before is copied to the new size, to be scaled once the size rests.
+    settled: bool,
 }
 
 /// The state of a pane that shows an image received, kept by the caller with its pane, made once.
@@ -293,6 +309,12 @@ pub struct ImagePane {
     middle: Vec<[u16; IMAGE_CHANNELS]>,
     /// The sums of a row shown, as its rows of the middle are added.
     row_sum: Vec<[u32; IMAGE_CHANNELS]>,
+    /// The size the image was last drawn at, in pixels: another one at the next drawing means the
+    /// size is moving.
+    asked: Option<(i64, i64)>,
+    /// The scalings done, for the tests that count them.
+    #[cfg(test)]
+    scalings: u32,
     /// What it was last drawn as.
     drawn: Option<Drawn>,
 }
@@ -358,12 +380,16 @@ impl ImagePane {
             image: self.size.map(|_| self.shown),
             sharp: look.image_pixels_kept,
             ground: look.panel,
+            settled: true,
         }
     }
 
     /// Draws the pane at `rect`: its image, scaled to fit if it changed or was shown at another
     /// size, over the ground of the panel; with no image, the empty state, `empty` its glyph and
-    /// its sentence.
+    /// its sentence. **While the size moves** (another size than at the drawing before, as when the
+    /// edge of a window is dragged), nothing heavy is done: the image already scaled is copied to
+    /// the new size, each pixel the nearest, and the pane stays stale; drawn again at a size that
+    /// rests, the image is scaled once (or by [`ImagePane::prepare`], off the loop).
     pub fn draw(
         &mut self,
         canvas: &mut Canvas,
@@ -378,8 +404,50 @@ impl ImagePane {
             return;
         };
         fill_around(canvas, rect, shown, look.panel);
-        if self.scale(look, shown) {
+        let size = (shown.w, shown.h);
+        let moving = self.asked.replace(size) != Some(size);
+        let ready = self.scaled_as.is_some_and(|scaled| {
+            scaled.image == self.shown
+                && scaled.sharp == look.image_pixels_kept
+                && scaled.ground == look.panel
+        });
+        let scaled_size = (
+            i64::from(self.scaled.width()),
+            i64::from(self.scaled.height()),
+        );
+        if moving && ready && scaled_size != size {
+            self.copy_nearest(canvas, shown);
+            if let Some(drawn) = self.drawn.as_mut() {
+                drawn.settled = false;
+            }
+        } else if self.scale(look, shown) {
             canvas.paste(&self.scaled, (shown.x, shown.y));
+        }
+    }
+
+    /// Copies the image scaled before to `shown`, each pixel the nearest of it: a copy only, while
+    /// the size moves. No allocation.
+    fn copy_nearest(&self, canvas: &mut Canvas, shown: Rect) {
+        let (from_w, from_h) = (
+            i64::from(self.scaled.width()),
+            i64::from(self.scaled.height()),
+        );
+        if from_w == 0 || from_h == 0 || shown.w <= 0 || shown.h <= 0 {
+            return;
+        }
+        let pixels = self.scaled.pixels();
+        for y in 0..shown.h {
+            // Within the image scaled: `y` is below `shown.h`, so the row is below `from_h`.
+            let row = (y * from_h / shown.h) * from_w;
+            let Some((left, line)) = canvas.span_mut(shown.y + y, shown.x, shown.w) else {
+                continue;
+            };
+            for (x, pixel) in (left - shown.x..).zip(line.iter_mut()) {
+                let at = usize::try_from(row + x * from_w / shown.w).unwrap_or(0);
+                if let Some(source) = pixels.get(at) {
+                    *pixel = *source;
+                }
+            }
         }
     }
 
@@ -414,6 +482,10 @@ impl ImagePane {
             return true;
         }
         self.scaled_as = Some(wanted);
+        #[cfg(test)]
+        {
+            self.scalings += 1;
+        }
         // Every pixel is written below: the storage is not cleared first.
         self.scaled.resize_kept(shown_w, shown_h);
         let row_width = i64::from(shown_w);
@@ -707,6 +779,37 @@ mod tests {
         });
         assert_eq!(counted.count_total, 0, "{counted:?}");
         assert_eq!(canvas.pixel(80, 45), Some(rgb(9, 99, 199)));
+    }
+
+    /// While the size of the pane moves, the image is only copied from its scaling before, never
+    /// scaled again, and the pane stays stale; at a size that rests, it is scaled once.
+    #[test]
+    fn while_the_size_moves_the_image_is_copied_and_scaled_once_at_rest() {
+        let (text, look) = (text(1.0), look(1.0));
+        let mut pane = ImagePane::new();
+        assert_eq!(
+            pane.show((640, 360), &plain(640, 360, [30, 60, 90, 255])),
+            Ok(())
+        );
+        let mut canvas = filled_canvas(400, 300, rgb(0, 0, 0));
+        let first = Rect::new(0, 0, 320, 180);
+        pane.draw(&mut canvas, (&text, &look), first, (Icon::Cube, ""));
+        assert_eq!(pane.scalings, 1);
+        for width in [330, 341, 352, 368, 380] {
+            let rect = Rect::new(0, 0, width, 250);
+            pane.draw(&mut canvas, (&text, &look), rect, (Icon::Cube, ""));
+            assert!(
+                pane.stale(&look, rect),
+                "{width}: a copy, to be drawn again"
+            );
+            let middle = pane.image_rect(rect).unwrap_or_default().middle_px();
+            assert_eq!(canvas.pixel(middle.0, middle.1), Some(rgb(30, 60, 90)));
+        }
+        assert_eq!(pane.scalings, 1, "no scaling while the size moves");
+        let rest = Rect::new(0, 0, 380, 250);
+        pane.draw(&mut canvas, (&text, &look), rest, (Icon::Cube, ""));
+        assert_eq!(pane.scalings, 2, "one at rest");
+        assert!(!pane.stale(&look, rest));
     }
 
     /// Shrunk, the image keeps in memory only the rows of its scaling across that a row shown

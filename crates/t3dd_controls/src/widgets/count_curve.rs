@@ -1,25 +1,31 @@
 //! The curve of a count over time: the values a caller reads, one after another (the steps
-//! played, the wakes, the allocations of a test scene, read live), kept in a ring of a size set
-//! once (`controls.look.curve_values`), the oldest forgotten past it, and drawn as a line in the
-//! accent over the surface of a control, the newest value at its end, the line of zero in the
-//! edges' colour when it lies within the curve's height. (docs/design/mires.md, amendment 1,
-//! A1.2 H; docs/design/editeur.md, amendment 15.)
+//! played, the wakes, the allocations of a test scene, read live), kept over the whole life of the
+//! pane in a memory of a size set once (`controls.look.curve_values` places), and drawn as a line
+//! in the accent over the surface of a control, from the first value at the start of the box to
+//! the newest at the end of the line, the line of zero in the edges' colour when it lies within the
+//! curve's height. (docs/design/mires.md, amendment 1, A1.2 H, « sur la durée du volet »;
+//! docs/design/editeur.md, amendment 15.)
 //!
-//! A value read is written in place: no allocation, ever, once the curve is made. The height
-//! spans from zero (or the lowest value, if below) to the highest value kept. Across, the values
-//! are spread evenly from the start of the box (the oldest the ring can hold) to its end (the
-//! newest). Where several fall in one column of pixels, the column draws the span from their
-//! lowest to their highest together with the line from the column before (the first, least,
-//! greatest and last value of each column, which keep a line drawn at that width exactly as
-//! drawn from every value): a peak never falls between two columns. Where they are fewer than the
-//! columns, the line joins them straight. The curve is drawn within its box, whatever the values.
+//! Each place keeps the first, the least, the greatest and the last of the values it gathers.
+//! While there is room, each value read takes a place of its own. When every place is taken, the
+//! places are joined two by two (the first of the first, the least and the greatest of both, the
+//! last of the second), so that half of them hold the whole duration again, and each place gathers
+//! twice as many values from then on: the whole duration stays in the same memory, with no
+//! allocation, ever, once the curve is made, and no peak is lost. The height spans from zero (or
+//! the lowest value, if below) to the highest value kept. Across, the places are spread evenly
+//! over the box. Each place draws the span from its least to its greatest, joined from the last of
+//! the place before to its first (the method M4, which keeps a line drawn at that width exactly as
+//! drawn from every value); where several places fall in one column of pixels, the column draws
+//! the union of their spans: a peak never falls between two columns. Where they are fewer than
+//! the columns, the line joins them straight. The curve is drawn within its box, whatever the
+//! values.
 
 use super::{Look, Rect, paint};
 use crate::canvas::Canvas;
-use crate::numbers::{HALF_WIDE, HALVES, centred_in};
+use crate::numbers::{HALF_WIDE, HALVES, HALVES_U16, TWICE_USIZE, centred_in};
 
-/// Fixed (structure): the fewest values a curve keeps, a line needing two.
-const FEWEST_VALUES: usize = 2;
+/// Fixed (structure): the fewest places a curve keeps, a line needing two.
+const FEWEST_PLACES: usize = 2;
 
 /// What a curve was last drawn as: drawn again only when one of them changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,15 +46,58 @@ struct Column {
     rows: (f64, f64),
 }
 
+/// The values a place gathers: the first, the least, the greatest, the last.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Place {
+    first: f64,
+    least: f64,
+    greatest: f64,
+    last: f64,
+}
+
+impl Place {
+    /// A place of one value.
+    const fn of(value: f64) -> Self {
+        Self {
+            first: value,
+            least: value,
+            greatest: value,
+            last: value,
+        }
+    }
+
+    /// It with `value`, read after the values it gathers.
+    fn with(self, value: f64) -> Self {
+        Self {
+            least: self.least.min(value),
+            greatest: self.greatest.max(value),
+            last: value,
+            ..self
+        }
+    }
+
+    /// It joined with `after`, the place that follows it.
+    fn joined(self, after: Self) -> Self {
+        Self {
+            first: self.first,
+            least: self.least.min(after.least),
+            greatest: self.greatest.max(after.greatest),
+            last: after.last,
+        }
+    }
+}
+
 /// The curve of a count, kept by the caller with what it reads, made once.
 #[derive(Debug)]
 pub struct CountCurve {
-    /// The ring of the values, its storage the most it keeps.
-    values: Vec<f64>,
-    /// Where the next value is written.
-    next: usize,
-    /// The values held, at most the storage's.
+    /// The places, the oldest first; their storage the most it keeps, taken once.
+    places: Vec<Place>,
+    /// The places taken, at most the storage's.
     held: usize,
+    /// The values each full place gathers: one, doubled at each joining of the places.
+    span: u64,
+    /// The values the last place taken gathers so far.
+    filled: u64,
     /// The values read so far, each one a change to draw.
     read: u64,
     /// The rows of the last columns of the line, as many as it is thick: the ring the line is
@@ -60,71 +109,121 @@ pub struct CountCurve {
 }
 
 impl CountCurve {
-    /// A curve that keeps `most` values, at least two, drawn with a line of `line` pixels: the
-    /// look's `curve` (the settings `controls.look.curve_values` and `controls.look.curve_line`).
-    /// Its storage is taken here, once: drawn with that line or a thinner one, it never allocates.
+    /// A curve of `most` places, at least two, drawn with a line of `line` pixels: the look's
+    /// `curve` (the settings `controls.look.curve_values` and `controls.look.curve_line`). Its
+    /// storage is taken here, once: drawn with that line or a thinner one, it never allocates.
     pub fn new((most, line): (usize, i64)) -> Self {
+        // A thickness is a count of pixels: below one, one.
+        let thickness = usize::try_from(line).unwrap_or(1).max(1);
         Self {
-            values: vec![0.0; most.max(FEWEST_VALUES)],
-            next: 0,
+            places: vec![Place::default(); most.max(FEWEST_PLACES)],
             held: 0,
+            span: 1,
+            filled: 0,
             read: 0,
-            spans: vec![(0, 0); line.max(1).unsigned_abs() as usize],
+            spans: vec![(0, 0); thickness],
             drawn: None,
         }
     }
 
-    /// Adds `value`, read now, the oldest forgotten if the ring is full. A value that is not a
-    /// number, or infinite, is not a count: it is left out. No allocation.
+    /// Adds `value`, read now: in the last place while it gathers fewer values than a place does,
+    /// else in a place of its own, the places joined two by two first when all are taken. A value
+    /// that is not a number, or infinite, is not a count: it is left out. No allocation.
     pub fn push(&mut self, value: f64) {
         if !value.is_finite() {
             return;
         }
-        let most = self.values.len();
-        self.values[self.next] = value;
-        self.next = (self.next + 1) % most;
-        self.held = (self.held + 1).min(most);
+        if self.held == self.places.len() && self.filled >= self.span {
+            self.join_pairs();
+        }
+        if self.held > 0 && self.filled < self.span {
+            let last = &mut self.places[self.held - 1];
+            *last = last.with(value);
+            self.filled += 1;
+        } else {
+            self.places[self.held] = Place::of(value);
+            self.held += 1;
+            self.filled = 1;
+        }
         self.read = self.read.wrapping_add(1);
     }
 
-    /// Forgets every value: the curve is empty.
+    /// Joins the places two by two, the oldest first, in place: half of them then hold the whole
+    /// duration, each full one gathering twice the values. The last place, alone when they are
+    /// odd, keeps the values it gathered.
+    fn join_pairs(&mut self) {
+        let held = self.held;
+        let kept = held.div_ceil(TWICE_USIZE);
+        for at in 0..kept {
+            let first = self.places[at * TWICE_USIZE];
+            self.places[at] = match self.places[..held].get(at * TWICE_USIZE + 1) {
+                Some(after) => first.joined(*after),
+                None => first,
+            };
+        }
+        let lone = !held.is_multiple_of(TWICE_USIZE);
+        self.filled = if lone {
+            self.span
+        } else {
+            self.span.saturating_mul(u64::from(HALVES_U16))
+        };
+        self.span = self.span.saturating_mul(u64::from(HALVES_U16));
+        self.held = kept;
+    }
+
+    /// Forgets every value: the curve is empty, each place gathering one value again.
     pub fn clear(&mut self) {
-        self.next = 0;
         self.held = 0;
+        self.span = 1;
+        self.filled = 0;
         self.read = self.read.wrapping_add(1);
     }
 
-    /// The values it holds, the oldest first: the two runs of the ring, with no remainder taken for each value.
-    fn oldest_first(&self) -> impl Iterator<Item = f64> + '_ {
-        let (newer, older) = self.values.split_at(self.next);
-        older
-            .iter()
-            .chain(newer)
-            .skip(self.values.len() - self.held)
-            .copied()
+    /// The places taken, the oldest first.
+    fn taken(&self) -> &[Place] {
+        &self.places[..self.held]
     }
 
     /// The lowest and the highest of its height: zero, or the lowest value if below; the highest
     /// value, or zero if all are below.
     fn range(&self) -> (f64, f64) {
-        self.oldest_first()
-            .fold((0.0f64, 0.0f64), |(low, high), value| {
-                (low.min(value), high.max(value))
+        self.taken()
+            .iter()
+            .fold((0.0f64, 0.0f64), |(low, high), place| {
+                (low.min(place.least), high.max(place.greatest))
             })
     }
 
-    /// The column of the place `slot` of the ring (0: the oldest it can hold) in a box at `rect`.
-    fn column_of(&self, rect: Rect, slot: usize) -> f64 {
-        let last = (self.values.len() - 1) as f64;
+    /// The column of the place `at` (0: the first) in a box at `rect`: the places it can hold
+    /// spread evenly from the start of the box to its end.
+    fn column_of(&self, rect: Rect, at: usize) -> f64 {
+        let last = (self.places.len() - 1) as f64;
         let across = (rect.w - 1).max(0) as f64;
-        rect.x as f64 + across * slot as f64 / last
+        rect.x as f64 + across * at as f64 / last
+    }
+
+    /// Gives `segment` each straight piece of the line in a box at `rect` with a line of `line`
+    /// pixels, in order: from the last value of a place to the first of the next, then the span
+    /// of each place, from its least to its greatest, at its column.
+    fn segments(&self, (rect, line): (Rect, i64), mut segment: impl FnMut((f64, f64), (f64, f64))) {
+        let range = self.range();
+        let row = |value: f64| row_of(value, (rect, line), range);
+        let mut before: Option<(f64, f64)> = None;
+        for (at, place) in self.taken().iter().enumerate() {
+            let x = self.column_of(rect, at);
+            if let Some(before) = before {
+                segment(before, (x, row(place.first)));
+            }
+            segment((x, row(place.least)), (x, row(place.greatest)));
+            before = Some((x, row(place.last)));
+        }
     }
 
     /// Where the newest value lies in a box at `rect`, in whole pixels: the end of the line.
     #[cfg(test)]
     fn newest_at(&self, look: &Look, rect: Rect) -> Option<(i64, i64)> {
-        let newest = self.oldest_first().last()?;
-        let x = self.column_of(rect, self.values.len() - 1);
+        let newest = self.taken().last()?.last;
+        let x = self.column_of(rect, self.held - 1);
         let y = row_of(newest, (rect, line_in(look, rect)), self.range());
         Some((x.floor() as i64, y.round() as i64))
     }
@@ -164,7 +263,8 @@ impl CountCurve {
         // Every place of the ring read is written first in this drawing: what it held is let be.
         let thick_line = line.max(1);
         let mut spans = std::mem::take(&mut self.spans);
-        spans.resize(thick_line as usize, (0, 0));
+        // `thick_line` is at least one, a count of pixels that a usize holds.
+        spans.resize(usize::try_from(thick_line).unwrap_or(1), (0, 0));
         let mut thick = Thick {
             spans: &mut spans,
             line: thick_line,
@@ -173,22 +273,15 @@ impl CountCurve {
             columns: (rect.x, rect.right()),
         };
         let mut column: Option<Column> = None;
-        let mut before_point: Option<(f64, f64)> = None;
-        let first_slot = self.values.len() - self.held;
-        for (slot, value) in (first_slot..).zip(self.oldest_first()) {
-            let point = (
-                self.column_of(rect, slot),
-                row_of(value, (rect, line), range),
-            );
-            walk_segment(before_point.unwrap_or(point), point, |x, rows| {
+        self.segments((rect, line), |from, to| {
+            walk_segment(from, to, |x, rows| {
                 if let Some(open) = column.as_mut().filter(|open| open.x == x) {
                     open.rows = (open.rows.0.min(rows.0), open.rows.1.max(rows.1));
                 } else if let Some(done) = column.replace(Column { x, rows }) {
                     thick.push(canvas, look, done);
                 }
             });
-            before_point = Some(point);
-        }
+        });
         if let Some(open) = column {
             thick.push(canvas, look, open);
         }
@@ -332,49 +425,96 @@ mod tests {
             .collect()
     }
 
-    /// The ring keeps its most values, the newest last, the oldest forgotten; a value that is not
-    /// a number is left out.
+    /// Every value read is kept: a place each while there is room, then the places joined two by
+    /// two, each keeping the first, least, greatest and last of its values, in the same memory;
+    /// a value that is not a number is left out.
     #[test]
-    fn the_ring_keeps_its_most_values_the_newest_last() {
+    fn every_value_is_kept_in_places_joined_two_by_two() {
         let mut curve = CountCurve::new((4, 1));
         assert_eq!(curve.held, 0);
         for value in [1.0, 2.0, f64::NAN, 3.0, 4.0, 5.0, f64::INFINITY] {
             curve.push(value);
         }
-        assert_eq!(curve.held, 4);
-        assert_eq!(curve.values.len(), 4);
+        // Four places full, a fifth value: joined into two places of two, then a third of one.
+        let places: Vec<(f64, f64, f64, f64)> = curve
+            .taken()
+            .iter()
+            .map(|place| (place.first, place.least, place.greatest, place.last))
+            .collect();
         assert_eq!(
-            curve.oldest_first().collect::<Vec<_>>(),
-            [2.0, 3.0, 4.0, 5.0]
+            places,
+            [
+                (1.0, 1.0, 2.0, 2.0),
+                (3.0, 3.0, 4.0, 4.0),
+                (5.0, 5.0, 5.0, 5.0)
+            ]
         );
+        curve.push(0.5);
+        assert_eq!(
+            curve.taken()[2].least,
+            0.5,
+            "the place of 5 gathers two values now"
+        );
+        assert_eq!(curve.places.len(), 4, "the same memory");
         assert_eq!(curve.range(), (0.0, 5.0));
-        assert_eq!(CountCurve::new((0, 1)).values.len(), 2, "at least two");
+        assert_eq!(CountCurve::new((0, 1)).places.len(), 2, "at least two");
         curve.clear();
-        assert_eq!(curve.oldest_first().count(), 0);
+        assert!(curve.taken().is_empty());
     }
 
-    /// The line ends at the end of the box, at the row of the newest value: a value higher than
-    /// any before lifts it to the top, a value of zero brings it to the bottom.
+    /// A peak read long ago stays on the curve after the places have been joined many times, and
+    /// the curve spans the whole duration: its first value at the start of the box.
+    #[test]
+    fn an_old_peak_stays_after_many_joinings() {
+        let look = look(1.0);
+        let rect = Rect::new(0, 0, 64, 30);
+        let mut curve = CountCurve::new((16, 1));
+        curve.push(1.0);
+        curve.push(100.0);
+        for _ in 0..5_000 {
+            curve.push(1.0);
+        }
+        assert!(curve.span >= 256, "joined many times: {}", curve.span);
+        let mut canvas = filled_canvas(64, 30, rgb(0, 0, 0));
+        curve.draw(&mut canvas, &look, rect);
+        assert_eq!(curve.range(), (0.0, 100.0), "the peak kept");
+        assert!(
+            lit_rows(&canvas, rect, 0, look.accent).contains(&0),
+            "the peak, at the start, at the top"
+        );
+        let after = curve.held / 2;
+        let middle = curve.column_of(rect, after).floor() as i64;
+        assert!(
+            !lit_rows(&canvas, rect, middle, look.accent).contains(&0),
+            "the values after it, low"
+        );
+    }
+
+    /// The line ends at the newest value: a value higher than any before lifts its end to the
+    /// top, a value of zero brings it to the bottom, each a column further on; with every place
+    /// taken, at the end of the box.
     #[test]
     fn the_curve_follows_the_newest_value() {
         let look = look(1.0);
         let rect = Rect::new(10, 10, 100, 50);
         let mut canvas = filled_canvas(120, 70, rgb(0, 0, 0));
-        let mut curve = CountCurve::new(look.curve);
+        let mut curve = CountCurve::new((6, 1));
         for value in [3.0, 4.0, 2.0, 5.0] {
             curve.push(value);
         }
         curve.push(9.0);
         curve.draw(&mut canvas, &look, rect);
-        let end = rect.right() - 1;
-        assert_eq!(curve.newest_at(&look, rect), Some((end, rect.y)));
+        let Some((at, row)) = curve.newest_at(&look, rect) else {
+            panic!("a newest value");
+        };
+        assert_eq!(row, rect.y);
         assert!(
-            lit_rows(&canvas, rect, end, look.accent).contains(&rect.y),
+            lit_rows(&canvas, rect, at, look.accent).contains(&rect.y),
             "the newest, the highest, at the top"
         );
         curve.push(0.0);
         curve.draw(&mut canvas, &look, rect);
-        let bottom = rect.bottom() - 1;
+        let (end, bottom) = (rect.right() - 1, rect.bottom() - 1);
         assert_eq!(curve.newest_at(&look, rect), Some((end, bottom)));
         assert!(lit_rows(&canvas, rect, end, look.accent).contains(&bottom));
     }
@@ -400,7 +540,9 @@ mod tests {
                 let mut canvas = filled_canvas(80, 40, ground);
                 curve.draw(&mut canvas, &look, rect);
                 assert_eq!(touched_outside(&canvas, rect, ground), 0, "{values:?}");
-                let end = rect.right() - 1;
+                let Some((end, _)) = curve.newest_at(&look, rect) else {
+                    panic!("{values:?}: a newest value");
+                };
                 assert!(
                     !lit_rows(&canvas, rect, end, look.accent).is_empty(),
                     "{values:?}: the newest drawn"
@@ -426,25 +568,14 @@ mod tests {
             canvas.fill(rect.x, zero, rect.w, look.edge, look.border);
         }
         let mut columns: Vec<(i64, (f64, f64))> = Vec::new();
-        let mut before_point: Option<(f64, f64)> = None;
-        let first_slot = curve.values.len() - curve.held;
-        for (slot, value) in (first_slot..).zip(curve.oldest_first()) {
-            let point = (
-                curve.column_of(rect, slot),
-                super::row_of(value, (rect, line), range),
-            );
-            super::walk_segment(
-                before_point.unwrap_or(point),
-                point,
-                |x, rows| match columns.last_mut() {
-                    Some((at, open)) if *at == x => {
-                        *open = (open.0.min(rows.0), open.1.max(rows.1));
-                    }
-                    _ => columns.push((x, rows)),
-                },
-            );
-            before_point = Some(point);
-        }
+        curve.segments((rect, line), |from, to| {
+            super::walk_segment(from, to, |x, rows| match columns.last_mut() {
+                Some((at, open)) if *at == x => {
+                    *open = (open.0.min(rows.0), open.1.max(rows.1));
+                }
+                _ => columns.push((x, rows)),
+            });
+        });
         for (x, rows) in columns {
             let top = rows.0.round() as i64 - (line - 1).max(0) / 2;
             let bottom = rows.1.round() as i64 + line / 2;

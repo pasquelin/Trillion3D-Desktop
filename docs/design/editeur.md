@@ -1933,6 +1933,16 @@ qui conduit demande que tailles, marges et nombre de points viennent de réglage
 réglages `controls.look.*` déclarés dans `settings.rs` (`LookValues`), et leurs cinq défauts nommés dans
 `theme.rs` (`Setting default (<clé>):`). La fenêtre Réglages les montre sans rien de plus : elle lit le
 registre (essai existant `every_setting_of_the_registry_has_one_line_on_the_page_that_names_its_domain`).
+**Aussi hors de la ligne du lot, entrés en relecture** : `crates/t3dd_controls/src/canvas.rs`
+(`Canvas::resize_kept` ouvert à la crate, tour 1) et `crates/t3dd_controls/src/widgets/sash.rs`
+(`Sash::holds`, tour 2).
+
+**Ces réglages ne contredisent pas `mires.md` (« le calibreur n'écrit aucun réglage neuf », amendement 1).**
+Cette phrase porte sur le calibreur : il ne déclare aucun réglage du moteur ni des mires, et les
+réglages se changent dans la fenêtre Réglages qui existe. Les cinq réglages de ce lot sont ceux de
+l'apparence de trois composants de `t3dd_controls` (`controls.look.*`, comme les cent autres de la
+charte) : la règle n° 4 demande qu'une taille, une part ou un nombre de places d'un composant soit un
+réglage, et tout composant de la crate en déclare ainsi.
 
 **3. Les composants.**
 
@@ -1978,12 +1988,15 @@ registre (essai existant `every_setting_of_the_registry_has_one_line_on_the_page
   un carré) ou se lisse entre ses voisins. **`prepare(look, rect)`** fait la mise à l'échelle tout de
   suite : un hôte qui reçoit ses images hors de la boucle de sa fenêtre (le temps 1 du calibreur décode
   le PNG de l'enfant hors de la boucle, A1.2 D) la fait là, et `draw` ne fait plus que copier.
-- **`CountCurve`** (`count_curve.rs`). Les valeurs qu'un hôte lit, l'une après l'autre, dans un anneau
-  dont la taille est fixée à sa création (`controls.look.curve_values`), la plus ancienne oubliée
-  au-delà ; `push` écrit en place, sans jamais allouer ; une valeur qui n'est pas un nombre fini est
-  laissée de côté. Dessinée en une ligne de l'accent sur la surface d'un contrôle, épaisse de
-  `controls.look.curve_line`, la plus neuve au bout de la boîte, la plus ancienne que l'anneau peut tenir
-  à son début ; la hauteur va de zéro (ou de la plus basse valeur, si elle est sous zéro, avec alors la
+- **`CountCurve`** (`count_curve.rs`). Les valeurs qu'un hôte lit, l'une après l'autre, **sur toute la
+  durée du volet** (A1.2 H), dans une mémoire fixée à sa création (`controls.look.curve_values`
+  places) : chaque place garde la première, la plus basse, la plus haute et la dernière des valeurs
+  qu'elle réunit ; tant qu'il reste de la place, chaque valeur en prend une ; quand toutes sont prises,
+  elles sont réunies deux à deux (tour 4), si bien que la moitié tient de nouveau toute la durée et que
+  chacune réunit ensuite deux fois plus de valeurs : aucune allocation, aucun pic perdu. `push` écrit en
+  place ; une valeur qui n'est pas un nombre fini est laissée de côté. Dessinée en une ligne de l'accent
+  sur la surface d'un contrôle, épaisse de `controls.look.curve_line`, de la première valeur au début de
+  la boîte à la plus neuve au bout de la ligne ; la hauteur va de zéro (ou de la plus basse valeur, si elle est sous zéro, avec alors la
   ligne du zéro, couleur des bords) à la plus haute valeur gardée. Quand plusieurs valeurs tombent dans
   une colonne de pixels, la colonne trace l'étendue de leur plus basse à leur plus haute avec la ligne
   qui vient de la colonne d'avant (la première, la plus basse, la plus haute et la dernière de chaque
@@ -2003,10 +2016,10 @@ recevant une image des mêmes côtés : prouvé par des essais.
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Dans le jeu livré |
 |---|---|---|---|---|---|---|---|
-| `controls.look.pane_least` | réel | 140, **par raisonnement** : aussi étroit que la plus petite colonne de l'éditeur (`editor.layout.column_least`), un volet n'est jamais plus étroit qu'un panneau | 0 à 4 096 | point | utilisateur | immédiat | — |
-| `controls.look.pane_split` | réel | 0,5, **Trillion3D** : les quatre vues de la scène du web se partagent leur place à parts égales (`trillion3d-interface.md` §7.3) | 0 à 1 | part | utilisateur | à la prochaine division faite | — |
-| `controls.look.curve_values` | entier | 2 048, **par raisonnement** : environ trente-quatre secondes d'un compte lu à chaque image d'une mire à soixante images par seconde ; une boîte plus large que les valeurs les joint droit, une plus étroite trace la méthode M4 (rien n'est promis d'une largeur d'écran) | 2 à 65 536 | valeur | utilisateur | à la prochaine courbe faite (l'anneau est réservé à sa création) | — |
-| `controls.look.curve_line` | réel | 1, **par raisonnement** : l'épaisseur d'un filet de la charte (un pixel à un pixel par point, `trillion3d-interface.md` §4.10) | 0 à 64 | point | utilisateur | immédiat | — |
+| `controls.look.pane_least` | réel | 140, **par raisonnement** : aussi étroit que la plus petite colonne de l'éditeur (`editor.layout.column_least`), un volet n'est jamais plus étroit qu'un panneau | 1 à 4 096 | point | utilisateur | immédiat | — |
+| `controls.look.pane_split` | réel | 0,5, **par raisonnement** : des parts égales, aucun volet d'une division neuve n'est favorisé | 0 à 1 | part | utilisateur | à la prochaine division faite (`reload(resource("split_in_panes"))` : une division garde ses parts) | — |
+| `controls.look.curve_values` | entier | 2 048, **par raisonnement** : quelques milliers de places, autant que les colonnes d'un volet large, dans une mémoire de quelques dizaines de kibioctets ; au-delà, les places se réunissent deux à deux, si bien que toute la durée du volet tient dans cette mémoire quelle que soit la cadence des lectures (aucune cadence d'écran supposée, DEC-148) | 2 à 65 536 | place | utilisateur | à la prochaine courbe faite (`reload(resource("curve_of_a_count"))` : les places sont prises à sa création) | — |
+| `controls.look.curve_line` | réel | 1, **par raisonnement** : l'épaisseur d'un filet de la charte (un pixel à un pixel par point, `trillion3d-interface.md` §4.10) | 1 à 64 | point | utilisateur | immédiat | — |
 | `controls.look.image_pixels_kept` | booléen | vrai, **par raisonnement** : un volet montre une image du moteur à juger, et les visionneuses d'images des outils graphiques montrent un pixel agrandi comme un carré | — | — | utilisateur | immédiat (l'image est remise à l'échelle) | — |
 
 **5. Les techniques, vérifiées sur internet (DEC-313).**
@@ -2038,7 +2051,7 @@ recevant une image des mêmes côtés : prouvé par des essais.
   les bords nets dont une image d'essai est faite ; le triangle n'en fait aucune et garde la moyenne.
 
 **6. Les essais**, chacun vu rouge avec sa faute posée, puis vert (`cargo test -p t3dd_controls`,
-452 verts et 2 ignorés après le tour 2) :
+454 verts et 2 ignorés après la conformité) :
 
 | Essai | Fichier | La faute qu'il voit (posée, vue rouge) |
 |---|---|---|
@@ -2140,6 +2153,27 @@ lâcher perdu (essai `a_press_and_a_release_with_no_move_write_no_share`, étend
 passage de lâchée à tenue efface le mouvement) ; les docs de `SplitIntent::Committed` et de
 `PaneSplit::event` disent qu'un lâcher, ou une perte du focus, sans mouvement depuis l'appui rend
 `SplitIntent::None`.
+
+**Repris après la conformité (2026-12-12).** La courbe garde toute la durée du volet en mémoire
+fixe, ses places réunies deux à deux quand elles sont toutes prises (point 3 ; essais
+`every_value_is_kept_in_places_joined_two_by_two` et `an_old_peak_stays_after_many_joinings`, ce dernier
+rouge quand une réunion ne garde que la plus haute de la seconde place). **Pendant qu'on redimensionne,
+rien de lourd sur la boucle** : tant que la taille du volet bouge d'un dessin à l'autre, l'image déjà mise
+à l'échelle est seulement recopiée à la nouvelle taille, chaque pixel le plus proche, et le volet reste
+à redessiner ; dessinée de nouveau à une taille qui ne bouge plus, l'image est mise à l'échelle une
+fois (ou par `prepare`, hors de la boucle) ; essai
+`while_the_size_moves_the_image_is_copied_and_scaled_once_at_rest` (aucune mise à l'échelle pendant
+une suite de tailles, une seule au repos ; rouge quand chaque taille est mise à l'échelle).
+`pane_split` et `curve_values` déclarent leur prise d'effet (`reload(resource(…))`), `pane_split` vient
+du raisonnement, `pane_least` et `curve_line` ont une borne basse d'un point, l'origine de
+`curve_values` ne suppose aucune cadence ; `TENT_REACH` est dit choix fixé du filtre (le contrôle des
+valeurs en dur n'admet que les sortes `math`, `format`, `standard` et `structure` : il est marqué
+`structure`, sa phrase dit le choix et sa raison) ; une part non finie prend le défaut compilé du
+réglage, et la doc de `PaneSplit::new` le dit ; chaque conversion `as` qui reste porte sa phrase
+d'invariant ; le tableau de `widgets.rs` cite `prepare`, `set_layout`, `set_share` et `focus` ; la doc
+des deux modules dit qu'un « volet » est ici une part d'un onglet, pas une fenêtre du système
+(`t3dd_editor/src/panes.rs`). Le lot attend, pour sa fusion, l'accord du mainteneur sur `mires.md`
+amendement 1 (dit par la conformité, porté par l'agent qui conduit).
 
 **8. Ce que cet amendement touche.** Le §3.5 gagne trois composants à sa liste (`PaneSplit`, `ImagePane`,
 `CountCurve`) ; le §9 gagne les cinq lignes du point 4 ; la ligne `composants-calibreur` du §14.2 garde

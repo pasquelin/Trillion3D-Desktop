@@ -68,9 +68,9 @@
 //! | `Crumbs` | a trail of folders | `event` → `Chosen` (the last too: shown whole again) |
 //! | `Toolbar` (with `Tool`, `ToolList`) | a bar of tools in its frame: tools (on in the accent, with modes), lists, rules | `event` → `ToolIntent`; `tip` names the item under the pointer; its lists: `surface`, `event_surface`, `draw_surface` |
 //! | `ScrollBar`, `Sash` | scrolling; the handle between panels | `event` → `Changed`, `Committed` |
-//! | `PaneSplit` (with `PaneLayout`) | a tab split in one to four panes, a handle in each gutter | `lay` (where each pane lies, the caller draws in it); `event` → `SplitIntent`; `cursor_at`; `stale`; `draw` (the gutters) |
-//! | `ImagePane` | an image received (red, green, blue, alpha), whole in its pane at its proportions; the empty state without one | `show`, `clear`; `stale`; `draw` |
-//! | `CountCurve` | a count over time, its values in a ring, the newest at the end | `push`; `stale`; `draw` |
+//! | `PaneSplit` (with `PaneLayout`) | a tab split in one to four panes, a handle in each gutter | `lay` (where each pane lies, the caller draws in it); `event` → `SplitIntent`; `set_layout`, `set_share` (a command, an undo); `focus`; `cursor_at`; `stale`; `draw` (the gutters) |
+//! | `ImagePane` | an image received (red, green, blue, alpha), whole in its pane at its proportions; the empty state without one | `show`, `clear`; `prepare` (scaled off the loop); `stale`; `draw` |
+//! | `CountCurve` | a count over the whole life of its pane, in a fixed memory: places joined two by two when full, each keeping its first, least, greatest and last value | `push`, `clear`; `stale`; `draw` |
 //! | `RailDrag` | the icon of a rail carried by the pointer, and where it lands | `draw_slot`, `draw_empty`, `draw_zone`, `draw_ghost`, `draw_carried` |
 //! | `Tooltip` (with `Tip`, `Placement`) | the bubble of help: one sentence and its shortcut, after a delay, in a window of its own | `follow` the control under the pointer and the clock; `event` puts it away; `say`; `surface`, `draw_surface`; `due` |
 //! | `WindowHead` | the head of every window of the editor: the main one's, or the band under the system's bar of title | `MAIN`, `WINDOW`, `DIALOG`; `height`; `draw`; `part_at` (content, pulled, button, edge); `event` → a button |

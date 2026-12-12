@@ -1235,7 +1235,7 @@ pub struct LookValues {
 
     /// The least side of a pane of a tab split in panes: a handle between two panes never leaves
     /// either narrower.
-    #[reflect(range(0.0..=4_096.0), unit = "count(points)", editor(title = "Least side of a pane", category = "appearance"))]
+    #[reflect(range(1.0..=4_096.0), unit = "count(points)", editor(title = "Least side of a pane", category = "appearance"))]
     #[setting(default = theme::PANE_LEAST, machine = none, origin = "reasoning: as narrow as the least column of the editor (editor.layout.column_least, 140 points), so that a pane is never narrower than a panel may be",
               scope = user, sources = "user, session", writer = player)]
     pub pane_least: f64,
@@ -1243,19 +1243,22 @@ pub struct LookValues {
     /// The share of its room the first column, and the first row, of a tab split in panes take
     /// when the split is made, before a handle moves them.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "First share of a split in panes", category = "appearance"))]
-    #[setting(default = theme::PANE_SPLIT, machine = none, origin = "trillion3d: the four views of the scene of the web editor share their room in equal parts (docs/references/trillion3d-interface.md §7.3)",
-              scope = user, sources = "user, session", writer = player)]
+    #[setting(default = theme::PANE_SPLIT, machine = none, origin = "reasoning: equal parts, so that no pane of a split just made is favoured over another",
+              scope = user, sources = "user, session", writer = player,
+              takes_effect = reload(resource("split_in_panes"), reason = "a split reads it when it is made; a split made keeps its shares"))]
     pub pane_split: f64,
 
-    /// The values a curve of a count keeps, the newest at its end; past them, the oldest is
-    /// forgotten.
-    #[reflect(range(2..=65_536), unit = "count(values)", editor(title = "Values of a curve", category = "appearance"))]
-    #[setting(default = theme::CURVE_VALUES, machine = none, origin = "reasoning: about thirty-four seconds of a count read at each image of a scene at sixty images a second; a box wider than the values joins them by straight lines, a narrower one draws in each column their least and greatest",
-              scope = user, sources = "user, session", writer = player)]
+    /// The places a curve of a count keeps its values in, over the whole life of its pane: when
+    /// all are taken, they are joined two by two, each keeping the first, least, greatest and
+    /// last of its values.
+    #[reflect(range(2..=65_536), unit = "count(places)", editor(title = "Places of a curve", category = "appearance"))]
+    #[setting(default = theme::CURVE_VALUES, machine = none, origin = "reasoning: a few thousand places, as many as the columns of a wide pane, in a memory of a few tens of kibibytes; past them, places are joined two by two, so that the whole life of the pane stays in that memory whatever the rate of the reads",
+              scope = user, sources = "user, session", writer = player,
+              takes_effect = reload(resource("curve_of_a_count"), reason = "a curve takes its places when it is made"))]
     pub curve_values: u32,
 
     /// The thickness of the line of a curve of a count.
-    #[reflect(range(0.0..=64.0), unit = "count(points)", editor(title = "Line of a curve", category = "appearance"))]
+    #[reflect(range(1.0..=64.0), unit = "count(points)", editor(title = "Line of a curve", category = "appearance"))]
     #[setting(default = theme::CURVE_LINE, machine = none, origin = "reasoning: the thickness of a rule of the chart (one pixel at one pixel a point, docs/references/trillion3d-interface.md §4.10)",
               scope = user, sources = "user, session", writer = player)]
     pub curve_line: f64,

@@ -8,6 +8,10 @@
 //! tab resized keeps its proportions. What a pane shows is the caller's: the split gives where
 //! each lies, in the order of reading (top left, top right, bottom left, bottom right), and draws
 //! only its gutters.
+//!
+//! A « pane » here is a part of a tab of a document, inside the window, with no window of its
+//! own: not one of the windows of the system the editor opens for its settings, its dialogs or a
+//! panel taken out (the editor's `panes.rs`).
 
 use super::{Cursor, Event, Intent, Look, Rect, Sash, SashAxis, SashSpec};
 use crate::canvas::Canvas;
@@ -226,7 +230,10 @@ pub struct PaneSplit {
 
 impl PaneSplit {
     /// A split of `layout`, its first column and its first row taking `share` of their room
-    /// (`look.panes.1`, the setting `controls.look.pane_split`).
+    /// (`look.panes.1`, the setting `controls.look.pane_split`, which its range keeps a number). A
+    /// share that is not a number takes the default of that setting, as compiled
+    /// (`theme::PANE_SPLIT`), not the one the look holds: the split cannot read a look it is not
+    /// given.
     pub fn new(layout: PaneLayout, share: f64) -> Self {
         // A share that is no number takes the default of the setting.
         let share = if share.is_finite() {
@@ -280,6 +287,8 @@ impl PaneSplit {
     /// share kept is not changed: a tab made larger again finds its proportion).
     fn first(&self, edge: SplitEdge, look: &Look, rect: Rect) -> i64 {
         let room = Self::room(edge, look, rect);
+        // A share lies in [0, 1] (set_share and new keep it so) and the room is a count of pixels:
+        // the product, rounded, lies in [0, room], which an i64 holds.
         let first = (self.shares[edge.index()] * room as f64).round() as i64;
         let least = look.panes.0.max(0);
         if room >= least.saturating_mul(TWICE) {
