@@ -78,7 +78,7 @@
 //! | `EmptyState`, `draw_task` | waiting and empty | drawn only |
 //! | `draw_status_task`, `status_task_width` | the face of a task under way in the status bar | drawn only |
 //! | `StatusFlyout` (with `StatusLine`) | the flyout a face of the status bar opens: tasks, activity | `event_face` → `Opened`, `Closed`; `surface`, `event_surface` → `Chosen`, `Closed`; `draw_surface` |
-//! | `draw_readout`, `draw_help`, `draw_block` | words of a line | drawn only |
+//! | `draw_help`, `draw_block` | words of a line | drawn only |
 //! | `draw_field_name` | the name over a field of a form | drawn only |
 //! | `draw_legend`, `legend_height` | the legend of a page, wrapped on its lines | drawn only |
 //! | `draw_about`, `about_height` | the sentence of a section, wrapped on its lines | drawn only |
@@ -196,7 +196,7 @@ pub use panel_head::{PanelHead, ToolPlaces};
 pub use progress::{draw_status_task, draw_task, status_task_width};
 pub use property::{
     ActionLine, ActionWords, ChooserColumns, PropertyLine, ResetButton, about_height, draw_about,
-    draw_block, draw_field_name, draw_legend, draw_readout, legend_height,
+    draw_block, draw_field_name, draw_legend, legend_height,
 };
 pub use rail_drag::RailDrag;
 pub use rename::{NameEdit, NameIntent};

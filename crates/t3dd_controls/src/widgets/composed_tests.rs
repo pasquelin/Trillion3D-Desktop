@@ -3127,8 +3127,8 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
     let unit = look.control;
     let rail = Rect::new(unit / 2, unit / 2, 8 * unit, unit);
     state.slider.draw(canvas, look, rail, &PERCENT, 40.0);
-    let readout = rail.right() + look.gap + look.readout_width;
-    draw_readout(canvas, text, look, rail, readout, "40");
+    let readout = Rect::new(rail.right() + look.gap, rail.y, look.readout_width, rail.h);
+    Slider::draw_readout(canvas, (text, look), readout, "40");
     let panel = Rect::new(10 * unit, 2 * unit, 9 * unit, 14 * unit);
     state.panel.draw(
         canvas,

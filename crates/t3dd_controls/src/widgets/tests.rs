@@ -626,6 +626,91 @@ fn the_letter_of_a_number_stands_before_its_frame_as_the_letter_of_an_axis_of_a_
     }
 }
 
+/// A field told where its steps count from moves on them at its arrows, as its slider does: from
+/// a value between two steps, to the next that way; from a value that shows as a step, one step
+/// further. Fault caught: the arrows of a field adding a step from where the value is (0.25, then
+/// up: 0.35, a value the rail never lands on).
+#[test]
+fn the_arrows_of_a_field_counted_from_a_base_land_on_its_steps() {
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let spec = NumberSpec::new(0.1, 3).within(0.05, 1.0).steps_from(0.0);
+    let mut field = NumberField::new(0.25);
+    let inside = (40.0, 20.0);
+    let intents = play_number(
+        &mut field,
+        &[
+            Event::Down(inside, NONE),
+            Event::Up(inside, NONE),
+            Event::Key(Key::Up, NONE),
+            Event::Key(Key::Up, NONE),
+            Event::Key(Key::Down, NONE),
+        ],
+        &spec,
+        &look,
+        &text,
+    );
+    assert_eq!(
+        intents,
+        vec![
+            Intent::Changed(0.3),
+            Intent::Changed(0.4),
+            Intent::Changed(0.3)
+        ]
+    );
+}
+
+/// A slider and its field commit a value only when it moved: a click on the thumb let go where it
+/// was, a click in the field then away, commit nothing; a drag elsewhere commits. Fault caught: a
+/// value left as it was sent as a change, which makes « Apply » play and moves its provenance.
+#[test]
+fn a_slider_and_its_field_commit_only_a_value_that_moved() {
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let spec = NumberSpec::new(1.0, 0).within(0.0, 100.0).steps_from(0.0);
+    let rect = Rect::new(0, 0, 400, look.control);
+    let field = look.setting_controls.field;
+    let (rail, room) = SliderField::parts(&look, rect, field);
+    let mut pair = SliderField::new(0.0);
+    let start = (
+        rail.x as f32 + look.slider_thumb as f32 / 2.0,
+        rail.centre().1 as f32,
+    );
+    let play = |events: &[Event<'_>], pair: &mut SliderField| {
+        intents_of(events, |event| {
+            pair.event(event, (rect, field), &spec, (&text, &look))
+        })
+    };
+    let at_rest = play(
+        &[Event::Down(start, NONE), Event::Up(start, NONE)],
+        &mut pair,
+    );
+    assert!(
+        !at_rest
+            .iter()
+            .any(|intent| matches!(intent, Intent::Committed(_))),
+        "{at_rest:?}"
+    );
+    let inside = (room.x as f32 + 4.0, room.centre().1 as f32);
+    let left = (rail.x as f32 + 1.0, rail.centre().1 as f32);
+    let typed = play(
+        &[
+            Event::Down(inside, NONE),
+            Event::Up(inside, NONE),
+            Event::Key(Key::Enter, NONE),
+            Event::Down(left, NONE),
+        ],
+        &mut pair,
+    );
+    assert!(
+        !typed
+            .iter()
+            .any(|intent| matches!(intent, Intent::Committed(_))),
+        "{typed:?}"
+    );
+    let far = (rail.right() as f32 - 1.0, rail.centre().1 as f32);
+    let moved = play(&[Event::Down(far, NONE), Event::Up(far, NONE)], &mut pair);
+    assert_eq!(moved.last(), Some(&Intent::Committed(100.0)));
+}
+
 #[test]
 fn escape_puts_back_the_value_of_before() {
     let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));

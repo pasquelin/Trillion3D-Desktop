@@ -87,8 +87,19 @@ impl NumberSpec {
     }
 
     /// Where its steps are counted from.
-    pub fn base(&self) -> f64 {
+    fn base(&self) -> f64 {
         self.step_base.unwrap_or(self.min)
+    }
+
+    /// The value `steps` steps from `now`, within its bounds: what an arrow gives. A number told
+    /// where its steps count from ([`Self::steps_from`]) moves on those steps as a slider does
+    /// ([`step_from`], the value told on a step at its decimals); another moves by its step from
+    /// where it is, as it always did.
+    fn stepped(&self, now: f64, steps: f64) -> f64 {
+        match self.step_base {
+            Some(base) => self.constrain(step_from(now, (self.step, base, self.decimals), steps)),
+            None => self.constrain(now + steps * self.step),
+        }
     }
 
     /// The width of a field of this number that holds its widest bound as the field writes it
@@ -176,6 +187,27 @@ pub(super) fn on_step(value: f64, step: f64, low: f64) -> f64 {
     let origin = if low.is_finite() { low } else { 0.0 };
     let stepped = origin + ((value - origin) / step).round() * step;
     round_to(stepped, step_decimals(step).max(step_decimals(origin)))
+}
+
+/// The value `steps` steps of `step` from `now`, its steps counted from `base`: from a value on a
+/// step as it is shown (at `shown` decimals: 0.7000000001 shown « 0.700 » is on 0.7), that many
+/// steps further; from a value between two (typed), the step next to it that way counts as the
+/// first, as the web steps a value on no step. The one stepping of a key, of a slider and of the
+/// field of a number; its rounding error is the caller's to take away.
+pub(super) fn step_from(now: f64, (step, base, shown): (f64, f64, usize), steps: f64) -> f64 {
+    if step <= 0.0 || !now.is_finite() {
+        return now;
+    }
+    let base = if base.is_finite() { base } else { 0.0 };
+    let nearest = on_step(now, step, base);
+    let from = if round_to(now, shown) == round_to(nearest, shown) {
+        nearest
+    } else if steps > 0.0 {
+        base + ((now - base) / step).floor() * step
+    } else {
+        base + ((now - base) / step).ceil() * step
+    };
+    from + steps * step
 }
 
 /// Fixed (format): the most decimals a value of a double holds exactly enough to be told apart.
@@ -555,7 +587,7 @@ impl NumberField {
         if let Event::Key(key @ (Key::Up | Key::Down), mods) = event {
             let factor = if mods.shift { look.shift_factor } else { 1.0 };
             let sign = if key == Key::Up { 1.0 } else { BACKWARD_F64 };
-            self.value = spec.constrain(self.value + sign * spec.step * factor);
+            self.value = spec.stepped(self.value, sign * factor);
             self.field.replace(format(self.value, spec, look).as_str());
             return Intent::Changed(self.value);
         }
@@ -736,8 +768,8 @@ fn box_step((key, shift): (Key, bool), spec: &NumberSpec, look: &Look, value: f6
     let arrow = match key {
         Key::Home => return Some(spec.min),
         Key::End => return Some(spec.max),
-        Key::PageUp => return Some(spec.constrain(value + fast * spec.step)),
-        Key::PageDown => return Some(spec.constrain(value - fast * spec.step)),
+        Key::PageUp => return Some(spec.stepped(value, fast)),
+        Key::PageDown => return Some(spec.stepped(value, -fast)),
         Key::Right => sideways,
         Key::Left => -sideways,
         Key::Up => 1.0,
@@ -745,7 +777,7 @@ fn box_step((key, shift): (Key, bool), spec: &NumberSpec, look: &Look, value: f6
         _ => return None,
     };
     let steps = if shift { arrow * fast } else { arrow };
-    Some(spec.constrain(value + steps * spec.step))
+    Some(spec.stepped(value, steps))
 }
 
 /// The room of the text of the field framed at `rect`: inside its padding and the band of its axis,

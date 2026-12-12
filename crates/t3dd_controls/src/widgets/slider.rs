@@ -4,7 +4,7 @@
 //! ([`Slider::draw_readout`]), or, for a value also typed, with the field of its number
 //! ([`SliderField`], the field writing its unit).
 
-use super::number::{MOST_DECIMALS, on_step, round_to};
+use super::number::{MOST_DECIMALS, on_step, step_from};
 use super::property::draw_figures;
 use super::{Cursor, Event, Intent, Key, Look, NumberField, NumberSpec, Rect, paint};
 use crate::canvas::Canvas;
@@ -21,13 +21,15 @@ pub struct SliderSpec {
     /// The step the value lands on (none when zero).
     pub step: f64,
     /// Where its steps are counted from: its start when none.
-    pub step_base: Option<f64>,
+    pub(super) step_base: Option<f64>,
     /// The decimals its value is shown with: a value that shows as a step is on it.
-    pub shown: usize,
+    pub(super) shown: usize,
 }
 
 impl SliderSpec {
-    /// A slider from `min` to `max`, landing on `step` counted from `min`, its value shown whole.
+    /// A slider from `min` to `max`, landing on `step` counted from `min`, its value told on a
+    /// step at the full precision of a double (the field of its number tells it at its decimals,
+    /// [`Self::of_number`]).
     pub const fn new(min: f64, max: f64, step: f64) -> Self {
         Self {
             min,
@@ -69,16 +71,7 @@ impl SliderSpec {
     /// (typed), the step next to it that way counts as the first, as the web steps a value that
     /// is on no step. Its rounding error is taken away by [`Self::within`].
     fn step_from(&self, now: f64, steps: f64) -> f64 {
-        let base = self.base();
-        let nearest = on_step(now, self.step, base);
-        let from = if round_to(now, self.shown) == round_to(nearest, self.shown) {
-            nearest
-        } else if steps > 0.0 {
-            base + ((now - base) / self.step).floor() * self.step
-        } else {
-            base + ((now - base) / self.step).ceil() * self.step
-        };
-        from + steps * self.step
+        step_from(now, (self.step, self.base(), self.shown), steps)
     }
 
     /// How far along `value` is, 0 to 1.
@@ -236,17 +229,12 @@ impl Slider {
     }
 
     /// Draws the readout of a slider in the middle of `row`, ending at its end: `words` (its value,
-    /// written by the caller) muted, digits of one width, within the row, cut with an ellipsis. A
-    /// value with a unit is a slider and its field ([`SliderField`]), the field writing the unit.
+    /// written by the caller) muted, digits of one width, within the row and the width of a
+    /// readout (`controls.look.readout_width`), cut with an ellipsis. A value with a unit is a
+    /// slider and its field ([`SliderField`]), the field writing the unit.
     pub fn draw_readout(canvas: &mut Canvas, (text, look): (&Text, &Look), row: Rect, words: &str) {
-        // The row is the readout's own room: its value takes all of it.
-        draw_figures(
-            canvas,
-            (text, look),
-            row,
-            (row.right(), row.w.max(0)),
-            words,
-        );
+        let room = look.readout_width.min(row.w).max(0);
+        draw_figures(canvas, (text, look), row, (row.right(), room), words);
     }
 }
 
@@ -259,6 +247,9 @@ pub struct SliderField {
     slider: Slider,
     /// The field, which holds the value.
     pub field: NumberField,
+    /// The value when the drag of the rail began, while it lasts: a drag let go where it began
+    /// commits nothing.
+    began: Option<f64>,
 }
 
 impl SliderField {
@@ -267,6 +258,7 @@ impl SliderField {
         Self {
             slider: Slider::default(),
             field: NumberField::new(value),
+            began: None,
         }
     }
 
@@ -310,20 +302,38 @@ impl SliderField {
         let (rail, room) = Self::parts(look, rect, field);
         if !self.field.is_editing() {
             let slider = SliderSpec::of_number(spec);
-            match self
-                .slider
-                .event(event, rail, look, &slider, self.field.value())
-            {
+            let before = self.field.value();
+            match self.slider.event(event, rail, look, &slider, before) {
                 Intent::None => {}
-                intent => {
-                    if let Intent::Changed(now) | Intent::Committed(now) = intent {
-                        self.field.set(now);
-                    }
-                    return intent;
+                Intent::Changed(now) => {
+                    self.began.get_or_insert(before);
+                    self.field.set(now);
+                    return Intent::Changed(now);
                 }
+                // Let go where the gesture began (a click on the thumb): nothing to commit.
+                Intent::Committed(now) => {
+                    let began = self.began.take().unwrap_or(before);
+                    self.field.set(now);
+                    return if now == began {
+                        Intent::None
+                    } else {
+                        Intent::Committed(now)
+                    };
+                }
+                intent => return intent,
             }
         }
-        self.field.event(event, room, spec, look, text)
+        match self.field.event(event, room, spec, look, text) {
+            // A field left as it was (a click in it, then away): nothing to commit.
+            Intent::Committed(_) if !self.field.changed() => Intent::None,
+            intent => intent,
+        }
+    }
+
+    /// Whether a gesture holds it: its rail dragged, its field typed. The value its caller reads
+    /// meanwhile from elsewhere is not to be put in it.
+    pub fn is_held(&self) -> bool {
+        self.began.is_some() || self.field.is_editing()
     }
 
     /// Draws the pair at `rect`, its field `field` wide.
