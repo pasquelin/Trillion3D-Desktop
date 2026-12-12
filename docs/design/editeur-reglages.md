@@ -1069,7 +1069,7 @@ plutôt que par une bulle, <https://www.w3.org/WAI/ARIA/apg/practices/names-and-
 
 ### Amendement 4 — ce que le code de L2 a fixé (2026-12-12)
 
-**Statut : brouillon, à valider par l'agent qui conduit (DEC-233).** Écrit par l'implémenteur de L2
+**Validé par l'agent qui conduit le 2026-12-12 (DEC-233), après cinq tours de la relecture complète, la conformité finale (retouches relues) et le contrôle complet du lot.** Écrit par l'implémenteur de L2
 (branche `lot/reglages-cible`, partie de `develop` à `c49de8f4f`). Aucune promesse n'est retirée
 (DEC-264), aucun `unsafe`, un réglage neuf, celui que le §9 prévoit (`editor.settings.save_target`),
 déclaré avec ceux de l'éditeur et montré dans la fenêtre, page « Général ». **Sections touchées** :
