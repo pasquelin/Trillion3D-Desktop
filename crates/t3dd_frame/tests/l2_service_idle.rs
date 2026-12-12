@@ -53,7 +53,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 
 use t3dd_base::{HostSet, KnownModule, ModuleName, NanoDuration, Nanos, TrackId};
 use t3dd_command::test_support::HeldJobs;
@@ -1239,14 +1239,12 @@ fn a_due_of_the_facade_before_the_wait_skips_it() {
         };
         let seen = Arc::clone(&looks);
         bench.drive(&mut facade, move |_outside| {
-            let started = Instant::now();
-            while seen.load(Ordering::Acquire) <= DUE_LOOKS {
-                assert!(
-                    started.elapsed() < TEST_WAIT_LIMIT,
-                    "the conductor never told the facade its waits"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            assert!(
+                until_within(TEST_WAIT_LIMIT, Duration::from_millis(1), &mut || {
+                    seen.load(Ordering::Acquire) > DUE_LOOKS
+                }),
+                "the conductor never told the facade its waits"
+            );
         });
         let status = bench.rig.conductor.status();
         assert!(

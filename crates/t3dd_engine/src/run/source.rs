@@ -1532,7 +1532,7 @@ mod tests {
     use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
-    use t3dd_base::test_support::{TEST_TRACK, TestFolder};
+    use t3dd_base::test_support::{TEST_TRACK, TEST_WAIT_LIMIT, TestFolder, until_within};
     use t3dd_base::{HostKind, NanoDuration, TrackId};
     use t3dd_ecs::settings::EcsAuthoritySettings;
     use t3dd_ecs::{AuthorityCheck, World};
@@ -3663,11 +3663,7 @@ mod tests {
         let driver = {
             let commands = Arc::clone(&commands);
             std::thread::spawn(move || {
-                let bound = Duration::from_millis(EVENT_WAIT_MS);
-                let began = Instant::now();
-                while !main_asleep(&commands) && began.elapsed() < bound {
-                    std::thread::sleep(LOOK);
-                }
+                let _asleep = until_within(TEST_WAIT_LIMIT, LOOK, &mut || main_asleep(&commands));
                 let mut reader = t3dd_command::test_support::interface_person();
                 let after = commands.read_newest(&[topic], 1).last;
                 let read = format!(
@@ -3699,18 +3695,19 @@ mod tests {
                 );
                 wake.wake();
                 let answer = posted.ok().and_then(|_task| {
-                    loop {
-                        if let Some(envelope) = commands.service_waits(&mut reader).first() {
-                            break Some(t3dd_command::test_support::envelope_json(
-                                &commands, envelope,
-                            ));
-                        }
-                        // Past its deadline the read is answered all the same: past twice, never.
-                        if asked.elapsed() > bound.saturating_mul(2) {
-                            break None;
-                        }
-                        std::thread::sleep(LOOK);
-                    }
+                    let mut answer = None;
+                    // Past its deadline the read is answered all the same: past twice, never.
+                    let _came = until_within(
+                        Duration::from_millis(EVENT_WAIT_MS).saturating_mul(2),
+                        LOOK,
+                        &mut || {
+                            answer = commands.service_waits(&mut reader).first().map(|envelope| {
+                                t3dd_command::test_support::envelope_json(&commands, envelope)
+                            });
+                            answer.is_some()
+                        },
+                    );
+                    answer
                 });
                 let waited = asked.elapsed();
                 if let Some(ask) =
@@ -3803,12 +3800,10 @@ mod tests {
                 );
                 assert!(posted.is_ok(), "the task that holds the worker is posted");
                 let began = Instant::now();
-                while !(held.load(Ordering::Acquire)
-                    && conductor_count(&commands, "in_flight").is_some_and(|out| out > 0))
-                    && began.elapsed() < HELD_FRAME
-                {
-                    std::thread::sleep(LOOK);
-                }
+                let _held = until_within(HELD_FRAME, LOOK, &mut || {
+                    held.load(Ordering::Acquire)
+                        && conductor_count(&commands, "in_flight").is_some_and(|out| out > 0)
+                });
                 let mut asked = false;
                 while ran.load(Ordering::Acquire) {
                     if !asked && began.elapsed() >= HELD_FRAME / 4 {
@@ -3884,11 +3879,7 @@ mod tests {
         let driver = {
             let commands = Arc::clone(&commands);
             std::thread::spawn(move || {
-                let began = Instant::now();
-                let bound = Duration::from_millis(EVENT_WAIT_MS);
-                while !main_asleep(&commands) && began.elapsed() < bound {
-                    std::thread::sleep(LOOK);
-                }
+                let _asleep = until_within(TEST_WAIT_LIMIT, LOOK, &mut || main_asleep(&commands));
                 let before = cycles_of(&commands);
                 let began = Instant::now();
                 while began.elapsed() < RELENTLESS {
