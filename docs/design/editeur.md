@@ -1916,8 +1916,8 @@ Un lot en cours n'est jamais coupé (DEC-266). La règle « le premier prêt dan
 | | |
 |---|---|
 | **Écrit par** | l'implémenteur du lot `composants-calibreur` (§14.2, rang 3 ; branche `lot/composants-calibreur`, partie de `develop` à `ef20eb271`), le 2026-12-12 |
-| **Nature** | **brouillon, à valider par l'agent qui conduit (DEC-233)** ; amendement de précision : le lot n'avait pas de table d'essais ; il nomme ses fichiers, ses composants, ses réglages, ses essais et ses sources ; **aucune promesse n'est retirée** (DEC-264) ; aucune commande, aucun code d'erreur, aucune dépendance neuve ; aucun `unsafe`. Le numéro 14 est pris sur `lot/doublons-28-petits` ; 15 est le suivant libre sur toutes les branches |
-| **Validé par** | — |
+| **Nature** | amendement de précision : le lot n'avait pas de table d'essais ; il nomme ses fichiers, ses composants, ses réglages, ses essais et ses sources ; **aucune promesse n'est retirée** (DEC-264) ; aucune commande, aucun code d'erreur, aucune dépendance neuve ; aucun `unsafe`. Le numéro 14 est pris sur `lot/doublons-28-petits` ; 15 est le suivant libre sur toutes les branches |
+| **Validé par** | l'agent qui conduit, le 2026-12-13 (DEC-233), après la relecture complète, la conformité finale et le contrôle complet du lot ; le calibreur (`mires.md` amendement 1) validé par le mainteneur (DEC-315) |
 
 **1. Ce que le lot livre, et d'où il vient.** Les trois composants que `mires.md`, amendement 1, A1.12
 (« Composants ») demande à `t3dd_controls` avant le temps 0 du calibreur, et que le §3.12 et la ligne
