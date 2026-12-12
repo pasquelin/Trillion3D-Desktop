@@ -391,19 +391,29 @@ fn a_non_finite_float_is_refused_or_replayed_whole() -> Outcome {
     let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = keeping_source(&registry);
     let mut answers = KeptAnswers::default();
-    let far = FarArgs { far: f64::INFINITY };
-    let answer = lent_call(
-        &registry,
-        &mut track,
-        &mut source,
-        &mut answers,
-        CallRequest::lent("gi.far.set", &far),
-    )?;
-    // Applied, and not kept: never an entry that reads back otherwise.
-    assert_eq!(answer.status, Status::Done, "{answer:?}");
-    assert_eq!(source.arguments(&answer), None);
-    assert_eq!(source.reserve_counts().args_not_kept, 1);
-    // A finite value after it is kept whole.
+    // No field of the arguments of a command admits an infinity (JSON, the form of the journal
+    // and of a replay, has none): each float that is not finite is refused at the gate, as in
+    // JSON, the field named; nothing runs, nothing is written in the journal.
+    for far in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        let args = FarArgs { far };
+        let refused = lent_call(
+            &registry,
+            &mut track,
+            &mut source,
+            &mut answers,
+            CallRequest::lent("gi.far.set", &args),
+        )?;
+        assert_eq!(
+            refused.error_code(),
+            Some(codes::INVALID_ARGUMENTS),
+            "{refused:?}"
+        );
+        assert!(refused.to_json(&registry).contains("far"), "{refused:?}");
+        assert_eq!(source.arguments(&refused), None);
+        source.give_back(refused);
+    }
+    assert_eq!(source.reserve_counts().args_not_kept, 0);
+    // A finite value after them is applied and kept whole.
     let near = FarArgs { far: 2.5 };
     let answer = lent_call(
         &registry,
@@ -412,8 +422,39 @@ fn a_non_finite_float_is_refused_or_replayed_whole() -> Outcome {
         &mut answers,
         CallRequest::lent("gi.far.set", &near),
     )?;
+    assert_eq!(answer.status, Status::Done, "{answer:?}");
     assert_eq!(source.arguments(&answer), Some(&canonical(&near)?[..]));
-    assert_eq!(source.reserve_counts().args_not_kept, 1);
+    Ok(())
+}
+
+#[test]
+fn a_typed_argument_out_of_its_range_is_refused() -> Outcome {
+    let registry = local_registry(&local_settings(SMALL_RING, 8))?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
+    let mut source = keeping_source(&registry);
+    let mut answers = KeptAnswers::default();
+    let wide = DragArgs {
+        x: 2.0e6,
+        ..drag(1)
+    };
+    let before = track.world.value;
+    for request in [
+        CallRequest::lent("gi.view.set", &wide),
+        CallRequest::value("gi.view.set", Box::new(wide.clone())),
+    ] {
+        let refused = lent_call(&registry, &mut track, &mut source, &mut answers, request)?;
+        assert_eq!(
+            refused.error_code(),
+            Some(codes::INVALID_ARGUMENTS),
+            "{refused:?}"
+        );
+        // The field and its range, as for arguments read from JSON.
+        let json = refused.to_json(&registry);
+        assert!(json.contains("/x"), "{json}");
+        assert!(json.contains("1000000"), "{json}");
+        source.give_back(refused);
+    }
+    assert_eq!(track.world.value, before);
     Ok(())
 }
 

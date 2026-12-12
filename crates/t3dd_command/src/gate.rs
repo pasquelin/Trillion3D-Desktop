@@ -1761,6 +1761,9 @@ fn give_back_unused(source: &mut CallSource, envelope: Box<Envelope>) {
 /// Typed arguments `value` of `decl`, copied into the box of arguments `envelope` keeps, or
 /// into a new box when it keeps none (docs/design/commandes.md, amendment 82 point 2): a copy
 /// that takes again the room of the box, a text growing only past its longest value seen.
+/// Checked first against their bounds, as arguments read from JSON are (§3.5.1, step 4): a
+/// value out of its range, or a float that is not finite, is refused with the path of its
+/// field and what the field admits. The check allocates nothing.
 fn copied_args(
     decl: &'static CommandDecl,
     envelope: &mut Envelope,
@@ -1772,6 +1775,16 @@ fn copied_args(
             format!("the arguments are not of the type of {}", decl.name),
         )
     };
+    if !decl.args.same_type(value.type_desc()) {
+        return Err(not_of_its_type());
+    }
+    if let Err(read) = t3dd_reflect::check_fields_bounds(value) {
+        let mut text = String::new();
+        if read.write_with_names(decl.args, &mut text).is_err() {
+            text = read.to_string();
+        }
+        return Err(invalid(text, Some(read.path)));
+    }
     // A kept box that takes no copy stays kept: a new box is tried, which replaces it when the
     // envelope comes back.
     if let Some(boxes) = envelope.kept.as_deref_mut()

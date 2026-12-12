@@ -4,12 +4,12 @@
 use t3dd_base::{Nanos, Rate, Timecode};
 use t3dd_math::{Mat3, Mat4, Quat, Vec3, Vec4, WorldPosition};
 use t3dd_reflect::{
-    FieldFlags, Reflect, ReflectError, Reflected, TypeKind, Unit, ValueKind, check_bounds,
-    copy_value, value_as, value_as_mut,
+    Admitted, FieldFlags, NumericRange, Reflect, ReflectError, Reflected, TypeKind, Unit,
+    ValueKind, check_bounds, check_fields_bounds, copy_value, value_as, value_as_mut,
 };
 
 use crate::Outcome;
-use crate::reader::spawn_expected;
+use crate::reader::{path, spawn_expected};
 use crate::types::{Item, Meters, SPAWN_FIELDS, Shape, Spawn};
 
 /// A second description of `Spawn`, at an address of its own: what the compiler may give a
@@ -203,6 +203,39 @@ fn bounds_checked_on_a_value() -> Outcome {
         Err(ReflectError::OutOfRange)
     );
     assert_eq!(check_bounds(lift, &None::<f64>), Ok(()));
+    Ok(())
+}
+
+#[test]
+fn every_field_of_a_value_checked_with_its_path() -> Outcome {
+    assert!(check_fields_bounds(&spawn_expected()).is_ok());
+    // The first field refused, its path from the value, what it admits.
+    let mut fast = spawn_expected();
+    fast.speed = 11.0;
+    let refused = check_fields_bounds(&fast).err().ok_or("refused")?;
+    assert_eq!(refused.error, ReflectError::OutOfRange);
+    assert_eq!(refused.path, path(&[2])?);
+    assert_eq!(
+        refused.admitted,
+        Admitted::Range(NumericRange::Float {
+            min: 0.0,
+            max: 10.0
+        })
+    );
+    // A float that is not finite is refused, as in JSON.
+    fast.speed = f32::NAN;
+    let refused = check_fields_bounds(&fast).err().ok_or("refused")?;
+    assert_eq!(refused.path, path(&[2])?);
+    // Inside an optional value, which takes no step, and in the items of a list.
+    let mut high = spawn_expected();
+    high.lift = Some(20.0);
+    let refused = check_fields_bounds(&high).err().ok_or("refused")?;
+    assert_eq!(refused.path, path(&[5])?);
+    let mut tagged = spawn_expected();
+    tagged.tags[1] = String::from("A");
+    let refused = check_fields_bounds(&tagged).err().ok_or("refused")?;
+    assert_eq!(refused.error, ReflectError::PatternMismatch);
+    assert_eq!(refused.path, path(&[4])?);
     Ok(())
 }
 

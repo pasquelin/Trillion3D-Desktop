@@ -328,8 +328,11 @@ pub mod bounds {
     /// Setting bound (command.local.envelope_reserve): no reserve, every call makes its
     /// envelope.
     pub const LOCAL_ENVELOPE_RESERVE_LEAST: u32 = 0;
-    /// Setting bound (command.local.envelope_reserve): the most envelopes a source keeps, as
-    /// many as the most local sources.
+    /// Setting bound (command.local.envelope_reserve): a take looks for its command among the
+    /// envelopes kept, one comparison each, and shifts at most as many words: at 64, within the
+    /// routing budget of a call; and a source holds about 64 x 0.65 KiB of envelopes and kept
+    /// boxes, small beside the journal of its arguments (docs/design/commandes.md, amendment
+    /// 85 point 17).
     pub const LOCAL_ENVELOPE_RESERVE_MOST: u32 = 64;
     /// Setting bound (job.finished_kept): no end kept.
     pub const JOB_FINISHED_KEPT_LEAST: u32 = 0;

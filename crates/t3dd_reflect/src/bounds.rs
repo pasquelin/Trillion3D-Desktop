@@ -6,7 +6,7 @@
 //! value is checked against both. A float is finite, and a float of 32 bits is checked as
 //! the 32-bit value it keeps.
 
-use t3dd_base::{AssetId, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
+use t3dd_base::{AssetId, FieldPath, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
 
 use crate::cell::CellCoords;
 use crate::desc::{
@@ -15,6 +15,7 @@ use crate::desc::{
 use crate::error::ReflectError;
 use crate::pattern::TextPattern;
 use crate::provided::{BITS_32, BITS_64};
+use crate::reader::{ReadError, TextSpan};
 use crate::reflect::Reflect;
 use crate::text_form::is_text_key;
 use crate::visit::ValueVisitor;
@@ -240,7 +241,59 @@ fn check_bounds_of(
     value: &dyn Reflect,
     infinities: Infinities,
 ) -> Result<(), ReflectError> {
-    check_value(Bounds::of_field(field, None, infinities), value).map_err(|refusal| refusal.error)
+    let mut path = FieldPath::default();
+    check_value(Bounds::of_field(field, None, infinities), value, &mut path)
+        .map_err(|refusal| refusal.error)
+}
+
+/// Checks every field of `value`, a structure, a tuple or an enumeration, against its own
+/// bounds, an infinity refused, as a value read from JSON is: the first field refused, with its
+/// path from `value` and what it admits, as the reader gives it (`ReadError`, its span empty).
+/// What a value given already typed (the arguments of a call) is checked with. Allocates
+/// nothing: the walk recurses on the stack, and the path is a fixed record.
+pub fn check_fields_bounds(value: &dyn Reflect) -> Result<(), ReadError> {
+    let desc = value.type_desc();
+    let fields = match desc.kind {
+        TypeKind::Struct | TypeKind::Tuple => desc.fields,
+        TypeKind::Enum => value
+            .variant_rank()
+            .and_then(|rank| desc.variants.get(rank))
+            .map_or(&[][..], |variant| variant.fields),
+        TypeKind::Opaque => &[],
+    };
+    let mut path = FieldPath::default();
+    check_fields(fields, value, Infinities::Refused, &mut path).map_err(|refusal| ReadError {
+        error: refusal.error,
+        path,
+        span: TextSpan::default(),
+        admitted: refusal.admitted,
+    })
+}
+
+/// Steps into `rank` of `path`: whether the step was taken. A path that holds no more steps
+/// is marked truncated, and the step is not taken.
+fn step_into(path: &mut FieldPath, rank: usize) -> bool {
+    let stepped = u32::try_from(rank).is_ok_and(|rank| path.push(rank).is_ok());
+    if !stepped {
+        path.mark_truncated();
+    }
+    stepped
+}
+
+/// Checks `value` at the step `rank` of `path`: the step left on the path when it is refused,
+/// so that the path names it, and taken back otherwise.
+fn check_at(
+    bounds: Bounds,
+    value: &dyn Reflect,
+    rank: usize,
+    path: &mut FieldPath,
+) -> Result<(), Refusal> {
+    let stepped = step_into(path, rank);
+    check_value(bounds, value, path)?;
+    if stepped {
+        path.pop();
+    }
+    Ok(())
 }
 
 /// The bounds that apply to one value.
@@ -268,12 +321,12 @@ impl Bounds {
     }
 }
 
-/// Checks one value, then what it holds.
-fn check_value(bounds: Bounds, value: &dyn Reflect) -> Result<(), Refusal> {
+/// Checks one value, then what it holds; `path` names the value refused.
+fn check_value(bounds: Bounds, value: &dyn Reflect, path: &mut FieldPath) -> Result<(), Refusal> {
     let desc = value.type_desc();
     match (desc.kind, desc.value_kind) {
         (TypeKind::Opaque, ValueKind::Optional) => match value.field(0) {
-            Some(inner) => check_value(bounds, inner),
+            Some(inner) => check_value(bounds, inner, path),
             None => Ok(()),
         },
         (TypeKind::Opaque, ValueKind::List { .. }) => {
@@ -295,7 +348,7 @@ fn check_value(bounds: Bounds, value: &dyn Reflect) -> Result<(), Refusal> {
             }
             for index in 0..count {
                 if let Some(item) = value.field(index) {
-                    check_value(items, item)?;
+                    check_at(items, item, index, path)?;
                 }
             }
             Ok(())
@@ -305,18 +358,19 @@ fn check_value(bounds: Bounds, value: &dyn Reflect) -> Result<(), Refusal> {
             (Some(field), Some(inner)) => check_value(
                 Bounds::of_field(field, bounds.ranges.entering_wrapper(), bounds.infinities),
                 inner,
+                path,
             ),
             _ => Ok(()),
         },
         (TypeKind::Struct | TypeKind::Tuple, _) => {
-            check_fields(desc.fields, value, bounds.infinities)
+            check_fields(desc.fields, value, bounds.infinities, path)
         }
         (TypeKind::Enum, _) => {
             let fields = value
                 .variant_rank()
                 .and_then(|rank| desc.variants.get(rank))
                 .map_or(&[][..], |variant| variant.fields);
-            check_fields(fields, value, bounds.infinities)
+            check_fields(fields, value, bounds.infinities, path)
         }
     }
 }
@@ -340,10 +394,11 @@ fn check_fields(
     fields: &'static [FieldDesc],
     value: &dyn Reflect,
     infinities: Infinities,
+    path: &mut FieldPath,
 ) -> Result<(), Refusal> {
     for (rank, field) in fields.iter().enumerate() {
         if let Some(child) = value.field(rank) {
-            check_value(Bounds::of_field(field, None, infinities), child)?;
+            check_at(Bounds::of_field(field, None, infinities), child, rank, path)?;
         }
     }
     Ok(())
