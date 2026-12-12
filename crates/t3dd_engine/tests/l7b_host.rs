@@ -2532,15 +2532,30 @@ fn service_held(registry: &Registry) -> Result<ServiceLetGoOnDrop, String> {
     Ok(guard)
 }
 
-/// The steps the main track of the engine of `registry` played, as `frame.status` says them.
-fn steps_played(registry: &Registry) -> Result<u64, String> {
+/// The steps the main track of the engine of `registry` played, as `frame.status` says them;
+/// `None` before the first cycle of the loop, when it answers `command.unavailable` (`core.md`),
+/// any other failure an error.
+fn steps_played_yet(registry: &Registry) -> Result<Option<u64>, String> {
     let status =
         answer(registry, "frame.status", "{}").ok_or_else(|| String::from("frame.status waits"))?;
+    if status["status"] != "done" {
+        if status["error"]["code"] == "command.unavailable" {
+            return Ok(None);
+        }
+        return Err(format!("frame.status fails: {status}"));
+    }
     status["result"]["tracks"]
         .as_array()
         .and_then(|tracks| tracks.first())
         .and_then(|main| count_of(&main["steps_played"]))
+        .map(Some)
         .ok_or_else(|| format!("frame.status says steps_played: {status}"))
+}
+
+/// `steps_played_yet`, the loop past its first cycle.
+fn steps_played(registry: &Registry) -> Result<u64, String> {
+    steps_played_yet(registry)?
+        .ok_or_else(|| String::from("frame.status: the loop has run no cycle yet"))
 }
 
 /// Calls `name` with `args` on `registry` while its main track plays, and takes its final answer
@@ -2581,8 +2596,8 @@ const LAUNCH_ONE_SERVICE_ONE_WAITED: &str = concat!(
 /// playing its steps. A switch of a module answers without a boundary of the track (`core.md`
 /// amendment 62 point 11): the drive may end within one step, so the track is seen playing a step
 /// past the count read before it, within the patience of the driver, never stuck. The driver
-/// starts beside the run: the count is read once the loop ran its first cycle, as `frame.status`
-/// answers `command.unavailable` before it (`core.md`, the board given to the conductor).
+/// waits for the count first: `frame.status` answers `command.unavailable` before the first cycle
+/// of the loop (`core.md`).
 fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static) {
     let _alone = alone();
     let project = Project::new(Some(ONE_SERVICE_ONE_WAITED));
@@ -2591,9 +2606,22 @@ fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Se
         &NOTING_LIST,
     );
     driven(engine, lent, move |lent| {
-        wait_until(lent, "the loop runs its first cycle", |lent| {
-            loop_counts(lent).is_some()
-        })?;
+        let mut failed = None;
+        wait_until(
+            lent,
+            "the main track counts its steps",
+            |lent| match steps_played_yet(lent) {
+                Ok(count) => count.is_some(),
+                // Not a loop yet to come: the wait ends, the failure given back.
+                Err(said) => {
+                    failed = Some(said);
+                    true
+                }
+            },
+        )?;
+        if let Some(said) = failed {
+            return Err(said);
+        }
         let _held = service_held(lent)?;
         let before = steps_played(lent)?;
         drive(lent)?;
@@ -3033,12 +3061,12 @@ fn write_taken(registry: &Registry, write: u32) -> Result<bool, String> {
 /// takes nothing; a queue emptied meanwhile takes the next write (`false`).
 fn refused_past_a_boundary(registry: &Registry, write: u32) -> Result<bool, String> {
     // Before the first cycle of the loop, `frame.status` has no count yet: no step played.
-    let played = || steps_played(registry).unwrap_or_default();
-    let seen = played();
+    let played = || steps_played_yet(registry).map(Option::unwrap_or_default);
+    let seen = played()?;
     let mut first_return = None;
     let mut patience = Patience::new();
     loop {
-        let played = played();
+        let played = played()?;
         let past = match first_return {
             None => {
                 if played > seen {
