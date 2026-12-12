@@ -2379,8 +2379,14 @@ impl ProcessList {
     /// The processes `listing` holds, written as the listing of `ps` with `LINEAGE_COLUMNS`: on
     /// each line the number, the parent, and the start, all the rest of the line, its words
     /// joined by one space: what [`ProcessList::read`] reads of the machine on a Unix other than
-    /// Linux, or a test of a stop instead.
-    pub fn from_listing(listing: &str) -> Result<Self, String> {
+    /// Linux, or a test of a stop instead (`test_support::process_list`, behind the barriers of
+    /// the aids of the tests).
+    #[cfg(any(
+        test,
+        not(any(windows, target_os = "linux")),
+        all(feature = "test-support", debug_assertions)
+    ))]
+    fn from_listing(listing: &str) -> Result<Self, String> {
         filled_lines(listing)
             .map(|line| {
                 let (pid, ppid, rest) = numbered(line)?;
@@ -2404,6 +2410,38 @@ impl ProcessList {
         self.members
             .iter()
             .filter(|p| tree.contains(&p.start.pid))
+            .map(|p| p.start.clone())
+            .collect()
+    }
+
+    /// The processes descending, at any depth, from the process `held` or from one of `ended`,
+    /// each with its start, `held` and `ended` left out: what is left of a tree once its
+    /// processes `ended` were ended. `held` is a process whose number no other process can take
+    /// (one the caller holds open). A process of `ended` that this reading lists under its number
+    /// with another start was replaced by another process given that number: it is no parent of
+    /// the tree, nor are the children of that other process.
+    pub fn descendants_of(
+        &self,
+        held: u32,
+        ended: &BTreeSet<ProcessStart>,
+    ) -> BTreeSet<ProcessStart> {
+        let mut parents = BTreeSet::from([held]);
+        parents.extend(
+            ended
+                .iter()
+                .filter(|p| {
+                    self.members
+                        .iter()
+                        .all(|now| now.start.pid != p.pid || now.start == **p)
+                })
+                .map(|p| p.pid),
+        );
+        let tree = descendants(&self.members, parents);
+        self.members
+            .iter()
+            .filter(|p| {
+                tree.contains(&p.start.pid) && p.start.pid != held && !ended.contains(&p.start)
+            })
             .map(|p| p.start.clone())
             .collect()
     }
@@ -2524,11 +2562,15 @@ fn stat_lineage(line: &[u8]) -> Result<Lineage, String> {
 
 /// `root` and its descendants in `listing`, by number, when `root` is in it.
 fn tree_below(listing: &[Lineage], root: u32) -> BTreeSet<u32> {
-    let mut tree = BTreeSet::new();
     if !listing.iter().any(|p| p.start.pid == root) {
-        return tree;
+        return BTreeSet::new();
     }
-    tree.insert(root);
+    descendants(listing, BTreeSet::from([root]))
+}
+
+/// `parents` and their descendants in `listing`, by number, `parents` listed or not.
+fn descendants(listing: &[Lineage], parents: BTreeSet<u32>) -> BTreeSet<u32> {
+    let mut tree = parents;
     // A process whose parent is in the tree is in it; read again until nothing is added, the
     // listing being in no order of parents.
     loop {
@@ -2567,26 +2609,16 @@ const BYTE_ORDER_MARK: char = '\u{feff}';
 #[cfg(any(windows, test))]
 fn windows_lineage(listing: &str) -> Result<Vec<Lineage>, String> {
     // PowerShell may open its output with a mark of the order of the bytes.
-    let read: Vec<(u32, u32, u64)> = listing
-        .strip_prefix(BYTE_ORDER_MARK)
-        .unwrap_or(listing)
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
-            let mut fields = line.split_whitespace();
-            match (
-                fields.next().map(str::parse::<u32>),
-                fields.next().map(str::parse::<u32>),
-                fields.next().map(str::parse::<u64>),
-                fields.next(),
-            ) {
-                (Some(Ok(pid)), Some(Ok(ppid)), Some(Ok(created)), None) => {
-                    Ok((pid, ppid, created))
+    let read: Vec<(u32, u32, u64)> =
+        filled_lines(listing.strip_prefix(BYTE_ORDER_MARK).unwrap_or(listing))
+            .map(|line| {
+                let (pid, ppid, mut rest) = numbered(line)?;
+                match (rest.next().map(str::parse::<u64>), rest.next()) {
+                    (Some(Ok(created)), None) => Ok((pid, ppid, created)),
+                    _ => Err(unread_line(line)),
                 }
-                _ => Err(unread_line(line)),
-            }
-        })
-        .collect::<Result<_, _>>()?;
+            })
+            .collect::<Result<_, _>>()?;
     let created: HashMap<u32, u64> = read.iter().map(|&(pid, _, at)| (pid, at)).collect();
     Ok(read
         .iter()
@@ -5354,8 +5386,12 @@ mod tests {
         assert_eq!(tree_below(&read, 4), BTreeSet::from([4, 10, 20]));
     }
 
+    /// Fixed (test): how many fields Linux writes on a line of `/proc/<pid>/stat`
+    /// (`proc_pid_stat(5)`, up to `exit_code`, field 52).
+    const STAT_FIELDS: usize = 52;
+
     /// The `stat` file of the process `pid`, child of `ppid`, started at the tick `start`, its
-    /// program named `name`, as Linux writes it: 52 fields, the start the 22nd.
+    /// program named `name`, as Linux writes it: [`STAT_FIELDS`] fields, the start the 22nd.
     fn stat_text(pid: u32, name: &str, ppid: u32, start: u64) -> String {
         let mut fields = vec![pid.to_string(), format!("({name})"), "S".to_owned()];
         fields.push(ppid.to_string());
@@ -5363,7 +5399,7 @@ mod tests {
             fields.push("0".to_owned());
         }
         fields.push(start.to_string());
-        while fields.len() < 52 {
+        while fields.len() < STAT_FIELDS {
             fields.push("0".to_owned());
         }
         fields.join(" ") + "\n"

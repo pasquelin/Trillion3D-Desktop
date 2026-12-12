@@ -4,8 +4,8 @@
 //! description of a build made by hand, and the check that a bench pins the profile its
 //! manifest writes.
 
-use crate::CpuLevel;
 use crate::cpu::{DESCRIBED_ARCH, DESCRIBED_DEBUG_ASSERTIONS, DESCRIBED_FEATURES};
+use crate::{CpuLevel, ProcessList};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 
@@ -52,6 +52,13 @@ pub fn described(arch: &str, names: &[&str], on: &[&str], debug: bool) -> Value 
         .map(|n| ((*n).to_owned(), json!(on.contains(n))))
         .collect();
     json!({ DESCRIBED_ARCH: arch, DESCRIBED_FEATURES: features, DESCRIBED_DEBUG_ASSERTIONS: debug })
+}
+
+/// The processes `listing` holds, written as the listing of `ps` the stop of a tree reads on a
+/// Unix other than Linux (`pid=,ppid=,lstart=`: on each line the number, the parent, and the
+/// start, all the rest of the line): what a test of a stop reads instead of the machine.
+pub fn process_list(listing: &str) -> Result<ProcessList, String> {
+    ProcessList::from_listing(listing)
 }
 
 /// The texts `list`, owned: what a test gives where a bench takes its words or its settings.

@@ -610,7 +610,12 @@ that shows it when its parent is already frozen (its number cannot go to another
 else once two readings in a row show it with the same start time; the reading made just before
 the end confirms the frozen ones. A process whose number now shows another start time (the
 system gave the number to another program) gets no signal. A reading that fails is tried again,
-up to `dev.build_time.stop_reads` times, after a pause of `dev.build_time.stop_read_pause_ms`.
+up to `dev.build_time.stop_reads` times, after a pause of `dev.build_time.stop_read_pause_ms`. The
+build itself gets no signal once the tool waited for it, nor its end when the list shows its
+number with another start time. On Windows, which cannot freeze a process, the tree is ended by
+`taskkill` in rounds: each round reads the list again and ends what appeared since, each link of
+a child to its parent checked by their creation times, until no new process shows, at most
+`dev.build_time.stop_reads` rounds.
 
 To publish a result, take it from its folder and commit it under `bench/resultats/P1/`.
 

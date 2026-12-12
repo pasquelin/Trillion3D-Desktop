@@ -51,6 +51,9 @@ proc-macro2 = { workspace = true, features = ["span-locations"] }
 conformity-check = { path = "../tools/conformity" }
 
 [dev-dependencies]
+# The aids of the tests of the machine side: a list of the processes written by a test
+# (`test_support::process_list`), for the tests of the stop of a timed build.
+bench-runner = { path = "../bench/shared", features = ["test-support"] }
 # The examples of each command validated against the schema of its arguments in the
 # catalogue, by a validator that is not ours.
 jsonschema = { workspace = true }
