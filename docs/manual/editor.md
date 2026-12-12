@@ -305,7 +305,7 @@ module in this project (`settings/project.toml`, for the whole team, versioned w
 preference of the editor in Global (for you, in all your projects, on this machine). This project
 keeps a preference of the editor in the file of the player of this project, out of the project: a
 preference never enters the versioned project. Trial keeps the value in the session, lost when the
-editor closes. Global shows once the engine has its source; until then a preference of the editor
+editor closes. A line the session does not hold is greyed while Trial is chosen, and says why: a trial never falls back to a file. Global shows once the engine has its source; until then a preference of the editor
 goes to the file of the player of this project, and the tooltip of its line says so, as it says for
 any line where a value goes elsewhere than the target means (the nearest level the setting takes).
 The target chosen lives in the session and goes when the window closes.
@@ -329,8 +329,11 @@ The button at the end of a line takes the value back from the level that gives i
 time (`setting.clear`, `setting.project.clear`, `setting.user.clear`); its tooltip says which
 level, and, once the host answered `setting.source.list`, which value comes back. A right click on
 a line opens its menu: « Put in the project » for a value of the trial or of Global, « Put in
-Global » for a value of the trial, « Remove from settings/platforms/<name>.toml » for a value of a
-platform. The lines of example of the window, which wait for their setting, are written by
+Global » for a value of the trial, « Remove from the platform <name> » for a value of a platform, the platform named as
+the host gives it. The values the editor itself gives (the project it opens, a list of a panel,
+the self-test) stay in the session, whatever the target: only OK, Apply and the buttons and menu of
+a line keep a value where the target places it. The words of the host a line quotes (why a write
+was refused, a profile that gives a value) are in English until they are translated. The lines of example of the window, which wait for their setting, are written by
 `editor.sample.set` and `editor.sample.clear`. When the editor closes, the host stops in its
 order: what the file of the player waits for is written before the editor ends.
 

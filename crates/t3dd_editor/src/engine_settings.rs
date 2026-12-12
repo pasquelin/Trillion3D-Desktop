@@ -40,7 +40,7 @@ use t3dd_settings::commands::{MASKED_PLAN, SettingChangedEvent, invocation_word}
 use t3dd_settings::{SettingKey, SettingSetDecl, SettingSetValue, SettingValue};
 
 use crate::engine_host::{Copier, EngineHostLink};
-use crate::settings::SaveTarget;
+use crate::settings::WindowTarget;
 use crate::settings_target::{
     Admits, Level, LineGesture, Placed, SAVE_TARGET, Step, TARGETS, newer, target_words,
 };
@@ -505,7 +505,7 @@ pub(crate) struct EngineSettings {
     /// The target the window chose, as soon as it chose it: what it writes by, before the host
     /// answers, until a newer value of the host's comes; and whether the window chose one, which
     /// its close takes back from the session.
-    chosen: Option<SaveTarget>,
+    chosen: Option<WindowTarget>,
     chose_here: bool,
     /// The lines whose values go to the file of a level, in one save a level at a time.
     saving: Vec<(Level, Vec<SettingKey>)>,
@@ -920,7 +920,7 @@ impl EngineSettings {
         if line.build {
             Some(crate::labels::Label::SetFixedByBuild)
         } else if !line.admits.any() {
-            Some(crate::labels::Label::SetFixedByProject)
+            Some(crate::labels::Label::SetByPlatformOrScene)
         } else {
             (!line.applied).then_some(crate::labels::Label::SetNotAppliedYet)
         }
@@ -1064,6 +1064,20 @@ impl EngineSettings {
         Some(done)
     }
 
+    /// A value the program gives `name` (the project opened, a list of a panel, the self-test), or
+    /// takes back (`None`): in the session ([`Self::set`], [`Self::reset`]), never in a file, whatever
+    /// the target of the window.
+    pub(crate) fn give_from_program(
+        &mut self,
+        name: &str,
+        words: Option<&str>,
+    ) -> Result<(), Refusal> {
+        match words {
+            Some(words) => self.set(name, words),
+            None => self.reset(name),
+        }
+    }
+
     /// Clears the value [`Self::set`] gives `name`: what is under shows again, once the host
     /// answers.
     pub(crate) fn reset(&mut self, name: &str) -> Result<(), Refusal> {
@@ -1074,14 +1088,14 @@ impl EngineSettings {
 
     /// The target chosen at the head of the window: the one the window chose, at once; else
     /// `editor.settings.save_target` as the host holds it; « auto » until its line is read.
-    pub(crate) fn target(&self) -> SaveTarget {
+    pub(crate) fn target(&self) -> WindowTarget {
         self.chosen
             .or_else(|| self.host_target())
             .unwrap_or_default()
     }
 
     /// The target `editor.settings.save_target` gives as the host holds it, once its line is read.
-    fn host_target(&self) -> Option<SaveTarget> {
+    fn host_target(&self) -> Option<WindowTarget> {
         let chosen = self.key(SAVE_TARGET).and_then(|key| {
             let line = self.line(key)?;
             match line.value.as_ref()? {
@@ -1138,6 +1152,7 @@ impl EngineSettings {
     /// The window gives `name` the value the words `words` say, at the end of a gesture, kept at
     /// the level the target chosen places it at ([`Self::apply`] of one line). The level written;
     /// refused now as [`Self::set`].
+    #[cfg(test)]
     pub(crate) fn write(&mut self, name: &str, words: &str) -> Result<Level, Refusal> {
         self.apply(&[(name, words)])
             .pop()
@@ -1425,7 +1440,7 @@ impl EngineSettings {
 
     /// Where a value of `key` goes for the target `chosen`, whatever the target chosen now: what
     /// the menu of a line offers.
-    pub(crate) fn placed_for(&self, key: SettingKey, chosen: SaveTarget) -> Option<Placed> {
+    pub(crate) fn placed_for(&self, key: SettingKey, chosen: WindowTarget) -> Option<Placed> {
         let line = self.line(key)?;
         if line.build {
             return None;
@@ -1569,7 +1584,7 @@ impl EngineSettings {
 
     /// Chooses the target of the window: written in the session, which the window clears at its
     /// close ([`Self::forget_target`]).
-    pub(crate) fn choose_target(&mut self, target: SaveTarget) -> Result<(), Refusal> {
+    pub(crate) fn choose_target(&mut self, target: WindowTarget) -> Result<(), Refusal> {
         let key = self.key(SAVE_TARGET).ok_or(Refusal::Unknown)?;
         let rank = self
             .choices(key)

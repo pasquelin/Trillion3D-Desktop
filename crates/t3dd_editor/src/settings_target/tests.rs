@@ -221,44 +221,46 @@ fn a_choice_the_line_does_not_take_goes_to_the_nearest_level_and_says_it() {
     // Auto: an engine setting in the project, a preference in Global, which is not there yet: the
     // player's file of this project, said.
     assert_eq!(
-        placed(SaveTarget::Auto, engine),
+        placed(WindowTarget::Auto, engine),
         Some((Level::Project, true))
     );
     assert_eq!(
-        placed(SaveTarget::Auto, preference),
+        placed(WindowTarget::Auto, preference),
         Some((Level::Player, false))
     );
     // With Global: the preference goes there, as meant.
     let with_global = Admits::of(["all_projects", "user", "session"]);
     assert_eq!(
-        placed(SaveTarget::Auto, with_global),
+        placed(WindowTarget::Auto, with_global),
         Some((Level::AllProjects, true))
     );
     // This project: the project for the engine, the player's file for a preference, as meant.
     assert_eq!(
-        placed(SaveTarget::Project, engine),
+        placed(WindowTarget::Project, engine),
         Some((Level::Project, true))
     );
     assert_eq!(
-        placed(SaveTarget::Project, preference),
+        placed(WindowTarget::Project, preference),
         Some((Level::Player, true))
     );
     // Global asked of a setting that has it not: the nearest stronger level, said.
     assert_eq!(
-        placed(SaveTarget::AllProjects, engine),
+        placed(WindowTarget::AllProjects, engine),
         Some((Level::Project, false))
     );
-    // The trial of a setting only the project takes: the project, said.
+    // The trial of a setting only the project takes: never a file in its place; the line is
+    // greyed for the trial.
+    assert_eq!(placed(WindowTarget::Trial, project_alone), None);
     assert_eq!(
-        placed(SaveTarget::Trial, project_alone),
-        Some((Level::Project, false))
+        placed(WindowTarget::Trial, engine),
+        Some((Level::Trial, true))
     );
     assert_eq!(
-        placed(SaveTarget::Project, session_alone),
+        placed(WindowTarget::Project, session_alone),
         Some((Level::Trial, false))
     );
     // A setting no level of the window takes: none.
-    assert_eq!(placed(SaveTarget::Auto, Admits::of(["platform"])), None);
+    assert_eq!(placed(WindowTarget::Auto, Admits::of(["platform"])), None);
 }
 
 /// A gesture keeps one call in flight, the last value waiting in its place, and is to be kept at
@@ -500,9 +502,10 @@ fn every_setting_but_a_build_one_is_written_by_the_window() {
         };
         assert!(host.settings.settable(key), "{name} written by the window");
         if placed.level == Level::Project
+            && host.settings.placed_for(key, WindowTarget::Trial).is_none()
             && host
                 .settings
-                .placed_for(key, SaveTarget::Trial)
+                .placed_for(key, WindowTarget::Project)
                 .map(|placed| placed.level)
                 == Some(Level::Project)
             && matches!(host.settings.value(key), Some(SettingValue::Bool(_)))
@@ -536,10 +539,10 @@ fn every_setting_but_a_build_one_is_written_by_the_window() {
 #[test]
 fn an_editor_preference_for_one_project_never_enters_the_versioned_project() {
     let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
-    assert_eq!(host.settings.choose_target(SaveTarget::Project), Ok(()));
+    assert_eq!(host.settings.choose_target(WindowTarget::Project), Ok(()));
     host.settings.send_calls(&mut host.link);
     host.quiet();
-    assert_eq!(host.settings.target(), SaveTarget::Project);
+    assert_eq!(host.settings.target(), WindowTarget::Project);
     let before = host.project_file();
     assert_eq!(host.settings.write(LOG_LINES, "77"), Ok(Level::Player));
     host.settings.send_calls(&mut host.link);
@@ -562,7 +565,7 @@ fn an_editor_preference_for_one_project_never_enters_the_versioned_project() {
 #[test]
 fn an_engine_setting_goes_to_this_project_without_choosing() {
     let mut host = Alone::on("");
-    assert_eq!(host.settings.target(), SaveTarget::Auto);
+    assert_eq!(host.settings.target(), WindowTarget::Auto);
     assert_eq!(host.settings.write(STEPS, "321"), Ok(Level::Project));
     host.settings.send_calls(&mut host.link);
     host.quiet();
@@ -581,10 +584,10 @@ fn an_engine_setting_goes_to_this_project_without_choosing() {
 #[test]
 fn the_chosen_target_is_gone_when_the_window_closes() {
     let mut host = Alone::on("");
-    assert_eq!(host.settings.choose_target(SaveTarget::Trial), Ok(()));
+    assert_eq!(host.settings.choose_target(WindowTarget::Trial), Ok(()));
     host.settings.send_calls(&mut host.link);
     host.quiet();
-    assert_eq!(host.settings.target(), SaveTarget::Trial);
+    assert_eq!(host.settings.target(), WindowTarget::Trial);
     assert_eq!(
         host.given(SAVE_TARGET),
         Given::Level(Level::Trial),
@@ -593,7 +596,7 @@ fn the_chosen_target_is_gone_when_the_window_closes() {
     host.settings.forget_target();
     host.settings.send_calls(&mut host.link);
     host.quiet();
-    assert_eq!(host.settings.target(), SaveTarget::Auto);
+    assert_eq!(host.settings.target(), WindowTarget::Auto);
     assert_eq!(host.given(SAVE_TARGET), Given::Default);
 }
 
@@ -602,7 +605,7 @@ fn the_chosen_target_is_gone_when_the_window_closes() {
 #[test]
 fn trial_values_are_gone_after_a_restart() {
     let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
-    assert_eq!(host.settings.choose_target(SaveTarget::Trial), Ok(()));
+    assert_eq!(host.settings.choose_target(WindowTarget::Trial), Ok(()));
     host.settings.send_calls(&mut host.link);
     host.quiet();
     let before = host.project_file();
@@ -945,15 +948,15 @@ fn the_same_value_applied_again_is_kept_as_written() {
 #[test]
 fn a_target_chosen_after_another_holds_while_the_first_answers() {
     let mut host = Alone::on("");
-    assert_eq!(host.settings.choose_target(SaveTarget::Project), Ok(()));
+    assert_eq!(host.settings.choose_target(WindowTarget::Project), Ok(()));
     host.settings.send_calls(&mut host.link);
-    assert_eq!(host.settings.choose_target(SaveTarget::Trial), Ok(()));
+    assert_eq!(host.settings.choose_target(WindowTarget::Trial), Ok(()));
     let key = host.key(SAVE_TARGET);
     let Some(project) = host
         .settings
         .choices(key)
         .iter()
-        .position(|choice| *choice == target_words(SaveTarget::Project))
+        .position(|choice| *choice == target_words(WindowTarget::Project))
         .and_then(|rank| u16::try_from(rank).ok())
     else {
         panic!("the choice of the project");
@@ -964,11 +967,11 @@ fn a_target_chosen_after_another_holds_while_the_first_answers() {
     }));
     assert_eq!(
         host.settings.target(),
-        SaveTarget::Trial,
+        WindowTarget::Trial,
         "the newer choice"
     );
     host.quiet();
-    assert_eq!(host.settings.target(), SaveTarget::Trial);
+    assert_eq!(host.settings.target(), WindowTarget::Trial);
 }
 
 /// A value kept by OK while the provenance of what masks it is still to come: the window closes,
@@ -1003,5 +1006,34 @@ fn a_value_kept_by_ok_before_the_provenance_keeps_its_warning() {
         (&*by, &*value),
         ("user", "12"),
         "the value that masks it said"
+    );
+}
+
+/// A value the program gives (the project opened: `editor.project.path`, through the path the
+/// editor's `call_setting` takes) stays in the session, whatever the target of the window: no file
+/// of settings is written. Fault caught: the program's own values kept like the person's, the
+/// project opened written in the person's file.
+#[test]
+fn a_value_the_program_gives_writes_no_file() {
+    let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
+    let before = host.project_file();
+    let project = "editor.project.path";
+    let folder = host.folder.project().to_string_lossy().into_owned();
+    assert_eq!(
+        host.settings.give_from_program(project, Some(&folder)),
+        Ok(())
+    );
+    host.settings.send_calls(&mut host.link);
+    host.quiet();
+    assert_eq!(
+        host.given(project),
+        Given::Level(Level::Trial),
+        "in the session"
+    );
+    assert_eq!(host.project_file(), before, "the project is not touched");
+    let host = host.restart();
+    assert!(
+        !host.person_files().contains(project),
+        "nor the person's file"
     );
 }

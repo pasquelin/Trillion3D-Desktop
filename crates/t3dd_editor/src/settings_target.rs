@@ -20,18 +20,18 @@
 
 use t3dd_settings::SettingValue;
 
-use crate::settings::SaveTarget;
+use crate::settings::WindowTarget;
 
 /// The setting that holds the target chosen at the head of the window (§9, « Réglages »).
 pub(crate) const SAVE_TARGET: &str = "editor.settings.save_target";
 
 /// Fixed (structure): the targets, in the order of their choices: « auto », then the levels from
 /// the weakest (§9, « Constantes gardées en dur »; « This scene » comes with lot L7).
-pub(crate) const TARGETS: [SaveTarget; 4] = [
-    SaveTarget::Auto,
-    SaveTarget::AllProjects,
-    SaveTarget::Project,
-    SaveTarget::Trial,
+pub(crate) const TARGETS: [WindowTarget; 4] = [
+    WindowTarget::Auto,
+    WindowTarget::AllProjects,
+    WindowTarget::Project,
+    WindowTarget::Trial,
 ];
 
 /// A level the window writes a value at, from the weakest (§3.4).
@@ -153,19 +153,27 @@ pub(crate) struct Placed {
     pub(crate) as_chosen: bool,
 }
 
-/// The level `chosen` means for a line that admits `admits`: « auto », a setting of the engine in
+/// The level `chosen` means for a line that admits `admits` (the trial alone for « trial », never
+/// a file in its place): « auto », a setting of the engine in
 /// this project and a preference of the editor in Global (the choice of the maintainer); « this
 /// project », a preference in the player's file of this project; then the nearest level the line
 /// admits, the stronger ones first (the value takes effect, and the line says where), the weaker
 /// ones next. None for a line the window writes at no level.
-pub(crate) fn place(chosen: SaveTarget, admits: Admits) -> Option<Placed> {
+pub(crate) fn place(chosen: WindowTarget, admits: Admits) -> Option<Placed> {
+    // A trial never falls back to a file: a line the session does not hold is greyed for it.
+    if chosen == WindowTarget::Trial {
+        return admits.level(Level::Trial).then_some(Placed {
+            level: Level::Trial,
+            as_chosen: true,
+        });
+    }
     let meant = match chosen {
-        SaveTarget::Auto if admits.preference() => Level::AllProjects,
-        SaveTarget::Auto => Level::Project,
-        SaveTarget::AllProjects => Level::AllProjects,
-        SaveTarget::Project if admits.preference() => Level::Player,
-        SaveTarget::Project => Level::Project,
-        SaveTarget::Trial => Level::Trial,
+        WindowTarget::Auto if admits.preference() => Level::AllProjects,
+        WindowTarget::Auto => Level::Project,
+        WindowTarget::AllProjects => Level::AllProjects,
+        WindowTarget::Project if admits.preference() => Level::Player,
+        WindowTarget::Project => Level::Project,
+        WindowTarget::Trial => Level::Trial,
     };
     let rank = LEVELS.iter().position(|level| *level == meant)?;
     let stronger = LEVELS.get(rank..).unwrap_or_default().iter();
@@ -300,12 +308,12 @@ pub(crate) const fn newer(line: u64, incoming: u64) -> bool {
 
 /// The words of the choice `target` as the declaration of the setting names it (`all_projects`…):
 /// its variant, of the rank of `target` in [`TARGETS`], the order of the declaration.
-pub(crate) fn target_words(target: SaveTarget) -> &'static str {
+pub(crate) fn target_words(target: WindowTarget) -> &'static str {
     let rank = TARGETS
         .iter()
         .position(|chosen| *chosen == target)
         .unwrap_or_default();
-    <SaveTarget as t3dd_reflect::Reflected>::TYPE_DESC
+    <WindowTarget as t3dd_reflect::Reflected>::TYPE_DESC
         .variants
         .get(rank)
         .map_or("", |variant| variant.name)

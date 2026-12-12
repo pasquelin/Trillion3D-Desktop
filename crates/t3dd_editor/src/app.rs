@@ -5688,9 +5688,14 @@ impl Running {
                 // The values of the engine applied together: one save a level for them all.
                 let mut applied: Vec<(String, String)> = Vec::new();
                 for (name, value) in calls {
+                    let sample = crate::sample_data::Samples::rank(&name).is_some();
                     match value {
-                        Some(words) if crate::sample_data::Samples::rank(&name).is_none() => {
-                            applied.push((name, words));
+                        Some(words) if !sample => applied.push((name, words)),
+                        // The button at the end of a line: the value taken back from the level
+                        // that gives it (§3.4).
+                        None if !sample => {
+                            let sent = self.session.settings.put_back(&name).map(|_| ());
+                            self.sent_settings(&name, sent);
                         }
                         value => self.call_setting(name, value),
                     }
@@ -5824,12 +5829,13 @@ impl Running {
             self.send(command, args, Source::Button);
             return;
         }
-        // A value of the window is kept where the target chosen places it; its button takes it back
-        // from the level that gives it (docs/design/editeur-reglages.md §3.3, §3.4).
-        let sent = match &value {
-            Some(words) => self.session.settings.write(&name, words).map(|_| ()),
-            None => self.session.settings.put_back(&name).map(|_| ()),
-        };
+        // A value the program gives (the project opened, a list of a panel, the self-test): the
+        // session, never a file; OK, Apply and the button of a line keep theirs where the target
+        // places them ([`ConfigIntent::Calls`]).
+        let sent = self
+            .session
+            .settings
+            .give_from_program(&name, value.as_deref());
         self.sent_settings(&name, sent);
     }
 
@@ -5905,7 +5911,7 @@ impl Running {
                         settings
                             .key(name)
                             .and_then(|key| settings.greyed(key))
-                            .unwrap_or(Label::SetFixedByProject)
+                            .unwrap_or(Label::SetByPlatformOrScene)
                     }
                     crate::engine_settings::Refusal::Unfit => Label::RefusedSetting,
                     crate::engine_settings::Refusal::NoHost => Label::EngineHostAbsent,

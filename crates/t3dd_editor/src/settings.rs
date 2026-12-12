@@ -48,7 +48,7 @@ pub(crate) const SETTING_SETS: &[(&SettingSetDecl, &TypeDesc)] = &[
 /// (`editor.settings.save_target`, docs/design/editeur-reglages.md §3.4, §9).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
 #[reflect(name = "editor.save_target", version = 1, default)]
-pub(crate) enum SaveTarget {
+pub(crate) enum WindowTarget {
     /// By the setting: a setting of the engine or of a module in this project, a preference of the
     /// editor in Global (the choice of the maintainer, 2026-12-03).
     #[default]
@@ -78,10 +78,10 @@ pub(crate) struct SettingsWindowSettings {
     /// `trial` (the session, lost at the close). A choice made in the window lives in the session
     /// and goes when the window closes.
     #[reflect(editor(title = "Where values are kept", category = "general"))]
-    #[setting(default = SaveTarget::Auto, machine = none,
+    #[setting(default = WindowTarget::Auto, machine = none,
               origin = "reasoning: the choices of the maintainer (questionnaire of 2026-12-03): a setting of the engine or of a module in this project, a preference of the editor in Global",
               scope = user, sources = "user, session", writer = author)]
-    pub(crate) save_target: SaveTarget,
+    pub(crate) save_target: WindowTarget,
 }
 
 /// The settings of the editor of the domain `editor`: the size of the swarm, the keys of the

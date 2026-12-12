@@ -33,7 +33,7 @@ use crate::engine_settings::{EngineSettings, Given, LineKind, LineNote};
 use crate::labels::{Label, Language};
 use crate::sample_data::{self, Choice, Kind, PageId, RENDER_GROUPS, Samples, Value};
 use crate::session::Session;
-use crate::settings::SaveTarget;
+use crate::settings::WindowTarget;
 use crate::settings_target::{Level, TARGETS};
 use crate::ui::Rect;
 use t3dd_controls::canvas::{Canvas, Pixel};
@@ -426,7 +426,7 @@ enum NoteAct {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SettingsAsk {
     /// The target chosen at its head, written in the session.
-    Target(SaveTarget),
+    Target(WindowTarget),
     /// A value staged on a line: whether a stronger level would mask it, by a dry run.
     /// Values staged on lines, each by its name and in words: whether a stronger level would mask
     /// each, by a dry run.
@@ -539,6 +539,8 @@ struct Kept {
     note_line: ActionLine,
     /// The words of the value waiting a dry run was last asked for: asked again when they change.
     foreseen: Option<String>,
+    /// Whether the line is greyed for the trial chosen, which never writes a file in its place.
+    trial_closed: bool,
 }
 
 impl Row {
@@ -682,7 +684,7 @@ pub(crate) struct Config {
     /// Where the values are kept, as the host holds it, and whether the host has Global; whether a
     /// host serves the window (the head shows the targets); the targets' buttons, their words and
     /// what each does.
-    target: SaveTarget,
+    target: WindowTarget,
     all_projects: bool,
     hosted: bool,
     target_buttons: [ButtonState; TARGET_COUNT],
@@ -885,7 +887,7 @@ impl Config {
                 confirm: Label::SetDiscard.text(language),
                 cancel: Label::SetCancel.text(language),
             },
-            target: SaveTarget::Auto,
+            target: WindowTarget::Auto,
             all_projects: false,
             hosted: session.settings.absent().is_none(),
             target_buttons: [ButtonState::default(); TARGET_COUNT],
@@ -1286,7 +1288,10 @@ impl Config {
             // Only the files of the project set it, or the editor does not read it: said, never in
             // silence.
             let why = settings.greyed(key);
-            let fixed = matches!(why, Some(Label::SetFixedByProject | Label::SetFixedByBuild));
+            let fixed = matches!(
+                why,
+                Some(Label::SetByPlatformOrScene | Label::SetFixedByBuild)
+            );
             let greyed = why.map(|why| why.text(self.language));
             if greyed.is_some() {
                 disable(&mut control);
@@ -1394,6 +1399,17 @@ impl Config {
                 .placed_for(key, head.0)
                 .filter(|placed| !placed.as_chosen)
                 .map(|placed| placed.level);
+            // The trial chosen greys a line the session does not hold, with why; another target
+            // gives it back.
+            let closed = head.0 == WindowTarget::Trial
+                && settings.settable(key)
+                && settings.placed_for(key, head.0).is_none();
+            if closed != row.kept.trial_closed && (row.greyed.is_none() || row.kept.trial_closed) {
+                row.kept.trial_closed = closed;
+                row.greyed = closed.then(|| Label::TrialNotTaken.text(self.language));
+                set_disabled(&mut row.control, closed);
+                self.laid_for = None;
+            }
             let note = settings.note(key);
             if note == row.kept.note.as_ref() {
                 continue;
@@ -1633,7 +1649,7 @@ impl Config {
 
     /// Whether the head shows the target `index`: Global only once the host has its source.
     fn target_shown(&self, index: usize) -> bool {
-        TARGETS.get(index) != Some(&SaveTarget::AllProjects) || self.all_projects
+        TARGETS.get(index) != Some(&WindowTarget::AllProjects) || self.all_projects
     }
 
     /// The targets of where the values are kept, at the end of the line of the title of the page,
@@ -1670,7 +1686,7 @@ impl Config {
 
     /// The target of where the values are kept, as the head of the window shows it.
     #[cfg(test)]
-    pub(crate) fn target(&self) -> SaveTarget {
+    pub(crate) fn target(&self) -> WindowTarget {
         self.target
     }
 
@@ -2971,12 +2987,12 @@ impl Config {
         let given = settings.given(key);
         let moves = [
             (
-                SaveTarget::Project,
+                WindowTarget::Project,
                 Label::MenuMoveToProject,
                 [Level::Trial, Level::AllProjects].as_slice(),
             ),
             (
-                SaveTarget::AllProjects,
+                WindowTarget::AllProjects,
                 Label::MenuMoveToAllProjects,
                 [Level::Trial].as_slice(),
             ),
@@ -4024,14 +4040,19 @@ fn end_typed(typed_before: &mut String, staged: &mut Option<Value>, kept: bool) 
 
 /// Makes `control` inactive, at the opacity of the chart: its setting is not set here.
 fn disable(control: &mut Control) {
+    set_disabled(control, true);
+}
+
+/// Makes `control` inactive (`disabled`) or active again.
+fn set_disabled(control: &mut Control, disabled: bool) {
     match control {
-        Control::Toggle(toggle, _) => toggle.disabled = true,
-        Control::Choice(select, ..) => select.disabled = true,
-        Control::Number(field, _) => field.disabled = true,
-        Control::Slider(slider, ..) => slider.disabled = true,
-        Control::Text(field) => field.disabled = true,
-        Control::Color(field) => field.disabled = true,
-        Control::Action(state, _) => state.disabled = true,
+        Control::Toggle(toggle, _) => toggle.disabled = disabled,
+        Control::Choice(select, ..) => select.disabled = disabled,
+        Control::Number(field, _) => field.disabled = disabled,
+        Control::Slider(slider, ..) => slider.disabled = disabled,
+        Control::Text(field) => field.disabled = disabled,
+        Control::Color(field) => field.disabled = disabled,
+        Control::Action(state, _) => state.disabled = disabled,
         Control::Capture(_) | Control::Readout(_) | Control::None => {}
     }
 }
@@ -4046,12 +4067,12 @@ fn holds(source: Source, session: &Session, value: &Value) -> bool {
 }
 
 /// The words and the tooltip of the target `target` in `language`.
-fn target_label(target: SaveTarget, language: Language) -> (&'static str, &'static str) {
+fn target_label(target: WindowTarget, language: Language) -> (&'static str, &'static str) {
     let (words, hint) = match target {
-        SaveTarget::Auto => (Label::TargetAuto, Label::TargetAutoHint),
-        SaveTarget::AllProjects => (Label::TargetAllProjects, Label::TargetAllProjectsHint),
-        SaveTarget::Project => (Label::TargetProject, Label::TargetProjectHint),
-        SaveTarget::Trial => (Label::TargetTrial, Label::TargetTrialHint),
+        WindowTarget::Auto => (Label::TargetAuto, Label::TargetAutoHint),
+        WindowTarget::AllProjects => (Label::TargetAllProjects, Label::TargetAllProjectsHint),
+        WindowTarget::Project => (Label::TargetProject, Label::TargetProjectHint),
+        WindowTarget::Trial => (Label::TargetTrial, Label::TargetTrialHint),
     };
     (words.text(language), hint.text(language))
 }
@@ -4766,10 +4787,10 @@ mod tests {
             session.settings.has_all_projects(),
             "Global shows with its source"
         );
-        assert_eq!(world.target(), SaveTarget::Auto, "auto at the opening");
+        assert_eq!(world.target(), WindowTarget::Auto, "auto at the opening");
         let trial = TARGETS
             .iter()
-            .position(|target| *target == SaveTarget::Trial)
+            .position(|target| *target == WindowTarget::Trial)
             .unwrap_or_default();
         let intent = click(
             &mut world,
@@ -4777,10 +4798,10 @@ mod tests {
             (&text, &look),
             &session,
         );
-        assert_eq!(world.target(), SaveTarget::Trial, "the trial chosen");
+        assert_eq!(world.target(), WindowTarget::Trial, "the trial chosen");
         assert_eq!(
             intent,
-            ConfigIntent::Settings(SettingsAsk::Target(SaveTarget::Trial)),
+            ConfigIntent::Settings(SettingsAsk::Target(WindowTarget::Trial)),
             "the choice is written by the host's command"
         );
         // Its tooltip says what it does.
@@ -4820,17 +4841,17 @@ mod tests {
         };
         assert_eq!(session.settings.choose_target(chosen), Ok(()));
         crate::test_kit::settle(&mut session, &mut on.link);
-        assert_eq!(session.settings.target(), SaveTarget::Trial);
+        assert_eq!(session.settings.target(), WindowTarget::Trial);
         let room = world.room;
         let english = world.in_language(&session, (Language::English, &look, &text), bounds);
         assert_eq!(english.room, room);
         assert_eq!(english.page_id(), Some(PageId::World));
-        assert_eq!(english.target(), SaveTarget::Trial);
+        assert_eq!(english.target(), WindowTarget::Trial);
         assert_eq!(english.words[2], Label::SetOk.text(Language::English));
         // The window closed, the choice goes with it.
         session.settings.forget_target();
         crate::test_kit::settle(&mut session, &mut on.link);
-        assert_eq!(session.settings.target(), SaveTarget::Auto);
+        assert_eq!(session.settings.target(), WindowTarget::Auto);
     }
 
     /// A value typed at the keys asks the dry run of its words once, and again when they change:
@@ -5491,7 +5512,7 @@ mod tests {
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let mut config = window(&session, (&text, &look), PageId::General);
-        let fixed = Label::SetFixedByProject.text(Language::French);
+        let fixed = Label::SetByPlatformOrScene.text(Language::French);
         let not_applied = Label::SetNotAppliedYet.text(Language::French);
         let mut said = 0;
         for prefix in [
