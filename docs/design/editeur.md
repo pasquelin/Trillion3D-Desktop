@@ -2055,7 +2055,7 @@ L'essai `open_by_name_scrolls_to_the_line_and_focuses_it` (`config.rs`) : la fen
 
 ### Amendement 17 — la liste des composants suit L2b d'`editeur-reglages.md` (2026-12-12)
 
-**Statut : brouillon, à valider par l'agent qui conduit (DEC-233).** Écrit par l'implémenteur de L2b
+**Validé par l'agent qui conduit le 2026-12-12 (DEC-233), après deux tours de la relecture complète, la conformité finale (retouches relues) et le contrôle complet du lot.** Écrit par l'implémenteur de L2b
 (branche `lot/composants-reglages`) ; numéro vérifié libre sur toutes les branches et tous les arbres (le 14
 est sur `lot/doublons-28-petits`, le 15 sur `lot/composants-calibreur`, le 16 sur `develop`). Aucune promesse n'est retirée (DEC-264).
 

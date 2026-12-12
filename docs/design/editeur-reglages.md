@@ -1035,7 +1035,7 @@ de la borne ne peut pas être tué : il est dit, comme le point 15 le prévoit.
 
 ### Amendement 3 — ce que le code de L2b a fixé (2026-12-12)
 
-**Statut : brouillon, à valider par l'agent qui conduit (DEC-233).** Écrit par l'implémenteur de L2b
+**Validé par l'agent qui conduit le 2026-12-12 (DEC-233), après deux tours de la relecture complète, la conformité finale (retouches relues) et le contrôle complet du lot.** Écrit par l'implémenteur de L2b
 (branche `lot/composants-reglages`, partie de `develop` à `7d0175f4d`). Aucune promesse n'est retirée
 (DEC-264), aucun `unsafe`, **aucun réglage neuf** : chaque mesure reprend une valeur de `controls.look.*`
 qui existe (liste au point 6). À la demande de l'agent qui conduit, les doublons et la dette relevés au
