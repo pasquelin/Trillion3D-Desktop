@@ -379,13 +379,15 @@ impl Live {
 /// its own for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StateNote {
-    /// A value waits for a reload: the one that runs, the one that waits, what reloads, and the
-    /// module that declares it.
+    /// A value waits for a reload: the one that runs, the one that waits, what reloads, the
+    /// module that declares it, and whether that module may be reloaded (its description read:
+    /// the button « Reload the module » only then).
     Waiting {
         running: Box<str>,
         waiting: Box<str>,
         reload: Reload,
         module: Box<str>,
+        reloadable: bool,
     },
     /// Its module is off: its value takes effect once the module is on.
     ModuleOff(Box<str>),
@@ -418,6 +420,8 @@ impl StateNote {
                 waiting: waiting.waiting.clone(),
                 reload: reload.clone(),
                 module: declared.module.clone(),
+                // Told by its description, once read ([`Self::reloadable`]).
+                reloadable: false,
             });
         }
         if !live.module_on {
@@ -438,6 +442,23 @@ impl StateNote {
         })
     }
 
+    /// A value that waits for the module `of`: that module may be reloaded, as its description
+    /// says (`reloadable`). Whether that moved what it says.
+    pub(crate) fn reloadable(&mut self, of: &str, reloadable: bool) -> bool {
+        match self {
+            Self::Waiting {
+                reload: Reload::Module,
+                module,
+                reloadable: now,
+                ..
+            } if **module == *of && *now != reloadable => {
+                *now = reloadable;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Its words in `language`, those of its button (none when empty), and what that button does.
     pub(crate) fn said(&self, language: Language) -> (String, &'static str, Option<StateAct>) {
         let mut words = String::new();
@@ -454,12 +475,13 @@ impl StateNote {
                 waiting,
                 reload,
                 module,
+                reloadable,
             } => {
                 let (running, waiting) = (read(running), read(waiting));
                 let (label, act, last) = match reload {
                     Reload::Module => (
                         Label::NoteWaitsModule,
-                        Some(StateAct::ReloadModule),
+                        reloadable.then_some(StateAct::ReloadModule),
                         Some(&**module),
                     ),
                     Reload::Host => (Label::NoteWaitsHost, None, None),
@@ -671,7 +693,7 @@ pub(crate) fn write_origin(
         crate::labels::fill(
             out,
             Label::OriginReads.text(language),
-            &[&reads.join(Label::ListSeparator.text(language))],
+            &[&reads.join(Label::ListComma.text(language))],
         );
     }
     if let Some(by) = &origin.outweighed_by {

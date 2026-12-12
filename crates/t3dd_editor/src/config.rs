@@ -618,8 +618,6 @@ struct Kept {
     /// What it says of the state of its value (a reload awaited, its module off, a limit) when
     /// the window has no note of its own for it, as the host last said it.
     state: Option<StateNote>,
-    /// Whether the module its value waits for may be reloaded, as last read.
-    reloadable: bool,
     note_act: Option<NoteAct>,
     note_line: ActionLine,
     /// The words of the value waiting a dry run was last asked for: asked again when they change.
@@ -1486,14 +1484,13 @@ impl Config {
         self.skipped = None;
         self.read_targets(session);
         for (index, row) in self.rows.iter_mut().enumerate() {
-            if self.focus == Some(Focus::Row(index)) {
+            // A line edited or in a gesture (a field typed, a rail or a box dragged) keeps what
+            // it shows: read once the gesture ends ([`Self::read_skipped`]).
+            if self.focus == Some(Focus::Row(index)) || in_gesture(&row.control) {
                 self.skipped = Some(index);
                 continue;
             }
-            // A line in a gesture (its rail dragged) keeps what the gesture shows: the host's
-            // value comes once it is let go.
-            let held = matches!(&row.control, Control::SliderField(pair, _) if pair.is_held());
-            if row.staged.is_none() && !held {
+            if row.staged.is_none() {
                 read_row(row, session);
             }
         }
@@ -1559,30 +1556,13 @@ impl Config {
             // host says of the state of the value.
             let note = settings.note(key);
             let state = settings.state_note(key);
-            // A module that may be reloaded, once its description is read: else no button.
-            let reloadable = match state {
-                Some(StateNote::Waiting {
-                    reload: settings_origin::Reload::Module,
-                    module,
-                    ..
-                }) => settings.module_reloadable(module) == Some(true),
-                _ => false,
-            };
-            if note == row.kept.note.as_ref()
-                && state == row.kept.state.as_ref()
-                && reloadable == row.kept.reloadable
-            {
+            if note == row.kept.note.as_ref() && state == row.kept.state.as_ref() {
                 continue;
             }
             row.kept.note = note.cloned();
             row.kept.state = state.cloned();
-            row.kept.reloadable = reloadable;
             let language = self.language;
-            let said = line_note(
-                row.kept.note.as_ref(),
-                (row.kept.state.as_ref(), reloadable),
-                language,
-            );
+            let said = line_note(row.kept.note.as_ref(), row.kept.state.as_ref(), language);
             let (words, act) = said.map_or((None, None), |(words, act)| (Some(words), act));
             row.said.set_note(words);
             row.kept.note_act = act;
@@ -1597,7 +1577,11 @@ impl Config {
         let Some(index) = self.skipped else {
             return;
         };
-        if self.focus == Some(Focus::Row(index)) {
+        let held = self
+            .rows
+            .get(index)
+            .is_some_and(|row| in_gesture(&row.control));
+        if self.focus == Some(Focus::Row(index)) || held {
             return;
         }
         self.skipped = None;
@@ -2093,14 +2077,14 @@ impl Config {
                     &[where_words(goes, language)],
                 );
             } else if let Some(reason) = build {
-                // The two sentences joined as the language joins them, written in place: the
-                // second follows the form's place for it, which is its end.
+                // The two sentences joined as the language joins them.
+                let mut why = String::new();
+                crate::labels::fill(&mut why, Label::BuildReason.text(language), &[reason]);
                 crate::labels::fill(
                     explains,
                     Label::Sentences.text(language),
-                    &[Label::SetFixedByBuild.text(language), ""],
+                    &[Label::SetFixedByBuild.text(language), &why],
                 );
-                crate::labels::fill(explains, Label::BuildReason.text(language), &[reason]);
             }
         }
     }
@@ -4299,6 +4283,18 @@ fn measured_field(row: &Row, look: &Look) -> i64 {
         .map_or(widths.field, |width| width - widths.slider.0 - look.gap)
 }
 
+/// Whether a gesture holds `control`: a rail or the box of a number dragged, a field typed. A
+/// value read meanwhile from the host waits for its end ([`Config::read_skipped`]).
+fn in_gesture(control: &Control) -> bool {
+    match control {
+        Control::Slider(slider, ..) => slider.is_dragging(),
+        Control::SliderField(pair, _) => pair.is_held(),
+        Control::Number(field, _) => field.is_pressed() || field.is_editing(),
+        Control::Text(field) => field.is_editing(),
+        _ => false,
+    }
+}
+
 /// Whether `control` is typed in: a field of text, of a number, the field of a slider and field.
 fn typed_control(control: &Control) -> bool {
     matches!(
@@ -4389,9 +4385,9 @@ fn set_disabled(control: &mut Control, disabled: bool) {
 }
 
 /// The slider and field of a setting of the engine between `min` and `max`, a whole number or
-/// not, in `unit`: its step and its decimals tirés de sa plage ([`rail_step`]); what is typed kept
-/// as typed, the engine checking its bounds; its steps, of the rail as of the field, counted from
-/// zero, the values a person reads (amendment 5 point 8).
+/// not, in `unit`: its step and its decimals drawn from its range ([`rail_step`]); what is typed
+/// kept as typed, the engine checking its bounds; its steps, of the rail as of the field, counted
+/// from zero, the values a person reads (amendment 5 point 8).
 fn engine_pair((min, max): (f64, f64), whole: bool, unit: &'static str) -> Control {
     let (step, decimals) = rail_step((min, max), whole);
     let spec = NumberSpec {
@@ -4527,15 +4523,11 @@ fn note_said(note: &LineNote, language: Language) -> Option<(NoteWords, Option<N
 /// said. Its words, those of its button, whether it warns, and what its button does.
 fn line_note(
     note: Option<&LineNote>,
-    (state, reloadable): (Option<&StateNote>, bool),
+    state: Option<&StateNote>,
     language: Language,
 ) -> Option<(NoteWords, Option<NoteAct>)> {
     note.and_then(|note| note_said(note, language)).or_else(|| {
         let (words, action, act) = state?.said(language);
-        // « Reload the module » only for a module its description says may be reloaded.
-        if act == Some(StateAct::ReloadModule) && !reloadable {
-            return Some(((words, "", false), None));
-        }
         Some(((words, action, false), act.map(NoteAct::State)))
     })
 }
@@ -7749,44 +7741,16 @@ mod tests {
             waiting: Box::from("8"),
             reload: settings_origin::Reload::Host,
             module: Box::from("editor"),
+            reloadable: false,
         };
-        let said = line_note(Some(&masked), (Some(&state), false), Language::English);
+        let said = line_note(Some(&masked), Some(&state), Language::English);
         let Some(((words, ..), _)) = said else {
             panic!("the state is said");
         };
         assert!(words.contains("4 now"), "{words}");
         let refused = LineNote::Refused(Box::from("no"));
-        let said = line_note(Some(&refused), (Some(&state), false), Language::English);
+        let said = line_note(Some(&refused), Some(&state), Language::English);
         assert!(said.is_some_and(|((words, ..), _)| !words.contains("4 now")));
-    }
-
-    /// « Reload the module » shows only for a module its description says may be reloaded; the
-    /// note says the reload awaited either way. Fault caught: a button that cannot be played.
-    #[test]
-    fn a_module_is_offered_its_reload_only_when_it_may_be_reloaded() {
-        let waits = StateNote::Waiting {
-            running: Box::from("4"),
-            waiting: Box::from("8"),
-            reload: settings_origin::Reload::Module,
-            module: Box::from("link"),
-        };
-        let said = |reloadable| line_note(None, (Some(&waits), reloadable), Language::English);
-        let Some(((words, action, _), act)) = said(true) else {
-            panic!("the reload is said");
-        };
-        assert!(words.contains("4 now"), "{words}");
-        assert_eq!(
-            (action, act),
-            (
-                "Reload the module",
-                Some(NoteAct::State(StateAct::ReloadModule))
-            )
-        );
-        let Some(((words, action, _), act)) = said(false) else {
-            panic!("the reload is said");
-        };
-        assert!(words.contains("4 now"), "{words}");
-        assert_eq!((action, act), ("", None));
     }
 
     /// The menu of a line of the engine copies its technical name, for a terminal (§3.5). Fault
@@ -7820,14 +7784,13 @@ mod tests {
     /// one step for every range, 0.01 on a range of 0.001 to 0.005 (no value between its ends).
     #[test]
     fn the_step_of_a_rail_follows_its_range() {
-        let step = |range, whole| rail_step(range, whole);
-        let (tiny, decimals) = step((0.001, 0.005), false);
+        let (tiny, decimals) = rail_step((0.001, 0.005), false);
         assert!((tiny - 0.000_05).abs() < 1e-12, "{tiny}");
         assert_eq!(decimals, 5);
-        assert_eq!(step((0.0, 1.0), false), (0.01, ENGINE_DECIMALS));
-        assert_eq!(step((0.0, 1000.0), false), (10.0, ENGINE_DECIMALS));
-        assert_eq!(step((0.0, 16.0), true), (1.0, 0));
-        assert_eq!(step((0.0, 5000.0), true), (50.0, 0));
+        assert_eq!(rail_step((0.0, 1.0), false), (0.01, ENGINE_DECIMALS));
+        assert_eq!(rail_step((0.0, 1000.0), false), (10.0, ENGINE_DECIMALS));
+        assert_eq!(rail_step((0.0, 16.0), true), (1.0, 0));
+        assert_eq!(rail_step((0.0, 5000.0), true), (50.0, 0));
     }
 
     /// A slider of the engine dragged keeps the value of the drag while the host's value moves;
@@ -7848,17 +7811,39 @@ mod tests {
         let (rail, _) =
             SliderField::parts(&look, control, measured_field(&config.rows[index], &look));
         let at = (rail.x as f32 + rail.w as f32 / 2.0, rail.centre().1 as f32);
-        let _ = config.event(Event::Down(at, Mods::default()), setup, &session);
         let value = |config: &Config| match &config.rows[index].control {
             Control::SliderField(pair, _) => pair.field.value(),
             other => panic!("a slider and its field: {other:?}"),
         };
+        // Where the thumb stands before the drag: where the drag ends, brought back.
+        let start = value(&config);
+        let Control::SliderField(_, spec) = &config.rows[index].control else {
+            return;
+        };
+        let share = (start - spec.min) / (spec.max - spec.min);
+        let reach = (rail.w - look.slider_thumb) as f64;
+        let back = (
+            (rail.x as f64 + look.slider_thumb as f64 / 2.0 + share * reach) as f32,
+            rail.centre().1 as f32,
+        );
+        let _ = config.event(Event::Down(at, Mods::default()), setup, &session);
         let dragged = value(&config);
+        assert_ne!(dragged, start, "the drag moved it");
         // Another writer moves it meanwhile: the drag keeps its value.
         assert_eq!(session.settings.set(turn, "0.5"), Ok(()));
         crate::test_kit::settle(&mut session, &mut on.link);
         assert!(config.follow(&session));
         assert_eq!(value(&config), dragged);
+        // Brought back and let go where it began: nothing waits, and the host's value is read at
+        // once.
+        let _ = config.event(Event::Move(back, Mods::default()), setup, &session);
+        let _ = config.event(Event::Up(back, Mods::default()), setup, &session);
+        assert!(config.rows[index].staged.is_none(), "nothing waits");
+        assert_eq!(
+            value(&config),
+            0.5,
+            "the host's value once the gesture ended"
+        );
         // A value waiting, shown again in a slider and its field.
         let mut pair = engine_pair((0.0, 1.0), false, "");
         show_value(&mut pair, &Value::Number(0.75));

@@ -1534,6 +1534,31 @@ fn a_slider_drags_and_lands_on_its_step() {
     );
 }
 
+/// A slider alone commits only a value that moved since its drag began: a click on its thumb, or a
+/// drag brought back where it began, commits nothing (no « Apply », no step of undo); a drag
+/// elsewhere commits. Fault caught: every release committed, even in place.
+#[test]
+fn a_slider_released_where_its_drag_began_commits_nothing() {
+    let look = crate::widgets::test_kit::look(1.0);
+    let spec = SliderSpec::new(0.0, 100.0, 1.0);
+    let rect = Rect::new(0, 0, 100 + look.slider_thumb, look.control);
+    let half = look.slider_thumb as f32 / 2.0;
+    let at = |value: f32| (half + value, 1.0);
+    let mut slider = Slider::default();
+    let _ = slider.event(Event::Down(at(40.0), NONE), rect, &look, &spec, 40.0);
+    let _ = slider.event(Event::Move(at(70.0), NONE), rect, &look, &spec, 40.0);
+    assert_eq!(
+        slider.event(Event::Up(at(40.0), NONE), rect, &look, &spec, 70.0),
+        Intent::Changed(40.0),
+        "brought back where it began"
+    );
+    let _ = slider.event(Event::Down(at(40.0), NONE), rect, &look, &spec, 40.0);
+    assert_eq!(
+        slider.event(Event::Up(at(60.0), NONE), rect, &look, &spec, 40.0),
+        Intent::Committed(60.0)
+    );
+}
+
 /// A slider no wider than its thumb has no way to travel: a press, a drag and a release keep
 /// the value it holds. Red if the travel is bounded to one pixel one way and to none the other
 /// (the value jumped to an end at the least drag).
@@ -1554,9 +1579,10 @@ fn a_slider_no_wider_than_its_thumb_keeps_its_value() {
             Intent::None,
             "{width}"
         );
+        // Let go where it began: the value shown, nothing committed.
         assert_eq!(
             slider.event(Event::Up((-500.0, 1.0), NONE), rect, &look, &spec, 40.0),
-            Intent::Committed(40.0),
+            Intent::Changed(40.0),
             "{width}"
         );
     }

@@ -1037,10 +1037,9 @@ pub(crate) enum Label {
     MenuMoveToAllProjects,
     MenuRemoveFromPlatform,
     MenuCopyName,
-    // The forms the words of a line are put together by: a word and a name, a list, two
-    // sentences, where a value was posed, the parts of a provenance.
+    // The forms the words of a line are put together by: a word and a name, two sentences,
+    // where a value was posed, the parts of a provenance.
     Named,
-    ListSeparator,
     Sentences,
     OriginWhere,
     OriginParts,
@@ -2372,7 +2371,6 @@ impl Label {
             L::MenuMoveToAllProjects => ["Mettre en global", "Put in Global", "In Global legen", "Poner en Global", "Global में रखें", "Taruh di Global", "Metti in Global", "Global に入れる", "Global에 넣기", "Pôr em Global", "Поместить в Global", "Global’e koy", "Đưa vào Global", "放入 Global", "ضعه في Global"],
             L::MenuCopyName => ["Copier le nom", "Copy the name", "Namen kopieren", "Copiar el nombre", "नाम कॉपी करें", "Salin nama", "Copia il nome", "名前をコピー", "이름 복사", "Copiar o nome", "Копировать имя", "Adı kopyala", "Sao chép tên", "复制名称", "نسخ الاسم"],
             L::Named => ["{} {}", "{} {}", "{} {}", "{} {}", "{} {}", "{} {}", "{} {}", "{} {}", "{} {}", "{} {}", "{} {}", "{} {}", "{} {}", "{} {}", "{} {}"],
-            L::ListSeparator => [", ", ", ", ", ", ", ", ", ", ", ", ", ", "、", ", ", ", ", ", ", ", ", ", ", "、", "، "],
             L::Sentences => ["{} {}", "{} {}", "{} {}", "{} {}", "{} {}", "{} {}", "{} {}", "{}{}", "{} {}", "{} {}", "{} {}", "{} {}", "{} {}", "{}{}", "{} {}"],
             L::OriginWhere => [" ({})", " ({})", " ({})", " ({})", " ({})", " ({})", " ({})", "（{}）", " ({})", " ({})", " ({})", " ({})", " ({})", "（{}）", " ({})"],
             L::OriginParts => [" · ", " · ", " · ", " · ", " · ", " · ", " · ", " · ", " · ", " · ", " · ", " · ", " · ", " · ", " · "],

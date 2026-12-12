@@ -66,14 +66,6 @@ impl SliderSpec {
         on_step(value, self.step, self.base()).clamp(self.min.min(self.max), self.max.max(self.min))
     }
 
-    /// The value `steps` steps from `now`: from a value on a step as it is shown (its decimals:
-    /// 0.7000000001 shown « 0.700 » is on 0.7), that many steps further; from a value between two
-    /// (typed), the step next to it that way counts as the first, as the web steps a value that
-    /// is on no step. Its rounding error is taken away by [`Self::within`].
-    fn step_from(&self, now: f64, steps: f64) -> f64 {
-        step_from(now, (self.step, self.base(), self.shown), steps)
-    }
-
     /// How far along `value` is, 0 to 1.
     fn share(&self, value: f64) -> f64 {
         let span = self.max - self.min;
@@ -88,8 +80,9 @@ impl SliderSpec {
 /// The state of a slider, kept by the caller with its value.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Slider {
-    /// Whether the thumb is dragged.
-    dragging: bool,
+    /// While the thumb is dragged, the value at the start of the drag: a drag let go where it
+    /// began commits nothing.
+    began: Option<f64>,
     /// Whether it cannot be played.
     pub disabled: bool,
 }
@@ -98,6 +91,11 @@ impl Slider {
     /// What the pointer looks like over it.
     pub fn cursor(&self) -> Cursor {
         Cursor::hand(self.disabled)
+    }
+
+    /// Whether its thumb is dragged: a gesture holds it.
+    pub fn is_dragging(&self) -> bool {
+        self.began.is_some()
     }
 
     /// How far the center of the thumb travels on the slider at `rect`, in pixels: never below
@@ -135,23 +133,26 @@ impl Slider {
         now: f64,
     ) -> Option<(f64, bool)> {
         if self.disabled {
-            self.dragging = false;
+            self.began = None;
             return None;
         }
+        // The end of a drag: final only when the value moved since it began (a click on the
+        // thumb, or a drag brought back, commits nothing: no « Apply », no step of undo).
+        let ended = |began: f64, last: f64| Some((last, last != began));
         match event {
             Event::Down(point, _) if rect.contains(point) => {
-                self.dragging = true;
+                self.began.get_or_insert(now);
                 Some((Self::value_at(look, rect, spec, (point.0, now)), false))
             }
-            Event::Move(point, _) if self.dragging => {
+            Event::Move(point, _) if self.began.is_some() => {
                 let moved = Self::value_at(look, rect, spec, (point.0, now));
                 (moved != now).then_some((moved, false))
             }
-            Event::Up(point, _) | Event::Down(point, _) if self.dragging => {
-                self.dragging = false;
-                Some((Self::value_at(look, rect, spec, (point.0, now)), true))
+            Event::Up(point, _) | Event::Down(point, _) => {
+                let began = self.began.take()?;
+                ended(began, Self::value_at(look, rect, spec, (point.0, now)))
             }
-            Event::FocusLost if std::mem::take(&mut self.dragging) => Some((now, true)),
+            Event::FocusLost => ended(self.began.take()?, now),
             Event::Key(key @ (Key::Left | Key::Right | Key::Up | Key::Down), mods) => {
                 let factor = if mods.shift { look.shift_factor } else { 1.0 };
                 let sign = if matches!(key, Key::Right | Key::Up) {
@@ -162,7 +163,7 @@ impl Slider {
                 // At its end, a key moves nothing: no step of undo. On a step, to the next step
                 // that way (from a value typed between two, the nearest that way).
                 let moved = spec.within(if spec.step > 0.0 {
-                    spec.step_from(now, sign * factor)
+                    step_from(now, (spec.step, spec.base(), spec.shown), sign * factor)
                 } else {
                     now + sign * factor * (spec.max - spec.min) / look.slider_keyboard_steps
                 });
@@ -247,9 +248,6 @@ pub struct SliderField {
     slider: Slider,
     /// The field, which holds the value.
     pub field: NumberField,
-    /// The value when the drag of the rail began, while it lasts: a drag let go where it began
-    /// commits nothing.
-    began: Option<f64>,
 }
 
 impl SliderField {
@@ -258,7 +256,6 @@ impl SliderField {
         Self {
             slider: Slider::default(),
             field: NumberField::new(value),
-            began: None,
         }
     }
 
@@ -301,30 +298,24 @@ impl SliderField {
     ) -> Intent {
         let (rail, room) = Self::parts(look, rect, field);
         if !self.field.is_editing() {
+            // The rail and the field commit a value only when it moved: each its own rule.
             let slider = SliderSpec::of_number(spec);
-            let before = self.field.value();
-            match self.slider.event(event, rail, look, &slider, before) {
+            match self
+                .slider
+                .event(event, rail, look, &slider, self.field.value())
+            {
                 Intent::None => {}
-                Intent::Changed(now) => {
-                    self.began.get_or_insert(before);
-                    self.field.set(now);
-                    return Intent::Changed(now);
+                intent => {
+                    if let Intent::Changed(now) | Intent::Committed(now) = intent {
+                        self.field.set(now);
+                    }
+                    return intent;
                 }
-                // Let go where the gesture began (a click on the thumb): nothing to commit.
-                Intent::Committed(now) => {
-                    let began = self.began.take().unwrap_or(before);
-                    self.field.set(now);
-                    return if now == began {
-                        Intent::None
-                    } else {
-                        Intent::Committed(now)
-                    };
-                }
-                intent => return intent,
             }
         }
         match self.field.event(event, room, spec, look, text) {
-            // A field left as it was (a click in it, then away): nothing to commit.
+            // A field left as it was (a click in it, then away) ends its edit by `Committed`
+            // with `changed()` false, the contract of the field: the pair commits nothing then.
             Intent::Committed(_) if !self.field.changed() => Intent::None,
             intent => intent,
         }
@@ -333,7 +324,7 @@ impl SliderField {
     /// Whether a gesture holds it: its rail dragged, its field typed. The value its caller reads
     /// meanwhile from elsewhere is not to be put in it.
     pub fn is_held(&self) -> bool {
-        self.began.is_some() || self.field.is_editing()
+        self.slider.is_dragging() || self.field.is_editing()
     }
 
     /// Draws the pair at `rect`, its field `field` wide.

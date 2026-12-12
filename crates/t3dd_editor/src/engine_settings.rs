@@ -2128,18 +2128,30 @@ impl EngineSettings {
             }
             Asked::Module(key, act) => self.switched(key, act, envelope),
             Asked::Describe(key) => {
-                let module = self.line(key).map(|line| line.declared.module.clone());
                 let reloadable = envelope
                     .result_as::<t3dd_module::commands::ModuleDescription>()
                     .map(|description| description.reloadable);
-                if let Some(module) = module
-                    && let Some(known) = self
-                        .reloadable
-                        .iter_mut()
-                        .find(|(known, _)| *known == module)
+                // Not described (refused): no button, said as not reloadable.
+                let reloadable = reloadable.unwrap_or(false);
+                let Some(module) = self.line(key).map(|line| line.declared.module.clone()) else {
+                    return;
+                };
+                if let Some(known) = self
+                    .reloadable
+                    .iter_mut()
+                    .find(|(known, _)| *known == module)
                 {
-                    // Not described (refused): no button, said as not reloadable.
-                    known.1 = Some(reloadable.unwrap_or(false));
+                    known.1 = Some(reloadable);
+                }
+                // Every line that waits for this module says it now: an answer of a module is
+                // rare, one pass over the lines.
+                let mut moved = false;
+                for line in &mut self.lines {
+                    if let Some(note) = &mut line.live.note {
+                        moved |= note.reloadable(&module, reloadable);
+                    }
+                }
+                if moved {
                     self.version += 1;
                 }
             }
@@ -2391,20 +2403,25 @@ impl EngineSettings {
         else {
             return;
         };
-        if self.reloadable.iter().any(|(known, _)| known == module) {
-            return;
+        match self.reloadable.iter().find(|(known, _)| known == module) {
+            // Described already: its note says it now.
+            Some((_, Some(reloadable))) => {
+                let (module, reloadable) = (module.clone(), *reloadable);
+                if let Some(line) = self.lines.get_mut(key.index())
+                    && let Some(note) = &mut line.live.note
+                    && note.reloadable(&module, reloadable)
+                {
+                    self.version += 1;
+                }
+            }
+            // Asked, not answered yet: its answer tells every line.
+            Some((_, None)) => {}
+            None => {
+                let args = serde_json::json!({ "name": &**module }).to_string();
+                self.reloadable.push((module.clone(), None));
+                self.call("module.describe", args, Asked::Describe(key));
+            }
         }
-        let args = serde_json::json!({ "name": &**module }).to_string();
-        self.reloadable.push((module.clone(), None));
-        self.call("module.describe", args, Asked::Describe(key));
-    }
-
-    /// Whether the module `module` may be reloaded, once its description is read.
-    pub(crate) fn module_reloadable(&self, module: &str) -> Option<bool> {
-        self.reloadable
-            .iter()
-            .find(|(known, _)| **known == *module)
-            .and_then(|(_, reloadable)| *reloadable)
     }
 
     /// Asks the values that wait for a reload (`setting.pending.list`): once a page of values that
@@ -4651,6 +4668,56 @@ mod tests {
         settings.switched(key, StateAct::TurnOn, &refused);
         assert!(matches!(settings.note(key), Some(LineNote::Refused(_))));
         assert!(settings.take_refused().any(|(name, _)| *name == *VERSIONED));
+    }
+
+    /// The note of a value that waits for its module offers « Reload the module » only once the
+    /// description of the module says it may be reloaded, decided as the note is made; a module
+    /// refused its description offers none. Fault caught: a button that cannot be played.
+    #[test]
+    fn a_module_is_offered_its_reload_only_when_it_may_be_reloaded() {
+        let (_turn, mut settings, mut link, key) = versioned_line();
+        let module = settings
+            .line(key)
+            .map(|line| line.declared.module.clone())
+            .unwrap_or_default();
+        let waits = |reloadable| StateNote::Waiting {
+            running: Box::from("4"),
+            waiting: Box::from("8"),
+            reload: crate::settings_origin::Reload::Module,
+            module: module.clone(),
+            reloadable,
+        };
+        let action = |settings: &EngineSettings| {
+            settings
+                .state_note(key)
+                .map(|note| note.said(crate::labels::Language::English).1)
+        };
+        if let Some(line) = settings.lines.get_mut(key.index()) {
+            line.live.note = Some(waits(false));
+        }
+        // Not described yet: asked, no button.
+        settings.describe_for(key);
+        assert_eq!(action(&settings), Some(""));
+        assert!(
+            settings
+                .outbox
+                .iter()
+                .any(|(name, ..)| *name == "module.describe")
+        );
+        // Described reloadable: the note says it at once.
+        if let Some(known) = settings
+            .reloadable
+            .iter_mut()
+            .find(|(known, _)| *known == module)
+        {
+            known.1 = Some(true);
+        }
+        settings.describe_for(key);
+        assert_eq!(action(&settings), Some("Reload the module"));
+        // A description refused: no button.
+        let refused = answered(&mut link, "setting.get", r#"{"names":["no.such.setting"]}"#);
+        settings.answer(Asked::Describe(key), &refused);
+        assert_eq!(action(&settings), Some(""));
     }
 
     /// The provenance of a line is asked once: not again while its question is in flight, nor
