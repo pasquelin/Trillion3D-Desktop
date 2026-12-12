@@ -1667,8 +1667,6 @@ impl Registry {
             self.continue_as_job(envelope, decl);
             return;
         }
-        // Over here: a place taken for a job it did not start goes back.
-        self.free_reserved(spawned);
         envelope.result = Some(result);
         match ending_start {
             Some(crate::jobs::EndingStart::Answered(outcome, result)) => {
