@@ -160,11 +160,14 @@ scroll the tree, choose a folder, sort the files, the full screen, the swarm, th
 key, a button, a row of a menu or a gesture of the mouse calls it by its name
 (`session::Host::call`); it is applied at the boundary of the next image on the session
 (`session::Session`, which the registry reads as the world of its track); its answer is written in
-the log. Not every gesture is a command yet: what only changes the editor's own layout (fold a
-section, drag an edge, detach a panel, open or close a document, type a search before it is kept…)
-changes it directly; and a gesture left half done when a world starts to be made (a value dragged, a
-handle pulled, a colour picked) is put back on the world without a command (until a later step
-makes a gesture a transaction the engine cancels). Only the window plays the commands: no terminal, MCP nor UTCP opens the
+the log. Every gesture that changes what the editor keeps is a command: what it keeps (the documents
+open, the layout and its sizes, the sections folded, the lists, the fields of example, how far each
+panel is scrolled, what the window of settings shows…) is written by the commands alone, and the
+self-test fails when it changes with no command. A gesture shows its result at once and its command
+keeps it at the next image (a handle or a scroll bar dragged sends one call an image). The one
+exception: a gesture left half done when a world starts to be made (a value dragged, a handle
+pulled, a colour picked) is put back on the world without a command (until a later step makes a
+gesture a transaction the engine cancels). Only the window plays the commands: no terminal, MCP nor UTCP opens the
 registry yet (both come in a later step of the editor).
 
 | Command | Plays |
@@ -188,7 +191,16 @@ registry yet (both come in a later step of the editor).
 | `editor.camera_target.set_chosen` | F, in the tree or in the view, Fenêtre › « Cadrer la sélection »: the camera frames the entity chosen (with none chosen, or another document in front, F does nothing, as Delete) |
 | `editor.tool.set` | the tools of the column, V and G |
 | `editor.panel.set` | the rails, the status bar, the close of a panel, the menu Fenêtre |
-| `editor.scroll.move`, `editor.folder.set`, `editor.sort.set` | the wheel over the tree, a row of the files, their order |
+| `editor.scroll.move` | the wheel or the scroll bar of a panel: the tree of the scene (without `panel`), the palette, the properties, the game setup, the quality, the list and the column of folders of the file browser (`panel` past the panels) |
+| `editor.folder.set`, `editor.sort.set` | a row of the files, their order |
+| `editor.document.open`, `.set_chosen`, `.close` | a recent document of the welcome (its card's button, a double click on its tile), Fichier › Documents récents; a tab chosen in the band or in the list of its overflow; the cross of a tab |
+| `editor.layout.size.set` | a handle between two zones dragged: the width of a column or the height of the low band in points, or the share of two halves |
+| `editor.fold.set` | the chevron of a section, the button of a head that folds or opens everything, the head of a category of the palette, the head of the recent documents of the welcome (`panel` past the panels) |
+| `editor.view_tool.set` | a line of a list of the bar over the view: the mode, the field of view, the steps of the grid, of the angle, of the scale |
+| `editor.files_view.set` | the grid or the list of the file browser, the side of its tiles |
+| `editor.collection.create` | the « + » of the collections in the column of folders |
+| `editor.field.set` | a list of a panel that carries no setting, a field of a file, the model of the generation, the category of the palette, the kind and the template of a library, a field of a form validated, the lock of an axis of the position |
+| `editor.settings.open` | Cmd+,, the gear of the header, Fichier › Réglages; with `page`, Aide › Raccourcis and `--settings`; a page chosen in its list and a search typed keep themselves by it; with `name`, the line of a setting: its page, scrolled to it, the focus on it |
 | `editor.scene_root.set` | the chevron of the root « Scène » of the tree, Right and Left on it |
 | `editor.folder_branch.set` | the chevrons of the collections and of the project in the column of folders of the file browser, Right and Left on them |
 | `editor.swarm.add`, `.remove`, `editor.world.pause`, `.resume` | `+`, `-`, P |
@@ -196,7 +208,13 @@ registry yet (both come in a later step of the editor).
 | `editor.app.close` | Quit of the menu of the system; Cmd+Q |
 
 The keys of a command are written once, in `src/command.rs`: the menus of the system, the tooltips
-and the page of the shortcuts read them there. A row the engine cannot play yet keeps its key for
+and the page of the shortcuts read them there; each row, key and button names its command by the
+constant the registry's macro makes, never by a text, and a test resolves every one of them by the
+registry. An action a key plays has a name, that of its command, and a variant where two play the
+same (`editor.camera.step:forward`, `editor.tool.set:move`): `editor.shortcut.set {"action":
+"editor.edit.undo", "slot": 0, "keys": "⌘U"}` gives it keys, and the file of the shortcuts
+(`shortcuts.txt`, version 2) writes the name; a file of the version before, which wrote a number,
+is still read. A row the engine cannot play yet keeps its key for
 itself (R pivot, S scale, L the space of the handles, M snapping, O, H with Option, the digits of
 the bookmarks): no other command plays it. Where a key goes follows the hand (the zone pressed
 last): Delete, F, H and Escape, which act on what is chosen in the scene, play from the view and
