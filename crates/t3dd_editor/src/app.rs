@@ -160,10 +160,25 @@ pub(crate) enum Wake {
     Menu(muda::MenuEvent),
     WorldMade,
     FoldersRead,
+    /// The folder of a project asked by `editor.project.open` was read.
+    ProjectRead,
     Presentation,
     /// The host of the engine answered, or a value of a set the editor follows moved.
     EngineHost,
 }
+
+/// The thread that reads the folder of a project asked, and where it answers: the folder and
+/// the project read, or why it is refused.
+type ProjectReading = (
+    std::thread::JoinHandle<()>,
+    std::sync::mpsc::Receiver<(String, Result<panels::Project, String>)>,
+);
+
+/// Fixed (structure): the name of the thread that reads the folder of a project asked.
+const PROJECT_READER: &str = "project-reader";
+
+/// Fixed (structure): the setting of the folder of the project the host of the engine starts on.
+const PROJECT_SETTING: &str = "editor.project.path";
 
 /// Runs the editor: reads the arguments of its command line, opens the window, runs its loop until
 /// it closes.
@@ -999,6 +1014,10 @@ struct Running {
     /// applies it, and the one not sent yet (one call an image, the last, as the camera's).
     sash_echo: Option<(Edge, f64)>,
     sash_to: Option<(Edge, f64)>,
+    /// The last ask of `editor.project.open` taken, and the thread that reads its folder off the
+    /// images, with where it answers, while it reads.
+    project_seen: u64,
+    project_reading: Option<ProjectReading>,
     /// What the essay of the calls log compares at each image of the self-test: what was kept and
     /// the count of the edits of the world at the image before; the calls applied since; whether
     /// a gesture given up was put back since (the one exception). The copy is made only while the
@@ -2238,6 +2257,7 @@ impl Running {
         // follow it.
         let moved_outside = std::mem::take(&mut self.moved_outside);
         let applied = self.apply_calls();
+        self.follow_project();
         self.follow_documents();
         self.follow_fields();
         self.follow_scrolls();
@@ -3107,6 +3127,74 @@ impl Running {
         };
         self.kept_before = Some(now);
         seen
+    }
+
+    /// The folder of a project `editor.project.open` asked, read off the images on a thread of its
+    /// own (one at a time; an ask meanwhile is read once it ended), which wakes the loop when it
+    /// answers ([`Self::take_project_read`]).
+    fn follow_project(&mut self) {
+        let kept = self.session.editor.kept();
+        if kept.project_asked == self.project_seen || self.project_reading.is_some() {
+            return;
+        }
+        self.project_seen = kept.project_asked;
+        let Some(folder) = kept.project.clone() else {
+            return;
+        };
+        let (answer, answered) = std::sync::mpsc::channel();
+        let proxy = self.proxy.clone();
+        let read = std::thread::Builder::new()
+            .name(PROJECT_READER.to_owned())
+            .spawn(move || {
+                let found = panels::project_found(std::path::Path::new(&folder));
+                if answer.send((folder, found)).is_ok() {
+                    let _ = proxy.send_event(Wake::ProjectRead);
+                }
+            });
+        match read {
+            Ok(thread) => self.project_reading = Some((thread, answered)),
+            Err(error) => {
+                let why = format!("{error}");
+                self.log_project_refused(&why);
+            }
+        }
+    }
+
+    /// What the thread that reads the folder of a project answered, if it did: the file browser
+    /// shows the project, and `editor.project.path` is written for it (the host starts on it at
+    /// the next opening, docs/design/editeur-reglages.md amendment 2 point 13); or the log says
+    /// why it is refused. The thread, ended, is joined.
+    fn take_project_read(&mut self) {
+        let Some((_, answered)) = self.project_reading.as_ref() else {
+            return;
+        };
+        let Ok((folder, found)) = answered.try_recv() else {
+            return;
+        };
+        if let Some((thread, _)) = self.project_reading.take() {
+            let _ = thread.join();
+        }
+        match found {
+            Ok(project) => {
+                self.project = project;
+                self.stale_panel(PanelId::Files);
+                self.call_setting(PROJECT_SETTING.to_owned(), Some(folder));
+            }
+            Err(why) => self.log_project_refused(&why),
+        }
+        self.woken = true;
+        // An ask that came while it read.
+        self.follow_project();
+    }
+
+    /// The log says the folder of a project could not be opened, and why.
+    fn log_project_refused(&mut self, why: &str) {
+        let language = self.language;
+        self.log.noted(
+            [Label::ProjectOpen.text(language), why, ""],
+            (LogLevel::Error, LogTopic::Project),
+        );
+        self.woken = true;
     }
 
     /// The band of the tabs and the welcome show the documents kept, after the commands of the
@@ -7720,6 +7808,8 @@ impl App {
             gesture_to: GestureMoves::default(),
             sash_echo: None,
             sash_to: None,
+            project_seen: 0,
+            project_reading: None,
             kept_before: None,
             calls_since: 0,
             given_back: false,
@@ -10654,6 +10744,10 @@ impl App {
             self.events.close();
             return;
         };
+        // The folder of a project being read: the reading ends, a moment, and is joined.
+        if let Some((thread, _)) = running.project_reading.take() {
+            let _ = thread.join();
+        }
         running.events.fact(format_args!("the editor closes"));
         // The layout and the shortcuts kept for the next session, where the person's preferences
         // lie.
@@ -11386,6 +11480,7 @@ impl ApplicationHandler<Wake> for App {
                 running.events.fact(format_args!("a world was made"));
             }
             // Only the window that reads them draws again: the main one has nothing new.
+            Wake::ProjectRead => running.take_project_read(),
             Wake::FoldersRead => {
                 for window in &mut running.windows {
                     window.take_read();

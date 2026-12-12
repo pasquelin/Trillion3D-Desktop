@@ -4293,6 +4293,13 @@ pub(crate) fn folders_in(path: &std::path::Path) -> Vec<String> {
     folders
 }
 
+/// The project at `path`, read off the images (`editor.project.open`): refused, with what the
+/// system says, when `path` is no folder that can be read.
+pub(crate) fn project_found(path: &std::path::Path) -> Result<Project, String> {
+    std::fs::read_dir(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(Project::read(path))
+}
+
 impl Project {
     /// The project at `path`: its folders (those deeper are read as they are walked to).
     pub(crate) fn read(path: &std::path::Path) -> Self {

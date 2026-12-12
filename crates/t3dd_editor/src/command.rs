@@ -384,6 +384,14 @@ pub struct SettingsOpenArgs {
     pub name: Option<String>,
 }
 
+/// The folder of a project, by its path.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.project_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProjectArgs {
+    pub folder: String,
+}
+
 /// A row of a list.
 #[t3dd_command::command_args]
 #[reflect(name = "editor.row_args", default)]
@@ -625,7 +633,10 @@ pub mod commands {
         SettingNameArgs, ShortcutArgs, ShowArgs, SlideArgs, SpeedArgs, SwitchArgs, TabArgs,
         UnbuiltField, UnbuiltList, WindowArgs, Writ, codes,
     };
-    use super::{FieldArgs, FilesViewArgs, NamedArgs, RankResult, SettingsOpenArgs, ViewToolArgs};
+    use super::{
+        FieldArgs, FilesViewArgs, NamedArgs, ProjectArgs, RankResult, SettingsOpenArgs,
+        ViewToolArgs,
+    };
     use crate::engine_settings::Refusal;
     use crate::history::Edit;
     use crate::session::{PanelId, PanelZone, Session, WindowKind};
@@ -2017,6 +2028,47 @@ pub mod commands {
             "the field {field} takes {value}",
             field = args.field,
             value = args.value
+        )))
+    }
+
+    /// The folder `args` names, its spaces at the ends left out: refused when none is named.
+    fn project_folder(args: &ProjectArgs) -> Result<&str, CommandError> {
+        let folder = args.folder.trim();
+        if folder.is_empty() {
+            return Err(refuse(
+                &codes::NO_NAME,
+                t3dd_base::message!("a folder of a project is named first"),
+            ));
+        }
+        Ok(folder)
+    }
+
+    /// Open the folder of a project.
+    ///
+    /// It is read off the images: the file browser shows it once read, and a folder that cannot
+    /// be read is refused in the log with what the system says. It comes first among the
+    /// projects opened, and `editor.project.path` is written for it, so that the host of the
+    /// engine starts on it at the next opening of the editor (it is not started again while the
+    /// editor runs yet).
+    #[command(name = "editor.project.open", effect = control,
+              example(args = r#"{"folder": "/Users/me/Games/Castle"}"#))]
+    pub(crate) fn project_open(
+        args: &ProjectArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let folder = project_folder(args)?.to_owned();
+        let kept = session(ctx)?.editor.kept_mut(writ());
+        kept.recent_projects.retain(|known| *known != folder);
+        kept.recent_projects.insert(0, folder.clone());
+        kept.project = Some(folder);
+        kept.project_asked = kept.project_asked.wrapping_add(1);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn project_open_plan(args: &ProjectArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let folder = project_folder(args)?;
+        Ok(plan_of(format!(
+            "the project at {folder} is read and opened"
         )))
     }
 
@@ -6348,6 +6400,48 @@ mod tests {
             };
             assert_eq!(*at, wanted, "the place {place}");
         }
+    }
+
+    /// A project is opened by its command (`editor.project.open`): it comes first among the
+    /// projects opened, once, and is asked to be read; a folder not named is refused
+    /// (`editor.no_name`), by the plan of a dry run too; a folder that is no project is refused
+    /// when it is read, off the images, with what the system says.
+    #[test]
+    fn a_project_is_opened_by_its_command_and_a_folder_that_is_no_project_is_refused() {
+        let (mut host, mut session) = opened();
+        let name = "editor.project.open";
+        let test_folder = crate::test_kit::TestFolder::new(None);
+        let folder = test_folder.project();
+        let json = format!(r#"{{"folder": "{}"}}"#, folder.display());
+        for _ in 0..2 {
+            assert_eq!(code_of((&mut host, &mut session), name, &json), None);
+        }
+        let kept = session.editor.kept();
+        let opened = folder.display().to_string();
+        assert_eq!(kept.project.as_deref(), Some(opened.as_str()));
+        assert_eq!(kept.project_asked, 2);
+        assert_eq!(kept.recent_projects, [opened], "once, the most recent");
+        let none = r#"{"folder": "  "}"#;
+        assert_eq!(
+            dry_code_of((&mut host, &mut session), name, none),
+            Some(codes::NO_NAME)
+        );
+        assert_eq!(
+            code_of((&mut host, &mut session), name, none),
+            Some(codes::NO_NAME)
+        );
+        assert_eq!(session.editor.kept().project_asked, 2, "nothing asked");
+        // Read off the images: a folder that can be read is a project; a file, or a folder
+        // that is not there, is refused with what the system says.
+        assert!(crate::panels::project_found(&folder).is_ok());
+        let file = folder.join("not-a-project.txt");
+        assert!(std::fs::write(&file, "a file").is_ok());
+        let refused = crate::panels::project_found(&file);
+        let Err(why) = refused else {
+            panic!("a file is no project");
+        };
+        assert!(why.starts_with(&file.display().to_string()), "{why}");
+        assert!(crate::panels::project_found(&folder.join("no-such-folder")).is_err());
     }
 
     /// The declaration of the command `name`.

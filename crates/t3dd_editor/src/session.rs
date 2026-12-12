@@ -415,6 +415,12 @@ pub(crate) struct Kept {
     pub(crate) collections: Vec<String>,
     /// The values of the fields of the panels that carry no setting of the engine.
     pub(crate) fields: crate::panels::FieldValues,
+    /// The folder of the project `editor.project.open` asked last, if one, how many times one
+    /// was asked (each read once, off the images), and the projects opened, the most recent
+    /// first.
+    pub(crate) project: Option<String>,
+    pub(crate) project_asked: u64,
+    pub(crate) recent_projects: Vec<String>,
     /// What the window of settings is asked to show: a page, a search, a line.
     pub(crate) settings_view: SettingsView,
     /// How far each place that scrolls ([`SCROLL_PLACES`]) is scrolled down, in lines of the
@@ -502,6 +508,9 @@ impl Editor {
                 fields: crate::panels::FieldValues::opening(),
                 scrolls: [0.0; SCROLL_PLACES],
                 settings_view: SettingsView::default(),
+                project: None,
+                project_asked: 0,
+                recent_projects: Vec::new(),
             },
             camera: Camera::start(),
             history: History::new(depth),
