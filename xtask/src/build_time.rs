@@ -1690,31 +1690,6 @@ mod tests {
         Ok(options)
     }
 
-    /// Fixed (structure): how long the build script of the fixture sleeps once the trial runs
-    /// it, far past the longest time of the trial: a measure that waited for it would wait this.
-    #[cfg(unix)]
-    const SLEEPER_SECONDS: u64 = 120;
-
-    /// Fixed (structure): the longest a test waits for the build script stopped with its trial
-    /// to be gone: only the bound of a defect. Shorter than the sleep of the script, so that a
-    /// script the stop missed is seen still running, before it would end of itself.
-    #[cfg(unix)]
-    const SLEEPER_END_WAIT: std::time::Duration =
-        std::time::Duration::from_secs(SLEEPER_SECONDS / 2);
-
-    /// Fixed (structure): the first longest time of the trial of the test of the stop, in
-    /// seconds: four times what a cold build of the fixture takes to start the build script of
-    /// `base`, measured on the machine of measure on 2026-12-12 (five builds, 455 to 504 ms, at
-    /// a load near 80, so at most that at rest): the cold trial reaches the script at the first
-    /// run on a machine at rest; the run again with a doubled limit is for a loaded one.
-    #[cfg(unix)]
-    const SLEEPER_FIRST_LIMIT_SECONDS: u64 = 2;
-
-    /// Fixed (structure): the longest time of the trial past which the test is not run again with
-    /// a longer one: only the bound of a defect, far below the sleep of the build script.
-    #[cfg(unix)]
-    const SLEEPER_LAST_LIMIT_SECONDS: u64 = 32;
-
     /// A trial past its longest time is stopped, gives no figure, and the measure does not
     /// wait for what it started: the build script it left sleeping is gone and never woke.
     ///
@@ -1728,14 +1703,13 @@ mod tests {
     /// the same as `await().atMost(…).until(…)` of Awaitility, github.com/awaitility/awaitility).
     /// An injected clock does not apply: the limit is a real timer on a real process tree.
     ///
-    /// A trial stopped before the script said its number, which a loaded machine can make
-    /// slower than the limit, proves nothing of what the measure waits for: the test runs again,
-    /// on a new fixture, with a limit twice as long, as the test of the builder does.
+    /// A trial stopped before the script said its number proves nothing of what the measure
+    /// waits for: the test runs again, on a new fixture, with a limit twice as long
+    /// (`test_support::with_doubling_limit`).
     #[cfg(unix)]
     #[test]
     fn a_trial_past_its_longest_time_is_stopped_and_gives_no_figure() -> Result<()> {
-        let mut limit = SLEEPER_FIRST_LIMIT_SECONDS;
-        loop {
+        test_support::with_doubling_limit(|limit| {
             let directory = fixture("timeout")?;
             // The build script of `base` returns at once the first time it runs, for the priming
             // build, then, run again by the cold trial, says its number and sleeps far past the
@@ -1753,9 +1727,10 @@ mod tests {
                      let part = std::path::Path::new({part:?});\n        \
                      let _ = std::fs::write(part, std::process::id().to_string());\n        \
                      let _ = std::fs::rename(part, {sleeping:?});\n        \
-                     std::thread::sleep(std::time::Duration::from_secs({SLEEPER_SECONDS}));\n        \
+                     std::thread::sleep(std::time::Duration::from_secs({}));\n        \
                      let _ = std::fs::write({woke:?}, \"\");\n    }} else {{\n        \
-                     let _ = std::fs::write(marker, \"\");\n    }}\n}}\n"
+                     let _ = std::fs::write(marker, \"\");\n    }}\n}}\n",
+                    test_support::LEFT_RUNNING_SECONDS
                 ),
             )?;
             test_support::commit(&directory)?;
@@ -1770,23 +1745,16 @@ mod tests {
             // Stopped, with what it started: the build script, if the trial reached it, is gone
             // without having woken; then its number, maybe another's already, is not stopped.
             let said = sleeping.exists();
-            if let Err(started) = sleeper.waits_gone(SLEEPER_END_WAIT) {
+            if let Err(started) = sleeper.waits_gone(test_support::LEFT_RUNNING_END_WAIT) {
                 panic!("the build script stopped with its trial ({started}) still runs");
             }
             assert!(
                 !woke.exists(),
                 "the build script stopped with its trial woke"
             );
-            if said {
-                return Ok(());
-            }
             // Stopped before the script said its number: too slow a machine for this limit.
-            assert!(
-                limit < SLEEPER_LAST_LIMIT_SECONDS,
-                "the build script did not start sleeping within {limit} s"
-            );
-            limit *= 2;
-        }
+            Ok(said.then_some(()))
+        })
     }
 
     /// A member of an in-memory workspace under `/w`, built as a library, depending on the

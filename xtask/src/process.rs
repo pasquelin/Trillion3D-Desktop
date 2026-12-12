@@ -855,21 +855,15 @@ mod tests {
         }
     }
 
-    /// Fixed (structure): the longest a test of the reading waits for what it waits for: only
+    /// Fixed (test): the longest a test of the reading waits for what it waits for: only
     /// the bound of a defect, far below the sleep of the program a command leaves running, so
     /// that a defect fails the test long before that program ends.
     #[cfg(unix)]
     const DEFECT_WAIT: Duration = Duration::from_secs(30);
 
-    /// Fixed (structure): how long a test waits between two looks at the flag of the mark.
+    /// Fixed (test): how long a test waits between two looks at the flag of the mark.
     #[cfg(unix)]
     const FLAG_LOOK_EVERY: Duration = Duration::from_millis(1);
-
-    /// Fixed (structure): how long the program a command of the tests leaves running sleeps, past
-    /// every bound of the tests: still running, it holds the stream; stopped by the test at its
-    /// end, however it ends.
-    #[cfg(unix)]
-    const LEFT_RUNNING_SECONDS: u64 = 120;
 
     /// A command of the tests that writes `text` on its error stream, then leaves running a
     /// program that holds it, whose number goes to `left_running`.
@@ -879,7 +873,8 @@ mod tests {
         command
             .arg("-c")
             .arg(format!(
-                "printf '{text}' >&2; sleep {LEFT_RUNNING_SECONDS} & echo $! > \"$1\""
+                "printf '{text}' >&2; sleep {} & echo $! > \"$1\"",
+                crate::test_support::LEFT_RUNNING_SECONDS
             ))
             .arg("writes")
             .arg(left_running);
@@ -955,7 +950,7 @@ mod tests {
         }
     }
 
-    /// Fixed (structure): the bound of the mark in the test of a mark that does not come: a few
+    /// Fixed (test): the bound of the mark in the test of a mark that does not come: a few
     /// seconds, far below the bound of the run, so that the reading ends by it.
     #[cfg(unix)]
     const MISSED_MARK_WAIT: Duration = Duration::from_secs(2);

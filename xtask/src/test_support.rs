@@ -132,7 +132,54 @@ pub fn executable_script(folder: &TemporaryDirectory, name: &str, body: &str) ->
     Ok(script)
 }
 
-/// Fixed (structure): how long a test waits between two looks at a process it waits for. Short, so
+/// Fixed (test): how long a program a test leaves running sleeps, in seconds: past every bound of
+/// the tests (`LAST_LIMIT_SECONDS` and `LEFT_RUNNING_END_WAIT` together, and the bound of a run
+/// in `within`), so that still running it is one a stop missed or one that holds a stream, never
+/// one that ended of itself. Stopped by its guard when the test ends, however it ends.
+#[cfg(unix)]
+pub const LEFT_RUNNING_SECONDS: u64 = 120;
+
+/// Fixed (test): the longest a test waits for a program it left running, then stopped, to be
+/// gone: only the bound of a defect, shorter than the sleep of that program, so that one the stop
+/// missed is seen still running before it would end of itself.
+#[cfg(unix)]
+pub const LEFT_RUNNING_END_WAIT: std::time::Duration =
+    std::time::Duration::from_secs(LEFT_RUNNING_SECONDS / 2);
+
+/// Fixed (test): the first limit of a test run again with a doubled limit, in seconds: enough, on
+/// a machine at rest, for a stand-in build to say its group and start its child, and four times
+/// what a cold build of the fixture of the measures takes to start the build script of `base`
+/// (measured on the machine of measure on 2026-12-12: five builds, 455 to 504 ms, at a load near
+/// 80, so at most that at rest). The test passes at its first run on a machine at rest.
+#[cfg(unix)]
+pub const FIRST_LIMIT_SECONDS: u64 = 2;
+
+/// Fixed (test): the limit past which a test is not run again with a doubled one: only the bound
+/// of a defect, far above what a loaded machine needs, below the sleep of a program left running.
+#[cfg(unix)]
+pub const LAST_LIMIT_SECONDS: u64 = 32;
+
+/// Runs `attempt` with a limit in seconds, from `FIRST_LIMIT_SECONDS`, twice as long each time it
+/// gives `None` (a run stopped by its limit before it showed what the test proves, which a loaded
+/// machine can make slower than the limit), up to `LAST_LIMIT_SECONDS`: what the first attempt
+/// that proves something gives. A test of a limit grows its limit rather than fails on a slow
+/// machine; past the last one, it fails.
+#[cfg(unix)]
+pub fn with_doubling_limit<T>(mut attempt: impl FnMut(u64) -> Result<Option<T>>) -> Result<T> {
+    let mut limit = FIRST_LIMIT_SECONDS;
+    loop {
+        if let Some(proved) = attempt(limit)? {
+            return Ok(proved);
+        }
+        assert!(
+            limit < LAST_LIMIT_SECONDS,
+            "what the test proves did not show within a limit of {limit} s"
+        );
+        limit *= 2;
+    }
+}
+
+/// Fixed (test): how long a test waits between two looks at a process it waits for. Short, so
 /// that a wait ends soon after its condition holds; the wait is bounded by its own longest time.
 #[cfg(unix)]
 const PROCESS_LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(50);

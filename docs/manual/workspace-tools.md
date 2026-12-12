@@ -744,8 +744,8 @@ What a run does, in order:
    once it was seen ended, the tool writes a mark on the stream and reads it up to the mark, so
    that everything the bench wrote before its end is given, however loaded the machine (a mark
    that does not come within `dev.bench.end_mark_wait_ms` is given up, with a warning that the
-   last lines of the bench may be missing); past the mark, the stream is still read for at most
-   `dev.bench.read_after_end_ms`, then the run
+   last lines of the bench may be missing, and `result.mark_missed` is then true); past the
+   mark, the stream is still read for at most `dev.bench.read_after_end_ms`, then the run
    answers, so that a program the bench left running, which holds the stream, never holds the
    run. A refusal and a usage error are said by what the bench said of itself last, from
    its last line `<name>: …` to the end of its output, over several lines when it writes several

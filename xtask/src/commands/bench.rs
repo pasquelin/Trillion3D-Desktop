@@ -207,6 +207,10 @@ pub struct BenchRunResult {
     /// otherwise absolute, its personal paths hidden, quoted); empty when no line names one.
     #[reflect(untrusted)]
     pub result: String,
+    /// Whether the end of what the bench wrote was not seen within
+    /// `dev.bench.end_mark_wait_ms`: its last lines may be missing, which the progress stream
+    /// says too.
+    pub mark_missed: bool,
 }
 
 /// The command of the projects of `bench/`.
@@ -343,6 +347,7 @@ pub mod commands {
         Ok(BenchRunResult {
             command: ran.line,
             result: ran.result.unwrap_or_default(),
+            mark_missed: ran.mark_missed,
         })
     }
 

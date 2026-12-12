@@ -691,28 +691,6 @@ mod tests {
         Ok(run(&builder))
     }
 
-    /// Fixed (structure): the first longest time of the stand-in build of the test of the stop,
-    /// in seconds: enough, on a machine at rest, for it to say its group and start its child.
-    #[cfg(unix)]
-    const STAND_IN_FIRST_LIMIT_SECONDS: u64 = 2;
-
-    /// Fixed (structure): the longest time past which the stand-in build is not run again with a
-    /// longer one: only the bound of a defect, far above what a loaded machine needs.
-    #[cfg(unix)]
-    const STAND_IN_LAST_LIMIT_SECONDS: u64 = 32;
-
-    /// Fixed (structure): how long the child of the stand-in build sleeps, past the last limit
-    /// and the wait for its end together: still running, it would be a child the stop missed,
-    /// never one that ended of itself. Stopped by the test when it ends, however it ends.
-    #[cfg(unix)]
-    const STAND_IN_CHILD_SECONDS: u64 = 120;
-
-    /// Fixed (structure): the longest a test waits for the child of the stopped stand-in to be
-    /// gone: only the bound of a defect, so that a defect fails the test before the child would
-    /// end of itself.
-    #[cfg(unix)]
-    const STOPPED_CHILD_WAIT: Duration = Duration::from_secs(60);
-
     /// A build that starts a process of its own and outlives its limit, run as the measure
     /// runs a timed build: it stays in the group of the tool (Ctrl-C reaches it), and stopping
     /// it at the limit stops what it started.
@@ -720,14 +698,12 @@ mod tests {
     /// Robust under load, by conditions rather than durations (M. Fowler, « Eradicating
     /// Non-Determinism in Tests », martinfowler.com/articles/nonDeterminism.html): the child is
     /// waited for until it is gone, with a bound far above any passing wait; and a stand-in
-    /// stopped before it said its group and its child, which a loaded machine can make slower
-    /// than the limit, proves nothing: it is run again with a limit twice as long, the way a
-    /// test of a deadline grows its deadline rather than fails on a slow machine.
+    /// stopped before it said its group and its child proves nothing: it is run again with a
+    /// limit twice as long (`test_support::with_doubling_limit`).
     #[test]
     #[cfg(unix)]
     fn a_build_past_its_limit_is_stopped_with_what_it_started() -> Result<()> {
-        let mut limit = STAND_IN_FIRST_LIMIT_SECONDS;
-        loop {
+        test_support::with_doubling_limit(|limit| {
             let directory = TemporaryDirectory::create("stop-tree")?;
             let group_file = directory.path().join("group");
             let child_file = directory.path().join("child");
@@ -743,8 +719,8 @@ mod tests {
                     .arg("-c")
                     .arg(format!(
                         "ps -o pgid= -p $$ > \"$1.part\"; mv \"$1.part\" \"$1\"; \
-                         sleep {STAND_IN_CHILD_SECONDS} & echo $! > \"$2.part\"; \
-                         mv \"$2.part\" \"$2\"; wait"
+                         sleep {} & echo $! > \"$2.part\"; mv \"$2.part\" \"$2\"; wait",
+                        test_support::LEFT_RUNNING_SECONDS
                     ))
                     .arg("stand-in")
                     .arg(&group_file)
@@ -756,31 +732,21 @@ mod tests {
                 matches!(outcome, Err(Error::TrialTimedOut { .. })),
                 "{outcome:?}"
             );
-            let Ok(grandchild) = fs::read_to_string(&child_file) else {
-                // Stopped before it said its child: too slow a machine for this limit. A child it
-                // started, stopped with it, is waited for until gone; then its number, maybe
-                // another's already, is not stopped.
-                if let Err(started) = child.waits_gone(STOPPED_CHILD_WAIT) {
-                    panic!("the child of the stand-in ({started}) still runs");
-                }
-                assert!(
-                    limit < STAND_IN_LAST_LIMIT_SECONDS,
-                    "the stand-in did not say its child within {limit} s"
-                );
-                limit *= 2;
-                continue;
-            };
+            let said = child_file.exists();
+            // A child it started, stopped with it, is gone; then its number, maybe another's
+            // already, is not stopped.
+            if let Err(still) = child.waits_gone(test_support::LEFT_RUNNING_END_WAIT) {
+                panic!("the child of the stand-in ({still}) still runs");
+            }
+            if !said {
+                // Stopped before it said its child: too slow a machine for this limit.
+                return Ok(None);
+            }
             // In the group of the tool: Ctrl-C, sent to the group, reaches it.
             let group = fs::read_to_string(&group_file).map_err(Error::io("read", &group_file))?;
             assert_eq!(Some(group.trim().to_owned()), group_of(std::process::id()));
-            let grandchild = grandchild.trim();
-            assert!(!grandchild.is_empty(), "the stand-in said its child");
-            // Gone, then disarmed: its number may already be another process's.
-            if let Err(still) = child.waits_gone(STOPPED_CHILD_WAIT) {
-                panic!("the child of the stand-in ({still}) still runs");
-            }
-            return Ok(());
-        }
+            Ok(Some(()))
+        })
     }
 
     /// The measured command, written to be run again: a path under the system's temporary

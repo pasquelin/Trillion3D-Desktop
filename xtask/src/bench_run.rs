@@ -481,6 +481,9 @@ pub struct Ran {
     /// The file of the result, as the last line of the bench names it
     /// (`bench_runner::RESULT_HEAD`); `None` when no line names one.
     pub result: Option<String>,
+    /// Whether the mark of the end of the bench did not come within
+    /// `dev.bench.end_mark_wait_ms`: its last lines may be missing.
+    pub mark_missed: bool,
 }
 
 /// Runs the bench `asked` from the folder of the call `start`, in the repository whose root is
@@ -535,6 +538,7 @@ pub fn run(
     Ok(Ran {
         line,
         result: said.result,
+        mark_missed,
     })
 }
 
@@ -1153,17 +1157,12 @@ mod shell_tests {
         Ok(())
     }
 
-    /// Fixed (structure): how long the program the bench of the test leaves running sleeps, past
-    /// the bound of the run: still running when the run answers, it proves the run did not wait
-    /// for the end of its stream. Stopped by the test when it ends.
-    const LEFT_RUNNING_SECONDS: u32 = 120;
-
-    /// Fixed (structure): the longest the run of the test is waited for: only the bound of a
+    /// Fixed (test): the longest the run of the test is waited for: only the bound of a
     /// defect, below the sleep of the program left running, so that a run that waits for that
     /// program fails at once past it, not once the program ends.
     const RUN_DEFECT_WAIT: Duration = Duration::from_secs(60);
 
-    /// Fixed (structure): the bound of the mark in the test of a program left running: a few
+    /// Fixed (test): the bound of the mark in the test of a program left running: a few
     /// seconds, far below the bound of the run, so that a mark missed ends the run before that
     /// bound rather than holding it there. The test does not check the mark, which a loaded
     /// machine may make it miss.
@@ -1190,7 +1189,8 @@ mod shell_tests {
             "cargo",
             &["tiny: measured"],
             &format!(
-                "sleep {LEFT_RUNNING_SECONDS} &\necho $! > '{}'\nexit 0",
+                "sleep {} &\necho $! > '{}'\nexit 0",
+                crate::test_support::LEFT_RUNNING_SECONDS,
                 number.display()
             ),
         )?;
@@ -1211,6 +1211,44 @@ mod shell_tests {
             "the run waited for the end of the program its bench left running"
         );
         assert_eq!(events.last(), Some(&RunEvent::Ended(Ending::Exited(0))));
+        Ok(())
+    }
+
+    /// Fixed (test): a bound of the mark no reading keeps: the reading checks it before it waits
+    /// for anything, so the mark is always missed, whatever the load.
+    const MARK_NEVER_WAITED: Duration = Duration::from_nanos(1);
+
+    /// A mark of the end missed is said: by the field of the result, and by a warning on the
+    /// progress stream that names the setting. Missed always, by a bound the reading passes
+    /// before it waits; whether the lines of the bench still come is not checked, the reading
+    /// past the mark being bounded by the grace.
+    #[test]
+    fn a_missed_mark_is_said_in_the_result_and_the_progress() -> Result<()> {
+        let root = repository()?;
+        let tools = TemporaryDirectory::create("bench-run-tools")?;
+        let cargo = fake_cargo(&tools, "cargo", &["tiny: measured"], "exit 0")?;
+        let asked = Asked {
+            end: EndOfReading {
+                mark_wait: MARK_NEVER_WAITED,
+                ..super::tests::END
+            },
+            ..asked(&root, &MachineGiven::default(), true)?
+        };
+        let mut progress = Vec::new();
+        let ran = run(
+            &asked,
+            root.path(),
+            root.path(),
+            &crate::test_support::surroundings(&tools, &cargo, |_| false),
+            &mut progress,
+            &mut |_| {},
+        )?;
+        assert!(ran.mark_missed);
+        let said = String::from_utf8_lossy(&progress);
+        assert!(
+            said.contains("warning: ") && said.contains("dev.bench.end_mark_wait_ms"),
+            "{said}"
+        );
         Ok(())
     }
 
