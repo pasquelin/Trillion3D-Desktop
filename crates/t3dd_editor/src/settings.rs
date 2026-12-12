@@ -96,6 +96,20 @@ pub(crate) struct EditorSettings {
               origin = "reasoning: a screen of lines and more; the log reserves them once",
               scope = user, sources = "user, session", writer = author)]
     pub(crate) log_lines: u32,
+    /// The projects opened the editor keeps, the most recent first; past them, the oldest is
+    /// forgotten (`editor.project.open`).
+    #[reflect(range(1..=256), unit = "count(records)", editor(title = "Recent projects kept", category = "general"))]
+    #[setting(default = 16, machine = none,
+              origin = "reasoning: more than the cards of the chooser of the project show; a list the person reads at a glance",
+              scope = user, sources = "user, session", writer = author)]
+    pub(crate) recent_projects_most: u32,
+    /// The collections of the file browser the editor keeps; one past them is refused
+    /// (`editor.collection.create`).
+    #[reflect(range(1..=4096), unit = "count(records)", editor(title = "Collections kept", category = "general"))]
+    #[setting(default = 256, machine = none,
+              origin = "reasoning: far more than a column of folders shows; a bound to the memory of names a terminal may make",
+              scope = user, sources = "user, session", writer = author)]
+    pub(crate) collections_most: u32,
 
     /// The language of the window, by its code (`fr`, `en`…); empty, the language of the system.
     /// `--language` writes it for the session.

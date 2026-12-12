@@ -515,32 +515,36 @@ impl ViewChoices {
     /// whether the list keeps a choice there (the mode, a list of numbers but the speeds, a line
     /// it has).
     pub(crate) fn set(&mut self, item: usize, line: usize) -> bool {
-        if item == MODE {
-            let fits = line < MODES.len();
-            if fits {
-                self.mode = line;
-            }
-            return fits;
-        }
-        let Some(list) = NUMBERS
-            .iter()
-            .position(|at| *at == item)
-            .filter(|list| *list != SPEED_LIST)
-        else {
+        let Some(count) = Self::lines_of(item) else {
             return false;
         };
+        let fits = line < count;
+        if fits {
+            match NUMBERS.iter().position(|at| *at == item) {
+                Some(list) => self.lines[list] = Some(line),
+                None => self.mode = line,
+            }
+        }
+        fits
+    }
+
+    /// How many lines the list `item` of the row bar keeps a choice among: the mode, a list of
+    /// numbers but the speeds (the camera's); none for an item that keeps no line.
+    pub(crate) fn lines_of(item: usize) -> Option<usize> {
+        if item == MODE {
+            return Some(MODES.len());
+        }
+        let list = NUMBERS
+            .iter()
+            .position(|at| *at == item)
+            .filter(|list| *list != SPEED_LIST)?;
         let chart = theme::chart();
-        let count = match list {
+        Some(match list {
             FIELD_LIST => chart.fields_of_view.len(),
             GRID_LIST => chart.grid_steps.len(),
             ANGLE_LIST => chart.angle_steps.len(),
             _ => chart.scale_steps.len(),
-        };
-        let fits = line < count;
-        if fits {
-            self.lines[list] = Some(line);
-        }
-        fits
+        })
     }
 }
 

@@ -394,6 +394,9 @@ pub struct SettingsOpenArgs {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProjectArgs {
     pub folder: String,
+    /// Whether the folder was read already (the window sends it once its thread read the
+    /// folder): it then only comes first among the projects opened, nothing asked again.
+    pub opened: bool,
 }
 
 /// A row of a list.
@@ -1919,10 +1922,14 @@ pub mod commands {
     ) -> Result<(), CommandError> {
         let item = usize::try_from(args.list).unwrap_or(usize::MAX);
         let line = usize::try_from(args.line).unwrap_or(usize::MAX);
+        // The list first: an item that keeps no line is named, not the line asked of it.
+        if crate::view_tools::ViewChoices::lines_of(item).is_none() {
+            return Err(unknown("list of the bar over the view", args.list));
+        }
         if choices.set(item, line) {
             Ok(())
         } else {
-            Err(unknown("line of a list of the bar", args.line))
+            Err(unknown("line of this list of the bar", args.line))
         }
     }
 
@@ -2106,9 +2113,23 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let folder = project_folder(args)?.to_owned();
-        let kept = session(ctx)?.editor.kept_mut(writ());
-        kept.recent_projects.retain(|known| *known != folder);
-        kept.recent_projects.insert(0, folder.clone());
+        let session = session(ctx)?;
+        let most =
+            usize::try_from(session.settings.editor().recent_projects_most).unwrap_or(usize::MAX);
+        let kept = session.editor.kept_mut(writ());
+        if args.opened {
+            // Read: among the projects opened, the most recent first, the oldest forgotten past
+            // `editor.recent_projects_most`.
+            kept.recent_projects.retain(|known| *known != folder);
+            kept.recent_projects.insert(0, folder);
+            kept.recent_projects.truncate(most);
+            return Ok(NoResult::default());
+        }
+        // Another project: what the browser chose and scrolled in the one before goes with it.
+        kept.folder = None;
+        kept.folders_open = [true; crate::session::FOLDER_BRANCHES];
+        kept.scrolls[crate::session::FOLDERS_SCROLL] = 0.0;
+        kept.scrolls[PanelId::Files.index()] = 0.0;
         kept.project = Some(folder);
         kept.project_asked = kept.project_asked.wrapping_add(1);
         Ok(NoResult::default())
@@ -2132,7 +2153,19 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<RankResult, CommandError> {
         let name = named(args)?;
-        let collections = &mut session(ctx)?.editor.kept_mut(writ()).collections;
+        let session = session(ctx)?;
+        let most =
+            usize::try_from(session.settings.editor().collections_most).unwrap_or(usize::MAX);
+        if session.editor.kept().collections.len() >= most {
+            return Err(refuse(
+                &codes::NO_NAME,
+                t3dd_base::message!(
+                    "no more collections are kept: {most} at most (editor.collections_most)",
+                    most = most
+                ),
+            ));
+        }
+        let collections = &mut session.editor.kept_mut(writ()).collections;
         collections.push(name.to_owned());
         Ok(RankResult {
             rank: t3dd_base::noise::saturated_u32(collections.len() - 1),
@@ -3725,6 +3758,14 @@ const SHORTCUTS_HEAD: &str = "trillion3d-editor-shortcuts 2";
 /// number on the page of the shortcuts: still read, so that no shortcut a person gave is lost.
 const SHORTCUTS_HEAD_NUMBERED: &str = "trillion3d-editor-shortcuts 1";
 
+impl Shortcuts {
+    /// Whether the file of the shortcuts `text` is of the version before, which named an action
+    /// by its number and gave a way of the flight the sign its key typed.
+    pub(crate) fn numbered(text: &str) -> bool {
+        text.lines().next() == Some(SHORTCUTS_HEAD_NUMBERED)
+    }
+}
+
 /// The name of the file of the shortcuts, beside that of the layout, in the folder of the
 /// person's preferences of the program: they follow the person in every project.
 pub(crate) const SHORTCUTS_FILE: &str = "shortcuts.txt";
@@ -4613,7 +4654,7 @@ impl LogTopic {
             | "visibility" | "edit" | "history" | "history_step" | "scene_part" | "scene_root"
             | "document" => Self::Document,
             "folder" | "folder_branch" | "sort" | "files_view" | "collection" => Self::Library,
-            "module" => Self::Project,
+            "module" | "project" => Self::Project,
             _ => Self::Shell,
         }
     }
@@ -6394,7 +6435,20 @@ mod tests {
         let opened = folder.display().to_string();
         assert_eq!(kept.project.as_deref(), Some(opened.as_str()));
         assert_eq!(kept.project_asked, 2);
+        assert!(
+            kept.recent_projects.is_empty(),
+            "not read yet: no recent project"
+        );
+        // Read: the window says it, and it comes first among the projects opened, once; the
+        // folder chosen in the browser of the project before goes with it.
+        let read = format!(r#"{{"folder": "{}", "opened": true}}"#, folder.display());
+        for _ in 0..2 {
+            assert_eq!(code_of((&mut host, &mut session), name, &read), None);
+        }
+        let kept = session.editor.kept();
         assert_eq!(kept.recent_projects, [opened], "once, the most recent");
+        assert_eq!(kept.project_asked, 2, "nothing asked again");
+        assert_eq!(kept.folder, None);
         let none = r#"{"folder": "  "}"#;
         assert_eq!(
             codes_planned_and_applied((&mut host, &mut session), name, none),
@@ -6622,6 +6676,47 @@ mod tests {
             dry_code_of((&mut host, &mut session), name, &json(undo, "", true)),
             None
         );
+    }
+
+    /// The projects opened and the collections are kept within their settings: past
+    /// `editor.recent_projects_most`, the oldest project is forgotten; past
+    /// `editor.collections_most`, a collection is refused (`editor.no_name`).
+    #[test]
+    fn the_projects_opened_and_the_collections_are_kept_within_their_most() {
+        let (mut host, mut session) = opened();
+        let editor = session.settings.editor().clone();
+        let most_projects = usize::try_from(editor.recent_projects_most).unwrap_or(usize::MAX);
+        for rank in 0..=most_projects {
+            let json = format!(r#"{{"folder": "/project/{rank}", "opened": true}}"#);
+            assert_eq!(
+                code_of((&mut host, &mut session), "editor.project.open", &json),
+                None
+            );
+        }
+        let recent = &session.editor.kept().recent_projects;
+        assert_eq!(recent.len(), most_projects);
+        assert_eq!(
+            recent[0],
+            format!("/project/{most_projects}"),
+            "the most recent first"
+        );
+        let most_collections = usize::try_from(editor.collections_most).unwrap_or(usize::MAX);
+        for rank in 0..most_collections {
+            let json = format!(r#"{{"name": "c{rank}"}}"#);
+            assert_eq!(
+                code_of((&mut host, &mut session), "editor.collection.create", &json),
+                None
+            );
+        }
+        assert_eq!(
+            code_of(
+                (&mut host, &mut session),
+                "editor.collection.create",
+                r#"{"name": "one more"}"#
+            ),
+            Some(codes::NO_NAME)
+        );
+        assert_eq!(session.editor.kept().collections.len(), most_collections);
     }
 
     /// The declaration of the command `name`.

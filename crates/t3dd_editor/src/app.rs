@@ -3261,7 +3261,17 @@ impl Running {
             Ok(project) => {
                 self.project = project;
                 self.stale_panel(PanelId::Files);
-                self.call_setting(PROJECT_SETTING.to_owned(), Some(folder));
+                self.call_setting(PROJECT_SETTING.to_owned(), Some(folder.clone()));
+                // Read: it comes first among the projects opened, by its command.
+                let args = command::ProjectArgs {
+                    folder,
+                    opened: true,
+                };
+                self.send(
+                    command::commands::ProjectOpenCommand::REF.name,
+                    Box::new(args),
+                    Source::Mouse,
+                );
             }
             Err(why) => self.log_project_refused(&why),
         }
@@ -12749,9 +12759,13 @@ fn restore_shortcuts(
 ) {
     let named = ("the shortcuts", Label::ShortcutsUnread);
     let (log, language) = log;
+    let mut numbered = false;
     let Some((kept, left_out)) = read_kept(
         path,
-        |text| command::Shortcuts::read(text, boost),
+        |text| {
+            numbered = command::Shortcuts::numbered(text);
+            command::Shortcuts::read(text, boost)
+        },
         named,
         (&mut *log, language),
         events,
@@ -12759,6 +12773,19 @@ fn restore_shortcuts(
         return;
     };
     *shortcuts = kept;
+    // A file of the version before gave a way of the flight the sign its key typed: read now by
+    // the place of the key, which may be another key on another layout. Said once, at the
+    // reading.
+    if numbered {
+        log.noted(
+            [
+                Label::ShortcutsOfVersionBefore.text(language),
+                "",
+                Label::PageShortcuts.text(language),
+            ],
+            (command::LogLevel::Warning, command::LogTopic::Shell),
+        );
+    }
     // A combination of the file another row keeps, taken from another action, or one the flight
     // may not hold: said, with why and the action that loses it, as the window of the shortcuts
     // would say it.
@@ -13218,6 +13245,20 @@ mod tests {
             &mut events,
         );
         assert_eq!(shortcuts.combinations(Action::Undo)[0], Some(undo_u));
+        let quiet = log.version;
+        // Of the version before, read by numbers: taken, and the log says the ways of the flight
+        // are read by their places now.
+        let numbered = "trillion3d-editor-shortcuts 1\nplace 3 0 ⌘U\n";
+        assert!(std::fs::write(&path, numbered).is_ok());
+        let mut shortcuts = command::Shortcuts::new();
+        restore_shortcuts(
+            (&path, crate::settings::BoostKey::Shift),
+            &mut shortcuts,
+            (&mut log, french),
+            &mut events,
+        );
+        assert_eq!(shortcuts.combinations(Action::Undo)[0], Some(undo_u));
+        assert_eq!(log.version, quiet + 1, "the log says the version before");
         let quiet = log.version;
         // Unreadable: the keys by default, and a line of the log.
         let later = "trillion3d-editor-shortcuts 9\nplace 3 0 ⌘U\n";
