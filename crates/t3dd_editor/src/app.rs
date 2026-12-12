@@ -5883,6 +5883,11 @@ impl Running {
             SettingsAsk::MoveTo(name, level) => settings.move_to(name, *level),
             SettingsAsk::WriteAt(name, words, level) => settings.write_at(name, words, *level),
             SettingsAsk::RemoveFromPlatform(name) => settings.remove_from_platform(name),
+            // The editor's own: its name on the clipboard of the system, asked of no host.
+            SettingsAsk::CopyName(name) => {
+                crate::clipboard::put(name);
+                return;
+            }
             SettingsAsk::Module(name, act) => settings.switch_module(name, *act),
             SettingsAsk::Forget(name) => {
                 settings.forget_foreseen(name.as_deref());

@@ -50,7 +50,10 @@ pub(crate) const FOLLOWED_TOPICS: [&str; 5] = [
 
 /// Fixed (structure): the topics whose events say a module was turned on or off: the lines of its
 /// settings say it (docs/design/editeur-reglages.md §3.5).
-const MODULE_TOPICS: [&str; 2] = ["module.started", "module.stopped"];
+const MODULE_TOPICS: [&str; 2] = [
+    t3dd_module::commands::STARTED.name,
+    t3dd_module::commands::STOPPED.name,
+];
 
 /// The topic whose events carry the value of a setting changed, as the registry declares it.
 const SETTING_CHANGED_TOPIC: &str = SETTING_CHANGED.name;

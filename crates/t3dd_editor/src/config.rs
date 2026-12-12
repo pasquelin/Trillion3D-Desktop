@@ -511,6 +511,9 @@ pub(crate) enum SettingsAsk {
     WriteAt(String, String, Level),
     /// The value of a line taken back from the file of its platform.
     RemoveFromPlatform(String),
+    /// The technical name of a line put on the clipboard of the system, for a terminal (§3.5):
+    /// the editor's own, asked of no host.
+    CopyName(String),
     /// The module of a line switched: reloaded, for a value that waits for it (`module.disable`,
     /// then `module.enable`), or turned on (`module.enable`).
     Module(String, StateAct),
@@ -531,6 +534,7 @@ impl SettingsAsk {
             | Self::WriteAt(name, _, _)
             | Self::RemoveFromPlatform(name)
             | Self::Module(name, _)
+            | Self::CopyName(name)
             | Self::Forget(Some(name)) => Some(name),
             Self::Foresee(_) | Self::Forget(None) => None,
         }
@@ -614,6 +618,8 @@ struct Kept {
     /// What it says of the state of its value (a reload awaited, its module off, a limit) when
     /// the window has no note of its own for it, as the host last said it.
     state: Option<StateNote>,
+    /// Whether the module its value waits for may be reloaded, as last read.
+    reloadable: bool,
     note_act: Option<NoteAct>,
     note_line: ActionLine,
     /// The words of the value waiting a dry run was last asked for: asked again when they change.
@@ -1358,7 +1364,7 @@ impl Config {
                 // A whole number its declaration shows as a slider, between its bounds.
                 Some(LineKind::Whole { .. }) if slider && bounded.is_some() => {
                     let (min, max) = bounded.unwrap_or_default();
-                    (engine_pair(NumberSpec::new(1.0, 0), (min, max), unit), true)
+                    (engine_pair((min, max), true, unit), true)
                 }
                 Some(LineKind::Whole { .. }) => {
                     let (min, max) = settings.range(key).unwrap_or((0.0, f64::from(u32::MAX)));
@@ -1374,8 +1380,7 @@ impl Config {
                 // in exactly, as wide as its widest value.
                 Some(LineKind::Decimal) if bounded.is_some() => {
                     let (min, max) = bounded.unwrap_or_default();
-                    let number = NumberSpec::new(ENGINE_STEP, ENGINE_DECIMALS);
-                    (engine_pair(number, (min, max), unit), false)
+                    (engine_pair((min, max), false, unit), false)
                 }
                 Some(LineKind::Decimal) => {
                     let (min, max) = settings
@@ -1554,13 +1559,30 @@ impl Config {
             // host says of the state of the value.
             let note = settings.note(key);
             let state = settings.state_note(key);
-            if note == row.kept.note.as_ref() && state == row.kept.state.as_ref() {
+            // A module that may be reloaded, once its description is read: else no button.
+            let reloadable = match state {
+                Some(StateNote::Waiting {
+                    reload: settings_origin::Reload::Module,
+                    module,
+                    ..
+                }) => settings.module_reloadable(module) == Some(true),
+                _ => false,
+            };
+            if note == row.kept.note.as_ref()
+                && state == row.kept.state.as_ref()
+                && reloadable == row.kept.reloadable
+            {
                 continue;
             }
             row.kept.note = note.cloned();
             row.kept.state = state.cloned();
+            row.kept.reloadable = reloadable;
             let language = self.language;
-            let said = line_note(row.kept.note.as_ref(), row.kept.state.as_ref(), language);
+            let said = line_note(
+                row.kept.note.as_ref(),
+                (row.kept.state.as_ref(), reloadable),
+                language,
+            );
             let (words, act) = said.map_or((None, None), |(words, act)| (Some(words), act));
             row.said.set_note(words);
             row.kept.note_act = act;
@@ -2071,8 +2093,13 @@ impl Config {
                     &[where_words(goes, language)],
                 );
             } else if let Some(reason) = build {
-                explains.push_str(Label::SetFixedByBuild.text(language));
-                explains.push(' ');
+                // The two sentences joined as the language joins them, written in place: the
+                // second follows the form's place for it, which is its end.
+                crate::labels::fill(
+                    explains,
+                    Label::Sentences.text(language),
+                    &[Label::SetFixedByBuild.text(language), ""],
+                );
                 crate::labels::fill(explains, Label::BuildReason.text(language), &[reason]);
             }
         }
@@ -3286,11 +3313,11 @@ impl Config {
                 Label::MenuRemoveFromPlatform.text(self.language),
                 &[platform],
             );
-            lines.push((words, SettingsAsk::RemoveFromPlatform(name)));
+            lines.push((words, SettingsAsk::RemoveFromPlatform(name.clone())));
         }
-        if lines.is_empty() {
-            return false;
-        }
+        // Its technical name, copied for a terminal (§3.5): every line of the engine.
+        let copy = Label::MenuCopyName.text(self.language).to_owned();
+        lines.push((copy, SettingsAsk::CopyName(name)));
         let mut menu = Menu::default();
         menu.open_at((point.0.round() as i64, point.1.round() as i64));
         self.menu = Some(LineMenu {
@@ -4361,18 +4388,56 @@ fn set_disabled(control: &mut Control, disabled: bool) {
     }
 }
 
-/// The slider and field of a setting of the engine of `number` (its step and its decimals: none
-/// for a whole number, `ENGINE_DECIMALS` for a decimal), between `min` and `max`, in `unit`: what
-/// is typed kept as typed, the engine checking its bounds; its steps, of the rail as of the field,
-/// counted from zero, the values a person reads (amendment 5 point 8).
-fn engine_pair(number: NumberSpec, (min, max): (f64, f64), unit: &'static str) -> Control {
+/// The slider and field of a setting of the engine between `min` and `max`, a whole number or
+/// not, in `unit`: its step and its decimals tirés de sa plage ([`rail_step`]); what is typed kept
+/// as typed, the engine checking its bounds; its steps, of the rail as of the field, counted from
+/// zero, the values a person reads (amendment 5 point 8).
+fn engine_pair((min, max): (f64, f64), whole: bool, unit: &'static str) -> Control {
+    let (step, decimals) = rail_step((min, max), whole);
     let spec = NumberSpec {
         min,
         max,
         exact_typing: true,
-        ..number.unit(unit).steps_from(0.0)
+        ..NumberSpec::new(step, decimals).unit(unit).steps_from(0.0)
     };
     Control::SliderField(SliderField::new(min), spec)
+}
+
+/// Fixed (structure): about how many steps the rail of a setting of the engine holds over its
+/// range, its declaration giving no step (docs/design/editeur-reglages.md §9): enough for a drag
+/// to reach any value a person reads, few enough for each step to be a move of the pointer.
+const RAIL_STEPS: f64 = 100.0;
+
+/// Fixed (math): the factors of a « nice » step, each from the geometric middle between it and the
+/// one below (the square roots of 2, 10 and 50), the largest first.
+const NICE_FACTORS: [(f64, f64); 3] = [
+    (7.071_067_811_865_476, 10.0),
+    (3.162_277_660_168_379_5, 5.0),
+    (std::f64::consts::SQRT_2, 2.0),
+];
+
+/// The step of the rail of a setting of the engine running from `min` to `max`, and the decimals
+/// its field writes: a power of ten times 1, 2 or 5 nearest to a [`RAIL_STEPS`]th of the range,
+/// the « nice » step of the scales of charts (d3, `tickIncrement`); decimals enough to write it,
+/// never fewer than [`ENGINE_DECIMALS`]; for a whole number, a whole step and no decimal.
+fn rail_step((min, max): (f64, f64), whole: bool) -> (f64, usize) {
+    let span = (max - min).abs();
+    let step = if span.is_finite() && span > 0.0 {
+        let raw = span / RAIL_STEPS;
+        let power = 10_f64.powf(raw.log10().floor());
+        let factor = NICE_FACTORS
+            .into_iter()
+            .find_map(|(from, factor)| (raw / power >= from).then_some(factor))
+            .unwrap_or(1.0);
+        factor * power
+    } else {
+        ENGINE_STEP
+    };
+    if whole {
+        return (step.round().max(1.0), 0);
+    }
+    let decimals = (-step.log10()).ceil().max(0.0) as usize;
+    (step, decimals.max(ENGINE_DECIMALS))
 }
 
 /// Whether `session` holds `value` as the value of the line read from `source` (no setting of the
@@ -4462,11 +4527,15 @@ fn note_said(note: &LineNote, language: Language) -> Option<(NoteWords, Option<N
 /// said. Its words, those of its button, whether it warns, and what its button does.
 fn line_note(
     note: Option<&LineNote>,
-    state: Option<&StateNote>,
+    (state, reloadable): (Option<&StateNote>, bool),
     language: Language,
 ) -> Option<(NoteWords, Option<NoteAct>)> {
     note.and_then(|note| note_said(note, language)).or_else(|| {
         let (words, action, act) = state?.said(language);
+        // « Reload the module » only for a module its description says may be reloaded.
+        if act == Some(StateAct::ReloadModule) && !reloadable {
+            return Some(((words, "", false), None));
+        }
         Some(((words, action, false), act.map(NoteAct::State)))
     })
 }
@@ -7652,8 +7721,7 @@ mod tests {
         let widest = text.width(look.value_style, &written(spec.max, spec, &look));
         assert!(measured_field(row, &look) >= widest + text.width(look.value_style, " rad"));
         // A whole number shown as a slider writes no decimal.
-        let Control::SliderField(_, whole) = engine_pair(NumberSpec::new(1.0, 0), (0.0, 16.0), "")
-        else {
+        let Control::SliderField(_, whole) = engine_pair((0.0, 16.0), true, "") else {
             panic!("a slider and its field");
         };
         assert_eq!(whole.decimals, 0);
@@ -7682,14 +7750,84 @@ mod tests {
             reload: settings_origin::Reload::Host,
             module: Box::from("editor"),
         };
-        let said = line_note(Some(&masked), Some(&state), Language::English);
+        let said = line_note(Some(&masked), (Some(&state), false), Language::English);
         let Some(((words, ..), _)) = said else {
             panic!("the state is said");
         };
         assert!(words.contains("4 now"), "{words}");
         let refused = LineNote::Refused(Box::from("no"));
-        let said = line_note(Some(&refused), Some(&state), Language::English);
+        let said = line_note(Some(&refused), (Some(&state), false), Language::English);
         assert!(said.is_some_and(|((words, ..), _)| !words.contains("4 now")));
+    }
+
+    /// « Reload the module » shows only for a module its description says may be reloaded; the
+    /// note says the reload awaited either way. Fault caught: a button that cannot be played.
+    #[test]
+    fn a_module_is_offered_its_reload_only_when_it_may_be_reloaded() {
+        let waits = StateNote::Waiting {
+            running: Box::from("4"),
+            waiting: Box::from("8"),
+            reload: settings_origin::Reload::Module,
+            module: Box::from("link"),
+        };
+        let said = |reloadable| line_note(None, (Some(&waits), reloadable), Language::English);
+        let Some(((words, action, _), act)) = said(true) else {
+            panic!("the reload is said");
+        };
+        assert!(words.contains("4 now"), "{words}");
+        assert_eq!(
+            (action, act),
+            (
+                "Reload the module",
+                Some(NoteAct::State(StateAct::ReloadModule))
+            )
+        );
+        let Some(((words, action, _), act)) = said(false) else {
+            panic!("the reload is said");
+        };
+        assert!(words.contains("4 now"), "{words}");
+        assert_eq!((action, act), ("", None));
+    }
+
+    /// The menu of a line of the engine copies its technical name, for a terminal (§3.5). Fault
+    /// caught: a name a person must type again.
+    #[test]
+    fn the_menu_of_a_line_copies_its_technical_name() {
+        let (_host, session, _on) = opened();
+        let text = crate::test_kit::loaded();
+        let look = crate::test_kit::look(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Project);
+        let name = "setting.max_text_bytes";
+        let (_, line) = seen_line(&mut config, PageId::Project, name, setup);
+        let mods = Mods::default();
+        let _ = config.event(
+            Event::Secondary(Rect::middle(line.help), mods),
+            setup,
+            &session,
+        );
+        assert!(config.surface(setup).is_some(), "its menu opens");
+        let _ = config.event(Event::Key(Key::Down, mods), setup, &session);
+        let chosen = config.event(Event::Key(Key::Enter, mods), setup, &session);
+        assert_eq!(
+            chosen,
+            ConfigIntent::Settings(SettingsAsk::CopyName(name.to_owned()))
+        );
+    }
+
+    /// The step of the rail of a setting of the engine comes from its range: a power of ten times
+    /// 1, 2 or 5 near a hundredth of it, and its field writes the decimals it needs. Fault caught:
+    /// one step for every range, 0.01 on a range of 0.001 to 0.005 (no value between its ends).
+    #[test]
+    fn the_step_of_a_rail_follows_its_range() {
+        let step = |range, whole| rail_step(range, whole);
+        let (tiny, decimals) = step((0.001, 0.005), false);
+        assert!((tiny - 0.000_05).abs() < 1e-12, "{tiny}");
+        assert_eq!(decimals, 5);
+        assert_eq!(step((0.0, 1.0), false), (0.01, ENGINE_DECIMALS));
+        assert_eq!(step((0.0, 1000.0), false), (10.0, ENGINE_DECIMALS));
+        assert_eq!(step((0.0, 16.0), true), (1.0, 0));
+        assert_eq!(step((0.0, 5000.0), true), (50.0, 0));
     }
 
     /// A slider of the engine dragged keeps the value of the drag while the host's value moves;
@@ -7722,11 +7860,7 @@ mod tests {
         assert!(config.follow(&session));
         assert_eq!(value(&config), dragged);
         // A value waiting, shown again in a slider and its field.
-        let mut pair = engine_pair(
-            NumberSpec::new(ENGINE_STEP, ENGINE_DECIMALS),
-            (0.0, 1.0),
-            "",
-        );
+        let mut pair = engine_pair((0.0, 1.0), false, "");
         show_value(&mut pair, &Value::Number(0.75));
         assert!(matches!(&pair, Control::SliderField(pair, _) if pair.field.value() == 0.75));
         assert_eq!(session.settings.reset(turn), Ok(()));

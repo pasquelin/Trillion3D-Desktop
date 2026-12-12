@@ -586,7 +586,13 @@ pub(crate) fn level_mark(given: &Given, language: Language) -> (Cow<'static, str
 
 /// `label` followed by `name`, in `language`.
 fn named(label: Label, name: &str, language: Language) -> Cow<'static, str> {
-    Cow::Owned(format!("{} {name}", label.text(language)))
+    let mut words = String::new();
+    crate::labels::fill(
+        &mut words,
+        Label::Named.text(language),
+        &[label.text(language), name],
+    );
+    Cow::Owned(words)
 }
 
 /// The name of the level `level` in `language`, as a line names what gives its value.
@@ -617,10 +623,11 @@ pub(crate) fn write_origin(
     limit: Option<&Limit>,
     language: Language,
 ) {
+    let parts = Label::OriginParts.text(language);
     let mut first = true;
     let mut part = |out: &mut String| {
         if !first {
-            out.push_str(PARTS);
+            out.push_str(parts);
         }
         first = false;
     };
@@ -635,10 +642,10 @@ pub(crate) fn write_origin(
             &[&source, &readable(&candidate.value, sign)],
         );
         if !candidate.origin.is_empty() {
-            crate::labels::fill(out, ORIGIN_WHERE, &[&candidate.origin]);
+            crate::labels::fill(out, Label::OriginWhere.text(language), &[&candidate.origin]);
         }
         if candidate.masked {
-            out.push_str(PARTS);
+            out.push_str(parts);
             out.push_str(Label::OriginMasked.text(language));
         }
     }
@@ -661,20 +668,17 @@ pub(crate) fn write_origin(
     if !origin.reads.is_empty() {
         part(out);
         let reads: Vec<&str> = origin.reads.iter().map(|read| &**read).collect();
-        crate::labels::fill(out, Label::OriginReads.text(language), &[&reads.join(", ")]);
+        crate::labels::fill(
+            out,
+            Label::OriginReads.text(language),
+            &[&reads.join(Label::ListSeparator.text(language))],
+        );
     }
     if let Some(by) = &origin.outweighed_by {
         part(out);
         crate::labels::fill(out, Label::OriginOutweighed.text(language), &[by]);
     }
 }
-
-/// Fixed (format): what parts two pieces of a provenance in its paragraph.
-const PARTS: &str = " · ";
-
-/// Fixed (format): where a value was posed, after its value: a path, a call, an argument, which no
-/// language translates.
-const ORIGIN_WHERE: &str = " ({})";
 
 #[cfg(test)]
 mod tests {
@@ -696,6 +700,48 @@ mod tests {
             module_on: true,
             ..SettingState::default()
         }
+    }
+
+    #[test]
+    fn a_module_off_is_said_with_its_button_that_turns_it_on() {
+        // The fault: a value of a module off written in silence.
+        let declared = Declared {
+            module: Box::from("link"),
+            ..Declared::default()
+        };
+        let mut live = Live::default();
+        let off = SettingState {
+            module_on: false,
+            ..SettingState::default()
+        };
+        assert!(live.take_state(&off, &declared));
+        assert_eq!(live.note, Some(StateNote::ModuleOff(Box::from("link"))));
+        let Some(note) = &live.note else {
+            return;
+        };
+        let (words, action, act) = note.said(english());
+        assert!(words.contains("link"), "{words}");
+        assert_eq!((action, act), ("Turn on", Some(StateAct::TurnOn)));
+    }
+
+    /// The mark of each level a value may come from: Global and the trial in the accent, the
+    /// player, a platform by its name, a scene, a level of quality by its selector. Fault caught: a
+    /// level said as another, or a name lost.
+    #[test]
+    fn each_level_has_its_mark() {
+        let mark = |position: &str| level_mark(&Given::of(position), english());
+        assert_eq!(mark("all_projects"), (Cow::Borrowed("Global"), Ink::Accent));
+        assert_eq!(mark("session"), (Cow::Borrowed("Trial"), Ink::Accent));
+        assert_eq!(mark("user"), (Cow::Borrowed("Player"), Ink::Text));
+        assert_eq!(
+            mark("platform phone"),
+            (Cow::Borrowed("Platform phone"), Ink::Text)
+        );
+        assert_eq!(mark("scene"), (Cow::Borrowed("Scene"), Ink::Text));
+        assert_eq!(
+            mark("profile chosen by render.quality in the project"),
+            (Cow::Borrowed("Level render.quality"), Ink::Text)
+        );
     }
 
     #[test]
@@ -725,7 +771,7 @@ mod tests {
             assert!(words.contains(part), "{words} names {part}");
         }
         assert_eq!((action, act), ("", None));
-        // The same state read again moves nothing, and allocates nothing for it.
+        // The same state read again moves nothing.
         assert!(!live.take_state(&limited("16", ("1", "16"), true), &declared));
         // Within the limit, not brought: nothing said on the line; the provenance still names it.
         assert!(live.take_state(&limited("8", ("1", "16"), false), &declared));

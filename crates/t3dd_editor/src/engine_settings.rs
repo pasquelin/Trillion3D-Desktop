@@ -420,6 +420,8 @@ enum Asked {
     /// A switch of the module of the line: `module.disable` of a reload, which turns it on again
     /// once answered, or `module.enable`.
     Module(SettingKey, StateAct),
+    /// `module.describe` of the module of the line: whether it may be reloaded.
+    Describe(SettingKey),
     /// A reading a test waits on, its answer dropped ([`EngineSettings::fence`]).
     #[cfg(test)]
     Fence,
@@ -609,6 +611,9 @@ pub(crate) struct EngineSettings {
     target_key: Option<SettingKey>,
     /// How many readings of `setting.pending.list` were taken: the mark of the last.
     pending_reads: u64,
+    /// The modules a value waits for, each whether it may be reloaded once its description is
+    /// read (none while it is asked).
+    reloadable: Vec<(Box<str>, Option<bool>)>,
 }
 
 /// The lines of the window made from the schema of the host, sorted by their names: made on the
@@ -627,7 +632,7 @@ pub(crate) fn schema_of(text: &str) -> Result<Schema, String> {
         .get("$defs")
         .and_then(serde_json::Value::as_object)
         .ok_or("the schema of the settings defines no setting")?;
-    let choices = choice_table()?;
+    let choices = declared_fields()?;
     let lines: Vec<Line> = defs
         .iter()
         .map(|(name, entry)| line_of(name, entry, choices))
@@ -712,6 +717,7 @@ impl EngineSettings {
             keeping: Vec::new(),
             target_key: None,
             pending_reads: 0,
+            reloadable: Vec::new(),
         }
     }
 
@@ -867,6 +873,7 @@ impl EngineSettings {
             Asked::Module(key, act) => {
                 to(key).map_or(Asked::Dropped, |key| Asked::Module(key, act))
             }
+            Asked::Describe(key) => to(key).map_or(Asked::Dropped, Asked::Describe),
             other => other,
         };
         for (_, waiting) in &mut self.asked {
@@ -2120,6 +2127,22 @@ impl EngineSettings {
                 }
             }
             Asked::Module(key, act) => self.switched(key, act, envelope),
+            Asked::Describe(key) => {
+                let module = self.line(key).map(|line| line.declared.module.clone());
+                let reloadable = envelope
+                    .result_as::<t3dd_module::commands::ModuleDescription>()
+                    .map(|description| description.reloadable);
+                if let Some(module) = module
+                    && let Some(known) = self
+                        .reloadable
+                        .iter_mut()
+                        .find(|(known, _)| *known == module)
+                {
+                    // Not described (refused): no button, said as not reloadable.
+                    known.1 = Some(reloadable.unwrap_or(false));
+                    self.version += 1;
+                }
+            }
             #[cfg(test)]
             Asked::Fence => {}
             Asked::Read => self.read_states(envelope),
@@ -2344,10 +2367,44 @@ impl EngineSettings {
     fn take_state(&mut self, key: SettingKey, state: &SettingState) {
         if let Some(line) = self.lines.get_mut(key.index()) {
             let shown = show(line, &state.value, &state.position);
-            if line.live.take_state(state, &line.declared) || shown {
+            let said = line.live.take_state(state, &line.declared);
+            if said || shown {
                 self.version += 1;
             }
+            if said {
+                self.describe_for(key);
+            }
         }
+    }
+
+    /// The line of `key` says its value waits for its module: whether that module may be
+    /// reloaded is asked once (`module.describe`), for the button that reloads it.
+    fn describe_for(&mut self, key: SettingKey) {
+        let Some(line) = self.line(key) else {
+            return;
+        };
+        let Some(StateNote::Waiting {
+            reload: crate::settings_origin::Reload::Module,
+            module,
+            ..
+        }) = &line.live.note
+        else {
+            return;
+        };
+        if self.reloadable.iter().any(|(known, _)| known == module) {
+            return;
+        }
+        let args = serde_json::json!({ "name": &**module }).to_string();
+        self.reloadable.push((module.clone(), None));
+        self.call("module.describe", args, Asked::Describe(key));
+    }
+
+    /// Whether the module `module` may be reloaded, once its description is read.
+    pub(crate) fn module_reloadable(&self, module: &str) -> Option<bool> {
+        self.reloadable
+            .iter()
+            .find(|(known, _)| **known == *module)
+            .and_then(|(_, reloadable)| *reloadable)
     }
 
     /// Asks the values that wait for a reload (`setting.pending.list`): once a page of values that
@@ -2367,8 +2424,10 @@ impl EngineSettings {
         for row in pending.rows.iter().filter(|row| row.target.is_empty()) {
             if let Some(key) = self.key(&row.name)
                 && let Some(line) = self.lines.get_mut(key.index())
+                && line.live.take_pending_of((row, read), &line.declared)
             {
-                moved |= line.live.take_pending_of((row, read), &line.declared);
+                moved = true;
+                self.describe_for(key);
             }
         }
         for line in &mut self.lines {
@@ -2445,7 +2504,7 @@ fn write_args(line: &Line, value: &SettingValue) -> String {
 
 /// The line of the setting `name`, from `entry`, its schema: kind, bounds, choices, sentence, and
 /// whether the window writes it.
-fn line_of(name: &str, entry: &serde_json::Value, table: ChoiceTable) -> Line {
+fn line_of(name: &str, entry: &serde_json::Value, table: DeclaredFields) -> Line {
     use serde_json::Value;
     // A default the machine derives admits `"auto"`: the value is the first form.
     let shape = entry
@@ -2584,13 +2643,16 @@ fn line_of(name: &str, entry: &serde_json::Value, table: ChoiceTable) -> Line {
 /// which the lists of the window take (`Select`), never a copy kept for ever. A setting per key
 /// (`name.*.field`) is found by its template. None for a setting whose field the editor does not
 /// read as a choice. The table is made once, at the first schema read, from the declarations.
-fn static_choices(table: ChoiceTable, name: &str) -> Option<&'static [t3dd_reflect::VariantDesc]> {
+fn static_choices(
+    table: DeclaredFields,
+    name: &str,
+) -> Option<&'static [t3dd_reflect::VariantDesc]> {
     declared_field(table, name).map(|field| field.variants)
 }
 
 /// The declaration of the setting `name` among the sets the editor links: a setting per key
 /// (`name.*.field`) is found by its template.
-fn declared_field(table: ChoiceTable, name: &str) -> Option<&'static ChoiceEntry> {
+fn declared_field(table: DeclaredFields, name: &str) -> Option<&'static DeclaredField> {
     // A template per key (`head.*tail`) takes a name whose key, between both, is one word.
     table
         .iter()
@@ -2606,13 +2668,13 @@ fn declared_field(table: ChoiceTable, name: &str) -> Option<&'static ChoiceEntry
 
 /// Every setting the sets the editor links declare, by its name (a template for a setting per
 /// key), with what its declaration says that the schema does not carry yet.
-type ChoiceTable = &'static [ChoiceEntry];
+type DeclaredFields = &'static [DeclaredField];
 
 /// A setting as the declaration of its set says it: its name, the variants of the choice it holds
 /// (none for another kind), its title and the form it is shown in (`editor(title, display)`: the
 /// demand B brings them to the schema).
 #[derive(Debug, Clone, Copy)]
-struct ChoiceEntry {
+struct DeclaredField {
     name: &'static str,
     variants: &'static [t3dd_reflect::VariantDesc],
     title: Option<&'static str>,
@@ -2621,8 +2683,8 @@ struct ChoiceEntry {
 
 /// The table of the declarations ([`declared_field`]), made once from the sets the editor links;
 /// why it cannot be made, when the editor cannot list them (what makes the schema unreadable).
-fn choice_table() -> Result<ChoiceTable, String> {
-    static TABLE: std::sync::OnceLock<Result<Vec<ChoiceEntry>, String>> =
+fn declared_fields() -> Result<DeclaredFields, String> {
+    static TABLE: std::sync::OnceLock<Result<Vec<DeclaredField>, String>> =
         std::sync::OnceLock::new();
     let table = TABLE.get_or_init(|| {
         let context = t3dd_settings::DefaultContext {
@@ -2649,7 +2711,7 @@ fn choice_table() -> Result<ChoiceTable, String> {
                     .fields
                     .get(*rank as usize)
                     .map(|field| field.texts);
-                table.push(ChoiceEntry {
+                table.push(DeclaredField {
                     name: setting.name,
                     variants,
                     title: texts.and_then(|texts| texts.title()),
@@ -3509,7 +3571,7 @@ mod tests {
             .filter(|name| **name != STOP_BUDGET && **name != SAVE_TARGET)
             // The switches of the module of a line, which docs/design/editeur-reglages.md §9 lists
             // with the commands of the window (« Turn on », « Reload the module », lot L3).
-            .filter(|name| !["module.enable", "module.disable"].contains(*name))
+            .filter(|name| !["module.enable", "module.disable", "module.describe"].contains(*name))
             .collect();
         assert!(
             foreign.is_empty(),
@@ -4079,7 +4141,7 @@ mod tests {
     /// choice of the template.
     #[test]
     fn a_template_per_key_takes_one_word_of_key() {
-        static TABLE: ChoiceTable = &[ChoiceEntry {
+        static TABLE: DeclaredFields = &[DeclaredField {
             name: "a.*.b",
             variants: &[],
             title: None,
@@ -4556,6 +4618,41 @@ mod tests {
         assert_eq!(asked(&settings), None);
     }
 
+    /// « Turn on » plays `module.enable` of the module of the line; « Reload the module » plays
+    /// `module.disable`, then `module.enable` once the first answered; a switch refused is said on
+    /// the line and in the log. Faults caught: a reload that turns the module off and leaves it so;
+    /// a refusal said nowhere.
+    #[test]
+    fn the_switches_of_a_module_turn_it_on_reload_it_and_say_a_refusal() {
+        let (_turn, mut settings, mut link, key) = versioned_line();
+        let last = |settings: &EngineSettings| {
+            settings
+                .outbox
+                .back()
+                .map(|(name, args, ..)| (*name, args.clone()))
+        };
+        let module = settings
+            .line(key)
+            .map(|line| line.declared.module.to_string())
+            .unwrap_or_default();
+        let named = serde_json::json!({ "name": module }).to_string();
+        assert_eq!(settings.switch_module(VERSIONED, StateAct::TurnOn), Ok(()));
+        assert_eq!(last(&settings), Some(("module.enable", named.clone())));
+        assert_eq!(
+            settings.switch_module(VERSIONED, StateAct::ReloadModule),
+            Ok(())
+        );
+        assert_eq!(last(&settings), Some(("module.disable", named.clone())));
+        let done = answered(&mut link, "setting.list", r#"{"limit":1}"#);
+        settings.switched(key, StateAct::ReloadModule, &done);
+        assert_eq!(last(&settings), Some(("module.enable", named)));
+        let refused = answered(&mut link, "setting.get", r#"{"names":["no.such.setting"]}"#);
+        assert!(refused.error.is_some(), "a call refused");
+        settings.switched(key, StateAct::TurnOn, &refused);
+        assert!(matches!(settings.note(key), Some(LineNote::Refused(_))));
+        assert!(settings.take_refused().any(|(name, _)| *name == *VERSIONED));
+    }
+
     /// The provenance of a line is asked once: not again while its question is in flight, nor
     /// once it is read for this value; asked again once the value moves. Fault caught: a
     /// provenance asked again at each reading of the values while the pointer rests.
@@ -4639,7 +4736,7 @@ mod tests {
     /// takes effect at once.
     #[test]
     fn a_line_carried_to_a_new_schema_says_its_state_again() {
-        let table: ChoiceTable = &[];
+        let table: DeclaredFields = &[];
         let reloads = serde_json::json!({
             "type": "integer",
             "x-t3dd-takes-effect": {"reload": "host", "reason": "read at the start"},
