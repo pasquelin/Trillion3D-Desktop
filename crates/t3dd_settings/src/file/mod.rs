@@ -221,6 +221,11 @@ impl SettingsFileError {
         Self::of_argument(ArgumentError::author_files_absent(0))
     }
 
+    /// Whether it is an operation of storage that answers later: the step runs again.
+    pub(crate) fn is_waiting(&self) -> bool {
+        matches!(self, Self::Storage(storage) if storage.waiting)
+    }
+
     /// The stable code.
     pub fn code(&self) -> ErrorCode {
         match self {

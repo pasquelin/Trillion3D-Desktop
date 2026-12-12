@@ -62,6 +62,15 @@ impl CompiledProfile {
     }
 }
 
+/// The file `at` of `files` (`CompiledProfile::files`) and its layer, as a value of a profile
+/// names it: an empty path of the project for a place no file holds.
+pub(crate) fn profile_file(files: &[(Box<str>, FileLayer)], at: usize) -> (Box<str>, FileLayer) {
+    files
+        .get(at)
+        .cloned()
+        .unwrap_or((Box::default(), FileLayer::Project))
+}
+
 /// Every profile, by selector and name.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ProfileBook {

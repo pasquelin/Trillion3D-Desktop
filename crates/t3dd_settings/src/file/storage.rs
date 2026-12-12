@@ -131,14 +131,11 @@ pub fn origin_of(layer: FileLayer, path: &StoragePath, read: &SettingsText) -> F
 
 /// The file of `layer` at `path` that could not be read at all, refused whole with `refused`: the
 /// one writing of it, for the start and for a reading again by command
-/// (`docs/design/reglages.md`, amendment 49). A text refused at its place keeps its own fault,
-/// its code and its place said once; any other refusal is said at the start of the file. Its
-/// hash is no hash of a text read: the registry holds it as no text (`FileWork::held`), never
-/// taken as unchanged.
+/// (`docs/design/reglages.md`, amendment 49). Its hash is no hash of a text read.
 pub fn unread_file(
     layer: FileLayer,
     path: &StoragePath,
-    refused: &SettingsFileError,
+    refused: SettingsFileError,
 ) -> ParsedSettingsFile {
     let origin = FileOrigin {
         layer,
@@ -146,7 +143,7 @@ pub fn unread_file(
         content: ContentHash::of(&[]),
     };
     let error = match refused {
-        SettingsFileError::Invalid(inner) => inner.clone(),
+        SettingsFileError::Invalid(inner) => inner,
         other => FileError::at_start(other.code(), other.to_string()),
     };
     ParsedSettingsFile::refused_whole(origin, error)

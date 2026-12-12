@@ -176,7 +176,7 @@ impl Reader<'_> {
             // same: its row says it cannot be read, and why (docs/design/reglages.md,
             // amendment 49).
             Err(refused) if layer == FileLayer::AllProjects => {
-                out.parsed.push(unread_file(layer, path, &refused));
+                out.parsed.push(unread_file(layer, path, refused));
             }
             Err(refused) => {
                 out.player_unreadable |=

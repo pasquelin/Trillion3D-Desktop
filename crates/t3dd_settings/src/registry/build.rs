@@ -1392,12 +1392,7 @@ impl SettingsRegistry {
                 index,
                 &mut profile.values,
                 cap,
-                |(_, entry)| {
-                    files
-                        .get(entry.file)
-                        .cloned()
-                        .unwrap_or((Box::default(), FileLayer::Project))
-                },
+                |(_, entry)| crate::registry::profiles::profile_file(files, entry.file),
                 (refused, leaving),
             );
         }

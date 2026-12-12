@@ -1772,11 +1772,8 @@ impl SettingsRegistry {
             Line::Profile(selector, name) => {
                 let profile = self.book.profile_mut(selector, name)?;
                 let taken = profile.take(key)?;
-                let (path, layer) = profile
-                    .files
-                    .get(taken.file)
-                    .cloned()
-                    .unwrap_or((Box::default(), FileLayer::Project));
+                let (path, layer) =
+                    crate::registry::profiles::profile_file(&profile.files, taken.file);
                 (
                     SourceEntry {
                         value: taken.value,
@@ -2565,7 +2562,7 @@ impl SettingsRegistry {
 
     /// The refusals of the judgment of a change, for its answer: none taken, nothing allocated,
     /// the list kept with its capacity.
-    fn take_judged_refusals(&mut self) -> Vec<(Box<str>, FileLayer, FileError)> {
+    fn take_judged_refusals(&mut self) -> crate::registry::build::RefusedLines {
         if self.judging.errors.is_empty() {
             Vec::new()
         } else {
@@ -5543,7 +5540,7 @@ pub(crate) struct JudgeScratch {
     /// The derived defaults a dry run recomputes, before they are held (`dry_derived`).
     derived: Vec<(SettingKey, SettingValue)>,
     /// The lines refused, each with the path of its file.
-    pub(crate) errors: Vec<(Box<str>, FileLayer, FileError)>,
+    pub(crate) errors: crate::registry::build::RefusedLines,
     /// The source whose lines arrive, if one does.
     arriving: Option<Arriving>,
     /// Whether only the lines of a context may leave: its birth.

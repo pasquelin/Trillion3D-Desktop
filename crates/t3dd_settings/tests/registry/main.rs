@@ -168,16 +168,22 @@ pub fn file_at(
 pub fn refusals<'r>(
     lines: impl IntoIterator<Item = &'r (Box<str>, FileLayer, FileError)>,
 ) -> Vec<(String, t3dd_base::ErrorCode, u32, u32)> {
-    copy_refusals(lines.into_iter().map(|(path, _, error)| (path, error)))
+    placed(lines.into_iter().map(|(path, _, error)| (path, error)))
 }
 
 /// The refusals a birth hands with its copies, each by its file, its code, its line and its
 /// column: those of [`refusals`], the layer aside.
-pub fn copy_refusals<'r>(
-    lines: impl IntoIterator<Item = (&'r Box<str>, &'r FileError)>,
+pub fn copy_refusals(
+    lines: &[(Box<str>, FileError)],
+) -> Vec<(String, t3dd_base::ErrorCode, u32, u32)> {
+    placed(lines.iter().map(|(path, error)| (path, error)))
+}
+
+/// Each refusal by its file, its code, its line and its column.
+fn placed<'r>(
+    lines: impl Iterator<Item = (&'r Box<str>, &'r FileError)>,
 ) -> Vec<(String, t3dd_base::ErrorCode, u32, u32)> {
     lines
-        .into_iter()
         .map(|(path, error)| {
             (
                 String::from(&**path),

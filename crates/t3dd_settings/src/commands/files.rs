@@ -977,8 +977,8 @@ pub(crate) fn check_run(
             return Err(settings_file_error(&SettingsFileError::not_found(&path)));
         }
         // The storage answers later: the step runs again once it has.
-        Err(SettingsFileError::Storage(error)) if error.waiting => {
-            return Err(settings_file_error(&SettingsFileError::Storage(error)));
+        Err(error) if error.is_waiting() => {
+            return Err(settings_file_error(&error));
         }
         // A text refused at its place: the finding at that place, its message alone, as a fault
         // of a text read is said (the code in its field, not in the message).

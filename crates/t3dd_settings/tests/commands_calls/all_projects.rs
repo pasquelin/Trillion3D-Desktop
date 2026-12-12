@@ -776,13 +776,17 @@ mod with_files {
         Ok(())
     }
 
-    /// The errors of the row of the file for all the projects.
-    fn global_errors(host: &mut Host) -> Result<Vec<String>, Failure> {
+    /// The row of the file for all the projects.
+    fn global_row(host: &mut Host) -> Result<t3dd_settings::commands::forms::FileRow, Failure> {
         Ok(file_rows(host)?
             .into_iter()
             .find(|row| row.source == "all_projects")
-            .ok_or("the row of the file for all the projects")?
-            .errors)
+            .ok_or("the row of the file for all the projects")?)
+    }
+
+    /// The errors of the row of the file for all the projects.
+    fn global_errors(host: &mut Host) -> Result<Vec<String>, Failure> {
+        Ok(global_row(host)?.errors)
     }
 
     /// A file for all the projects read again whose lines a check of their set takes out says
@@ -827,19 +831,13 @@ mod with_files {
         assert_eq!(reloaded.error_code(), None, "{reloaded:?}");
         assert_eq!(value(&mut host, "calls.count")?, "6");
         assert_eq!(value(&mut host, "calls.title")?, "\"calls\"");
-        let row = file_rows(&mut host)?
-            .into_iter()
-            .find(|row| row.source == "all_projects")
-            .ok_or("the row")?;
+        let row = global_row(&mut host)?;
         assert_eq!(row.state, "unreadable", "{row:?}");
         // Unreadable, it holds no text: an empty file is no text unchanged, it is read.
         host.put(&all_projects_path(), "");
         let reloaded = host.run("setting.file.reload", "{}");
         assert_eq!(reloaded.error_code(), None, "{reloaded:?}");
-        let row = file_rows(&mut host)?
-            .into_iter()
-            .find(|row| row.source == "all_projects")
-            .ok_or("the row")?;
+        let row = global_row(&mut host)?;
         assert_eq!(row.state, "read", "{row:?}");
         // Written again, it is read.
         host.put(&all_projects_path(), GLOBAL);
