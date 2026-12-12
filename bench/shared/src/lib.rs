@@ -1920,29 +1920,34 @@ fn output_through_file(program: &str, command: &mut Command) -> Result<String, S
         .open(&path)
         .map_err(|e| format!("{program}: {}: {e}", path.display()))?;
     let removed = fs::remove_file(&path).is_ok();
-    let read = (|| {
-        let output = file.try_clone().map_err(|e| format!("{program}: {e}"))?;
-        let status = command
-            .stdin(Stdio::null())
-            .stdout(output)
-            .stderr(Stdio::null())
-            .status()
-            .map_err(|e| format!("{program}: {e}"))?;
-        if !status.success() {
-            return Err(format!("{program}: {status}"));
-        }
-        let mut text = String::new();
-        file.seek(SeekFrom::Start(0))
-            .and_then(|_| file.read_to_string(&mut text))
-            .map_err(|e| format!("{program}: {e}"))?;
-        Ok(text.trim().to_owned())
-    })();
+    let read = run_into_file(program, command, &mut file);
     if !removed {
         // A file that cannot be removed is left to the system's own cleaning of its temporary
         // folder: what was read does not depend on it.
         let _ = fs::remove_file(&path);
     }
     read
+}
+
+/// Runs `command` with its output written to `file`, then reads `file` from its start: what it
+/// printed, trimmed, a byte that is not text read as a replacement character, as [`collect`]
+/// reads it.
+fn run_into_file(program: &str, command: &mut Command, file: &mut File) -> Result<String, String> {
+    let output = file.try_clone().map_err(|e| format!("{program}: {e}"))?;
+    let status = command
+        .stdin(Stdio::null())
+        .stdout(output)
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("{program}: {e}"))?;
+    if !status.success() {
+        return Err(format!("{program}: {status}"));
+    }
+    let mut bytes = Vec::new();
+    file.seek(SeekFrom::Start(0))
+        .and_then(|_| file.read_to_end(&mut bytes))
+        .map_err(|e| format!("{program}: {e}"))?;
+    Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
 }
 
 /// Every process, from one `ps` read in the C locale, through a file
@@ -4736,10 +4741,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_program_holding_the_output_does_not_hold_its_reading() {
-        let folder =
-            env::temp_dir().join(format!("bench-runner-test-holder-{}", std::process::id()));
+        let folder = scratch("holder");
         let number = folder.join("holder");
-        let made = fs::create_dir_all(&folder);
         let read = output_through_file(
             "sh",
             Command::new("sh")
@@ -4764,7 +4767,6 @@ mod tests {
         let still_running = signalled("-0");
         let _stopped = signalled("-KILL");
         let _ = fs::remove_dir_all(&folder);
-        assert!(made.is_ok());
         assert_eq!(read, Ok("listed".to_owned()));
         assert!(
             still_running,
