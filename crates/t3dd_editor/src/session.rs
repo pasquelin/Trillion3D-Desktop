@@ -778,6 +778,12 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    /// How many projects opened are kept (`editor.recent_projects_most`), as a count: the one
+    /// reading of it for the list kept and the folders read ([`Editor::note_project_read`]).
+    pub(crate) fn recent_projects_most(&self) -> usize {
+        usize::try_from(self.settings.editor().recent_projects_most).unwrap_or(usize::MAX)
+    }
+
     /// The action of the key `logical` (its meaning under the layout of the keyboard),
     /// `physical` (its place on the keyboard), pressed with `modifiers`, if one has that key in
     /// the shortcuts of the session; a step of the camera as its settings make it.

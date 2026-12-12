@@ -46,7 +46,7 @@ use crate::picker::{PickerOwner, PickerWindow};
 use crate::presenter::{self, Changed, Gpu, Presenter, ScreenOf, screen_period_ms};
 use crate::readout::{self, Readout};
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
-use crate::session::{Host, PanelId, PanelZone, Session, WindowKind};
+use crate::session::{Host, PanelId, PanelZone, SCROLL_PLACES, Session, WindowKind};
 use crate::shell::{self, FrameState};
 use crate::space::{self, Shot, Space};
 use crate::surfaces::{Owner, SurfaceHost};
@@ -225,25 +225,19 @@ fn follow_due(followed: &mut Option<FollowedFrom>, now: FollowedFrom) -> Option<
     (before != Some(now)).then(|| before.is_none_or(|from| from.scale != now.scale))
 }
 
-/// The places that scroll ([`crate::session::SCROLL_PLACES`]) shown again: each at what is kept of
+/// The places that scroll ([`SCROLL_PLACES`]) shown again: each at what is kept of
 /// it within its end as last drawn ([`crate::session::scroll_shown`]), from what is kept and never
 /// from what it showed, so that a content that shrinks a moment (a library folded then opened
 /// again, a search cleared) lowers nothing for good; when that moves what it shows (`seen`,
 /// written), or `again` (laid again); never one whose gesture waits to be sent (`waiting`). The
 /// places to show again, a bit each.
 fn places_to_show(
-    (kept, ends): (
-        &[f32; crate::session::SCROLL_PLACES],
-        &[f32; crate::session::SCROLL_PLACES],
-    ),
-    (seen, waiting): (
-        &mut [f32; crate::session::SCROLL_PLACES],
-        &[f32; crate::session::SCROLL_PLACES],
-    ),
+    (kept, ends): (&[f32; SCROLL_PLACES], &[f32; SCROLL_PLACES]),
+    (seen, waiting): (&mut [f32; SCROLL_PLACES], &[f32; SCROLL_PLACES]),
     again: bool,
 ) -> u32 {
     let mut places = 0;
-    for place in 0..crate::session::SCROLL_PLACES {
+    for place in 0..SCROLL_PLACES {
         let shown = crate::session::scroll_shown(kept[place], ends[place]);
         if (again || shown != seen[place]) && waiting[place] == 0.0 {
             seen[place] = shown;
@@ -254,7 +248,7 @@ fn places_to_show(
 }
 
 /// Fixed (structure): the places that scroll are told a bit each in a word.
-const _: () = assert!(crate::session::SCROLL_PLACES <= u32::BITS as usize);
+const _: () = assert!(SCROLL_PLACES <= u32::BITS as usize);
 
 /// The values of the fields of the forms sent to be kept since the last boundary: one sent, its
 /// call not applied yet, is not sent again at the next event; once the boundary applied the calls
@@ -1163,11 +1157,11 @@ struct Running {
     calls_since: u32,
     given_back: bool,
     world_made: bool,
-    /// The lines each place that scrolls ([`crate::session::SCROLL_PLACES`]) was scrolled by a
+    /// The lines each place that scrolls ([`SCROLL_PLACES`]) was scrolled by a
     /// gesture since the last image, sent as one call an image; and how far each is scrolled as
     /// the panels show it, which what is kept is compared to after a boundary.
-    scroll_to: [f32; crate::session::SCROLL_PLACES],
-    scroll_seen: [f32; crate::session::SCROLL_PLACES],
+    scroll_to: [f32; SCROLL_PLACES],
+    scroll_seen: [f32; SCROLL_PLACES],
     /// What the image composed changes of the one before, with what the images composed and not
     /// handed over changed (sent with the next one); emptied once an image is handed over. Kept
     /// from one image to the next, written in place: its room is never copied.
@@ -1782,7 +1776,7 @@ impl Running {
         // The lines each place was scrolled by since: one call an image, the place shown
         // following what the command will keep.
         let unknown_most = self.session.settings.editor().scroll_unknown_most;
-        for place in 0..crate::session::SCROLL_PLACES {
+        for place in 0..SCROLL_PLACES {
             let lines = std::mem::take(&mut self.scroll_to[place]);
             if lines != 0.0 {
                 // How far the place scrolls, as last drawn; the boundary hands it to the commands.
@@ -3238,7 +3232,7 @@ impl Running {
         }
     }
 
-    /// The place `place` that scrolls ([`crate::session::SCROLL_PLACES`]) scrolled by a gesture
+    /// The place `place` that scrolls ([`SCROLL_PLACES`]) scrolled by a gesture
     /// from `before` to `after` pixels down, as shown at once: kept by its command, a line a
     /// control high, sent at the next image ([`Self::play_gesture_moves`]).
     fn scrolled_by(&mut self, place: usize, (before, after): (i64, i64)) {
@@ -3261,7 +3255,7 @@ impl Running {
             (&mut self.scroll_seen, &self.scroll_to),
             relaid,
         );
-        for place in 0..crate::session::SCROLL_PLACES {
+        for place in 0..SCROLL_PLACES {
             if shown & (1 << place) != 0 {
                 self.show_scroll(place, self.scroll_seen[place]);
             }
@@ -3402,8 +3396,7 @@ impl Running {
                 self.call_setting(PROJECT_SETTING.to_owned(), Some(folder.clone()));
                 // Read: it comes first among the projects opened, by its command, which admits
                 // only the folders the window read.
-                let most = usize::try_from(self.session.settings.editor().recent_projects_most)
-                    .unwrap_or(usize::MAX);
+                let most = self.session.recent_projects_most();
                 self.session.editor.note_project_read(folder.clone(), most);
                 let args = command::ProjectArgs {
                     folder,
@@ -8083,8 +8076,8 @@ impl App {
             calls_since: 0,
             given_back: false,
             world_made: false,
-            scroll_to: [0.0; crate::session::SCROLL_PLACES],
-            scroll_seen: [0.0; crate::session::SCROLL_PLACES],
+            scroll_to: [0.0; SCROLL_PLACES],
+            scroll_seen: [0.0; SCROLL_PLACES],
             changed: Changed::none(),
             painted: Changed::none(),
             frame: made.frame,
@@ -13094,7 +13087,6 @@ mod tests {
     /// what was shown, is bounded.
     #[test]
     fn a_place_shrunk_a_moment_comes_back_where_it_is_kept() {
-        use crate::session::SCROLL_PLACES;
         let place = 2;
         let mut kept = [0.0; SCROLL_PLACES];
         kept[place] = 5.0;

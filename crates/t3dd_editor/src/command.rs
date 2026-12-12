@@ -2138,8 +2138,7 @@ pub mod commands {
             // Only the folder the window just read: taken once.
             let at = project_read(&folder, &session.editor.project_read)?;
             session.editor.project_read.remove(at);
-            let most = usize::try_from(session.settings.editor().recent_projects_most)
-                .unwrap_or(usize::MAX);
+            let most = session.recent_projects_most();
             let kept = session.editor.kept_mut(writ());
             // Another project shown: what the browser chose and scrolled in the one before goes
             // with it.
@@ -6542,8 +6541,7 @@ mod tests {
         // refused: the window said it once.
         // A second folder asked, read before the boundary applied the call of the first: both
         // are taken, each once.
-        let most =
-            usize::try_from(session.settings.editor().recent_projects_most).unwrap_or(usize::MAX);
+        let most = session.recent_projects_most();
         let other = "/another/project".to_owned();
         session.editor.note_project_read(opened.clone(), most);
         session.editor.note_project_read(other.clone(), most);
@@ -6823,7 +6821,7 @@ mod tests {
     fn the_projects_opened_and_the_collections_are_kept_within_their_most() {
         let (mut host, mut session) = opened();
         let editor = session.settings.editor().clone();
-        let most_projects = usize::try_from(editor.recent_projects_most).unwrap_or(usize::MAX);
+        let most_projects = session.recent_projects_most();
         for rank in 0..=most_projects {
             let folder = format!("/project/{rank}");
             let json = format!(r#"{{"folder": "{folder}", "opened": true}}"#);
