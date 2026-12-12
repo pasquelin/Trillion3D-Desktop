@@ -1938,7 +1938,6 @@ impl Running {
         // (`editor.layout.size.set`, [`Self::play_gesture_moves`]).
         self.sash_echo = Some((edge, size));
         self.sash_to = Some((edge, size));
-        // The zones follow at once: the next event of the handle reads its boundary from them.
         self.place(self.frame.width(), self.frame.height());
     }
 
@@ -2539,11 +2538,14 @@ impl Running {
             shown = true;
         }
         if let Some(name) = self.config_goto.take() {
+            // Kept for the schema of the host, tried again at each image without painting nor
+            // waking the loop: it is painted once the line is found or the schema came.
             if !config.go_to(&name, setup, &self.session) && self.session.settings.schema_pending()
             {
                 self.config_goto = Some(name);
+            } else {
+                shown = true;
             }
-            shown = true;
         }
         if shown && let Some(pane) = self.settings_pane.as_mut() {
             pane.stale = true;
@@ -2991,22 +2993,16 @@ impl Running {
     /// [`Self::follow_documents`]).
     fn take_documents(&mut self, ask: crate::documents::DocumentAsk) {
         use crate::documents::DocumentAsk;
-        let source = Source::Mouse;
-        match ask {
+        let number = t3dd_base::noise::saturated_u32;
+        let action = match ask {
             DocumentAsk::None => return,
-            DocumentAsk::Changed => {}
-            DocumentAsk::Open(document) => {
-                let document = t3dd_base::noise::saturated_u32(document);
-                self.call(Action::DocumentOpen(document), source);
-            }
-            DocumentAsk::Choose(tab) => {
-                let tab = t3dd_base::noise::saturated_u32(tab);
-                self.call(Action::DocumentChoose(tab), source);
-            }
-            DocumentAsk::Close(tab) => {
-                let tab = t3dd_base::noise::saturated_u32(tab);
-                self.call(Action::DocumentClose(tab), source);
-            }
+            DocumentAsk::Changed => None,
+            DocumentAsk::Open(document) => Some(Action::DocumentOpen(number(document))),
+            DocumentAsk::Choose(tab) => Some(Action::DocumentChoose(number(tab))),
+            DocumentAsk::Close(tab) => Some(Action::DocumentClose(number(tab))),
+        };
+        if let Some(action) = action {
+            self.call(action, Source::Mouse);
         }
         self.layer_stale = true;
         self.woken = true;
@@ -3030,7 +3026,7 @@ impl Running {
         // The one category shown, kept by its command.
         let shown = self.inputs.shelves.shown();
         if shown != self.session.editor.kept().fields.palette {
-            let words = shown.map_or_else(|| panels::ALL_WORD.to_owned(), |rank| rank.to_string());
+            let words = panels::rank_words(shown, panels::ALL_WORD);
             self.set_field("palette.category".to_owned(), words, None);
         }
         let place = PanelId::Palette.index();
@@ -3051,10 +3047,7 @@ impl Running {
             return;
         }
         let control = self.inputs.look.control.max(1) as f32;
-        if let Some(lines) = self.scroll_to.get_mut(place) {
-            *lines += (before - after) as f32 / control;
-            self.woken = true;
-        }
+        self.wheel_place(place, (before - after) as f32 / control);
     }
 
     /// The places that scroll show how far they are scrolled as kept, when a command moved one
@@ -3075,26 +3068,52 @@ impl Running {
     /// is kept when they are painted.
     fn show_scroll(&mut self, place: usize, lines: f32) {
         let offset = (f64::from(lines) * self.inputs.look.control as f64).round() as i64;
-        match place {
-            crate::session::FOLDERS_SCROLL => self.inputs.folders.scroll_to(offset),
-            crate::session::WELCOME_SCROLL => self.inputs.documents.start.offset = offset,
-            _ => match PanelId::of(t3dd_base::noise::saturated_u32(place)) {
-                Some(PanelId::Properties) => self.properties.scroll.offset = offset,
-                Some(PanelId::GameSetup) => self.game_scroll.offset = offset,
-                Some(PanelId::Quality) => self.quality.scroll.offset = offset,
-                Some(PanelId::Generation) => self.generation_scroll.offset = offset,
-                Some(PanelId::Palette) => self.inputs.shelves.scroll_to(offset),
-                Some(PanelId::Files) => {
-                    self.inputs.files_list.scroll_to(offset);
-                    self.inputs.files_tiles_offset = offset;
+        let panel = match place {
+            crate::session::FOLDERS_SCROLL => {
+                self.inputs.folders.scroll_to(offset);
+                PanelId::Files
+            }
+            crate::session::WELCOME_SCROLL => {
+                self.inputs.documents.start.offset = offset;
+                self.layer_stale = true;
+                self.woken = true;
+                return;
+            }
+            _ => {
+                let Some(panel) = PanelId::of(t3dd_base::noise::saturated_u32(place)) else {
+                    return;
+                };
+                if let Some(scroll) = self.panel_scroll(panel) {
+                    scroll.offset = offset;
+                } else {
+                    match panel {
+                        PanelId::Palette => self.inputs.shelves.scroll_to(offset),
+                        PanelId::Files => {
+                            self.inputs.files_list.scroll_to(offset);
+                            self.inputs.files_tiles_offset = offset;
+                        }
+                        PanelId::Library => self.inputs.library.offset = offset,
+                        PanelId::Log | PanelId::History => {}
+                        _ => return,
+                    }
                 }
-                Some(PanelId::Library) => self.inputs.library.offset = offset,
-                Some(PanelId::Log | PanelId::History) => {}
-                Some(_) | None => return,
-            },
+                panel
+            }
+        };
+        // Only the panel is painted again, not the whole layer.
+        self.stale_panel(panel);
+    }
+
+    /// The scroll of the panel `panel` that keeps its own offset and scrolls by the wheel no
+    /// further down than its end (the properties, the game setup, the quality, the generation).
+    fn panel_scroll(&mut self, panel: PanelId) -> Option<&mut panels::Scroll> {
+        match panel {
+            PanelId::Properties => Some(&mut self.properties.scroll),
+            PanelId::GameSetup => Some(&mut self.game_scroll),
+            PanelId::Quality => Some(&mut self.quality.scroll),
+            PanelId::Generation => Some(&mut self.generation_scroll),
+            _ => None,
         }
-        self.layer_stale = true;
-        self.woken = true;
     }
 
     /// The wheel turned `lines` lines (up for a positive count) over the place `place` that
@@ -3153,10 +3172,7 @@ impl Running {
             });
         match read {
             Ok(thread) => self.project_reading = Some((thread, answered)),
-            Err(error) => {
-                let why = format!("{error}");
-                self.log_project_refused(&why);
-            }
+            Err(error) => self.log_project_refused(&error.to_string()),
         }
     }
 
@@ -3311,7 +3327,8 @@ impl Running {
         let (rank, name) = panels::library_rank(place);
         let shown = panels::LibraryChoice::of(self.inputs.library_at(place));
         let kept = self.session.editor.kept().fields.libraries[rank];
-        if (shown.kind, shown.recent) != (kept.kind, kept.recent) {
+        let kind_moved = (shown.kind, shown.recent) != (kept.kind, kept.recent);
+        if kind_moved {
             let kind = if shown.recent {
                 panels::RECENT_WORD.to_owned()
             } else {
@@ -3319,11 +3336,8 @@ impl Running {
             };
             self.set_field(format!("library.{name}.kind"), kind, None);
         }
-        if shown.template != kept.template || (shown.kind, shown.recent) != (kept.kind, kept.recent)
-        {
-            let template = shown
-                .template
-                .map_or_else(|| panels::NONE_WORD.to_owned(), |rank| rank.to_string());
+        if kind_moved || shown.template != kept.template {
+            let template = panels::rank_words(shown.template, panels::NONE_WORD);
             self.set_field(format!("library.{name}.template"), template, None);
         }
     }
@@ -3332,14 +3346,15 @@ impl Running {
     fn follow_fields(&mut self) {
         let fields = &self.session.editor.kept().fields;
         let inputs = &mut self.inputs;
-        let mut moved = inputs.list_chosen != fields.lists
+        let axes_moved = inputs.held_axes != fields.held_axes;
+        let mut moved = axes_moved
+            || inputs.list_chosen != fields.lists
             || inputs.asset_chosen != fields.assets
-            || inputs.model_chosen != fields.model
-            || inputs.held_axes != fields.held_axes;
+            || inputs.model_chosen != fields.model;
         inputs.list_chosen = fields.lists;
         inputs.asset_chosen = fields.assets;
         inputs.model_chosen = fields.model;
-        if inputs.held_axes != fields.held_axes {
+        if axes_moved {
             inputs.held_axes.clone_from(&fields.held_axes);
         }
         if inputs.shelves.shown() != fields.palette {
@@ -8307,16 +8322,8 @@ impl App {
                         capture: test
                             .watched_capture()
                             .and_then(|action| running.config.as_ref()?.capture_seen(action)),
-                        zone_sizes: [
-                            running.session.editor.kept().layout.sizes.left,
-                            running.session.editor.kept().layout.sizes.right,
-                            running.session.editor.kept().layout.sizes.low,
-                            running.session.editor.kept().layout.sizes.split,
-                            running.session.editor.kept().layout.sizes.low_split,
-                            running.session.editor.kept().layout.sizes.left_split,
-                            running.session.editor.kept().layout.sizes.start_split,
-                            running.session.editor.kept().layout.sizes.end_split,
-                        ],
+                        zone_sizes: Edge::ALL
+                            .map(|edge| running.session.editor.kept().layout.sizes.of(edge)),
                         page: running.config.as_ref().and_then(Config::page_id),
                         picker: running.picker.as_ref().map(|picker| picker.owner.seen()),
                         undo_steps: running.session.editor.history.depths().0,
@@ -8707,33 +8714,21 @@ impl App {
                 lines
             };
             running.wheel_place(panel.index(), lines);
-        } else if let Some(under) = scrolled.filter(|under| {
-            under.is_none_or(|panel| {
-                matches!(
-                    panel,
-                    PanelId::GameSetup
-                        | PanelId::Quality
-                        | PanelId::Properties
-                        | PanelId::Generation
-                )
-            })
-        }) {
+        } else if let Some(panel) = scrolled
+            .map(|under| under.unwrap_or(PanelId::Properties))
+            .filter(|panel| running.panel_scroll(*panel).is_some())
+        {
             // The properties, the game setup, the quality or the generation scroll, no further
             // down than their end.
-            let scroll = match under {
-                Some(PanelId::GameSetup) => &mut running.game_scroll,
-                Some(PanelId::Quality) => &mut running.quality.scroll,
-                Some(PanelId::Generation) => &mut running.generation_scroll,
-                _ => &mut running.properties.scroll,
-            };
-            let before = scroll.offset;
-            if scroll.by(step) {
-                let after = scroll.offset;
-                let panel = under.unwrap_or(PanelId::Properties);
+            let moved = running.panel_scroll(panel).and_then(|scroll| {
+                let before = scroll.offset;
+                scroll.by(step).then_some((before, scroll.offset))
+            });
+            if let Some(moved) = moved {
                 running.stale_panel(panel);
-                running.scrolled_by(panel.index(), (before, after));
+                running.scrolled_by(panel.index(), moved);
             }
-        } else if running.ui.at(cursor) == Some(Hit::Shelves) {
+        } else if hit == Some(Hit::Shelves) {
             let down = -lines * running.inputs.look.control as f32;
             // The clock first: the bar shows from now.
             running.give_shelves(running.tick());
@@ -8742,7 +8737,7 @@ impl App {
                 down,
             ));
             running.scrolled();
-        } else if running.ui.at(cursor) == Some(Hit::Tree) {
+        } else if hit == Some(Hit::Tree) {
             let rows_per_line = running.session.settings.editor().wheel_rows;
             let down = tree_rows(delta, lines, rows_per_line) * running.inputs.look.control as f32;
             // The clock first: the bar shows from now.
@@ -8752,7 +8747,7 @@ impl App {
                 down,
             ));
             running.scrolled();
-        } else if let Some(hit @ (Hit::Folders | Hit::FileList)) = running.ui.at(cursor) {
+        } else if let Some(hit @ (Hit::Folders | Hit::FileList)) = hit {
             let down = -lines * running.inputs.look.control as f32;
             let wheel = widgets::Event::Wheel((cursor.0 as f32, cursor.1 as f32), down);
             // The clock first: the bar shows from now.
@@ -10744,10 +10739,9 @@ impl App {
             self.events.close();
             return;
         };
-        // The folder of a project being read: the reading ends, a moment, and is joined.
-        if let Some((thread, _)) = running.project_reading.take() {
-            let _ = thread.join();
-        }
+        // The folder of a project being read is let go, never waited for: its answer finds no one
+        // and it ends on its own.
+        running.project_reading = None;
         running.events.fact(format_args!("the editor closes"));
         // The layout and the shortcuts kept for the next session, where the person's preferences
         // lie.
@@ -12665,9 +12659,10 @@ fn restore_layout(
     let named = ("the layout", Label::LayoutUnread);
     if let Some((layout, open, readout)) = read_kept(path, crate::layout::read, named, log, events)
     {
-        editor.restore_kept().layout = layout;
-        editor.restore_kept().panels = open;
-        editor.restore_kept().readout = readout;
+        let kept = editor.restore_kept();
+        kept.layout = layout;
+        kept.panels = open;
+        kept.readout = readout;
     }
 }
 

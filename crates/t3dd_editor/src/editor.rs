@@ -52,17 +52,22 @@ impl Sizes {
 
     /// The size the handle of `edge` sets: the width of a column or the height of the low band,
     /// in points, or the share of a zone its first half takes.
-    pub(crate) fn of(&self, edge: crate::ui::Edge) -> f64 {
+    pub(crate) fn of(mut self, edge: crate::ui::Edge) -> f64 {
+        *self.slot(edge)
+    }
+
+    /// Where the size the handle of `edge` sets lies.
+    fn slot(&mut self, edge: crate::ui::Edge) -> &mut f64 {
         use crate::ui::Edge;
         match edge {
-            Edge::Left => self.left,
-            Edge::Right => self.right,
-            Edge::Low => self.low,
-            Edge::Split => self.split,
-            Edge::LowSplit => self.low_split,
-            Edge::LeftSplit => self.left_split,
-            Edge::LowStartSplit => self.start_split,
-            Edge::LowEndSplit => self.end_split,
+            Edge::Left => &mut self.left,
+            Edge::Right => &mut self.right,
+            Edge::Low => &mut self.low,
+            Edge::Split => &mut self.split,
+            Edge::LowSplit => &mut self.low_split,
+            Edge::LeftSplit => &mut self.left_split,
+            Edge::LowStartSplit => &mut self.start_split,
+            Edge::LowEndSplit => &mut self.end_split,
         }
     }
 
@@ -82,16 +87,7 @@ impl Sizes {
         if !fits {
             return None;
         }
-        *match edge {
-            Edge::Left => &mut self.left,
-            Edge::Right => &mut self.right,
-            Edge::Low => &mut self.low,
-            Edge::Split => &mut self.split,
-            Edge::LowSplit => &mut self.low_split,
-            Edge::LeftSplit => &mut self.left_split,
-            Edge::LowStartSplit => &mut self.start_split,
-            Edge::LowEndSplit => &mut self.end_split,
-        } = size;
+        *self.slot(edge) = size;
         Some(self)
     }
 }

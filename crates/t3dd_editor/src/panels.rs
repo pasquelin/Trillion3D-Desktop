@@ -109,6 +109,12 @@ pub(crate) const NONE_WORD: &str = "none";
 pub(crate) const RECENT_WORD: &str = "recent";
 pub(crate) const ALL_WORD: &str = "all";
 
+/// The words of a field that holds the rank `rank`, or `none` when it holds none: what
+/// [`FieldValues::set`] reads back.
+pub(crate) fn rank_words(rank: Option<usize>, none: &str) -> String {
+    rank.map_or_else(|| none.to_owned(), |rank| rank.to_string())
+}
+
 impl FieldValues {
     /// The values at the opening: the first of each list, no file, the first model, every
     /// category, the band's library on its first kind, the welcome's on the scenes, no form
@@ -543,15 +549,12 @@ impl FoldPlaces<'_> {
             PanelId::Palette => FoldAsk::Sections {
                 place: panel.index(),
                 sections: sections(0, self.shelves.categories().min(u32::BITS as usize)),
-                open: self.shelves.fold_shown() != FoldShown::Open,
+                open: shown != FoldShown::Open,
             },
             _ => FoldAsk::Sections {
                 place: panel.index(),
                 sections: sections_of(panel, self.editor.kept().chosen.is_some()),
-                open: self.folds.shown(
-                    panel,
-                    sections_of(panel, self.editor.kept().chosen.is_some()),
-                ) == FoldShown::Folded,
+                open,
             },
         }
     }
@@ -4280,7 +4283,12 @@ pub(crate) struct Project {
 
 /// The names of the folders in the folder at `path`, sorted by name; none if it cannot be read.
 pub(crate) fn folders_in(path: &std::path::Path) -> Vec<String> {
-    let mut folders: Vec<String> = std::fs::read_dir(path)
+    folders_listed(std::fs::read_dir(path))
+}
+
+/// The names of the folders among `entries`, sorted by name; none if the folder cannot be read.
+fn folders_listed(entries: std::io::Result<std::fs::ReadDir>) -> Vec<String> {
+    let mut folders: Vec<String> = entries
         .map(|entries| {
             entries
                 .flatten()
@@ -4296,20 +4304,26 @@ pub(crate) fn folders_in(path: &std::path::Path) -> Vec<String> {
 /// The project at `path`, read off the images (`editor.project.open`): refused, with what the
 /// system says, when `path` is no folder that can be read.
 pub(crate) fn project_found(path: &std::path::Path) -> Result<Project, String> {
-    std::fs::read_dir(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    Ok(Project::read(path))
+    let entries =
+        std::fs::read_dir(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(Project::listed(path, Ok(entries)))
 }
 
 impl Project {
     /// The project at `path`: its folders (those deeper are read as they are walked to).
     pub(crate) fn read(path: &std::path::Path) -> Self {
+        Self::listed(path, std::fs::read_dir(path))
+    }
+
+    /// The project at `path`, its folders among `entries`, the folder read once.
+    fn listed(path: &std::path::Path, entries: std::io::Result<std::fs::ReadDir>) -> Self {
         let name = path
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         Self {
             name,
             root: path.to_path_buf(),
-            folders: folders_in(path),
+            folders: folders_listed(entries),
         }
     }
 }
@@ -5155,10 +5169,14 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
     let shown = usize::try_from((area.h / row).max(0)).unwrap_or(0);
     let glyph = look.glyph_row;
     let newest = log.lines().rev().filter(|line| line.shown(filter, search));
-    // Scrolled down to older lines by the lines kept (`editor.scroll.move`), the oldest last.
-    let count = kept().count();
+    // Scrolled down to older lines by the lines kept (`editor.scroll.move`), the oldest last;
+    // the lines are counted only when it is scrolled.
     let down = editor.kept().scrolls[PanelId::Log.index()].round() as usize;
-    let down = down.min(count.saturating_sub(shown));
+    let down = if down == 0 {
+        0
+    } else {
+        down.min(kept().count().saturating_sub(shown))
+    };
     for (rank, line) in (0..).zip(newest.skip(down).take(shown)) {
         let y = area.y + rank * row;
         let x = area.x + inset;
