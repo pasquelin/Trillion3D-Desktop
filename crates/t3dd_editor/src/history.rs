@@ -16,13 +16,18 @@ use crate::swarm::{EntityValues, Naming, Tint};
 #[cfg(test)]
 pub(crate) const DEPTH: usize = crate::settings::HistorySettings::DEPTH_DEFAULT as usize;
 
+/// The axes of an entity held (`editor.field.set`, `axis_held.N`), one each.
+pub(crate) type AxesHeld = [bool; crate::numbers::AXES];
+
 /// An edit of the world, with what it takes to play it back.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Edit {
-    /// An entity made, of these values, under this handle.
-    Made(EntityValues, EntityHandle),
-    /// An entity removed, of these values, under this handle (the handle it had).
-    Removed(EntityValues, EntityHandle),
+    /// An entity made, of these values, under this handle, with the axes held for it when it was
+    /// removed last (none at its making): a remove undone gives them back.
+    Made(EntityValues, EntityHandle, AxesHeld),
+    /// An entity removed, of these values, under this handle (the handle it had), with the axes
+    /// held for it then.
+    Removed(EntityValues, EntityHandle, AxesHeld),
     /// An entity moved from a point to another.
     Moved(EntityHandle, Vec3, Vec3),
     /// An entity coloured again, from a colour to another.
@@ -38,8 +43,8 @@ impl Edit {
     fn renamed(self, old: EntityHandle, new: EntityHandle) -> Self {
         let rename = |entity: EntityHandle| if entity == old { new } else { entity };
         match self {
-            Self::Made(values, entity) => Self::Made(values, rename(entity)),
-            Self::Removed(values, entity) => Self::Removed(values, rename(entity)),
+            Self::Made(values, entity, axes) => Self::Made(values, rename(entity), axes),
+            Self::Removed(values, entity, axes) => Self::Removed(values, rename(entity), axes),
             Self::Moved(entity, from, to) => Self::Moved(rename(entity), from, to),
             Self::Recoloured(entity, from, to) => Self::Recoloured(rename(entity), from, to),
             Self::Shown(entity, shown) => Self::Shown(rename(entity), shown),
@@ -50,8 +55,8 @@ impl Edit {
     /// The entity it names.
     fn entity(self) -> EntityHandle {
         match self {
-            Self::Made(_, entity)
-            | Self::Removed(_, entity)
+            Self::Made(_, entity, _)
+            | Self::Removed(_, entity, _)
             | Self::Moved(entity, ..)
             | Self::Recoloured(entity, ..)
             | Self::Shown(entity, _)
@@ -233,6 +238,7 @@ mod tests {
         Edit::Made(
             EntityValues::newborn(u32::try_from(rank).unwrap_or_default()),
             EntityHandle::DANGLING,
+            AxesHeld::default(),
         )
     }
 

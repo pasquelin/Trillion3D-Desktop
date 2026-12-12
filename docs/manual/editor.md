@@ -9,7 +9,7 @@ no display yet, and stops.
 ```sh
 cargo run --release -p t3dd_editor
 cargo run --release -p t3dd_editor -- --language fr --seconds 5 --snapshot /path/to/image.bmp
-cargo run --release -p t3dd_editor -- --self-test
+cargo run --release -p t3dd_editor --features self-test -- --self-test
 ```
 
 Run from the terminal, the bar of menus of macOS names the program by the name of its file (`t3dd-editor`). To
@@ -198,6 +198,7 @@ registry yet (both come in a later step of the editor).
 | `editor.fold.set` | the chevron of a section, the button of a head that folds or opens everything, the head of a category of the palette, the head of the recent documents of the welcome (`panel` past the panels) |
 | `editor.view_tool.set` | a line of a list of the bar over the view: the mode, the field of view, the steps of the grid, of the angle, of the scale |
 | `editor.files_view.set` | the grid or the list of the file browser, the side of its tiles: 0 for the side of the chart, else from `controls.look.tile_least` to `controls.look.tile_most` points (refused past them, `editor.bad_size`); the slider of the tiles keeps within them at any density |
+| `editor.recent_project.remove` | a recent project whose folder is gone, when the window tries to read it: it leaves File › Projets récents; refused for a folder not among them (`editor.unknown_name`) |
 | `editor.collection.create` | the « + » of the collections in the column of folders; refused (`editor.full`) once `editor.collections_most` collections are kept |
 | `editor.field.set` | a list of a panel that carries no setting, a field of a file, the model of the generation, the category of the palette, the kind and the template of a library, a field of a form validated, the lock of an axis of the position |
 | `editor.project.open` | the row « Ouvrir un projet » of the chooser of the project and File › Ouvrir un projet… (⌘O), which show the system's box of folders; a row of File › Projets récents, the projects opened, the most recent first, at most `editor.recent_projects_most` (16 by default), kept from one opening of the editor to the next: the folder of a project, read away from the images; the file browser shows it, and the host of the engine starts on it at the next opening; a folder that cannot be read is refused in the log; once read, the window alone says it with `opened` (any other folder said read is refused, `editor.not_read`): the project comes first among the recent ones, and the folder chosen and the scroll of the browser start again |
@@ -304,7 +305,7 @@ log, with the setting and why. The lines of example of the window, which wait fo
 `editor.sample.set` and `editor.sample.clear`. When the editor closes, the host stops in its
 order: what the file of the player waits for is written before the editor ends.
 
-`--self-test` plays by itself what a person would do: sizes, minimized, hidden; the swarm, the pause;
+`--self-test` (built with `--features self-test`, which holds the check of the calls log at each image; built without it, the self-test says so in its log and on the error stream) plays by itself what a person would do: sizes, minimized, hidden; the swarm, the pause;
 a button of a rail pointed at, held, released, released off it; a box made, undone, removed; an entity
 chosen by the tree and by the view; the camera; a move along an axis and a colour, undone; the tools;
 Cmd+Q. Every image is checked. Its mouse and keys are the ones it plays: those of a person at the

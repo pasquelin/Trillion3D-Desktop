@@ -84,8 +84,8 @@ fn acts(answer: &MessageDialogResult, confirm: &str) -> bool {
 }
 
 /// Shows the system's box to open files, one or several, attached to `parent`, titled `title`:
-/// the one function every box of files passes through. Answers the paths chosen, or `None` when
-/// it was cancelled.
+/// the one function every box of files passes through (a folder has its own, [`folder`]). Answers
+/// the paths chosen, or `None` when it was cancelled.
 pub(crate) fn files(parent: &Window, title: &str) -> Pending<Option<Vec<PathBuf>>> {
     let dialog = AsyncFileDialog::new().set_title(title).set_parent(parent);
     let path = |chosen: &rfd::FileHandle| chosen.path().to_path_buf();

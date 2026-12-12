@@ -393,6 +393,14 @@ pub struct SettingsOpenArgs {
     pub in_place: bool,
 }
 
+/// A folder, by its path.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.folder_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FolderArgs {
+    pub folder: String,
+}
+
 /// The folder of a project, by its path.
 #[t3dd_command::command_args]
 #[reflect(name = "editor.project_args", default)]
@@ -658,7 +666,7 @@ pub mod commands {
         UnbuiltField, UnbuiltList, WindowArgs, Writ, codes,
     };
     use super::{
-        FieldArgs, FilesViewArgs, NamedArgs, ProjectArgs, RankResult, SettingsOpenArgs,
+        FieldArgs, FilesViewArgs, FolderArgs, NamedArgs, ProjectArgs, RankResult, SettingsOpenArgs,
         ViewToolArgs,
     };
     use crate::engine_settings::Refusal;
@@ -1230,7 +1238,11 @@ pub mod commands {
                 t3dd_base::message!("the world refused the entity"),
             )
         })?;
-        session.editor.history.record(Edit::Made(values, entity));
+        let none = crate::history::AxesHeld::default();
+        session
+            .editor
+            .history
+            .record(Edit::Made(values, entity, none));
         session.editor.kept_mut(writ()).chosen = Some(entity);
         Ok(NoResult::default())
     }
@@ -1239,8 +1251,23 @@ pub mod commands {
         nothing(args)
     }
 
-    /// What is kept of `entity`, removed, is forgotten: chosen no more, its axes held let go.
-    fn forget_entity(editor: &mut crate::session::Editor, entity: EntityHandle) {
+    /// What is kept of `entity`, removed, is forgotten: chosen no more, its axes held let go,
+    /// written only when it was chosen or held an axis. The axes it held, for its edit to give
+    /// back.
+    pub(super) fn forget_entity(
+        editor: &mut crate::session::Editor,
+        entity: EntityHandle,
+    ) -> crate::history::AxesHeld {
+        let kept = editor.kept();
+        let axes = kept
+            .fields
+            .held_axes
+            .iter()
+            .find(|(held, _)| *held == entity)
+            .map(|(_, axes)| *axes);
+        if kept.chosen != Some(entity) && axes.is_none() {
+            return crate::history::AxesHeld::default();
+        }
         let kept = editor.kept_mut(writ());
         if kept.chosen == Some(entity) {
             kept.chosen = None;
@@ -1248,6 +1275,7 @@ pub mod commands {
         crate::panels::carry_axes(&mut kept.fields.held_axes, |held| {
             (held != entity).then_some(held)
         });
+        axes.unwrap_or_default()
     }
 
     /// Remove the entity chosen.
@@ -1270,8 +1298,11 @@ pub mod commands {
             .ok()
             .flatten()
             .ok_or_else(entity_gone)?;
-        session.editor.history.record(Edit::Removed(values, entity));
-        forget_entity(&mut session.editor, entity);
+        let axes = forget_entity(&mut session.editor, entity);
+        session
+            .editor
+            .history
+            .record(Edit::Removed(values, entity, axes));
         Ok(NoResult::default())
     }
     #[plan]
@@ -2130,12 +2161,64 @@ pub mod commands {
         Ok(text)
     }
 
-    /// The folder `args` names ([`given`]).
-    fn project_folder(args: &ProjectArgs) -> Result<&str, CommandError> {
-        given(
-            &args.folder,
+    /// The folder `folder` names ([`given`]), made absolute from the folder the editor runs in
+    /// (`std::path::absolute`, which reads no disk): what the projects opened and
+    /// `editor.project.path` keep, whatever folder a terminal asked from.
+    fn project_folder(folder: &str) -> Result<String, CommandError> {
+        let folder = given(
+            folder,
             t3dd_base::message!("a folder of a project is named first"),
-        )
+        )?;
+        Ok(std::path::absolute(folder)
+            .ok()
+            .and_then(|path| path.to_str().map(str::to_owned))
+            .unwrap_or_else(|| folder.to_owned()))
+    }
+
+    /// Forget a project among the projects opened.
+    ///
+    /// Its folder leaves File › Recent projects. The window calls it for a recent project whose
+    /// folder is no longer there, as the menus « Open Recent » of the systems do. Refused for a
+    /// folder that is not among them (`editor.unknown_name`).
+    #[command(name = "editor.recent_project.remove", effect = control,
+              errors(codes::NO_NAME, codes::UNKNOWN_NAME),
+              example(args = r#"{"folder": "Games/Castle"}"#))]
+    pub(crate) fn recent_project_remove(
+        args: &FolderArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let folder = project_folder(&args.folder)?;
+        let session = session(ctx)?;
+        let at = recent_project(&session.editor, &folder)?;
+        session.editor.kept_mut(writ()).recent_projects.remove(at);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn recent_project_remove_plan(
+        args: &FolderArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let folder = project_folder(&args.folder)?;
+        if let Some(session) = observed(ctx) {
+            recent_project(&session.editor, &folder)?;
+        }
+        Ok(plan_of(format!(
+            "the project at {folder} leaves the projects opened"
+        )))
+    }
+
+    /// Where `folder` is among the projects opened: the one check of the call and of its plan;
+    /// refused (`editor.unknown_name`) for one not there.
+    fn recent_project(
+        editor: &crate::session::Editor,
+        folder: &str,
+    ) -> Result<usize, CommandError> {
+        editor
+            .kept()
+            .recent_projects
+            .iter()
+            .position(|known| known == folder)
+            .ok_or_else(|| unknown_name("project opened", folder))
     }
 
     /// Open the folder of a project.
@@ -2153,7 +2236,7 @@ pub mod commands {
         args: &ProjectArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let folder = project_folder(args)?.to_owned();
+        let folder = project_folder(&args.folder)?;
         let session = session(ctx)?;
         if args.opened {
             // Only the folder the window just read: taken once.
@@ -2181,10 +2264,10 @@ pub mod commands {
     }
     #[plan]
     fn project_open_plan(args: &ProjectArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let folder = project_folder(args)?;
+        let folder = project_folder(&args.folder)?;
         if args.opened {
             if let Some(session) = observed(ctx) {
-                project_read(folder, &session.editor.project_read)?;
+                project_read(&folder, &session.editor.project_read)?;
             }
             return Ok(plan_of(format!(
                 "the project at {folder}, read, comes first among the projects opened"
@@ -2939,23 +3022,30 @@ pub mod commands {
         let editor = &mut session.editor;
         let swarm = &mut session.swarm;
         Ok(match (edit, undo) {
-            (Edit::Made(values, entity), true) | (Edit::Removed(values, entity), false) => {
+            (Edit::Made(values, entity, _), true) | (Edit::Removed(values, entity, _), false) => {
                 swarm.remove(entity).map_err(|_| gone())?;
-                forget_entity(editor, entity);
+                let axes = forget_entity(editor, entity);
                 if undo {
-                    Edit::Made(values, entity)
+                    Edit::Made(values, entity, axes)
                 } else {
-                    Edit::Removed(values, entity)
+                    Edit::Removed(values, entity, axes)
                 }
             }
-            (Edit::Removed(values, old), true) | (Edit::Made(values, old), false) => {
+            (Edit::Removed(values, old, axes), true) | (Edit::Made(values, old, axes), false) => {
                 let entity = swarm.create(&values).map_err(|_| gone())?;
                 editor.history.rename(old, entity);
-                editor.kept_mut(writ()).chosen = Some(entity);
+                let kept = editor.kept_mut(writ());
+                kept.chosen = Some(entity);
+                // The axes it held, held again under its new handle.
+                for (axis, on) in axes.into_iter().enumerate() {
+                    if on {
+                        crate::panels::hold_axis(&mut kept.fields.held_axes, (entity, axis), true);
+                    }
+                }
                 if undo {
-                    Edit::Removed(values, entity)
+                    Edit::Removed(values, entity, axes)
                 } else {
-                    Edit::Made(values, entity)
+                    Edit::Made(values, entity, axes)
                 }
             }
             (Edit::Moved(entity, from, to), undo) => {
@@ -6886,10 +6976,56 @@ mod tests {
         assert_eq!(session.editor.kept().collections.len(), most_collections);
     }
 
+    /// An entity removed lets go of its axes held, and its remove undone holds them again, under
+    /// its new handle; a remove of an entity neither chosen nor holding an axis writes nothing kept.
+    #[test]
+    fn a_remove_undone_gives_back_the_axes_the_entity_held() {
+        let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
+        assert_eq!(
+            code_of((&mut host, &mut session), "editor.entity.create", "{}"),
+            None
+        );
+        let Some(entity) = session.editor.kept().chosen else {
+            panic!("the entity made is chosen");
+        };
+        let args = entity_args(entity);
+        let hold = format!(
+            r#"{{"field": "axis_held.1", "value": "true", "entity_index": {}, "entity_generation": {}}}"#,
+            args.index, args.generation
+        );
+        assert_eq!(
+            code_of((&mut host, &mut session), "editor.field.set", &hold),
+            None
+        );
+        assert_eq!(
+            code_of((&mut host, &mut session), "editor.entity.remove", "{}"),
+            None
+        );
+        assert!(session.editor.kept().fields.held_axes.is_empty(), "let go");
+        assert_eq!(
+            code_of((&mut host, &mut session), "editor.edit.undo", "{}"),
+            None
+        );
+        let kept = session.editor.kept();
+        let Some(again) = kept.chosen else {
+            panic!("made again, chosen");
+        };
+        assert_eq!(
+            kept.fields.held_axes,
+            [(again, [false, true, false])],
+            "held again under its new handle"
+        );
+        // An entity neither chosen nor holding an axis: nothing kept is written for it.
+        let mut editor = crate::session::Editor::new(crate::history::DEPTH);
+        let before = editor.kept_version();
+        let axes = commands::forget_entity(&mut editor, entity);
+        assert_eq!((axes, editor.kept_version()), (Default::default(), before));
+    }
+
     /// Every example of every command of the editor is accepted, planned then applied: an example
     /// a terminal copies does what it says. Each is played on a session just opened where what an
     /// example acts on is there: a swarm of the first size, an entity made and chosen (an edit
-    /// to undo), and that edit undone before a redo.
+    /// to undo), that edit undone before a redo, the project the examples name opened.
     #[test]
     fn every_example_of_the_commands_of_the_editor_is_accepted() {
         let mut refused = Vec::new();
@@ -6901,6 +7037,16 @@ mod tests {
                 } else {
                     &[]
                 };
+                // A project opened, the one the examples name.
+                if let Ok(Some(folder)) =
+                    std::path::absolute("Games/Castle").map(|path| path.to_str().map(str::to_owned))
+                {
+                    session
+                        .editor
+                        .kept_mut(crate::command::Writ::for_tests())
+                        .recent_projects
+                        .push(folder);
+                }
                 for name in ["editor.entity.create"].iter().chain(undone) {
                     assert_eq!(
                         code_of((&mut host, &mut session), name, "{}"),

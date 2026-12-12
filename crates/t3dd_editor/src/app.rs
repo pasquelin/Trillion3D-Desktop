@@ -171,8 +171,12 @@ pub(crate) enum Wake {
 /// the project read, or why it is refused.
 type ProjectReading = (
     std::thread::JoinHandle<()>,
-    std::sync::mpsc::Receiver<(String, Result<panels::Project, String>)>,
+    std::sync::mpsc::Receiver<ProjectRead>,
 );
+
+/// What the thread that reads the folder of a project answers: the folder, the project read or
+/// why not, and whether the folder is no longer there at all.
+type ProjectRead = (String, Result<panels::Project, String>, bool);
 
 /// Whether a line of the window of settings named by `editor.settings.open`, not `found` among its
 /// lines, is gone to later: while the schema of the host has not come, or has come and the window
@@ -1395,6 +1399,9 @@ struct Running {
     /// time.
     project_asked: bool,
     project_box: Option<Pending<Option<std::path::PathBuf>>>,
+    /// The file of the projects opened, written as they change; none where no preferences are
+    /// kept (the self-test, a snapshot).
+    recent_file: Option<RecentFile>,
     /// The entity whose colour a field of the properties changes as it goes, and its colour before,
     /// while it does.
     colour_before: Option<(EntityHandle, crate::command::Rgb)>,
@@ -2466,6 +2473,9 @@ impl Running {
             self.follow_scrolls(due == Some(true));
         }
         if due.is_some() {
+            if let Some(file) = self.recent_file.as_mut() {
+                file.follow(self.session.recent_projects_shown());
+            }
             self.follow_project();
             self.follow_documents();
             self.follow_fields();
@@ -2554,9 +2564,11 @@ impl Running {
         self.follow_windows(event_loop);
         self.follow_detached(event_loop);
         self.system_menu.follow(
-            &self.session.editor,
-            &self.session.shortcuts,
-            self.inputs.documents.recent(),
+            (&self.session.editor, &self.session.shortcuts),
+            (
+                self.inputs.documents.recent(),
+                self.session.recent_projects_shown(),
+            ),
         );
     }
 
@@ -3420,8 +3432,11 @@ impl Running {
         let read = std::thread::Builder::new()
             .name(PROJECT_READER.to_owned())
             .spawn(move || {
-                let found = panels::project_found(std::path::Path::new(&folder));
-                if answer.send((folder, found)).is_ok() {
+                let path = std::path::Path::new(&folder);
+                let found = panels::project_found(path);
+                // Read off the images too: whether the folder is gone, not only unreadable.
+                let gone = found.is_err() && !path.exists();
+                if answer.send((folder, found, gone)).is_ok() {
                     let _ = proxy.send_event(Wake::ProjectRead);
                 }
             });
@@ -3434,12 +3449,13 @@ impl Running {
     /// What the thread that reads the folder of a project answered, if it did: the file browser
     /// shows the project, and `editor.project.path` is written for it (the host starts on it at
     /// the next opening, docs/design/editeur-reglages.md amendment 2 point 13); or the log says
-    /// why it is refused. The thread, ended, is joined.
+    /// why it is refused; a folder no longer there leaves the projects opened, by its command, as
+    /// the menus « Open Recent » of the systems forget it. The thread, ended, is joined.
     fn take_project_read(&mut self) {
         let Some((_, answered)) = self.project_reading.as_ref() else {
             return;
         };
-        let Ok((folder, found)) = answered.try_recv() else {
+        let Ok((folder, found, gone)) = answered.try_recv() else {
             return;
         };
         if let Some((thread, _)) = self.project_reading.take() {
@@ -3463,17 +3479,33 @@ impl Running {
                     Source::Window,
                 );
             }
-            Err(why) => self.log_project_refused(&why),
+            Err(why) => {
+                self.log_project_refused(&why);
+                let recent = &self.session.editor.kept().recent_projects;
+                if gone && recent.contains(&folder) {
+                    self.send(
+                        command::commands::RecentProjectRemoveCommand::REF.name,
+                        Box::new(command::FolderArgs { folder }),
+                        Source::Window,
+                    );
+                }
+            }
         }
         self.woken = true;
         // An ask that came while it read.
         self.follow_project();
     }
 
-    /// Shows the system's box of the folder of a project asked, if one was and none is open: never
-    /// waited for. While the self-test runs (`testing`), none is shown.
+    /// Shows the system's box of the folder of a project asked, if one was and no box nor question
+    /// of the system is open (it waits for them to close): never waited for. While the self-test
+    /// runs (`testing`), none is shown.
     fn follow_project_box(&mut self, testing: bool) {
-        if !std::mem::take(&mut self.project_asked) || testing || self.project_box.is_some() {
+        let open = self.project_box.is_some() || self.picking.is_some() || self.question.is_some();
+        if !self.project_asked || open {
+            return;
+        }
+        self.project_asked = false;
+        if testing {
             return;
         }
         let title = Label::ProjectOpen.text(self.language);
@@ -4719,9 +4751,9 @@ impl Running {
         self.woken = true;
     }
 
-    /// Shows the box of files of the system asked, if one was: the one place every box of files
-    /// is shown from, never waited for. While the self-test runs (`testing`), none is shown: the
-    /// test answers it.
+    /// Shows the box of files of the system asked, if one was: the one place every box of files of
+    /// a field is shown from (the folder of a project has its own, [`Self::follow_project_box`]),
+    /// never waited for. While the self-test runs (`testing`), none is shown: the test answers it.
     fn follow_files(&mut self, testing: bool) {
         if !std::mem::take(&mut self.file_asked) {
             return;
@@ -5513,6 +5545,7 @@ impl Running {
             editor: &self.session.editor,
             shortcuts: &self.session.shortcuts,
             recent: self.inputs.documents.recent(),
+            projects: self.session.recent_projects_shown(),
             scale: self.window.scale_factor(),
         }) {
             Ok(menu) => self.system_menu = menu,
@@ -5544,11 +5577,9 @@ impl Running {
             return;
         }
         // File › Recent projects: the project of the row opens again, by its command.
-        if let Some(rank) = sysmenu::recent_project_of(event) {
-            let recent = &self.session.editor.kept().recent_projects;
-            if let Some(folder) = recent.get(rank).cloned() {
-                self.open_project(folder, Source::Menu);
-            }
+        if let Some(folder) = self.system_menu.recent_project(event) {
+            let folder = folder.to_owned();
+            self.open_project(folder, Source::Menu);
             return;
         }
         let row = sysmenu::line_of(event).map(|line| line.row);
@@ -8161,12 +8192,16 @@ impl App {
                 session.editor.restore_kept().recent_projects = projects;
             }
         }
+        let recent_file = self
+            .preferences_file(crate::session::RECENT_PROJECTS_FILE)
+            .map(|path| RecentFile::new(path, session.recent_projects_shown()));
         let inputs = Inputs::new();
         let system_menu = SystemMenu::install(sysmenu::MenuState {
             language,
             editor: &session.editor,
             shortcuts: &session.shortcuts,
             recent: inputs.documents.recent(),
+            projects: session.recent_projects_shown(),
             scale: window.scale_factor(),
         })?;
         let text_bytes = || String::with_capacity(TEXT_BYTES);
@@ -8346,6 +8381,7 @@ impl App {
             picking: None,
             project_asked: false,
             project_box: None,
+            recent_file,
             colour_before: None,
             picker: None,
             picker_front: false,
@@ -11178,10 +11214,10 @@ impl App {
             let words = running.session.shortcuts.written();
             keep_file(&path, &words, "the shortcuts", &mut running.events);
         }
-        if let Some(path) = self.preferences_file(crate::session::RECENT_PROJECTS_FILE) {
-            let projects = &running.session.editor.kept().recent_projects;
-            let words = crate::session::recent_projects_written(projects);
-            keep_file(&path, &words, "the recent projects", &mut running.events);
+        // The projects opened: the last change written off the images, waited for here.
+        if let Some(file) = running.recent_file.as_mut() {
+            file.follow(running.session.recent_projects_shown());
+            file.finish();
         }
         // The host of the engine stopped in its order: what the files of the person wait for is
         // written before it returns (`engine.stop.user_files_budget_ms`).
@@ -11936,6 +11972,15 @@ impl ApplicationHandler<Wake> for App {
                     let scale = running.window.scale_factor();
                     let entities = running.session.swarm.entities();
                     self.self_test = Some(SelfTest::new(size, scale, entities, now));
+                    // Built without the essay of the calls log: said, never passed over in silence.
+                    #[cfg(not(feature = "self-test"))]
+                    {
+                        let words = Label::SelfTestWithoutCallsLog.text(running.language);
+                        eprintln!("t3dd-editor: {words}");
+                        running
+                            .log
+                            .noted([words, "", ""], (LogLevel::Warning, LogTopic::Shell));
+                    }
                 }
                 // Shown only now, everything made: from its first sight it answers its first click.
                 running.window.set_visible(true);
@@ -13012,13 +13057,92 @@ impl App {
 /// Writes `words` in the file at `path`, where the person's preferences lie, its folder made if
 /// need be: the events log says so, the stream of errors why not (`what` names it).
 fn keep_file(path: &std::path::Path, words: &str, what: &str, events: &mut EventsLog) {
-    let kept = path
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(path, words));
-    match kept {
+    match write_whole(path, words) {
         Ok(()) => events.fact(format_args!("{what} kept in {}", path.display())),
         Err(error) => eprintln!("t3dd-editor: {what} not kept: {error}"),
+    }
+}
+
+/// Fixed (structure): what the file a file of the person's preferences is written into first is
+/// named, beside it: its name, then this.
+const WRITTEN_AFTER: &str = ".writing";
+
+/// Writes `words` in the file at `path`, its folder made if need be, whole or not at all: into a
+/// file beside it first ([`WRITTEN_AFTER`]), then renamed over it, so that a close cut short
+/// never leaves half a file. **The one writing** of a file of the person's preferences.
+fn write_whole(path: &std::path::Path, words: &str) -> std::io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(WRITTEN_AFTER);
+    let beside = std::path::PathBuf::from(beside);
+    std::fs::write(&beside, words)?;
+    std::fs::rename(&beside, path)
+}
+
+/// Fixed (structure): the name of the thread that writes the file of the projects opened.
+const RECENT_WRITER: &str = "recent-projects-writer";
+
+/// The file of the projects opened, written off the images on a thread of its own each time they
+/// change ([`crate::session::RECENT_PROJECTS_FILE`]): the projects it was last given, and the
+/// thread that writes, started at the first change. At the close, the thread writes what it was
+/// given and is joined.
+struct RecentFile {
+    path: std::path::PathBuf,
+    given: Vec<String>,
+    writer: Option<(std::sync::mpsc::Sender<String>, std::thread::JoinHandle<()>)>,
+}
+
+impl RecentFile {
+    /// The file at `path`, holding `projects` as read at the opening.
+    fn new(path: std::path::PathBuf, projects: &[String]) -> Self {
+        Self {
+            path,
+            given: projects.to_vec(),
+            writer: None,
+        }
+    }
+
+    /// Gives the writer `projects` when they changed since: written off the images.
+    fn follow(&mut self, projects: &[String]) {
+        if self.given == projects {
+            return;
+        }
+        self.given.clear();
+        self.given.extend_from_slice(projects);
+        let words = crate::session::recent_projects_written(projects);
+        if self.writer.is_none() {
+            let (give, given) = std::sync::mpsc::channel::<String>();
+            let path = self.path.clone();
+            let thread = std::thread::Builder::new()
+                .name(RECENT_WRITER.to_owned())
+                .spawn(move || {
+                    while let Ok(words) = given.recv() {
+                        if let Err(error) = write_whole(&path, &words) {
+                            eprintln!("t3dd-editor: the recent projects not kept: {error}");
+                        }
+                    }
+                });
+            match thread {
+                Ok(thread) => self.writer = Some((give, thread)),
+                Err(error) => {
+                    eprintln!("t3dd-editor: the recent projects not kept: {error}");
+                    return;
+                }
+            }
+        }
+        if let Some((give, _)) = &self.writer {
+            let _ = give.send(words);
+        }
+    }
+
+    /// At the close: what it was given is written, the thread joined.
+    fn finish(&mut self) {
+        if let Some((give, thread)) = self.writer.take() {
+            drop(give);
+            let _ = thread.join();
+        }
     }
 }
 

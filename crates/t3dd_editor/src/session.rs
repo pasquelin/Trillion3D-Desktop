@@ -465,11 +465,17 @@ pub(crate) const RECENT_PROJECTS_FILE: &str = "recent-projects.txt";
 /// version.
 const RECENT_PROJECTS_HEAD: &str = "trillion3d-editor-recent-projects 1";
 
+/// Whether `folder` can be kept a line of the file of the projects opened: not empty, and no
+/// sign of control in it (a line break would cut it in two).
+fn keeps_on_a_line(folder: &str) -> bool {
+    !folder.trim().is_empty() && !folder.chars().any(char::is_control)
+}
+
 /// The words of the file of the projects opened `projects`, the most recent first: its head, then
-/// a folder a line.
+/// a folder a line; a folder that no line can hold ([`keeps_on_a_line`]) is not kept.
 pub(crate) fn recent_projects_written(projects: &[String]) -> String {
     let mut out = String::from(RECENT_PROJECTS_HEAD);
-    for folder in projects {
+    for folder in projects.iter().filter(|folder| keeps_on_a_line(folder)) {
         out.push('\n');
         out.push_str(folder);
     }
@@ -478,20 +484,18 @@ pub(crate) fn recent_projects_written(projects: &[String]) -> String {
 }
 
 /// The projects opened the file `text` keeps, the most recent first, the first `most`
-/// (`editor.recent_projects_most`): or what is wrong with it (another head, an empty line).
+/// (`editor.recent_projects_most`); a line that names no folder is passed over, the others kept.
+/// Or what is wrong with it: another head.
 pub(crate) fn recent_projects_read(text: &str, most: usize) -> Result<Vec<String>, String> {
     let mut lines = text.lines();
     if lines.next() != Some(RECENT_PROJECTS_HEAD) {
         return Err(format!("its first line is not « {RECENT_PROJECTS_HEAD} »"));
     }
-    let mut projects = Vec::new();
-    for line in lines.take(most) {
-        if line.trim().is_empty() {
-            return Err("a line names no folder".to_owned());
-        }
-        projects.push(line.to_owned());
-    }
-    Ok(projects)
+    Ok(lines
+        .filter(|line| keeps_on_a_line(line))
+        .take(most)
+        .map(str::to_owned)
+        .collect())
 }
 
 /// Fixed (structure): the places that scroll, kept: each panel, then the column of the folders of
@@ -829,6 +833,15 @@ impl Session {
     /// reading of it.
     pub(crate) fn recent_projects_most(&self) -> usize {
         usize::try_from(self.settings.editor().recent_projects_most).unwrap_or(usize::MAX)
+    }
+
+    /// The projects opened, the most recent first, within `editor.recent_projects_most` as it
+    /// stands now: what File › Recent projects lists and the file of the projects keeps. The
+    /// setting takes effect at once, lowered or not, before the next project opened cuts what is
+    /// kept to it.
+    pub(crate) fn recent_projects_shown(&self) -> &[String] {
+        let projects = &self.editor.kept().recent_projects;
+        &projects[..projects.len().min(self.recent_projects_most())]
     }
 
     /// The action of the key `logical` (its meaning under the layout of the keyboard),
@@ -1264,6 +1277,19 @@ mod tests {
             Ok(Vec::new())
         );
         assert!(super::recent_projects_read("another file\n/work/Castle\n", 16).is_err());
+        // A folder with a sign of control is not kept; an empty line is passed over, the rest
+        // read.
+        let broken = ["/work/Ca\nstle".to_owned(), "/work/Forest".to_owned()];
+        let words = super::recent_projects_written(&broken);
+        assert_eq!(
+            super::recent_projects_read(&words, 16),
+            Ok(vec![broken[1].clone()])
+        );
+        let gap = "trillion3d-editor-recent-projects 1\n\n/work/Forest\n";
+        assert_eq!(
+            super::recent_projects_read(gap, 16),
+            Ok(vec![broken[1].clone()])
+        );
     }
 
     /// A place is read from the rank of declaration: each list keeps that order.
