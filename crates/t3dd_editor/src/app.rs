@@ -695,6 +695,7 @@ impl ShownChange {
 fn shown_of(session: &mut Session) -> PanelsShown {
     let editor = &session.editor;
     let chosen = editor
+        .kept()
         .chosen
         .and_then(|entity| session.swarm.read(entity))
         .map(|values| {
@@ -705,19 +706,19 @@ fn shown_of(session: &mut Session) -> PanelsShown {
             )
         });
     PanelsShown {
-        chosen: (editor.chosen, chosen),
-        panels: editor.panels,
-        moving: editor.moving,
-        tree: editor.tree_first,
-        files: (editor.folder, editor.descending),
-        filters: editor.filters_set,
-        log_filter: (editor.log_levels, editor.log_topics),
+        chosen: (editor.kept().chosen, chosen),
+        panels: editor.kept().panels,
+        moving: editor.kept().moving,
+        tree: editor.kept().tree_first,
+        files: (editor.kept().folder, editor.kept().descending),
+        filters: editor.kept().filters_set,
+        log_filter: (editor.kept().log_levels, editor.kept().log_topics),
         world: (session.swarm.entities(), session.swarm.paused()),
         edits: (session.swarm.changes(), session.swarm.renames()),
         making: editor.making.is_some(),
         history: (editor.history.depths(), editor.history.trimmed()),
-        fullscreen: editor.fullscreen,
-        parts: editor.parts,
+        fullscreen: editor.kept().fullscreen,
+        parts: editor.kept().parts,
     }
 }
 
@@ -995,6 +996,10 @@ struct Running {
     /// along an axis) moved to since the last image: played as one call when the image is
     /// composed, never one call per move (docs/design/editeur.md §6, pas 1).
     gesture_to: GestureMoves,
+    /// The size the handle between two zones being dragged gives them, shown before its command
+    /// applies it, and the one not sent yet (one call an image, the last, as the camera's).
+    sash_echo: Option<(Edge, f64)>,
+    sash_to: Option<(Edge, f64)>,
     /// What the image composed changes of the one before, with what the images composed and not
     /// handed over changed (sent with the next one); emptied once an image is handed over. Kept
     /// from one image to the next, written in place: its room is never copied.
@@ -1531,7 +1536,7 @@ impl Running {
     /// plays while the zone that has the hand is not theirs ([`Hand::hears`]).
     fn call_key(&mut self, action: Action) {
         let editor = &self.session.editor;
-        if action.key_heard(editor.history.in_front(), editor.chosen.is_some())
+        if action.key_heard(editor.history.in_front(), editor.kept().chosen.is_some())
             && !action.waits(editor)
             && self.hand.hears(action)
         {
@@ -1585,6 +1590,10 @@ impl Running {
     /// there), never one call per move (docs/design/editeur.md §6). At each image, before its
     /// boundary, and before the gesture ends.
     fn play_gesture_moves(&mut self) {
+        // The size a handle between the zones was dragged to: one call an image, the last.
+        if let Some((edge, size)) = self.sash_to.take() {
+            self.call_step(Action::LayoutSize(edge, size), Source::Mouse);
+        }
         let Some(at) = self.gesture_to.take() else {
             return;
         };
@@ -1752,7 +1761,7 @@ impl Running {
         let start = theme::px(theme::chart().rail_drag_start, self.scale()) as f64;
         let editor = &self.session.editor;
         let rails = (self.zones.left_rail, self.zones.right_rail);
-        let aimed = shell::rail_aim(&editor.layout, (rails, self.scale()), panel, at);
+        let aimed = shell::rail_aim(&editor.kept().layout, (rails, self.scale()), panel, at);
         match held.moved(at, start, aimed) {
             crate::carry::Step::Still => return,
             // Aimed anew: the zone it would open in, worked out once for that place.
@@ -1777,7 +1786,7 @@ impl Running {
     /// command, unless that is where it stands; short of the start, the click plays.
     fn drop_rail(&mut self, panel: PanelId, held: crate::carry::Held) {
         self.arrival = None;
-        let origin = shell::rail_origin(&self.session.editor.layout, panel);
+        let origin = shell::rail_origin(&self.session.editor.kept().layout, panel);
         // Let go out of the main window: the panel moves to a window of its own, there.
         let bounds = self.bounds();
         if held.carried
@@ -1842,51 +1851,47 @@ impl Running {
             ((now - start as f64) / ((end - start) as f64 - gutter).max(1.0))
                 .clamp(range.0, range.1)
         };
-        let sizes = &mut self.session.editor.layout.sizes;
-        match edge {
-            Edge::Left => {
-                if let Some(side) = zones.left.or(zones.left_bottom) {
-                    sizes.left = points(now - side.x as f64);
-                }
-            }
-            Edge::Right => {
-                if let Some(side) = zones.right_top.or(zones.right_bottom) {
-                    sizes.right = points(side.right() as f64 - now - gutter);
-                }
-            }
-            Edge::Split => {
-                if let (Some(first), Some(second)) = (zones.right_top, zones.right_bottom) {
-                    sizes.split = share(first, second, false);
-                }
-            }
-            Edge::LeftSplit => {
-                if let (Some(first), Some(second)) = (zones.left, zones.left_bottom) {
-                    sizes.left_split = share(first, second, false);
-                }
-            }
-            Edge::Low => sizes.low = points(zones.status.y as f64 - now - gutter),
-            Edge::LowSplit => {
-                if let (Some(first), Some(second)) =
-                    (zones.low_start_whole(), zones.low_end_whole())
-                {
-                    sizes.low_split = share(first, second, true);
-                }
-            }
-            Edge::LowStartSplit => {
-                if let (Some(first), Some(second)) = (zones.low_start, zones.low_start_second) {
-                    sizes.start_split = share(first, second, true);
-                }
-            }
-            Edge::LowEndSplit => {
-                if let (Some(first), Some(second)) = (zones.low_end, zones.low_end_second) {
-                    sizes.end_split = share(first, second, true);
-                }
-            }
-        }
         let column = theme::chart().column_least;
-        sizes.left = sizes.left.max(column);
-        sizes.right = sizes.right.max(column);
-        sizes.low = sizes.low.max(column);
+        let size = match edge {
+            Edge::Left => zones
+                .left
+                .or(zones.left_bottom)
+                .map(|side| points(now - side.x as f64).max(column)),
+            Edge::Right => zones
+                .right_top
+                .or(zones.right_bottom)
+                .map(|side| points(side.right() as f64 - now - gutter).max(column)),
+            Edge::Split => zones
+                .right_top
+                .zip(zones.right_bottom)
+                .map(|(first, second)| share(first, second, false)),
+            Edge::LeftSplit => zones
+                .left
+                .zip(zones.left_bottom)
+                .map(|(first, second)| share(first, second, false)),
+            Edge::Low => Some(points(zones.status.y as f64 - now - gutter).max(column)),
+            Edge::LowSplit => zones
+                .low_start_whole()
+                .zip(zones.low_end_whole())
+                .map(|(first, second)| share(first, second, true)),
+            Edge::LowStartSplit => zones
+                .low_start
+                .zip(zones.low_start_second)
+                .map(|(first, second)| share(first, second, true)),
+            Edge::LowEndSplit => zones
+                .low_end
+                .zip(zones.low_end_second)
+                .map(|(first, second)| share(first, second, true)),
+        };
+        let Some(size) = size else {
+            return;
+        };
+        // The zones follow the pointer on the screen at once (the next event of the handle reads
+        // its boundary from them), as a field shows what is typed before it is validated; what
+        // the layout keeps is the command's, one call an image, the last size
+        // (`editor.layout.size.set`, [`Self::play_gesture_moves`]).
+        self.sash_echo = Some((edge, size));
+        self.sash_to = Some((edge, size));
         // The zones follow at once: the next event of the handle reads its boundary from them.
         self.place(self.frame.width(), self.frame.height());
     }
@@ -1973,7 +1978,7 @@ impl Running {
     fn picker_holds(&self, owner: PickerOwner) -> bool {
         match owner {
             PickerOwner::Properties(_, entity) => {
-                self.session.editor.chosen == entity
+                self.session.editor.kept().chosen == entity
                     && self.session.editor.open(PanelId::Properties)
                     && self.inputs.documents.scene_shown()
             }
@@ -1993,7 +1998,7 @@ impl Running {
                 field.is_open()
                     && !matches!(open, Some(PickerOwner::Properties(at, _)) if at == *place)
             })
-            .map(|(place, _)| PickerOwner::Properties(place, self.session.editor.chosen));
+            .map(|(place, _)| PickerOwner::Properties(place, self.session.editor.kept().chosen));
         properties.or_else(|| {
             self.config
                 .as_ref()?
@@ -2206,6 +2211,10 @@ impl Running {
         // follow it.
         let moved_outside = std::mem::take(&mut self.moved_outside);
         let applied = self.apply_calls();
+        // The last size of a handle let go applied: what the layout keeps is shown again.
+        if self.sash_to.is_none() && !matches!(self.drag, Some(Drag::Edge(_))) {
+            self.sash_echo = None;
+        }
         // A world asked: what was typed was validated when it was called, before it
         // ([`Self::leave_typed_edits`]); once it is started, the gestures that edit the world under
         // way are given up, what they showed put back in what it is made of; from there the rule
@@ -2226,7 +2235,7 @@ impl Running {
         // typed for removed, the name is forgotten with it.
         if self.focus == Some(Hit::EntityName)
             && self.inputs.entity_name.is_editing()
-            && self.session.editor.chosen != self.naming
+            && self.session.editor.kept().chosen != self.naming
         {
             if let Some(entity) = self.naming
                 && self.session.swarm.read(entity).is_none()
@@ -2258,9 +2267,9 @@ impl Running {
         // exit goes by the message of the system's menu, with the animation of the system, kept
         // during an entry and sent again while the system does not take it (16.17 (d), (n)); an
         // entry drops the exit asked.
-        if editor.fullscreen != self.fullscreen_asked {
-            self.fullscreen_asked = editor.fullscreen;
-            if editor.fullscreen {
+        if editor.kept().fullscreen != self.fullscreen_asked {
+            self.fullscreen_asked = editor.kept().fullscreen;
+            if editor.kept().fullscreen {
                 self.system_buttons.entry_asked(&mut self.events);
                 self.window
                     .set_fullscreen(Some(Fullscreen::Borderless(None)));
@@ -2355,7 +2364,7 @@ impl Running {
                 gesture: &mut self.gesture,
                 drag: &mut self.drag,
                 colour_before: &mut self.colour_before,
-                chosen: self.session.editor.chosen,
+                chosen: self.session.editor.kept().chosen,
             },
         );
         if given_up.handle.is_some() {
@@ -2375,14 +2384,18 @@ impl Running {
     /// window may fill the screen by its own button, or keep it when an exit fails.
     fn fullscreen_from_window(&mut self) {
         let filled = self.window.fullscreen().is_some();
-        self.session.editor.fullscreen = filled;
+        // What the window did by its own button is the person's choice: kept by its command,
+        // applied at the next boundary, where the flag asked already says it (nothing asked again).
+        if self.session.editor.kept().fullscreen != filled {
+            self.call(Action::FullScreen(filled), Source::Button);
+        }
         self.fullscreen_asked = filled;
     }
 
     /// Opens the window of settings when a command asked it, closes it when one asked that, and
     /// shows in it the values the commands just wrote.
     fn follow_settings(&mut self, event_loop: &ActiveEventLoop) {
-        let open = self.session.editor.settings_open;
+        let open = self.session.editor.kept().settings_open;
         match (&mut self.config, open) {
             (None, true) => match self.open_settings_pane(event_loop) {
                 Ok(pane) => {
@@ -2408,7 +2421,8 @@ impl Running {
                 }
                 Err(message) => {
                     eprintln!("t3dd-editor: {message}");
-                    self.session.editor.settings_open = false;
+                    // Not open: what is kept says so, by the command that closes it.
+                    self.call(Action::Settings(false), Source::Button);
                 }
             },
             (Some(_), false) => {
@@ -2851,8 +2865,8 @@ impl Running {
                 &self.log,
                 self.language,
                 (
-                    self.session.editor.log_levels,
-                    self.session.editor.log_topics,
+                    self.session.editor.kept().log_levels,
+                    self.session.editor.kept().log_topics,
                 ),
             ),
             (&self.session.samples, &self.inputs.list_chosen),
@@ -3658,8 +3672,8 @@ impl Running {
                         &self.log,
                         self.language,
                         (
-                            self.session.editor.log_levels,
-                            self.session.editor.log_topics,
+                            self.session.editor.kept().log_levels,
+                            self.session.editor.kept().log_topics,
                         ),
                     ),
                     (&self.session.samples, &self.inputs.list_chosen),
@@ -3723,7 +3737,7 @@ impl Running {
         panels::BarSetup::of(
             place,
             &self.inputs,
-            self.session.editor.descending,
+            self.session.editor.kept().descending,
             self.language,
         )
     }
@@ -3832,7 +3846,7 @@ impl Running {
         let Some(entity) = index.and_then(|index| self.tree_rows.entity(index)) else {
             return;
         };
-        if self.session.editor.chosen != Some(entity) {
+        if self.session.editor.kept().chosen != Some(entity) {
             self.call(Action::Choose(entity), Source::Mouse);
         }
         self.inputs.scene_menu_for = Some(entity);
@@ -4014,7 +4028,7 @@ impl Running {
             }
             widgets::BarIntent::Order(order) => {
                 let descending = order == 1;
-                if descending != self.session.editor.descending {
+                if descending != self.session.editor.kept().descending {
                     self.call(Action::Sort(descending), Source::Button);
                 }
             }
@@ -4057,9 +4071,9 @@ impl Running {
             }
             widgets::LogIntent::Filtered(family, chosen) => {
                 let (levels, topics) = if family == 0 {
-                    (chosen, editor.log_topics)
+                    (chosen, editor.kept().log_topics)
                 } else {
-                    (editor.log_levels, chosen)
+                    (editor.kept().log_levels, chosen)
                 };
                 self.call(Action::LogFilter(levels, topics), Source::Menu);
             }
@@ -4325,7 +4339,7 @@ impl Running {
     fn follow_windows(&mut self, event_loop: &ActiveEventLoop) {
         for kind in WindowKind::ALL {
             let place = kind.index();
-            let asked = self.session.editor.windows[place];
+            let asked = self.session.editor.kept().windows[place];
             let open = self.windows.iter().position(|window| window.kind == kind);
             match (open, asked) {
                 (None, true) => {
@@ -4341,7 +4355,8 @@ impl Running {
                         Ok(window) => self.windows.push(window),
                         Err(message) => {
                             eprintln!("t3dd-editor: {message}");
-                            self.session.editor.windows[place] = false;
+                            // Not open: what is kept says so, by the command that closes it.
+                            self.call(Action::Window(kind, false), Source::Button);
                         }
                     }
                 }
@@ -4351,7 +4366,9 @@ impl Running {
                         eprintln!("t3dd-editor: {message}");
                     }
                 }
-                (Some(index), true) => self.windows[index].follow(&self.session.editor.modules),
+                (Some(index), true) => {
+                    self.windows[index].follow(&self.session.editor.kept().modules)
+                }
                 (None, false) => {}
             }
             if std::mem::take(&mut self.session.editor.windows_front[place])
@@ -4378,7 +4395,7 @@ impl Running {
             chart.panel_window_offset,
             chart.panel_window,
         );
-        let shown = self.zones.of(self.session.editor.layout.zone(panel));
+        let shown = self.zones.of(self.session.editor.kept().layout.zone(panel));
         let (x, y, width, height) = shown.map_or((offset.0, offset.1, size.0, size.1), |rect| {
             let (x, y) = (points(rect.x), points(rect.y));
             (x, y, points(rect.w), points(rect.h))
@@ -4396,7 +4413,7 @@ impl Running {
     /// frame a command changed. Each is drawn again with the layer.
     fn follow_detached(&mut self, event_loop: &ActiveEventLoop) {
         for panel in PanelId::ALL {
-            let asked = self.session.editor.layout.window(panel);
+            let asked = self.session.editor.kept().layout.window(panel);
             let shown = self.detached.iter().position(|one| one.panel == panel);
             match (shown, asked) {
                 (None, Some(frame)) => {
@@ -4438,7 +4455,7 @@ impl Running {
                         }
                         Err(message) => {
                             eprintln!("t3dd-editor: {message}");
-                            self.session.editor.set_open(panel, false);
+                            self.call(Action::Panel(panel, false), Source::Button);
                         }
                     }
                 }
@@ -4570,7 +4587,11 @@ impl Running {
             return;
         };
         let look = &self.inputs.look;
-        let asked = window.event(event, (&self.text, look), &self.session.editor.modules);
+        let asked = window.event(
+            event,
+            (&self.text, look),
+            &self.session.editor.kept().modules,
+        );
         // Time passing that changed nothing it shows asks no image, nor another pointer.
         let changed = !matches!(event, widgets::Event::Tick(_)) || window.pane.stale;
         self.woken |= changed;
@@ -4879,7 +4900,7 @@ impl Running {
             }
             if drop {
                 // Off, with the modules on that need it.
-                let along = editor_windows::dependents(place, &self.session.editor.modules);
+                let along = editor_windows::dependents(place, &self.session.editor.kept().modules);
                 let off = along
                     .iter()
                     .enumerate()
@@ -5087,7 +5108,7 @@ impl Running {
         };
         let editor = &mut self.session.editor;
         let forgotten = editor.history.carry_over(renamed);
-        editor.chosen = editor.chosen.and_then(renamed);
+        editor.carry_chosen(renamed);
         if forgotten > 0 {
             eprintln!("t3dd-editor: {forgotten} edits of boxes no longer there forgotten");
         }
@@ -5258,7 +5279,7 @@ impl Running {
         let branches = panels::SceneBranches {
             rows: &self.tree_rows,
             root: Label::SceneRoot.text(self.language),
-            chosen: self.session.editor.chosen,
+            chosen: self.session.editor.kept().chosen,
             open: panels::scene_open(&self.session.editor),
         };
         let intent = self.inputs.tree.event(event, &look, rect, &branches);
@@ -5317,7 +5338,7 @@ impl Running {
             widgets::TreeIntent::None
                 if matches!(event, widgets::Event::Key(widgets::Key::Rename, _)) =>
             {
-                if let Some(entity) = self.session.editor.chosen {
+                if let Some(entity) = self.session.editor.kept().chosen {
                     self.start_rename(entity);
                 }
             }
@@ -5416,7 +5437,7 @@ impl Running {
             language: self.language,
             project: &self.project,
             collections: &self.inputs.collections,
-            open: self.session.editor.folders_open,
+            open: self.session.editor.kept().folders_open,
         }
     }
 
@@ -5434,7 +5455,7 @@ impl Running {
             language: self.language,
             project: &self.project,
             collections: &self.inputs.collections,
-            open: self.session.editor.folders_open,
+            open: self.session.editor.kept().folders_open,
         };
         let intent = self
             .inputs
@@ -5479,7 +5500,7 @@ impl Running {
             project: &self.project,
             rows: &self.file_rows,
             kind: "",
-            chosen: self.session.editor.folder,
+            chosen: self.session.editor.kept().folder,
         };
         let intent = self
             .inputs
@@ -5600,7 +5621,7 @@ impl Running {
             Hit::EntityName => {
                 let field = &mut self.inputs.entity_name;
                 if !field.is_editing() {
-                    self.naming = self.session.editor.chosen;
+                    self.naming = self.session.editor.kept().chosen;
                 }
                 let intent = field.event(event, rect, &self.inputs.look, &self.text);
                 // The name kept names again the entity it was typed for, by its command: one step
@@ -5624,7 +5645,8 @@ impl Running {
                 // Its value typed while its picker is open: the picker shows it.
                 if let Some(picker) = self.picker.as_mut()
                     && intent != widgets::ColorIntent::None
-                    && picker.owner == PickerOwner::Properties(place, self.session.editor.chosen)
+                    && picker.owner
+                        == PickerOwner::Properties(place, self.session.editor.kept().chosen)
                 {
                     picker.pane.stale = true;
                 }
@@ -5633,7 +5655,7 @@ impl Running {
                     self.picker_front = true;
                     self.focus = None;
                 }
-                self.follow_colour(self.session.editor.chosen, intent, None);
+                self.follow_colour(self.session.editor.kept().chosen, intent, None);
                 return true;
             }
             Hit::Shelves => {
@@ -5888,7 +5910,7 @@ impl Running {
             self.stale_hit(Hit::Vector(place));
         }
         let live = self.inputs.vector_live(place);
-        let Some(entity) = self.session.editor.chosen.filter(|_| live) else {
+        let Some(entity) = self.session.editor.kept().chosen.filter(|_| live) else {
             return taken;
         };
         let at = self
@@ -6183,7 +6205,7 @@ impl Running {
                 let branches = panels::SceneBranches {
                     rows: &self.tree_rows,
                     root: Label::SceneRoot.text(self.language),
-                    chosen: self.session.editor.chosen,
+                    chosen: self.session.editor.kept().chosen,
                     open: panels::scene_open(&self.session.editor),
                 };
                 inputs
@@ -6201,7 +6223,7 @@ impl Running {
                     project: &self.project,
                     rows: &self.file_rows,
                     kind: "",
-                    chosen: self.session.editor.folder,
+                    chosen: self.session.editor.kept().folder,
                 };
                 inputs
                     .files_list
@@ -6318,7 +6340,7 @@ impl Running {
                 &[panels::SCENE_FILE],
             );
         }
-        let counted = (self.period_ms, self.session.editor.readout);
+        let counted = (self.period_ms, self.session.editor.kept().readout);
         let screen_read = self
             .readout
             .follow(&mut texts.readout, now, counted, language);
@@ -6329,7 +6351,7 @@ impl Running {
         // The count of the entities written in a room on the stack: nothing allocated per image.
         let mut digits = [0_u8; COUNT_DIGITS];
         let entities = write_count(&mut digits, self.session.swarm.entities());
-        let chosen = if self.session.editor.chosen.is_some() {
+        let chosen = if self.session.editor.kept().chosen.is_some() {
             "1"
         } else {
             "0"
@@ -6411,11 +6433,17 @@ impl Running {
         let scale = self.scale();
         self.text.prepare(scale);
         let top = self.top_band();
+        // A handle dragged: its size shown before its command applies it.
+        let kept = self.session.editor.kept().layout.sizes;
+        let sizes = self
+            .sash_echo
+            .and_then(|(edge, size)| kept.with(edge, size))
+            .unwrap_or(kept);
         let zones = editor::arrange(
             (width, height.saturating_sub(top)),
             scale,
             &self.session.editor,
-            self.session.editor.layout.sizes,
+            sizes,
         )
         .below(i64::from(top));
         if zones != self.zones {
@@ -6536,7 +6564,7 @@ impl Running {
             return;
         }
         let editor = &self.session.editor;
-        let zone = editor.layout.zone(panel);
+        let zone = editor.kept().layout.zone(panel);
         if editor.open_in(zone) == Some(panel) && self.zones.of(zone).is_some() {
             self.stale_parts.mark(Part::Zone(zone));
             self.woken = true;
@@ -7251,6 +7279,8 @@ impl App {
             overlays_stale: true,
             overlays_key: None,
             gesture_to: GestureMoves::default(),
+            sash_echo: None,
+            sash_to: None,
             changed: Changed::none(),
             painted: Changed::none(),
             frame: made.frame,
@@ -7415,6 +7445,7 @@ impl App {
         let chosen = running
             .session
             .editor
+            .kept()
             .chosen
             .and_then(|entity| running.session.swarm.read(entity))
             .filter(|values| EntityKind::of(values.kind).has_shape())
@@ -7641,7 +7672,7 @@ impl App {
                     for panel in PanelId::ALL {
                         let editor = &running.session.editor;
                         panels[panel.index()] =
-                            running.zones.of(editor.layout.zone(panel)).is_some()
+                            running.zones.of(editor.kept().layout.zone(panel)).is_some()
                                 && editor.open(panel);
                     }
                     // The bubble asked, if one is, read once: whether it says « not yet ».
@@ -7672,8 +7703,8 @@ impl App {
                         logged: running.log.version,
                         view: fingerprint,
                         panels,
-                        tool_moves: running.session.editor.moving,
-                        chosen: running.session.editor.chosen.map(swarm::number),
+                        tool_moves: running.session.editor.kept().moving,
+                        chosen: running.session.editor.kept().chosen.map(swarm::number),
                         rows: running.tree_rows.read().count(),
                         settings: running.config.is_some() && running.settings_pane.is_some(),
                         settings_shown: running
@@ -7688,6 +7719,7 @@ impl App {
                             running
                                 .session
                                 .editor
+                                .kept()
                                 .modules
                                 .get(place)
                                 .copied()
@@ -7738,14 +7770,14 @@ impl App {
                             .watched_capture()
                             .and_then(|action| running.config.as_ref()?.capture_seen(action)),
                         zone_sizes: [
-                            running.session.editor.layout.sizes.left,
-                            running.session.editor.layout.sizes.right,
-                            running.session.editor.layout.sizes.low,
-                            running.session.editor.layout.sizes.split,
-                            running.session.editor.layout.sizes.low_split,
-                            running.session.editor.layout.sizes.left_split,
-                            running.session.editor.layout.sizes.start_split,
-                            running.session.editor.layout.sizes.end_split,
+                            running.session.editor.kept().layout.sizes.left,
+                            running.session.editor.kept().layout.sizes.right,
+                            running.session.editor.kept().layout.sizes.low,
+                            running.session.editor.kept().layout.sizes.split,
+                            running.session.editor.kept().layout.sizes.low_split,
+                            running.session.editor.kept().layout.sizes.left_split,
+                            running.session.editor.kept().layout.sizes.start_split,
+                            running.session.editor.kept().layout.sizes.end_split,
                         ],
                         page: running.config.as_ref().and_then(Config::page_id),
                         picker: running.picker.as_ref().map(|picker| picker.owner.seen()),
@@ -7873,7 +7905,7 @@ impl App {
                         .field_after(from, backward, |hit| inputs.can_type(hit));
                     if let Some(next) = running.focus {
                         running.inputs.start_typing(next, backward, &vector_spec());
-                        running.naming = running.session.editor.chosen;
+                        running.naming = running.session.editor.kept().chosen;
                     }
                 }
                 running.layer_stale = true;
@@ -9104,7 +9136,7 @@ impl App {
             window.draw(
                 &mut running.gpu,
                 (&running.text, &running.inputs.look),
-                &running.session.editor.modules,
+                &running.session.editor.kept().modules,
                 main,
             )
         });
@@ -9209,7 +9241,7 @@ impl App {
                 let chosen = self
                     .running
                     .as_ref()
-                    .is_some_and(|running| running.session.editor.chosen.is_some());
+                    .is_some_and(|running| running.session.editor.kept().chosen.is_some());
                 view_tools::ViewTools::item_named(item, chosen)
                     .map(|(bar, index)| Gesture::ClickTool(bar, index))
             }
@@ -10011,7 +10043,10 @@ impl App {
     /// its length on the screen, releases.
     fn drag_axis(&mut self) -> Result<(), String> {
         let handles = self.running.as_mut().and_then(|running| {
-            let values = running.session.swarm.read(running.session.editor.chosen?)?;
+            let values = running
+                .session
+                .swarm
+                .read(running.session.editor.kept().chosen?)?;
             space::Scene::new(&running.session.editor.camera, running.zones.view, None)
                 .axis_handles((values.position.at, values.extent.half))
         });
@@ -10147,7 +10182,7 @@ impl App {
         if let Some(path) = self.preferences_file(crate::layout::FILE_NAME) {
             let editor = &running.session.editor;
             let open = editor.panels_kept();
-            let words = crate::layout::written(&editor.layout, &open, editor.readout);
+            let words = crate::layout::written(&editor.kept().layout, &open, editor.kept().readout);
             keep_file(&path, &words, "the layout", &mut running.events);
         }
         if let Some(path) = self.preferences_file(command::SHORTCUTS_FILE) {
@@ -10764,7 +10799,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Name(_) => {}
         // A click on the readout switches its way of counting, by its command.
         Hit::Readout => {
-            let next = running.session.editor.readout.other();
+            let next = running.session.editor.kept().readout.other();
             running.call(
                 Action::ReadoutPerImage(next == crate::readout::ReadoutMode::Image),
                 Source::Button,
@@ -11806,8 +11841,9 @@ fn given_up_with_edits(focus: Hit) -> bool {
 /// with the tool that chooses, as the web editor's (a click picks, a drag moves nothing).
 fn armed(editor: &crate::session::Editor) -> Option<EntityHandle> {
     editor
+        .kept()
         .chosen
-        .filter(|_| editor.moving && editor.edits_refused().is_none())
+        .filter(|_| editor.kept().moving && editor.edits_refused().is_none())
 }
 
 /// The red, green and blue of `pixel`, as the commands of a colour take them.
@@ -12041,9 +12077,9 @@ fn restore_layout(
     let named = ("the layout", Label::LayoutUnread);
     if let Some((layout, open, readout)) = read_kept(path, crate::layout::read, named, log, events)
     {
-        editor.layout = layout;
-        editor.panels = open;
-        editor.readout = readout;
+        editor.restore_kept().layout = layout;
+        editor.restore_kept().panels = open;
+        editor.restore_kept().readout = readout;
     }
 }
 
@@ -12394,9 +12430,11 @@ mod tests {
         let path = folder.join(crate::layout::FILE_NAME);
         let mut events = EventsLog::default();
         let mut moved = crate::session::Editor::new(crate::history::DEPTH);
-        moved
-            .layout
-            .place(PanelId::Log, crate::session::PanelZone::RightTop, 0);
+        moved.kept_mut(command::Writ::for_tests()).layout.place(
+            PanelId::Log,
+            crate::session::PanelZone::RightTop,
+            0,
+        );
         // The readout switched to its window of time, by its command: kept for the next launch.
         let (mut host, mut session) = crate::test_kit::opened(0);
         session.editor = moved;
@@ -12404,21 +12442,29 @@ mod tests {
         assert!(host.call(name, args).is_none(), "refused at once");
         assert_eq!(host.boundary(&mut session), 1);
         let moved = session.editor;
-        assert_eq!(moved.readout, crate::readout::ReadoutMode::Period);
-        let words = crate::layout::written(&moved.layout, &moved.panels, moved.readout);
+        assert_eq!(moved.kept().readout, crate::readout::ReadoutMode::Period);
+        let words = crate::layout::written(
+            &moved.kept().layout,
+            &moved.kept().panels,
+            moved.kept().readout,
+        );
         let written = std::fs::write(&path, &words);
         assert!(written.is_ok(), "{written:?}");
         let mut log = Log::new(command::LOG_ROOM);
         let mut editor = crate::session::Editor::new(crate::history::DEPTH);
-        assert_eq!(editor.readout, crate::readout::ReadoutMode::Image);
+        assert_eq!(editor.kept().readout, crate::readout::ReadoutMode::Image);
         restore_layout(
             &path,
             &mut editor,
             (&mut log, Language::French),
             &mut events,
         );
-        assert_eq!(editor.layout, moved.layout, "taken back");
-        assert_eq!(editor.readout, moved.readout, "the way of counting back");
+        assert_eq!(editor.kept().layout, moved.kept().layout, "taken back");
+        assert_eq!(
+            editor.kept().readout,
+            moved.kept().readout,
+            "the way of counting back"
+        );
         let quiet = log.version;
         // Of the version before, whose panels had other names: refused, the opening's, the file
         // put aside, and a line of the log.
@@ -12433,7 +12479,7 @@ mod tests {
             (&mut log, Language::French),
             &mut events,
         );
-        assert_eq!(editor.layout, crate::layout::Layout::opening());
+        assert_eq!(editor.kept().layout, crate::layout::Layout::opening());
         assert_eq!(log.version, quiet + 1, "the log says it");
         assert!(!path.exists(), "not left where the close writes");
         assert_eq!(
@@ -12760,7 +12806,9 @@ mod tests {
         };
         let period = Duration::from_secs_f64(options.readout_period_ms / crate::readout::MILLI);
         assert_eq!(period, Duration::from_millis(200));
-        let mode = crate::session::Editor::new(crate::history::DEPTH).readout;
+        let mode = crate::session::Editor::new(crate::history::DEPTH)
+            .kept()
+            .readout;
         let mut readout = Readout::new(period);
         let mut words = readout::Words::with_room(READOUT_BYTES);
         let (mut at, mut reads) = (Instant::now(), 0);
@@ -12914,19 +12962,19 @@ mod tests {
             panic!("the box of the scene");
         };
         let editor = &mut session.editor;
-        editor.chosen = Some(cube);
-        editor.moving = false;
+        editor.kept_mut(command::Writ::for_tests()).chosen = Some(cube);
+        editor.kept_mut(command::Writ::for_tests()).moving = false;
         assert_eq!(armed(editor), None, "the tool that chooses: nothing armed");
-        editor.moving = true;
+        editor.kept_mut(command::Writ::for_tests()).moving = true;
         assert_eq!(
             armed(editor),
             Some(cube),
             "the tool that moves: its handles"
         );
-        editor.chosen = None;
+        editor.kept_mut(command::Writ::for_tests()).chosen = None;
         assert_eq!(armed(editor), None, "nothing chosen, nothing armed");
         // While a world is being made, no handle: it would move what the world refuses to move.
-        editor.chosen = Some(cube);
+        editor.kept_mut(command::Writ::for_tests()).chosen = Some(cube);
         editor.making = Some(1);
         assert_eq!(armed(editor), None, "a world being made: nothing armed");
     }
@@ -13219,7 +13267,7 @@ mod tests {
         let zones =
             crate::editor::arrange((1440, 900), 1.0, &editor, crate::editor::Sizes::opening());
         let in_zone = |panel: PanelId| {
-            let zone = editor.layout.zone(panel);
+            let zone = editor.kept().layout.zone(panel);
             let Some(rect) = zones.of(zone) else {
                 panic!("{panel:?} shown at the opening");
             };

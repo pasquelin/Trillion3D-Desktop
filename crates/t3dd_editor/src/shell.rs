@@ -374,7 +374,7 @@ impl Row {
     /// Whether it is ticked, if it can be.
     pub(crate) fn ticked(self, editor: &Editor) -> Option<bool> {
         match self {
-            Self::Panel(panel) => Some(editor.layout.railed(panel)),
+            Self::Panel(panel) => Some(editor.kept().layout.railed(panel)),
             Self::Act(Action::ToggleMaximize) => Some(editor.maximized()),
             _ => None,
         }
@@ -397,7 +397,7 @@ impl Line {
     /// says so, the menu of the system having no other mark than its tick.
     pub(crate) fn text_now(&self, language: Language, editor: &Editor) -> String {
         match self.row {
-            Row::Panel(panel) if editor.layout.window(panel).is_some() => {
+            Row::Panel(panel) if editor.kept().layout.window(panel).is_some() => {
                 let mut out = String::new();
                 let title = self.words.text(language);
                 crate::labels::fill(&mut out, Label::PanelInWindow.text(language), &[title]);
@@ -966,7 +966,7 @@ pub(crate) fn rails(
     let lay = RailLay::new(paint.scale);
     let look = paint.inputs.look;
     for (rail, on_right) in [(left, false), (right, true)] {
-        for (item, rect) in rail_places(lay, (rail, on_right), &editor.layout, carried) {
+        for (item, rect) in rail_places(lay, (rail, on_right), &editor.kept().layout, carried) {
             match item {
                 // It opens what File › New… opens, the one window that makes a project or a
                 // document: the same gesture as that row of the menu.
@@ -1400,7 +1400,7 @@ mod tests {
         let editor = crate::session::Editor::new(crate::history::DEPTH);
         for scale in [1.0, 2.0] {
             let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
-            let zones = crate::editor::arrange(size, scale, &editor, editor.layout.sizes);
+            let zones = crate::editor::arrange(size, scale, &editor, editor.kept().layout.sizes);
             let (Some(palette), Some(tree), Some(files)) =
                 (zones.left, zones.right_top, zones.low_start)
             else {
@@ -1409,7 +1409,7 @@ mod tests {
             let lay = RailLay::new(scale);
             for (rail, right) in [(zones.left_rail, false), (zones.right_rail, true)] {
                 let places: Vec<(RailItem, Rect)> =
-                    rail_places(lay, (rail, right), &editor.layout, None).collect();
+                    rail_places(lay, (rail, right), &editor.kept().layout, None).collect();
                 let (first, last) = (places[0].1, places[places.len() - 1].1);
                 assert_eq!(first.y, palette.y.min(tree.y), "first, at {scale}");
                 assert_eq!(last.bottom(), files.bottom(), "last, at {scale}");
@@ -1893,8 +1893,14 @@ mod tests {
             }
             // A row of a panel shows it: taken off its rail and closed first, it is found again.
             if let Row::Panel(panel) = row {
-                session.editor.layout.set_railed(*panel, false);
-                session.editor.set_open(*panel, false);
+                session
+                    .editor
+                    .kept_mut(crate::command::Writ::for_tests())
+                    .layout
+                    .set_railed(*panel, false);
+                session
+                    .editor
+                    .set_open(crate::command::Writ::for_tests(), *panel, false);
             }
             let (name, args) = action.request(session.swarm.paused());
             if let Some(refused) = host.call(name, args) {
@@ -1905,7 +1911,7 @@ mod tests {
             assert_eq!(host.name_of(&answer), name);
             if let Row::Panel(panel) = row {
                 assert!(
-                    session.editor.open(*panel) && session.editor.layout.railed(*panel),
+                    session.editor.open(*panel) && session.editor.kept().layout.railed(*panel),
                     "{name} shows its panel on its rail"
                 );
                 assert_eq!(row.ticked(&session.editor), Some(true));

@@ -227,7 +227,7 @@ fn has_work(line: &Line, editor: &Editor) -> bool {
 
 /// Whether the row `line` names a panel in a window of its own, as `editor` stands.
 fn apart(line: &Line, editor: &Editor) -> bool {
-    matches!(line.row, Row::Panel(panel) if editor.layout.window(panel).is_some())
+    matches!(line.row, Row::Panel(panel) if editor.kept().layout.window(panel).is_some())
 }
 
 /// The identity of the row at `place`: the menu, the row, and the row within it if it hangs.
@@ -1222,6 +1222,7 @@ mod tests {
             height: 400.0,
         };
         editor
+            .kept_mut(crate::command::Writ::for_tests())
             .layout
             .detach(crate::session::PanelId::Properties, frame);
         assert!(apart(properties, &editor));
@@ -1237,7 +1238,10 @@ mod tests {
         assert_eq!(properties.row.ticked(&editor), Some(true));
         let log = row(crate::session::PanelId::Log);
         assert_eq!(log.text_now(Language::French, &editor), "Journal de sortie");
-        editor.layout.attach(crate::session::PanelId::Properties);
+        editor
+            .kept_mut(crate::command::Writ::for_tests())
+            .layout
+            .attach(crate::session::PanelId::Properties);
         assert_eq!(properties.text_now(Language::French, &editor), "Détails");
     }
 
@@ -1362,7 +1366,7 @@ mod tests {
             !has_work(&frame, &editor) && !has_work(&hide, &editor),
             "none chosen"
         );
-        editor.chosen = Some(entity);
+        editor.kept_mut(crate::command::Writ::for_tests()).chosen = Some(entity);
         assert!(has_work(&frame, &editor) && has_work(&hide, &editor));
         let panel = Line {
             row: Row::Panel(crate::session::PanelId::Log),

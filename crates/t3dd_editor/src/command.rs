@@ -32,6 +32,21 @@ const LAST_WINDOW: u64 = crate::session::WINDOW_KINDS as u64 - 1;
 /// The number of a zone past the zones: a window of its own.
 const DETACHED: u64 = crate::session::ZONE_COUNT as u64;
 
+/// The proof that a write of what the editor keeps ([`crate::session::Kept`]) is the application
+/// of a command (docs/design/editeur.md, amendment 16, point 2): its one field is private to this
+/// module, so that only the handlers of the commands, in [`commands`], make one; the loop of the
+/// window cannot, and a write of what is kept outside a command does not build.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Writ(());
+
+#[cfg(test)]
+impl Writ {
+    /// A proof for a test that puts the editor in a state before it plays what it checks.
+    pub(crate) fn for_tests() -> Self {
+        Self(())
+    }
+}
+
 /// Every level and every subject of the log, a bit each.
 const EVERY_LEVEL: u32 = (1 << LogLevel::ALL.len()) - 1;
 const EVERY_TOPIC: u32 = (1 << LogTopic::ALL.len()) - 1;
@@ -254,6 +269,22 @@ pub struct ScrollArgs {
     pub lines: f32,
 }
 
+/// The last rank of a handle between two zones ([`crate::ui::Edge::ALL`]).
+const LAST_EDGE: u64 = crate::ui::Edge::ALL.len() as u64 - 1;
+
+/// A handle between two zones, by its rank ([`crate::ui::Edge::ALL`]: the left column, the right
+/// column, the low band, then the handles between two halves), and the size it sets: the width
+/// of a column or the height of the low band in points, or the share of the zone its first half
+/// takes.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.layout_size_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LayoutSizeArgs {
+    #[reflect(range(0..=LAST_EDGE))]
+    pub edge: u32,
+    pub size: f64,
+}
+
 /// A row of a list.
 #[t3dd_command::command_args]
 #[reflect(name = "editor.row_args", default)]
@@ -440,6 +471,18 @@ pub(crate) mod codes {
         pub BAD_KEYS = "editor.bad_keys"
     );
 
+    t3dd_base::error_code!(
+        /// A size a handle between two zones does not take: not a number, a column narrower than
+        /// `editor.chart.column_least`, a share outside `editor.chart.split_least` and
+        /// `split_most`.
+        pub BAD_SIZE = "editor.bad_size"
+    );
+    t3dd_base::error_code!(
+        /// Nothing has the name given: a field, a page or a line of the settings, an action a
+        /// key plays.
+        pub UNKNOWN_NAME = "editor.unknown_name"
+    );
+
     /// The codes a write of a line of example answers with: no such line (or a setting of the
     /// engine, written by its host), a value that does not fit.
     pub(crate) static SETTING: &[&t3dd_base::ErrorCode] = &[&SETTING_UNKNOWN, &SETTING_REFUSED];
@@ -463,6 +506,8 @@ static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
     (&codes::NO_NAME, Label::RefusedNoName),
     (&codes::UNKNOWN, Label::RefusedUnknown),
     (&codes::BAD_FRAME, Label::RefusedFrame),
+    (&codes::BAD_SIZE, Label::RefusedSize),
+    (&codes::UNKNOWN_NAME, Label::RefusedUnknownName),
 ];
 
 /// The commands of the editor.
@@ -476,10 +521,11 @@ pub mod commands {
     use t3dd_math::Vec3;
 
     use super::{
-        BranchArgs, CameraArgs, ColourArgs, EntityArgs, FilterArgs, FlyArgs, LogFilterArgs,
-        LookArgs, ModuleArgs, MoveArgs, NameArgs, PanelArgs, PanelMoveArgs, PartArgs, PlaceArgs,
-        RowArgs, ScrollArgs, SettingArgs, SettingNameArgs, ShortcutArgs, ShowArgs, SlideArgs,
-        SpeedArgs, SwitchArgs, UnbuiltField, UnbuiltList, WindowArgs, codes,
+        BranchArgs, CameraArgs, ColourArgs, EntityArgs, FilterArgs, FlyArgs, LayoutSizeArgs,
+        LogFilterArgs, LookArgs, ModuleArgs, MoveArgs, NameArgs, PanelArgs, PanelMoveArgs,
+        PartArgs, PlaceArgs, RowArgs, ScrollArgs, SettingArgs, SettingNameArgs, ShortcutArgs,
+        ShowArgs, SlideArgs, SpeedArgs, SwitchArgs, UnbuiltField, UnbuiltList, WindowArgs, Writ,
+        codes,
     };
     use crate::engine_settings::Refusal;
     use crate::history::Edit;
@@ -491,6 +537,12 @@ pub mod commands {
     /// engine's general code.
     fn session<'a>(ctx: &'a mut ControlCtx<'_>) -> Result<&'a mut Session, CommandError> {
         session_in(ctx.world()?)
+    }
+
+    /// The proof that a write of what the editor keeps is the application of a command: made
+    /// here, by the handlers, alone.
+    fn writ() -> Writ {
+        Writ(())
     }
 
     /// The session in `world`, the world of a command of any class ([`session`]).
@@ -884,10 +936,10 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        let entity = session
-            .editor
-            .chosen
-            .ok_or_else(|| refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen")))?;
+        let entity =
+            session.editor.kept().chosen.ok_or_else(|| {
+                refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen"))
+            })?;
         frame_entity(session, entity)?;
         Ok(NoResult::default())
     }
@@ -1005,7 +1057,7 @@ pub mod commands {
             )
         })?;
         session.editor.history.record(Edit::Made(values, entity));
-        session.editor.chosen = Some(entity);
+        session.editor.kept_mut(writ()).chosen = Some(entity);
         Ok(NoResult::default())
     }
     #[plan]
@@ -1020,10 +1072,10 @@ pub mod commands {
     fn entity_remove(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         not_making(&session.editor)?;
-        let entity = session
-            .editor
-            .chosen
-            .ok_or_else(|| refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen")))?;
+        let entity =
+            session.editor.kept().chosen.ok_or_else(|| {
+                refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen"))
+            })?;
         let values = session
             .swarm
             .remove(entity)
@@ -1031,7 +1083,7 @@ pub mod commands {
             .flatten()
             .ok_or_else(entity_gone)?;
         session.editor.history.record(Edit::Removed(values, entity));
-        session.editor.chosen = None;
+        session.editor.kept_mut(writ()).chosen = None;
         Ok(NoResult::default())
     }
     #[plan]
@@ -1084,7 +1136,7 @@ pub mod commands {
     /// (off).
     #[command(name = "editor.tool.set", effect = control, example(args = r#"{"on": true}"#))]
     fn tool_set(args: &SwitchArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        session(ctx)?.editor.moving = args.on;
+        session(ctx)?.editor.kept_mut(writ()).moving = args.on;
         Ok(NoResult::default())
     }
     #[plan]
@@ -1100,8 +1152,8 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
-        editor.scene_open = args.on;
-        editor.tree_first = 0;
+        editor.kept_mut(writ()).scene_open = args.on;
+        editor.kept_mut(writ()).tree_first = 0;
         Ok(NoResult::default())
     }
     #[plan]
@@ -1121,7 +1173,7 @@ pub mod commands {
         if session.swarm.read(entity).is_none() {
             return Err(entity_gone());
         }
-        session.editor.chosen = Some(entity);
+        session.editor.kept_mut(writ()).chosen = Some(entity);
         Ok(NoResult::default())
     }
     #[plan]
@@ -1132,7 +1184,7 @@ pub mod commands {
     /// Choose nothing.
     #[command(name = "editor.selection.clear", effect = control, example(args = "{}"))]
     fn selection_clear(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        session(ctx)?.editor.chosen = None;
+        session(ctx)?.editor.kept_mut(writ()).chosen = None;
         Ok(NoResult::default())
     }
     #[plan]
@@ -1205,8 +1257,8 @@ pub mod commands {
         // As it stands already: no step, so that undoing never gives it the other state; hidden,
         // it is chosen no more all the same.
         if values.visibility.shown == args.shown {
-            if !args.shown && session.editor.chosen == Some(entity) {
-                session.editor.chosen = None;
+            if !args.shown && session.editor.kept().chosen == Some(entity) {
+                session.editor.kept_mut(writ()).chosen = None;
             }
             return Ok(NoResult::default());
         }
@@ -1215,8 +1267,8 @@ pub mod commands {
         }
         // What is hidden is chosen no more, in the same step: nothing then frames, removes or
         // hides again an entity no one sees; undoing shows it and chooses it again.
-        if !args.shown && session.editor.chosen == Some(entity) {
-            session.editor.chosen = None;
+        if !args.shown && session.editor.kept().chosen == Some(entity) {
+            session.editor.kept_mut(writ()).chosen = None;
         }
         session
             .editor
@@ -1238,10 +1290,10 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        let entity = session
-            .editor
-            .chosen
-            .ok_or_else(|| refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen")))?;
+        let entity =
+            session.editor.kept().chosen.ok_or_else(|| {
+                refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen"))
+            })?;
         let args = ShowArgs {
             entity: super::entity_args(entity),
             shown: args.on,
@@ -1317,7 +1369,7 @@ pub mod commands {
     fn panel_set(args: &PanelArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
         if let Some(panel) = PanelId::of(args.panel) {
-            editor.set_open(panel, args.open);
+            editor.set_open(writ(), panel, args.open);
         }
         Ok(NoResult::default())
     }
@@ -1358,18 +1410,18 @@ pub mod commands {
                 ));
             }
             // Out of its zone first: the panel open there in turn, if it was, closes.
-            if editor.layout.window(panel).is_none() {
-                editor.set_open(panel, false);
+            if editor.kept().layout.window(panel).is_none() {
+                editor.set_open(writ(), panel, false);
             }
-            editor.layout.detach(panel, frame);
-            editor.set_open(panel, true);
+            editor.kept_mut(writ()).layout.detach(panel, frame);
+            editor.set_open(writ(), panel, true);
         } else if let Some(zone) = PanelZone::of(args.zone) {
             let open = editor.open(panel);
-            editor.set_open(panel, false);
+            editor.set_open(writ(), panel, false);
             let rank = usize::try_from(args.rank).unwrap_or(usize::MAX);
-            editor.layout.place(panel, zone, rank);
+            editor.kept_mut(writ()).layout.place(panel, zone, rank);
             if open {
-                editor.set_open(panel, true);
+                editor.set_open(writ(), panel, true);
             }
         }
         Ok(NoResult::default())
@@ -1387,9 +1439,9 @@ pub mod commands {
         let editor = &mut session(ctx)?.editor;
         if let Some(panel) = PanelId::of(args.panel) {
             if !args.open {
-                editor.set_open(panel, false);
+                editor.set_open(writ(), panel, false);
             }
-            editor.layout.set_railed(panel, args.open);
+            editor.kept_mut(writ()).layout.set_railed(panel, args.open);
         }
         Ok(NoResult::default())
     }
@@ -1404,8 +1456,8 @@ pub mod commands {
     fn panel_show(args: &PanelArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
         if let Some(panel) = PanelId::of(args.panel) {
-            editor.layout.set_railed(panel, true);
-            editor.set_open(panel, true);
+            editor.kept_mut(writ()).layout.set_railed(panel, true);
+            editor.set_open(writ(), panel, true);
         }
         Ok(NoResult::default())
     }
@@ -1414,10 +1466,80 @@ pub mod commands {
         nothing(args)
     }
 
+    /// What a call that changes `what` would do: the summary and its one change, the plan of a
+    /// command of the editor.
+    fn plan_of(what: String) -> Plan {
+        Plan {
+            changes: vec![what.clone()],
+            summary: what,
+            ..Plan::default()
+        }
+    }
+
+    /// The sizes of the zones `kept` with what `args` sets ([`crate::editor::Sizes::with`]):
+    /// refused for no handle of its rank, or a size it does not take.
+    fn sized(
+        kept: crate::editor::Sizes,
+        args: &LayoutSizeArgs,
+    ) -> Result<(crate::ui::Edge, crate::editor::Sizes), CommandError> {
+        let edge = usize::try_from(args.edge)
+            .ok()
+            .and_then(|rank| crate::ui::Edge::ALL.get(rank).copied())
+            .ok_or_else(|| {
+                refuse(
+                    &codes::UNKNOWN,
+                    t3dd_base::message!("no handle has the rank {edge}", edge = args.edge),
+                )
+            })?;
+        let sizes = kept.with(edge, args.size).ok_or_else(|| {
+            refuse(
+                &codes::BAD_SIZE,
+                t3dd_base::message!(
+                    "{size} is no size of this handle: a column at least \
+                     editor.chart.column_least points, a share within editor.chart.split_least \
+                     and split_most",
+                    size = args.size
+                ),
+            )
+        })?;
+        Ok((edge, sizes))
+    }
+
+    /// Set the size a handle between two zones gives them.
+    ///
+    /// `size` is the width of a column or the height of the low band, in points (at least
+    /// `editor.chart.column_least`), or, for a handle between two halves, the share of the zone
+    /// its first half takes (within `editor.chart.split_least` and `split_most`). The layout
+    /// follows at the image; a handle dragged in the window sends one call an image, the last
+    /// size. Kept with the layout, never undone (a choice of the editor, not of a document).
+    #[command(name = "editor.layout.size.set", effect = control,
+              example(args = r#"{"edge": 0, "size": 320.0}"#))]
+    fn layout_size_set(
+        args: &LayoutSizeArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        let (_, sizes) = sized(editor.kept().layout.sizes, args)?;
+        editor.kept_mut(writ()).layout.sizes = sizes;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn layout_size_set_plan(
+        args: &LayoutSizeArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        // The bounds are the chart's: the plan refuses what the application would.
+        let (edge, sizes) = sized(crate::editor::Sizes::opening(), args)?;
+        Ok(plan_of(format!(
+            "the handle {edge:?} sets {size}",
+            size = sizes.of(edge)
+        )))
+    }
+
     /// Put every panel back where it lay at the opening, at its size, open or closed as it was.
     #[command(name = "editor.layout.restore", effect = control, example(args = "{}"))]
     fn layout_reset(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        session(ctx)?.editor.reset_layout();
+        session(ctx)?.editor.reset_layout(writ());
         Ok(NoResult::default())
     }
     #[plan]
@@ -1438,7 +1560,7 @@ pub mod commands {
     ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
         if args.on != editor.maximized() {
-            editor.toggle_maximized();
+            editor.toggle_maximized(writ());
         }
         Ok(NoResult::default())
     }
@@ -1460,10 +1582,10 @@ pub mod commands {
         let rows = usize::try_from(session.swarm.entities()).unwrap_or(usize::MAX);
         let moved =
             super::wheel_rows(args.lines, session.settings.editor().wheel_rows).round() as i64;
-        let first = i64::try_from(session.editor.tree_first)
+        let first = i64::try_from(session.editor.kept().tree_first)
             .unwrap_or(0)
             .saturating_add(moved);
-        session.editor.tree_first = usize::try_from(first.max(0))
+        session.editor.kept_mut(writ()).tree_first = usize::try_from(first.max(0))
             .unwrap_or(0)
             .min(rows.saturating_sub(1));
         Ok(NoResult::default())
@@ -1482,15 +1604,16 @@ pub mod commands {
         let editor = &mut session(ctx)?.editor;
         if let Some(place) = usize::try_from(args.panel)
             .ok()
-            .filter(|place| *place < editor.filters.len())
+            .filter(|place| *place < editor.kept().filters.len())
         {
-            editor.filters[place].clear();
-            editor.filters[place].push_str(&args.words);
-            editor.filters_set[place] = editor.filters_set[place].wrapping_add(1);
+            editor.kept_mut(writ()).filters[place].clear();
+            editor.kept_mut(writ()).filters[place].push_str(&args.words);
+            editor.kept_mut(writ()).filters_set[place] =
+                editor.kept().filters_set[place].wrapping_add(1);
         }
         let tree = crate::ui::search_of(PanelId::SceneTree).map(u32::from);
         if tree == Some(args.panel) {
-            editor.tree_first = 0;
+            editor.kept_mut(writ()).tree_first = 0;
         }
         Ok(NoResult::default())
     }
@@ -1510,8 +1633,8 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
-        editor.log_levels = args.levels;
-        editor.log_topics = args.topics;
+        editor.kept_mut(writ()).log_levels = args.levels;
+        editor.kept_mut(writ()).log_topics = args.topics;
         Ok(NoResult::default())
     }
     #[plan]
@@ -1596,7 +1719,7 @@ pub mod commands {
     /// Choose a folder of the files of the project.
     #[command(name = "editor.folder.set", effect = control, example(args = r#"{"row": 0}"#))]
     fn folder_set(args: &RowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        session(ctx)?.editor.folder = Some(args.row);
+        session(ctx)?.editor.kept_mut(writ()).folder = Some(args.row);
         Ok(NoResult::default())
     }
     #[plan]
@@ -1629,12 +1752,17 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
-        switched_at(&mut editor.folders_open, args.branch, args.on, || {
-            refuse(
-                &codes::UNKNOWN,
-                t3dd_base::message!("no branch of this number"),
-            )
-        })
+        switched_at(
+            &mut editor.kept_mut(writ()).folders_open,
+            args.branch,
+            args.on,
+            || {
+                refuse(
+                    &codes::UNKNOWN,
+                    t3dd_base::message!("no branch of this number"),
+                )
+            },
+        )
     }
     #[plan]
     fn folder_branch_set_plan(
@@ -1647,7 +1775,7 @@ pub mod commands {
     /// Sort the files from Z to A (on), or from A to Z.
     #[command(name = "editor.sort.set", effect = control, example(args = r#"{"on": true}"#))]
     fn sort_set(args: &SwitchArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        session(ctx)?.editor.descending = args.on;
+        session(ctx)?.editor.kept_mut(writ()).descending = args.on;
         Ok(NoResult::default())
     }
     #[plan]
@@ -1660,7 +1788,7 @@ pub mod commands {
     /// The way of counting is kept with the layout, for the next launch.
     #[command(name = "editor.readout.set", effect = control, example(args = r#"{"on": true}"#))]
     fn readout_set(args: &SwitchArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        session(ctx)?.editor.readout = if args.on {
+        session(ctx)?.editor.kept_mut(writ()).readout = if args.on {
             crate::readout::ReadoutMode::Image
         } else {
             crate::readout::ReadoutMode::Period
@@ -1679,7 +1807,7 @@ pub mod commands {
         args: &SwitchArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        session(ctx)?.editor.fullscreen = args.on;
+        session(ctx)?.editor.kept_mut(writ()).fullscreen = args.on;
         Ok(NoResult::default())
     }
     #[plan]
@@ -1692,8 +1820,8 @@ pub mod commands {
     fn settings_open(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
         // Asked again while open, the window comes to the front: never a second one.
-        editor.settings_front = editor.settings_open;
-        editor.settings_open = true;
+        editor.settings_front = editor.kept().settings_open;
+        editor.kept_mut(writ()).settings_open = true;
         Ok(NoResult::default())
     }
     #[plan]
@@ -1704,7 +1832,7 @@ pub mod commands {
     /// Close the window of settings.
     #[command(name = "editor.settings.close", effect = control, example(args = "{}"))]
     fn settings_close(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        session(ctx)?.editor.settings_open = false;
+        session(ctx)?.editor.kept_mut(writ()).settings_open = false;
         Ok(NoResult::default())
     }
     #[plan]
@@ -1722,8 +1850,8 @@ pub mod commands {
         let editor = &mut session(ctx)?.editor;
         if let Some(kind) = WindowKind::of(args.window) {
             let place = kind.index();
-            editor.windows_front[place] = args.open && editor.windows[place];
-            editor.windows[place] = args.open;
+            editor.windows_front[place] = args.open && editor.kept().windows[place];
+            editor.kept_mut(writ()).windows[place] = args.open;
         }
         Ok(NoResult::default())
     }
@@ -1737,12 +1865,17 @@ pub mod commands {
               example(args = r#"{"module": 0, "on": false}"#))]
     fn module_set(args: &ModuleArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
-        switched_at(&mut editor.modules, args.module, args.on, || {
-            refuse(
-                &codes::UNKNOWN,
-                t3dd_base::message!("no module of this number"),
-            )
-        })
+        switched_at(
+            &mut editor.kept_mut(writ()).modules,
+            args.module,
+            args.on,
+            || {
+                refuse(
+                    &codes::UNKNOWN,
+                    t3dd_base::message!("no module of this number"),
+                )
+            },
+        )
     }
     #[plan]
     fn module_set_plan(args: &ModuleArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
@@ -1765,9 +1898,9 @@ pub mod commands {
         let editor = &mut session(ctx)?.editor;
         let bit = 1 << args.part;
         if args.on {
-            editor.parts |= bit;
+            editor.kept_mut(writ()).parts |= bit;
         } else {
-            editor.parts &= !bit;
+            editor.kept_mut(writ()).parts &= !bit;
         }
         Ok(NoResult::default())
     }
@@ -1930,8 +2063,8 @@ pub mod commands {
         Ok(match (edit, undo) {
             (Edit::Made(values, entity), true) | (Edit::Removed(values, entity), false) => {
                 swarm.remove(entity).map_err(|_| gone())?;
-                if editor.chosen == Some(entity) {
-                    editor.chosen = None;
+                if editor.kept().chosen == Some(entity) {
+                    editor.kept_mut(writ()).chosen = None;
                 }
                 if undo {
                     Edit::Made(values, entity)
@@ -1942,7 +2075,7 @@ pub mod commands {
             (Edit::Removed(values, old), true) | (Edit::Made(values, old), false) => {
                 let entity = swarm.create(&values).map_err(|_| gone())?;
                 editor.history.rename(old, entity);
-                editor.chosen = Some(entity);
+                editor.kept_mut(writ()).chosen = Some(entity);
                 if undo {
                     Edit::Removed(values, entity)
                 } else {
@@ -1953,14 +2086,14 @@ pub mod commands {
                 if !swarm.place(entity, if undo { from } else { to }) {
                     return Err(gone());
                 }
-                editor.chosen = Some(entity);
+                editor.kept_mut(writ()).chosen = Some(entity);
                 Edit::Moved(entity, from, to)
             }
             (Edit::Recoloured(entity, from, to), undo) => {
                 if !swarm.paint(entity, if undo { from } else { to }) {
                     return Err(gone());
                 }
-                editor.chosen = Some(entity);
+                editor.kept_mut(writ()).chosen = Some(entity);
                 Edit::Recoloured(entity, from, to)
             }
             (Edit::Shown(entity, shown), undo) => {
@@ -1971,9 +2104,9 @@ pub mod commands {
                 // Shown again, it is chosen, as an edit played back chooses its entity; hidden,
                 // it is chosen no more.
                 if visible {
-                    editor.chosen = Some(entity);
-                } else if editor.chosen == Some(entity) {
-                    editor.chosen = None;
+                    editor.kept_mut(writ()).chosen = Some(entity);
+                } else if editor.kept().chosen == Some(entity) {
+                    editor.kept_mut(writ()).chosen = None;
                 }
                 Edit::Shown(entity, shown)
             }
@@ -1981,7 +2114,7 @@ pub mod commands {
                 if !swarm.name(entity, if undo { from } else { to }) {
                     return Err(gone());
                 }
-                editor.chosen = Some(entity);
+                editor.kept_mut(writ()).chosen = Some(entity);
                 Edit::Renamed(entity, from, to)
             }
         })
@@ -2063,6 +2196,8 @@ pub(crate) enum Action {
     PanelShow(PanelId),
     /// A panel moved to a window of its own, at that place and size on the screens, in points.
     PanelDetach(PanelId, t3dd_math::Rect),
+    /// The size a handle between two zones sets ([`crate::editor::Sizes::with`]).
+    LayoutSize(crate::ui::Edge, f64),
     /// Every panel back where it lay at the opening.
     ResetLayout,
     /// Every panel of the main window hidden for the view, or given back.
@@ -2246,6 +2381,13 @@ impl Action {
             Self::PanelRail(panel, open) => ("editor.panel_rail.set", panel_args(panel, open)),
             Self::PanelShow(panel) => ("editor.panel.open", panel_args(panel, true)),
             Self::ResetLayout => ("editor.layout.restore", none()),
+            Self::LayoutSize(edge, size) => (
+                "editor.layout.size.set",
+                Box::new(LayoutSizeArgs {
+                    edge: number(edge.rank()),
+                    size,
+                }),
+            ),
             Self::Maximize(on) => ("editor.view_maximized.set", switch(on)),
             Self::ToggleMaximize => ("editor.view_maximized.set", switch(true)),
             Self::Scroll(lines) => ("editor.scroll.move", Box::new(ScrollArgs { lines })),
@@ -2334,7 +2476,7 @@ impl Action {
             | Self::PanelRail(panel, _)
             | Self::PanelShow(panel)
             | Self::PanelDetach(panel, _) => panel_title(panel),
-            Self::ResetLayout => Label::MenuResetLayout,
+            Self::ResetLayout | Self::LayoutSize(..) => Label::MenuResetLayout,
             Self::Maximize(_) | Self::ToggleMaximize => Label::MenuMaximize,
             Self::Scroll(_) | Self::SceneOpen(_) => Label::PanelOutline,
             Self::Folder(_) | Self::FolderBranch(..) => Label::ChooseFolder,
@@ -3280,7 +3422,7 @@ impl Action {
             Self::Undo => ready() && editor.history.depths().0 > 0,
             Self::Redo => ready() && editor.history.depths().1 > 0,
             _ if self.waits(editor) => false,
-            _ => self.key_heard(editor.history.in_front(), editor.chosen.is_some()),
+            _ => self.key_heard(editor.history.in_front(), editor.kept().chosen.is_some()),
         }
     }
 
@@ -4204,11 +4346,12 @@ mod tests {
             Action::CameraSpeed(_) => 47,
             Action::HideChosen => 48,
             Action::HistoryGo(_) => 49,
+            Action::LayoutSize(..) => 50,
         }
     }
 
     /// How many kinds of actions [`kind_rank`] ranks.
-    const ACTION_KINDS: usize = 50;
+    const ACTION_KINDS: usize = 51;
 
     /// One action of each kind [`kind_rank`] ranks, on an entity that is not there.
     fn one_of_each_action() -> Vec<Action> {
@@ -4271,6 +4414,7 @@ mod tests {
             Action::CameraSpeed(8.0),
             Action::HideChosen,
             Action::HistoryGo(0),
+            Action::LayoutSize(crate::ui::Edge::Left, 300.0),
         ]
     }
 
@@ -4401,7 +4545,7 @@ mod tests {
         assert!(host.call(name, args).is_none());
         host.boundary(&mut session);
         while host.answer().is_some() {}
-        let Some(entity) = session.editor.chosen else {
+        let Some(entity) = session.editor.kept().chosen else {
             panic!("the box made is chosen");
         };
         let Some(from) = session.swarm.read(entity).map(|values| values.position.at) else {
@@ -4491,7 +4635,7 @@ mod tests {
             code_of((&mut host, &mut session), "editor.scroll.move", scroll),
             None
         );
-        assert_eq!(session.editor.tree_first, 2);
+        assert_eq!(session.editor.kept().tree_first, 2);
         assert_eq!(wheel_lines(2, 1.0), -2.0, "what the tree sends back");
         // The wheel turned over the tree scrolls it the rows of its setting, and the lines the
         // tree sends back are those turned.
@@ -4561,11 +4705,11 @@ mod tests {
         let (mut host, mut session) = opened();
         let rows = usize::try_from(session.swarm.entities()).unwrap_or(usize::MAX);
         assert!(rows > 1, "{rows} rows");
-        session.editor.tree_first = 1;
+        session.editor.kept_mut(super::Writ::for_tests()).tree_first = 1;
         let (name, args) = Action::Scroll(-1e30).request(false);
         assert!(host.call(name, args).is_none());
         host.boundary(&mut session);
-        assert_eq!(session.editor.tree_first, rows - 1);
+        assert_eq!(session.editor.kept().tree_first, rows - 1);
     }
 
     /// Typing in a search shows the tree from its first row again only for the tree's own.
@@ -4576,7 +4720,7 @@ mod tests {
             panic!("the tree has a search");
         };
         for place in 0..crate::session::SEARCH_COUNT {
-            session.editor.tree_first = 1;
+            session.editor.kept_mut(super::Writ::for_tests()).tree_first = 1;
             let args = FilterArgs {
                 panel: t3dd_base::noise::saturated_u32(place),
                 words: "a".to_owned(),
@@ -4584,7 +4728,7 @@ mod tests {
             assert!(host.call("editor.filter.set", Box::new(args)).is_none());
             host.boundary(&mut session);
             let top = place == usize::from(tree);
-            assert_eq!(session.editor.tree_first == 0, top, "search {place}");
+            assert_eq!(session.editor.kept().tree_first == 0, top, "search {place}");
         }
     }
 
@@ -4603,6 +4747,78 @@ mod tests {
             panic!("{name} answers");
         };
         envelope.error_code()
+    }
+
+    /// The code a dry run of the command `name` with `json` is refused with, none when its plan
+    /// is made: answered at the boundary, nothing applied.
+    fn dry_code_of(
+        (host, session): (&mut crate::session::Host, &mut crate::session::Session),
+        name: &str,
+        json: &str,
+    ) -> Option<t3dd_base::ErrorCode> {
+        if let Some(refused) = host.dry_json(name, json) {
+            return refused.error_code();
+        }
+        host.boundary(session);
+        let Some(envelope) = host.answer() else {
+            panic!("{name} answers its dry run");
+        };
+        envelope.error_code()
+    }
+
+    /// A handle between two zones sets its size by its command (`editor.layout.size.set`): a
+    /// column in points, a share of two halves; a size out of the bounds of the chart is refused
+    /// (`editor.bad_size`), by the plan of a dry run as by the application, the layout left as
+    /// it was; a handle of no rank is refused at once.
+    #[test]
+    fn a_handle_between_two_zones_sets_its_size_by_its_command_within_its_bounds() {
+        let (mut host, mut session) = opened();
+        let name = "editor.layout.size.set";
+        let chart = crate::theme::chart();
+        assert_eq!(
+            code_of(
+                (&mut host, &mut session),
+                name,
+                r#"{"edge": 0, "size": 400.0}"#
+            ),
+            None
+        );
+        assert_eq!(session.editor.kept().layout.sizes.left, 400.0);
+        let narrow = format!(r#"{{"edge": 0, "size": {}}}"#, chart.column_least - 1.0);
+        for code in [
+            dry_code_of((&mut host, &mut session), name, &narrow),
+            code_of((&mut host, &mut session), name, &narrow),
+        ] {
+            assert_eq!(code, Some(codes::BAD_SIZE), "narrower than a column");
+        }
+        assert_eq!(
+            session.editor.kept().layout.sizes.left,
+            400.0,
+            "left as it was"
+        );
+        let share = format!(r#"{{"edge": 3, "size": {}}}"#, chart.split_range.1 + 0.05);
+        assert_eq!(
+            code_of((&mut host, &mut session), name, &share),
+            Some(codes::BAD_SIZE),
+            "a share past its bound"
+        );
+        let within = format!(r#"{{"edge": 3, "size": {}}}"#, chart.split_range.0);
+        assert_eq!(dry_code_of((&mut host, &mut session), name, &within), None);
+        assert_ne!(
+            session.editor.kept().layout.sizes.split,
+            chart.split_range.0,
+            "a dry run applies nothing"
+        );
+        assert_eq!(code_of((&mut host, &mut session), name, &within), None);
+        assert_eq!(
+            session.editor.kept().layout.sizes.split,
+            chart.split_range.0
+        );
+        let past = format!(r#"{{"edge": {}, "size": 0.5}}"#, crate::ui::Edge::ALL.len());
+        assert!(
+            host.call_json(name, &past).is_some(),
+            "no handle of that rank"
+        );
     }
 
     /// The declaration of the command `name`.
@@ -4685,7 +4901,7 @@ mod tests {
         }
         let editor = &session.editor;
         assert_eq!(
-            editor.layout.zone(PanelId::Palette),
+            editor.kept().layout.zone(PanelId::Palette),
             PanelZone::ALL[ZONE_COUNT - 1]
         );
         let frame = t3dd_math::Rect {
@@ -4694,15 +4910,21 @@ mod tests {
             width: 300.0,
             height: 400.0,
         };
-        assert_eq!(editor.layout.window(PanelId::SceneTree), Some(frame));
-        assert!(editor.windows[WINDOW_KINDS - 1], "the last window opens");
+        assert_eq!(editor.kept().layout.window(PanelId::SceneTree), Some(frame));
+        assert!(
+            editor.kept().windows[WINDOW_KINDS - 1],
+            "the last window opens"
+        );
         // Past the zones without a size: no window, said.
         let bare = format!(r#"{{"panel": 2, "zone": {ZONE_COUNT}}}"#);
         assert_eq!(
             code_of((&mut host, &mut session), "editor.panel.move", &bare),
             Some(codes::BAD_FRAME)
         );
-        assert_eq!(session.editor.layout.window(PanelId::Properties), None);
+        assert_eq!(
+            session.editor.kept().layout.window(PanelId::Properties),
+            None
+        );
     }
 
     /// Each refusal answers with the code that says why, one its command declares (the catalogue
@@ -4905,7 +5127,7 @@ mod tests {
         assert!(host.call(name, args).is_none());
         host.boundary(&mut session);
         let _ = host.answer();
-        let Some(entity) = session.editor.chosen else {
+        let Some(entity) = session.editor.kept().chosen else {
             panic!("the box made is chosen");
         };
         let mut answer = |action: Action, making: Option<u64>| {
@@ -5064,7 +5286,7 @@ mod tests {
         assert!(host.call(name, args).is_none());
         host.boundary(&mut session);
         let _ = host.answer();
-        let Some(entity) = session.editor.chosen else {
+        let Some(entity) = session.editor.kept().chosen else {
             panic!("the box made is chosen");
         };
         session.editor.making = Some(1);
@@ -5112,7 +5334,7 @@ mod tests {
         assert!(host.call(name, args).is_none());
         host.boundary(&mut session);
         let _ = host.answer();
-        let Some(entity) = session.editor.chosen else {
+        let Some(entity) = session.editor.kept().chosen else {
             panic!("the box made is chosen");
         };
         assert!(session.swarm.show(entity, false), "hidden from outside");
@@ -5121,7 +5343,7 @@ mod tests {
         assert!(host.call(name, args).is_none());
         host.boundary(&mut session);
         let _ = host.answer();
-        assert_eq!(session.editor.chosen, None, "chosen no more");
+        assert_eq!(session.editor.kept().chosen, None, "chosen no more");
         assert_eq!(session.editor.history.depths(), steps, "no step");
     }
 
@@ -5137,7 +5359,7 @@ mod tests {
             let _ = host.answer();
         };
         play(Action::CreateBox, &mut session);
-        let Some(entity) = session.editor.chosen else {
+        let Some(entity) = session.editor.kept().chosen else {
             panic!("the box made is chosen");
         };
         let shown = |session: &mut crate::session::Session| {
@@ -5149,17 +5371,17 @@ mod tests {
         let steps = session.editor.history.depths().0;
         play(Action::HideChosen, &mut session);
         assert_eq!(shown(&mut session), Some(false));
-        assert_eq!(session.editor.chosen, None, "chosen no more");
+        assert_eq!(session.editor.kept().chosen, None, "chosen no more");
         assert_eq!(session.editor.history.depths().0, steps + 1, "one step");
         for action in [Action::HideChosen, Action::FrameChosen, Action::Remove] {
             assert!(!action.has_work(&session.editor), "{action:?}");
         }
         play(Action::Undo, &mut session);
         assert_eq!(shown(&mut session), Some(true));
-        assert_eq!(session.editor.chosen, Some(entity), "chosen again");
+        assert_eq!(session.editor.kept().chosen, Some(entity), "chosen again");
         play(Action::Redo, &mut session);
         assert_eq!(shown(&mut session), Some(false));
-        assert_eq!(session.editor.chosen, None);
+        assert_eq!(session.editor.kept().chosen, None);
     }
 
     /// Backspace removes what is chosen as Delete does, from a panel of the scene (the properties)
@@ -5187,7 +5409,9 @@ mod tests {
         let properties = Hand::after_press(Pressed::Panel(Some(PanelId::Properties)));
         assert!(properties.hears(Action::Remove), "from the properties");
         let editor = &session.editor;
-        assert!(Action::Remove.key_heard(editor.history.in_front(), editor.chosen.is_some()));
+        assert!(
+            Action::Remove.key_heard(editor.history.in_front(), editor.kept().chosen.is_some())
+        );
         play(Action::Remove, &mut session);
         assert_eq!(session.swarm.entities(), made - 1, "removed");
         play(Action::Undo, &mut session);
@@ -5322,7 +5546,7 @@ mod tests {
         let (mut host, mut session) = opened();
         // The sun is off at the opening, the light of the sky on.
         let (sun, sky_light) = (1 << 3, 1 << 4);
-        assert_eq!(session.editor.parts & (sun | sky_light), sky_light);
+        assert_eq!(session.editor.kept().parts & (sun | sky_light), sky_light);
         let mut play = |action: Action| {
             let (name, args) = action.request(false);
             if let Some(refused) = host.call(name, args) {
@@ -5338,7 +5562,7 @@ mod tests {
         // The scene has no switch, nor has a place past the sections.
         assert_ne!(play(Action::Part(0, true)), Status::Done);
         assert_ne!(play(Action::Part(99, true)), Status::Done);
-        assert_eq!(session.editor.parts & (sun | sky_light), sun);
+        assert_eq!(session.editor.kept().parts & (sun | sky_light), sun);
     }
 
     #[test]
@@ -5365,10 +5589,20 @@ mod tests {
             play("editor.filter.set", Box::new(args));
         }
         assert_eq!(
-            (session.editor.log_levels, session.editor.log_topics),
+            (
+                session.editor.kept().log_levels,
+                session.editor.kept().log_topics
+            ),
             (0b100, 0b10)
         );
-        assert!(session.editor.filters.iter().all(|words| words == "light"));
+        assert!(
+            session
+                .editor
+                .kept()
+                .filters
+                .iter()
+                .all(|words| words == "light")
+        );
     }
 
     #[test]
@@ -5408,7 +5642,7 @@ mod tests {
         let editor = |session: &crate::session::Session| {
             let editor = &session.editor;
             (
-                editor.layout.zone(PanelId::Palette),
+                editor.kept().layout.zone(PanelId::Palette),
                 editor.open(PanelId::Palette),
             )
         };
@@ -5441,19 +5675,29 @@ mod tests {
         );
         play(Action::Panel(PanelId::Log, true), &mut session);
         play(Action::PanelRail(PanelId::Log, false), &mut session);
-        assert!(!session.editor.layout.railed(PanelId::Log));
+        assert!(!session.editor.kept().layout.railed(PanelId::Log));
         assert!(!session.editor.open(PanelId::Log));
         play(Action::PanelShow(PanelId::Log), &mut session);
-        assert!(session.editor.layout.railed(PanelId::Log) && session.editor.open(PanelId::Log));
+        assert!(
+            session.editor.kept().layout.railed(PanelId::Log) && session.editor.open(PanelId::Log)
+        );
         assert_eq!(
-            session.editor.layout.zone(PanelId::Log),
+            session.editor.kept().layout.zone(PanelId::Log),
             PanelZone::LeftBottom
         );
         // The layout of the opening: places, sizes, the panels open.
-        session.editor.layout.sizes.left = 500.0;
+        session
+            .editor
+            .kept_mut(super::Writ::for_tests())
+            .layout
+            .sizes
+            .left = 500.0;
         play(Action::ResetLayout, &mut session);
-        assert_eq!(session.editor.layout, crate::layout::Layout::opening());
-        assert_eq!(session.editor.panels, crate::session::OPENING_PANELS);
+        assert_eq!(
+            session.editor.kept().layout,
+            crate::layout::Layout::opening()
+        );
+        assert_eq!(session.editor.kept().panels, crate::session::OPENING_PANELS);
         // Moved to a window of its own: open there, out of its zone (the panel next in turn may
         // open there), its icon where it stood; moved again, its window follows.
         let frame = t3dd_math::Rect {
@@ -5467,11 +5711,14 @@ mod tests {
             &mut session,
         );
         let editor = &session.editor;
-        assert_eq!(editor.layout.window(PanelId::Properties), Some(frame));
+        assert_eq!(
+            editor.kept().layout.window(PanelId::Properties),
+            Some(frame)
+        );
         assert!(editor.open(PanelId::Properties));
         assert_eq!(editor.open_in(PanelZone::RightBottom), None);
         assert_eq!(
-            crate::shell::rail_origin(&editor.layout, PanelId::Properties),
+            crate::shell::rail_origin(&editor.kept().layout, PanelId::Properties),
             (PanelZone::RightBottom, 0)
         );
         play(Action::Panel(PanelId::Quality, true), &mut session);
@@ -5485,13 +5732,16 @@ mod tests {
             &mut session,
         );
         assert_eq!(
-            session.editor.layout.window(PanelId::Properties),
+            session.editor.kept().layout.window(PanelId::Properties),
             Some(moved)
         );
         // Its window closed: back on its rail, closed; detached again, then moved to a zone:
         // back in that zone, open there.
         play(Action::Panel(PanelId::Properties, false), &mut session);
-        assert_eq!(session.editor.layout.window(PanelId::Properties), None);
+        assert_eq!(
+            session.editor.kept().layout.window(PanelId::Properties),
+            None
+        );
         assert!(!session.editor.open(PanelId::Properties));
         assert!(
             session.editor.open(PanelId::Quality),
@@ -5506,7 +5756,7 @@ mod tests {
             &mut session,
         );
         let editor = &session.editor;
-        assert_eq!(editor.layout.window(PanelId::Properties), None);
+        assert_eq!(editor.kept().layout.window(PanelId::Properties), None);
         assert_eq!(
             editor.open_in(PanelZone::RightBottom),
             Some(PanelId::Properties)
@@ -5514,7 +5764,10 @@ mod tests {
         // The layout of the opening puts every window back.
         play(Action::PanelDetach(PanelId::Log, frame), &mut session);
         play(Action::ResetLayout, &mut session);
-        assert_eq!(session.editor.layout, crate::layout::Layout::opening());
+        assert_eq!(
+            session.editor.kept().layout,
+            crate::layout::Layout::opening()
+        );
     }
 
     #[test]
@@ -5534,7 +5787,7 @@ mod tests {
         };
         // The log in a window of its own stays open there; every panel in a zone hides.
         play(Action::PanelDetach(PanelId::Log, frame), &mut session);
-        let before = session.editor.panels;
+        let before = session.editor.kept().panels;
         play(Action::ToggleMaximize, &mut session);
         let editor = &session.editor;
         assert!(editor.maximized());
@@ -5554,7 +5807,7 @@ mod tests {
         assert!(session.editor.maximized(), "still for the view");
         play(Action::ToggleMaximize, &mut session);
         assert!(!session.editor.maximized());
-        assert_eq!(session.editor.panels, before);
+        assert_eq!(session.editor.kept().panels, before);
         // By its key, Shift and Space; Space alone is no shortcut of it.
         let space = (
             Key::Named(NamedKey::Space),
@@ -5569,7 +5822,7 @@ mod tests {
         play(Action::ToggleMaximize, &mut session);
         play(Action::ResetLayout, &mut session);
         assert!(!session.editor.maximized());
-        assert_eq!(session.editor.panels, crate::session::OPENING_PANELS);
+        assert_eq!(session.editor.kept().panels, crate::session::OPENING_PANELS);
     }
 
     #[test]
@@ -5654,13 +5907,13 @@ mod tests {
             host.boundary(session);
             host.answer().map(|envelope| envelope.status)
         };
-        session.editor.chosen = None;
+        session.editor.kept_mut(super::Writ::for_tests()).chosen = None;
         assert_ne!(frame(&mut session), Some(Status::Done), "none chosen");
         assert_eq!(
             session.editor.camera.target(),
             crate::space::Camera::start().target()
         );
-        session.editor.chosen = Some(entity);
+        session.editor.kept_mut(super::Writ::for_tests()).chosen = Some(entity);
         assert_eq!(frame(&mut session), Some(Status::Done));
         assert_eq!(session.editor.camera.target(), at);
     }

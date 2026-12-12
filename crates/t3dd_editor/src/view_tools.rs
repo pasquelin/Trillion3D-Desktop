@@ -63,8 +63,8 @@ impl Held {
     /// What `editor` holds.
     pub(crate) fn of(editor: &Editor) -> Self {
         Self {
-            moving: editor.moving,
-            chosen: editor.chosen,
+            moving: editor.kept().moving,
+            chosen: editor.kept().chosen,
             in_front: editor.history.in_front(),
             speed: editor.camera.speed(),
             refused: editor.edits_refused(),

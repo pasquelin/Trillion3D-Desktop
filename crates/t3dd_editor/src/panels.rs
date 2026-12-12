@@ -198,9 +198,10 @@ impl FoldPlaces<'_> {
                 return (shown != FoldShown::Bare)
                     .then_some(Action::SceneOpen(shown == FoldShown::Folded));
             }
-            _ => self
-                .folds
-                .fold_all(panel, sections_of(panel, self.editor.chosen.is_some())),
+            _ => self.folds.fold_all(
+                panel,
+                sections_of(panel, self.editor.kept().chosen.is_some()),
+            ),
         }
         None
     }
@@ -208,7 +209,7 @@ impl FoldPlaces<'_> {
 
 /// What the sections `panel` shows show as a whole, by `folds`.
 fn section_folds(folds: &Folds, panel: PanelId, editor: &crate::session::Editor) -> FoldShown {
-    folds.shown(panel, sections_of(panel, editor.chosen.is_some()))
+    folds.shown(panel, sections_of(panel, editor.kept().chosen.is_some()))
 }
 
 /// What the tree of the scene shows: its root open or folded, nothing to fold without an entity
@@ -2321,7 +2322,7 @@ pub(crate) fn library_template(
 /// What the search of `panel` holds, as `editor` keeps it: nothing for a panel without one.
 pub(crate) fn searched(editor: &crate::session::Editor, panel: PanelId) -> &str {
     crate::ui::search_of(panel)
-        .and_then(|place| editor.filters.get(usize::from(place)))
+        .and_then(|place| editor.kept().filters.get(usize::from(place)))
         .map_or("", String::as_str)
 }
 
@@ -2722,7 +2723,7 @@ pub(crate) struct SceneBranches<'a> {
 /// Whether the root of the tree of the scene shows its entities: open, or searched (a search
 /// opens the branch above what it finds).
 pub(crate) fn scene_open(editor: &crate::session::Editor) -> bool {
-    editor.scene_open || !searched(editor, PanelId::SceneTree).is_empty()
+    editor.kept().scene_open || !searched(editor, PanelId::SceneTree).is_empty()
 }
 
 impl t3dd_controls::widgets::Branches for SceneBranches<'_> {
@@ -2887,7 +2888,7 @@ pub(crate) fn tree(
     paint.note(list, Hit::Tree);
     // The place a command asked (the wheel of the terminal, a search that starts again from the
     // top): the tree goes there.
-    let first = session.editor.tree_first;
+    let first = session.editor.kept().tree_first;
     let inputs = &mut *paint.inputs;
     if first != inputs.tree_first {
         let pitch = inputs.look.control;
@@ -2902,7 +2903,7 @@ pub(crate) fn tree(
     let branches = SceneBranches {
         rows,
         root: Label::SceneRoot.text(paint.language),
-        chosen: session.editor.chosen,
+        chosen: session.editor.kept().chosen,
         open: scene_open(&session.editor),
     };
     // The row whose name is typed over shows the field of the rename, if it is in view.
@@ -3124,6 +3125,7 @@ pub(crate) fn properties(
     );
     let chosen = session
         .editor
+        .kept()
         .chosen
         .and_then(|entity| session.swarm.read(entity));
     let Some(values) = chosen else {
@@ -3136,7 +3138,7 @@ pub(crate) fn properties(
             let open = folds.open(PanelId::Properties, section);
             // A part of the scene is on or off as its command left it; its switch plays it.
             let switch = switch.map(|_| {
-                let on = session.editor.parts & (1 << section) != 0;
+                let on = session.editor.kept().parts & (1 << section) != 0;
                 (on, Hit::Act(Action::Part(u32::from(section), !on)))
             });
             if !lines.head(paint, (section, title, ""), open, switch) {
@@ -3212,7 +3214,7 @@ pub(crate) fn properties(
     hex.clear();
     let _ = write!(hex, "#{:02X}{:02X}{:02X}", tint.red, tint.green, tint.blue);
     let kind = EntityKind::of(values.kind);
-    let entity = session.editor.chosen;
+    let entity = session.editor.kept().chosen;
     for (section, title) in (0..).zip(ENTITY_SECTIONS) {
         let open = folds.open(PanelId::Properties, section + ENTITY_FIRST);
         if !lines.head(paint, (section + ENTITY_FIRST, title, ""), open, None) {
@@ -4471,7 +4473,7 @@ pub(crate) fn files(
     // browser, its search, its order, the switch between icons and list, the sizes of the tiles;
     // what does not fit folds into its menu « ⋯ », rank after rank).
     let bar = Rect::new(x, head.y, (right - x).max(0), head.h);
-    let descending = session.editor.descending;
+    let descending = session.editor.kept().descending;
     let setup = draw_bar(paint, bar, BAR_FILES, descending);
     // Its own tools, where the bar keeps their places, over it.
     let look = paint.inputs.look;
@@ -4506,7 +4508,7 @@ pub(crate) fn files(
         language: paint.language,
         project,
         collections: &paint.inputs.collections,
-        open: session.editor.folders_open,
+        open: session.editor.kept().folders_open,
     };
     paint.inputs.folders.draw(
         paint.canvas,
@@ -4566,7 +4568,7 @@ pub(crate) fn files(
             project,
             rows,
             kind: folder_word,
-            chosen: session.editor.folder,
+            chosen: session.editor.kept().folder,
         };
         paint.inputs.files_list.draw_columns(
             paint.canvas,
@@ -4654,12 +4656,12 @@ pub(crate) fn log_facets<'a>(
         Facet {
             name: Label::LogLevels.text(language),
             values: &values.0,
-            chosen: editor.log_levels,
+            chosen: editor.kept().log_levels,
         },
         Facet {
             name: Label::LogTopics.text(language),
             values: &values.1,
-            chosen: editor.log_topics,
+            chosen: editor.kept().log_topics,
         },
     ]
 }
@@ -4717,7 +4719,7 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
     let inset = paint.p(theme::chart().inset);
     let area = lines_area(paint, body);
     let search = searched(editor, PanelId::Log);
-    let filter = (editor.log_levels, editor.log_topics);
+    let filter = (editor.kept().log_levels, editor.kept().log_topics);
     let kept = || log.lines().filter(|line| line.shown(filter, search));
     if log.last().is_none() {
         empty(paint, area, Icon::History, Label::LogEmpty);
@@ -5352,7 +5354,7 @@ mod tests {
     fn the_command_of_a_branch_of_the_folders_opens_and_folds_it_and_refuses_one_it_has_not() {
         let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
         assert_eq!(
-            session.editor.folders_open,
+            session.editor.kept().folders_open,
             [true, true],
             "open at the opening"
         );
@@ -5361,13 +5363,17 @@ mod tests {
             host.call(command, args);
             host.boundary(&mut session);
             let place = usize::try_from(branch).unwrap_or(usize::MAX);
-            assert_eq!(session.editor.folders_open[place], on, "{branch} {on}");
+            assert_eq!(
+                session.editor.kept().folders_open[place],
+                on,
+                "{branch} {on}"
+            );
         }
         // A branch it has not: refused, nothing changes.
         let (command, args) = Action::FolderBranch(2, true).request(false);
         host.call(command, args);
         host.boundary(&mut session);
-        assert_eq!(session.editor.folders_open, [false, true]);
+        assert_eq!(session.editor.kept().folders_open, [false, true]);
     }
 
     #[test]
@@ -5607,7 +5613,10 @@ mod tests {
                 }
             });
             assert!(shaped.is_some(), "an entity with a shape");
-            self.session.editor.chosen = shaped;
+            self.session
+                .editor
+                .kept_mut(crate::command::Writ::for_tests())
+                .chosen = shaped;
             let panel = PanelId::Properties;
             for section in (ENTITY_FIRST..).take(ENTITY_SECTIONS.len()) {
                 if !self.folds.open(panel, section) {
@@ -5909,7 +5918,11 @@ mod tests {
         assert!(!scrolled.row(100).name.is_empty());
         // A search keeps the rows whose names hold its words, and counts them.
         let words = "Cube";
-        session.editor.filters[1].push_str(words);
+        session
+            .editor
+            .kept_mut(crate::command::Writ::for_tests())
+            .filters[1]
+            .push_str(words);
         let mut matched = 0;
         let mut name = String::new();
         let walked = session.swarm.visit(|_, seen| {
@@ -5923,12 +5936,19 @@ mod tests {
         read(&mut session, &mut rows, &tree);
         assert_eq!(rows.count(), matched + 1);
         // The root folded: its chevron closed, its root alone, no entity read; a search opens it.
-        session.editor.scene_open = false;
+        session
+            .editor
+            .kept_mut(crate::command::Writ::for_tests())
+            .scene_open = false;
         assert!(
             scene_open(&session.editor),
             "searched, it shows what it finds"
         );
-        session.editor.filters[1].clear();
+        session
+            .editor
+            .kept_mut(crate::command::Writ::for_tests())
+            .filters[1]
+            .clear();
         assert!(!scene_open(&session.editor));
         read(&mut session, &mut rows, &tree);
         let folded = SceneBranches {
@@ -5945,13 +5965,16 @@ mod tests {
     fn the_root_of_the_tree_of_the_scene_folds_by_its_command_and_its_tree_starts_again_at_its_top()
     {
         let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
-        session.editor.tree_first = 40;
+        session
+            .editor
+            .kept_mut(crate::command::Writ::for_tests())
+            .tree_first = 40;
         for (open, name) in [(false, "folded"), (true, "opened")] {
             let (command, args) = Action::SceneOpen(open).request(false);
             host.call(command, args);
             host.boundary(&mut session);
-            assert_eq!(session.editor.scene_open, open, "{name}");
-            assert_eq!(session.editor.tree_first, 0, "{name}");
+            assert_eq!(session.editor.kept().scene_open, open, "{name}");
+            assert_eq!(session.editor.kept().tree_first, 0, "{name}");
         }
     }
 
@@ -6212,7 +6235,11 @@ mod tests {
         let mut parts = 0;
         for sun_on in [false, true] {
             if sun_on {
-                bench.session.editor.parts |= 1 << 3;
+                bench
+                    .session
+                    .editor
+                    .kept_mut(crate::command::Writ::for_tests())
+                    .parts |= 1 << 3;
             }
             bench.paint(PanelId::Properties);
             // The scene, its background, then the five parts of the sky.
@@ -6230,7 +6257,7 @@ mod tests {
                     continue;
                 }
                 parts += 1;
-                let on = bench.session.editor.parts & (1 << section) != 0;
+                let on = bench.session.editor.kept().parts & (1 << section) != 0;
                 let at = t3dd_controls::widgets::SectionHead::switch(&bench.inputs.look, head);
                 let plays = Hit::Act(Action::Part(u32::from(section), !on));
                 assert_eq!(bench.ui.at(at.centre()), Some(plays), "{title:?}");
@@ -6945,7 +6972,7 @@ mod tests {
     fn what_edits_the_entity_or_goes_through_the_history_waits_for_a_world_being_made() {
         let mut bench = FoldBench::new();
         bench.choose_shaped();
-        let Some(entity) = bench.session.editor.chosen else {
+        let Some(entity) = bench.session.editor.kept().chosen else {
             panic!("an entity chosen");
         };
         bench
@@ -7107,8 +7134,14 @@ mod tests {
         let mut bench = FoldBench::new();
         let panel = PanelId::SceneTree;
         let place = crate::ui::search_of(panel).map(usize::from);
-        let Some(filter) = place.and_then(|place| bench.session.editor.filters.get_mut(place))
-        else {
+        let Some(filter) = place.and_then(|place| {
+            bench
+                .session
+                .editor
+                .kept_mut(crate::command::Writ::for_tests())
+                .filters
+                .get_mut(place)
+        }) else {
             panic!("the search of the tree");
         };
         filter.push('e');
@@ -7130,7 +7163,14 @@ mod tests {
         assert_eq!(bench.session.swarm.visits, walked + 1, "a name given");
         bench.paint(panel);
         assert_eq!(bench.session.swarm.visits, walked + 1);
-        if let Some(filter) = place.and_then(|place| bench.session.editor.filters.get_mut(place)) {
+        if let Some(filter) = place.and_then(|place| {
+            bench
+                .session
+                .editor
+                .kept_mut(crate::command::Writ::for_tests())
+                .filters
+                .get_mut(place)
+        }) {
             filter.push('t');
         }
         bench.paint(panel);
