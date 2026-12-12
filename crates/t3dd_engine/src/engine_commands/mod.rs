@@ -790,7 +790,7 @@ mod set {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             host: host.kind.as_str().to_owned(),
             profile: host.profile.as_str().to_owned(),
-            capabilities: registry.capabilities().names().map(str::to_owned).collect(),
+            capabilities: registry.capabilities().words().map(str::to_owned).collect(),
             platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
             instrumented: t3dd_profiling::INSTRUMENTED,
             allocator: facts

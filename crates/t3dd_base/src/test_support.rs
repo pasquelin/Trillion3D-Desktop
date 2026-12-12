@@ -4,9 +4,9 @@
 //! of every crate, a generator of scattered numbers, the same on every machine ([`Draws`]), the one wait for
 //! a fact, the list of the Rust files of a folder, which the tests that read a crate's source
 //! walk, the check of a crate's list of error codes, what a program of the system prints, a file
-//! written with its folders, and the run of a test body on a thread of its own under a bound.
+//! written with its folders, the run of a test body on a thread of its own under a bound, and
+//! the check that the `ALL` of an enumeration lists every variant.
 
-#[cfg(test)]
 use core::fmt::Debug;
 #[cfg(test)]
 use std::error::Error;
@@ -15,30 +15,18 @@ use std::error::Error;
 #[cfg(test)]
 pub(crate) type Outcome = Result<(), Box<dyn Error>>;
 
-/// Checks a list of values kept by hand next to the `match` of their texts.
-///
-/// What it holds: each value of `all` sits at the rank `rank_of` gives it; `all` holds
-/// `variants` values; and the form named by a refused text quotes each value of `all`.
-/// `rank_of` is a `match` without a wildcard, so a variant added to the type does not
-/// compile until the test gives it a rank: that is the reminder to add it to the list.
-///
-/// What it does not hold: `variants` is typed by hand, beside the `match` but not tied to
-/// it. A variant given a rank in the `match` and forgotten both in `all` and in
-/// `variants` still passes: the test never meets that variant. Stable Rust cannot list a
-/// type's variants by itself; only a macro declaring the type and its list together
-/// would tie them, at the cost of declaring each public type of the interface through it.
+/// Checks a list of values kept by hand next to the `match` of their texts: `all` lists every
+/// variant, in order, by the chain of `next` (`lists_every_variant`), and the form named by a
+/// refused text quotes each value of `all`.
 #[cfg(test)]
-pub(crate) fn check_keyword_list<T: Copy + Debug>(
+pub(crate) fn check_keyword_list<T: Copy + PartialEq + Debug>(
+    first: T,
     all: &[T],
-    variants: usize,
-    rank_of: fn(T) -> usize,
+    next: fn(T) -> Option<T>,
     text_of: fn(T) -> &'static str,
     refusal: Result<T, crate::BaseError>,
 ) -> Outcome {
-    assert_eq!(all.len(), variants, "the list misses a value");
-    for (at, value) in all.iter().enumerate() {
-        assert_eq!(rank_of(*value), at, "{value:?} out of its place");
-    }
+    lists_every_variant(first, all, next);
     let expected = match refused(refusal)? {
         crate::BaseError::TextInvalid { expected } => expected,
         other => return Err(format!("refused, but not as unreadable text: {other:?}").into()),
@@ -205,4 +193,35 @@ pub fn within_limit<T: Send + 'static>(
             panic!("the test did not end within {limit:?}")
         }
     }
+}
+
+/// Checks that `all`, the `ALL` of an enumeration, lists every variant once, in order: the
+/// chain from `first`, the first variant the test names, through `next` gives `all` back. `next`
+/// is a `match` without a wildcard, written by the test, that gives each variant the one that
+/// follows it and the last `None`: a variant added stops the compilation there until it is
+/// given an arm. The guard of the `ALL` of a set of members (`define_flags!`,
+/// `docs/design/core.md` amendment 67 point 1 (b)), the one writing of that chain for every
+/// enumeration that has one.
+///
+/// What it does not hold: a variant added whose arm says `None` while the last before it still
+/// says `None` too is out of the chain, so out of `all` without a failure. Stable Rust cannot
+/// list the variants of a type by itself; only a macro that declares the type and its list
+/// together would tie them, at the cost of declaring each enumeration through it.
+pub fn lists_every_variant<T: Copy + PartialEq + Debug>(
+    first: T,
+    all: &[T],
+    next: fn(T) -> Option<T>,
+) {
+    let mut chain = Vec::with_capacity(all.len());
+    let mut at = Some(first);
+    while let Some(variant) = at {
+        assert!(
+            chain.len() < all.len(),
+            "the chain runs past the {} variants of ALL: {variant:?}",
+            all.len()
+        );
+        chain.push(variant);
+        at = next(variant);
+    }
+    assert_eq!(chain, all, "ALL does not follow the chain of the variants");
 }

@@ -76,10 +76,6 @@ impl Source {
     pub const fn read_by(self, profile: HostProfile) -> bool {
         !matches!(self, Self::AllProjects) || matches!(profile, HostProfile::Development)
     }
-
-    const fn bit(self) -> u8 {
-        1 << self as u8
-    }
 }
 
 impl fmt::Display for Source {
@@ -88,60 +84,35 @@ impl fmt::Display for Source {
     }
 }
 
-/// The sources where a setting admits a value, besides its default.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct SourceSet(u8);
+t3dd_base::define_flags! {
+    /// The sources where a setting admits a value, besides its default.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct SourceSet(u8) of Source;
+}
 
 impl SourceSet {
-    /// No source.
-    pub const NONE: Self = Self(0);
-
-    /// The set of `sources`.
-    pub const fn of(sources: &[Source]) -> Self {
-        let mut bits = 0;
-        let mut at = 0;
-        while at < sources.len() {
-            bits |= sources[at].bit();
-            at += 1;
-        }
-        Self(bits)
-    }
-
-    /// The set with `source` in it.
-    #[must_use]
-    pub const fn with(self, source: Source) -> Self {
-        Self(self.0 | source.bit())
-    }
-
-    /// Whether `source` is in the set.
-    pub const fn contains(self, source: Source) -> bool {
-        self.0 & source.bit() != 0
-    }
-
     /// The sources of the set a file or a command writes: the default taken out.
     #[must_use]
     pub const fn writable(self) -> Self {
-        Self(self.0 & !Source::Declared.bit())
+        self.without(Source::Declared)
     }
 
     /// Whether the set holds a source other than the default: otherwise the setting is a
     /// constant, not a setting.
     pub const fn has_writable_source(self) -> bool {
-        self.0 & !Source::Declared.bit() != 0
+        !self.writable().is_empty()
     }
 }
 
 impl fmt::Display for SourceSet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut first = true;
-        for &source in Source::ALL {
-            if self.contains(source) {
-                if !first {
-                    f.write_str(", ")?;
-                }
-                f.write_str(source.as_str())?;
-                first = false;
+        for source in self.members() {
+            if !first {
+                f.write_str(", ")?;
             }
+            f.write_str(source.as_str())?;
+            first = false;
         }
         Ok(())
     }
@@ -635,6 +606,23 @@ mod tests {
 
     use super::*;
     use crate::Settings;
+
+    /// `Source::ALL` lists every source once, in order:
+    /// the members of `SourceSet`.
+    #[test]
+    fn every_source_is_listed() {
+        t3dd_base::test_support::lists_every_variant(Source::Declared, Source::ALL, |source| {
+            match source {
+                Source::Declared => Some(Source::AllProjects),
+                Source::AllProjects => Some(Source::Project),
+                Source::Project => Some(Source::Platform),
+                Source::Platform => Some(Source::Scene),
+                Source::Scene => Some(Source::User),
+                Source::User => Some(Source::Session),
+                Source::Session => None,
+            }
+        });
+    }
 
     /// A set of one field.
     #[derive(Clone, Debug, PartialEq, Settings, Reflect)]

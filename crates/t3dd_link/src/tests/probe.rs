@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName};
+use t3dd_base::{HostSet, KnownModule, ModuleName};
 pub(super) use t3dd_command::test_support::HeldJobs;
 use t3dd_command::{
     CommandSettingsValues, HostFacts, Registry, RegistryBuilder, command_args, command_result,
@@ -127,7 +127,7 @@ fn text_of(bytes: u32) -> String {
 static DIRECTORY: &[KnownModule] = &[KnownModule {
     name: ModuleName("probe"),
     extra_domains: &[],
-    hosts: HostSet::of(&HostKind::ALL),
+    hosts: HostSet::ALL,
 }];
 
 /// A registry of the foundation and of `probe`, its jobs held for the test.

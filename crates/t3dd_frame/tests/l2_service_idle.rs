@@ -54,7 +54,7 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, NanoDuration, Nanos, TrackId};
+use t3dd_base::{HostSet, KnownModule, ModuleName, NanoDuration, Nanos, TrackId};
 use t3dd_command::test_support::HeldJobs;
 use t3dd_command::{
     CallRequest, CallSource, InvocationId, JobPoll, Registry, Status, command_args, command_result,
@@ -172,12 +172,12 @@ static DIRECTORY: &[KnownModule] = &[
     KnownModule {
         name: ModuleName("tally"),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
     KnownModule {
         name: ModuleName("idle"),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
 ];
 

@@ -25,7 +25,7 @@ use journal_lines::journal_lines;
 use l4_common::{one_level, until, within};
 use l4_holds::{family_of_thread, hold};
 use released::Released;
-use t3dd_base::{HasErrorCode, HostKind, HostSet, KnownModule, ModuleName, NanoDuration};
+use t3dd_base::{HasErrorCode, HostSet, KnownModule, ModuleName, NanoDuration};
 use t3dd_command::{
     CallRequest, CallSource, CommandSettingsValues, JobPriority, JobReport, JobStep, Registry,
     RegistryBuilder, Status, command_set,
@@ -141,7 +141,7 @@ static WATCH_STEPS: AtomicU64 = AtomicU64::new(0);
 static DIRECTORY: &[KnownModule] = &[KnownModule {
     name: ModuleName("demo"),
     extra_domains: &[],
-    hosts: HostSet::of(&HostKind::ALL),
+    hosts: HostSet::ALL,
 }];
 
 /// A registry of the foundation and of `demo`, run by the jobs of `scheduler`.

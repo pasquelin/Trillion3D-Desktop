@@ -54,6 +54,13 @@ mod tests {
 
     #[test]
     fn bands_are_ordered_by_priority() {
+        t3dd_base::test_support::lists_every_variant(Band::Urgent, &Band::ALL, |band| match band {
+            Band::Urgent => Some(Band::Frame),
+            Band::Frame => Some(Band::Service),
+            Band::Service => Some(Band::Deferred),
+            Band::Deferred => None,
+        });
+        // The chain says the list is whole; its place is the number `index` reads.
         for (at, band) in Band::ALL.iter().enumerate() {
             assert_eq!(band.index(), at);
         }
