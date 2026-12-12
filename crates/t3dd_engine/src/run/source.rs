@@ -1967,7 +1967,7 @@ mod tests {
     }
 
     /// Fixed (test): how long a setting written is waited for to take effect.
-    const SETTING_BOUND: Duration = Duration::from_secs(60);
+    const SETTING_BOUND: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// Fixed (test): the length of a page of `command.list` the tests write.
     const LIST_LIMIT: usize = 2;

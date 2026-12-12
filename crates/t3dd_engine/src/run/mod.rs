@@ -692,7 +692,7 @@ mod tests {
 
     /// Fixed (test): the longest a start, its run and its stop may take, far above what they
     /// take on a loaded machine; past it, the run or the stop is held and the test fails.
-    const BOUND: std::time::Duration = std::time::Duration::from_secs(60);
+    const BOUND: std::time::Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// Fixed (test): the launches played one after the other, each with the families it leaves
     /// without a worker: the service alone, then both (the calling thread alone), then the

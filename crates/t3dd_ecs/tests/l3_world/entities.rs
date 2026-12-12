@@ -7,7 +7,7 @@ use t3dd_ecs::{
     AppliedFrom, Component, EcsError, EntityHandle, ReflectedValues, ReplicationGroup,
     StructureKind, StructureObserver, StructureRecord, World,
 };
-use t3dd_reflect::{ReflectError, value_as};
+use t3dd_reflect::ReflectError;
 
 use crate::support::{
     Follows, Frozen, Gauge, Holds, Leash, Mood, Nothing, One, Position, Two, Velocity, at,
@@ -105,16 +105,14 @@ fn insert_remove_move_between_archetypes_keep_values() -> Outcome {
     for (value, entity) in (0_u8..).zip(&entities) {
         assert_eq!(position_of(&world, *entity)?, at(f32::from(value)));
     }
-    let read = world.read_reflected(moved, velocity)?;
     assert_eq!(
-        value_as::<Velocity>(&*read).copied(),
-        Some(Velocity {
+        read::<Velocity>(&world, moved)?,
+        Velocity {
             x: 1.0,
             y: 2.0,
             z: 3.0
-        })
+        }
     );
-    drop(read);
     world.remove_now(moved, velocity)?;
     assert!(!world.has(moved, velocity)?);
     assert_eq!(

@@ -116,7 +116,7 @@ mod tests {
     }
 
     /// The bound of time of the test: past it, it fails instead of hanging.
-    const LIMIT: Duration = Duration::from_secs(60);
+    const LIMIT: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// A read among writes gives one of the policies written whole, never a mix of two, and a
     /// read after them the last one, at a sequence that moved. The writer writes until a read

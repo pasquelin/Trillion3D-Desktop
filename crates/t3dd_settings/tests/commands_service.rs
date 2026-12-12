@@ -689,9 +689,8 @@ fn service_emits_changes_and_keeps_player_files_to_write() {
     let mut registry = registry(FactSet::new());
     let scale = setting_key(registry.decl_index(), "demo.text_scale");
     registry.user_born(user_profile("player"), None);
-    let compiler = registry.profile_compiler();
     let mut saves = saves_source();
-    let mut service = SettingsService::new(registry, compiler, saves.id());
+    let mut service = test_settings_service(registry, SAVES);
     service.begin_lot(Nanos(1_000), &commands);
     let _ = service.apply(
         7,
@@ -899,19 +898,21 @@ fn service_of(registry: SettingsRegistry) -> (SettingsService, Registry, CallSou
     if commands.subscribe(listener.id(), &topics).is_none() {
         panic!("a subscription");
     }
-    let compiler = registry.profile_compiler();
-    let saves = saves_source();
     (
-        SettingsService::new(registry, compiler, saves.id()),
+        test_settings_service(registry, SAVES),
         commands,
-        saves,
+        saves_source(),
     )
 }
+
+/// Fixed (test): the number of the local source of the saves of this file, apart from the
+/// sources of its writes.
+const SAVES: u32 = 6;
 
 /// The local source the facade keeps for the writes of the player's files, lent to
 /// `start_due_saves`: one per test, made once and kept, whose identity the service is given.
 fn saves_source() -> CallSource {
-    CallSource::interface(6)
+    CallSource::interface(SAVES)
 }
 
 /// The words of the events of `topic` emitted since `after`, and the number to read after;
@@ -1511,9 +1512,8 @@ fn one_write_per_profile_at_a_time() {
     }
     let mut registry = registry(FactSet::new());
     registry.user_born(user_profile("player"), None);
-    let compiler = registry.profile_compiler();
     let mut saves = saves_source();
-    let mut service = SettingsService::new(registry, compiler, saves.id());
+    let mut service = test_settings_service(registry, SAVES);
     service.begin_lot(Nanos(0), &commands);
     service.mark_user_changed(Some(user_profile("player")));
     let copied = service.user_generation(Some(user_profile("player")));

@@ -9,19 +9,29 @@ use t3dd_base::{ErrorCode, NanoDuration};
 use t3dd_ecs::{EcsError, SystemDecl, World};
 use t3dd_tasks::RunOutcome;
 
-use crate::runner::{Machine, Runner, Shape, install, wait_for, world_back};
+use crate::runner::{LIMIT, Machine, Runner, Shape, install, world_back};
+
+/// The budget of one pump of the test thread while it waits for the scheduler to settle.
+const SETTLE_PUMP: NanoDuration = NanoDuration(1_000_000);
+
+/// The pause of the test thread when it finds nothing to run while it waits.
+const IDLE_PAUSE: core::time::Duration = core::time::Duration::from_micros(50);
 
 impl Runner {
     /// Takes part in the work of the scheduler, the tasks of service with it (a body of graph
     /// given back is freed by one), until `done` says so.
     pub fn settle(&mut self, mut done: impl FnMut() -> Result<bool, EcsError>) -> Outcome {
-        wait_for(
-            &mut self.me,
-            Instant::now(),
-            NanoDuration(1_000_000),
-            "the scheduler never settled",
-            |_| Ok(done()?.then_some(())),
-        )
+        let started = Instant::now();
+        while !done()? {
+            let pumped = self.me.pump(SETTLE_PUMP)?;
+            if started.elapsed() > LIMIT {
+                return Err("the scheduler never settled".into());
+            }
+            if pumped.idle {
+                std::thread::sleep(IDLE_PAUSE);
+            }
+        }
+        Ok(())
     }
 }
 

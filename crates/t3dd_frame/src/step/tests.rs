@@ -4,13 +4,11 @@
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
 use t3dd_base::test_support::TEST_TRACK;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{
-    HostKind, HostProfile, ModuleName, MonotonicClock, NameKey, NanoDuration, Rate, TickIndex,
-    TrackId,
+    HostKind, HostProfile, ModuleName, MonotonicClock, NameKey, Rate, TickIndex, TrackId,
 };
 use t3dd_command::{CallRequest, CallSource, CallTicket};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
@@ -124,22 +122,13 @@ pub(crate) fn play(
     base: VersionBase,
     input: Box<dyn RunInput>,
 ) -> Outcome<Back> {
-    let started = Instant::now();
-    if me
-        .run_graph_owned(graph, Band::Frame, base, input, port)
-        .is_err()
-    {
-        return Err("the lot was refused".into());
-    }
-    loop {
-        if let Some(back) = keep.take() {
-            return Ok(back);
-        }
-        let _ = me.pump(NanoDuration(1_000_000));
-        if started.elapsed() > TEST_WAIT_LIMIT {
-            return Err("the lot never came back".into());
-        }
-    }
+    Ok(t3dd_tasks::test_support::played_lot(
+        me,
+        (port, keep),
+        (graph, Band::Frame, base),
+        input,
+        TEST_WAIT_LIMIT,
+    )?)
 }
 
 /// The lot of steps of the track of the tests in `world`, at 120 steps a second, with a slot,

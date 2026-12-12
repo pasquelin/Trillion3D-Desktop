@@ -119,4 +119,4 @@ fn the_idle_loop_is_woken_once_by_a_record() {
 const HOLDER: &str = "the test of the idle wake";
 
 /// The longest the test waits for a ring to be given back.
-const DEADLINE: Duration = Duration::from_secs(60);
+const DEADLINE: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;

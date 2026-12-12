@@ -8,7 +8,7 @@ use core::time::Duration;
 
 /// Fixed (test): the bound of time of a test of the scheduler: past it, a wait fails instead of
 /// hanging.
-const LIMIT: Duration = Duration::from_secs(60);
+const LIMIT: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 /// Fixed (test): the pause between two looks of a wait: the test leaves the cores to what it
 /// waits for.

@@ -40,10 +40,10 @@ use t3dd_ecs::{
     ResourceWrite, StorageShare, SystemDecl, TestWorld, TypeRegistry, World, WorldSeed, system,
 };
 use t3dd_reflect::Reflect;
+use t3dd_settings::test_support::session_write;
 use t3dd_settings::{
-    Address, EntryValue, FieldIndex, PublishTarget, SettingRef, SettingTarget, SettingValue,
-    Settings, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsPublisher, Source, TrackName,
-    VersionOut, WriteRequest,
+    Address, FieldIndex, PublishTarget, SettingRef, SettingValue, Settings, SettingsBatch,
+    SettingsBuilder, SettingsPublisher, TrackName, VersionOut,
 };
 use t3dd_tasks::NodeRank;
 
@@ -554,18 +554,14 @@ fn settings_changed_at_follows_applied_and_installed_copies() -> Outcome {
     let mut out = VersionOut::new();
     batch.push(
         1,
-        SettingsEntry::Write(WriteRequest {
-            target: SettingTarget::Ref(
-                SettingRef {
-                    set: GameSettings::DECL,
-                    field: FieldIndex(0),
-                },
-                Address::Track(TrackName::Id(track)),
-            ),
-            value: EntryValue::Value(SettingValue::Unsigned(LANES)),
-            source: Source::Session,
-            dry_run: false,
-        }),
+        session_write(
+            SettingRef {
+                set: GameSettings::DECL,
+                field: FieldIndex(0),
+            },
+            Address::Track(TrackName::Id(track)),
+            SettingValue::Unsigned(LANES),
+        ),
     );
     let mut version = registry
         .apply_batch(&mut batch, &mut out)

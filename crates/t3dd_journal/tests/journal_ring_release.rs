@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use t3dd_journal::{any_ring_pending, drain, journal, register_current_thread, set_journal_file};
 
 /// The longest the test waits for a ring to be given back.
-const DEADLINE: Duration = Duration::from_secs(60);
+const DEADLINE: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 /// The threads born and ended while a drain runs beside them.
 const LIVES: u32 = 200;

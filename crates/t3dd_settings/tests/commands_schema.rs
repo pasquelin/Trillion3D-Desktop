@@ -251,6 +251,15 @@ fn toml_text(value: &Value) -> Option<String> {
     })
 }
 
+/// The origin of a file of the tests of `layer`, named `probe`, of no content.
+fn probe_origin(layer: FileLayer) -> FileOrigin {
+    FileOrigin {
+        layer,
+        path: Box::from("probe"),
+        content: ContentHash::of(b""),
+    }
+}
+
 /// What the validation of the registry says of `value` for `name` at `place`. In `values`:
 /// read as a file of a source the setting admits (the session or the user, in JSON; the
 /// project, in TOML), then, for the session and the user, tried as a write (`try_write`): the
@@ -268,11 +277,6 @@ fn validation_accepts(
     };
     let decl = index.decl(key)?;
     let selector = decl.selects.is_some();
-    let origin = |layer| FileOrigin {
-        layer,
-        path: Box::from("probe"),
-        content: ContentHash::of(b""),
-    };
     let quoted = Value::from(name);
     match place {
         Place::Profile => {
@@ -282,7 +286,7 @@ fn validation_accepts(
                 "format = \"{FORMAT}\"\n\n[profiles.probe_extra.probe_extra]\n{quoted} = {}\n",
                 toml_text(value)?
             );
-            let parsed = project_file(&text, origin(FileLayer::Project), registry)?;
+            let parsed = project_file(&text, probe_origin(FileLayer::Project), registry)?;
             if !parsed.errors.is_empty()
                 || parsed
                     .profiles
@@ -315,7 +319,7 @@ fn validation_accepts(
             if selector { "select" } else { "values" },
             toml_text(value)?
         );
-        project_file(&text, origin(FileLayer::Project), registry)?
+        project_file(&text, probe_origin(FileLayer::Project), registry)?
     } else {
         let layer = if source == Source::User {
             FileLayer::User
@@ -325,7 +329,7 @@ fn validation_accepts(
         let text = file_of(name, value, selector, Place::Values).to_string();
         parse_player_file(
             &text,
-            origin(layer),
+            probe_origin(layer),
             index,
             registry.registry_settings(),
             &FileLimits::default(),
@@ -1244,17 +1248,12 @@ fn a_name_key_goes_round_and_refuses_what_is_no_key() {
     assert_eq!(ProbeSettings::STAGE_DEFAULT, LEAD_STAGE);
     let registry = registry(HostProfile::Development, true);
     let index = registry.decl_index();
-    let origin = |layer| FileOrigin {
-        layer,
-        path: Box::from("probe"),
-        content: ContentHash::of(b""),
-    };
     let side = name_key("side_b");
     // By a file of the player, in JSON: a text, read back as the key, kept in place.
     let text = file_of("probe.stage", &json!("side_b"), false, Place::Values).to_string();
     let (parsed, _) = parse_player_file(
         &text,
-        origin(FileLayer::User),
+        probe_origin(FileLayer::User),
         index,
         registry.registry_settings(),
         &FileLimits::default(),
@@ -1269,7 +1268,7 @@ fn a_name_key_goes_round_and_refuses_what_is_no_key() {
     );
     // By a file of the author, in TOML, the same.
     let text = format!("format = \"{FORMAT}\"\n\n[values]\n\"probe.stage\" = \"side_b\"\n");
-    if let Some(parsed) = project_file(&text, origin(FileLayer::Project), &registry) {
+    if let Some(parsed) = project_file(&text, probe_origin(FileLayer::Project), &registry) {
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         assert_eq!(parsed.values.len(), 1);
         assert_eq!(parsed.values[0].value, entry.value);
@@ -1281,7 +1280,7 @@ fn a_name_key_goes_round_and_refuses_what_is_no_key() {
         let text = file_of("probe.stage", &json!(wrong), false, Place::Values).to_string();
         let (parsed, _) = parse_player_file(
             &text,
-            origin(FileLayer::User),
+            probe_origin(FileLayer::User),
             index,
             registry.registry_settings(),
             &FileLimits::default(),
@@ -1403,16 +1402,11 @@ fn auto_refused_for_an_optional_setting_says_the_empty_value() {
     // `probe.rate` is optional, its default no rule: `auto` is refused, and the refusal says
     // how its empty value is written, in a file of the author and in JSON.
     let registry = registry(HostProfile::Development, true);
-    let origin = |layer| FileOrigin {
-        layer,
-        path: Box::from("probe"),
-        content: ContentHash::of(b""),
-    };
     let hint = "its empty value is written `{}` in a file of the author, `null` in JSON";
     let text = file_of("probe.rate", &json!("auto"), false, Place::Values).to_string();
     let (parsed, _) = parse_player_file(
         &text,
-        origin(FileLayer::Session),
+        probe_origin(FileLayer::Session),
         registry.decl_index(),
         registry.registry_settings(),
         &FileLimits::default(),
@@ -1422,7 +1416,7 @@ fn auto_refused_for_an_optional_setting_says_the_empty_value() {
     };
     assert!(error.message.contains(hint), "{}", error.message);
     let text = format!("format = \"{FORMAT}\"\n\n[values]\n\"probe.rate\" = \"auto\"\n");
-    if let Some(parsed) = project_file(&text, origin(FileLayer::Project), &registry) {
+    if let Some(parsed) = project_file(&text, probe_origin(FileLayer::Project), &registry) {
         let [error] = parsed.errors.as_slice() else {
             panic!("one refusal: {:?}", parsed.errors);
         };

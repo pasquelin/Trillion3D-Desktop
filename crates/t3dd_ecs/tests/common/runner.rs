@@ -14,10 +14,9 @@ use core::num::NonZeroUsize;
 use core::time::Duration;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
 use t3dd_base::test_support::Outcome;
 
-use t3dd_base::{HasErrorCode, ModuleName, NanoDuration};
+use t3dd_base::{HasErrorCode, ModuleName};
 use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::{
     ApplyPoint, AuthorityCheck, EcsError, GraphSlot, GraphSystems, SystemDecl, SystemSetup, World,
@@ -30,10 +29,7 @@ use t3dd_tasks::{
 };
 
 /// The bound of time of a lot.
-const LIMIT: Duration = Duration::from_secs(120);
-
-/// The pause of the test thread when it finds nothing to run while a lot goes on.
-const IDLE_PAUSE: Duration = Duration::from_micros(50);
+pub const LIMIT: Duration = Duration::from_secs(120);
 
 /// The module of the nodes of the tests.
 pub const MODULE: ModuleName = ModuleName("test");
@@ -65,29 +61,6 @@ pub fn world_of(input: &mut dyn RunInput) -> Result<&mut World, TaskFault> {
 /// The world a lot gave back, read where it is.
 pub fn world_back(input: &mut dyn RunInput) -> Result<&mut World, &'static str> {
     world_of(input).map_err(|_| "the world")
-}
-
-/// Takes part in the work of the scheduler from `me`, `budget` at a time, until `ready` gives
-/// a value; `late` once the bound of time from `started` is passed.
-pub fn wait_for<T>(
-    me: &mut AttachedThread,
-    started: Instant,
-    budget: NanoDuration,
-    late: &'static str,
-    mut ready: impl FnMut(&AttachedThread) -> Outcome<Option<T>>,
-) -> Outcome<T> {
-    loop {
-        if let Some(value) = ready(&*me)? {
-            return Ok(value);
-        }
-        let pumped = me.pump(budget)?;
-        if started.elapsed() > LIMIT {
-            return Err(late.into());
-        }
-        if pumped.idle {
-            std::thread::sleep(IDLE_PAUSE);
-        }
-    }
 }
 
 /// `graph` bound to the storage of `world`, the binding given back once bound.
@@ -191,32 +164,15 @@ impl Runner {
         base: u64,
         input: Box<dyn RunInput>,
     ) -> Outcome<Back> {
-        let ticket = self
-            .me
-            .run_graph_owned(slot, Band::Frame, VersionBase(base), input, self.port)
-            .map_err(|refused| {
-                let (workers, seed) = self.machine();
-                format!(
-                    "the lot was refused on {workers} workers, mix {seed:?}: {}",
-                    refused.error
-                )
-            })?;
-        let started = Instant::now();
-        wait_for(
+        let played = t3dd_tasks::test_support::played_lot(
             &mut self.me,
-            started,
-            NanoDuration(1_000_000),
-            "the lot never ended",
-            |me| Ok(me.is_done(ticket)),
-        )?;
-        let keep = &self.keep;
-        wait_for(
-            &mut self.me,
-            started,
-            NanoDuration(10_000),
-            "the port never received the lot",
-            |_| Ok(keep.take()),
-        )
+            (self.port, &self.keep),
+            (slot, Band::Frame, VersionBase(base)),
+            input,
+            LIMIT,
+        );
+        let (workers, seed) = self.machine();
+        Ok(played.map_err(|said| format!("{said}, on {workers} workers, mix {seed:?}"))?)
     }
 }
 

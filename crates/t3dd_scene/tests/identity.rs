@@ -25,7 +25,7 @@ use t3dd_scene::document::{
     Document, DocumentError, DocumentKey, DocumentLimits, DocumentWriter, ObjectSlot, OrderKeys,
     Removed, Replaced, codes,
 };
-use t3dd_scene::format::syntax::{SourceTree, read_source_tree, write_source_tree};
+use t3dd_scene::format::syntax::write_source_tree;
 use t3dd_scene::format::{KeptReason, ReadReport, codes as format_codes};
 use t3dd_scene::identity::{
     LookupError, ObjectRef, OrderPlacement, derived_id, is_order_key, order_key_between,
@@ -33,7 +33,7 @@ use t3dd_scene::identity::{
 use t3dd_scene::index::{DocumentIndex, DocumentResolver};
 
 use documents::open_document;
-use t3dd_scene::test_support::MemoryFiles;
+use t3dd_scene::test_support::{MemoryFiles, tree_of};
 use written::written;
 
 use common::types::{
@@ -205,8 +205,7 @@ fn open(text: &str) -> Outcome<(Document, ReadReport)> {
 
 /// The text the syntax alone writes for `text`: the canonical form.
 fn canonical(text: &str) -> Outcome<String> {
-    let mut tree = SourceTree::new();
-    read_source_tree(text, &mut tree)?;
+    let tree = tree_of(text)?;
     let mut out = String::new();
     write_source_tree(&tree, &mut out);
     Ok(out)

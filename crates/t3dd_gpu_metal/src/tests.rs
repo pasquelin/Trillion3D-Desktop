@@ -54,7 +54,7 @@ const FIRST: ([f32; 4], [u8; 4]) = ([1.0, 0.0, 1.0, 1.0], [255, 0, 255, 255]);
 const SECOND: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 /// The deadline of a wait a cut or a wake from another thread ends: a minute, far past what
 /// the test allows the end to take.
-const CUT_DEADLINE: Duration = Duration::from_secs(60);
+const CUT_DEADLINE: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 /// The deadline of a wait for a value never submitted.
 const SHORT_DEADLINE: Duration = Duration::from_millis(20);
 /// How soon a notification ends a wait, its scheduling included: far before its deadline.

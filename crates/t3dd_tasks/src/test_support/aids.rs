@@ -6,17 +6,18 @@ use core::any::Any;
 use core::num::NonZeroUsize;
 use core::ops::Range;
 
-use t3dd_base::ModuleName;
+use t3dd_base::{ModuleName, NanoDuration};
 use t3dd_collections::BoundedQueue;
 use t3dd_command::JobPriority;
 use t3dd_topology::CpuTopology;
 
 use crate::participant::{WAITED_ROLE, WORKER_THREAD_PREFIX};
 use crate::{
-    BindError, BoundGraph, CompletionPort, Count, ExclusiveOutcome, ExclusiveTask, Family,
-    FrameTask, GraphSlot, GraphSpec, JobHandle, NativeThreads, NodeKind, NodeSpec, PlanInput,
-    RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, SteppedJob, TIMEKEEPER_THREAD,
-    TaskContext, TaskError, TaskFault, TaskKind, TaskPayload, ThreadProvider, WorkPlan,
+    AttachedThread, Band, BindError, BoundGraph, CompletionPort, Count, ExclusiveOutcome,
+    ExclusiveTask, Family, FrameTask, GraphSlot, GraphSpec, JobHandle, NativeThreads, NodeKind,
+    NodeSpec, PlanInput, PortId, RunInput, RunOutcome, RunReport, RunWait, Scheduler,
+    SchedulerConfig, SteppedJob, TIMEKEEPER_THREAD, TaskContext, TaskError, TaskFault, TaskKind,
+    TaskPayload, ThreadProvider, VersionBase, WorkPlan,
 };
 
 /// Fixed (structure): the workers of frame of the scheduler of a host of the tests.
@@ -235,6 +236,51 @@ impl CompletionPort for KeptRuns {
             report: *report,
             outcome,
         });
+    }
+}
+
+/// Fixed (test): the budget of one pump of the thread of a test while the return of its lot
+/// reaches its port.
+const RETURN_PUMP: NanoDuration = NanoDuration(10_000);
+
+/// Plays one lot of `slot` in `band` from `base` with `input`, posted by the attached thread
+/// `me`, which waits for it cooperatively — taking part in it — then takes its return from
+/// `keep`, the port `port`, which the worker that ended the run calls right after: the return,
+/// or, refused or past `limit`, what went wrong. The one play of a lot from the thread of a test
+/// (ordonnanceur.md amendment 66). Its waits are written here: an option of the tests turns on
+/// no other (`t3dd_base::test_support::until_within` is out of its reach).
+pub fn played_lot(
+    me: &mut AttachedThread,
+    (port, keep): (PortId, &KeptRuns),
+    (slot, band, base): (GraphSlot, Band, VersionBase),
+    input: Box<dyn RunInput>,
+    limit: core::time::Duration,
+) -> Result<Back, String> {
+    let started = std::time::Instant::now();
+    let ticket = me
+        .run_graph_owned(slot, band, base, input, port)
+        .map_err(|refused| format!("the lot was refused: {}", refused.error))?;
+    loop {
+        match me.wait(ticket) {
+            Ok(RunWait::Finished(_)) => break,
+            Ok(RunWait::NotYet) => {}
+            Err(error) => return Err(format!("the wait for the lot failed: {error}")),
+        }
+        if started.elapsed() > limit {
+            return Err(format!("the lot never ended within {limit:?}"));
+        }
+    }
+    // The port is called right after the ticket ends, on the worker that ended the run.
+    loop {
+        if let Some(back) = keep.take() {
+            return Ok(back);
+        }
+        me.pump(RETURN_PUMP)
+            .map_err(|error| format!("the pump of the thread of the test failed: {error}"))?;
+        if started.elapsed() > limit {
+            return Err(format!("the port never received the lot within {limit:?}"));
+        }
+        std::thread::yield_now();
     }
 }
 

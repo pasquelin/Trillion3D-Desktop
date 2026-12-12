@@ -35,7 +35,7 @@ const STOPPED: &str = "t3dd-signal-test: stopped in order";
 
 /// Fixed (test): the longest a child may take to play its first image, or to end once told,
 /// far above what it takes on a loaded machine; past it, the child is killed and the test fails.
-const BOUND: Duration = Duration::from_secs(60);
+const BOUND: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 /// Fixed (test): the delay the child that hangs is given between the signal and its forced exit
 /// (`engine.stop.second_signal_exit_ms`).
 const FORCE_AFTER_MS: &str = "--set=engine.stop.second_signal_exit_ms=300";

@@ -167,7 +167,7 @@ mod tests {
     /// The tasks of the test of the eight thieves.
     const TASKS: u32 = 200_000;
     /// Its bound of time: past it, it fails instead of hanging.
-    const LIMIT: core::time::Duration = core::time::Duration::from_secs(60);
+    const LIMIT: core::time::Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// Each task is run exactly once under eight thieves and an owner that pushes and
     /// takes back, through many wrap-arounds of a small ring (INV-1).

@@ -1,7 +1,7 @@
 //! What the tests of the crate and its programs of tests share, and nothing the crate ships:
 //! declared by `lib.rs` under `cfg(any(test, all(feature = "test-support", debug_assertions)))`
-//! (docs/regles/07-conventions-rust.md): the declaration of a family of the tests, and a stage
-//! drawn only when the system asks it (frame.md amendment 47).
+//! (docs/regles/07-conventions-rust.md): the declaration of a family of the tests, a stage
+//! drawn only when the system asks it, and a stage never due (frame.md amendment 47).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use t3dd_base::{NameKey, Nanos, Rate};
 use t3dd_settings::PublishedCopies;
 
-use crate::conductor::{ImageReport, ImageRequest, OutputStage};
+use crate::conductor::{ImageReport, ImageRequest, OutputRedraw, OutputStage};
 
 use crate::family::{
     FAMILY_BUDGET_DEFAULT_PERMILLE, Families, FamilyCadence, FamilyPasses, SystemFamily,
@@ -84,5 +84,30 @@ impl OutputStage for OnDemandStage {
     fn system_image_requested(&mut self) {
         self.pending = true;
         self.calls.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// A stage of the tests never due, which draws by the rule it is given: what the tests that add,
+/// remove and count stages add, an image never in the way. The one stage never due of the tests
+/// of the crate (frame.md amendment 47).
+pub struct NeverDueStage(pub OutputRedraw);
+
+impl OutputStage for NeverDueStage {
+    fn image_due(&mut self, _: Nanos) -> Option<ImageRequest> {
+        None
+    }
+
+    fn next_due(&self) -> Option<Nanos> {
+        None
+    }
+
+    fn rate(&self) -> Option<Rate> {
+        None
+    }
+
+    fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {}
+
+    fn redraw(&self) -> OutputRedraw {
+        self.0
     }
 }

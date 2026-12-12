@@ -27,6 +27,7 @@ use t3dd_frame::conductor::{
     StageLease, StageRequest, StageState, WakeHandle, codes,
 };
 use t3dd_frame::settings::OutputBoardSettings;
+use t3dd_frame::test_support::NeverDueStage;
 use t3dd_frame::track::FrameError;
 use t3dd_settings::PublishedCopies;
 use t3dd_tasks::test_support::exclusive_node;
@@ -142,28 +143,9 @@ impl OutputStage for Window {
     }
 }
 
-/// A stage never due: what the tests that add and remove stages by the thousand add.
-struct Quiet;
-
-impl OutputStage for Quiet {
-    fn image_due(&mut self, _: Nanos) -> Option<ImageRequest> {
-        None
-    }
-
-    fn next_due(&self) -> Option<Nanos> {
-        None
-    }
-
-    fn rate(&self) -> Option<Rate> {
-        None
-    }
-
-    fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {}
-
-    fn redraw(&self) -> OutputRedraw {
-        OutputRedraw::OnDemand
-    }
-}
+/// A stage never due, drawn on demand: what the tests that add and remove stages by the thousand
+/// add.
+const QUIET: NeverDueStage = NeverDueStage(OutputRedraw::OnDemand);
 
 /// Waits until `count` threads arrived at `arrived`, spinning: they leave together, within a few
 /// tens of nanoseconds, never after the wake of a sleeping thread. One use per counter.
@@ -198,7 +180,7 @@ fn quiet_graph(scheduler: &Scheduler) -> BoundGraph {
 
 /// A request of a quiet stage named `name`, its graph drawing nothing.
 fn quiet(scheduler: &Scheduler, name: &str) -> StageRequest {
-    asked(name, Quiet, quiet_graph(scheduler))
+    asked(name, QUIET, quiet_graph(scheduler))
 }
 
 /// A request of a stage named `name` due at each image, its images recorded in `shots` as `id`.
@@ -828,7 +810,7 @@ fn a_refused_add_is_undone() {
         let _ = added(&mut main);
         let slots_before = free_slots(&rig.scheduler);
         // Refused by the port: nothing of it was made.
-        let mut by_port = deposit(&board, asked("wall", Quiet, unplaced(&rig.scheduler)));
+        let mut by_port = deposit(&board, asked("wall", QUIET, unplaced(&rig.scheduler)));
         rig.settle(Nanos(start.0 + MS));
         assert_eq!(
             by_port.state(),
@@ -838,7 +820,7 @@ fn a_refused_add_is_undone() {
         // installation, every step before it undone.
         drop(main);
         rig.settle(Nanos(start.0 + 2 * MS));
-        let mut by_install = deposit(&board, asked("wall", Quiet, unplaced(&rig.scheduler)));
+        let mut by_install = deposit(&board, asked("wall", QUIET, unplaced(&rig.scheduler)));
         rig.settle(Nanos(start.0 + 3 * MS));
         assert_eq!(
             by_install.state(),
@@ -943,7 +925,7 @@ fn race_a_deposit_against(end: impl Fn(FrameConductor, &Scheduler)) {
             .add_output_stage(
                 &scheduler,
                 key("main"),
-                Box::new(Quiet),
+                Box::new(QUIET),
                 quiet_graph(&scheduler),
             )
             .unwrap_or_else(|error| panic!("{error}"));

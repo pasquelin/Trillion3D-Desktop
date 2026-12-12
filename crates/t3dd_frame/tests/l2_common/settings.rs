@@ -1,7 +1,7 @@
 //! The settings of the tests: one value per world and one per output stage, declared by hand
 //! as their derivation would write them, and a registry that makes their versions.
 
-use t3dd_base::{NameKey, TrackId};
+use t3dd_base::TrackId;
 use t3dd_reflect::{
     FieldDesc, NumericRange, Reflect, ReflectError, Reflected, TypeDesc, Unit, ValueKind,
     ValueVisitor, boxed_default, copy_value, visit_composite,
@@ -154,10 +154,8 @@ one_value_set!(
     Scope::Output
 );
 
-/// A key of a name, known to be valid.
-pub fn key(text: &str) -> NameKey {
-    NameKey::new(text).unwrap_or_else(|error| panic!("{text}: {error:?}"))
-}
+/// A key of a name, known to be valid: the one of the tests of the settings.
+pub use t3dd_settings::test_support::name_key as key;
 
 /// The registry of the tests, and what it needs to make versions.
 pub struct TrialSettings {

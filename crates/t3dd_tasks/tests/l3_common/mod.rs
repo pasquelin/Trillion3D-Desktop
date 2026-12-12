@@ -12,12 +12,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use t3dd_base::{ModuleName, NanoDuration};
-use t3dd_tasks::test_support::exclusive_node;
+use t3dd_tasks::test_support::{exclusive_node, played_lot};
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CoreOccupancy, ExclusiveOutcome, FrameTask, GraphSlot,
-    GraphSpec, NodeKind, NodeSpec, PlanInput, PortId, RunInput, RunWait, Scheduler,
-    SchedulerConfig, TaskContext, TaskFault, TaskKind, TaskPayload, ThreadProvider, VersionBase,
-    WorkPlan,
+    GraphSpec, NodeKind, NodeSpec, PlanInput, PortId, RunInput, Scheduler, SchedulerConfig,
+    TaskContext, TaskFault, TaskKind, TaskPayload, ThreadProvider, VersionBase, WorkPlan,
 };
 use t3dd_topology::CpuTopology;
 
@@ -110,28 +109,14 @@ impl Harness {
         base: VersionBase,
         input: Box<dyn RunInput>,
     ) -> Back {
-        let ticket = match self.me.run_graph_owned(slot, band, base, input, self.port) {
-            Ok(ticket) => ticket,
-            Err(refused) => panic!("the lot was refused: {}", refused.error),
-        };
-        let started = Instant::now();
-        loop {
-            match self.me.wait(ticket) {
-                Ok(RunWait::Finished(_)) => break,
-                Ok(RunWait::NotYet) => {}
-                Err(error) => panic!("the wait failed: {error}"),
-            }
-            assert!(started.elapsed() < LIMIT, "the lot never ended");
-        }
-        // The port is called right after the ticket ends, on the worker that ended the run.
-        loop {
-            if let Some(back) = self.keep.take() {
-                return back;
-            }
-            assert!(self.me.pump(NanoDuration(10_000)).is_ok());
-            assert!(started.elapsed() < LIMIT, "the port never received the lot");
-            std::thread::yield_now();
-        }
+        played_lot(
+            &mut self.me,
+            (self.port, &self.keep),
+            (slot, band, base),
+            input,
+            LIMIT,
+        )
+        .unwrap_or_else(|said| panic!("{said}"))
     }
 }
 

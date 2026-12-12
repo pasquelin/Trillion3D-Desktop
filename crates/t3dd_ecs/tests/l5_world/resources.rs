@@ -10,10 +10,10 @@ use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::test_support::step_versions;
 use t3dd_ecs::{EcsError, EventOutbox, SystemId, World, WorldSeed};
 use t3dd_reflect::Reflect;
+use t3dd_settings::test_support::session_write;
 use t3dd_settings::{
-    Address, EntryValue, FieldIndex, PublishTarget, SettingRef, SettingTarget, SettingValue,
-    Settings, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsPublisher, Source, TrackName,
-    VersionOut, WriteRequest,
+    Address, FieldIndex, PublishTarget, SettingRef, SettingValue, Settings, SettingsBatch,
+    SettingsBuilder, SettingsPublisher, TrackName, VersionOut,
 };
 use t3dd_tasks::NodeRank;
 
@@ -373,18 +373,14 @@ fn settings_copies_are_applied_at_their_version() -> Outcome {
     let mut out = VersionOut::new();
     batch.push(
         1,
-        SettingsEntry::Write(WriteRequest {
-            target: SettingTarget::Ref(
-                SettingRef {
-                    set: GameSettings::DECL,
-                    field: FieldIndex(0),
-                },
-                Address::Track(TrackName::Id(track)),
-            ),
-            value: EntryValue::Value(SettingValue::Unsigned(6)),
-            source: Source::Session,
-            dry_run: false,
-        }),
+        session_write(
+            SettingRef {
+                set: GameSettings::DECL,
+                field: FieldIndex(0),
+            },
+            Address::Track(TrackName::Id(track)),
+            SettingValue::Unsigned(6),
+        ),
     );
     let mut version = registry
         .apply_batch(&mut batch, &mut out)
@@ -575,18 +571,14 @@ fn settings_copies_allocate_nothing() -> Outcome {
         for (field, value) in values {
             batch.push(
                 1,
-                SettingsEntry::Write(WriteRequest {
-                    target: SettingTarget::Ref(
-                        SettingRef {
-                            set: GameSettings::DECL,
-                            field,
-                        },
-                        Address::Track(TrackName::Id(track)),
-                    ),
-                    value: EntryValue::Value(value),
-                    source: Source::Session,
-                    dry_run: false,
-                }),
+                session_write(
+                    SettingRef {
+                        set: GameSettings::DECL,
+                        field,
+                    },
+                    Address::Track(TrackName::Id(track)),
+                    value,
+                ),
             );
         }
         let mut version = registry

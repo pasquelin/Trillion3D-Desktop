@@ -7169,6 +7169,7 @@ mod tests {
 
     use super::*;
     use crate::conductor::{NoServices, ParkWaiter, StageState};
+    use crate::test_support::NeverDueStage;
     use crate::track::TrackRole;
 
     /// An open view that owes nothing and reads on computes nothing again for its track; a run
@@ -7398,24 +7399,8 @@ mod tests {
         Ok((scheduler, attached, waiter))
     }
 
-    /// A stage of the tests never due.
-    struct Unseen;
-
-    impl OutputStage for Unseen {
-        fn image_due(&mut self, _: Nanos) -> Option<ImageRequest> {
-            None
-        }
-
-        fn next_due(&self) -> Option<Nanos> {
-            None
-        }
-
-        fn rate(&self) -> Option<Rate> {
-            None
-        }
-
-        fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {}
-    }
+    /// A stage of the tests never due, drawn by the rule of transition by default.
+    const UNSEEN: NeverDueStage = NeverDueStage(OutputRedraw::WhileAwake);
 
     /// A conductor of `settings` on a board of one place of activity per stage, a scheduler
     /// without worker: the conductor, its board and the scheduler.
@@ -7476,7 +7461,7 @@ mod tests {
         let ask = |name: &str| -> Outcome<StageRequest> {
             Ok(StageRequest {
                 name: NameKey::new(name)?,
-                stage: Box::new(Unseen),
+                stage: Box::new(UNSEEN),
                 graph: idle_graph(&scheduler, "frame_test.unseen"),
             })
         };
@@ -7500,7 +7485,7 @@ mod tests {
         let refused = conductor.add_output_stage(
             &scheduler,
             NameKey::new("by_conductor")?,
-            Box::new(Unseen),
+            Box::new(UNSEEN),
             idle_graph(&scheduler, "frame_test.unseen"),
         );
         assert!(refused.is_err_and(|error| error.code == t3dd_settings::codes::OUT_OF_RANGE));
@@ -7523,7 +7508,7 @@ mod tests {
         let (output, _) = conductor.add_output_stage(
             &scheduler,
             NameKey::new("kept")?,
-            Box::new(Unseen),
+            Box::new(UNSEEN),
             idle_graph(&scheduler, "frame_test.unseen"),
         )?;
         assert_eq!(output, OutputId(0));
@@ -7559,7 +7544,7 @@ mod tests {
         let (scheduler, mut conductor, board) = board_conductor(&FrameSettings::default())?;
         let ask = StageRequest {
             name: NameKey::new("window")?,
-            stage: Box::new(Unseen),
+            stage: Box::new(UNSEEN),
             graph: idle_graph(&scheduler, "frame_test.unseen"),
         };
         let Ok(mut lease) = board.add_stage(ask) else {
@@ -7595,7 +7580,7 @@ mod tests {
         let ask = |name: &str| -> Outcome<StageRequest> {
             Ok(StageRequest {
                 name: NameKey::new(name)?,
-                stage: Box::new(Unseen),
+                stage: Box::new(UNSEEN),
                 graph: idle_graph(&scheduler, "frame_test.unseen"),
             })
         };
