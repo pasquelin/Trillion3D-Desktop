@@ -337,7 +337,36 @@ Global » for a value of the trial, « Remove from the platform <name> » for a 
 the host gives it. The values the editor itself gives (the project it opens, a list of a panel,
 the self-test) stay in the session, whatever the target: only OK, Apply and the buttons and menu of
 a line keep a value where the target places it. The words of the host a line quotes (why a write
-was refused, a profile that gives a value) are in English until they are translated. The lines of example of the window, which wait for their setting, are written by
+was refused, a profile that gives a value) are in English until they are translated.
+
+**What each line of the engine says.** Its title, as its declaration gives it (its technical name
+until it declares one), its sentence always written under it, and its technical name in small under
+the sentence, the one a terminal types; « Copy the name » in the menu of the line (a right click)
+plays `editor.setting.copy_name {name}`, which puts it on the clipboard of the system (the same
+command from a terminal or an agent). After the title, a mark names the level that gives the value:
+Default, Global, Project, Player, Trial, Platform <name>, Scene, Level <selector>. Resting the
+pointer on the mark asks the host once for the whole provenance (`setting.source.list`): every
+position that has a value, from the strongest, where each was posed (a line of a file, a call),
+the masked ones said, the value that would come back, the limit of this device, what the rule of
+a default that follows the machine reads. A value that waits for a reload says both values and
+what it waits for (« 4 now · 8 at the next launch of the editor »); for a module, its button
+« Reload the module » plays `module.disable` then `module.enable`, shown only for a module its
+description (`module.describe`) says may be reloaded. A line of a module that is off
+says so, with its button « Turn on » (`module.enable`). A value a limit of the device brought
+within it says the value asked, the value taken and the limit. A setting the build fixes is greyed;
+its tooltip gives the reason of its declaration and the command that changes the build
+(`project.build_setting.set`). A setting of administration (what an agent may do, where files come
+from) carries a lock after its title: you write it here without confirming. A number shows its
+unit at the end of its field. A decimal between two bounds is a slider and, at its end, the field
+of its number: drag the slider and the value lands on its step, counted from zero and drawn from
+the range (a power of ten times 1, 2 or 5, about a hundredth of the range: 0.02 over 0 to 1.57);
+type in the field and the value is kept exactly as typed. The arrows move it one step, from a value
+between two steps to the next one that way. A drag let go where it began, a field left as it was,
+change nothing. A drag of a slider or of the box of a number goes on when the pointer leaves its
+line or the view, and the wheel does not scroll the page meanwhile; switching to another application
+or changing the language of the editor ends it, and the value dragged waits for Apply. The field is as wide as the widest value with its unit; the symbols of the
+International System are the same in every language, the units that are words are translated.
+The sliders of the lines of example have a readout only, with no field. The lines of example of the window, which wait for their setting, are written by
 `editor.sample.set` and `editor.sample.clear`. When the editor closes, the host stops in its
 order: what the file of the player waits for is written before the editor ends.
 

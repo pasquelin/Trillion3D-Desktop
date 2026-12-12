@@ -12,12 +12,13 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_base::{NanoDuration, Nanos};
-use t3dd_command::{EventSorter, Registry};
+use t3dd_command::Registry;
 use t3dd_settings::commands::{SettingsService, UserSave};
 use t3dd_tasks::{DedicatedThread, Scheduler};
 
 use crate::ExitCause;
 use crate::engine_commands::StopAsk;
+use crate::events::HostSorter;
 use crate::service_only::ServiceOnlyLoop;
 use crate::settings::foundation::StopSettings;
 use crate::settings::resolved;
@@ -135,7 +136,7 @@ pub(crate) fn finish(
     scheduler: Arc<Scheduler>,
     commands: Arc<Registry>,
     panics: &WorkerPanicWatch,
-    sorter: Option<&mut EventSorter>,
+    sorter: Option<&mut HostSorter>,
     journal_file: bool,
     report: &mut StopReport,
 ) -> bool {
@@ -147,7 +148,7 @@ pub(crate) fn finish(
     // workers —, under `task.panic.on_system = stop`, asks the stop on it now, the workers gone.
     panics.look(&commands, &scheduler);
     if let Some(sorter) = sorter {
-        commands.sort_events(sorter);
+        sorter.sort(&commands);
     }
     let stopped_on_panic = stop_on_panic_taken(&commands);
     drop(scheduler);
