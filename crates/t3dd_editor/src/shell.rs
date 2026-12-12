@@ -360,8 +360,8 @@ impl Row {
             Self::Act(action) => Some(action),
             // A panel is never lost: its row puts its icon back on its rail and opens it.
             Self::Panel(panel) => Some(Action::PanelShow(panel)),
-            // The window of settings, whose page the menu chooses first.
-            Self::Shortcuts => Some(Action::Settings(true)),
+            // The window of settings, on the page of the shortcuts.
+            Self::Shortcuts => Some(Action::SettingsPage(crate::sample_data::PageId::Shortcuts)),
             Self::Inert
             | Self::Switch(_)
             | Self::Heading

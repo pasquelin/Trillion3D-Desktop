@@ -2875,6 +2875,53 @@ impl Config {
         None
     }
 
+    /// Opens the page of the line named `name`, scrolls it until the line is shown whole, and
+    /// gives its control the focus: what `editor.settings.open` asks with `name` (EX-25), which
+    /// opens nothing over it. Whether there is such a line, shown whole.
+    pub(crate) fn go_to(
+        &mut self,
+        name: &str,
+        (text, look): (&Text, &Look),
+        session: &Session,
+    ) -> bool {
+        let Some(index) = self.rows.iter().position(|row| row.name == name) else {
+            return false;
+        };
+        if self.reveal(index, (text, look), session).is_none() {
+            return false;
+        }
+        if self.focus != Some(Focus::Row(index)) {
+            self.lose_focus(text, look);
+            self.focus = Some(Focus::Row(index));
+        }
+        true
+    }
+
+    /// Writes `words` in the search, as `editor.settings.open` asks with `search`: the lines
+    /// found shown from their top.
+    pub(crate) fn search_for(&mut self, words: &str, (text, look): (&Text, &Look)) {
+        if self.search.text() == words {
+            return;
+        }
+        self.search.set(words);
+        self.offset = 0.0;
+        self.show(text, look);
+    }
+
+    /// The words of the search.
+    pub(crate) fn searched(&self) -> &str {
+        self.search.text()
+    }
+
+    /// The name of the line whose control has the focus, if one has it.
+    #[cfg(test)]
+    pub(crate) fn focused_line(&self) -> Option<&str> {
+        match self.focus {
+            Some(Focus::Row(index)) => self.rows.get(index).map(|row| &*row.name),
+            _ => None,
+        }
+    }
+
     /// The page of the line named `name`, if one has it.
     #[cfg(test)]
     pub(crate) fn page_of(&self, name: &str) -> Option<PageId> {
@@ -3365,6 +3412,14 @@ pub(crate) fn page_named(name: &str) -> Option<PageId> {
         .map(|decl| decl.id)
 }
 
+/// The name of the page `page`, as `page_named` reads it back.
+pub(crate) fn page_name(page: PageId) -> &'static str {
+    PAGES
+        .iter()
+        .find(|decl| decl.id == page)
+        .map_or("", |decl| decl.name)
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -3454,6 +3509,47 @@ mod tests {
         assert!(config.open_popup().is_some(), "the list open");
         config.event(Event::Tick(look.scroll_linger + 1), setup, &session);
         assert!(!config.scroll.lingers(), "the bar hidden all the same");
+    }
+
+    /// The window opened by the name of a line (`editor.settings.open {name}`), as a command
+    /// opens it, never shown: on the page of the line, scrolled so that the line is shown whole,
+    /// the focus on its control, nothing opened over it; a name no line has goes nowhere.
+    #[test]
+    fn open_by_name_scrolls_to_the_line_and_focuses_it() {
+        let (_, session, _on) = opened();
+        let text = crate::test_kit::text(1.0);
+        let look = crate::test_kit::look(1.0);
+        let setup = (&text, &look);
+        let mut config = Config::open(
+            &session,
+            (Language::French, &look, &text),
+            Rect::new(0, 0, 1520, 600),
+            None,
+        );
+        // A line of example out of view while its page shows from its top.
+        let Some(index) = (0..config.rows.len()).rev().find(|index| {
+            let (page, name) = (config.rows[*index].page, config.rows[*index].name.clone());
+            config.show_page(page, setup);
+            config.place(&look);
+            crate::sample_data::Samples::rank(&name).is_some()
+                && config.control_of(*index, &text, &look).is_none()
+                && config.reveal(*index, setup, &session).is_some()
+        }) else {
+            panic!("a line out of view from the top of its page");
+        };
+        let name = config.rows[index].name.clone();
+        let page = config.rows[index].page;
+        config.show_page(PageId::General, setup);
+        assert!(config.go_to(&name, setup, &session), "{name} found");
+        assert_eq!(config.page_id(), Some(page), "on its page");
+        assert!(config.offset > 0.0, "scrolled down to it");
+        assert!(
+            config.control_of(index, &text, &look).is_some(),
+            "shown whole"
+        );
+        assert_eq!(config.focused_line(), Some(&*name), "the focus on it");
+        assert!(config.open_popup().is_none(), "nothing opened over it");
+        assert!(!config.go_to("no.line", setup, &session));
     }
 
     /// The registry of commands and the session of a world of 120 entities.

@@ -415,9 +415,22 @@ pub(crate) struct Kept {
     pub(crate) collections: Vec<String>,
     /// The values of the fields of the panels that carry no setting of the engine.
     pub(crate) fields: crate::panels::FieldValues,
+    /// What the window of settings is asked to show: a page, a search, a line.
+    pub(crate) settings_view: SettingsView,
     /// How far each place that scrolls ([`SCROLL_PLACES`]) is scrolled down, in lines of the
     /// wheel (a line, a control high); the tree of the scene by its first row (`tree_first`).
     pub(crate) scrolls: [f32; SCROLL_PLACES],
+}
+
+/// What `editor.settings.open` asked the window of settings to show last (EX-25): a page, the
+/// words of its search, a line to go to (its page, scrolled to it, the focus on it); and how many
+/// times it asked, so that the window shows each ask once.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct SettingsView {
+    pub(crate) page: Option<crate::sample_data::PageId>,
+    pub(crate) search: Option<String>,
+    pub(crate) name: Option<String>,
+    pub(crate) asked: u64,
 }
 
 /// Fixed (structure): the places that scroll, kept: each panel, then the column of the folders of
@@ -484,6 +497,7 @@ impl Editor {
                 collections: Vec::new(),
                 fields: crate::panels::FieldValues::opening(),
                 scrolls: [0.0; SCROLL_PLACES],
+                settings_view: SettingsView::default(),
             },
             camera: Camera::start(),
             history: History::new(depth),

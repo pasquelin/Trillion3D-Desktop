@@ -45,7 +45,6 @@ use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
 use crate::presenter::{self, Changed, Gpu, Presenter, ScreenOf, screen_period_ms};
 use crate::readout::{self, Readout};
-use crate::sample_data::PageId;
 use crate::selftest::{Gesture, Next, Order, Seen, SelfTest, Target, WindowOrder};
 use crate::session::{Host, PanelId, PanelZone, Session, WindowKind};
 use crate::shell::{self, FrameState};
@@ -1074,7 +1073,10 @@ struct Running {
     config: Option<Config>,
     /// The window of the system the settings are drawn in, while they are open (DEC-275).
     settings_pane: Option<Pane>,
-    config_page: Option<PageId>,
+    /// The last ask of `editor.settings.open` the window showed (`SettingsView::asked`), and the
+    /// line it goes to once the schema of the host came, when it was named before.
+    settings_seen: u64,
+    config_goto: Option<String>,
     /// The line of the window of settings whose control is pressed at its opening (`--open`).
     config_press: Option<String>,
     /// What a control opens over the content (a list, a picker), in a window of the system of
@@ -2419,13 +2421,14 @@ impl Running {
                     let bounds = pane.bounds();
                     self.settings_pane = Some(pane);
                     self.inputs.look = self.chart();
-                    let page = self.config_page.take();
                     let mut config = Config::open(
                         &self.session,
                         (self.language, &self.inputs.look, &self.text),
                         bounds,
-                        page,
+                        None,
                     );
+                    // Shown afresh: what the last ask said, again.
+                    self.settings_seen = self.settings_seen.wrapping_sub(1);
                     if let Some(name) = self.config_press.take() {
                         // Kept until the schema of the host came, then pressed again.
                         self.config_press = config.press_when_ready(
@@ -2446,6 +2449,7 @@ impl Running {
                 self.config = None;
                 // A line `--open` named and never pressed goes with the window.
                 self.config_press = None;
+                self.config_goto = None;
                 self.asked = None;
                 self.question = None;
                 if let Some(pane) = self.settings_pane.take()
@@ -2465,6 +2469,7 @@ impl Running {
             }
             (None, false) => {}
         }
+        self.follow_settings_view();
         if std::mem::take(&mut self.session.editor.settings_front)
             && let Some(pane) = self.settings_pane.as_ref()
         {
@@ -2477,6 +2482,40 @@ impl Running {
         self.follow_look_values();
         self.follow_readout_and_full_screen();
         self.follow_history_and_rate();
+    }
+
+    /// The window of settings open shows what the last ask of `editor.settings.open` asked, once:
+    /// its page, its search, its line (its page scrolled to it, the focus on it); a line of the
+    /// engine named before its schema came is gone to once it comes.
+    fn follow_settings_view(&mut self) {
+        let Some(config) = self.config.as_mut() else {
+            return;
+        };
+        let view = &self.session.editor.kept().settings_view;
+        let setup = (&self.text, &self.inputs.look);
+        let mut shown = false;
+        if view.asked != self.settings_seen {
+            self.settings_seen = view.asked;
+            if let Some(page) = view.page {
+                config.show_page(page, setup);
+            }
+            if let Some(words) = &view.search {
+                config.search_for(words, setup);
+            }
+            self.config_goto = view.name.clone();
+            shown = true;
+        }
+        if let Some(name) = self.config_goto.take() {
+            if !config.go_to(&name, setup, &self.session) && self.session.settings.schema_pending()
+            {
+                self.config_goto = Some(name);
+            }
+            shown = true;
+        }
+        if shown && let Some(pane) = self.settings_pane.as_mut() {
+            pane.stale = true;
+            self.woken = true;
+        }
     }
 
     /// The period of the readout (`editor.readout.period_ms`) and the head of the window in full
@@ -5002,18 +5041,6 @@ impl Running {
             return;
         }
         let row = sysmenu::line_of(event).map(|line| line.row);
-        // The page of the shortcuts: chosen in the window open, or the one it opens on.
-        if row == Some(shell::Row::Shortcuts) {
-            match self.config.as_mut() {
-                Some(config) => {
-                    config.show_page(PageId::Shortcuts, (&self.text, &self.inputs.look));
-                    if let Some(pane) = self.settings_pane.as_mut() {
-                        pane.stale = true;
-                    }
-                }
-                None => self.config_page = Some(PageId::Shortcuts),
-            }
-        }
         // A panel in a window of its own: its row brings that window to the front.
         if let Some(shell::Row::Panel(panel)) = row
             && let Some(detached) = self.detached.iter().find(|one| one.panel == panel)
@@ -5042,7 +5069,30 @@ impl Running {
             return false;
         };
         let bars = config.bars();
+        let before = (config.page_id(), config.searched().len());
         let intent = config.event(event, (&self.text, &self.inputs.look), &self.session);
+        // A page chosen in its list, a search typed: the window shows them at once, kept by the
+        // command that opens it on them.
+        let page = config.page_id();
+        let asked = match (page != before.0, config.searched().len() != before.1) {
+            (true, _) if config.searched().is_empty() => {
+                page.map(|page| command::SettingsOpenArgs {
+                    page: Some(crate::config::page_name(page).to_owned()),
+                    ..command::SettingsOpenArgs::default()
+                })
+            }
+            (_, true) | (true, _) => Some(command::SettingsOpenArgs {
+                search: Some(config.searched().to_owned()),
+                ..command::SettingsOpenArgs::default()
+            }),
+            _ => None,
+        };
+        if let Some(args) = asked {
+            self.send("editor.settings.open", Box::new(args), Source::Mouse);
+        }
+        let Some(config) = self.config.as_mut() else {
+            return false;
+        };
         // Time passing alone draws it again only when one of its bars shows or hides.
         let drawn = !matches!(event, widgets::Event::Tick(_)) || config.bars() != bars;
         if drawn {
@@ -7660,7 +7710,8 @@ impl App {
             host_end,
             config: None,
             settings_pane: None,
-            config_page: self.options.settings,
+            settings_seen: 0,
+            config_goto: None,
             config_press: self.options.open.clone(),
             proxy: self.proxy.clone(),
             asked: None,
@@ -11245,11 +11296,11 @@ impl ApplicationHandler<Wake> for App {
                 // The panels the layout kept in windows of their own open in them, on a screen.
                 running.follow_detached(event_loop);
                 self.running = Some(running);
-                // `--settings`: the window of settings open at the opening, on its page.
-                if self.options.settings.is_some()
-                    && let Some(running) = self.running.as_mut()
+                // `--settings`: the window of settings open at the opening, on its page, by its
+                // command.
+                if let (Some(page), Some(running)) = (self.options.settings, self.running.as_mut())
                 {
-                    running.call(Action::Settings(true), Source::Menu);
+                    running.call(Action::SettingsPage(page), Source::Menu);
                 }
                 // `--panel`: panels open at the opening.
                 if let Some(running) = self.running.as_mut() {

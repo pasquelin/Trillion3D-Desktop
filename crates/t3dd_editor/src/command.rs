@@ -373,6 +373,17 @@ pub struct FieldArgs {
     pub entity_generation: u32,
 }
 
+/// What the window of settings opens on: a page, by its name; the words of its search; a line, by
+/// the name of its setting (its page, scrolled to it, the focus on it). None: as it is.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.settings_open_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SettingsOpenArgs {
+    pub page: Option<String>,
+    pub search: Option<String>,
+    pub name: Option<String>,
+}
+
 /// A row of a list.
 #[t3dd_command::command_args]
 #[reflect(name = "editor.row_args", default)]
@@ -615,7 +626,7 @@ pub mod commands {
         SettingNameArgs, ShortcutArgs, ShowArgs, SlideArgs, SpeedArgs, SwitchArgs, TabArgs,
         UnbuiltField, UnbuiltList, WindowArgs, Writ, codes,
     };
-    use super::{FieldArgs, FilesViewArgs, NamedArgs, RankResult, ViewToolArgs};
+    use super::{FieldArgs, FilesViewArgs, NamedArgs, RankResult, SettingsOpenArgs, ViewToolArgs};
     use crate::engine_settings::Refusal;
     use crate::history::Edit;
     use crate::session::{PanelId, PanelZone, Session, WindowKind};
@@ -2277,17 +2288,78 @@ pub mod commands {
     }
 
     /// Open the window of settings.
-    #[command(name = "editor.settings.open", effect = control, example(args = "{}"))]
-    fn settings_open(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
-        let editor = &mut session(ctx)?.editor;
+    #[command(name = "editor.settings.open", effect = control,
+              example(args = r#"{"name": "editor.readout.per_image"}"#))]
+    fn settings_open(
+        args: &SettingsOpenArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        let view = settings_view(Some(session), args)?;
+        let editor = &mut session.editor;
         // Asked again while open, the window comes to the front: never a second one.
         editor.settings_front = editor.kept().settings_open;
-        editor.kept_mut(writ()).settings_open = true;
+        let kept = editor.kept_mut(writ());
+        kept.settings_open = true;
+        if let Some(view) = view {
+            kept.settings_view = view;
+        }
         Ok(NoResult::default())
     }
     #[plan]
-    fn settings_open_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        nothing(args)
+    fn settings_open_plan(
+        args: &SettingsOpenArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        settings_view(observed(ctx), args)?;
+        Ok(plan_of(format!(
+            "the window of settings opens on the page {page:?}, the search {search:?}, the line \
+             {name:?}",
+            page = args.page,
+            search = args.search,
+            name = args.name
+        )))
+    }
+
+    /// What `args` asks the window of settings to show, none when it asks nothing: refused for a
+    /// page or, with `session`, a line no setting has (a line of the engine named before its
+    /// schema came is taken, and shown once it comes).
+    fn settings_view(
+        session: Option<&Session>,
+        args: &SettingsOpenArgs,
+    ) -> Result<Option<crate::session::SettingsView>, CommandError> {
+        if args.page.is_none() && args.search.is_none() && args.name.is_none() {
+            return Ok(None);
+        }
+        let unknown_name = |what: &'static str, name: &str| {
+            refuse(
+                &codes::UNKNOWN_NAME,
+                t3dd_base::message!("no {what} is named {name}", what = what, name = name),
+            )
+        };
+        let page = match args.page.as_deref() {
+            Some(name) => {
+                Some(crate::config::page_named(name).ok_or_else(|| unknown_name("page", name))?)
+            }
+            None => None,
+        };
+        if let (Some(name), Some(session)) = (args.name.as_deref(), session) {
+            let known = crate::sample_data::Samples::rank(name).is_some()
+                || session.settings.key(name).is_some()
+                || session.settings.schema_pending();
+            if !known {
+                return Err(unknown_name("line of the settings", name));
+            }
+        }
+        let asked = session.map_or(1, |session| {
+            session.editor.kept().settings_view.asked.wrapping_add(1)
+        });
+        Ok(Some(crate::session::SettingsView {
+            page,
+            search: args.search.clone(),
+            name: args.name.clone(),
+            asked,
+        }))
     }
 
     /// Close the window of settings.
@@ -2693,6 +2765,8 @@ pub(crate) enum Action {
     ReadoutPerImage(bool),
     /// The window of settings opened, or closed.
     Settings(bool),
+    /// The window of settings opened on a page.
+    SettingsPage(crate::sample_data::PageId),
     /// The window in the full screen of the system, or out of it.
     FullScreen(bool),
     /// A window of the editor opened, or closed.
@@ -2904,7 +2978,17 @@ impl Action {
             ),
             Self::Sort(on) => ("editor.sort.set", switch(on)),
             Self::ReadoutPerImage(on) => ("editor.readout.set", switch(on)),
-            Self::Settings(true) => ("editor.settings.open", none()),
+            Self::Settings(true) => (
+                "editor.settings.open",
+                Box::new(SettingsOpenArgs::default()),
+            ),
+            Self::SettingsPage(page) => (
+                "editor.settings.open",
+                Box::new(SettingsOpenArgs {
+                    page: Some(crate::config::page_name(page).to_owned()),
+                    ..SettingsOpenArgs::default()
+                }),
+            ),
             Self::Settings(false) => ("editor.settings.close", none()),
             Self::FullScreen(on) => ("editor.fullscreen.set", switch(on)),
             Self::Window(kind, open) => (
@@ -2994,7 +3078,7 @@ impl Action {
             Self::Folder(_) | Self::FolderBranch(..) => Label::ChooseFolder,
             Self::Sort(_) => Label::SortFolders,
             Self::ReadoutPerImage(_) => Label::ReadoutSwitch,
-            Self::Settings(_) => Label::SetTitle,
+            Self::Settings(_) | Self::SettingsPage(_) => Label::SetTitle,
             Self::FullScreen(_) => Label::FullScreen,
             Self::Window(kind, _) => window_row(kind),
             Self::Module(..) => Label::ModulesTitle,
@@ -4865,11 +4949,12 @@ mod tests {
             Action::ViewTool(..) => 55,
             Action::FilesView(..) => 56,
             Action::ScrollPanel(..) => 57,
+            Action::SettingsPage(_) => 58,
         }
     }
 
     /// How many kinds of actions [`kind_rank`] ranks.
-    const ACTION_KINDS: usize = 58;
+    const ACTION_KINDS: usize = 59;
 
     /// One action of each kind [`kind_rank`] ranks, on an entity that is not there.
     fn one_of_each_action() -> Vec<Action> {
@@ -4940,6 +5025,7 @@ mod tests {
             Action::ViewTool(7, 1),
             Action::FilesView(true, 96.0),
             Action::ScrollPanel(2, -1.0),
+            Action::SettingsPage(crate::sample_data::PageId::Shortcuts),
         ]
     }
 
@@ -5729,6 +5815,55 @@ mod tests {
             code_of((&mut host, &mut session), name, &past),
             Some(codes::UNKNOWN)
         );
+    }
+
+    /// The window of settings opens by its command on a page, a search, a line
+    /// (`editor.settings.open {page?, search?, name?}`), each ask counted once; without an
+    /// argument, it opens as it is; a page or a line no setting has is refused
+    /// (`editor.unknown_name`), by the plan of a dry run too, and nothing is asked.
+    #[test]
+    fn the_window_of_settings_opens_on_a_page_a_search_or_a_line_by_its_command() {
+        use crate::sample_data::PageId;
+        let (mut host, mut session) = opened();
+        let name = "editor.settings.open";
+        let view = |session: &crate::session::Session| session.editor.kept().settings_view.clone();
+        assert_eq!(code_of((&mut host, &mut session), name, "{}"), None);
+        assert!(session.editor.kept().settings_open);
+        assert_eq!(view(&session).asked, 0, "nothing asked but to open");
+        let page = format!(
+            r#"{{"page": "{}"}}"#,
+            crate::config::page_name(PageId::Shortcuts)
+        );
+        assert_eq!(code_of((&mut host, &mut session), name, &page), None);
+        assert_eq!(
+            (view(&session).page, view(&session).asked),
+            (Some(PageId::Shortcuts), 1)
+        );
+        let line = r#"{"name": "general.autosave", "search": "count"}"#;
+        assert_eq!(code_of((&mut host, &mut session), name, line), None);
+        let asked = view(&session);
+        assert_eq!(
+            (
+                asked.page,
+                asked.search.as_deref(),
+                asked.name.as_deref(),
+                asked.asked
+            ),
+            (None, Some("count"), Some("general.autosave"), 2)
+        );
+        for refused in [r#"{"page": "no_page"}"#, r#"{"name": "no.setting"}"#] {
+            assert_eq!(
+                dry_code_of((&mut host, &mut session), name, refused),
+                Some(codes::UNKNOWN_NAME),
+                "{refused}, planned"
+            );
+            assert_eq!(
+                code_of((&mut host, &mut session), name, refused),
+                Some(codes::UNKNOWN_NAME),
+                "{refused}"
+            );
+        }
+        assert_eq!(view(&session), asked, "nothing asked");
     }
 
     /// The declaration of the command `name`.
