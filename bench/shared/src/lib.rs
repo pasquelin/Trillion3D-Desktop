@@ -1975,7 +1975,7 @@ impl Drop for OutputFile {
 /// with what it wrote on its error stream, as [`output_of`] says it.
 ///
 /// The output and the error stream go through two files of the temporary folder
-/// ([`OutputFile`]), never through pipes: the reading then waits for the end of `command` only.
+/// (`OutputFile`), never through pipes: the reading then waits for the end of `command` only.
 /// A pipe is read to its end, which comes when every process that holds its writing side closed
 /// it; on a system without an atomic close-on-exec pipe (macOS), a program another thread starts
 /// in the same instant inherits that side and keeps the reading waiting for as long as it runs
