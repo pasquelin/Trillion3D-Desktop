@@ -217,31 +217,28 @@ struct FollowedFrom {
     scale: f64,
 }
 
-/// Whether what shows what is kept is made again from `now`: a write moved what is kept, or the
-/// density moved, or `followed` was forgotten (none: the look or the text laid again); `followed`
-/// notes what it is made from.
-fn follow_due(followed: &mut Option<FollowedFrom>, now: FollowedFrom) -> bool {
-    if *followed == Some(now) {
-        return false;
-    }
-    *followed = Some(now);
-    true
+/// Whether what shows what is kept is made again from `now`: none when nothing moved; else
+/// whether it is laid again too (the density moved, or `followed` was forgotten: the look or the
+/// text laid again), not only written. `followed` notes what it is made from.
+fn follow_due(followed: &mut Option<FollowedFrom>, now: FollowedFrom) -> Option<bool> {
+    let before = followed.replace(now);
+    (before != Some(now)).then(|| before.is_none_or(|from| from.scale != now.scale))
 }
 
-/// The values a control showed that were sent to be kept since what is kept last moved: one sent,
+/// The values of the fields of the forms sent to be kept since what is kept last moved: one sent,
 /// its call not applied yet, is not sent again at the next event; once what is kept moved (the
-/// boundary applied it, or a command from elsewhere wrote it), what the control shows is compared
+/// boundary applied it, or a command from elsewhere wrote it), what the form shows is compared
 /// with what is kept again, nothing remembered.
 #[derive(Debug, Default)]
-struct SentSince<K, V> {
+struct SentSince {
     version: u64,
-    sent: Vec<(K, V)>,
+    sent: Vec<(String, String)>,
 }
 
-impl<K: PartialEq + Clone, V: PartialEq + Clone> SentSince<K, V> {
-    /// Whether `value`, shown for `key`, is to be sent, what is kept being at `version`
+impl SentSince {
+    /// Whether `value`, shown for the field `key`, is to be sent, what is kept being at `version`
     /// ([`crate::session::Editor::kept_version`]): not when it was sent already since.
-    fn first(&mut self, (key, value): (&K, &V), version: u64) -> bool {
+    fn first(&mut self, (key, value): (&String, &String), version: u64) -> bool {
         if self.version != version {
             self.version = version;
             self.sent.clear();
@@ -1120,9 +1117,10 @@ struct Running {
     /// What the window last showed what is kept from ([`follow_due`]): none to show it again.
     kept_followed: Option<FollowedFrom>,
     /// What the palette showed (the category shown, the categories folded) when its commands were
-    /// last sent, and the values of the forms sent, since what is kept last moved.
-    palette_sent: SentSince<(), (Option<usize>, u32)>,
-    forms_sent: SentSince<String, String>,
+    /// last sent, with the count of the writes of what is kept then; and the values of the forms
+    /// sent since what is kept last moved.
+    palette_sent: Option<(u64, (Option<usize>, u32))>,
+    forms_sent: SentSince,
     /// What the essay of the calls log compares at each image of the self-test: what was kept and
     /// the count of the edits of the world at the image before; the calls applied since; whether
     /// a gesture given up was put back since (the one exception). The copy is made only while the
@@ -2384,10 +2382,7 @@ impl Running {
             scale: self.scale(),
         };
         // Laid again at another density or look: every place scrolled is shown again in pixels.
-        let relaid = self
-            .kept_followed
-            .is_none_or(|from| from.scale != now.scale);
-        if follow_due(&mut self.kept_followed, now) {
+        if let Some(relaid) = follow_due(&mut self.kept_followed, now) {
             self.follow_project();
             self.follow_documents();
             self.follow_fields();
@@ -3178,10 +3173,11 @@ impl Running {
         // What the palette shows, sent once: a move of the pointer before the boundary applied
         // it sends nothing again; once what is kept moved, it is compared with it again.
         let shown = (self.inputs.shelves.shown(), self.inputs.shelves.folded());
-        let version = self.session.editor.kept_version();
-        if !self.palette_sent.first((&(), &shown), version) {
+        let sent = Some((self.session.editor.kept_version(), shown));
+        if self.palette_sent == sent {
             return;
         }
+        self.palette_sent = sent;
         // The one category shown, kept by its command.
         if shown.0 != self.session.editor.kept().fields.palette {
             let words = panels::rank_words(shown.0, panels::ALL_WORD);
@@ -3212,15 +3208,8 @@ impl Running {
     /// another density or look: each is shown again in its pixels, moved or not.
     fn follow_scrolls(&mut self, relaid: bool) {
         let kept = self.session.editor.kept().scrolls;
-        for place in 0..crate::session::SCROLL_PLACES {
-            // A place kept past its end is shown at its end: compared so, it is not shown again
-            // at each write.
-            let shown = crate::session::scroll_shown(kept[place], self.inputs.scroll_ends[place]);
-            if (!relaid && shown == self.scroll_seen[place]) || self.scroll_to[place] != 0.0 {
-                continue;
-            }
-            self.scroll_seen[place] = shown;
-            self.show_scroll(place, shown);
+        for (place, at) in kept.into_iter().enumerate() {
+            self.show_within(place, at, relaid);
         }
     }
 
@@ -3228,12 +3217,19 @@ impl Running {
     /// are shown at their end: what was drawn bounds what is shown, at the next image.
     fn bound_scrolls(&mut self) {
         for place in 0..crate::session::SCROLL_PLACES {
-            let seen = self.scroll_seen[place];
-            let shown = crate::session::scroll_shown(seen, self.inputs.scroll_ends[place]);
-            if shown != seen && self.scroll_to[place] == 0.0 {
-                self.scroll_seen[place] = shown;
-                self.show_scroll(place, shown);
-            }
+            self.show_within(place, self.scroll_seen[place], false);
+        }
+    }
+
+    /// The place `place` that scrolls shown `at` lines down, within its end as last drawn
+    /// ([`crate::session::scroll_shown`]: a place kept past it is shown at its end, and compared
+    /// so, never shown again at each write): when that moves what it shows, or `again` (laid
+    /// again), unless a gesture of its own waits to be sent.
+    fn show_within(&mut self, place: usize, at: f32, again: bool) {
+        let shown = crate::session::scroll_shown(at, self.inputs.scroll_ends[place]);
+        if (again || shown != self.scroll_seen[place]) && self.scroll_to[place] == 0.0 {
+            self.scroll_seen[place] = shown;
+            self.show_scroll(place, shown);
         }
     }
 
@@ -8044,7 +8040,7 @@ impl App {
             project_seen: 0,
             project_reading: None,
             kept_before: None,
-            palette_sent: SentSince::default(),
+            palette_sent: None,
             forms_sent: SentSince::default(),
             // Followed at the first boundary whatever was written.
             kept_followed: None,
@@ -13051,29 +13047,29 @@ mod tests {
     use super::*;
     use t3dd_controls::widgets::test_kit::canvas as test_canvas;
 
-    /// A value a control shows is sent once while its call waits, and again once what is kept
-    /// moved: a category of the palette shown again after another one a terminal showed is sent,
-    /// not taken for the one sent before it.
+    /// A value of a form is sent once while its call waits, and again once what is kept moved: a
+    /// value shown again after another one a terminal wrote is sent, not taken for the one sent
+    /// before it.
     #[test]
     fn a_value_shown_again_after_a_write_from_elsewhere_is_sent() {
         let mut sent = SentSince::default();
-        let (first, other) = ((Some(1_usize), 0_u32), (Some(2), 0));
-        assert!(sent.first((&(), &first), 1), "shown");
-        assert!(!sent.first((&(), &first), 1), "its call waits");
-        assert!(sent.first((&(), &other), 1), "another, before the boundary");
+        let name = "form.0.1".to_owned();
+        let (first, other) = ("1".to_owned(), "2".to_owned());
+        assert!(sent.first((&name, &first), 1), "shown");
+        assert!(!sent.first((&name, &first), 1), "its call waits");
         assert!(
-            sent.first((&(), &first), 1),
+            sent.first((&name, &other), 1),
+            "another, before the boundary"
+        );
+        assert!(
+            sent.first((&name, &first), 1),
             "the first again, its call waits no more"
         );
-        // The boundary applied it; a terminal then showed the other: what is kept moved.
+        // The boundary applied it; a terminal then wrote the other: what is kept moved.
         assert!(
-            sent.first((&(), &first), 3),
+            sent.first((&name, &first), 3),
             "shown again after the terminal's"
         );
-        let mut fields = SentSince::default();
-        let (name, words) = ("form.0.1".to_owned(), "2".to_owned());
-        assert!(fields.first((&name, &words), 1));
-        assert!(!fields.first((&name, &words), 1), "a field sent, not again");
     }
 
     /// The slider of the tiles gives a side its command keeps at any density: at 1.1 pixels to
@@ -13098,16 +13094,29 @@ mod tests {
     fn what_is_kept_is_shown_again_at_another_density_or_look() {
         let mut followed = None;
         let at = |version, scale| FollowedFrom { version, scale };
-        assert!(follow_due(&mut followed, at(1, 1.0)), "the first image");
-        assert!(!follow_due(&mut followed, at(1, 1.0)), "nothing moved");
-        assert!(follow_due(&mut followed, at(2, 1.0)), "a write");
-        assert!(
+        assert_eq!(
+            follow_due(&mut followed, at(1, 1.0)),
+            Some(true),
+            "the first image"
+        );
+        assert_eq!(follow_due(&mut followed, at(1, 1.0)), None, "nothing moved");
+        assert_eq!(
+            follow_due(&mut followed, at(2, 1.0)),
+            Some(false),
+            "a write"
+        );
+        assert_eq!(
             follow_due(&mut followed, at(2, 2.0)),
+            Some(true),
             "another density, nothing written"
         );
-        assert!(!follow_due(&mut followed, at(2, 2.0)));
+        assert_eq!(follow_due(&mut followed, at(2, 2.0)), None);
         followed = None;
-        assert!(follow_due(&mut followed, at(2, 2.0)), "the look laid again");
+        assert_eq!(
+            follow_due(&mut followed, at(2, 2.0)),
+            Some(true),
+            "the look laid again"
+        );
     }
 
     /// A search of the window of settings typed over another of the same length is kept: the

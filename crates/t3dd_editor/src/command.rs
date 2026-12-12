@@ -4765,8 +4765,9 @@ pub(crate) struct Log {
     sources: std::collections::VecDeque<(Source, bool)>,
     /// Changed since read: the panel paints again.
     pub(crate) version: u64,
-    /// The count of the lines a filter and a search keep, with what it was counted for
-    /// ([`Self::kept_count`]).
+    /// The counts of the lines a filter keeps, without words searched and with them, each with
+    /// what it was counted for ([`Self::kept_count`]): the status bar and the panel of the log,
+    /// drawn at the same image, never count again for each other.
     counted: CountKept,
 }
 
@@ -4780,10 +4781,10 @@ struct Counted {
     count: usize,
 }
 
-/// The count kept from one read to the next, taken out and put back by a read that holds the log
+/// The counts kept from one read to the next, taken out and put back by a read that holds the log
 /// shared ([`Log::kept_count`]).
 #[derive(Default)]
-struct CountKept(std::cell::Cell<Counted>);
+struct CountKept(std::cell::Cell<[Counted; 2]>);
 
 impl std::fmt::Debug for CountKept {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -4993,8 +4994,10 @@ impl Log {
     /// each image while nothing changes.
     pub(crate) fn kept_count(&self, filter: (u32, u32), searched: &str) -> usize {
         let at = Some((self.version, filter));
-        // Taken out and put back: its words move, nothing is allocated once grown.
-        let mut counted = self.counted.0.take();
+        // One count without words, one with, taken out and put back: its words written again in
+        // place, nothing is allocated once grown.
+        let mut counts = self.counted.0.take();
+        let counted = &mut counts[usize::from(!searched.is_empty())];
         if counted.at != at || counted.searched != searched {
             counted.count = self
                 .lines()
@@ -5005,7 +5008,7 @@ impl Log {
             counted.searched.push_str(searched);
         }
         let count = counted.count;
-        self.counted.0.set(counted);
+        self.counted.0.set(counts);
         count
     }
 
@@ -7180,7 +7183,8 @@ mod tests {
     }
 
     /// The count of the lines a filter keeps is counted once, then read while the log and the
-    /// filter stand; a line written, the log cleared, another filter, count again.
+    /// filter stand, with words searched beside it or not; a line written, the log cleared,
+    /// another filter, count again.
     #[test]
     fn the_count_of_the_lines_a_filter_keeps_is_counted_again_only_once_it_changed() {
         let mut log = Log::new(LOG_ROOM);
@@ -7192,6 +7196,10 @@ mod tests {
         // A line changed behind the log's back is not seen: the count is read, not counted.
         log.lines[0].level = LogLevel::Error;
         assert_eq!(log.kept_count(failures, ""), 1, "read again, not counted");
+        // Counted with words searched (the panel of the log, at the image the status bar counts
+        // without): neither counts again for the other.
+        assert_eq!(log.kept_count(failures, "no such words"), 0);
+        assert_eq!(log.kept_count(failures, ""), 1, "kept beside a search");
         assert_eq!(log.kept_count((0, 0), ""), 2, "another filter counts again");
         log.noted(["e", "3", "f"], (LogLevel::Info, import));
         assert_eq!(
