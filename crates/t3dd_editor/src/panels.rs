@@ -7125,7 +7125,7 @@ mod tests {
                 .history
                 .record(Edit::Shown(EntityHandle::DANGLING, shown));
         }
-        let mut drawn = |bench: &mut FoldBench, panel: PanelId, lines: f32| {
+        let drawn = |bench: &mut FoldBench, panel: PanelId, lines: f32| {
             bench
                 .session
                 .editor
