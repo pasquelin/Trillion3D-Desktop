@@ -186,6 +186,11 @@ impl BuildTimeSettings {
         NonZeroU32::new(self.stop_reads).ok_or_else(|| out_of_bounds(Self::STOP_READS))
     }
 
+    /// How many rounds the stop of a timed build makes at most on Windows, never none.
+    pub fn stop_round_count(&self) -> crate::error::Result<NonZeroU32> {
+        NonZeroU32::new(self.stop_rounds).ok_or_else(|| out_of_bounds(Self::STOP_ROUNDS))
+    }
+
     /// The pause between two tries of a reading of the processes by the stop of a timed build.
     pub fn stop_read_pause(&self) -> Duration {
         Duration::from_millis(u64::from(self.stop_read_pause_ms))
@@ -280,6 +285,16 @@ pub struct BuildTimeSettings {
               origin = "reasoning: bash pauses a second before it tries again a fork the system refused for a moment (EAGAIN), the time for programs to end and give back their places; a stop that already passed its limit waits that once more at most twice",
               sources = "project", writer = author)]
     pub stop_read_pause_ms: u32,
+
+    /// How many rounds the stop of a timed build makes at most on Windows, which cannot freeze a
+    /// process: each round reads the processes and ends what descends from the build that was
+    /// not ended yet, until a reading shows nothing new. Never 0, which would end nothing. Read
+    /// by the tool alone, never by a bench nor a series.
+    #[reflect(range(STOP_ROUNDS_LEAST..=u32::MAX), unit = "count(rounds)")]
+    #[setting(default = 5, machine = none,
+              origin = "reasoning: a build starts at most four generations of processes below Cargo (a build script or the compiler, the driver of the linker, the linker); a round ends at least the generation started since the reading before, so four rounds end the deepest tree, and a fifth sees nothing new",
+              sources = "project", writer = author)]
+    pub stop_rounds: u32,
 }
 
 /// The rule of the load the other programs may take while a bench or a series runs: one core
@@ -665,6 +680,10 @@ pub const END_LOOK_LEAST: u32 = 1;
 /// Setting bound (dev.bench.end_mark_wait_ms): the least wait for the mark of the end of a
 /// bench, a millisecond: a wait of nothing would give the mark up before it is read.
 pub const END_MARK_WAIT_LEAST: u32 = 1;
+
+/// Setting bound (dev.build_time.stop_rounds): the fewest rounds of the stop of a timed build on
+/// Windows, one: no round would end nothing, the build included.
+pub const STOP_ROUNDS_LEAST: u32 = 1;
 
 /// Setting bound (dev.build_time.stop_reads): the fewest tries of a reading of the processes by the
 /// stop of a timed build, one: no try would read nothing.
@@ -1056,12 +1075,17 @@ mod tests {
             trials: 0,
             log_read_chunk_bytes: 0,
             stop_reads: 0,
+            stop_rounds: 0,
             ..super::BuildTimeSettings::default()
         };
         for refused in [
             settings.timed_builds().err().map(|error| error.to_string()),
             settings.log_chunk().err().map(|error| error.to_string()),
             settings.stop_tries().err().map(|error| error.to_string()),
+            settings
+                .stop_round_count()
+                .err()
+                .map(|error| error.to_string()),
         ] {
             assert!(
                 refused
@@ -1075,6 +1099,7 @@ mod tests {
             defaults.timed_builds().is_ok()
                 && defaults.log_chunk().is_ok()
                 && defaults.stop_tries().is_ok()
+                && defaults.stop_round_count().is_ok()
         );
     }
 
@@ -1138,9 +1163,10 @@ mod tests {
                 build_time.log_read_chunk_bytes,
                 build_time.trial_timeout_seconds,
                 build_time.stop_reads,
-                build_time.stop_read_pause_ms
+                build_time.stop_read_pause_ms,
+                build_time.stop_rounds
             ),
-            (5, 20, 8_192, 0, 3, 1_000)
+            (5, 20, 8_192, 0, 3, 1_000, 5)
         );
         let graph: CrateGraphSettings = resolved.set();
         assert_eq!(

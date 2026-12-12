@@ -126,6 +126,7 @@ format = "t3dd.settings.v1"
 | `dev.build_time.trial_timeout_seconds` | the longest time of a timed build, `0` for none | `0` | `0` to `4294967295` | project, session |
 | `dev.build_time.stop_reads` | how many times the stop of a timed build past its longest time (`dev.build_time.trial_timeout_seconds`) tries each reading of the list of the processes before it gives that reading up, a pause of `dev.build_time.stop_read_pause_ms` between two tries: a reading that fails is tried again; when every try fails, the processes the freeze reached are ended as they are, their numbers held. Never `0`, which would read nothing. Read by the tool alone | `3` | `1` to `4294967295` | project |
 | `dev.build_time.stop_read_pause_ms` | the pause, in milliseconds, between two tries of a reading of the processes by the stop of a timed build (`dev.build_time.stop_reads`): the time for a refusal of the system to pass. `0`: tried again at once. Read by the tool alone | `1000` | `0` to `4294967295` | project |
+| `dev.build_time.stop_rounds` | how many rounds the stop of a timed build makes at most on Windows, which cannot freeze a process: each round reads the processes and ends what descends from the build that was not ended yet, until a reading shows nothing new. Never `0`, which would end nothing. Read by the tool alone | `5` | `1` to `4294967295` | project |
 | `dev.build_time.trials` | the timed builds of a measure | `5` | `1` to `4294967295` | project, session |
 | `dev.build_time.failed_log_lines` | the lines of its log the error of a failed build shows | `20` | `0` to `4294967295` | project |
 | `dev.build_time.log_read_chunk_bytes` | the pieces in which the end of a log is read: a cost, never a result | `8192` | `1` to `4294967295` | project |
@@ -611,11 +612,13 @@ else once two readings in a row show it with the same start time; the reading ma
 the end confirms the frozen ones. A process whose number now shows another start time (the
 system gave the number to another program) gets no signal. A reading that fails is tried again,
 up to `dev.build_time.stop_reads` times, after a pause of `dev.build_time.stop_read_pause_ms`. The
-build itself gets no signal once the tool waited for it, nor its end when the list shows its
-number with another start time. On Windows, which cannot freeze a process, the tree is ended by
-`taskkill` in rounds: each round reads the list again and ends what appeared since, each link of
-a child to its parent checked by their creation times, until no new process shows, at most
-`dev.build_time.stop_reads` rounds.
+tool waits for the end of the build without taking it back, and takes it back only once the
+stop is over: the number of the build stays its own during the whole stop. A `kill` that could
+not be launched is launched again in the same way. On Windows, which cannot freeze a process,
+the tree is ended by `taskkill` in rounds: each round reads the list again and ends what
+appeared since, a child taken as such only when created after its parent (and, for a parent
+already ended, no later than its end), until no new process shows, at most
+`dev.build_time.stop_rounds` rounds.
 
 To publish a result, take it from its folder and commit it under `bench/resultats/P1/`.
 

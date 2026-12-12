@@ -273,6 +273,7 @@ impl MeasureArgs {
             log_read_chunk_bytes,
             stop_reads: settings.stop_tries()?,
             stop_read_pause: settings.stop_read_pause(),
+            stop_rounds: settings.stop_round_count()?,
         })
     }
 }

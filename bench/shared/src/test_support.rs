@@ -61,6 +61,14 @@ pub fn process_list(listing: &str) -> Result<ProcessList, String> {
     ProcessList::from_listing(listing)
 }
 
+/// The processes `listing` holds, written as PowerShell lists them for the stop of a tree on
+/// Windows (on each line the number, the parent, and the time of creation, a number), read as
+/// the stop reads them there: what a test of the rounds of that stop reads instead of the
+/// machine.
+pub fn windows_process_list(listing: &str) -> Result<ProcessList, String> {
+    crate::windows_lineage(listing).map(|members| ProcessList { members })
+}
+
 /// The texts `list`, owned: what a test gives where a bench takes its words or its settings.
 pub fn owned(list: &[&str]) -> Vec<String> {
     list.iter().map(|text| (*text).to_owned()).collect()

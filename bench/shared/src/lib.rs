@@ -2318,6 +2318,16 @@ pub struct ProcessStart {
     started: String,
 }
 
+/// A process the stop of a tree ended: its number and start, and an instant at or after its end,
+/// in the units of the starts of the listing of Windows (100 ns since 1601, in UTC).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndedProcess {
+    /// The process, as the reading that showed it gave it.
+    pub start: ProcessStart,
+    /// An instant at or after its end: taken once its end was sent.
+    pub ended_by: u64,
+}
+
 /// The processes of the machine at one reading, each with its parent and its start: what the
 /// stop of a command and of what it started reads (`docs/design/workspace.md`, amendment 43). A
 /// signal goes only to a process listed by a reading made just before it with the start it had
@@ -2416,32 +2426,54 @@ impl ProcessList {
 
     /// The processes descending, at any depth, from the process `held` or from one of `ended`,
     /// each with its start, `held` and `ended` left out: what is left of a tree once its
-    /// processes `ended` were ended. `held` is a process whose number no other process can take
-    /// (one the caller holds open). A process of `ended` that this reading lists under its number
-    /// with another start was replaced by another process given that number: it is no parent of
-    /// the tree, nor are the children of that other process.
-    pub fn descendants_of(
-        &self,
-        held: u32,
-        ended: &BTreeSet<ProcessStart>,
-    ) -> BTreeSet<ProcessStart> {
-        let mut parents = BTreeSet::from([held]);
-        parents.extend(
-            ended
-                .iter()
-                .filter(|p| {
-                    self.members
-                        .iter()
-                        .all(|now| now.start.pid != p.pid || now.start == **p)
-                })
-                .map(|p| p.pid),
-        );
-        let tree = descendants(&self.members, parents);
+    /// processes `ended` were ended, on Windows, whose starts are times of creation, numbers.
+    /// `held` is a process whose number no other process can take (one the caller holds open):
+    /// a child of it is of the tree. A child of a process of `ended` is of the tree only when it
+    /// was created after it, and, unless this reading still lists that process with its start,
+    /// no later than its `ended_by`: a process given the number of a parent once that parent
+    /// ended was created after it ended, and so were its children. A child of a descendant found
+    /// in this reading is of the tree, the link of two listed processes being checked by the
+    /// reading itself. A start that is not a number links nothing.
+    pub fn descendants_of(&self, held: u32, ended: &[EndedProcess]) -> BTreeSet<ProcessStart> {
+        let created = |start: &ProcessStart| start.started.parse::<u64>().ok();
+        let child_of_ended = |child: &ProcessStart, parent: u32| {
+            ended.iter().any(|gone| {
+                let still_listed = self.members.iter().any(|now| now.start == gone.start);
+                gone.start.pid == parent
+                    && match (created(&gone.start), created(child)) {
+                        (Some(parent_at), Some(child_at)) => {
+                            parent_at < child_at && (still_listed || child_at <= gone.ended_by)
+                        }
+                        _ => false,
+                    }
+            })
+        };
+        let mut found: BTreeSet<u32> = BTreeSet::new();
+        loop {
+            let before = found.len();
+            for process in &self.members {
+                let pid = process.start.pid;
+                if pid == held
+                    || pid == process.ppid
+                    || found.contains(&pid)
+                    || ended.iter().any(|gone| gone.start == process.start)
+                {
+                    continue;
+                }
+                if process.ppid == held
+                    || found.contains(&process.ppid)
+                    || child_of_ended(&process.start, process.ppid)
+                {
+                    found.insert(pid);
+                }
+            }
+            if found.len() == before {
+                break;
+            }
+        }
         self.members
             .iter()
-            .filter(|p| {
-                tree.contains(&p.start.pid) && p.start.pid != held && !ended.contains(&p.start)
-            })
+            .filter(|p| found.contains(&p.start.pid))
             .map(|p| p.start.clone())
             .collect()
     }
@@ -2597,7 +2629,7 @@ const WINDOWS_LISTING: &str = "Get-CimInstance Win32_Process | ForEach-Object { 
 
 /// Fixed (standard): the mark of the order of the bytes that may open a text of Unicode, which
 /// Windows PowerShell writes at the head of an output in UTF-8.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, all(feature = "test-support", debug_assertions)))]
 const BYTE_ORDER_MARK: char = '\u{feff}';
 
 /// The processes of `listing`, the text of `WINDOWS_LISTING`. Windows gives no other parent to
@@ -2606,7 +2638,7 @@ const BYTE_ORDER_MARK: char = '\u{feff}';
 /// read as having no parent (the rule the documentation of `Win32_Process` gives for
 /// `ParentProcessId`): the rule that confirms a link on Windows, applied only when both times are
 /// known (0 is a time the system did not give).
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, all(feature = "test-support", debug_assertions)))]
 fn windows_lineage(listing: &str) -> Result<Vec<Lineage>, String> {
     // PowerShell may open its output with a mark of the order of the bytes.
     let read: Vec<(u32, u32, u64)> =
