@@ -960,7 +960,9 @@ mod shell_tests {
     use super::*;
     use crate::error::Answer;
     use crate::settings::{MachineGiven, PROJECT_FILE, Session, machine_values, resolve};
-    use crate::test_support::{TemporaryDirectory, executable_script};
+    use crate::test_support::{
+        StopsWhenDropped, TemporaryDirectory, executable_script, process_exists,
+    };
 
     /// Where the fake Cargo writes what it receives.
     const RECORD: &str = "received.txt";
@@ -1135,48 +1137,43 @@ mod shell_tests {
         Ok(())
     }
 
+    /// Fixed (structure): how long the program the bench of the test leaves running sleeps, far
+    /// longer than any run, loaded machine or not: still running when the run answers, it proves
+    /// the run did not wait for the end of its stream. Stopped by the test when it ends.
+    const LEFT_RUNNING_SECONDS: u32 = 600;
+
     /// A program the bench leaves running, which holds its error stream, does not hold the run:
     /// the end of the bench decides, and the run answers once it read for its delay after it.
+    ///
+    /// Proved by a condition, not by a duration on the wall clock: the program still runs when
+    /// the run answers, so the run did not wait for the end of the stream it holds. A bound on
+    /// the time of the run also counted the start of each process, which a loaded machine
+    /// stretches (M. Fowler, « Eradicating Non-Determinism in Tests »,
+    /// martinfowler.com/articles/nonDeterminism.html: never a bare duration for what a
+    /// condition tells).
     #[test]
     fn a_program_the_bench_leaves_running_does_not_hold_the_run() -> Result<()> {
-        /// Stops, when the test ends, however it ends, the program the bench left running, by
-        /// the number it wrote: nothing is left behind.
-        struct LeftRunning(PathBuf);
-        impl Drop for LeftRunning {
-            fn drop(&mut self) {
-                // A program already ended, or a number not written, is nothing to stop.
-                if let Ok(number) = fs::read_to_string(&self.0) {
-                    let _stopped = Command::new("kill")
-                        .arg(number.trim())
-                        .stderr(Stdio::null())
-                        .status();
-                }
-            }
-        }
         let root = repository()?;
         let tools = TemporaryDirectory::create("bench-run-tools")?;
         let number = tools.path().join("left-running.pid");
-        let _left_running = LeftRunning(number.clone());
-        // Far longer than the run takes: it would hold a run that waited for the end of its
-        // stream.
-        let left_running = 30;
+        // Nothing is left behind, however the test ends.
+        let _left_running = StopsWhenDropped(vec![number.clone()]);
         let cargo = fake_cargo(
             &tools,
             "cargo",
             &["tiny: measured"],
             &format!(
-                "sleep {left_running} &\necho $! > '{}'\nexit 0",
+                "sleep {LEFT_RUNNING_SECONDS} &\necho $! > '{}'\nexit 0",
                 number.display()
             ),
         )?;
         let asked = asked(&root, &MachineGiven::default(), true)?;
-        let started = std::time::Instant::now();
         let (ran, events) = run_with(&asked, &root, &tools, &cargo);
         ran?;
+        let left = fs::read_to_string(&number).map_err(Error::io("read", &number))?;
         assert!(
-            started.elapsed() < Duration::from_secs(left_running / 2),
-            "{:?}",
-            started.elapsed()
+            process_exists(left.trim()),
+            "the run waited for the end of the program its bench left running"
         );
         assert_eq!(events.last(), Some(&RunEvent::Ended(Ending::Exited(0))));
         Ok(())

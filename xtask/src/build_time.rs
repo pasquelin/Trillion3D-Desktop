@@ -1690,38 +1690,81 @@ mod tests {
         Ok(options)
     }
 
+    /// Fixed (structure): how long the build script of the fixture sleeps once the trial runs
+    /// it, far past the longest time of the trial: a measure that waited for it would wait this.
+    #[cfg(unix)]
+    const SLEEPER_SECONDS: u64 = 120;
+
+    /// Fixed (structure): the longest a test waits for the build script stopped with its trial
+    /// to be gone: only the bound of a defect. Past the sleep of the script, so that a script
+    /// left running is seen either still running or awake, never missed.
+    #[cfg(unix)]
+    const SLEEPER_END_WAIT: std::time::Duration =
+        std::time::Duration::from_secs(SLEEPER_SECONDS + SLEEPER_SECONDS / 2);
+
+    /// A trial past its longest time is stopped, gives no figure, and the measure does not
+    /// wait for what it started: the build script it left sleeping is gone and never woke.
+    ///
+    /// Proved by what the stopped build script left, not by a duration on the wall clock: a
+    /// bound on the time of the whole measure also counts the priming build and the start of
+    /// every process, which a loaded machine stretches (75.8 s against a bound of 60 s, at a
+    /// load near 130). The script writes its number when it starts sleeping, and a mark when it
+    /// wakes; the test waits for the process to be gone, a condition rather than a duration
+    /// (the polling of a condition with a high bound rather than a bare sleep: M. Fowler,
+    /// « Eradicating Non-Determinism in Tests », martinfowler.com/articles/nonDeterminism.html;
+    /// the same as `await().atMost(…).until(…)` of Awaitility, github.com/awaitility/awaitility).
+    /// An injected clock does not apply: the limit is a real timer on a real process tree.
+    ///
+    /// On a machine loaded enough that the trial is stopped before the script starts, there is
+    /// nothing it could have waited for: the stop and its error are still proved, and the stop
+    /// of every process a build started is proved by the test of the builder.
     #[cfg(unix)]
     #[test]
     fn a_trial_past_its_longest_time_is_stopped_and_gives_no_figure() -> Result<()> {
         let directory = fixture("timeout")?;
         // The build script of `base` returns at once the first time it runs, for the priming
-        // build, then sleeps far past the limit: the cold trial runs it again.
+        // build, then, run again by the cold trial, says its number and sleeps far past the
+        // limit; it marks that it woke, which a stopped script never does.
         let marker = directory.path().join("base-built-once");
+        let sleeping = directory.path().join("base-sleeping");
+        let woke = directory.path().join("base-woke");
+        let _sleeper = test_support::StopsWhenDropped(vec![sleeping.clone()]);
         directory.write(
             "crates/base/build.rs",
             &format!(
                 "fn main() {{\n    let marker = std::path::Path::new({marker:?});\n    \
                  if marker.exists() {{\n        \
-                 std::thread::sleep(std::time::Duration::from_secs(120));\n    }} else {{\n        \
-                 let _ = std::fs::write(marker, \"\");\n    }}\n}}\n"
+                 let part = std::path::Path::new({part:?});\n        \
+                 let _ = std::fs::write(part, std::process::id().to_string());\n        \
+                 let _ = std::fs::rename(part, {sleeping:?});\n        \
+                 std::thread::sleep(std::time::Duration::from_secs({SLEEPER_SECONDS}));\n        \
+                 let _ = std::fs::write({woke:?}, \"\");\n    }} else {{\n        \
+                 let _ = std::fs::write(marker, \"\");\n    }}\n}}\n",
+                part = sleeping.with_extension("part"),
             ),
         )?;
         test_support::commit(&directory)?;
         let mut options = options(Measure::Cold)?;
         options.trial_timeout = NonZeroU64::new(1);
-        let started = std::time::Instant::now();
         match measure(&directory, &options) {
             Err(Error::TrialTimedOut { build, seconds }) => {
                 assert_eq!((build.as_str(), seconds), ("trial 1", 1));
             }
             other => panic!("expected a trial stopped, got {other:?}"),
         }
-        // Stopped, with what it started: the measure did not wait for the build script.
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(60),
-            "{:?}",
-            started.elapsed()
-        );
+        // Stopped, with what it started: the build script, if the trial reached it, is gone
+        // without having woken.
+        if let Ok(number) = std::fs::read_to_string(&sleeping) {
+            let number = number.trim();
+            assert!(
+                test_support::waits_for_end(number, SLEEPER_END_WAIT),
+                "the build script stopped with its trial ({number}) still runs"
+            );
+            assert!(
+                !woke.exists(),
+                "the build script stopped with its trial woke"
+            );
+        }
         Ok(())
     }
 

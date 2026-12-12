@@ -1,5 +1,6 @@
 //! What the tests of several modules share: a directory that lasts one test, git run in
-//! it, the manifest of a small package, and the tables of the manual of the tooling.
+//! it, the manifest of a small package, the tables of the manual of the tooling, and the wait
+//! for a process to end.
 
 use std::env;
 use std::fs;
@@ -129,6 +130,63 @@ pub fn executable_script(folder: &TemporaryDirectory, name: &str, body: &str) ->
         });
     }
     Ok(script)
+}
+
+/// Fixed (structure): how long a test waits between two looks at a process it waits for. Short, so
+/// that a wait ends soon after its condition holds; the wait is bounded by its own longest time.
+#[cfg(unix)]
+const PROCESS_LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Whether the process numbered `pid` exists, as `kill -0` sees it: a process ended but not yet
+/// collected by its parent still exists.
+#[cfg(unix)]
+pub fn process_exists(pid: &str) -> bool {
+    process::Command::new("kill")
+        .args(["-0", "--", pid])
+        .stdout(process::Stdio::null())
+        .stderr(process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Waits until the process numbered `pid` no longer exists, looking again and again, at most
+/// `longest`: whether it ended.
+///
+/// A wait for a condition, not for a duration: it returns as soon as the process is gone, so
+/// that a test proves what it waits for without depending on how fast a loaded machine is, and
+/// `longest` is only the bound of a defect, set far above any wait a passing test makes.
+#[cfg(unix)]
+pub fn waits_for_end(pid: &str, longest: std::time::Duration) -> bool {
+    let started = std::time::Instant::now();
+    while process_exists(pid) {
+        if started.elapsed() >= longest {
+            return false;
+        }
+        std::thread::sleep(PROCESS_LOOK_EVERY);
+    }
+    true
+}
+
+/// Stops, when it is dropped, however the test ends, the process whose number one of `files`
+/// holds, the first that can be read: what a test started and a defect left running does not
+/// outlive it. A process already ended, or a number never written, is nothing to stop.
+#[cfg(unix)]
+pub struct StopsWhenDropped(pub Vec<PathBuf>);
+
+#[cfg(unix)]
+impl Drop for StopsWhenDropped {
+    fn drop(&mut self) {
+        if let Some(number) = self.0.iter().find_map(|file| fs::read_to_string(file).ok()) {
+            let number = number.trim();
+            if !number.is_empty() {
+                let _stopped = process::Command::new("kill")
+                    .args(["-KILL", "--", number])
+                    .stdout(process::Stdio::null())
+                    .stderr(process::Stdio::null())
+                    .status();
+            }
+        }
+    }
 }
 
 /// The surroundings of a test: no variable set but those `is_set` names, the Cargo `cargo`, and
