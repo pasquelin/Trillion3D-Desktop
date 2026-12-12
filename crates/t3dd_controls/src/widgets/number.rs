@@ -717,8 +717,7 @@ fn box_step((key, shift): (Key, bool), spec: &NumberSpec, look: &Look, value: f6
 /// The room of the text of the field framed at `rect`: inside its padding and the band of its axis,
 /// short of the room its unit keeps at its end.
 fn inner(rect: Rect, spec: &NumberSpec, (text, look): (&Text, &Look)) -> Rect {
-    let room = padded(rect, spec, look);
-    unit_split(text, look.value_style, room, spec.unit).0
+    unit_split(text, look.value_style, padded(rect, spec, look), spec.unit).0
 }
 
 /// Inside the padding and the band of the axis of the field framed at `rect`: where its value and

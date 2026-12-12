@@ -100,15 +100,11 @@ impl SettingLine {
         let first = inner.y + head + look.gap;
         let across = inner.w.min(look.legend_width);
         // No sentence, no height: an empty part where the sentence would start.
-        let help = if words.help.is_empty() {
-            Rect::new(inner.x, first, across, 0)
+        let (help, mut bottom) = if words.help.is_empty() {
+            (Rect::new(inner.x, first, across, 0), inner.y + head)
         } else {
-            Rect::new(inner.x, first, across, text.line_height(look.caption.1))
-        };
-        let mut bottom = if words.help.is_empty() {
-            inner.y + head
-        } else {
-            help.bottom()
+            let help = Rect::new(inner.x, first, across, text.line_height(look.caption.1));
+            (help, help.bottom())
         };
         let technical = if words.technical.is_empty() {
             Rect::new(inner.x, bottom, across, 0)

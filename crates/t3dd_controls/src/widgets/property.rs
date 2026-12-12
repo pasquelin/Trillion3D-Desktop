@@ -480,25 +480,27 @@ pub struct ActionLine {
 impl ActionLine {
     /// The words and the button of the line at `row` saying `line`: the room of its words (from
     /// the top of the row, as high as they run), the button at its end (empty at the end of the
-    /// row when it has none). For laying only: it measures the words, wrapped; drawing and events
-    /// never call it.
+    /// row when it has none). For laying only: it measures the words, wrapped; the line's own
+    /// drawing and events never call it.
     pub fn parts(text: &Text, look: &Look, row: Rect, line: &ActionWords<'_>) -> (Rect, Rect) {
-        let (button, end) = Self::button_at(text, look, row, line.action);
-        let width = (end - row.x).max(0);
+        let (button, width) = Self::button_at(text, look, row, line.action);
         let height = Self::words_height(text, look, width, line);
         (Rect::new(row.x, row.y, width, height), button)
     }
 
     /// The button of `action` at the end of `row`, as wide as its words (empty at the end of the
-    /// row when there is none), and where the words of the line end before it: no word of the
-    /// line measured, only the words of the button, as the button draws them.
+    /// row when there is none), and the width of the words of the line, from the start of `row` to
+    /// a gap before it (never less than nothing): no word of the line measured, only the words of
+    /// the button, as the button draws them.
     fn button_at(text: &Text, look: &Look, row: Rect, action: &str) -> (Rect, i64) {
-        if action.is_empty() {
-            return (Rect::new(row.right(), row.y, 0, 0), row.right());
-        }
-        let width = super::Button::width(text, look, action).min(row.w);
-        let button = Rect::new(row.right() - width, row.y, width, look.control);
-        (button, button.x - look.gap)
+        let (button, end) = if action.is_empty() {
+            (Rect::new(row.right(), row.y, 0, 0), row.right())
+        } else {
+            let width = super::Button::width(text, look, action).min(row.w);
+            let button = Rect::new(row.right() - width, row.y, width, look.control);
+            (button, button.x - look.gap)
+        };
+        (button, (end - row.x).max(0))
     }
 
     /// The height of the line `width` pixels wide saying `line`: a control, or its words when they
@@ -546,8 +548,7 @@ impl ActionLine {
         row: Rect,
         line: &ActionWords<'_>,
     ) {
-        let (button, end) = Self::button_at(text, look, row, line.action);
-        let width = (end - row.x).max(0);
+        let (button, width) = Self::button_at(text, look, row, line.action);
         let style = look.menu_style;
         let top = text.centred(style, row.y, look.control);
         if line.wrap {
