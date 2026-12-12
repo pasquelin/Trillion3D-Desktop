@@ -14,7 +14,8 @@ use t3dd_base::{FrameIndex, NanoDuration, RawHandle};
 use t3dd_collections::{BoundedQueue, NameId};
 
 use crate::backend::surface::{
-    FinalPath, PresentMode, SurfaceColorSpace, SurfaceCounters, SurfaceDesc, TargetSort, WindowKind,
+    FinalPath, PresentMode, PresentModes, SurfaceColorSpace, SurfaceCounters, SurfaceDesc,
+    TargetSort, WindowKind,
 };
 use crate::memory::kinds::TextureFormat;
 use crate::model::error::GpuError;
@@ -186,8 +187,8 @@ pub(crate) struct RecordShape {
     pub(crate) cases: u32,
     /// The images in service.
     pub(crate) images: u32,
-    /// The mask of the modes announced, a bit per rank of `PresentMode::ALL`.
-    pub(crate) modes: u8,
+    /// The modes announced.
+    pub(crate) modes: PresentModes,
     /// The mode in service.
     pub(crate) mode: PresentMode,
 }
@@ -222,7 +223,7 @@ pub(crate) struct SurfaceSnapshot {
     /// The images in service.
     pub(crate) images: u32,
     /// The modes announced.
-    pub(crate) modes: u8,
+    pub(crate) modes: PresentModes,
     /// The mode in service.
     pub(crate) mode: PresentMode,
     /// The bound of the last acquisition.
@@ -494,7 +495,7 @@ fn write_shape(record: &SurfaceRecord, shape: &RecordShape) {
     record.path.store(shape.path as u8, Ordering::Relaxed);
     record.cases.store(shape.cases, Ordering::Relaxed);
     record.images.store(shape.images, Ordering::Relaxed);
-    record.modes.store(shape.modes, Ordering::Relaxed);
+    record.modes.store(shape.modes.bits(), Ordering::Relaxed);
     record.mode.store(shape.mode as u8, Ordering::Relaxed);
 }
 
@@ -539,7 +540,7 @@ fn snapshot_of(rank: u32, record: &SurfaceRecord) -> Option<SurfaceSnapshot> {
         path: FinalPath::ALL.get(byte(&record.path)).copied()?,
         cases: record.cases.load(Ordering::Relaxed),
         images: record.images.load(Ordering::Relaxed),
-        modes: record.modes.load(Ordering::Relaxed),
+        modes: PresentModes::of_bits(record.modes.load(Ordering::Relaxed)),
         mode: PresentMode::ALL.get(byte(&record.mode)).copied()?,
         acquire_bound,
         // A generation is never zero: a word of zero, none yet.

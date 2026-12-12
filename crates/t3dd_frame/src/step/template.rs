@@ -1356,8 +1356,9 @@ fn place_commands(world: &mut World, commands: Option<BoundaryCommands>) {
 mod tests {
     use core::num::NonZeroU32;
 
-    use t3dd_base::{ModuleName, NameKey};
+    use t3dd_base::ModuleName;
     use t3dd_ecs::{AuthorityCheck, DeferredWriter, system};
+    use t3dd_settings::test_support::name_key;
     use t3dd_tasks::OrderConstraint;
 
     use super::{StepSystem, StepTarget, StepTemplate};
@@ -1412,14 +1413,14 @@ mod tests {
         declare_test_family(
             &mut families,
             ModuleName("frame_test"),
-            NameKey::new("frame_test_passes")?,
+            name_key("frame_test_passes"),
             FamilyCadence::SubSteps(passes),
             None,
         )?;
         declare_test_family(
             &mut families,
             ModuleName("frame_test"),
-            NameKey::new("frame_test_once")?,
+            name_key("frame_test_once"),
             FamilyCadence::EveryStep,
             None,
         )?;

@@ -707,7 +707,7 @@ impl ModuleHost {
                 .capabilities()
                 .iter()
                 .fold(Capabilities::NONE, |set, name| {
-                    set.union(capability_named(name))
+                    set.with(capability_named(name))
                 });
             commands.set_module_capabilities(name, gives);
         }
@@ -815,9 +815,9 @@ impl ModuleHost {
             let given = self
                 .given_capabilities()
                 .fold(Capabilities::NONE, |set, name| {
-                    set.union(capability_named(name))
+                    set.with(capability_named(name))
                 });
-            commands.set_capabilities(commands.host().capabilities.union(given));
+            commands.set_capabilities(commands.host().capabilities.with(given));
         }
     }
 
@@ -1159,30 +1159,19 @@ fn name_empty() -> EngineError {
     )
 }
 
-/// Fixed (structure): each capability of a host alone, in the order of `Capabilities::NAMES`.
-const EACH_CAPABILITY: [Capabilities; Capabilities::NAMES.len()] = [
-    Capabilities::GPU,
-    Capabilities::WINDOW,
-    Capabilities::EDITOR,
-    Capabilities::DOCUMENT_OPEN,
-    Capabilities::AUDIO_DEVICE,
-];
-
-/// The capability named `name`, alone; none for a name no host has, which the launch refuses
-/// (`check_capability`).
+/// The capability named `name`, alone, read in `Capabilities::WORDS`; none for a name no host
+/// has, which the launch refuses (`check_capability`).
 fn capability_named(name: &str) -> Capabilities {
-    Capabilities::NAMES
+    Capabilities::WORDS
         .iter()
-        .position(|known| *known == name)
-        .and_then(|at| EACH_CAPABILITY.get(at))
-        .copied()
-        .unwrap_or(Capabilities::NONE)
+        .find(|(_, word)| *word == name)
+        .map_or(Capabilities::NONE, |&(capability, _)| capability)
 }
 
 /// Refuses a capability `module` declares it gives that is none of the capabilities of a host
-/// (`Capabilities::NAMES`): a name mistyped is refused at the launch, never left unannounced.
+/// (`Capabilities::WORDS`): a name mistyped is refused at the launch, never left unannounced.
 fn check_capability(capability: &str, module: ModuleName) -> Result<(), EngineError> {
-    if Capabilities::NAMES.contains(&capability) {
+    if !capability_named(capability).is_empty() {
         return Ok(());
     }
     Err(EngineError::new(
@@ -1191,7 +1180,7 @@ fn check_capability(capability: &str, module: ModuleName) -> Result<(), EngineEr
             "the module {module} declares it gives the capability {capability}, which no host has; a host has: {names}",
             module = module.0,
             capability = capability,
-            names = Capabilities::NAMES.join(", ");
+            names = Capabilities::WORDS.map(|(_, word)| word).join(", ");
             hint = "name one of the capabilities a host has"
         ),
     ))
@@ -1368,14 +1357,13 @@ mod tests {
     use crate::contract::PresentModule;
     use crate::prepare::PrepareInputs;
 
-    /// Each capability alone is named by its name, at its place among the names: the table
-    /// follows the bits of the capabilities.
+    /// Each capability alone is named by its word.
     #[test]
     fn each_capability_is_named_by_its_name() {
-        for (at, name) in t3dd_command::Capabilities::NAMES.iter().enumerate() {
-            let alone = super::capability_named(name);
-            assert_eq!(alone, super::EACH_CAPABILITY[at]);
-            assert_eq!(alone.names().collect::<Vec<_>>(), [*name]);
+        for (capability, word) in t3dd_command::Capabilities::WORDS {
+            let alone = super::capability_named(word);
+            assert_eq!(alone, capability);
+            assert_eq!(alone.words().collect::<Vec<_>>(), [word]);
         }
         assert!(super::capability_named("gpus").is_empty());
     }

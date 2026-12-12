@@ -620,7 +620,7 @@ mod tests {
             "values": 100, "minute_window": 2, "days": 1, "samples": 1,
             "warmup_rounds": 0, "seed": 1,
         });
-        let read = run(&ParamsReader(&params));
+        let read = run(&ParamsReader::new(&params));
         assert!(read.is_ok(), "{read:?}");
         let read = read.unwrap_or_default();
         let first = &read["formats"][0];

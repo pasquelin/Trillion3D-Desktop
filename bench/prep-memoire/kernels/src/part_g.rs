@@ -20,7 +20,8 @@
 //! beside the writes timed alone.
 
 use crate::Timing;
-use crate::harness::{Histogram, Job, OwnLine, Params, Record, on_threads, own_lines, split};
+use crate::harness::{Histogram, Job, OwnLine, Record, on_threads, own_lines, split};
+use bench_runner::ParamsReader;
 use bench_runner::whole_nanos;
 use crossbeam_queue::ArrayQueue;
 use serde_json::json;
@@ -63,16 +64,16 @@ struct Window {
 }
 
 /// The cases of part G, as one group, and the cost of the clock around one write.
-pub fn cases<'a>(p: &Params, t: &'a Timing) -> Result<Vec<(Record, Job<'a>)>, String> {
+pub fn cases<'a>(p: &ParamsReader, t: &'a Timing) -> Result<Vec<(Record, Job<'a>)>, String> {
     let window = Window {
         duration: p.millis("g_window_ms")?,
         warmup: t.warmup,
-        per_writer: p.size("g_records_per_writer")?.max(1),
-        packet: p.size("g_packet_writes")?.max(1),
-        single_every: p.size("g_single_every")?.max(2),
+        per_writer: p.count("g_records_per_writer")?.max(1),
+        packet: p.count("g_packet_writes")?.max(1),
+        single_every: p.count("g_single_every")?.max(2),
     };
     let mut out: Vec<(Record, Job<'a>)> = Vec::new();
-    for &writers in &p.sizes("g_writers")? {
+    for &writers in &p.counts("g_writers")? {
         for candidate in CANDIDATES {
             let params = json!({ "writers": writers });
             let shared = candidate == "crossbeam-shared-queue";

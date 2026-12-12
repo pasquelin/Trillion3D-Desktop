@@ -49,9 +49,10 @@ use t3dd_math::WorldPosition;
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetDecl;
 use t3dd_settings::SettingValue;
+use t3dd_settings::test_support::name_key;
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, GraphSlot};
 
-use l2_common::settings::{TRIAL_TRACK_SET, TrialSettings, key};
+use l2_common::settings::{TrialSettings, TrialTrack};
 use l2_common::{
     ImageProbe, Lift, MS, Rig, STEP_120, TestStage, graph_of, idle_service, locked, within,
 };
@@ -255,7 +256,7 @@ fn add_view_drawn(
     stage.every_step = every_step;
     stage.rule = rule;
     let stalled = Arc::clone(&stage.stalled);
-    let output = rig.add_stage(key(name), stage);
+    let output = rig.add_stage(name_key(name), stage);
     // The graph went to the conductor, in a slot it holds.
     let Some(graph) = rig.conductor.output_graph(output) else {
         panic!("the view holds its graph");
@@ -872,7 +873,7 @@ fn a_resume_kept_by_a_lot_without_a_step_is_sent_again_after_a_fault() {
         // The sets of the publication and a set of each track, born again in the world.
         let mut sets: Vec<(&'static str, &'static SettingSetDecl)> =
             PUBLISH_SETS.iter().map(|&set| ("frame", set)).collect();
-        sets.push(("trial", &TRIAL_TRACK_SET));
+        sets.push(("trial", TrialTrack::DECL));
         let mut settings = TestSettings::new(&sets);
         settings.born(&mut rig, track, "suite_world");
         settings.write(

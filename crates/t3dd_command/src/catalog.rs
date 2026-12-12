@@ -252,7 +252,7 @@ pub(crate) fn describe(entry: &CatalogEntry<'_>, texts: bool) -> Value {
     );
     map.insert(
         "requires".to_owned(),
-        Value::from(decl.requires.names().collect::<Vec<_>>()),
+        Value::from(decl.requires.words().collect::<Vec<_>>()),
     );
     map.insert(
         "errors".to_owned(),

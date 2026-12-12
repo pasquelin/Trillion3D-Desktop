@@ -3,8 +3,9 @@
 
 use crate::Timing;
 use crate::global;
-use crate::harness::{Job, Params, Record, on_threads, sample, split, warm};
+use crate::harness::{Job, Record, on_threads, sample, split, warm};
 use crate::platform;
+use bench_runner::ParamsReader;
 use serde_json::json;
 use std::hint::black_box;
 use std::time::Instant;
@@ -57,9 +58,9 @@ pub fn clock_cases<'a>(timing: &'a Timing) -> Vec<(Record, Job<'a>)> {
 /// `quanta`, then `calls` calls of each clock split over `threads` threads, each thread
 /// counting the readings below its previous one. Run alone in its process, before any other
 /// thread was ever made (the command gives it a launch of its own).
-pub fn monotony(p: &Params) -> Result<Vec<Record>, String> {
+pub fn monotony(p: &ParamsReader) -> Result<Vec<Record>, String> {
     let calls = p.whole("d1_monotony_calls")?;
-    let threads = p.size("d1_monotony_threads")?.max(1);
+    let threads = p.count("d1_monotony_threads")?.max(1);
     let per_thread = calls / threads as u64;
     let made = per_thread * threads as u64;
     let threads_before = platform::threads();
@@ -119,12 +120,12 @@ pub fn monotony(p: &Params) -> Result<Vec<Record>, String> {
 /// D2: one reading of the pressure level by `sysctl` (`Ctl::new` once, then `value`), in µs per
 /// reading; in a counting build, the global allocations per reading.
 pub fn pressure<'a>(
-    p: &Params,
+    p: &ParamsReader,
     timing: &'a Timing,
     counting: bool,
 ) -> Result<Vec<(Record, Job<'a>)>, String> {
     let name = p.text("d2_sysctl_name")?.to_owned();
-    let reads = p.size("d2_count_reads")?.max(1);
+    let reads = p.count("d2_count_reads")?.max(1);
     let job: Job<'a> = Box::new(move |record, round| {
         let (ctl, value) = platform::open_sysctl(&name)?;
         if round == 0 {
@@ -178,14 +179,11 @@ pub fn pressure<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
     use std::time::Duration;
 
     /// D2's one case, for the control `name`, run once.
     fn run_d2(name: &str) -> Result<Record, String> {
-        let Value::Object(map) = json!({ "d2_sysctl_name": name, "d2_count_reads": 4 }) else {
-            return Err("not an object".into());
-        };
+        let params = json!({ "d2_sysctl_name": name, "d2_count_reads": 4 });
         let timing = Timing {
             samples: 1,
             rounds: 1,
@@ -193,7 +191,7 @@ mod tests {
             warmup: Duration::from_millis(1),
             clock_step_ns: 41.0,
         };
-        let mut cases = pressure(&Params::new(map), &timing, false)?;
+        let mut cases = pressure(&ParamsReader::new(&params), &timing, false)?;
         let (mut record, mut job) = cases.pop().ok_or("no case")?;
         job(&mut record, 0)?;
         Ok(record)

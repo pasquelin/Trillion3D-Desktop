@@ -1,6 +1,6 @@
 //! Foundation types: handles, ids, time, errors, module names and hosts, the units every
-//! crate counts in, the one reading of a numeric build setting, and the one reading of the
-//! text of a caught panic.
+//! crate counts in, the one reading of a numeric build setting, the one reading of the
+//! text of a caught panic, and the one writing of a set of flags (`define_flags!`).
 //!
 //! Work package P1. Design: `docs/design/core.md` (§3.3, §3.12, §3.13, §3.16, §4;
 //! amendments 2 and 3, §15).
@@ -22,6 +22,7 @@ mod build_setting;
 mod error;
 mod extension;
 mod field_path;
+mod flags;
 mod handle;
 mod id;
 mod label;

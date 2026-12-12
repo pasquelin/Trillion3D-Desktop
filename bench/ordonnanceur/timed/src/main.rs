@@ -22,8 +22,8 @@ mod pump;
 mod retake;
 mod steal;
 
-use bench_runner::{ParamsReader, build_description};
-use serde_json::{Value, json};
+use bench_runner::ParamsReader;
+use serde_json::Value;
 use std::process::ExitCode;
 
 /// The part `part` played with `params`.
@@ -38,37 +38,15 @@ fn play(part: &str, params: &ParamsReader) -> Result<Value, String> {
     }
 }
 
-fn run() -> Result<(), String> {
-    let given = bench_runner::timed_arguments(std::env::args(), &["--params"])?;
-    if given.iter().any(|(k, _)| k == "--describe") {
-        // The profile of a shipped game unwinds: its cleanup pads are what the measure looks at,
-        // and the command checks the panic strategy described.
-        println!("{}", build_description());
-        return Ok(());
-    }
-    let text = given
-        .iter()
-        .find(|(k, _)| k == "--params")
-        .map(|(_, v)| v.as_str())
-        .ok_or("--params is required")?;
-    let params: Value = serde_json::from_str(text).map_err(|e| format!("--params: {e}"))?;
-    let reader = ParamsReader(&params);
-    let result = play(&reader.text("program_part")?, &reader)?;
-    println!(
-        "{}",
-        json!({ "compiled": build_description(), "params": params, "result": result })
-    );
-    Ok(())
-}
-
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("ordonnanceur-timed: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    // The profile of a shipped game unwinds: its cleanup pads are what the measure looks at, and
+    // the command checks the panic strategy described.
+    bench_runner::program_exit(
+        "ordonnanceur-timed",
+        bench_runner::printed_launch(&["--params"], &|_, reader| {
+            play(reader.text("program_part")?, reader)
+        }),
+    )
 }
 
 /// The tests that play a path take turns: the counters of the tasks are one for the process, and
@@ -84,10 +62,11 @@ pub fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn an_unknown_part_is_refused() {
         let params = json!({});
-        assert!(play("tir", &ParamsReader(&params)).is_err());
+        assert!(play("tir", &ParamsReader::new(&params)).is_err());
     }
 }
