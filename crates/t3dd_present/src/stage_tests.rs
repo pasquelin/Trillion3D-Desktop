@@ -202,6 +202,8 @@ struct Bench {
     commands_applied: u32,
     /// The person who calls the commands of a test, at a terminal of the machine.
     person: t3dd_command::CallSource,
+    /// The answers to other calls met while looking for one.
+    answers: t3dd_command::test_support::KeptAnswers,
     /// The settings of the module `present`, which a test writes as the session does.
     settings: SettingsService,
     // Last: the threads attached and the graphs go before it.
@@ -349,6 +351,7 @@ impl Bench {
             lot,
             commands_applied: 0,
             person: t3dd_command::test_support::local_person(false),
+            answers: t3dd_command::test_support::KeptAnswers::default(),
             settings: present_settings(),
             scheduler,
         };
@@ -611,11 +614,7 @@ impl Bench {
         let mut answered = None;
         assert!(
             self.until(|bench| {
-                while let Some(envelope) = bench.commands.take_outbound() {
-                    if envelope.invocation == invocation {
-                        answered = Some(envelope);
-                    }
-                }
+                answered = bench.answers.take(&bench.commands, invocation);
                 answered.is_some()
             }),
             "{name} answered"

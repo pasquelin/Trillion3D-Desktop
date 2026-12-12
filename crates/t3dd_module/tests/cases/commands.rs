@@ -220,6 +220,7 @@ fn switching_an_admin_module_follows_the_scope_of_its_caller() -> Outcome {
     // An agent of every class, without `admin`; the interface, which holds it.
     let mut agent = super::endings::agent();
     let mut interface = CallSource::interface(3);
+    let mut answers = t3dd_command::test_support::KeptAnswers::default();
     let mut answer =
         |source: &mut CallSource, request: CallRequest<'_>| -> Outcome<Box<Envelope>> {
             let invocation = match registry.call(source, request) {
@@ -228,10 +229,8 @@ fn switching_an_admin_module_follows_the_scope_of_its_caller() -> Outcome {
             };
             for _ in 0..SWITCH_LOTS {
                 lot.run(&registry, &mut lent);
-                while let Some(envelope) = registry.take_outbound() {
-                    if envelope.invocation == invocation {
-                        return Ok(envelope);
-                    }
+                if let Some(envelope) = answers.take(&registry, invocation) {
+                    return Ok(envelope);
                 }
             }
             Err("a switch answers within a few service lots".into())

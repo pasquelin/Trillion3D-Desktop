@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use t3dd_command::test_support::{envelope_json, interface_person};
-use t3dd_command::{CallRequest, CallTicket, Envelope, Status};
+use t3dd_command::test_support::{KeptAnswers, envelope_json, interface_person};
+use t3dd_command::{CallRequest, CallTicket, Envelope};
 use t3dd_engine::RunningHost;
 
 use crate::common::wait_for_value;
@@ -22,15 +22,12 @@ pub fn call_request(host: &mut RunningHost, request: CallRequest<'_>) -> Envelop
         CallTicket::Ready(envelope) => *envelope,
         CallTicket::Queued(invocation) => {
             // A job runs on a worker meanwhile: the lots go on until its answer comes.
+            let mut answers = KeptAnswers::default();
             wait_for_value(name, || {
                 host.service_loop().lot();
-                let mut answer = None;
-                while let Some(envelope) = commands.take_outbound() {
-                    if envelope.invocation == invocation && envelope.status != Status::Pending {
-                        answer = Some(*envelope);
-                    }
-                }
-                answer
+                answers
+                    .take_final(&commands, invocation)
+                    .map(|envelope| *envelope)
             })
         }
     }
