@@ -155,7 +155,7 @@ impl Lots {
         Ok(Lots {
             kept: params.whole("lots")?,
             warmup: params.whole("warmup_lots")?,
-            wait_limit: Duration::from_millis(params.whole("wait_limit_ms")?),
+            wait_limit: params.millis("wait_limit_ms")?,
         })
     }
 

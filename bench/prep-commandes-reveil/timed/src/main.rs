@@ -36,13 +36,7 @@ use wake::{Seen, Shared, Started};
 const SEEN_LOOK: Duration = Duration::from_micros(20);
 
 fn main() -> ExitCode {
-    match run_mode() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("prep-commandes-reveil-timed: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    bench_runner::program_exit("prep-commandes-reveil-timed", run_mode())
 }
 
 fn run_mode() -> Result<(), String> {

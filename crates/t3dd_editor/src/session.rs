@@ -32,7 +32,7 @@ pub(crate) const MODULE: &str = "editor";
 static DIRECTORY: &[KnownModule] = &[KnownModule {
     name: ModuleName(MODULE),
     extra_domains: &[],
-    hosts: HostSet::of(&HostKind::ALL),
+    hosts: HostSet::ALL,
 }];
 
 /// Fixed (structure): the seed of the session the registry is told; the editor has none yet, this
@@ -1295,6 +1295,44 @@ mod tests {
     /// A place is read from the rank of declaration: each list keeps that order.
     #[test]
     fn every_panel_zone_and_window_is_at_its_place_in_its_list() {
+        t3dd_base::test_support::lists_every_variant(PanelId::Palette, &PanelId::ALL, |panel| {
+            match panel {
+                PanelId::Palette => Some(PanelId::SceneTree),
+                PanelId::SceneTree => Some(PanelId::Properties),
+                PanelId::Properties => Some(PanelId::Files),
+                PanelId::Files => Some(PanelId::Log),
+                PanelId::Log => Some(PanelId::Generation),
+                PanelId::Generation => Some(PanelId::Library),
+                PanelId::Library => Some(PanelId::Quality),
+                PanelId::Quality => Some(PanelId::GameSetup),
+                PanelId::GameSetup => Some(PanelId::Problems),
+                PanelId::Problems => Some(PanelId::History),
+                PanelId::History => None,
+            }
+        });
+        t3dd_base::test_support::lists_every_variant(PanelZone::Left, &PanelZone::ALL, |zone| {
+            match zone {
+                PanelZone::Left => Some(PanelZone::LeftBottom),
+                PanelZone::LeftBottom => Some(PanelZone::LowStart),
+                PanelZone::LowStart => Some(PanelZone::LowStartSecond),
+                PanelZone::LowStartSecond => Some(PanelZone::RightTop),
+                PanelZone::RightTop => Some(PanelZone::RightBottom),
+                PanelZone::RightBottom => Some(PanelZone::LowEnd),
+                PanelZone::LowEnd => Some(PanelZone::LowEndSecond),
+                PanelZone::LowEndSecond => None,
+            }
+        });
+        t3dd_base::test_support::lists_every_variant(
+            WindowKind::Modules,
+            &WindowKind::ALL,
+            |kind| match kind {
+                WindowKind::Modules => Some(WindowKind::NewDocument),
+                WindowKind::NewDocument => Some(WindowKind::Licences),
+                WindowKind::Licences => Some(WindowKind::About),
+                WindowKind::About => None,
+            },
+        );
+        // The chains say the lists are whole; each place is the number `index` reads.
         for (place, panel) in PanelId::ALL.into_iter().enumerate() {
             assert_eq!(panel.index(), place, "{panel:?}");
         }

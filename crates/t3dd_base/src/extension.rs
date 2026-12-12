@@ -288,11 +288,11 @@ mod tests {
     #[test]
     fn trust_list_is_whole() -> Outcome {
         check_keyword_list(
+            ExtensionTrust::TrustedRust,
             &ExtensionTrust::ALL,
-            2,
             |trust| match trust {
-                ExtensionTrust::TrustedRust => 0,
-                ExtensionTrust::IsolatedWasm => 1,
+                ExtensionTrust::TrustedRust => Some(ExtensionTrust::IsolatedWasm),
+                ExtensionTrust::IsolatedWasm => None,
             },
             ExtensionTrust::as_str,
             ExtensionTrust::parse("trusted"),

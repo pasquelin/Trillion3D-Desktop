@@ -90,7 +90,7 @@ impl PairCommand {
     ///
     /// The settings not read, or what `Pair::build` refused.
     pub fn build(&mut self, root: &Path) -> Result<(), Stop> {
-        let s = read_before(&self.settings)?;
+        let s = read_before(&self.settings, "the settings")?;
         self.pair.build(root, &s.session)
     }
 
@@ -105,7 +105,7 @@ impl PairCommand {
         rules: &Rules,
         own: &dyn Fn(&[Launch], &CpuLevel) -> Fields,
     ) -> Result<Value, Stop> {
-        let s = read_before(&self.settings)?;
+        let s = read_before(&self.settings, "the settings")?;
         let run = Run {
             executions: s.executions,
             params: &s.params,

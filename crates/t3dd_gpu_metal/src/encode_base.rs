@@ -482,13 +482,6 @@ const OUTSIDE: Skip = (
     },
 );
 
-/// The stages of the layer a render pass of the boundary covers.
-const RENDER_STAGES: u32 = StageMask::INDIRECT.0
-    | StageMask::VERTEX.0
-    | StageMask::FRAGMENT.0
-    | StageMask::COLOR_OUTPUT.0
-    | StageMask::DEPTH.0;
-
 /// Fixed (structure): every stage of the passes the boundary encodes, both sides of a head cut.
 const EVERY_STAGE: bridge::PassStages = bridge::PassStages::COPY.with(bridge::PassStages::RENDER);
 
@@ -505,16 +498,10 @@ fn kinds_stages(kinds: PassKinds) -> bridge::PassStages {
     stages
 }
 
-/// The stages of the boundary a mask of the layer names; compute and builds are of a later lot.
+/// The stages of the boundary a mask of the layer names, through the sorts of passes that run
+/// them (`PassKinds::of_stages`, the table of the layer); compute and builds are of a later lot.
 pub(crate) fn pass_stages(mask: StageMask) -> bridge::PassStages {
-    let mut stages = bridge::PassStages::default();
-    if mask.0 & StageMask::COPY.0 != 0 {
-        stages = stages.with(bridge::PassStages::COPY);
-    }
-    if mask.0 & RENDER_STAGES != 0 {
-        stages = stages.with(bridge::PassStages::RENDER);
-    }
-    stages
+    kinds_stages(PassKinds::of_stages(mask))
 }
 
 impl MetalDevice {

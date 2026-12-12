@@ -171,7 +171,7 @@ fn accepted_set_writes_its_parts() -> Result<(), String> {
         "details : \"Answers the step reached;\\none step at least.\"",
         "examples : & [:: t3dd_command :: Example { args : r#\"{\"steps\": 1}\"# , result : :: core :: option :: Option :: Some (r#\"{\"tick\": 1}\"#) }]",
         "errors : & [& codes :: NOT_PAUSED]",
-        "requires : :: t3dd_command :: Capabilities :: NONE . union (:: t3dd_command :: Capabilities :: GPU) . union (:: t3dd_command :: Capabilities :: DOCUMENT_OPEN)",
+        "requires : :: t3dd_command :: Capabilities :: NONE . with (:: t3dd_command :: Capabilities :: GPU) . with (:: t3dd_command :: Capabilities :: DOCUMENT_OPEN)",
         "when_module_off : :: t3dd_command :: WhenModuleOff :: Allow",
         "admin : true",
         "idempotent : true",
@@ -1660,8 +1660,8 @@ fn raw_capability_is_read_as_its_word() -> Result<(), String> {
     )?;
     holds(
         &code,
-        "requires : :: t3dd_command :: Capabilities :: NONE . union (:: t3dd_command :: \
-         Capabilities :: GPU) . union (:: t3dd_command :: Capabilities :: WINDOW)",
+        "requires : :: t3dd_command :: Capabilities :: NONE . with (:: t3dd_command :: \
+         Capabilities :: GPU) . with (:: t3dd_command :: Capabilities :: WINDOW)",
     )?;
     Ok(())
 }

@@ -26,10 +26,7 @@ use serde_json::{Value, json};
 use stats::summary;
 use std::process::ExitCode;
 
-/// Nanoseconds in a second: the one conversion of seconds to nanoseconds of the timed program.
-pub const NS_PER_SECOND: u64 = 1_000_000_000;
-/// Nanoseconds in a millisecond.
-const NS_PER_MS: u64 = 1_000_000;
+use bench_runner::NANOS_PER_SECOND;
 
 // A duration in whole nanoseconds, saturated: written once, in the machine side of the benches.
 
@@ -63,10 +60,6 @@ struct Asked {
     clock_changes: u64,
 }
 
-fn size(reader: &ParamsReader, key: &str) -> Result<usize, String> {
-    usize::try_from(reader.whole(key)?).map_err(|_| format!("--params: '{key}' is too large"))
-}
-
 impl Asked {
     fn read(reader: &ParamsReader) -> Result<Self, String> {
         let forms = reader
@@ -80,15 +73,15 @@ impl Asked {
             .map(|w| Writer::from_id(w).ok_or(format!("unknown writer '{w}'")))
             .collect::<Result<_, _>>()?;
         Ok(Asked {
-            readers: size(reader, "readers")?.max(1),
+            readers: reader.count("readers")?.max(1),
             forms,
             writers,
-            column_length: size(reader, "column_length")?,
+            column_length: reader.count("column_length")?,
             warmup: reader.whole("warmup_passes")?,
-            warmup_limit_ns: reader.whole("warmup_limit_ms")?.saturating_mul(NS_PER_MS),
+            warmup_limit_ns: reader.millis_as_nanos("warmup_limit_ms")?,
             passes: reader.whole("passes")?.max(1),
             rounds: reader.whole("rounds")?.max(1),
-            series_limit_ns: reader.whole("series_limit_ms")?.saturating_mul(NS_PER_MS),
+            series_limit_ns: reader.millis_as_nanos("series_limit_ms")?,
             rate_hz: reader.whole("rate_hz")?.max(1),
             seed: reader.whole("seed")?,
             clock_changes: reader.whole("clock_changes")?,
@@ -174,7 +167,7 @@ impl Pooled {
         let per_second = if self.write_span_ns == 0 {
             0.0
         } else {
-            self.writes as f64 * NS_PER_SECOND as f64 / self.write_span_ns as f64
+            self.writes as f64 * NANOS_PER_SECOND as f64 / self.write_span_ns as f64
         };
         json!({
             "form": form.id(),
@@ -279,41 +272,16 @@ fn measure(asked: &Asked) -> Result<(Value, Value), String> {
 }
 
 fn run() -> Result<(), String> {
-    let given =
-        bench_runner::timed_arguments(std::env::args(), &["--params", "--output", "--raw"])?;
-    let get = |name: &str| {
-        given
-            .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.clone())
-            .ok_or(format!("{name} is required"))
-    };
-    if given.iter().any(|(k, _)| k == "--describe") {
-        println!("{}", compiled());
-        return Ok(());
-    }
-    let params: Value =
-        serde_json::from_str(&get("--params")?).map_err(|e| format!("--params: {e}"))?;
-    let asked = Asked::read(&ParamsReader(&params))?;
-    let (summary, raw) = measure(&asked)?;
-    let write = |path: String, value: &Value| {
-        std::fs::write(&path, value.to_string()).map_err(|e| format!("{path}: {e}"))
-    };
-    write(
-        get("--output")?,
-        &json!({ "compiled": compiled(), "params": params, "result": summary }),
-    )?;
-    write(get("--raw")?, &raw)
+    let launch = bench_runner::TimedLaunch::read(&["--params", "--output", "--raw"])?;
+    launch.answer(&compiled, Some("--output"), &|reader| {
+        let (summary, raw) = measure(&Asked::read(reader)?)?;
+        launch.write("--raw", &raw)?;
+        Ok(summary)
+    })
 }
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("prep-reglages-lecture-timed: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    bench_runner::program_exit("prep-reglages-lecture-timed", run())
 }
 
 #[cfg(test)]
@@ -348,7 +316,7 @@ mod tests {
             "column_length": 32, "warmup_passes": 1, "warmup_limit_ms": 1000, "passes": 4, "rounds": 2,
             "series_limit_ms": 60_000, "rate_hz": 120, "seed": 1, "clock_changes": 10,
         });
-        let asked = Asked::read(&ParamsReader(&params));
+        let asked = Asked::read(&ParamsReader::new(&params));
         assert!(asked.is_ok());
         let Ok(asked) = asked else { return };
         let measured = measure(&asked);

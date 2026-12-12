@@ -11,7 +11,8 @@
 //! hotter machine shows it.
 
 use crate::stats;
-use crate::{NS_PER_SECOND, class, load, thread_cpu};
+use crate::{class, load, thread_cpu};
+use bench_runner::NANOS_PER_SECOND;
 use bench_runner::whole_nanos;
 use bench_runner::{Gap, ParamsReader, SplitMix64};
 use serde_json::{Value, json};
@@ -188,7 +189,7 @@ fn params(r: &ParamsReader) -> Result<Params, String> {
         .map(|id| form(&id).map(|f| (id, f)))
         .collect::<Result<Vec<_>, _>>()?;
     let p = Params {
-        load: r.text("load")?,
+        load: r.text("load")?.to_owned(),
         load_threads: r.whole("load_threads")?,
         conductor_classes: r.texts("conductor_classes")?,
         forms,
@@ -528,7 +529,7 @@ fn thermal_pressure() -> Option<u64> {
 /// `n · 10⁹ / hz`, computed from `n` each time, never by adding steps, so that the grid itself
 /// does not drift.
 fn grid_offset_ns(n: u64, hz: u64) -> u64 {
-    n * NS_PER_SECOND / hz
+    n * NANOS_PER_SECOND / hz
 }
 
 /// The drift of a grid compares its first and its last `1 / DRIFT_PARTS` of the deadlines: a
@@ -625,7 +626,7 @@ mod tests {
     fn the_grid_is_whole_nanoseconds_from_its_start() {
         assert_eq!(grid_offset_ns(1, 60), 16_666_666);
         assert_eq!(grid_offset_ns(3, 60), 50_000_000);
-        assert_eq!(grid_offset_ns(144, 144), NS_PER_SECOND);
+        assert_eq!(grid_offset_ns(144, 144), NANOS_PER_SECOND);
         // Never the sum of rounded steps.
         assert_ne!(grid_offset_ns(3, 60), 3 * grid_offset_ns(1, 60));
     }

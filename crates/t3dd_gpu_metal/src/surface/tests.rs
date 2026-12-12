@@ -51,7 +51,7 @@ fn copy_is_cut_from_the_last_write_of_its_output() {
         })
     );
     let unseen = OutputLastWrite {
-        stages: StageMask(0),
+        stages: StageMask::NONE,
         ..DRAWN
     };
     assert_eq!(entry_cut(unseen), None);

@@ -183,7 +183,7 @@ fn hold_in_the_gate(held: &Mutex<Option<(Sender<()>, Receiver<()>)>>) {
 static DIRECTORY: &[KnownModule] = &[KnownModule {
     name: ModuleName("relay"),
     extra_domains: &[],
-    hosts: HostSet::of(&HostKind::ALL),
+    hosts: HostSet::ALL,
 }];
 
 /// A registry of the foundation and of `relay`, frozen, in its `Arc`; its main track opened.
@@ -2560,7 +2560,7 @@ fn a_call_again_waits_its_bound_once_no_key_is_kept_any_more() -> Outcome {
         &none_kept,
         &t3dd_command::CommandSettingsChanged::between(&before, &none_kept),
     );
-    assert_eq!(refused, t3dd_command::CommandSettingsChanged::default());
+    assert_eq!(refused, t3dd_command::CommandSettingsChanged::NONE);
     let started = std::time::Instant::now();
     let again = called_by_name(
         &gate,
