@@ -196,14 +196,76 @@ fn settings_asked(
     match (page != before, searched != searched_before) {
         (true, _) if searched.is_empty() => page.map(|page| command::SettingsOpenArgs {
             page: Some(crate::config::page_name(page).to_owned()),
+            in_place: true,
             ..command::SettingsOpenArgs::default()
         }),
         (_, true) | (true, _) => Some(command::SettingsOpenArgs {
             search: Some(searched.to_owned()),
+            in_place: true,
             ..command::SettingsOpenArgs::default()
         }),
         _ => None,
     }
+}
+
+/// What showed what is kept was last made from ([`Running::boundary`]): the count of the writes of
+/// what is kept ([`crate::session::Editor::kept_version`]) and the density of the interface; a
+/// side of a tile, a place scrolled, are laid in pixels from both.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FollowedFrom {
+    version: u64,
+    scale: f64,
+}
+
+/// Whether what shows what is kept is made again from `now`: a write moved what is kept, or the
+/// density moved, or `followed` was forgotten (none: the look or the text laid again); `followed`
+/// notes what it is made from.
+fn follow_due(followed: &mut Option<FollowedFrom>, now: FollowedFrom) -> bool {
+    if *followed == Some(now) {
+        return false;
+    }
+    *followed = Some(now);
+    true
+}
+
+/// The values a control showed that were sent to be kept since what is kept last moved: one sent,
+/// its call not applied yet, is not sent again at the next event; once what is kept moved (the
+/// boundary applied it, or a command from elsewhere wrote it), what the control shows is compared
+/// with what is kept again, nothing remembered.
+#[derive(Debug, Default)]
+struct SentSince<K, V> {
+    version: u64,
+    sent: Vec<(K, V)>,
+}
+
+impl<K: PartialEq + Clone, V: PartialEq + Clone> SentSince<K, V> {
+    /// Whether `value`, shown for `key`, is to be sent, what is kept being at `version`
+    /// ([`crate::session::Editor::kept_version`]): not when it was sent already since.
+    fn first(&mut self, (key, value): (&K, &V), version: u64) -> bool {
+        if self.version != version {
+            self.version = version;
+            self.sent.clear();
+        }
+        match self.sent.iter_mut().find(|(known, _)| known == key) {
+            Some((_, sent)) if sent == value => false,
+            Some((_, sent)) => {
+                sent.clone_from(value);
+                true
+            }
+            None => {
+                self.sent.push((key.clone(), value.clone()));
+                true
+            }
+        }
+    }
+}
+
+/// The side in points of the tiles of the file browser its slider gives at `side` pixels, at
+/// `scale` pixels to the point: within the bounds `editor.files.view` keeps
+/// (`controls.look.tile_least`, `tile_most`), which the slider's pixels, rounded, may pass by a
+/// fraction of a point.
+fn tile_points(side: i64, scale: f64, look: &LookValues) -> f64 {
+    (side as f64 / scale).clamp(look.tile_least, look.tile_most.max(look.tile_least))
 }
 
 /// Fixed (structure): the name of the thread that reads the folder of a project asked.
@@ -1047,18 +1109,20 @@ struct Running {
     sash_echo: Option<(Edge, f64)>,
     sash_to: Option<(Edge, f64)>,
     /// The side of the tiles of the file browser its slider was dragged to, in points, not sent
-    /// yet (one call an image, the last).
+    /// yet (one call an image, the last); and whether one was sent this image: the tiles then show
+    /// what is kept after the boundary, kept or refused.
     files_tile_to: Option<f64>,
+    files_tile_sent: bool,
     /// The last ask of `editor.project.open` taken, and the thread that reads its folder off the
     /// images, with where it answers, while it reads.
     project_seen: u64,
     project_reading: Option<ProjectReading>,
-    /// The count of the writes of what is kept ([`crate::session::Editor::kept_version`]) the
-    /// window last showed.
-    kept_followed: u64,
+    /// What the window last showed what is kept from ([`follow_due`]): none to show it again.
+    kept_followed: Option<FollowedFrom>,
     /// What the palette showed (the category shown, the categories folded) when its commands were
-    /// last sent: sent again only when it moved.
-    palette_sent: Option<(Option<usize>, u32)>,
+    /// last sent, and the values of the forms sent, since what is kept last moved.
+    palette_sent: SentSince<(), (Option<usize>, u32)>,
+    forms_sent: SentSince<String, String>,
     /// What the essay of the calls log compares at each image of the self-test: what was kept and
     /// the count of the edits of the world at the image before; the calls applied since; whether
     /// a gesture given up was put back since (the one exception). The copy is made only while the
@@ -1147,10 +1211,8 @@ struct Running {
     config_goto: Option<String>,
     /// The window of settings opened again: the page and the search of the last ask shown again.
     settings_replay: bool,
-    /// The words of the search of the window of settings before an event, in a room kept; and
-    /// whether the window asked its own page or search since the last boundary.
+    /// The words of the search of the window of settings before an event, in a room kept.
     settings_searched: String,
-    settings_from_itself: bool,
     /// The line of the window of settings whose control is pressed at its opening (`--open`).
     config_press: Option<String>,
     /// What a control opens over the content (a list, a picker), in a window of the system of
@@ -1680,16 +1742,18 @@ impl Running {
         if let Some(tile) = self.files_tile_to.take() {
             let grid = self.session.editor.kept().files_grid;
             self.call_step(Action::FilesView(grid, tile), Source::Mouse);
+            self.files_tile_sent = true;
         }
         // The lines each place was scrolled by since: one call an image, the place shown
         // following what the command will keep.
+        let unknown_most = self.session.settings.editor().scroll_unknown_most;
         for place in 0..crate::session::SCROLL_PLACES {
             let lines = std::mem::take(&mut self.scroll_to[place]);
             if lines != 0.0 {
                 // How far the place scrolls, as last drawn; the boundary hands it to the commands.
                 let end = self.inputs.scroll_ends[place];
                 self.scroll_seen[place] =
-                    crate::session::scrolled(self.scroll_seen[place], lines, end);
+                    crate::session::scrolled(self.scroll_seen[place], lines, (end, unknown_most));
                 self.show_scroll(place, self.scroll_seen[place]);
                 let number = t3dd_base::noise::saturated_u32(place);
                 self.call_step(Action::ScrollPanel(number, lines), Source::Mouse);
@@ -2306,6 +2370,7 @@ impl Running {
     /// are written in the log; what the commands asked of the window is done.
     fn boundary(&mut self, event_loop: &ActiveEventLoop) {
         self.session.editor.scroll_ends = self.inputs.scroll_ends;
+        self.bound_scrolls();
         let before = self.shown_by_panels();
         self.fly();
         // Another document came in front, or a world was made, since: the rows of the menus
@@ -2313,15 +2378,25 @@ impl Running {
         let moved_outside = std::mem::take(&mut self.moved_outside);
         let applied = self.apply_calls();
         // What shows what is kept follows it only when a write moved it (a count, never a
-        // comparison of all it holds at each image).
-        let version = self.session.editor.kept_version();
-        if version != self.kept_followed {
-            self.kept_followed = version;
+        // comparison of all it holds at each image), or the density or the look it is laid with.
+        let now = FollowedFrom {
+            version: self.session.editor.kept_version(),
+            scale: self.scale(),
+        };
+        // Laid again at another density or look: every place scrolled is shown again in pixels.
+        let relaid = self
+            .kept_followed
+            .is_none_or(|from| from.scale != now.scale);
+        if follow_due(&mut self.kept_followed, now) {
             self.follow_project();
             self.follow_documents();
             self.follow_fields();
-            self.follow_scrolls();
+            self.follow_scrolls(relaid);
+        } else if self.files_tile_sent {
+            // A side refused writes nothing: the tiles show the side kept again.
+            self.follow_files_view();
         }
+        self.files_tile_sent = false;
         // The last size of a handle let go applied: what the layout keeps is shown again.
         if self.sash_to.is_none() && !matches!(self.drag, Some(Drag::Edge(_))) {
             self.sash_echo = None;
@@ -2564,10 +2639,9 @@ impl Running {
             }
             (None, false) => {}
         }
-        // Asked by the window itself (a page chosen, a search typed): it is in front already.
-        let from_itself = std::mem::take(&mut self.settings_from_itself);
+        // Asked again from elsewhere while open (never by the window itself, which asks to stay
+        // in place): brought to the front.
         if std::mem::take(&mut self.session.editor.settings_front)
-            && !from_itself
             && let Some(pane) = self.settings_pane.as_ref()
         {
             bring_front(&pane.window, self.quiet);
@@ -2772,6 +2846,8 @@ impl Running {
     /// What was laid out with the text is laid out again, and drawn: the panels, the window of
     /// settings, the windows of the editor.
     fn text_laid_again(&mut self) {
+        // What shows what is kept in pixels of the look (a place scrolled) is laid again too.
+        self.kept_followed = None;
         self.layer_stale = true;
         self.woken = true;
         if let Some(pane) = self.settings_pane.as_mut() {
@@ -3100,12 +3176,12 @@ impl Running {
     /// at once: kept by their commands, one call each that changed.
     fn take_palette_folds(&mut self) {
         // What the palette shows, sent once: a move of the pointer before the boundary applied
-        // it sends nothing again.
+        // it sends nothing again; once what is kept moved, it is compared with it again.
         let shown = (self.inputs.shelves.shown(), self.inputs.shelves.folded());
-        if self.palette_sent == Some(shown) {
+        let version = self.session.editor.kept_version();
+        if !self.palette_sent.first((&(), &shown), version) {
             return;
         }
-        self.palette_sent = Some(shown);
         // The one category shown, kept by its command.
         if shown.0 != self.session.editor.kept().fields.palette {
             let words = panels::rank_words(shown.0, panels::ALL_WORD);
@@ -3127,20 +3203,37 @@ impl Running {
         if before == after {
             return;
         }
-        let control = self.inputs.look.control.max(1) as f32;
-        self.wheel_place(place, (before - after) as f32 / control);
+        let lines = crate::session::pixels_moved_to_lines(before - after, self.inputs.look.control);
+        self.wheel_place(place, lines);
     }
 
     /// The places that scroll show how far they are scrolled as kept, when a command moved one
-    /// (a terminal): not after their own gesture, which they show already.
-    fn follow_scrolls(&mut self) {
+    /// (a terminal): not after their own gesture, which they show already. `relaid`, laid again at
+    /// another density or look: each is shown again in its pixels, moved or not.
+    fn follow_scrolls(&mut self, relaid: bool) {
         let kept = self.session.editor.kept().scrolls;
         for place in 0..crate::session::SCROLL_PLACES {
-            if kept[place] == self.scroll_seen[place] || self.scroll_to[place] != 0.0 {
+            // A place kept past its end is shown at its end: compared so, it is not shown again
+            // at each write.
+            let shown = crate::session::scroll_shown(kept[place], self.inputs.scroll_ends[place]);
+            if (!relaid && shown == self.scroll_seen[place]) || self.scroll_to[place] != 0.0 {
                 continue;
             }
-            self.scroll_seen[place] = kept[place];
-            self.show_scroll(place, kept[place]);
+            self.scroll_seen[place] = shown;
+            self.show_scroll(place, shown);
+        }
+    }
+
+    /// The places drawn past their end since (their content shrank: a section folded, fewer files)
+    /// are shown at their end: what was drawn bounds what is shown, at the next image.
+    fn bound_scrolls(&mut self) {
+        for place in 0..crate::session::SCROLL_PLACES {
+            let seen = self.scroll_seen[place];
+            let shown = crate::session::scroll_shown(seen, self.inputs.scroll_ends[place]);
+            if shown != seen && self.scroll_to[place] == 0.0 {
+                self.scroll_seen[place] = shown;
+                self.show_scroll(place, shown);
+            }
         }
     }
 
@@ -3276,7 +3369,9 @@ impl Running {
                 self.project = project;
                 self.stale_panel(PanelId::Files);
                 self.call_setting(PROJECT_SETTING.to_owned(), Some(folder.clone()));
-                // Read: it comes first among the projects opened, by its command.
+                // Read: it comes first among the projects opened, by its command, which admits
+                // only the folder the window just read.
+                self.session.editor.project_read = Some(folder.clone());
                 let args = command::ProjectArgs {
                     folder,
                     opened: true,
@@ -3314,15 +3409,7 @@ impl Running {
             self.overlays_stale = true;
             self.woken = true;
         }
-        let tile = (kept.files_tile > 0.0).then(|| (kept.files_tile * self.scale()).round() as i64);
-        if (self.inputs.files_grid, self.inputs.files_tile) != (kept.files_grid, tile)
-            || self.inputs.collections != kept.collections
-        {
-            self.inputs.files_grid = kept.files_grid;
-            self.inputs.files_tile = tile;
-            self.inputs.collections.clone_from(&kept.collections);
-            self.stale_panel(PanelId::Files);
-        }
+        self.follow_files_view();
         let folds = self.session.editor.kept().folds;
         let palette = folds.folded_at(PanelId::Palette.index());
         if self.inputs.shelves.folded() != palette {
@@ -3333,8 +3420,11 @@ impl Running {
         // documents folded or not, how far its tiles scroll.
         let kept = self.session.editor.kept();
         let recent_folded = folds.open_at(panels::WELCOME_FOLDS, 0) == Some(false);
+        // Kept past the end of its tiles, it is shown at their end, as drawn: never drawn again
+        // for nothing at each write.
+        let welcome = crate::session::WELCOME_SCROLL;
         let offset = crate::session::lines_to_pixels(
-            kept.scrolls[crate::session::WELCOME_SCROLL],
+            crate::session::scroll_shown(kept.scrolls[welcome], self.inputs.scroll_ends[welcome]),
             self.inputs.look.control,
         );
         if self
@@ -3345,6 +3435,21 @@ impl Running {
             self.layer_stale = true;
             self.woken = true;
             self.sync_front();
+        }
+    }
+
+    /// The file browser shows the way its files show, the side of its tiles and its collections
+    /// as kept: after a write, and after a side of its slider sent (refused, it writes nothing).
+    fn follow_files_view(&mut self) {
+        let kept = self.session.editor.kept();
+        let tile = (kept.files_tile > 0.0).then(|| (kept.files_tile * self.scale()).round() as i64);
+        if (self.inputs.files_grid, self.inputs.files_tile) != (kept.files_grid, tile)
+            || self.inputs.collections != kept.collections
+        {
+            self.inputs.files_grid = kept.files_grid;
+            self.inputs.files_tile = tile;
+            self.inputs.collections.clone_from(&kept.collections);
+            self.stale_panel(PanelId::Files);
         }
     }
 
@@ -4598,7 +4703,7 @@ impl Running {
             // side, as a handle between two zones.
             widgets::BarIntent::Tile(side) => {
                 self.inputs.files_tile = Some(side);
-                self.files_tile_to = Some(side as f64 / self.scale());
+                self.files_tile_to = Some(tile_points(side, self.scale(), &self.look_values));
                 self.woken = true;
             }
             widgets::BarIntent::None => {}
@@ -5349,14 +5454,13 @@ impl Running {
         let page_before = config.page_id();
         let intent = config.event(event, (&self.text, &self.inputs.look), &self.session);
         // A page chosen in its list, a search typed: the window shows them at once, kept by the
-        // command that opens it on them (one that never brings it to the front: it is there).
+        // command that opens it on them, asked to stay in place (it is in front already).
         let page = config.page_id();
         let asked = settings_asked(
             (page_before, page),
             (self.settings_searched.as_str(), config.searched()),
         );
         if let Some(args) = asked {
-            self.settings_from_itself = true;
             self.send(
                 command::commands::SettingsOpenCommand::REF.name,
                 Box::new(args),
@@ -6318,19 +6422,28 @@ impl Running {
                 return used;
             }
             Hit::Form(place) => {
-                let moved = panels::give_form(
+                let intent = panels::give_form(
                     &mut self.inputs,
                     &self.text,
                     (place, self.language),
                     (event, rect),
                 );
+                let kept = &self.session.editor.kept().fields.forms;
+                // An edit given up (Escape) shows what is kept, which a command from elsewhere may
+                // have written meanwhile: never the value of before sent over it.
+                if let widgets::FormIntent::Cancelled(index) = intent {
+                    panels::form_show_kept(&mut self.inputs, place, (index, kept));
+                }
                 // Every value final that differs from what is kept, by its command, whatever
-                // ended its edit: read only when the event moved the form, so that a pointer
-                // that only passes sends nothing again before the boundary.
-                if moved {
-                    let kept = &self.session.editor.kept().fields.forms;
-                    for (field, words) in panels::form_to_keep(&self.inputs, place, kept) {
-                        self.set_field(field, words, None);
+                // ended its edit: read only when the event moved the form, and one sent is not
+                // sent again while its call waits.
+                if intent != widgets::FormIntent::None {
+                    let version = self.session.editor.kept_version();
+                    let to_keep = panels::form_to_keep(&self.inputs, place, kept);
+                    for (field, words) in to_keep {
+                        if self.forms_sent.first((&field, &words), version) {
+                            self.set_field(field, words, None);
+                        }
                     }
                 }
                 self.stale_hit(focus);
@@ -7927,12 +8040,14 @@ impl App {
             sash_echo: None,
             sash_to: None,
             files_tile_to: None,
+            files_tile_sent: false,
             project_seen: 0,
             project_reading: None,
             kept_before: None,
-            palette_sent: None,
+            palette_sent: SentSince::default(),
+            forms_sent: SentSince::default(),
             // Followed at the first boundary whatever was written.
-            kept_followed: u64::MAX,
+            kept_followed: None,
             calls_since: 0,
             given_back: false,
             world_made: false,
@@ -8029,7 +8144,6 @@ impl App {
             settings_seen: 0,
             settings_replay: false,
             settings_searched: String::new(),
-            settings_from_itself: false,
             config_goto: None,
             config_press: self.options.open.clone(),
             proxy: self.proxy.clone(),
@@ -12199,7 +12313,7 @@ fn status_lines<'a>(
     let count = if jobs {
         usize::from(task.is_some())
     } else {
-        log.kept_count(filter)
+        log.kept_count(filter, "")
     };
     (task.into_iter().chain(activity), count)
 }
@@ -12786,7 +12900,7 @@ fn restore_shortcuts(
 ) {
     let named = ("the shortcuts", Label::ShortcutsUnread);
     let (log, language) = log;
-    let Some((kept, left_out, numbered)) = read_kept(
+    let Some((kept, left_out, signs_read)) = read_kept(
         path,
         |text| command::Shortcuts::read(text, boost),
         named,
@@ -12799,7 +12913,7 @@ fn restore_shortcuts(
     // A file of the version before gave a way of the flight the sign its key typed: read now by
     // the place of the key, which may be another key on another layout. Said once, at the
     // reading.
-    if numbered {
+    if signs_read {
         log.noted(
             [
                 Label::ShortcutsOfVersionBefore.text(language),
@@ -12937,6 +13051,65 @@ mod tests {
     use super::*;
     use t3dd_controls::widgets::test_kit::canvas as test_canvas;
 
+    /// A value a control shows is sent once while its call waits, and again once what is kept
+    /// moved: a category of the palette shown again after another one a terminal showed is sent,
+    /// not taken for the one sent before it.
+    #[test]
+    fn a_value_shown_again_after_a_write_from_elsewhere_is_sent() {
+        let mut sent = SentSince::default();
+        let (first, other) = ((Some(1_usize), 0_u32), (Some(2), 0));
+        assert!(sent.first((&(), &first), 1), "shown");
+        assert!(!sent.first((&(), &first), 1), "its call waits");
+        assert!(sent.first((&(), &other), 1), "another, before the boundary");
+        assert!(
+            sent.first((&(), &first), 1),
+            "the first again, its call waits no more"
+        );
+        // The boundary applied it; a terminal then showed the other: what is kept moved.
+        assert!(
+            sent.first((&(), &first), 3),
+            "shown again after the terminal's"
+        );
+        let mut fields = SentSince::default();
+        let (name, words) = ("form.0.1".to_owned(), "2".to_owned());
+        assert!(fields.first((&name, &words), 1));
+        assert!(!fields.first((&name, &words), 1), "a field sent, not again");
+    }
+
+    /// The slider of the tiles gives a side its command keeps at any density: at 1.1 pixels to
+    /// the point, its ends rounded (70 and 229 pixels) give the least and the most side, never a
+    /// fraction past them that the command refuses.
+    #[test]
+    fn the_ends_of_the_slider_of_the_tiles_are_kept_at_any_density() {
+        let look = crate::test_kit::settings().followed().look_values(false);
+        let scale = 1.1;
+        let least = (look.tile_least * scale).round() as i64;
+        let most = (look.tile_most * scale).round() as i64;
+        assert_eq!(tile_points(least, scale, &look), look.tile_least);
+        assert_eq!(tile_points(most, scale, &look), look.tile_most);
+        let between = tile_points(least + 1, scale, &look);
+        assert!((look.tile_least..=look.tile_most).contains(&between));
+    }
+
+    /// What shows what is kept is made again when a write moved it, and as well when the density
+    /// moved (a side of a tile, a place scrolled are laid in pixels of it) or the look was laid
+    /// again (forgotten): never again for nothing.
+    #[test]
+    fn what_is_kept_is_shown_again_at_another_density_or_look() {
+        let mut followed = None;
+        let at = |version, scale| FollowedFrom { version, scale };
+        assert!(follow_due(&mut followed, at(1, 1.0)), "the first image");
+        assert!(!follow_due(&mut followed, at(1, 1.0)), "nothing moved");
+        assert!(follow_due(&mut followed, at(2, 1.0)), "a write");
+        assert!(
+            follow_due(&mut followed, at(2, 2.0)),
+            "another density, nothing written"
+        );
+        assert!(!follow_due(&mut followed, at(2, 2.0)));
+        followed = None;
+        assert!(follow_due(&mut followed, at(2, 2.0)), "the look laid again");
+    }
+
     /// A search of the window of settings typed over another of the same length is kept: the
     /// words are compared, not their length; a page chosen is kept by its name; nothing moved,
     /// nothing asked.
@@ -12947,6 +13120,10 @@ mod tests {
             panic!("another search of the same length is asked");
         };
         assert_eq!(asked.search.as_deref(), Some("fox"));
+        assert!(
+            asked.in_place,
+            "asked by the window itself: it stays in place"
+        );
         let shortcuts = Some(crate::sample_data::PageId::Shortcuts);
         let Some(asked) = settings_asked((general, shortcuts), ("", "")) else {
             panic!("a page chosen is asked");
@@ -13269,8 +13446,9 @@ mod tests {
         );
         assert_eq!(shortcuts.combinations(Action::Undo)[0], Some(undo_u));
         let quiet = log.version;
-        // Of the version before, read by numbers: taken, and the log says the ways of the flight
-        // are read by their places now.
+        // Of the version before, read by numbers: taken; no way of the flight given a letter in
+        // it, the log has nothing to say of their places (said only for one read,
+        // `Shortcuts::read`).
         let numbered = "trillion3d-editor-shortcuts 1\nplace 3 0 ⌘U\n";
         assert!(std::fs::write(&path, numbered).is_ok());
         let mut shortcuts = command::Shortcuts::new();
@@ -13281,8 +13459,10 @@ mod tests {
             &mut events,
         );
         assert_eq!(shortcuts.combinations(Action::Undo)[0], Some(undo_u));
-        assert_eq!(log.version, quiet + 1, "the log says the version before");
-        let quiet = log.version;
+        assert_eq!(
+            log.version, quiet,
+            "no way of the flight read: nothing said"
+        );
         // Unreadable: the keys by default, and a line of the log.
         let later = "trillion3d-editor-shortcuts 9\nplace 3 0 ⌘U\n";
         let written = std::fs::write(&path, later);

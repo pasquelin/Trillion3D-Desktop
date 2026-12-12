@@ -386,6 +386,9 @@ pub struct SettingsOpenArgs {
     pub page: Option<String>,
     pub search: Option<String>,
     pub name: Option<String>,
+    /// Whether the window, open, stays where it stands among the others rather than coming to
+    /// the front: what the window asks of itself (a page chosen, a search typed in it).
+    pub in_place: bool,
 }
 
 /// The folder of a project, by its path.
@@ -595,6 +598,16 @@ pub(crate) mod codes {
         /// key plays.
         pub UNKNOWN_NAME = "editor.unknown_name"
     );
+    t3dd_base::error_code!(
+        /// A list the editor keeps holds its most already: the collections of the file browser
+        /// (`editor.collections_most`).
+        pub FULL = "editor.full"
+    );
+    t3dd_base::error_code!(
+        /// A project said read that the window did not read: only the window says a folder it read
+        /// is opened (`editor.project.open` with `opened`).
+        pub NOT_READ = "editor.not_read"
+    );
 
     /// The codes a write of a line of example answers with: no such line (or a setting of the
     /// engine, written by its host), a value that does not fit.
@@ -621,6 +634,8 @@ static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
     (&codes::BAD_FRAME, Label::RefusedFrame),
     (&codes::BAD_SIZE, Label::RefusedSize),
     (&codes::UNKNOWN_NAME, Label::RefusedUnknownName),
+    (&codes::FULL, Label::RefusedFull),
+    (&codes::NOT_READ, Label::RefusedNotRead),
 ];
 
 /// The commands of the editor.
@@ -2105,11 +2120,13 @@ pub mod commands {
     /// Open the folder of a project.
     ///
     /// It is read off the images: the file browser shows it once read, and a folder that cannot
-    /// be read is refused in the log with what the system says. It comes first among the
-    /// projects opened, and `editor.project.path` is written for it, so that the host of the
+    /// be read is refused in the log with what the system says. Once read, the window says so with
+    /// `opened` (only it: a folder it did not just read is refused, `editor.not_read`): the
+    /// project comes first among the projects opened, what the browser chose and scrolled in the
+    /// one before goes, and `editor.project.path` is written for it, so that the host of the
     /// engine starts on it at the next opening of the editor (it is not started again while the
     /// editor runs yet).
-    #[command(name = "editor.project.open", effect = control, errors(codes::NO_NAME),
+    #[command(name = "editor.project.open", effect = control, errors(codes::NO_NAME, codes::NOT_READ),
               example(args = r#"{"folder": "/Users/me/Games/Castle"}"#))]
     pub(crate) fn project_open(
         args: &ProjectArgs,
@@ -2117,39 +2134,67 @@ pub mod commands {
     ) -> Result<NoResult, CommandError> {
         let folder = project_folder(args)?.to_owned();
         let session = session(ctx)?;
-        let kept = session.editor.kept_mut(writ());
         if args.opened {
-            // Read: among the projects opened, the most recent first, the oldest forgotten past
-            // `editor.recent_projects_most`.
+            // Only the folder the window just read: taken once.
+            project_read(&folder, session.editor.project_read.as_deref())?;
+            session.editor.project_read = None;
             let most = usize::try_from(session.settings.editor().recent_projects_most)
                 .unwrap_or(usize::MAX);
+            let kept = session.editor.kept_mut(writ());
+            // Another project shown: what the browser chose and scrolled in the one before goes
+            // with it.
+            kept.folder = None;
+            kept.folders_open = [true; crate::session::FOLDER_BRANCHES];
+            kept.scrolls[crate::session::FOLDERS_SCROLL] = 0.0;
+            kept.scrolls[PanelId::Files.index()] = 0.0;
+            // Among the projects opened, the most recent first, the oldest forgotten past
+            // `editor.recent_projects_most`.
             kept.recent_projects.retain(|known| *known != folder);
             kept.recent_projects.insert(0, folder);
             kept.recent_projects.truncate(most);
             return Ok(NoResult::default());
         }
-        // Another project: what the browser chose and scrolled in the one before goes with it.
-        kept.folder = None;
-        kept.folders_open = [true; crate::session::FOLDER_BRANCHES];
-        kept.scrolls[crate::session::FOLDERS_SCROLL] = 0.0;
-        kept.scrolls[PanelId::Files.index()] = 0.0;
+        let kept = session.editor.kept_mut(writ());
         kept.project = Some(folder);
         kept.project_asked = kept.project_asked.wrapping_add(1);
         Ok(NoResult::default())
     }
     #[plan]
-    fn project_open_plan(args: &ProjectArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    fn project_open_plan(args: &ProjectArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let folder = project_folder(args)?;
+        if args.opened {
+            if let Some(session) = observed(ctx) {
+                project_read(folder, session.editor.project_read.as_deref())?;
+            }
+            return Ok(plan_of(format!(
+                "the project at {folder}, read, comes first among the projects opened"
+            )));
+        }
         Ok(plan_of(format!(
-            "the project at {folder} is read and opened"
+            "the folder {folder} is read, then shown as the project"
         )))
+    }
+
+    /// Whether `folder` is the one the window just read (`read`): the one check of the call with
+    /// `opened` and of its plan; refused (`editor.not_read`) for any other, or none read.
+    fn project_read(folder: &str, read: Option<&str>) -> Result<(), CommandError> {
+        if read == Some(folder) {
+            return Ok(());
+        }
+        Err(refuse(
+            &codes::NOT_READ,
+            t3dd_base::message!(
+                "the window did not read {folder}: `opened` is the window's own, once it read it",
+                folder = folder
+            ),
+        ))
     }
 
     /// Make a collection, in the column of the folders of the file browser.
     ///
     /// Answers its rank among the collections. Refused for an empty name (spaces alone count as
-    /// none).
-    #[command(name = "editor.collection.create", effect = control, errors(codes::NO_NAME),
+    /// none), and once the collections kept hold `editor.collections_most` (`editor.full`).
+    #[command(name = "editor.collection.create", effect = control, errors(codes::NO_NAME, codes::FULL),
               example(args = r#"{"name": "Rocks"}"#))]
     pub(crate) fn collection_create(
         args: &NamedArgs,
@@ -2157,17 +2202,7 @@ pub mod commands {
     ) -> Result<RankResult, CommandError> {
         let name = named(args)?;
         let session = session(ctx)?;
-        let most =
-            usize::try_from(session.settings.editor().collections_most).unwrap_or(usize::MAX);
-        if session.editor.kept().collections.len() >= most {
-            return Err(refuse(
-                &codes::NO_NAME,
-                t3dd_base::message!(
-                    "no more collections are kept: {most} at most (editor.collections_most)",
-                    most = most
-                ),
-            ));
-        }
+        collection_room(session)?;
         let collections = &mut session.editor.kept_mut(writ()).collections;
         collections.push(name.to_owned());
         Ok(RankResult {
@@ -2177,10 +2212,30 @@ pub mod commands {
     #[plan]
     fn collection_create_plan(
         args: &NamedArgs,
-        _ctx: &ObserveCtx<'_>,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         let name = named(args)?;
+        if let Some(session) = observed(ctx) {
+            collection_room(session)?;
+        }
         Ok(plan_of(format!("the collection {name} is made")))
+    }
+
+    /// Whether `session` keeps room for one more collection: refused (`editor.full`) once its
+    /// collections hold `editor.collections_most`; the one check of the call and of its plan.
+    fn collection_room(session: &Session) -> Result<(), CommandError> {
+        let most =
+            usize::try_from(session.settings.editor().collections_most).unwrap_or(usize::MAX);
+        if session.editor.kept().collections.len() < most {
+            return Ok(());
+        }
+        Err(refuse(
+            &codes::FULL,
+            t3dd_base::message!(
+                "no more collections are kept: {most} at most (editor.collections_most)",
+                most = most
+            ),
+        ))
     }
 
     /// The name `args` gives ([`given`]).
@@ -2256,8 +2311,9 @@ pub mod commands {
             }
             Some(place) => {
                 let end = session.editor.scroll_ends[place];
+                let unknown_most = session.settings.editor().scroll_unknown_most;
                 let at = &mut session.editor.kept_mut(writ()).scrolls[place];
-                *at = crate::session::scrolled(*at, args.lines, end);
+                *at = crate::session::scrolled(*at, args.lines, (end, unknown_most));
             }
         }
         Ok(NoResult::default())
@@ -2533,8 +2589,9 @@ pub mod commands {
         let session = session(ctx)?;
         let view = settings_view(Some(session), args)?;
         let editor = &mut session.editor;
-        // Asked again while open, the window comes to the front: never a second one.
-        editor.settings_front = editor.kept().settings_open;
+        // Asked again while open, the window comes to the front, unless asked to stay in place
+        // (by itself): never a second one.
+        editor.settings_front = editor.kept().settings_open && !args.in_place;
         let kept = editor.kept_mut(writ());
         kept.settings_open = true;
         if let Some(view) = view {
@@ -3882,10 +3939,10 @@ impl Shortcuts {
     /// ([`may_hold`]: the flight holds a key alone), is left out, the place keeping its keys by
     /// default. With what was left out, each combination, the action that loses it and why
     /// ([`Label::ShortcutLeftOut`], or [`Label::ShortcutKeyAlone`] for the flight), for the log to
-    /// say; and whether the file is of the version before, which named an action by its number
-    /// and gave a way of the flight the sign its key typed. Or what is wrong with the file: a head
-    /// of another version, an action or a place unknown, keys no press makes. Nothing is half
-    /// read.
+    /// say; and whether a way of the flight was read from a file of the version before, which named
+    /// an action by its number and gave a way the sign its key typed (a letter, read now by its
+    /// place: another key on another layout). Or what is wrong with the file: a head of another
+    /// version, an action or a place unknown, keys no press makes. Nothing is half read.
     pub(crate) fn read(
         text: &str,
         boost: crate::settings::BoostKey,
@@ -3899,6 +3956,7 @@ impl Shortcuts {
         };
         let mut shortcuts = Self::new();
         let mut left_out = Vec::new();
+        let mut signs_read = false;
         for line in lines {
             let mut words = line.split_whitespace();
             if words.next() != Some("place") {
@@ -3940,6 +3998,9 @@ impl Shortcuts {
                     left_out.push((combination, BOUND[rank], why));
                     continue;
                 }
+                signs_read |= numbered
+                    && BOUND[rank].context() == KeyContext::Flight
+                    && matches!(combination.0, t3dd_controls::widgets::Key::Letter(_));
             }
             shortcuts.held[rank][slot] = Held::Given(combination);
         }
@@ -3954,7 +4015,7 @@ impl Shortcuts {
             }
             shortcuts.write_words(rank);
         }
-        Ok((shortcuts, left_out, numbered))
+        Ok((shortcuts, left_out, signs_read))
     }
 
     /// The words a menu or a tooltip writes beside `action`: its first combination, if a key
@@ -4704,14 +4765,31 @@ pub(crate) struct Log {
     sources: std::collections::VecDeque<(Source, bool)>,
     /// Changed since read: the panel paints again.
     pub(crate) version: u64,
-    /// The count of the lines a filter keeps, with the version and the filter it was counted
-    /// for ([`Self::kept_count`]).
-    counted: std::cell::Cell<Option<(CountedFor, usize)>>,
+    /// The count of the lines a filter and a search keep, with what it was counted for
+    /// ([`Self::kept_count`]).
+    counted: CountKept,
 }
 
-/// What a count of the lines of the log was counted for: the version of the log, and the levels
-/// and the subjects of the filter ([`Log::kept_count`]).
-type CountedFor = (u64, (u32, u32));
+/// A count of the lines of the log ([`Log::kept_count`]): the version of the log and the levels
+/// and the subjects of the filter it was counted for (none before the first count), the words
+/// searched (written again in place), and the count.
+#[derive(Debug, Default)]
+struct Counted {
+    at: Option<(u64, (u32, u32))>,
+    searched: String,
+    count: usize,
+}
+
+/// The count kept from one read to the next, taken out and put back by a read that holds the log
+/// shared ([`Log::kept_count`]).
+#[derive(Default)]
+struct CountKept(std::cell::Cell<Counted>);
+
+impl std::fmt::Debug for CountKept {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("CountKept")
+    }
+}
 
 impl Log {
     /// An empty log that keeps the last `lines` lines (`editor.log_lines`), one at least and
@@ -4724,7 +4802,7 @@ impl Log {
             count: 0,
             sources: std::collections::VecDeque::with_capacity(lines),
             version: 0,
-            counted: std::cell::Cell::new(None),
+            counted: CountKept::default(),
         }
     }
 
@@ -4910,17 +4988,24 @@ impl Log {
         self.lines().filter(move |line| line.shown(filter, ""))
     }
 
-    /// How many lines `filter` keeps ([`Self::kept`]): counted again only once a line was
-    /// written or cleared, or for another filter, never at each image while nothing changes.
-    pub(crate) fn kept_count(&self, filter: (u32, u32)) -> usize {
-        let at = (self.version, filter);
-        if let Some((counted, count)) = self.counted.get()
-            && counted == at
-        {
-            return count;
+    /// How many lines `filter` and the words `searched` keep ([`LogLine::shown`]): counted again
+    /// only once a line was written or cleared, or for another filter or other words, never at
+    /// each image while nothing changes.
+    pub(crate) fn kept_count(&self, filter: (u32, u32), searched: &str) -> usize {
+        let at = Some((self.version, filter));
+        // Taken out and put back: its words move, nothing is allocated once grown.
+        let mut counted = self.counted.0.take();
+        if counted.at != at || counted.searched != searched {
+            counted.count = self
+                .lines()
+                .filter(|line| line.shown(filter, searched))
+                .count();
+            counted.at = at;
+            counted.searched.clear();
+            counted.searched.push_str(searched);
         }
-        let count = self.kept(filter).count();
-        self.counted.set(Some((at, count)));
+        let count = counted.count;
+        self.counted.0.set(counted);
         count
     }
 
@@ -6436,12 +6521,27 @@ mod tests {
             kept.recent_projects.is_empty(),
             "not read yet: no recent project"
         );
-        // Read: the window says it, and it comes first among the projects opened, once; the
-        // folder chosen in the browser of the project before goes with it.
+        // Asked, not read yet: what the browser chose in the project before stays.
+        session
+            .editor
+            .kept_mut(crate::command::Writ::for_tests())
+            .folder = Some(0);
+        // Said read by any but the window, which read nothing: refused, planned or applied.
         let read = format!(r#"{{"folder": "{}", "opened": true}}"#, folder.display());
-        for _ in 0..2 {
-            assert_eq!(code_of((&mut host, &mut session), name, &read), None);
-        }
+        assert_eq!(
+            codes_planned_and_applied((&mut host, &mut session), name, &read),
+            [Some(codes::NOT_READ); 2]
+        );
+        assert_eq!(session.editor.kept().folder, Some(0), "nothing reset");
+        // Read by the window: it says it, and it comes first among the projects opened, once;
+        // the folder chosen in the browser of the project before goes with it. Said again, it is
+        // refused: the window said it once.
+        session.editor.project_read = Some(opened.clone());
+        assert_eq!(code_of((&mut host, &mut session), name, &read), None);
+        assert_eq!(
+            code_of((&mut host, &mut session), name, &read),
+            Some(codes::NOT_READ)
+        );
         let kept = session.editor.kept();
         assert_eq!(kept.recent_projects, [opened], "once, the most recent");
         assert_eq!(kept.project_asked, 2, "nothing asked again");
@@ -6605,6 +6705,13 @@ mod tests {
         assert_eq!(scroll(&mut session, 1.0), 4.0, "back at once");
         assert_eq!(scroll(&mut session, -1e30), 5.0);
         assert_eq!(scroll(&mut session, 1e30), 0.0, "its top");
+        // Its end not known (its lines not all laid, or not drawn yet): kept no further down
+        // than `editor.scroll_unknown_most`, never at a count it would take as long to come back
+        // from.
+        session.editor.scroll_ends[log] = f32::INFINITY;
+        let most = session.settings.editor().scroll_unknown_most;
+        assert_eq!(scroll(&mut session, -1e30), most, "an end not known");
+        assert_eq!(scroll(&mut session, 1.0), most - 1.0, "back at once");
     }
 
     /// A way of the flight is never given a sign at no place it is read by (`.`, `;`, `/`, `-`,
@@ -6684,7 +6791,9 @@ mod tests {
         let editor = session.settings.editor().clone();
         let most_projects = usize::try_from(editor.recent_projects_most).unwrap_or(usize::MAX);
         for rank in 0..=most_projects {
-            let json = format!(r#"{{"folder": "/project/{rank}", "opened": true}}"#);
+            let folder = format!("/project/{rank}");
+            let json = format!(r#"{{"folder": "{folder}", "opened": true}}"#);
+            session.editor.project_read = Some(folder);
             assert_eq!(
                 code_of((&mut host, &mut session), "editor.project.open", &json),
                 None
@@ -6705,13 +6814,20 @@ mod tests {
                 None
             );
         }
+        // One more: refused, planned or applied, the one rule of both.
         assert_eq!(
-            code_of(
+            codes_planned_and_applied(
                 (&mut host, &mut session),
                 "editor.collection.create",
                 r#"{"name": "one more"}"#
             ),
-            Some(codes::NO_NAME)
+            [Some(codes::FULL); 2]
+        );
+        assert!(
+            decl("editor.collection.create")
+                .errors
+                .iter()
+                .any(|declared| **declared == codes::FULL)
         );
         assert_eq!(session.editor.kept().collections.len(), most_collections);
     }
@@ -7039,20 +7155,20 @@ mod tests {
         let (name, done) = answer(Action::Place(entity, Vec3::X), None);
         log.sent((name, Source::Mouse, true), None, Language::French);
         log.answered((name, false), &done, Language::French);
-        assert_eq!(log.kept_count((0, 0)), 0, "a step of a drag");
+        assert_eq!(log.kept_count((0, 0), ""), 0, "a step of a drag");
         let (name, done) = answer(Action::Place(entity, Vec3::ZERO), None);
         log.sent((name, Source::Mouse, false), None, Language::French);
         log.answered((name, false), &done, Language::French);
-        assert_eq!(log.kept_count((0, 0)), 1, "put back");
+        assert_eq!(log.kept_count((0, 0), ""), 1, "put back");
         let (name, refused) = answer(Action::Place(entity, Vec3::X), Some(1));
         log.sent((name, Source::Mouse, true), None, Language::French);
         log.answered((name, false), &refused, Language::French);
-        assert_eq!(log.kept_count((0, 0)), 2, "a step refused");
+        assert_eq!(log.kept_count((0, 0), ""), 2, "a step refused");
         // A call refused at once while steps wait: written by its own source; the steps that wait
         // keep theirs and, done, write nothing.
         log.sent((name, Source::Mouse, true), None, Language::French);
         log.sent((name, Source::Key, false), Some(&refused), Language::French);
-        assert_eq!(log.kept_count((0, 0)), 3, "refused at once");
+        assert_eq!(log.kept_count((0, 0), ""), 3, "refused at once");
         let by_key = Source::Key.label().text(Language::French);
         assert!(
             log.lines()
@@ -7060,7 +7176,7 @@ mod tests {
                 .is_some_and(|line| line.text.contains(by_key))
         );
         log.answered((name, false), &done, Language::French);
-        assert_eq!(log.kept_count((0, 0)), 3, "the step waiting, done");
+        assert_eq!(log.kept_count((0, 0), ""), 3, "the step waiting, done");
     }
 
     /// The count of the lines a filter keeps is counted once, then read while the log and the
@@ -7072,16 +7188,20 @@ mod tests {
         log.noted(["a", "1", "b"], (LogLevel::Info, import));
         log.noted(["c", "2", "d"], (LogLevel::Error, import));
         let failures = (t3dd_controls::widgets::bit(2), 0);
-        assert_eq!(log.kept_count(failures), 1);
+        assert_eq!(log.kept_count(failures, ""), 1);
         // A line changed behind the log's back is not seen: the count is read, not counted.
         log.lines[0].level = LogLevel::Error;
-        assert_eq!(log.kept_count(failures), 1, "read again, not counted");
-        assert_eq!(log.kept_count((0, 0)), 2, "another filter counts again");
+        assert_eq!(log.kept_count(failures, ""), 1, "read again, not counted");
+        assert_eq!(log.kept_count((0, 0), ""), 2, "another filter counts again");
         log.noted(["e", "3", "f"], (LogLevel::Info, import));
-        assert_eq!(log.kept_count(failures), 2, "a line written counts again");
-        assert_eq!(log.kept_count((0, 0)), 3);
+        assert_eq!(
+            log.kept_count(failures, ""),
+            2,
+            "a line written counts again"
+        );
+        assert_eq!(log.kept_count((0, 0), ""), 3);
         log.clear();
-        assert_eq!(log.kept_count((0, 0)), 0, "cleared");
+        assert_eq!(log.kept_count((0, 0), ""), 0, "cleared");
     }
 
     #[test]
@@ -8126,10 +8246,21 @@ mod capture_tests {
         // Written by the version before, which named an action by its number.
         let head = super::SHORTCUTS_HEAD_NUMBERED;
         let words = format!("{head}\nplace {pause} 0 R\nplace {undo} 1 G\n");
-        let (read, left_out, _) = match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
-            Ok(read) => read,
-            Err(why) => panic!("{why}: {words}"),
-        };
+        let (read, left_out, signs_read) =
+            match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
+                Ok(read) => read,
+                Err(why) => panic!("{why}: {words}"),
+            };
+        assert!(
+            !signs_read,
+            "no way of the flight read: nothing to say of it"
+        );
+        // A way of the flight given a letter by that version: said, its key read by its place.
+        let back = bound_rank(super::FLY_WAYS[1].1).unwrap_or(usize::MAX);
+        let flight = format!("{words}place {back} 1 J\n");
+        let signs = Shortcuts::read(&flight, crate::settings::BoostKey::Shift)
+            .map(|(_, _, signs_read)| signs_read);
+        assert_eq!(signs, Ok(true), "{flight}");
         let letter = |sign| (Key::Letter(sign), Mods::NONE);
         assert_eq!(read.places(Action::TogglePause), [Held::Default; SLOTS]);
         assert_eq!(read.combinations(Action::Undo)[1], Some(letter('g')));

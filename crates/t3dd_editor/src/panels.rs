@@ -996,6 +996,8 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
         Some(tool),
     );
     if done + undone == 0 {
+        // Nothing to scroll: its end is its top.
+        paint.inputs.scroll_ends[PanelId::History.index()] = 0.0;
         empty(paint, body, Icon::History, Label::HistoryEmpty);
         return;
     }
@@ -1928,20 +1930,53 @@ pub(crate) fn form_laid(
 
 /// Plays `event` on the form of place `place` noted at `rect`, its fields named in `language`:
 /// what is typed or dragged stays in the form, which the layer shows again. Nothing is sent: the
-/// button that would send the generation is greyed. Whether a value of the form moved, was made
-/// final or was given back: only then is there anything to keep ([`form_to_keep`]).
+/// button that would send the generation is greyed. What the form says it did: only when a value
+/// moved, was made final or was given back is there anything to keep ([`form_to_keep`]); one given
+/// back (`Cancelled`) shows what is kept ([`form_show_kept`]).
 pub(crate) fn give_form(
     inputs: &mut crate::ui::Inputs,
     text: &t3dd_controls::text::Text,
     (place, language): (u8, Language),
     (event, rect): (t3dd_controls::widgets::Event<'_>, Rect),
-) -> bool {
+) -> t3dd_controls::widgets::FormIntent {
     let (fields, count, offset) = form_laid(inputs, place, language);
     let crate::ui::Inputs { forms, look, .. } = inputs;
-    forms.get_mut(usize::from(place)).is_some_and(|form| {
-        form.event_form(event, (text, look), (rect, offset), &fields[..count])
-            != t3dd_controls::widgets::FormIntent::None
-    })
+    forms
+        .get_mut(usize::from(place))
+        .map_or(t3dd_controls::widgets::FormIntent::None, |form| {
+            form.event_form(event, (text, look), (rect, offset), &fields[..count])
+        })
+}
+
+/// The value `kept` holds for the field at `index` of `field`'s form of place `place`, its default
+/// when it holds none: the one reading of what is kept of a field.
+fn kept_value<'k>(
+    kept: &'k [(u8, usize, String)],
+    (place, index): (u8, usize),
+    field: &FormField<'k>,
+) -> FormValue<'k> {
+    kept.iter()
+        .find(|(at, known, _)| (*at, *known) == (place, index))
+        .and_then(|(.., words)| form_value(field.kind, words))
+        .unwrap_or_else(|| field.default_value())
+}
+
+/// The field at `index` of the form of place `place`, its edit given up, shows the value `kept`
+/// holds for it (its default when none): what a command from elsewhere wrote while it was edited
+/// is shown, not the value of before the edit.
+pub(crate) fn form_show_kept(
+    inputs: &mut crate::ui::Inputs,
+    place: u8,
+    (index, kept): (usize, &[(u8, usize, String)]),
+) {
+    let (fields, count) = form_fields(place, Language::English);
+    let (Some(field), Some(form)) = (
+        fields[..count].get(index),
+        inputs.forms.get_mut(usize::from(place)),
+    ) else {
+        return;
+    };
+    form.set(index, kept_value(kept, (place, index), field));
 }
 
 /// The fields of the form of place `place` whose value is final and differs from what `kept`
@@ -1964,12 +1999,7 @@ pub(crate) fn form_to_keep(
         let Some(value) = form.value(index).filter(|_| editing != Some(index)) else {
             continue;
         };
-        let kept_value = kept
-            .iter()
-            .find(|(at, known, _)| (*at, *known) == (place, index))
-            .and_then(|(.., words)| form_value(field.kind, words))
-            .unwrap_or_else(|| field.default_value());
-        if value != kept_value {
+        if value != kept_value(kept, (place, index), field) {
             to_keep.push((format!("form.{place}.{index}"), form_words(value)));
         }
     }
@@ -2281,10 +2311,18 @@ fn tiles_within(
             - rect.y
     });
     let most = content.saturating_sub(rect.h).max(0);
-    if let Some(end) = paint.inputs.scroll_ends.get_mut(place) {
-        *end = crate::session::pixels_to_lines(most, look.control);
-    }
+    note_end(paint, place, most);
     offset.clamp(0, most)
+}
+
+/// Notes `pixels`, the most the place `place` among the places that scroll goes down as just
+/// drawn, as its end in lines of the wheel ([`crate::session::Editor::scroll_ends`]): every place
+/// that scrolls notes it at each drawing.
+fn note_end(paint: &mut Paint<'_>, place: usize, pixels: i64) {
+    let control = paint.inputs.look.control;
+    if let Some(end) = paint.inputs.scroll_ends.get_mut(place) {
+        *end = crate::session::pixels_to_lines(pixels, control);
+    }
 }
 
 /// The place among the places that scroll of the library shown at `place`.
@@ -2829,6 +2867,9 @@ pub(crate) fn library_browser(
         );
     }
     let (specs, count) = library_templates(kind, searched, language);
+    // No tiles drawn (folded, or none found): nothing to scroll, its end is its top; tiles drawn
+    // note theirs.
+    note_end(paint, library_scroll(place), 0);
     let tiles = Rect::new(
         column.right() + inset,
         area.y + inset,
@@ -3039,13 +3080,14 @@ pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
     let placeholder = paint.word(Label::Search);
     let catalog = Palette::new(paint.language, editor);
     let all = paint.word(Label::PlaceCategory);
-    paint.inputs.shelves.draw_listed(
+    let end = paint.inputs.shelves.draw_listed(
         paint.canvas,
         (paint.text, &look),
         body,
         (&catalog, all),
         placeholder,
     );
+    note_end(paint, PanelId::Palette.index(), end);
 }
 
 /// The icon and the tint of an entity of `kind`: a shape in the tint of 3D, a light in the
@@ -3815,13 +3857,16 @@ fn lines_area(paint: &Paint<'_>, body: Rect) -> Rect {
 impl<'f> Lines<'f> {
     /// The lines of `panel` laid in `area` from its top, scrolled down by `offset`; with words
     /// in `filter`, only those whose name, or whose section's title, holds them. Each head sets
-    /// the title and the columns of its section.
+    /// the title and the columns of its section. The end of the panel is not known until the lines
+    /// are laid whole ([`Self::finish`]): a panel whose lines stop at one that does not fit keeps
+    /// none.
     fn new(
-        paint: &Paint<'_>,
+        paint: &mut Paint<'_>,
         (panel, area): (PanelId, Rect),
         offset: i64,
         filter: &'f str,
     ) -> Self {
+        paint.inputs.scroll_ends[panel.index()] = f32::INFINITY;
         Self {
             panel,
             area,
@@ -3851,13 +3896,18 @@ impl Lines<'_> {
     /// The lines laid, ended: `scroll` says whether their end was in view, and `ends`, for its
     /// panel, the most lines of the wheel it scrolls down to (its last line at the foot of its
     /// area, when it was laid whole; else no end known). Every panel that scrolls ends this way.
+    /// The end is where the last line stands at the foot of the area, above the offset when the
+    /// lines laid end higher than that foot (a section folded): the window then shows the panel at
+    /// its end ([`crate::session::scroll_shown`]).
     fn finish(&self, scroll: &mut Scroll, ends: &mut [f32; crate::session::SCROLL_PLACES]) {
         scroll.end_seen = !self.cut;
         ends[self.panel.index()] = if self.cut {
             f32::INFINITY
         } else {
-            let past = (self.y - self.area.bottom()).max(0);
-            crate::session::pixels_to_lines(scroll.offset + past, self.control)
+            crate::session::pixels_to_lines(
+                scroll.offset + self.y - self.area.bottom(),
+                self.control,
+            )
         };
     }
 
@@ -4975,6 +5025,12 @@ pub(crate) fn files(
         &branches,
         None,
     );
+    let end = paint.inputs.folders.end(
+        &paint.inputs.look,
+        tree,
+        t3dd_controls::widgets::Branches::count(&branches),
+    );
+    note_end(paint, crate::session::FOLDERS_SCROLL, end);
     // The list in columns: the head of the columns, then a row per folder, its name a row of the
     // tree under the first column.
     let list = Rect::new(
@@ -5035,6 +5091,13 @@ pub(crate) fn files(
             &branches,
             (&columns, &spans),
         );
+        // The list notes its own end on the place it shares with the tiles.
+        let end = paint.inputs.files_list.end(
+            &look,
+            lines,
+            t3dd_controls::widgets::Branches::count(&branches),
+        );
+        note_end(paint, PanelId::Files.index(), end);
     }
     // The foot: where the browser is (the trail of its folders: the project's alone, the folder
     // shown), and how many items.
@@ -5178,12 +5241,15 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
     let area = lines_area(paint, body);
     let search = searched(editor, PanelId::Log);
     let filter = (editor.kept().log_levels, editor.kept().log_topics);
-    let kept = || log.lines().filter(|line| line.shown(filter, search));
+    // Empty, or nothing kept by its filter: nothing to scroll, its end is its top.
+    paint.inputs.scroll_ends[PanelId::Log.index()] = 0.0;
     if log.last().is_none() {
         empty(paint, area, Icon::History, Label::LogEmpty);
         return;
     }
-    if kept().next().is_none() {
+    // The lines kept, counted again only once the log, its filter or its search changed.
+    let kept = log.kept_count(filter, search);
+    if kept == 0 {
         let words = paint.word(Label::LogNoMatch);
         let under = t3dd_controls::widgets::EmptyState::draw(
             paint.canvas,
@@ -5212,9 +5278,9 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
     let shown = usize::try_from((area.h / row).max(0)).unwrap_or(0);
     let glyph = look.glyph_row;
     let newest = log.lines().rev().filter(|line| line.shown(filter, search));
-    // Scrolled down to older lines by the lines kept (`editor.scroll.move`), the oldest last;
-    // the lines are counted only when it is scrolled.
-    let most = kept().count().saturating_sub(shown);
+    // Scrolled down to older lines by the lines kept (`editor.scroll.move`), the oldest last,
+    // no further than its end (the oldest at the foot).
+    let most = kept.saturating_sub(shown);
     paint.inputs.scroll_ends[PanelId::Log.index()] = most as f32;
     let down = (editor.kept().scrolls[PanelId::Log.index()].round() as usize).min(most);
     for (rank, line) in (0..).zip(newest.skip(down).take(shown)) {
@@ -7251,6 +7317,43 @@ mod tests {
         );
     }
 
+    /// Every place that scrolls notes its end as drawn, which the command that scrolls it and the
+    /// window bound it with: the lines of a panel laid whole end where their last line stands at
+    /// the foot (not at the offset they were drawn at), the palette, the column of the folders and
+    /// the list of the files (which shares its place with the tiles) each note theirs; a panel
+    /// whose lines are cut knows none.
+    #[test]
+    fn every_place_that_scrolls_notes_its_end_as_drawn() {
+        let mut bench = FoldBench::new();
+        let unknown = 99.0;
+        let files = PanelId::Files.index();
+        let folders = crate::session::FOLDERS_SCROLL;
+        let palette = PanelId::Palette.index();
+        for place in [files, folders, palette] {
+            bench.inputs.scroll_ends[place] = unknown;
+        }
+        bench.inputs.files_grid = false;
+        bench.paint(PanelId::Files);
+        bench.paint(PanelId::Palette);
+        for place in [files, folders, palette] {
+            let end = bench.inputs.scroll_ends[place];
+            assert!(end.is_finite() && end != unknown, "{place}: {end}");
+        }
+        // The two folders of the bench fit: neither the list nor the column scrolls.
+        assert_eq!(bench.inputs.scroll_ends[files], 0.0);
+        assert_eq!(bench.inputs.scroll_ends[folders], 0.0);
+        // The generation fits whole: drawn scrolled down, its end is still its top.
+        let generation = PanelId::Generation.index();
+        bench.scroll.offset = 3 * bench.inputs.look.control;
+        bench.paint(PanelId::Generation);
+        assert_eq!(bench.inputs.scroll_ends[generation], 0.0);
+        // Lowered under its lines, it is cut: no end known, whatever it noted before.
+        bench.scroll.offset = 0;
+        bench.height = 4 * bench.inputs.look.control;
+        bench.paint(PanelId::Generation);
+        assert_eq!(bench.inputs.scroll_ends[generation], f32::INFINITY);
+    }
+
     /// The form of the parameters of the generation takes the pointer where it lays its prompt,
     /// and what is typed there arrives in it: Enter breaks a line and the edit goes on, Tab ends
     /// it.
@@ -7344,6 +7447,23 @@ mod tests {
                 .any(|(field, _)| field == "form.0.0"),
             "kept already: not given again"
         );
+        // Typed again, then given up (Escape) while a terminal wrote another value: the field
+        // shows what is kept, and gives nothing over it.
+        give(&mut bench, Event::Down(prompt.middle(), none));
+        give(&mut bench, Event::Up(prompt.middle(), none));
+        give(&mut bench, Event::Text("s"));
+        let written = [(FORM_GENERATION, 0, "Hero".to_owned())];
+        let intent = give_form(
+            &mut bench.inputs,
+            &bench.text,
+            place,
+            (Event::Key(t3dd_controls::widgets::Key::Escape, none), rect),
+        );
+        assert_eq!(intent, t3dd_controls::widgets::FormIntent::Cancelled(0));
+        form_show_kept(&mut bench.inputs, FORM_GENERATION, (0, &written));
+        let form = &bench.inputs.forms[usize::from(FORM_GENERATION)];
+        assert_eq!(form.value(0), Some(FormValue::Text("Hero")));
+        assert!(form_to_keep(&bench.inputs, FORM_GENERATION, &written).is_empty());
     }
 
     /// The button that generates fills the foot of the panel of generation, from one inset of its

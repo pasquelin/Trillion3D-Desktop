@@ -956,7 +956,9 @@ impl Shelves {
     }
 
     /// Draws the panel at `rect` showing `catalog`, the list of its categories at the end of its
-    /// bar showing the category shown or `all`, `placeholder` in its empty search.
+    /// bar showing the category shown or `all`, `placeholder` in its empty search. Answers the most
+    /// pixels its body scrolls down, as laid: its last line at the foot of the body, naught when
+    /// all fit (what the host bounds a scroll asked from outside with).
     pub fn draw_listed(
         &mut self,
         canvas: &mut Canvas,
@@ -964,17 +966,18 @@ impl Shelves {
         rect: Rect,
         (catalog, all): (&dyn Catalog, &str),
         placeholder: &str,
-    ) {
+    ) -> i64 {
         self.paint(
             canvas,
             (text, look),
             (rect, Some(all)),
             catalog,
             placeholder,
-        );
+        )
     }
 
-    /// Draws the panel at `rect` showing `catalog`, with the list of its categories if `all`.
+    /// Draws the panel at `rect` showing `catalog`, with the list of its categories if `all`;
+    /// answers the most pixels its body scrolls down.
     fn paint(
         &mut self,
         canvas: &mut Canvas,
@@ -982,7 +985,7 @@ impl Shelves {
         (rect, all): (Rect, Option<&str>),
         catalog: &dyn Catalog,
         placeholder: &str,
-    ) {
+    ) -> i64 {
         let (field, list, body) = Self::parts(look, rect, all.is_some());
         self.search.draw(canvas, text, look, field, placeholder);
         if let (Some(list), Some(all)) = (list, all) {
@@ -1051,5 +1054,6 @@ impl Shelves {
         self.over_head = over_head;
         canvas.restore(before);
         self.scroll.draw(canvas, look, body, content);
+        content.saturating_sub(body.h).max(0)
     }
 }

@@ -521,6 +521,13 @@ impl ScrolledTree {
         self.scroll.offset
     }
 
+    /// The most pixels a tree of `count` rows in the view at `rect` scrolls down: its last row at
+    /// the foot of the view, naught when all fit.
+    pub fn end(&self, look: &Look, rect: Rect, count: usize) -> i64 {
+        let rows = self.rows_of(look, rect, count);
+        rows.content().saturating_sub(rows.view.h).max(0)
+    }
+
     /// Whether its bar still shows a moment after a scroll.
     pub fn lingers(&self) -> bool {
         self.scroll.lingers()

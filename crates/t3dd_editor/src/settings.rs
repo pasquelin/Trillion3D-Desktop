@@ -110,6 +110,14 @@ pub(crate) struct EditorSettings {
               origin = "reasoning: far more than a column of folders shows; a bound to the memory of names a terminal may make",
               scope = user, sources = "user, session", writer = author)]
     pub(crate) collections_most: u32,
+    /// The lines of the wheel a place that scrolls is kept down at most while its end is not
+    /// known (its lines not all laid yet, or the place not drawn): past them, `editor.scroll.move`
+    /// stops there; once drawn, the place keeps within its end.
+    #[reflect(range(16.0..=1_000_000.0), unit = "count(lines)", editor(title = "Lines scrolled past an end not known", category = "general"))]
+    #[setting(default = 10_000.0, machine = none,
+              origin = "reasoning: far past the longest panel of lines; a bound to a count a terminal may send",
+              scope = user, sources = "user, session", writer = author)]
+    pub(crate) scroll_unknown_most: f32,
 
     /// The language of the window, by its code (`fr`, `en`…); empty, the language of the system.
     /// `--language` writes it for the session.

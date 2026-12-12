@@ -354,18 +354,19 @@ impl Form {
         })
     }
 
-    /// The field whose value is still being given, if one: a text or a number being typed, a
-    /// colour whose picker is open or whose value is being typed. What every other field holds
-    /// is final, whatever ended its edit (Tab, Enter, a press on another control): the one way
-    /// the caller reads what a form holds to keep.
+    /// The field whose value is still being given, if one: a text or a number being typed or
+    /// dragged, a colour whose picker is open or whose value is being typed. What every other
+    /// field holds is final, whatever ended its edit (Tab, Enter, a press on another control, the
+    /// end of a drag): the one way the caller reads what a form holds to keep.
     pub fn editing(&self) -> Option<usize> {
         let focus = self.focus?;
+        let given = |field: &NumberField| field.is_editing() || field.is_pressed();
         let editing = match self.controls.get(focus)? {
             Control::Switch(..) => false,
-            Control::Number(field, _) => field.is_editing(),
+            Control::Number(field, _) => given(field),
             Control::Text(field) => field.is_editing(),
             Control::Colour(field) => field.is_open() || field.is_typing(),
-            Control::Span(ends) => ends.iter().any(NumberField::is_editing),
+            Control::Span(ends) => ends.iter().any(given),
         };
         editing.then_some(focus)
     }

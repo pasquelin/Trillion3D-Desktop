@@ -1556,6 +1556,24 @@ const FIELDS: [FormField<'static>; 4] = [
     },
 ];
 
+/// A number dragged is still being given until the press is let go: the caller keeps nothing of
+/// it at each move of the pointer, and the value it ended on once let go.
+#[test]
+fn a_number_dragged_is_given_until_it_is_let_go() {
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let rect = (Rect::new(0, 0, 400, 200), 0);
+    let mut form = Form::new(&FIELDS, &[], &look);
+    let number = Rect::middle(form_line(&look, 1).control);
+    let to = (number.0 + 4.0 * look.drag_threshold, number.1);
+    let [down, moved, up] = drag(number, to, NONE);
+    form.event_form(down, (&text, &look), rect, &FIELDS);
+    form.event_form(moved, (&text, &look), rect, &FIELDS);
+    assert_ne!(form.value(1), Some(FormValue::Number(1.0)), "dragged");
+    assert_eq!(form.editing(), Some(1), "still given while pressed");
+    form.event_form(up, (&text, &look), rect, &FIELDS);
+    assert_eq!(form.editing(), None, "final once let go");
+}
+
 /// A field the engine cannot apply yet is greyed and played by nothing: a click on its number
 /// and a key typed leave its value as it was.
 #[test]

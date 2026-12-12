@@ -349,6 +349,11 @@ impl NumberField {
         self.field.is_editing()
     }
 
+    /// Whether a press on it is under way: a drag that gives its value, or a click not let go.
+    pub fn is_pressed(&self) -> bool {
+        self.press.is_some()
+    }
+
     /// Gives up the press, the run of keys or the typing under way, if one is: the value it
     /// started from is shown again, none of it given. Whether one was.
     pub fn give_up(&mut self) -> bool {

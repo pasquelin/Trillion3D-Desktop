@@ -349,6 +349,9 @@ pub(crate) struct Editor {
     /// the window follows, never a choice of the person: `editor.scroll.move` keeps a place
     /// within it ([`scrolled`]).
     pub(crate) scroll_ends: [f32; SCROLL_PLACES],
+    /// The folder of a project the window just read, until `editor.project.open` with `opened`
+    /// takes it: the one folder that call admits. Set by the window alone, never by a command.
+    pub(crate) project_read: Option<String>,
     /// How many times what is kept was written (a command, a world carried over): none, nothing
     /// was written and a file may give it back ([`Self::restore_kept`]); what follows it
     /// compares this count, never what is kept ([`Self::kept_version`]).
@@ -450,16 +453,31 @@ pub(crate) struct SettingsView {
 pub(crate) const SCROLL_PLACES: usize = PANEL_COUNT + 2;
 
 /// A place scrolled down `at` lines, then by `lines` lines of the wheel (up for a positive count),
-/// kept within its top and `end` ([`Editor::scroll_ends`]): **the one rule** the command and the
-/// window that shows it at once read.
-pub(crate) fn scrolled(at: f32, lines: f32, end: f32) -> f32 {
+/// kept within its top and `end` ([`Editor::scroll_ends`]), or `unknown_most` while its end is not
+/// known (`editor.scroll_unknown_most`): **the one rule** the command and the window that shows it
+/// at once read.
+pub(crate) fn scrolled(at: f32, lines: f32, (end, unknown_most): (f32, f32)) -> f32 {
+    let end = if end.is_finite() { end } else { unknown_most };
     (at - lines).clamp(0.0, end.max(0.0))
 }
 
-/// `pixels` scrolled, in lines of the wheel (a line, a `control` high): the one conversion from
-/// what is laid to what is kept ([`lines_to_pixels`] is its inverse).
+/// `pixels` scrolled, in lines of the wheel (a line, a `control` high), never above the top: the
+/// one conversion from what is laid to what is kept ([`lines_to_pixels`] is its inverse).
 pub(crate) fn pixels_to_lines(pixels: i64, control: i64) -> f32 {
-    pixels.max(0) as f32 / control.max(1) as f32
+    pixels_moved_to_lines(pixels.max(0), control)
+}
+
+/// A move of `pixels` (down for a positive count), in lines of the wheel, signed: what a gesture
+/// moved a place by.
+pub(crate) fn pixels_moved_to_lines(pixels: i64, control: i64) -> f32 {
+    pixels as f32 / control.max(1) as f32
+}
+
+/// Where a place kept `at` lines down is shown: within its `end` when it is known, a place kept
+/// past it (its content shrank: a section folded) shown at its end until a scroll brings what is
+/// kept back there ([`scrolled`]).
+pub(crate) fn scroll_shown(at: f32, end: f32) -> f32 {
+    at.min(end.max(0.0))
 }
 
 /// `lines` of the wheel kept, in pixels scrolled (a line, a `control` high), to the nearest.
@@ -547,6 +565,7 @@ impl Editor {
             windows_front: [false; WINDOW_KINDS],
             log_cleared: false,
             scroll_ends: [f32::INFINITY; SCROLL_PLACES],
+            project_read: None,
             version: 0,
         }
     }
