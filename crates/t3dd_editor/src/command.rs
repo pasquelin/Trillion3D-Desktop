@@ -1694,7 +1694,7 @@ pub mod commands {
     /// its first half takes (within `editor.chart.split_least` and `split_most`). The layout
     /// follows at the image; a handle dragged in the window sends one call an image, the last
     /// size. Kept with the layout, never undone (a choice of the editor, not of a document).
-    #[command(name = "editor.layout.size.set", effect = control,
+    #[command(name = "editor.layout.size.set", effect = control, errors(codes::UNKNOWN, codes::BAD_SIZE),
               example(args = r#"{"edge": 0, "size": 320.0}"#))]
     pub(crate) fn layout_size_set(
         args: &LayoutSizeArgs,
@@ -1767,7 +1767,7 @@ pub mod commands {
     /// `document` is its place among the documents of the project; it becomes the most recent
     /// of them (`File › Recent documents`, the welcome). The document in front changes at the
     /// image: the scene shows the view, another kind its editor.
-    #[command(name = "editor.document.open", effect = control,
+    #[command(name = "editor.document.open", effect = control, errors(codes::UNKNOWN),
               example(args = r#"{"document": 2}"#))]
     pub(crate) fn document_open(
         args: &DocumentArgs,
@@ -1793,7 +1793,7 @@ pub mod commands {
     }
 
     /// Choose the tab of a document open: it comes in front.
-    #[command(name = "editor.document.set_chosen", effect = control,
+    #[command(name = "editor.document.set_chosen", effect = control, errors(codes::UNKNOWN),
               example(args = r#"{"tab": 0}"#))]
     pub(crate) fn document_choose(
         args: &TabArgs,
@@ -1817,7 +1817,7 @@ pub mod commands {
     ///
     /// The tab after it comes in front in its place, else the one before; with none left, the
     /// welcome. Nothing is lost: no document is saved yet, so none has work to lose.
-    #[command(name = "editor.document.close", effect = control,
+    #[command(name = "editor.document.close", effect = control, errors(codes::UNKNOWN),
               example(args = r#"{"tab": 0}"#))]
     pub(crate) fn document_close(
         args: &TabArgs,
@@ -1852,7 +1852,7 @@ pub mod commands {
     /// family of the recent documents. The sections are those of the properties, of the game
     /// setup, of the quality, of the generation, and the categories of the palette. A way of
     /// looking kept for the session, never undone.
-    #[command(name = "editor.fold.set", effect = control,
+    #[command(name = "editor.fold.set", effect = control, errors(codes::UNKNOWN),
               example(args = r#"{"panel": 2, "section": 3, "open": true}"#))]
     pub(crate) fn fold_set(
         args: &FoldArgs,
@@ -1887,7 +1887,7 @@ pub mod commands {
     /// `list` is the rank of the list among the items of the bar: the mode, the field of view,
     /// the step of the grid, of the angle, of the scale (the speed is the camera's:
     /// `editor.camera_speed.set`); `line` its line. The view follows at the image.
-    #[command(name = "editor.view_tool.set", effect = control,
+    #[command(name = "editor.view_tool.set", effect = control, errors(codes::UNKNOWN),
               example(args = r#"{"list": 7, "line": 2}"#))]
     pub(crate) fn view_tool_set(
         args: &ViewToolArgs,
@@ -1929,14 +1929,15 @@ pub mod commands {
     /// How the file browser shows its files: a grid of tiles, or a list.
     ///
     /// `tile` is the side of the tiles, in points; 0 keeps the chart's (`editor.chart.tile`).
-    #[command(name = "editor.files_view.set", effect = control,
+    #[command(name = "editor.files_view.set", effect = control, errors(codes::BAD_SIZE),
               example(args = r#"{"grid": true, "tile": 96.0}"#))]
     pub(crate) fn files_view_set(
         args: &FilesViewArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let tile = tile_side(args)?;
-        let kept = session(ctx)?.editor.kept_mut(writ());
+        let session = session(ctx)?;
+        let tile = tile_side(args, &session.settings.followed().look_values(false))?;
+        let kept = session.editor.kept_mut(writ());
         kept.files_grid = args.grid;
         kept.files_tile = tile;
         Ok(NoResult::default())
@@ -1944,9 +1945,13 @@ pub mod commands {
     #[plan]
     fn files_view_set_plan(
         args: &FilesViewArgs,
-        _ctx: &ObserveCtx<'_>,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        tile_side(args)?;
+        let look = observed(ctx)
+            .map_or_else(t3dd_controls::settings::LookValues::default, |session| {
+                session.settings.followed().look_values(false)
+            });
+        tile_side(args, &look)?;
         Ok(plan_of(format!(
             "the files are shown in a grid: {grid}; tiles of {tile} points (0: the chart's)",
             grid = args.grid,
@@ -1954,14 +1959,24 @@ pub mod commands {
         )))
     }
 
-    /// The side of the tiles `args` gives, refused when it is no length.
-    fn tile_side(args: &FilesViewArgs) -> Result<f64, CommandError> {
-        if args.tile.is_finite() && args.tile >= 0.0 {
+    /// The side of the tiles `args` gives: 0 (the chart's), or within the bounds of the tiles
+    /// (`controls.look.tile_least` and `tile_most`, as `look` holds them); refused otherwise.
+    fn tile_side(
+        args: &FilesViewArgs,
+        look: &t3dd_controls::settings::LookValues,
+    ) -> Result<f64, CommandError> {
+        if args.tile == 0.0 || (look.tile_least..=look.tile_most).contains(&args.tile) {
             Ok(args.tile)
         } else {
             Err(refuse(
                 &codes::BAD_SIZE,
-                t3dd_base::message!("{tile} is no side of a tile", tile = args.tile),
+                t3dd_base::message!(
+                    "{tile} is no side of a tile: 0, or from {least} to {most} points \
+                     (controls.look.tile_least, tile_most)",
+                    tile = args.tile,
+                    least = look.tile_least,
+                    most = look.tile_most
+                ),
             ))
         }
     }
@@ -2022,7 +2037,7 @@ pub mod commands {
     /// (`true`, a number, a text, `#rrggbb`, two numbers for a span), `axis_held.<axis>` (`true`
     /// or `false`, for the entity named). The panels show it at the image. Data of example until
     /// the engine has them; never undone.
-    #[command(name = "editor.field.set", effect = control,
+    #[command(name = "editor.field.set", effect = control, errors(codes::UNKNOWN_NAME, codes::SETTING_REFUSED, codes::GONE),
               example(args = r#"{"field": "generation.family", "value": "1"}"#))]
     pub(crate) fn field_set(
         args: &FieldArgs,
@@ -2075,7 +2090,7 @@ pub mod commands {
     /// projects opened, and `editor.project.path` is written for it, so that the host of the
     /// engine starts on it at the next opening of the editor (it is not started again while the
     /// editor runs yet).
-    #[command(name = "editor.project.open", effect = control,
+    #[command(name = "editor.project.open", effect = control, errors(codes::NO_NAME),
               example(args = r#"{"folder": "/Users/me/Games/Castle"}"#))]
     pub(crate) fn project_open(
         args: &ProjectArgs,
@@ -2101,7 +2116,7 @@ pub mod commands {
     ///
     /// Answers its rank among the collections. Refused for an empty name (spaces alone count as
     /// none).
-    #[command(name = "editor.collection.create", effect = control,
+    #[command(name = "editor.collection.create", effect = control, errors(codes::NO_NAME),
               example(args = r#"{"name": "Rocks"}"#))]
     pub(crate) fn collection_create(
         args: &NamedArgs,
@@ -2173,7 +2188,7 @@ pub mod commands {
     /// without it, the tree of the scene, whose line is `editor.wheel_rows` rows, three by
     /// default. A positive count scrolls up; a panel goes no higher than its top, and its content
     /// keeps it within its end at the image.
-    #[command(name = "editor.scroll.move", effect = control,
+    #[command(name = "editor.scroll.move", effect = control, errors(codes::UNKNOWN, codes::BAD_SIZE),
               example(args = r#"{"lines": -1.0, "panel": 2}"#))]
     pub(crate) fn scroll_move(
         args: &ScrollArgs,
@@ -2463,7 +2478,7 @@ pub mod commands {
     }
 
     /// Open the window of settings.
-    #[command(name = "editor.settings.open", effect = control,
+    #[command(name = "editor.settings.open", effect = control, errors(codes::UNKNOWN_NAME),
               example(args = r#"{"name": "editor.readout.per_image"}"#))]
     pub(crate) fn settings_open(
         args: &SettingsOpenArgs,
@@ -2695,7 +2710,7 @@ pub mod commands {
     /// alone, a letter or a key of a name: keys held with it, or a sign Shift makes another, are
     /// refused. Keys given with `default` are refused too: one or the other. Unchanged when no
     /// place changes.
-    #[command(name = "editor.shortcut.set", effect = control, errors(codes::BAD_KEYS),
+    #[command(name = "editor.shortcut.set", effect = control, errors(codes::BAD_KEYS, codes::UNKNOWN_NAME),
               example(args = r#"{"action": "editor.edit.undo", "slot": 0, "keys": "⌘U"}"#))]
     pub(crate) fn shortcut_set(
         args: &ShortcutArgs,
@@ -6339,6 +6354,127 @@ mod tests {
         };
         assert!(why.starts_with(&file.display().to_string()), "{why}");
         assert!(crate::panels::project_found(&folder.join("no-such-folder")).is_err());
+    }
+
+    /// Every code a command of the step 2 refuses with is declared by it (`errors(...)`): the
+    /// record of a call keeps its rank, never the marker of no code; each case played answers
+    /// the code its declaration names.
+    #[test]
+    fn every_code_the_new_commands_refuse_with_is_declared() {
+        let (mut host, mut session) = opened();
+        let cases: [(&str, &str, t3dd_base::ErrorCode); 12] = [
+            (
+                "editor.layout.size.set",
+                r#"{"edge": 0, "size": 1.0}"#,
+                codes::BAD_SIZE,
+            ),
+            (
+                "editor.document.open",
+                r#"{"document": 999}"#,
+                codes::UNKNOWN,
+            ),
+            (
+                "editor.document.set_chosen",
+                r#"{"tab": 9}"#,
+                codes::UNKNOWN,
+            ),
+            ("editor.document.close", r#"{"tab": 9}"#, codes::UNKNOWN),
+            (
+                "editor.view_tool.set",
+                r#"{"list": 0, "line": 99}"#,
+                codes::UNKNOWN,
+            ),
+            (
+                "editor.files_view.set",
+                r#"{"grid": true, "tile": -1.0}"#,
+                codes::BAD_SIZE,
+            ),
+            (
+                "editor.field.set",
+                r#"{"field": "nothing", "value": "1"}"#,
+                codes::UNKNOWN_NAME,
+            ),
+            (
+                "editor.field.set",
+                r#"{"field": "model", "value": "x"}"#,
+                codes::SETTING_REFUSED,
+            ),
+            ("editor.project.open", r#"{"folder": " "}"#, codes::NO_NAME),
+            (
+                "editor.collection.create",
+                r#"{"name": " "}"#,
+                codes::NO_NAME,
+            ),
+            (
+                "editor.settings.open",
+                r#"{"page": "nothing"}"#,
+                codes::UNKNOWN_NAME,
+            ),
+            (
+                "editor.shortcut.set",
+                r#"{"action": "nothing", "slot": 0, "keys": ""}"#,
+                codes::UNKNOWN_NAME,
+            ),
+        ];
+        for (name, json, code) in cases {
+            assert_eq!(
+                code_of((&mut host, &mut session), name, json),
+                Some(code),
+                "{name}"
+            );
+            assert!(
+                decl(name).errors.iter().any(|declared| **declared == code),
+                "{name} declares {code:?}"
+            );
+        }
+        for (name, code) in [
+            ("editor.field.set", codes::GONE),
+            ("editor.scroll.move", codes::UNKNOWN),
+            ("editor.scroll.move", codes::BAD_SIZE),
+            ("editor.fold.set", codes::UNKNOWN),
+            ("editor.layout.size.set", codes::UNKNOWN),
+        ] {
+            assert!(
+                decl(name).errors.iter().any(|declared| **declared == code),
+                "{name} declares {code:?}"
+            );
+        }
+    }
+
+    /// A size past its most is refused (`editor.bad_size`), never kept: a column wider than
+    /// `editor.chart.column_most`, tiles larger than `controls.look.tile_most`, a size as large as
+    /// a float holds (which overflowed the pixels of the zones before).
+    #[test]
+    fn a_size_past_its_most_is_refused_and_never_overflows() {
+        let (mut host, mut session) = opened();
+        let most = crate::theme::chart().column_most;
+        for size in [most + 1.0, 1e30] {
+            let json = format!(r#"{{"edge": 0, "size": {size}}}"#);
+            assert_eq!(
+                code_of((&mut host, &mut session), "editor.layout.size.set", &json),
+                Some(codes::BAD_SIZE),
+                "{size}"
+            );
+        }
+        let within = format!(r#"{{"edge": 0, "size": {most}}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), "editor.layout.size.set", &within),
+            None
+        );
+        let tile_most = t3dd_controls::settings::LookValues::default().tile_most;
+        for tile in [tile_most + 1.0, 1e30] {
+            let json = format!(r#"{{"grid": true, "tile": {tile}}}"#);
+            assert_eq!(
+                code_of((&mut host, &mut session), "editor.files_view.set", &json),
+                Some(codes::BAD_SIZE),
+                "{tile}"
+            );
+        }
+        let json = format!(r#"{{"grid": true, "tile": {tile_most}}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), "editor.files_view.set", &json),
+            None
+        );
     }
 
     /// The declaration of the command `name`.

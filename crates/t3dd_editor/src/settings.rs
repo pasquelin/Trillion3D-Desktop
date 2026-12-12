@@ -1166,6 +1166,12 @@ pub(crate) struct ChartValues {
     #[setting(default = 140.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) column_least: f64,
+    /// Most width of a column, and most height of the low band, that a handle between two zones
+    /// sets (`editor.layout.size.set`): past it, no screen shows the zones beside it.
+    #[reflect(range(0.0..=65536.0), unit = "count(points)", editor(title = "Most width of a column", category = "appearance"))]
+    #[setting(default = 8192.0, machine = none, origin = "reasoning: twice the widest screen in points read today (4096); a column wider leaves no room for the document on any",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) column_most: f64,
     /// Share of the right column its top takes.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Share of the right column its top takes", category = "appearance"))]
     #[setting(default = 0.5, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",

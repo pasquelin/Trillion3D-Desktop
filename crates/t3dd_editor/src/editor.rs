@@ -72,7 +72,8 @@ impl Sizes {
     }
 
     /// The sizes with `size` set by the handle of `edge` (`editor.layout.size.set`), if it fits:
-    /// finite, a column or the low band no narrower than `editor.chart.column_least` points, a
+    /// finite, a column or the low band no narrower than `editor.chart.column_least` points nor
+    /// wider than `editor.chart.column_most`, a
     /// share within `editor.chart.split_least` and `split_most`. The one rule the handle dragged
     /// and the command read.
     pub(crate) fn with(mut self, edge: crate::ui::Edge, size: f64) -> Option<Self> {
@@ -81,7 +82,9 @@ impl Sizes {
         let (least, most) = chart.split_range;
         let fits = size.is_finite()
             && match edge {
-                Edge::Left | Edge::Right | Edge::Low => size >= chart.column_least,
+                Edge::Left | Edge::Right | Edge::Low => {
+                    (chart.column_least..=chart.column_most).contains(&size)
+                }
                 _ => (least..=most).contains(&size),
             };
         if !fits {
