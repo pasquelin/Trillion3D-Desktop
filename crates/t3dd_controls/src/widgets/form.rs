@@ -219,7 +219,7 @@ impl<'a> FormField<'a> {
     /// Its default as its control holds it: the default of the schema when it is of the kind of
     /// the field, else the empty value of that kind (a schema that gives a text for a number
     /// shows nothing it did not mean); a number within its bounds.
-    fn default_value(&self) -> FormValue<'a> {
+    pub fn default_value(&self) -> FormValue<'a> {
         let value = if fits(self.kind, self.default) {
             self.default
         } else {
@@ -352,6 +352,22 @@ impl Form {
             Control::Colour(field) => FormValue::Colour(field.color()),
             Control::Span([from, to]) => FormValue::Span(from.value(), to.value()),
         })
+    }
+
+    /// The field whose value is still being given, if one: a text or a number being typed, a
+    /// colour whose picker is open or whose value is being typed. What every other field holds
+    /// is final, whatever ended its edit (Tab, Enter, a press on another control): the one way
+    /// the caller reads what a form holds to keep.
+    pub fn editing(&self) -> Option<usize> {
+        let focus = self.focus?;
+        let editing = match self.controls.get(focus)? {
+            Control::Switch(..) => false,
+            Control::Number(field, _) => field.is_editing(),
+            Control::Text(field) => field.is_editing(),
+            Control::Colour(field) => field.is_open() || field.is_typing(),
+            Control::Span(ends) => ends.iter().any(NumberField::is_editing),
+        };
+        editing.then_some(focus)
     }
 
     /// Puts `value` back in the field at `index` (an undo, a default).

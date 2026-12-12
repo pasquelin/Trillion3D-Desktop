@@ -1947,19 +1947,44 @@ pub(crate) fn give_form(
     text: &t3dd_controls::text::Text,
     (place, language): (u8, Language),
     (event, rect): (t3dd_controls::widgets::Event<'_>, Rect),
-) -> Option<(String, String)> {
+) {
     let (fields, count, offset) = form_laid(inputs, place, language);
     let crate::ui::Inputs { forms, look, .. } = inputs;
-    let form = forms.get_mut(usize::from(place))?;
-    match form.event_form(event, (text, look), (rect, offset), &fields[..count]) {
-        // The value validated, or given back, is the field's: by `editor.field.set`.
-        t3dd_controls::widgets::FormIntent::Committed(index)
-        | t3dd_controls::widgets::FormIntent::Cancelled(index) => {
-            let words = form_words(form.value(index)?);
-            Some((format!("form.{place}.{index}"), words))
-        }
-        _ => None,
+    if let Some(form) = forms.get_mut(usize::from(place)) {
+        let _ = form.event_form(event, (text, look), (rect, offset), &fields[..count]);
     }
+}
+
+/// The fields of the form of place `place` whose value is final and differs from what `kept`
+/// holds for them (their default when it holds nothing), each by its name and its words, for
+/// `editor.field.set`: whatever ended an edit (Tab, Enter, a press on another control that acts
+/// at once, Escape), the value the form holds once it is no longer given is kept. The field still
+/// being given is left (`Form::editing`). Read after each event the form takes.
+pub(crate) fn form_to_keep(
+    inputs: &crate::ui::Inputs,
+    place: u8,
+    kept: &[(u8, usize, String)],
+) -> Vec<(String, String)> {
+    let Some(form) = inputs.forms.get(usize::from(place)) else {
+        return Vec::new();
+    };
+    let (fields, count) = form_fields(place, Language::English);
+    let editing = form.editing();
+    let mut to_keep = Vec::new();
+    for (index, field) in fields[..count].iter().enumerate() {
+        let Some(value) = form.value(index).filter(|_| editing != Some(index)) else {
+            continue;
+        };
+        let kept_value = kept
+            .iter()
+            .find(|(at, known, _)| (*at, *known) == (place, index))
+            .and_then(|(.., words)| form_value(field.kind, words))
+            .unwrap_or_else(|| field.default_value());
+        if value != kept_value {
+            to_keep.push((format!("form.{place}.{index}"), form_words(value)));
+        }
+    }
+    to_keep
 }
 
 /// The control of the field at `index` of the form of place `place` noted at `rect`, its fields
@@ -7262,6 +7287,60 @@ mod tests {
         let form = &bench.inputs.forms[usize::from(FORM_GENERATION)];
         assert_eq!(form.value(0), Some(FormValue::Text("rocher\n")));
         assert!(!form.breaks_lines(), "Tab ended the edit");
+    }
+
+    /// What a form holds is kept once final, whatever ended its edit (Tab, Enter that sends it,
+    /// a press on another control that acts at once): every field that differs from what is kept
+    /// is given to `editor.field.set`; the field still being typed is not, and what is kept
+    /// already is not given again.
+    #[test]
+    fn a_value_of_a_form_is_kept_once_final_whatever_ended_its_edit() {
+        use t3dd_controls::widgets::{Event, Mods};
+        let mut bench = FoldBench::new();
+        bench.paint(PanelId::Generation);
+        let hit = Hit::Form(FORM_GENERATION);
+        let Some(rect) = bench.ui.rect_of(hit) else {
+            panic!("the form of the generation noted");
+        };
+        let place = (FORM_GENERATION, Language::French);
+        let Some(prompt) = form_control(&bench.inputs, &bench.text, place, (rect, 0)) else {
+            panic!("the prompt laid");
+        };
+        let none = Mods::default();
+        let give = |bench: &mut FoldBench, event| {
+            give_form(&mut bench.inputs, &bench.text, place, (event, rect));
+        };
+        give(&mut bench, Event::Down(prompt.middle(), none));
+        give(&mut bench, Event::Up(prompt.middle(), none));
+        give(&mut bench, Event::Text("Villain"));
+        let nothing_kept: [(u8, usize, String); 0] = [];
+        assert!(
+            form_to_keep(&bench.inputs, FORM_GENERATION, &nothing_kept).is_empty(),
+            "still typed: not kept yet"
+        );
+        // The field typed in is the one still given: what follows what is kept leaves it, and
+        // asks no image for it (it drew an image at each one before).
+        let form = &bench.inputs.forms[usize::from(FORM_GENERATION)];
+        assert_eq!(form.editing(), Some(0));
+        // A press on another line of the form ends the edit, whatever that line does.
+        let below = (
+            prompt.middle().0,
+            (prompt.bottom() + bench.inputs.look.control) as f32,
+        );
+        give(&mut bench, Event::Down(below, none));
+        give(&mut bench, Event::Up(below, none));
+        let to_keep = form_to_keep(&bench.inputs, FORM_GENERATION, &nothing_kept);
+        assert!(
+            to_keep.contains(&("form.0.0".to_owned(), "Villain".to_owned())),
+            "{to_keep:?}"
+        );
+        let kept = [(FORM_GENERATION, 0, "Villain".to_owned())];
+        assert!(
+            !form_to_keep(&bench.inputs, FORM_GENERATION, &kept)
+                .iter()
+                .any(|(field, _)| field == "form.0.0"),
+            "kept already: not given again"
+        );
     }
 
     /// The button that generates fills the foot of the panel of generation, from one inset of its

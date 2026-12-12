@@ -349,9 +349,10 @@ pub(crate) struct Editor {
     /// the window follows, never a choice of the person: `editor.scroll.move` keeps a place
     /// within it ([`scrolled`]).
     pub(crate) scroll_ends: [f32; SCROLL_PLACES],
-    /// Whether a command wrote what is kept: from then on, nothing is given back from a file
-    /// ([`Self::restore_kept`]).
-    written: bool,
+    /// How many times what is kept was written (a command, a world carried over): none, nothing
+    /// was written and a file may give it back ([`Self::restore_kept`]); what follows it
+    /// compares this count, never what is kept ([`Self::kept_version`]).
+    version: u64,
 }
 
 /// What the editor keeps for the person beyond a gesture (docs/design/editeur.md, amendment 16,
@@ -535,7 +536,7 @@ impl Editor {
             windows_front: [false; WINDOW_KINDS],
             log_cleared: false,
             scroll_ends: [f32::INFINITY; SCROLL_PLACES],
-            written: false,
+            version: 0,
         }
     }
 
@@ -547,8 +548,19 @@ impl Editor {
     /// What the editor keeps, to write: only in the application of a command, which alone makes
     /// a [`crate::command::Writ`].
     pub(crate) fn kept_mut(&mut self, _writ: crate::command::Writ) -> &mut Kept {
-        self.written = true;
+        self.written();
         &mut self.kept
+    }
+
+    /// Counts a write of what is kept: **the one place** every write passes through.
+    fn written(&mut self) {
+        self.version = self.version.wrapping_add(1);
+    }
+
+    /// How many times what is kept was written: what follows it reads it again only when this
+    /// count moved.
+    pub(crate) fn kept_version(&self) -> u64 {
+        self.version
     }
 
     /// What the files of the person give back at the opening (the layout, the panels open, the
@@ -557,7 +569,7 @@ impl Editor {
     /// fault of the caller (said while debugging).
     pub(crate) fn restore_kept(&mut self) -> &mut Kept {
         debug_assert!(
-            !self.written,
+            self.version == 0,
             "what is kept is given back at the opening only"
         );
         &mut self.kept
@@ -567,6 +579,7 @@ impl Editor {
     /// over (`renamed`, none for one no longer there): the same entity stays chosen, nothing the
     /// person kept changes, so no command plays it.
     pub(crate) fn carry_chosen(&mut self, renamed: impl Fn(EntityHandle) -> Option<EntityHandle>) {
+        self.written();
         self.kept.chosen = self.kept.chosen.and_then(renamed);
     }
 
@@ -588,6 +601,7 @@ impl Editor {
         let in_zone = |editor: &Self, panel: PanelId| {
             editor.open(panel) && editor.kept.layout.window(panel).is_none()
         };
+        self.written();
         match self.kept.hidden.take() {
             Some(hidden) => {
                 for panel in PanelId::ALL {
@@ -640,6 +654,7 @@ impl Editor {
     /// Every panel back where it lay at the opening, open as it was then; none hidden. In the
     /// application of a command alone (`writ`).
     pub(crate) fn reset_layout(&mut self, _writ: crate::command::Writ) {
+        self.written();
         self.kept.layout = crate::layout::Layout::opening();
         self.kept.panels = OPENING_PANELS;
         self.kept.hidden = None;
@@ -666,6 +681,7 @@ impl Editor {
     /// it go. A panel in a window of its own stays open there; closed, it comes back to its
     /// place on its rail, closed. In the application of a command alone (`writ`).
     pub(crate) fn set_open(&mut self, _writ: crate::command::Writ, panel: PanelId, open: bool) {
+        self.written();
         let kept = &mut self.kept;
         if kept.layout.window(panel).is_some() {
             if open {

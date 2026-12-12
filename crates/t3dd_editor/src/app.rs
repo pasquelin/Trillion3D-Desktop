@@ -1018,6 +1018,9 @@ struct Running {
     /// images, with where it answers, while it reads.
     project_seen: u64,
     project_reading: Option<ProjectReading>,
+    /// The count of the writes of what is kept ([`crate::session::Editor::kept_version`]) the
+    /// window last showed.
+    kept_followed: u64,
     /// What the essay of the calls log compares at each image of the self-test: what was kept and
     /// the count of the edits of the world at the image before; the calls applied since; whether
     /// a gesture given up was put back since (the one exception). The copy is made only while the
@@ -2262,10 +2265,16 @@ impl Running {
         // follow it.
         let moved_outside = std::mem::take(&mut self.moved_outside);
         let applied = self.apply_calls();
-        self.follow_project();
-        self.follow_documents();
-        self.follow_fields();
-        self.follow_scrolls();
+        // What shows what is kept follows it only when a write moved it (a count, never a
+        // comparison of all it holds at each image).
+        let version = self.session.editor.kept_version();
+        if version != self.kept_followed {
+            self.kept_followed = version;
+            self.follow_project();
+            self.follow_documents();
+            self.follow_fields();
+            self.follow_scrolls();
+        }
         // The last size of a handle let go applied: what the layout keeps is shown again.
         if self.sash_to.is_none() && !matches!(self.drag, Some(Drag::Edge(_))) {
             self.sash_echo = None;
@@ -3390,11 +3399,14 @@ impl Running {
             let value = form_fields[..count]
                 .get(*index)
                 .and_then(|field| panels::form_value(field.kind, words));
+            // The field still being given keeps what is typed in it (it is kept once final);
+            // another shows what is kept, drawn again only when it took it.
             if let Some(value) = value
+                && form.editing() != Some(*index)
                 && form.value(*index) != Some(value)
             {
                 form.set(*index, value);
-                moved = true;
+                moved |= form.value(*index) == Some(value);
             }
         }
         if moved {
@@ -6226,14 +6238,16 @@ impl Running {
                 return used;
             }
             Hit::Form(place) => {
-                let validated = panels::give_form(
+                panels::give_form(
                     &mut self.inputs,
                     &self.text,
                     (place, self.language),
                     (event, rect),
                 );
-                // A value validated, or given back, is kept by its command.
-                if let Some((field, words)) = validated {
+                // Every value final that differs from what is kept, by its command, whatever
+                // ended its edit.
+                let kept = &self.session.editor.kept().fields.forms;
+                for (field, words) in panels::form_to_keep(&self.inputs, place, kept) {
                     self.set_field(field, words, None);
                 }
                 self.stale_hit(focus);
@@ -7832,6 +7846,8 @@ impl App {
             project_seen: 0,
             project_reading: None,
             kept_before: None,
+            // Followed at the first boundary whatever was written.
+            kept_followed: u64::MAX,
             calls_since: 0,
             given_back: false,
             world_made: false,
