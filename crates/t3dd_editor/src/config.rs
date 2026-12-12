@@ -2762,6 +2762,15 @@ impl Config {
         // An open list or a capture takes everything next.
         self.laid(text, look);
         self.place(look);
+        // The window lost the pointer and the keys: a gesture under way ends, on whatever line it
+        // is, shown or not, with the keys or not; a release lost never holds a line.
+        if event == Event::FocusLost
+            && let Some(index) = self.rows.iter().position(|row| in_gesture(&row.control))
+            && self.focus != Some(Focus::Row(index))
+        {
+            let rect = self.control_of(index).unwrap_or_default();
+            self.row_event(index, Event::FocusLost, rect, (text, look));
+        }
         // The warning of a combination held closes, keeping nothing; a press away still acts
         // where it falls.
         if self.conflict_ends(event, text, look) {
@@ -3252,8 +3261,9 @@ impl Config {
 
     /// Opens the menu of the line `index` at `point`, a right click on it, with what its value
     /// may do (§3.4): « Put in the project » for a value of the trial or of Global, « Put in
-    /// Global » for a value of the trial, « Remove from » the file of the platform that gives it.
-    /// Whether it opened: a line with none of them has no menu.
+    /// Global » for a value of the trial, « Remove from » the file of the platform that gives it;
+    /// and, on every line of the engine, « Copy the name » (§3.5). Whether it opened: a line of the
+    /// engine always has its menu, another none.
     fn open_menu(&mut self, index: usize, point: (f32, f32), session: &Session) -> bool {
         let Some(row) = self.rows.get(index) else {
             return false;
@@ -4303,13 +4313,16 @@ fn typed_control(control: &Control) -> bool {
     )
 }
 
-/// The rail of a slider and the readout of its value at its end, in `control`: the readout of the
-/// look, never more than half of the control.
+/// The rail of a slider and the readout of its value at its end, in `control`: the room the line
+/// keeps for the value after a slider (`controls.look.setting_slider_value`) and the width of a
+/// readout (`controls.look.readout_width`), the narrower, so that neither setting gives a room the
+/// other cuts; never more than half of the control.
 fn slider_parts(control: Rect, look: &Look) -> (Rect, Rect) {
     let readout = look
         .setting_controls
         .slider
         .1
+        .min(look.readout_width)
         .min(control.w / crate::numbers::HALVES);
     let track = Rect::new(
         control.x,
@@ -7777,6 +7790,47 @@ mod tests {
             chosen,
             ConfigIntent::Settings(SettingsAsk::CopyName(name.to_owned()))
         );
+    }
+
+    /// The readout of a slider of example takes the narrower of the room the line keeps for it and
+    /// the width of a readout: neither setting gives a room the other cuts. Fault caught: a value
+    /// cut once the room is set wider than a readout.
+    #[test]
+    fn the_readout_of_a_slider_takes_the_narrower_of_its_two_settings() {
+        let mut look = crate::test_kit::look(1.0);
+        let control = Rect::new(0, 0, 1000, look.control);
+        look.setting_controls.slider.1 = look.readout_width + 24;
+        assert_eq!(slider_parts(control, &look).1.w, look.readout_width);
+        look.setting_controls.slider.1 = look.readout_width - 8;
+        assert_eq!(
+            slider_parts(control, &look).1.w,
+            look.setting_controls.slider.1
+        );
+    }
+
+    /// A gesture whose release was lost ends when the window loses the pointer and the keys, even
+    /// with no field of the line holding the keys: its line is read again. Fault caught: a drag
+    /// left open that keeps the line from every reading.
+    #[test]
+    fn a_drag_ends_when_the_window_loses_its_focus() {
+        let (_host, session, _on) = opened();
+        let text = crate::test_kit::text(1.0);
+        let look = crate::test_kit::look(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::General);
+        let turn = "editor.key_turn";
+        let (index, line) = seen_line(&mut config, PageId::General, turn, setup);
+        let control = config.own_control(index, line.row);
+        let (rail, _) =
+            SliderField::parts(&look, control, measured_field(&config.rows[index], &look));
+        let at = (rail.x as f32 + rail.w as f32 / 3.0, rail.centre().1 as f32);
+        let _ = config.event(Event::Down(at, Mods::default()), setup, &session);
+        assert!(in_gesture(&config.rows[index].control), "dragged");
+        // Scrolled away: the line is no longer shown, its release lost.
+        config.offset = config.content;
+        config.placed = None;
+        let _ = config.event(Event::FocusLost, setup, &session);
+        assert!(!in_gesture(&config.rows[index].control), "the drag ended");
     }
 
     /// The step of the rail of a setting of the engine comes from its range: a power of ten times

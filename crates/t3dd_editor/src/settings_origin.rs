@@ -185,10 +185,13 @@ pub(crate) struct Live {
     origin: Option<Origin>,
     /// Whether its provenance is asked and not answered yet.
     origin_asked: bool,
-    /// How many times its provenance changed.
+    /// How many times its provenance or its limit changed.
     origin_count: u32,
     /// What its line says of the state of its value, made again only when that state moves.
     pub(crate) note: Option<StateNote>,
+    /// Whether its module may be reloaded, as the description of that module says once read: the
+    /// one source the note of a reload awaited reads ([`StateNote::of`]).
+    module_reloadable: bool,
     /// The reading of `setting.pending.list` that last named its value: a line that waited and
     /// that a newer reading does not name waits no more ([`Self::take_pending`]).
     pending_read: u64,
@@ -205,6 +208,7 @@ impl Default for Live {
             origin_asked: false,
             origin_count: 0,
             note: None,
+            module_reloadable: false,
             pending_read: 0,
         }
     }
@@ -239,9 +243,16 @@ impl Live {
                 most: Box::from(most),
                 clamped: clamped.map(Box::from),
             });
+            // The bubble of its provenance says the limit too: composed again.
+            self.origin_count = self.origin_count.wrapping_add(1);
             moved = true;
         }
-        moved && self.settle(declared)
+        // What moved is told, the note made again with it: a limit changed alone moves the
+        // bubble, not the note.
+        if moved {
+            self.settle(declared);
+        }
+        moved
     }
 
     /// Takes what a row of `setting.list` says beyond the value of a line of `declared`: its
@@ -321,10 +332,20 @@ impl Live {
         held
     }
 
-    /// How many times its provenance changed: a bubble composed for one count is not composed
-    /// again for it.
+    /// How many times its provenance or its limit changed: a bubble composed for one count is not
+    /// composed again for it.
     pub(crate) fn origin_count(&self) -> u32 {
         self.origin_count
+    }
+
+    /// Its module may be reloaded, or not, as its description says: what its note of a reload
+    /// awaited offers made again. Whether that note moved.
+    pub(crate) fn set_module_reloadable(&mut self, reloadable: bool, declared: &Declared) -> bool {
+        if self.module_reloadable == reloadable {
+            return false;
+        }
+        self.module_reloadable = reloadable;
+        self.settle(declared)
     }
 
     /// The last number the window wrote of it becomes `asked`: what its note says of a value a
@@ -420,8 +441,8 @@ impl StateNote {
                 waiting: waiting.waiting.clone(),
                 reload: reload.clone(),
                 module: declared.module.clone(),
-                // Told by its description, once read ([`Self::reloadable`]).
-                reloadable: false,
+                // Told by the description of its module, once read ([`Live::module_reloadable`]).
+                reloadable: live.module_reloadable,
             });
         }
         if !live.module_on {
@@ -440,23 +461,6 @@ impl StateNote {
             least: limit.least.clone(),
             most: limit.most.clone(),
         })
-    }
-
-    /// A value that waits for the module `of`: that module may be reloaded, as its description
-    /// says (`reloadable`). Whether that moved what it says.
-    pub(crate) fn reloadable(&mut self, of: &str, reloadable: bool) -> bool {
-        match self {
-            Self::Waiting {
-                reload: Reload::Module,
-                module,
-                reloadable: now,
-                ..
-            } if **module == *of && *now != reloadable => {
-                *now = reloadable;
-                true
-            }
-            _ => false,
-        }
     }
 
     /// Its words in `language`, those of its button (none when empty), and what that button does.
@@ -764,6 +768,19 @@ mod tests {
             mark("profile chosen by render.quality in the project"),
             (Cow::Borrowed("Level render.quality"), Ink::Text)
         );
+    }
+
+    /// A limit of the device changed alone moves the count a bubble of the provenance is composed
+    /// for, the note left as it was. Fault caught: the bubble open that keeps the limit of before.
+    #[test]
+    fn a_limit_changed_alone_moves_the_count_of_the_provenance() {
+        let declared = Declared::default();
+        let mut live = Live::default();
+        assert!(live.take_state(&limited("8", ("1", "16"), false), &declared));
+        let before = live.origin_count();
+        assert!(live.take_state(&limited("8", ("1", "32"), false), &declared));
+        assert_ne!(live.origin_count(), before, "the bubble is composed again");
+        assert_eq!(live.note, None, "within its limit: no note");
     }
 
     #[test]

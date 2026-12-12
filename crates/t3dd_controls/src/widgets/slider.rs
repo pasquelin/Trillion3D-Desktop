@@ -141,7 +141,7 @@ impl Slider {
         let ended = |began: f64, last: f64| Some((last, last != began));
         match event {
             Event::Down(point, _) if rect.contains(point) => {
-                self.began.get_or_insert(now);
+                self.began = Some(now);
                 Some((Self::value_at(look, rect, spec, (point.0, now)), false))
             }
             Event::Move(point, _) if self.began.is_some() => {

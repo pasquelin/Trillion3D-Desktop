@@ -2143,12 +2143,12 @@ impl EngineSettings {
                 {
                     known.1 = Some(reloadable);
                 }
-                // Every line that waits for this module says it now: an answer of a module is
-                // rare, one pass over the lines.
+                // Every line of this module holds it now, the note of a reload awaited made again
+                // from it: an answer of a module is rare, one pass over the lines.
                 let mut moved = false;
                 for line in &mut self.lines {
-                    if let Some(note) = &mut line.live.note {
-                        moved |= note.reloadable(&module, reloadable);
+                    if line.declared.module == module {
+                        moved |= line.live.set_module_reloadable(reloadable, &line.declared);
                     }
                 }
                 if moved {
@@ -2404,12 +2404,11 @@ impl EngineSettings {
             return;
         };
         match self.reloadable.iter().find(|(known, _)| known == module) {
-            // Described already: its note says it now.
+            // Described already: the line holds it, its note made again from it.
             Some((_, Some(reloadable))) => {
-                let (module, reloadable) = (module.clone(), *reloadable);
+                let reloadable = *reloadable;
                 if let Some(line) = self.lines.get_mut(key.index())
-                    && let Some(note) = &mut line.live.note
-                    && note.reloadable(&module, reloadable)
+                    && line.live.set_module_reloadable(reloadable, &line.declared)
                 {
                     self.version += 1;
                 }
@@ -4676,25 +4675,12 @@ mod tests {
     #[test]
     fn a_module_is_offered_its_reload_only_when_it_may_be_reloaded() {
         let (_turn, mut settings, mut link, key) = versioned_line();
-        let module = settings
-            .line(key)
-            .map(|line| line.declared.module.clone())
-            .unwrap_or_default();
-        let waits = |reloadable| StateNote::Waiting {
-            running: Box::from("4"),
-            waiting: Box::from("8"),
-            reload: crate::settings_origin::Reload::Module,
-            module: module.clone(),
-            reloadable,
-        };
+        let module = waiting_for_its_module(&mut settings, key);
         let action = |settings: &EngineSettings| {
             settings
                 .state_note(key)
                 .map(|note| note.said(crate::labels::Language::English).1)
         };
-        if let Some(line) = settings.lines.get_mut(key.index()) {
-            line.live.note = Some(waits(false));
-        }
         // Not described yet: asked, no button.
         settings.describe_for(key);
         assert_eq!(action(&settings), Some(""));
@@ -4718,6 +4704,59 @@ mod tests {
         let refused = answered(&mut link, "setting.get", r#"{"names":["no.such.setting"]}"#);
         settings.answer(Asked::Describe(key), &refused);
         assert_eq!(action(&settings), Some(""));
+    }
+
+    /// The line `key` made to wait for a reload of its module (its declaration says so), its value
+    /// 4 running and 8 waiting, its module on: the name of that module.
+    fn waiting_for_its_module(settings: &mut EngineSettings, key: SettingKey) -> Box<str> {
+        let Some(line) = settings.lines.get_mut(key.index()) else {
+            panic!("{VERSIONED} has a line");
+        };
+        line.declared.effect = Effect::Reload(crate::settings_origin::Reload::Module);
+        let waits = SettingState {
+            running: Some(String::from("4")),
+            module_on: true,
+            ..state_of(VERSIONED, "8")
+        };
+        assert!(line.live.take_state(&waits, &line.declared));
+        line.declared.module.clone()
+    }
+
+    /// The button « Reload the module » of a value that waits, once its module is described
+    /// reloadable, stays while the note is made again: its module turned off then on, a switch
+    /// refused. Fault caught: a note made again with no button, the button lost for good.
+    #[test]
+    fn the_reload_of_a_module_stays_offered_while_its_note_is_made_again() {
+        let (_turn, mut settings, mut link, key) = versioned_line();
+        let module = waiting_for_its_module(&mut settings, key);
+        settings.reloadable.push((module, Some(true)));
+        settings.describe_for(key);
+        let action = |settings: &EngineSettings| {
+            settings
+                .state_note(key)
+                .map(|note| note.said(crate::labels::Language::English).1)
+        };
+        assert_eq!(action(&settings), Some("Reload the module"));
+        // The module stops, then starts again: the rows read again say it.
+        let row = |module_on| t3dd_settings::commands::forms::SettingRow {
+            name: String::from(VERSIONED),
+            value: String::from("8"),
+            source: String::from("session"),
+            module_on,
+            pending: true,
+            ..Default::default()
+        };
+        for module_on in [false, true] {
+            if let Some(line) = settings.lines.get_mut(key.index()) {
+                let _ = line.live.take_row(&row(module_on), &line.declared);
+            }
+        }
+        assert_eq!(action(&settings), Some("Reload the module"));
+        // A switch refused: said on the line, the value still waits with its button.
+        let refused = answered(&mut link, "setting.get", r#"{"names":["no.such.setting"]}"#);
+        settings.switched(key, StateAct::TurnOn, &refused);
+        assert!(matches!(settings.note(key), Some(LineNote::Refused(_))));
+        assert_eq!(action(&settings), Some("Reload the module"));
     }
 
     /// The provenance of a line is asked once: not again while its question is in flight, nor
