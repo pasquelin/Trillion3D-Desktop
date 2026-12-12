@@ -75,8 +75,8 @@ pub use registry::{
 };
 pub use source::{
     ConditionTest, EntryValue, FileCondition, FileEntry, FileError, FileLayer, FileLimit,
-    FileOrigin, FilePosition, KeptEntry, ParsedSettingsFile, PreparedSource, ProfileDef,
-    SourceEntry, SourceSnapshot, ValueOrigin, prepare_source,
+    FileOrigin, FilePosition, InlineWriting, KeptEntry, ParsedSettingsFile, PreparedSource,
+    ProfileDef, SourceEntry, SourceSnapshot, ValueOrigin, prepare_source,
 };
 #[cfg(feature = "author-files")]
 pub use synthetic::{SyntheticMachine, synthetic_machines};

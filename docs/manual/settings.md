@@ -105,6 +105,26 @@ instance, chosen in the project, in a platform file or by the player. A profile 
 another one. Profiles are written in `settings/profiles/*.toml` or in the project file, under
 `[profiles.<selector>.<name>]`.
 
+The selector in that header may be written two ways, and both read the same: by the group it
+chooses (`[profiles.calls_tier.high]`, the usual form) or by the full name of the setting, in
+quotes (`[profiles."calls.tier".high]`). The commands that edit a profile
+(`setting.profile.set`, `setting.profile.clear`) write in the table the file already holds,
+whichever form it uses, and keep its comments; a new profile is written under the name of the
+group. If a file holds the same profile twice, only the one written first counts, whether it
+is a header, dotted keys under `[profiles]` or an inline table (`setting.profile.check` reports
+the other as `setting.profile_exists`): the commands write in that first one and never in the
+one ignored. A profile whose first writing is an inline table is not edited: the command and
+its dry run say so at once and ask for a table. A dry run names the table it would write, or every table it would
+remove: its file and line, or the new table; a call that is refused names none.
+
+The same rule holds when a profile is written in two files of the project: `settings/project.toml`
+counts first, then the files of profiles in the order of their names, then the place in the
+file. The first one counts: `setting.profile.describe` shows it and the commands edit it; each
+other one is reported as `setting.profile_exists`, with its file and line, and extends no
+profile. `setting.profile.remove` removes the profile from every file of the project and in
+every form. A profile of the project always replaces a profile of the same name shipped with
+the engine.
+
 A **platform file** applies when its `[match]` conditions hold on the machine: an operating
 system, an amount of memory, a number of cores. It may set values and narrow the device's
 limits (`[limits]`). The project lists its platform files in `[platforms] order`; the later

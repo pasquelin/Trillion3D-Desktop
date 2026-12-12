@@ -775,6 +775,7 @@ fn former_values_leave_to_be_freed_off_the_frame() {
                 at: crate::position(0),
             }],
             at: crate::position(0),
+            inline: None,
         }];
         let mut swapped = prepare_source(&held, profiles);
         compiler.compile(&mut swapped, registry.registry_settings());

@@ -124,6 +124,18 @@ pub struct ProfileDef {
     pub values: Vec<FileEntry>,
     /// Where it is written.
     pub at: FilePosition,
+    /// Where it is written inline, when it is: it reads, but an edit refuses it, and the dry run
+    /// of an edit refuses it alike (`docs/design/reglages.md`, amendment 48).
+    pub inline: Option<InlineWriting>,
+}
+
+/// The first table on the way to a profile that a file writes inline (`<part> = { … }`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct InlineWriting {
+    /// The section, its keys joined by `.`, up to the table written inline.
+    pub section: Box<str>,
+    /// The key of the table written inline.
+    pub part: Box<str>,
 }
 
 /// A test of a condition of a platform file on a fact.
