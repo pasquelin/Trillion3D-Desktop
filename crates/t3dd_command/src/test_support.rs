@@ -267,7 +267,8 @@ pub fn queued(ticket: CallTicket) -> crate::InvocationId {
 /// The answers a test took from the outbound queue of a registry, each kept until its caller asks
 /// for it (docs/design/commandes.md amendment 84): the reads of a boundary are played in parallel,
 /// so their answers come out in any order, and the answer to one call met while looking for
-/// another is never lost.
+/// another is kept, as long as the same `KeptAnswers` is asked again: an aid that makes one for a
+/// single look lets go of the others when it ends.
 #[derive(Default)]
 pub struct KeptAnswers {
     /// The answers taken out and not asked for yet, in the order they came out.
@@ -297,6 +298,16 @@ impl KeptAnswers {
         invocation: crate::InvocationId,
     ) -> Option<Box<Envelope>> {
         self.take_first(registry, invocation, true)
+    }
+
+    /// The first answer kept, else the next one in the outbound queue of `registry`, whichever
+    /// call it answers: one answer taken, so at most one place of the queue freed.
+    pub fn take_next(&mut self, registry: &Registry) -> Option<Box<Envelope>> {
+        if self.kept.is_empty() {
+            registry.take_outbound()
+        } else {
+            Some(self.kept.remove(0))
+        }
     }
 
     /// Every answer kept, then every one left in the outbound queue of `registry`, in the order

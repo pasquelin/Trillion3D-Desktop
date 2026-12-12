@@ -333,6 +333,10 @@ fn a_read_left_by_a_lot_is_played_at_the_next_without_a_new_read() {
         answered(first),
         "the first read starved in a lot of no budget"
     );
+    assert!(
+        !answered(left),
+        "the read left was played in the lot of no budget"
+    );
     assert!(service_loop.has_work(), "a read left lets the loop sleep");
     // The next lot, with no read new to it, plays it.
     service_loop.lot_budget = budget;

@@ -219,7 +219,7 @@ impl Bench {
             .unwrap_or_else(|| panic!("no answer to {invocation}"))
     }
 
-    /// Whether the boundary gave back no answer to `invocation` yet.
+    /// Whether the boundary gave back no answer to `invocation` yet; one that came is taken.
     fn unanswered(&mut self, invocation: InvocationId) -> bool {
         self.answers.take(&self.registry, invocation).is_none()
     }
@@ -907,8 +907,8 @@ fn a_track_sleeps_while_its_answers_wait_for_room() {
         // A place freed wakes it: one step, the steps it slept through skipped without a burst,
         // and the answer that waited goes out.
         let mut answered: Vec<InvocationId> = bench
-            .registry
-            .take_outbound()
+            .answers
+            .take_next(&bench.registry)
             .map(|answer| answer.invocation)
             .into_iter()
             .collect();
@@ -986,8 +986,8 @@ fn calls_behind_a_full_table(paused: bool) {
         );
         // A take wakes it: one lot.
         let mut answered: Vec<InvocationId> = bench
-            .registry
-            .take_outbound()
+            .answers
+            .take_next(&bench.registry)
             .map(|answer| answer.invocation)
             .into_iter()
             .collect();

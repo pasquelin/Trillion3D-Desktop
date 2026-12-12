@@ -1795,13 +1795,16 @@ fn waits_of_a_call(
     let mut answered = false;
     let mut answers = KeptAnswers::default();
     while !(answered && effect.seen(registry)) {
-        if let Some(envelope) = answers.take_final(registry, invocation) {
-            if envelope.status != t3dd_command::Status::Done {
-                return Err(format!("{name}: {}", envelope_json(registry, &envelope)));
+        // Once answered, only the effect is waited for: its answer is not looked for again.
+        if !answered {
+            if let Some(envelope) = answers.take_final(registry, invocation) {
+                if envelope.status != t3dd_command::Status::Done {
+                    return Err(format!("{name}: {}", envelope_json(registry, &envelope)));
+                }
+                answered = true;
             }
-            answered = true;
+            answered |= ended_by_outcome(registry, name, invocation).transpose()? == Some(true);
         }
-        answered |= ended_by_outcome(registry, name, invocation).transpose()? == Some(true);
         if patience.spent(registry) {
             return Err(format!(
                 "{name}: no answer or no effect within {}",
