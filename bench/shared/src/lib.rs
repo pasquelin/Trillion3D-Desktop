@@ -1891,63 +1891,107 @@ struct Process {
     program: String,
 }
 
-/// Numbers the files [`output_through_file`] takes in the temporary folder, so that two threads
-/// of one process never share one.
+/// Numbers the files [`OutputFile`] takes in the temporary folder, so that two threads of one
+/// process never share one.
 static NEXT_OUTPUT_FILE: AtomicUsize = AtomicUsize::new(0);
 
-/// The start of the name of a file [`output_through_file`] takes in the temporary folder.
+/// The start of the name of a file [`OutputFile`] takes in the temporary folder.
 const OUTPUT_FILE_PREFIX: &str = "bench-runner-output";
 
-/// What `command` printed, trimmed, read once it ended; its error, when it cannot run or fails.
-///
-/// The output goes through a file of the temporary folder, never through a pipe: the reading
-/// then waits for the end of `command` only. A pipe is read to its end, which comes when every
-/// process that holds its writing side closed it; on a system without an atomic
-/// close-on-exec pipe (macOS), a program another thread starts in the same instant inherits
-/// that side and keeps the reading waiting for as long as it runs (rust-lang/rust#95584). The
-/// file is removed as soon as it is open where the system allows it, so that nothing is
-/// left even when this process is stopped; otherwise once read.
-fn output_through_file(program: &str, command: &mut Command) -> Result<String, String> {
-    let number = NEXT_OUTPUT_FILE.fetch_add(1, Ordering::Relaxed);
-    let path = env::temp_dir().join(format!(
-        "{OUTPUT_FILE_PREFIX}-{}-{number}",
-        std::process::id()
-    ));
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|e| format!("{program}: {}: {e}", path.display()))?;
-    let removed = fs::remove_file(&path).is_ok();
-    let read = run_into_file(program, command, &mut file);
-    if !removed {
-        // A file that cannot be removed is left to the system's own cleaning of its temporary
-        // folder: what was read does not depend on it.
-        let _ = fs::remove_file(&path);
-    }
-    read
+/// Fixed (structure): how many names [`OutputFile::create`] tries before it gives up, each with the
+/// next number: a name already taken is one an earlier process of the same number left behind,
+/// so the next one is all but always free; past them, the reading goes through pipes.
+const OUTPUT_FILE_ATTEMPTS: usize = 8;
+
+/// A new file of the temporary folder that receives a stream of a program. It is removed as
+/// soon as it is open where the system allows it (Unix; Windows too, whose files the standard
+/// library opens with the sharing that allows it), so that nothing is left even when this
+/// process is stopped; a file that could not be removed then is removed when this is dropped.
+struct OutputFile {
+    file: File,
+    left: Option<PathBuf>,
 }
 
-/// Runs `command` with its output written to `file`, then reads `file` from its start: what it
-/// printed, trimmed, a byte that is not text read as a replacement character, as [`collect`]
-/// reads it.
-fn run_into_file(program: &str, command: &mut Command, file: &mut File) -> Result<String, String> {
-    let output = file.try_clone().map_err(|e| format!("{program}: {e}"))?;
+impl OutputFile {
+    /// A new file whose name ends with `stream`, never one that exists: a name taken makes it try
+    /// the next number, at most [`OUTPUT_FILE_ATTEMPTS`] times; the first other error is given.
+    fn create(stream: &str) -> std::io::Result<Self> {
+        let mut taken = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+        for _ in 0..OUTPUT_FILE_ATTEMPTS {
+            let number = NEXT_OUTPUT_FILE.fetch_add(1, Ordering::Relaxed);
+            let path = env::temp_dir().join(format!(
+                "{OUTPUT_FILE_PREFIX}-{}-{number}-{stream}",
+                std::process::id()
+            ));
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => {
+                    let left = fs::remove_file(&path).is_err().then_some(path);
+                    return Ok(Self { file, left });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => taken = error,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(taken)
+    }
+
+    /// A second handle on the file, given to the program.
+    fn given(&self, program: &str) -> Result<File, String> {
+        self.file.try_clone().map_err(|e| format!("{program}: {e}"))
+    }
+
+    /// What the file holds, from its start, trimmed, a byte that is not text read as a
+    /// replacement character, as [`collect`] reads a stream.
+    fn text(&mut self, program: &str) -> Result<String, String> {
+        let mut bytes = Vec::new();
+        self.file
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| self.file.read_to_end(&mut bytes))
+            .map_err(|e| format!("{program}: {e}"))?;
+        Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
+    }
+}
+
+impl Drop for OutputFile {
+    fn drop(&mut self) {
+        if let Some(path) = &self.left {
+            // A file that cannot be removed is left to the system's own cleaning of its
+            // temporary folder: what was read does not depend on it.
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// What `command` printed, trimmed, read once it ended; its error, when it cannot run or fails,
+/// with what it wrote on its error stream, as [`output_of`] says it.
+///
+/// The output and the error stream go through two files of the temporary folder
+/// ([`OutputFile`]), never through pipes: the reading then waits for the end of `command` only.
+/// A pipe is read to its end, which comes when every process that holds its writing side closed
+/// it; on a system without an atomic close-on-exec pipe (macOS), a program another thread starts
+/// in the same instant inherits that side and keeps the reading waiting for as long as it runs
+/// (rust-lang/rust#95584). When the temporary folder takes no file (missing, read-only, full),
+/// the reading goes through pipes ([`output_of`]): it never depends on that folder.
+fn output_through_file(program: &str, command: &mut Command) -> Result<String, String> {
+    let (Ok(mut output), Ok(mut errors)) = (OutputFile::create("out"), OutputFile::create("err"))
+    else {
+        return output_of(program, command);
+    };
     let status = command
         .stdin(Stdio::null())
-        .stdout(output)
-        .stderr(Stdio::null())
+        .stdout(output.given(program)?)
+        .stderr(errors.given(program)?)
         .status()
         .map_err(|e| format!("{program}: {e}"))?;
     if !status.success() {
-        return Err(format!("{program}: {status}"));
+        return Err(format!("{program}: {status}: {}", errors.text(program)?));
     }
-    let mut bytes = Vec::new();
-    file.seek(SeekFrom::Start(0))
-        .and_then(|_| file.read_to_end(&mut bytes))
-        .map_err(|e| format!("{program}: {e}"))?;
-    Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
+    output.text(program)
 }
 
 /// Every process, from one `ps` read in the C locale, through a file
@@ -4734,25 +4778,36 @@ mod tests {
     #[cfg(unix)]
     const HOLDER_SLEEP_SECONDS: u64 = 120;
 
+    /// Fixed (test): the longest the test waits for the reading: only the bound of a defect, far
+    /// above a reading that does not wait for the holder and far below its sleep, so that a
+    /// reading that waits for it fails at once, not when the holder ends.
+    #[cfg(unix)]
+    const READING_DEFECT_WAIT: Duration = Duration::from_secs(30);
+
     /// The output of a program is read once the program ended, even while a program it left
     /// running holds that output, as a program started by another thread holds a pipe it
     /// inherited: proved by a condition, the holder still running when the reading answers, not
-    /// by a duration.
+    /// by a duration; a reading that waits for the holder fails at the bound of a defect.
     #[cfg(unix)]
     #[test]
     fn a_program_holding_the_output_does_not_hold_its_reading() {
         let folder = scratch("holder");
         let number = folder.join("holder");
-        let read = output_through_file(
-            "sh",
-            Command::new("sh")
-                .arg("-c")
-                .arg(format!(
-                    "echo listed; sleep {HOLDER_SLEEP_SECONDS} & echo $! > \"$1\""
-                ))
-                .arg("sh")
-                .arg(&number),
-        );
+        let (done, ended) = std::sync::mpsc::channel();
+        let given = number.clone();
+        let reading = thread::spawn(move || {
+            let _sent = done.send(output_through_file(
+                "sh",
+                Command::new("sh")
+                    .arg("-c")
+                    .arg(format!(
+                        "echo listed; sleep {HOLDER_SLEEP_SECONDS} & echo $! > \"$1\""
+                    ))
+                    .arg("sh")
+                    .arg(&given),
+            ));
+        });
+        let read = ended.recv_timeout(READING_DEFECT_WAIT);
         let holder = fs::read_to_string(&number).unwrap_or_default();
         let holder = holder.trim();
         let signalled = |signal: &str| {
@@ -4766,8 +4821,18 @@ mod tests {
         };
         let still_running = signalled("-0");
         let _stopped = signalled("-KILL");
+        // The holder stopped, a reading that waited for it ends: the thread is not left behind.
+        let _joined = reading.join();
         let _ = fs::remove_dir_all(&folder);
-        assert_eq!(read, Ok("listed".to_owned()));
+        assert!(
+            !holder.is_empty(),
+            "the program wrote no number of its holder"
+        );
+        assert_eq!(
+            read.ok(),
+            Some(Ok("listed".to_owned())),
+            "the reading did not answer within {READING_DEFECT_WAIT:?}"
+        );
         assert!(
             still_running,
             "the reading waited for the program that held the output"
