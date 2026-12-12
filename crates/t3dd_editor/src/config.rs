@@ -12,6 +12,12 @@
 //! line of a setting, the switch, the list, the number, the slider, the field of text, the field of
 //! a color, the button, the bar of scrolling, the empty state, the keys.
 //!
+//! Where a value of the engine is kept is chosen at the head of the window, « Auto · Global · This
+//! project · Trial » (`settings_target.rs`, docs/design/editeur-reglages.md §3.4): written by the
+//! host's commands at the end of the gesture, Apply or OK; a line says what masks its value, a
+//! write refused, a file changed on the disk; its button takes the value back from the level that
+//! gives it, its menu moves it to another.
+//!
 //! It lays itself out and measures its lines only when what it shows, its room or its look
 //! changes; it reads the values of the session only once one was written. It allocates when it
 //! opens, when it shows more than its storages held, and at the end of a gesture that writes or
@@ -23,10 +29,12 @@ use std::borrow::Cow;
 use t3dd_settings::{SettingKey, SettingValue};
 
 use crate::command::{self, Action, Combination, Held, KeyContext, SLOTS};
-use crate::engine_settings::{EngineSettings, LineKind};
+use crate::engine_settings::{EngineSettings, Given, LineKind, LineNote};
 use crate::labels::{Label, Language};
 use crate::sample_data::{self, Choice, Kind, PageId, RENDER_GROUPS, Samples, Value};
 use crate::session::Session;
+use crate::settings::SaveTarget;
+use crate::settings_target::{Level, TARGETS};
 use crate::ui::Rect;
 use t3dd_controls::canvas::{Canvas, Pixel};
 use t3dd_controls::icons::Icon;
@@ -35,14 +43,10 @@ use t3dd_controls::widgets::WindowHead;
 use t3dd_controls::widgets::{
     self, ActionLine, ActionWords, Button, ButtonKind, ButtonState, CaptureIntent, Chip,
     ColorField, ColorIntent, Cursor, DialogWords, EmptyState, Event, FieldKind, Intent, Key,
-    KeyCapture, Look, Mods, NavIntent, NavList, NavPage, NumberField, NumberSpec, ResetButton,
-    ScrollBar, SectionHead, SectionSpec, Select, SettingLine, Slider, SliderSpec, TextField,
-    Toggle,
+    KeyCapture, Look, Menu, MenuEntry, MenuItem, Mods, NavIntent, NavList, NavPage, NumberField,
+    NumberSpec, ResetButton, ScrollBar, SectionHead, SectionSpec, Select, SettingLine, Slider,
+    SliderSpec, TextField, Toggle,
 };
-
-/// The value of the frame that says where the values of the window go: the whole project, or the
-/// scene open alone.
-const SCOPE: &str = "settings.scope";
 
 /// The name `--open` gives the capture of a shortcut given a combination another command holds.
 const HELD_SHORTCUT: &str = "shortcut.held";
@@ -57,8 +61,8 @@ const FOOTER_BUTTONS: usize = 3;
 /// its results.
 const WINDOW_WORDS: usize = 5;
 
-/// Fixed (structure): where the values of a page are written: the whole project, this scene.
-const SCOPES: usize = 2;
+/// Fixed (structure): the targets of the head of the window ([`TARGETS`]).
+const TARGET_COUNT: usize = TARGETS.len();
 
 /// Fixed (structure): the step and the decimals of a number of the engine whose setting says
 /// neither.
@@ -82,8 +86,6 @@ struct PageDecl {
     title: Label,
     about: Option<Label>,
     engine: &'static [&'static str],
-    /// Whether its values are written for the whole project or for this scene only.
-    scoped: bool,
 }
 
 /// The settings of the engine whose domain no page names go to the page of the debug.
@@ -129,21 +131,21 @@ fn named_page(domain: &str, category: Option<&str>) -> Option<PageId> {
 /// Fixed (structure): the pages, in the order of the list.
 #[rustfmt::skip]
 const PAGES: [PageDecl; 15] = [
-    PageDecl { id: PageId::General, name: "general", title: Label::PageGeneral, about: Some(Label::PageGeneralAbout), engine: &["history", "gesture", "confirmation"], scoped: false },
-    PageDecl { id: PageId::Appearance, name: "appearance", title: Label::PageAppearance, about: Some(Label::PageAppearanceAbout), engine: &["controls"], scoped: false },
-    PageDecl { id: PageId::Account, name: "keys", title: Label::PageAccount, about: Some(Label::PageAccountAbout), engine: &[], scoped: false },
-    PageDecl { id: PageId::Project, name: "project", title: Label::PageProject, about: Some(Label::PageProjectAbout), engine: &["project", "scene", "engine", "id", "module", "name", "persist", "setting"], scoped: false },
-    PageDecl { id: PageId::Quality, name: "quality", title: Label::PageQuality, about: Some(Label::PageQualityAbout), engine: &["task", "memory", "math"], scoped: true },
-    PageDecl { id: PageId::Rendering, name: "rendering", title: Label::PageRendering, about: Some(Label::PageRenderingAbout), engine: &["gpu", "present"], scoped: false },
-    PageDecl { id: PageId::World, name: "world", title: Label::PageWorld, about: Some(Label::PageWorldAbout), engine: &["ecs", "frame"], scoped: true },
-    PageDecl { id: PageId::Physics, name: "physics", title: Label::PagePhysics, about: Some(Label::PagePhysicsAbout), engine: &[], scoped: true },
-    PageDecl { id: PageId::Audio, name: "audio", title: Label::PageAudio, about: Some(Label::PageAudioAbout), engine: &[], scoped: false },
-    PageDecl { id: PageId::Debug, name: "debug", title: Label::PageDebug, about: Some(Label::PageDebugAbout), engine: &["journal", "profiling", "reflect", "script"], scoped: false },
-    PageDecl { id: PageId::Compiler, name: "compiler", title: Label::PageCompiler, about: Some(Label::PageCompilerAbout), engine: &[], scoped: false },
-    PageDecl { id: PageId::Three, name: "view", title: Label::PageThree, about: Some(Label::PageThreeAbout), engine: &[], scoped: false },
-    PageDecl { id: PageId::Input, name: "devices", title: Label::PageInput, about: Some(Label::PageInputAbout), engine: &["input", "window"], scoped: false },
-    PageDecl { id: PageId::Shortcuts, name: "shortcuts", title: Label::PageShortcuts, about: Some(Label::PageShortcutsAbout), engine: &[], scoped: false },
-    PageDecl { id: PageId::Mcp, name: "mcp", title: Label::PageMcp, about: Some(Label::PageMcpAbout), engine: &["command", "event", "job", "session", "mcp", "link"], scoped: false },
+    PageDecl { id: PageId::General, name: "general", title: Label::PageGeneral, about: Some(Label::PageGeneralAbout), engine: &["history", "gesture", "confirmation"] },
+    PageDecl { id: PageId::Appearance, name: "appearance", title: Label::PageAppearance, about: Some(Label::PageAppearanceAbout), engine: &["controls"] },
+    PageDecl { id: PageId::Account, name: "keys", title: Label::PageAccount, about: Some(Label::PageAccountAbout), engine: &[] },
+    PageDecl { id: PageId::Project, name: "project", title: Label::PageProject, about: Some(Label::PageProjectAbout), engine: &["project", "scene", "engine", "id", "module", "name", "persist", "setting"] },
+    PageDecl { id: PageId::Quality, name: "quality", title: Label::PageQuality, about: Some(Label::PageQualityAbout), engine: &["task", "memory", "math"] },
+    PageDecl { id: PageId::Rendering, name: "rendering", title: Label::PageRendering, about: Some(Label::PageRenderingAbout), engine: &["gpu", "present"] },
+    PageDecl { id: PageId::World, name: "world", title: Label::PageWorld, about: Some(Label::PageWorldAbout), engine: &["ecs", "frame"] },
+    PageDecl { id: PageId::Physics, name: "physics", title: Label::PagePhysics, about: Some(Label::PagePhysicsAbout), engine: &[] },
+    PageDecl { id: PageId::Audio, name: "audio", title: Label::PageAudio, about: Some(Label::PageAudioAbout), engine: &[] },
+    PageDecl { id: PageId::Debug, name: "debug", title: Label::PageDebug, about: Some(Label::PageDebugAbout), engine: &["journal", "profiling", "reflect", "script"] },
+    PageDecl { id: PageId::Compiler, name: "compiler", title: Label::PageCompiler, about: Some(Label::PageCompilerAbout), engine: &[] },
+    PageDecl { id: PageId::Three, name: "view", title: Label::PageThree, about: Some(Label::PageThreeAbout), engine: &[] },
+    PageDecl { id: PageId::Input, name: "devices", title: Label::PageInput, about: Some(Label::PageInputAbout), engine: &["input", "window"] },
+    PageDecl { id: PageId::Shortcuts, name: "shortcuts", title: Label::PageShortcuts, about: Some(Label::PageShortcutsAbout), engine: &[] },
+    PageDecl { id: PageId::Mcp, name: "mcp", title: Label::PageMcp, about: Some(Label::PageMcpAbout), engine: &["command", "event", "job", "session", "mcp", "link"] },
 ];
 
 /// A page as the list shows it: its place among [`PAGES`] (or a group of the rendering), its words.
@@ -152,7 +154,6 @@ struct Page {
     id: PageId,
     title: &'static str,
     about: &'static str,
-    scoped: bool,
     /// The group of the rendering it is, for a page under the page of the rendering.
     group: Option<usize>,
 }
@@ -317,11 +318,13 @@ mod said {
     use t3dd_controls::text::Text;
     use t3dd_controls::widgets::{Look, SettingLine, SettingWords};
 
-    /// The title and the sentence of a line, and its parts laid for them at a width.
+    /// The title and the sentence of a line, its note, and its parts laid for them at a width.
     #[derive(Debug)]
     pub(super) struct Said {
         title: Cow<'static, str>,
         help: Help,
+        /// Its note: its words, those of its button (none when empty), and whether it warns.
+        note: Option<(String, &'static str, bool)>,
         /// Its parts, at the top left of the line ([`SettingLine::lay`]).
         line: SettingLine,
         /// The width its parts were laid at; none until they are laid, and once what measures
@@ -332,12 +335,36 @@ mod said {
     impl Said {
         /// The words `title` and `help`, not laid yet.
         pub(super) fn new(title: Cow<'static, str>, help: Help) -> Self {
+            Self::noted(title, help, None)
+        }
+
+        /// The words `title`, `help` and the note `note` (its words, those of its button, whether
+        /// it warns), not laid yet.
+        pub(super) fn noted(
+            title: Cow<'static, str>,
+            help: Help,
+            note: Option<(String, &'static str, bool)>,
+        ) -> Self {
             Self {
                 title,
                 help,
+                note,
                 line: SettingLine::default(),
                 laid_width: None,
             }
+        }
+
+        /// Its words and its note, taken back: what a new [`Said`] is made of when its note
+        /// changes.
+        pub(super) fn words(self) -> (Cow<'static, str>, Help) {
+            (self.title, self.help)
+        }
+
+        /// Its note, if it has one: its words, those of its button, whether it warns.
+        pub(super) fn note(&self) -> Option<(&str, &'static str, bool)> {
+            self.note
+                .as_ref()
+                .map(|(words, action, warns)| (words.as_str(), *action, *warns))
         }
 
         /// The title.
@@ -345,11 +372,14 @@ mod said {
             &self.title
         }
 
-        /// What its line of setting writes besides its control.
-        pub(super) fn setting_words(&self) -> SettingWords<'_> {
+        /// What its line of setting writes besides its control, its note in the ink of `look`.
+        pub(super) fn setting_words(&self, look: &Look) -> SettingWords<'_> {
             SettingWords {
                 name: &self.title,
                 help: &self.help,
+                note: self
+                    .note()
+                    .map(|(words, action, warns)| super::note_words(words, action, warns, look)),
                 ..SettingWords::default()
             }
         }
@@ -357,7 +387,7 @@ mod said {
         /// Its parts at `width`: laid again only when the width changed or they were forgotten.
         pub(super) fn laid(&mut self, (text, look): (&Text, &Look), width: i64) -> SettingLine {
             if self.laid_width != Some(width) {
-                self.line = SettingLine::lay(text, look, width, &self.setting_words());
+                self.line = SettingLine::lay(text, look, width, &self.setting_words(look));
                 self.laid_width = Some(width);
             }
             self.line
@@ -372,6 +402,75 @@ mod said {
         pub(super) fn forget(&mut self) {
             self.laid_width = None;
         }
+    }
+}
+
+/// What the note of a line says, as its line that acts lays it out and draws it: the ink of the
+/// danger for a write refused, the text's for the rest; wrapped on its lines. The one writing of
+/// the words of a note, for its laying, its events and its drawing.
+fn note_words<'a>(words: &'a str, action: &'a str, warns: bool, look: &Look) -> ActionWords<'a> {
+    ActionWords {
+        words,
+        action,
+        ink: if warns { look.danger } else { look.text },
+        wrap: true,
+    }
+}
+
+/// What the button of the note of a line does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoteAct {
+    /// Takes the value back from the level that masks it.
+    Remove(Level),
+    /// Writes the value written at this level: « Write for this project » under a value of the
+    /// project that masks a value of Global.
+    WriteAt(Level),
+}
+
+/// What the window asks the host of the engine, by its commands `setting.*`
+/// (docs/design/editeur-reglages.md §3.4, §9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SettingsAsk {
+    /// The target chosen at its head, written in the session.
+    Target(SaveTarget),
+    /// A value staged on a line: whether a stronger level would mask it, by a dry run.
+    Foresee(String, String),
+    /// What would come back if the level that gives the value of a line went.
+    Origin(String),
+    /// The value of a line taken back from a level.
+    RemoveFrom(String, Level),
+    /// The value of a line moved to a level.
+    MoveTo(String, Level),
+    /// The words of a value written straight at a level.
+    WriteAt(String, String, Level),
+    /// The value of a line taken back from the file of its platform.
+    RemoveFromPlatform(String),
+}
+
+/// The menu of a line, open at a right click on it, and its lines.
+#[derive(Debug)]
+struct LineMenu {
+    menu: Menu,
+    lines: MenuLines,
+}
+
+/// The lines of the menu of a line, each its words and what it asks.
+#[derive(Debug)]
+struct MenuLines(Vec<(String, SettingsAsk)>);
+
+impl widgets::Lines for MenuLines {
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn entry(&self, index: usize) -> MenuEntry<'_> {
+        MenuEntry::Item(MenuItem::new(
+            self.0.get(index).map_or("", |(words, _)| words.as_str()),
+        ))
+    }
+
+    fn plain(&self) -> bool {
+        true
     }
 }
 
@@ -404,6 +503,17 @@ struct Row {
     fixed: bool,
     /// The width of its control ([`own_width`]), measured when the page area shows it.
     width: Option<i64>,
+    /// The level that gives its value, which its button takes it back from; none at its default,
+    /// or for a value of a platform, a scene, a profile.
+    back: Option<Level>,
+    /// Where a value written goes, when it is not where the target chosen means: said by its
+    /// tooltip.
+    goes: Option<Level>,
+    /// The note under its sentence, as the host last said it, what its button does, and the press
+    /// of that button.
+    note: Option<LineNote>,
+    note_act: Option<NoteAct>,
+    note_line: ActionLine,
 }
 
 impl Row {
@@ -423,6 +533,10 @@ impl Row {
             Control::Action(..) => None,
             _ if self.source == Source::Shown => None,
             _ if self.fixed => None,
+            // A setting of the engine: its button takes the value back from the level that gives it.
+            _ if matches!(self.source, Source::Engine(_)) => {
+                Some(self.back.is_some() || self.staged.is_some())
+            }
             _ => Some(self.differs || self.staged.is_some()),
         }
     }
@@ -474,6 +588,8 @@ pub(crate) enum ConfigIntent {
     /// Play these calls of `editor.shortcut.set`: a place of the shortcut of an action given a
     /// combination, emptied, or given back its keys by default.
     Shortcuts(Vec<(Action, usize, Held)>),
+    /// Ask this of the host of the engine.
+    Settings(SettingsAsk),
 }
 
 /// The parts of the window, in pixels.
@@ -487,9 +603,9 @@ struct Layout {
     footer: Rect,
     /// Cancel, Apply, OK.
     buttons: [Rect; FOOTER_BUTTONS],
-    /// The choices of where the values are written, at the end of the head, when the page has
-    /// them.
-    scopes: Option<[Rect; SCOPES]>,
+    /// The targets of where the values are kept, at the end of the line of the title, when a host
+    /// serves the window; a target the host has not (Global, before its source) has no width.
+    targets: Option<[Rect; TARGET_COUNT]>,
     /// The head of the window.
     head: Rect,
 }
@@ -538,11 +654,22 @@ pub(crate) struct Config {
     asking: bool,
     /// The words of that question.
     discard: DialogWords<'static>,
-    /// Where the values are written: the whole project (0) or this scene only (1); its two
-    /// choices, their words and what each does.
-    scope: usize,
-    scope_buttons: [ButtonState; SCOPES],
-    scope_words: [(&'static str, &'static str); SCOPES],
+    /// Where the values are kept, as the host holds it, and whether the host has Global; whether a
+    /// host serves the window (the head shows the targets); the targets' buttons, their words and
+    /// what each does.
+    target: SaveTarget,
+    all_projects: bool,
+    hosted: bool,
+    target_buttons: [ButtonState; TARGET_COUNT],
+    target_words: [(&'static str, &'static str); TARGET_COUNT],
+    /// The words of the tooltip of what the pointer is over, when they are composed (where a value
+    /// goes, what a button takes back): written in place.
+    tip_words: (String, String),
+    /// What the pointer asked the host meanwhile (what a button would bring back): played with
+    /// the event.
+    asked: Option<SettingsAsk>,
+    /// The menu of a line, while it is open.
+    menu: Option<LineMenu>,
     /// What the pointer is over that has a tooltip: its identity and its rectangle.
     tip: Option<(u64, Rect)>,
     /// A combination captured that another command holds, while its warning shows.
@@ -578,13 +705,15 @@ pub(crate) struct Config {
     skipped: Option<usize>,
 }
 
-/// Fixed (structure): the identity of the tooltip of a choice of where the values are written; of a
-/// line, from it; of the mark of a combination two commands hold, from it.
-const TIP_SCOPE: u64 = 1;
+/// Fixed (structure): the identity of the tooltip of a target of where the values are kept; of a
+/// line, from it; of the mark of a combination two commands hold, from it; of the button that takes
+/// the value of a line back, from it.
+const TIP_TARGET: u64 = 1;
 /// Fixed (structure): the identity of the tooltip of the first line, past those of the choices of
 /// where the values are written; that of the mark of a combination, past every line.
 const TIP_ROW: u64 = 16;
 const TIP_CLASH: u64 = 1 << 32;
+const TIP_BACK: u64 = 1 << 33;
 
 /// Where the mark of a combination two commands hold lies, before the buttons of the line at
 /// `control`: a glyph of a row, centred across it.
@@ -675,7 +804,6 @@ impl Config {
                 id: decl.id,
                 title: decl.title.text(language),
                 about: decl.about.map_or("", |about| about.text(language)),
-                scoped: decl.scoped,
                 group: None,
             });
             // The groups of the rendering, each a page under it.
@@ -685,7 +813,6 @@ impl Config {
                         id: PageId::Rendering,
                         title: label.text(language),
                         about: "",
-                        scoped: true,
                         group: Some(group),
                     });
                 }
@@ -731,18 +858,14 @@ impl Config {
                 confirm: Label::SetDiscard.text(language),
                 cancel: Label::SetCancel.text(language),
             },
-            scope: 0,
-            scope_buttons: [ButtonState::default(); SCOPES],
-            scope_words: [
-                (
-                    Label::ScopeProject.text(language),
-                    Label::ScopeProjectHint.text(language),
-                ),
-                (
-                    Label::ScopeThisScene.text(language),
-                    Label::ScopeThisSceneHint.text(language),
-                ),
-            ],
+            target: SaveTarget::Auto,
+            all_projects: false,
+            hosted: session.settings.absent().is_none(),
+            target_buttons: [ButtonState::default(); TARGET_COUNT],
+            target_words: TARGETS.map(|target| target_label(target, language)),
+            tip_words: (String::new(), String::new()),
+            asked: None,
+            menu: None,
             tip: None,
             conflict: None,
             waiting_row: None,
@@ -905,6 +1028,11 @@ impl Config {
                 greyed,
                 fixed: false,
                 width: None,
+                back: None,
+                goes: None,
+                note: None,
+                note_act: None,
+                note_line: ActionLine::default(),
             });
         }
     }
@@ -929,6 +1057,11 @@ impl Config {
                 greyed: None,
                 fixed: false,
                 width: None,
+                back: None,
+                goes: None,
+                note: None,
+                note_act: None,
+                note_line: ActionLine::default(),
             });
         };
         for account in sample_data::ACCOUNTS {
@@ -1026,6 +1159,11 @@ impl Config {
                 greyed: None,
                 fixed: false,
                 width: None,
+                back: None,
+                goes: None,
+                note: None,
+                note_act: None,
+                note_line: ActionLine::default(),
             });
         }
         // The lines of each section, counted as they come.
@@ -1153,6 +1291,11 @@ impl Config {
                 greyed,
                 fixed,
                 width: None,
+                back: None,
+                goes: None,
+                note: None,
+                note_act: None,
+                note_line: ActionLine::default(),
             });
         }
         for (section, count) in self.sections.iter_mut().zip(counts) {
@@ -1194,10 +1337,7 @@ impl Config {
         let shortcuts_moved = self.synced.2 != session.shortcuts.version();
         self.synced = Self::versions(session);
         self.skipped = None;
-        let scope = Samples::rank(SCOPE).and_then(|rank| session.samples.value(rank));
-        if let Some(Value::Choice(scope)) = scope {
-            self.scope = usize::from(*scope);
-        }
+        self.read_targets(session);
         for (index, row) in self.rows.iter_mut().enumerate() {
             if self.focus == Some(Focus::Row(index)) {
                 self.skipped = Some(index);
@@ -1209,6 +1349,54 @@ impl Config {
         }
         if shortcuts_moved {
             self.find_clashes();
+        }
+    }
+
+    /// Reads from `session` where the values are kept, and for each line of the engine the level
+    /// that gives its value, where a value written goes, and its note: a line whose note changed
+    /// takes new words, laid again at the next drawing.
+    fn read_targets(&mut self, session: &Session) {
+        let settings = &session.settings;
+        let head = (
+            settings.target(),
+            settings.has_all_projects(),
+            settings.absent().is_none(),
+        );
+        if head != (self.target, self.all_projects, self.hosted) {
+            (self.target, self.all_projects, self.hosted) = head;
+            self.laid_for = None;
+        }
+        for row in &mut self.rows {
+            let Source::Engine(key) = row.source else {
+                continue;
+            };
+            row.back = match settings.given(key) {
+                Some(Given::Level(level)) => Some(*level),
+                _ => None,
+            };
+            row.goes = settings
+                .placed(key)
+                .filter(|placed| !placed.as_chosen)
+                .map(|placed| placed.level);
+            let note = settings.note(key);
+            if note == row.note.as_ref() {
+                continue;
+            }
+            row.note = note.cloned();
+            let said = row
+                .note
+                .as_ref()
+                .and_then(|note| note_said(note, self.language));
+            let (words, act) = said.map_or((None, None), |(words, act)| (Some(words), act));
+            let kept = std::mem::replace(
+                &mut row.said,
+                said::Said::new(Cow::Borrowed(""), Help::Static("")),
+            );
+            let (title, help) = kept.words();
+            row.said = said::Said::noted(title, help, words);
+            row.note_act = act;
+            row.note_line = ActionLine::default();
+            self.laid_for = None;
         }
     }
 
@@ -1383,8 +1571,15 @@ impl Config {
         // way to them.
         let title_top = inside.y + down;
         let line = Rect::new(left, title_top, width, title_height);
-        let scopes = self.scoped().then(|| self.scope_rects(text, look, line));
-        let title_width = scopes.map_or(width, |rects| (rects[0].x - look.gap - left).max(0));
+        let targets = self.hosted.then(|| self.target_rects(text, look, line));
+        let first = targets.and_then(|rects| {
+            rects
+                .iter()
+                .filter(|rect| rect.w > 0)
+                .map(|rect| rect.x)
+                .min()
+        });
+        let title_width = first.map_or(width, |x| (x - look.gap - left).max(0));
         let title = Rect::new(left, title_top, title_width, title_height);
         let legend = self.pages.get(self.page).map_or("", |page| page.about);
         let legend = if self.searching() { "" } else { legend };
@@ -1419,25 +1614,28 @@ impl Config {
             view,
             footer,
             buttons,
-            scopes,
+            targets,
             head,
         }
     }
 
-    /// Whether the choice of where the values are written shows: on a page that has it, and
-    /// over the lines a search finds.
-    fn scoped(&self) -> bool {
-        self.searching() || self.pages.get(self.page).is_some_and(|page| page.scoped)
+    /// Whether the head shows the target `index`: Global only once the host has its source.
+    fn target_shown(&self, index: usize) -> bool {
+        TARGETS.get(index) != Some(&SaveTarget::AllProjects) || self.all_projects
     }
 
-    /// The two choices of where the values are written, at the end of the line of the title of
-    /// the page, `line`, centred on it.
-    fn scope_rects(&self, text: &Text, look: &Look, line: Rect) -> [Rect; SCOPES] {
+    /// The targets of where the values are kept, at the end of the line of the title of the page,
+    /// `line`, centred on it; a target not shown has no width, where the next one starts.
+    fn target_rects(&self, text: &Text, look: &Look, line: Rect) -> [Rect; TARGET_COUNT] {
         let height = look.control_inline;
         let y = line.centred_y(height);
         let mut right = line.right();
-        let mut rects = [Rect::default(); SCOPES];
-        for (index, (words, _)) in self.scope_words.iter().enumerate().rev() {
+        let mut rects = [Rect::default(); TARGET_COUNT];
+        for (index, (words, _)) in self.target_words.iter().enumerate().rev() {
+            if !self.target_shown(index) {
+                rects[index] = Rect::new(right, y, 0, height);
+                continue;
+            }
             let width = Chip::width(text, look, words);
             right -= width;
             rects[index] = Rect::new(right, y, width, height);
@@ -1460,8 +1658,8 @@ impl Config {
 
     /// Where the values are written: the whole project (0) or this scene only (1).
     #[cfg(test)]
-    pub(crate) fn scope(&self) -> usize {
-        self.scope
+    pub(crate) fn target(&self) -> SaveTarget {
+        self.target
     }
 
     /// The same window in `language`, at the same place: the values waiting for Apply and the
@@ -1505,7 +1703,6 @@ impl Config {
         self.list_pages();
         self.page = before.page;
         self.search.set(before.search.text());
-        self.scope = before.scope;
         self.asking = before.asking;
         (self.nav, self.scroll, self.offset) = (before.nav, before.scroll, before.offset);
         self.show(text, look);
@@ -1538,15 +1735,21 @@ impl Config {
     /// The tooltip of what the pointer is over: where it is, and what it says.
     pub(crate) fn tip(&self) -> Option<(Rect, widgets::Tip<'_>)> {
         let (id, rect) = self.tip?;
-        let (name, explains) = if id >= TIP_CLASH {
+        let (name, explains) = if id >= TIP_BACK {
+            (self.tip_words.0.as_str(), self.tip_words.1.as_str())
+        } else if id >= TIP_CLASH {
             (Label::ShortcutConflict.text(self.language), "")
         } else if id < TIP_ROW {
             *self
-                .scope_words
-                .get(usize::try_from(id - TIP_SCOPE).ok()?)?
+                .target_words
+                .get(usize::try_from(id - TIP_TARGET).ok()?)?
         } else {
             let row = self.rows.get(usize::try_from(id - TIP_ROW).ok()?)?;
-            (row.said.title(), row.greyed?)
+            let explains = match row.greyed {
+                Some(why) => why,
+                None => self.tip_words.1.as_str(),
+            };
+            (row.said.title(), explains)
         };
         Some((
             rect,
@@ -1558,16 +1761,57 @@ impl Config {
         ))
     }
 
-    /// The pointer is at `point`: what it is over that has a tooltip (a choice of where the
-    /// values are written; a line the window shows without setting it).
-    fn follow_tip(&mut self, point: (f32, f32), layout: &Layout, look: &Look) {
-        let scope = layout.scopes.and_then(|rects| {
+    /// The pointer is at `point`: what it is over that has a tooltip (a target of where the values
+    /// are kept; a line the window shows without setting it, or whose value goes elsewhere than
+    /// the target means; the button that takes a value back, and what comes back, asked of the
+    /// host once). Its words composed in place.
+    fn follow_tip(&mut self, point: (f32, f32), layout: &Layout, look: &Look, session: &Session) {
+        let target = layout.targets.and_then(|rects| {
             (0u64..)
                 .zip(rects)
-                .find(|(_, rect)| rect.contains(point))
-                .map(|(rank, rect)| (TIP_SCOPE + rank, rect))
+                .find(|(_, rect)| rect.w > 0 && rect.contains(point))
+                .map(|(rank, rect)| (TIP_TARGET + rank, rect))
         });
-        self.tip = scope.or_else(|| {
+        let back = target.is_none() && layout.view.contains(point);
+        let back = back
+            .then(|| {
+                self.visible.iter().find_map(|(item, rect)| match *item {
+                    Item::Row(index) => {
+                        let reset = self.line_at(index, *rect).reset;
+                        reset.contains(point).then_some((index, reset))
+                    }
+                    _ => None,
+                })
+            })
+            .flatten();
+        if let Some((index, reset)) = back
+            && let Some(row) = self.rows.get(index)
+            && let (Source::Engine(key), Some(level)) = (row.source, row.back)
+        {
+            let language = self.language;
+            let (name, explains) = &mut self.tip_words;
+            name.clear();
+            crate::labels::fill(
+                name,
+                Label::TipPutBack.text(language),
+                &[&level_words(level, language)],
+            );
+            explains.clear();
+            match session.settings.would_return(key) {
+                Some((position, value)) => crate::labels::fill(
+                    explains,
+                    Label::TipComesBack.text(language),
+                    &[&source_words(position, language), value],
+                ),
+                None if self.tip.map(|(id, _)| id) != Some(TIP_BACK + index as u64) => {
+                    self.asked = Some(SettingsAsk::Origin(row.name.to_string()));
+                }
+                None => {}
+            }
+            self.tip = Some((TIP_BACK + index as u64, reset));
+            return;
+        }
+        self.tip = target.or_else(|| {
             if !layout.view.contains(point) {
                 return None;
             }
@@ -1588,10 +1832,26 @@ impl Config {
                 }
                 self.rows
                     .get(index)
-                    .is_some_and(|row| !row.settable())
+                    .is_some_and(|row| !row.settable() || row.goes.is_some())
                     .then(|| (TIP_ROW + index as u64, self.line_at(index, *rect).label))
             })
         });
+        // A line whose value goes elsewhere than the target means says where.
+        if let Some((id, _)) = self.tip
+            && (TIP_ROW..TIP_CLASH).contains(&id)
+            && let Some(goes) = self
+                .rows
+                .get(usize::try_from(id - TIP_ROW).unwrap_or(usize::MAX))
+                .and_then(|row| row.goes)
+        {
+            let explains = &mut self.tip_words.1;
+            explains.clear();
+            crate::labels::fill(
+                explains,
+                Label::NoteGoesInstead.text(self.language),
+                &[where_words(goes, self.language)],
+            );
+        }
     }
 
     /// Places the items the view shows, whole or in part, in [`Self::visible`], from the top of
@@ -1654,11 +1914,13 @@ impl Config {
                 .nav
                 .cursor_at(look, layout.list, self.nav_pages.len(), point);
         }
-        if let Some(rects) = layout.scopes
-            && let Some(index) = rects.iter().position(|rect| rect.contains(point))
+        if let Some(rects) = layout.targets
+            && let Some(index) = rects
+                .iter()
+                .position(|rect| rect.w > 0 && rect.contains(point))
         {
             return self
-                .scope_buttons
+                .target_buttons
                 .get(index)
                 .map_or(Cursor::Default, ButtonState::cursor);
         }
@@ -2104,6 +2366,12 @@ impl Config {
     ) -> ConfigIntent {
         let intent = self.take_event(event, setup, session);
         self.read_skipped(session);
+        // What the pointer asked the host meanwhile goes with an event that asks nothing else.
+        if intent == ConfigIntent::None
+            && let Some(asked) = self.asked.take()
+        {
+            return ConfigIntent::Settings(asked);
+        }
         // A place of a shortcut changed (captured, replaced, given its default back) goes to the
         // session by its command.
         match intent {
@@ -2146,6 +2414,23 @@ impl Config {
             }
         }
         let layout = self.layout;
+        if let Some(open) = self.menu.as_mut() {
+            match open.menu.event_opener(event, &open.lines) {
+                Intent::Chosen(line) => {
+                    let asked = open.lines.0.get(line).map(|(_, asked)| asked.clone());
+                    self.menu = None;
+                    return asked.map_or(ConfigIntent::None, ConfigIntent::Settings);
+                }
+                Intent::Closed => {
+                    self.menu = None;
+                    // A press away still acts where it falls.
+                    if !matches!(event, Event::Down(..) | Event::Secondary(..)) {
+                        return ConfigIntent::None;
+                    }
+                }
+                _ => return ConfigIntent::None,
+            }
+        }
         if let Some(index) = self.open_popup() {
             let rect = self.control_of(index).unwrap_or_default();
             self.row_event(index, event, rect, (text, look));
@@ -2159,19 +2444,19 @@ impl Config {
             return self.key_event(event, text, look);
         }
         if let Event::Move(point, _) = event {
-            self.follow_tip(point, &layout, look);
+            self.follow_tip(point, &layout, look, session);
         }
-        // The choices of where the values are written, in the room the bar of title keeps for
-        // them.
-        if let Some(rects) = layout.scopes {
+        // The targets of where the values are kept, in the room the line of the title keeps for
+        // them: the one chosen is written in the session of the host, by its command.
+        if let Some(rects) = layout.targets {
             for (index, rect) in rects.into_iter().enumerate() {
-                if self.scope_buttons[index].event(event, rect) == Intent::Pressed
-                    && index != self.scope
+                if rect.w > 0
+                    && self.target_buttons[index].event(event, rect) == Intent::Pressed
+                    && let Some(target) = TARGETS.get(index).copied()
+                    && target != self.target
                 {
-                    // Where the values go is a value of the frame: its command writes it.
-                    self.scope = index;
-                    let call = (SCOPE.to_owned(), Some(index.to_string()));
-                    return ConfigIntent::Calls(vec![call], false);
+                    self.target = target;
+                    return ConfigIntent::Settings(SettingsAsk::Target(target));
                 }
             }
         }
@@ -2263,8 +2548,19 @@ impl Config {
                     if let Some(asked) = self.reset_event(index, event, line.reset, (text, look)) {
                         return asked;
                     }
+                    if let Some(asked) = self.note_event(index, event, line.note, (text, look)) {
+                        return asked;
+                    }
+                    if let Event::Secondary(point, _) = event
+                        && rect.contains(point)
+                        && self.open_menu(index, point, session)
+                    {
+                        return ConfigIntent::None;
+                    }
                     let control = self.own_control(index, rect);
+                    let was = self.rows.get(index).is_some_and(|row| row.staged.is_some());
                     self.row_event(index, event, control, (text, look));
+                    self.foresee(index, was);
                 }
                 Item::Conflict => {
                     // Kept by a row of the menus of the system: no button to press.
@@ -2550,6 +2846,113 @@ impl Config {
         self.show(text, look);
     }
 
+    /// `event` to the button of the note of the line `index`, at `row`: what its press asks of the
+    /// host, if it was pressed.
+    fn note_event(
+        &mut self,
+        index: usize,
+        event: Event<'_>,
+        row: Rect,
+        (text, look): (&Text, &Look),
+    ) -> Option<ConfigIntent> {
+        let line = self.rows.get_mut(index)?;
+        let (words, action, warns) = line.said.note()?;
+        let said = note_words(words, action, warns, look);
+        if line.note_line.event(event, (text, look), row, &said) != Intent::Pressed {
+            return None;
+        }
+        let name = line.name.to_string();
+        let ask = match line.note_act? {
+            NoteAct::Remove(level) => SettingsAsk::RemoveFrom(name, level),
+            NoteAct::WriteAt(level) => {
+                let Some(LineNote::Masked { words, .. }) = &line.note else {
+                    return None;
+                };
+                SettingsAsk::WriteAt(name, words.to_string(), level)
+            }
+        };
+        Some(ConfigIntent::Settings(ask))
+    }
+
+    /// Opens the menu of the line `index` at `point`, a right click on it, with what its value
+    /// may do (§3.4): « Put in the project » for a value of the trial or of Global, « Put in
+    /// Global » for a value of the trial, « Remove from » the file of the platform that gives it.
+    /// Whether it opened: a line with none of them has no menu.
+    fn open_menu(&mut self, index: usize, point: (f32, f32), session: &Session) -> bool {
+        let Some(row) = self.rows.get(index) else {
+            return false;
+        };
+        let Source::Engine(key) = row.source else {
+            return false;
+        };
+        let settings = &session.settings;
+        let name = row.name.to_string();
+        let mut lines = Vec::new();
+        let given = settings.given(key);
+        let moves = [
+            (
+                SaveTarget::Project,
+                Label::MenuMoveToProject,
+                [Level::Trial, Level::AllProjects].as_slice(),
+            ),
+            (
+                SaveTarget::AllProjects,
+                Label::MenuMoveToAllProjects,
+                [Level::Trial].as_slice(),
+            ),
+        ];
+        for (target, said, from) in moves {
+            let Some(Given::Level(now)) = given else {
+                break;
+            };
+            if from.contains(now)
+                && let Some(placed) = settings.placed_for(key, target)
+                && placed.as_chosen
+                && placed.level != *now
+            {
+                let words = said.text(self.language).to_owned();
+                lines.push((words, SettingsAsk::MoveTo(name.clone(), placed.level)));
+            }
+        }
+        if let Some(Given::Platform(platform)) = given {
+            let mut words = String::new();
+            crate::labels::fill(
+                &mut words,
+                Label::MenuRemoveFromPlatform.text(self.language),
+                &[platform],
+            );
+            lines.push((words, SettingsAsk::RemoveFromPlatform(name)));
+        }
+        if lines.is_empty() {
+            return false;
+        }
+        let mut menu = Menu::default();
+        menu.open_at((point.0.round() as i64, point.1.round() as i64));
+        self.menu = Some(LineMenu {
+            menu,
+            lines: MenuLines(lines),
+        });
+        true
+    }
+
+    /// The line `index` took a value waiting for Apply it did not have (`was`): whether a stronger
+    /// level would mask it is asked of the host before it is written (§3.4).
+    fn foresee(&mut self, index: usize, was: bool) {
+        let Some(row) = self.rows.get(index) else {
+            return;
+        };
+        if was || !matches!(row.source, Source::Engine(_)) {
+            return;
+        }
+        if let Some(words) = row
+            .staged
+            .as_ref()
+            .and_then(|staged| value_words(staged, row.whole))
+        {
+            self.asked = Some(SettingsAsk::Foresee(row.name.to_string(), words));
+        }
+    }
+
     /// The button that puts the default back, at `rect` of the line `index`: what its press asks,
     /// if it was pressed. A value gets its default by the call that writes it; a shortcut, here.
     fn reset_event(
@@ -2719,15 +3122,20 @@ impl Config {
             layout.head.w,
             Label::SetTitle.text(self.language),
         );
-        if let Some(rects) = layout.scopes {
+        if let Some(rects) = layout.targets {
             for (index, rect) in rects.into_iter().enumerate() {
-                Chip::draw(
-                    canvas,
-                    (text, look),
-                    rect,
-                    (self.scope_words[index].0, index == self.scope),
-                    &self.scope_buttons[index],
-                );
+                if rect.w > 0 {
+                    Chip::draw(
+                        canvas,
+                        (text, look),
+                        rect,
+                        (
+                            self.target_words[index].0,
+                            TARGETS.get(index) == Some(&self.target),
+                        ),
+                        &self.target_buttons[index],
+                    );
+                }
             }
         }
         let placeholder = self.words[3];
@@ -2832,6 +3240,9 @@ impl Config {
     /// What the open list of a line opens over the content, in the pixels of the window, if one
     /// is open: the host opens it in a surface of its own.
     pub(crate) fn surface(&self, (text, look): (&Text, &Look)) -> Option<widgets::Surface> {
+        if let Some(open) = &self.menu {
+            return open.menu.surface((text, look), &open.lines);
+        }
         let index = self.open_surface()?;
         match &self.rows.get(index)?.control {
             Control::Choice(select, options, chosen) => {
@@ -2842,24 +3253,56 @@ impl Config {
     }
 
     /// Takes `event` in the pixels of the surface of the open list (`size` large): a value chosen
-    /// waits for Apply.
-    pub(crate) fn event_surface(&mut self, event: Event<'_>, look: &Look, size: (i64, i64)) {
+    /// waits for Apply, and whether a stronger level masks it is asked; a line of the menu of a
+    /// line chosen asks what it says. What the editor is to do.
+    pub(crate) fn event_surface(
+        &mut self,
+        event: Event<'_>,
+        look: &Look,
+        size: (i64, i64),
+    ) -> ConfigIntent {
+        if let Some(open) = self.menu.as_mut() {
+            let level = widgets::Level::List;
+            match open
+                .menu
+                .event_surface((level, event), look, &open.lines, size)
+            {
+                Intent::Chosen(line) => {
+                    let asked = open.lines.0.get(line).map(|(_, asked)| asked.clone());
+                    self.menu = None;
+                    return asked.map_or(ConfigIntent::None, ConfigIntent::Settings);
+                }
+                Intent::Closed => self.menu = None,
+                _ => {}
+            }
+            return ConfigIntent::None;
+        }
         let Some(index) = self.open_surface() else {
-            return;
+            return ConfigIntent::None;
         };
         let Some(row) = self.rows.get_mut(index) else {
-            return;
+            return ConfigIntent::None;
         };
+        let was = row.staged.is_some();
         if let Control::Choice(select, options, chosen) = &mut row.control
             && let Intent::Chosen(now) = select.event_surface(event, look, (options, *chosen), size)
             && let Some(value) = choose_option(chosen, now)
         {
             row.staged = Some(value);
         }
+        self.foresee(index, was);
+        self.asked
+            .take()
+            .map_or(ConfigIntent::None, ConfigIntent::Settings)
     }
 
     /// What the pointer looks like at `point` of the surface of the open list, `size` large.
     pub(crate) fn surface_cursor(&self, look: &Look, at: ((i64, i64), (f32, f32))) -> Cursor {
+        if let Some(open) = &self.menu {
+            return open
+                .menu
+                .cursor_at((widgets::Level::List, look), &open.lines, at);
+        }
         let open = self.open_surface().and_then(|index| self.rows.get(index));
         match open.map(|row| &row.control) {
             Some(Control::Choice(select, options, chosen)) => {
@@ -2876,6 +3319,12 @@ impl Config {
         (text, look): (&Text, &Look),
         size: (i64, i64),
     ) {
+        if let Some(open) = &self.menu {
+            let level = widgets::Level::List;
+            open.menu
+                .draw_surface((level, canvas), (text, look), &open.lines, size);
+            return;
+        }
         let Some(index) = self.open_surface() else {
             return;
         };
@@ -3226,9 +3675,13 @@ impl Config {
         line.draw(
             canvas,
             (text, look),
-            &row.said.setting_words(),
+            &row.said.setting_words(look),
             row.staged.is_some(),
         );
+        if let Some((words, action, warns)) = row.said.note() {
+            let said = note_words(words, action, warns, look);
+            row.note_line.draw(canvas, (text, look), line.note, &said);
+        }
         match &mut row.control {
             Control::Toggle(toggle, on) => {
                 toggle.draw(canvas, look, Toggle::at_end(look, control, 0), *on);
@@ -3442,6 +3895,101 @@ fn holds(source: Source, session: &Session, value: &Value) -> bool {
 }
 
 /// Shows in `row` its value in `session`, and whether that value is not its default.
+/// The words and the tooltip of the target `target` in `language`.
+fn target_label(target: SaveTarget, language: Language) -> (&'static str, &'static str) {
+    let (words, hint) = match target {
+        SaveTarget::Auto => (Label::TargetAuto, Label::TargetAutoHint),
+        SaveTarget::AllProjects => (Label::TargetAllProjects, Label::TargetAllProjectsHint),
+        SaveTarget::Project => (Label::TargetProject, Label::TargetProjectHint),
+        SaveTarget::Trial => (Label::TargetTrial, Label::TargetTrialHint),
+    };
+    (words.text(language), hint.text(language))
+}
+
+/// The name of the level `level` in `language`, as a line names what gives its value.
+fn level_words(level: Level, language: Language) -> &'static str {
+    match level {
+        Level::AllProjects => Label::TargetAllProjects,
+        Level::Project => Label::SourceProject,
+        Level::Player => Label::SourcePlayer,
+        Level::Trial => Label::TargetTrial,
+    }
+    .text(language)
+}
+
+/// Where a value written at `level` goes, in `language`: what a line says when the target chosen
+/// means another level.
+fn where_words(level: Level, language: Language) -> &'static str {
+    match level {
+        Level::AllProjects => Label::LevelWhereAllProjects,
+        Level::Project => Label::LevelWhereProject,
+        Level::Player => Label::LevelWherePlayer,
+        Level::Trial => Label::LevelWhereTrial,
+    }
+    .text(language)
+}
+
+/// The name of what the position `position` names, as the host says it, in `language`: the
+/// default, a level, a platform by its name, a scene; the host's own words for the rest (a profile
+/// chosen, a value imposed).
+fn source_words(position: &str, language: Language) -> Cow<'static, str> {
+    match Given::of(position) {
+        Given::Default => Cow::Borrowed(Label::SourceDefault.text(language)),
+        Given::Level(level) => Cow::Borrowed(level_words(level, language)),
+        Given::Platform(name) => {
+            Cow::Owned(format!("{} {name}", Label::SourcePlatform.text(language)))
+        }
+        Given::Other if crate::settings_target::first_word(position) == "scene" => {
+            Cow::Borrowed(Label::SourceScene.text(language))
+        }
+        Given::Other => Cow::Owned(position.to_owned()),
+    }
+}
+
+/// What the note `note` says in `language`: its words, those of its button, whether it warns, and
+/// what its button does; none for a value masked whose value is not read yet.
+fn note_said(
+    note: &LineNote,
+    language: Language,
+) -> Option<((String, &'static str, bool), Option<NoteAct>)> {
+    let mut words = String::new();
+    match note {
+        LineNote::Masked {
+            written, by, value, ..
+        } => {
+            if value.is_empty() {
+                return None;
+            }
+            let source = source_words(by, language);
+            crate::labels::fill(
+                &mut words,
+                Label::NoteMasked.text(language),
+                &[&source, value],
+            );
+            // Global under a value of the project: written for this project; under another level
+            // the window writes: that value taken back.
+            let act = match Level::of_position(by) {
+                Some(Level::Project) if *written == Level::AllProjects => Some((
+                    Label::ActionWriteForProject,
+                    NoteAct::WriteAt(Level::Project),
+                )),
+                Some(level) => Some((Label::ActionRemoveIt, NoteAct::Remove(level))),
+                None => None,
+            };
+            let action = act.map_or("", |(said, _)| said.text(language));
+            Some(((words, action, false), act.map(|(_, act)| act)))
+        }
+        LineNote::Refused(why) => {
+            crate::labels::fill(&mut words, Label::NoteRefused.text(language), &[why]);
+            Some(((words, "", true), None))
+        }
+        LineNote::ChangedOnDisk => {
+            words.push_str(Label::NoteChangedOnDisk.text(language));
+            Some(((words, "", false), None))
+        }
+    }
+}
+
 fn read_row(row: &mut Row, session: &Session) {
     // A shortcut shows what the session holds, unless a capture waits on it.
     if let Control::Capture(shortcut) = &mut row.control {
@@ -4021,30 +4569,32 @@ mod tests {
 
     #[test]
     fn where_the_values_go_is_chosen_in_the_bar_and_a_greyed_line_says_why() {
-        let (_host, session, _on) = opened();
+        let (_host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let bounds = Rect::new(0, 0, 3000, 2000);
-        let open = |page| {
+        let open = |page, session: &Session| {
             Config::open(
-                &session,
+                session,
                 (Language::French, &look, &text),
                 bounds,
                 Some(page),
             )
         };
-        // A page with no choice of where its values go: none in the bar.
-        let general = open(PageId::General);
-        assert!(general.layout.scopes.is_none());
-        // The page of the world has it, under the bar of the window, at the end of the line of
-        // the title of the page, which gives way to it; the whole project first.
-        let mut world = open(PageId::World);
+        // Every page served by a host has the targets, under the bar of the window, at the end of
+        // the line of the title of the page, which gives way to them; Global only once the host has
+        // its source (reglages.md amendment 26).
+        let mut world = open(PageId::World, &session);
         let layout = world.layout;
-        let Some(rects) = layout.scopes else {
-            panic!("the world has the choice of where its values go");
+        let Some(rects) = layout.targets else {
+            panic!("the window served by a host has its targets");
         };
         let line = layout.title.y + layout.title.h / 2;
-        for rect in rects {
+        for (rank, rect) in rects.into_iter().enumerate() {
+            if !world.target_shown(rank) {
+                assert_eq!(rect.w, 0, "a target the host has not takes no room");
+                continue;
+            }
             assert!(
                 rect.y >= layout.head.bottom(),
                 "under the bar of the window"
@@ -4055,13 +4605,27 @@ mod tests {
             );
             assert!((rect.y + rect.h / 2 - line).abs() <= 1, "on its line");
         }
-        assert_eq!(world.scope(), 0);
-        let intent = click(&mut world, Rect::middle(rects[1]), (&text, &look), &session);
-        assert_eq!(world.scope(), 1, "this scene only");
-        assert!(
-            matches!(&intent, ConfigIntent::Calls(calls, false)
-                if calls == &[(SCOPE.to_owned(), Some("1".to_owned()))]),
-            "the choice is written by its command: {intent:?}"
+        assert_eq!(
+            world.target_shown(1),
+            session.settings.has_all_projects(),
+            "Global shows with its source"
+        );
+        assert_eq!(world.target(), SaveTarget::Auto, "auto at the opening");
+        let trial = TARGETS
+            .iter()
+            .position(|target| *target == SaveTarget::Trial)
+            .unwrap_or_default();
+        let intent = click(
+            &mut world,
+            Rect::middle(rects[trial]),
+            (&text, &look),
+            &session,
+        );
+        assert_eq!(world.target(), SaveTarget::Trial, "the trial chosen");
+        assert_eq!(
+            intent,
+            ConfigIntent::Settings(SettingsAsk::Target(SaveTarget::Trial)),
+            "the choice is written by the host's command"
         );
         // Its tooltip says what it does.
         let mods = Mods::default();
@@ -4071,17 +4635,17 @@ mod tests {
             &session,
         );
         let Some((_, tip)) = world.tip() else {
-            panic!("the choice has a tooltip");
+            panic!("the target has a tooltip");
         };
-        assert_eq!(tip.name, Label::ScopeProject.text(Language::French));
-        assert_eq!(tip.explains, Label::ScopeProjectHint.text(Language::French));
+        assert_eq!(tip.name, Label::TargetAuto.text(Language::French));
+        assert_eq!(tip.explains, Label::TargetAutoHint.text(Language::French));
         // A line the window shows without setting it says why it is greyed.
         world.place(&look);
         let greyed = world.visible.iter().find_map(|(item, rect)| match *item {
-            Item::Row(index) if !world.rows[index].settable() => Some(*rect),
+            Item::Row(index) if !world.rows[index].settable() => Some((index, *rect)),
             _ => None,
         });
-        let Some(greyed) = greyed else {
+        let Some((index, greyed)) = greyed else {
             panic!("the world shows a line it does not set");
         };
         let _ = world.event(
@@ -4092,17 +4656,25 @@ mod tests {
         let Some((_, tip)) = world.tip() else {
             panic!("a greyed line has a tooltip");
         };
-        assert_eq!(
-            tip.explains,
-            Label::SetFixedByProject.text(Language::French)
-        );
-        // The same window in another language: same place, same page, same choice, its words.
+        assert_eq!(Some(tip.explains), world.rows[index].greyed);
+        // The choice played: the host holds it, and the same window in another language shows it,
+        // at the same place, on the same page, in its words.
+        let ConfigIntent::Settings(SettingsAsk::Target(chosen)) = intent else {
+            panic!("a target asked");
+        };
+        assert_eq!(session.settings.choose_target(chosen), Ok(()));
+        crate::test_kit::settle(&mut session, &mut on.link);
+        assert_eq!(session.settings.target(), SaveTarget::Trial);
         let room = world.room;
         let english = world.in_language(&session, (Language::English, &look, &text), bounds);
         assert_eq!(english.room, room);
         assert_eq!(english.page_id(), Some(PageId::World));
-        assert_eq!(english.scope(), 1);
+        assert_eq!(english.target(), SaveTarget::Trial);
         assert_eq!(english.words[2], Label::SetOk.text(Language::English));
+        // The window closed, the choice goes with it.
+        session.settings.forget_target();
+        crate::test_kit::settle(&mut session, &mut on.link);
+        assert_eq!(session.settings.target(), SaveTarget::Auto);
     }
 
     /// The theme, the density, the accent and the reduced motion are set by the window: each line
@@ -4338,7 +4910,9 @@ mod tests {
             panic!("a line of the engine the editor does not apply");
         };
         assert_eq!(config.rows[greyed].reset_differs(), Some(false));
+        // Given by a level the window writes (the session): its button takes it back.
         config.rows[greyed].differs = true;
+        config.rows[greyed].back = Some(Level::Trial);
         assert_eq!(config.rows[greyed].reset_differs(), Some(true));
     }
 
@@ -4442,7 +5016,7 @@ mod tests {
         let said = config
             .rows
             .iter()
-            .find(|row| row.page == PageId::General && row.said.setting_words().help == why);
+            .find(|row| row.page == PageId::General && row.said.setting_words(&look).help == why);
         assert!(
             said.is_some_and(
                 |row| row.said.title() == Label::EngineHostAbsent.text(Language::French)
@@ -4704,6 +5278,7 @@ mod tests {
         };
         assert_eq!(config.rows[index].reset_differs(), Some(false));
         config.rows[index].differs = true;
+        config.rows[index].back = Some(Level::Trial);
         assert_eq!(config.rows[index].reset_differs(), Some(true));
     }
 
@@ -4742,7 +5317,7 @@ mod tests {
         assert_eq!(config.items, vec![Item::Empty]);
         let layout = config.layout;
         assert!(
-            layout.scopes.is_some_and(|rects| rects
+            layout.targets.is_some_and(|rects| rects
                 .iter()
                 .all(|rect| rect.y >= layout.head.bottom()
                     && rect.x >= layout.title.right()

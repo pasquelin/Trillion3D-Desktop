@@ -25,16 +25,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use arc_swap::ArcSwapOption;
-use t3dd_command::{CallTicket, Envelope, InvocationId};
+use t3dd_command::{CallTicket, Envelope, InvocationId, Plan, Status};
 use t3dd_controls::settings::{LookValues, TextValues};
 use t3dd_reflect::{Reflect, Reflected, TypeDesc, value_as};
 use t3dd_settings::commands::SettingChangedEvent;
 use t3dd_settings::commands::forms::{
-    Cleared, GetResult, ListResult, SchemaResult, SettingState, Written,
+    Cleared, FileWritten, GetResult, ListResult, ProvenanceResult, SchemaResult, SettingState,
+    Written,
 };
 use t3dd_settings::{SettingKey, SettingSetDecl, SettingSetValue, SettingValue};
 
 use crate::engine_host::{Copier, EngineHostLink};
+use crate::settings::SaveTarget;
+use crate::settings_target::{
+    Admits, Level, LineGesture, Placed, SAVE_TARGET, Step, TARGETS, target_words,
+};
 
 /// The sets of settings the crates of the engine declare that the host of the editor does not
 /// carry, each by its stable name, with its reason: every other set is carried (`linked_sets`),
@@ -114,36 +119,9 @@ const DEFAULT_SOURCE: &str = "default";
 /// its close, with its margin.
 const STOP_BUDGET: &str = "engine.stop.user_files_budget_ms";
 
-/// The source the window writes in: the session (§3.3; the target of a write is lot L2).
-const SESSION_SOURCE: &str = "session";
-
-/// The source the window writes a setting the session does not admit in: the file of the player
-/// of this project (`setting.user.set`), as the window did before it was a client of the host.
-const USER_SOURCE: &str = "user";
-
-/// Where the window writes a setting, or why it does not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Writes {
-    /// In the session of the host: `setting.set`, `setting.clear`.
-    Session,
-    /// In the file of the player of this project, the session not admitting it: `setting.user.set`,
-    /// `setting.user.clear`.
-    User,
-    /// Only the files of the project, or a platform, set it.
-    Fixed,
-    /// The build fixes it.
-    Build,
-}
-
-impl Writes {
-    /// The command that writes a value, and the one that takes it back.
-    fn commands(self) -> (&'static str, &'static str) {
-        match self {
-            Self::User => ("setting.user.set", "setting.user.clear"),
-            Self::Session | Self::Fixed | Self::Build => ("setting.set", "setting.clear"),
-        }
-    }
-}
+/// The start of a line of the plan of a dry run that says a stronger position masks the value
+/// written (`setting.project.set`, `setting.all_projects.set`): the position follows it.
+const MASKED_PLAN: &str = "masked by the ";
 
 /// Why a setting refused a value: what the command that writes it answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,13 +159,57 @@ pub(crate) enum LineKind {
     Other,
 }
 
-/// A value that waits for the answer of the one in flight on its line: the last given replaces it.
-#[derive(Debug)]
-enum Waiting {
-    /// `setting.set` of this value: its arguments written in JSON when it is sent.
-    Write(SettingValue),
-    /// `setting.clear`.
-    Clear,
+/// What gives the value of a line, as its position says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Given {
+    /// Its default, in the code.
+    Default,
+    /// A level the window writes at.
+    Level(Level),
+    /// The file of the platform of this name.
+    Platform(Box<str>),
+    /// Another position: a scene, a profile chosen, a value imposed.
+    Other,
+}
+
+impl Given {
+    /// What `position` names; allocates only for a platform.
+    pub(crate) fn of(position: &str) -> Self {
+        match crate::settings_target::first_word(position) {
+            "default" => Self::Default,
+            "platform" => Self::Platform(Box::from(
+                position
+                    .split(',')
+                    .next()
+                    .unwrap_or_default()
+                    .trim_start_matches("platform")
+                    .trim(),
+            )),
+            _ => Level::of_position(position).map_or(Self::Other, Self::Level),
+        }
+    }
+}
+
+/// What a line says under its sentence after a write of the window: a value a stronger level
+/// masks, a write refused, a file changed on the disk (REG-14: never without effect in silence).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LineNote {
+    /// The value written at `written` does not apply here: the position `by` gives `value`.
+    Masked {
+        /// The level the value is written at.
+        written: Level,
+        /// The value written, in words: what « Write for this project » writes there.
+        words: Box<str>,
+        /// The position that wins over it, as the host says it.
+        by: Box<str>,
+        /// Its value.
+        value: Box<str>,
+    },
+    /// The write was refused: why, as the host says it.
+    Refused(Box<str>),
+    /// The file had changed on the disk since the host read it: the value is written over it, its
+    /// changes kept.
+    ChangedOnDisk,
 }
 
 /// A line of the engine, made at the opening from the schema.
@@ -202,16 +224,26 @@ struct Line {
     choices: Box<[&'static str]>,
     help: Arc<str>,
     category: Option<&'static str>,
-    /// Where the window writes it, or why it does not.
-    writes: Writes,
+    /// The levels the window writes it at (`x-t3dd-sources`).
+    admits: Admits,
+    /// Whether the build fixes it: the window writes it at no level.
+    build: bool,
     /// Whether the editor's host puts it in force ([`APPLIED_MODULES`]).
     applied: bool,
     value: Option<SettingValue>,
     /// Whether a source other than its default gives its value.
     changed: bool,
-    /// A call of the window on this line waits for its answer.
-    in_flight: bool,
-    waiting: Option<Waiting>,
+    /// What gives its value.
+    given: Given,
+    /// The words of the value a dry run was asked for, until it answers.
+    foreseen: Option<Box<str>>,
+    /// Its gesture: the call in flight, the value waiting, the keeping at its end.
+    gesture: LineGesture,
+    /// What it says after a write of the window.
+    note: Option<LineNote>,
+    /// What would give its value if the level that gives it went, and that value, once read
+    /// (`setting.source.list`): what its button that takes a value back says.
+    would_return: Option<(Box<str>, Box<str>)>,
 }
 
 /// What a call of the window in flight is for.
@@ -219,10 +251,18 @@ struct Line {
 enum Asked {
     /// A page of `setting.list`.
     Page,
-    /// A write or a return of the line.
+    /// A write, a return or a keeping of the line.
     Write(SettingKey),
+    /// The dry run of a write at a level of a file: whether a stronger level masks it.
+    Foresee(SettingKey, Level),
+    /// The provenance of a line: what masks the value foreseen at a level, or what would come
+    /// back.
+    Origin(SettingKey, Option<Level>),
     /// `setting.get` of the lines named, after events that carried no value.
     Read,
+    /// A write of the line out of its gesture (the file of a platform): its answer read, the
+    /// gesture left as it is.
+    Settled(SettingKey),
     /// A reading a test waits on, its answer dropped ([`EngineSettings::fence`]).
     #[cfg(test)]
     Fence,
@@ -374,9 +414,9 @@ pub(crate) struct EngineSettings {
     lines: Vec<Line>,
     /// The ranks of the lines, sorted by their names.
     by_name: Vec<u32>,
-    /// The calls of the window not sent yet: sent at the next look of the link ([`Self::serve`]),
-    /// in the same turn of the loop.
-    outbox: VecDeque<(&'static str, String, Asked)>,
+    /// The calls of the window not sent yet, each a dry run or not: sent at the next look of the
+    /// link ([`Self::serve`]), in the same turn of the loop.
+    outbox: VecDeque<(&'static str, String, Asked, bool)>,
     /// The calls of the window in flight, by their invocation.
     asked: Vec<(InvocationId, Asked)>,
     /// Why there is no host, when there is none: none when a host serves the editor (its link is
@@ -395,6 +435,9 @@ pub(crate) struct EngineSettings {
     refused: Vec<(Box<str>, Box<str>)>,
     /// How many times the schema came ([`Self::schema_version`]).
     schema_version: u64,
+    /// Whether a line admits Global (`all_projects`): the host has its source, and the window
+    /// offers it.
+    all_projects: bool,
 }
 
 /// The lines of the window made from the schema of the host, sorted by their names: made on the
@@ -491,6 +534,7 @@ impl EngineSettings {
             unreadable: None,
             refused: Vec::new(),
             schema_version: 0,
+            all_projects: false,
         }
     }
 
@@ -603,6 +647,10 @@ impl EngineSettings {
 
     /// The lines of `schema` installed, the first page of their values asked.
     fn install(&mut self, schema: Schema) {
+        self.all_projects = schema
+            .lines
+            .iter()
+            .any(|line| line.admits.level(Level::AllProjects));
         self.lines = schema.lines;
         self.by_name = schema.by_name;
         self.version += 1;
@@ -716,17 +764,18 @@ impl EngineSettings {
         self.line(key)?.category
     }
 
-    /// Why the window greys the line of `key`, if it does: only the files of the project, or the
-    /// build, set it; else the host does not put it in force, and a value written would change
-    /// nothing yet. Said on the line and by `editor.unbuilt.list`, never in silence.
+    /// Why the window greys the line of `key`, if it does: the build fixes it, or no level the
+    /// window writes takes it (a platform or a scene alone); else the host does not put it in
+    /// force, and a value written would change nothing yet. Said on the line and by
+    /// `editor.unbuilt.list`, never in silence.
     pub(crate) fn greyed(&self, key: SettingKey) -> Option<crate::labels::Label> {
         let line = self.line(key)?;
-        match line.writes {
-            Writes::Fixed => Some(crate::labels::Label::SetFixedByProject),
-            Writes::Build => Some(crate::labels::Label::SetFixedByBuild),
-            Writes::Session | Writes::User => {
-                (!line.applied).then_some(crate::labels::Label::SetNotAppliedYet)
-            }
+        if line.build {
+            Some(crate::labels::Label::SetFixedByBuild)
+        } else if !line.admits.any() {
+            Some(crate::labels::Label::SetFixedByProject)
+        } else {
+            (!line.applied).then_some(crate::labels::Label::SetNotAppliedYet)
         }
     }
 
@@ -747,24 +796,35 @@ impl EngineSettings {
         self.refused.drain(..)
     }
 
-    /// Whether the window writes `key`.
+    /// Whether the window writes `key`: at some level, the build not fixing it.
     pub(crate) fn settable(&self, key: SettingKey) -> bool {
         self.line(key)
-            .is_some_and(|line| matches!(line.writes, Writes::Session | Writes::User))
+            .is_some_and(|line| !line.build && line.admits.any())
     }
 
-    /// The line of `name` the window writes; refused for a name no setting has, or one the window
-    /// does not write.
-    fn settable_line(&self, name: &str) -> Result<SettingKey, Refusal> {
+    /// The level a command, a terminal or a test writes `key` at by [`Self::set`]: the session,
+    /// else the file of the player of this project; none for a setting neither admits.
+    fn direct_level(line: &Line) -> Option<Level> {
+        if line.build {
+            return None;
+        }
+        [Level::Trial, Level::Player]
+            .into_iter()
+            .find(|level| line.admits.level(*level))
+    }
+
+    /// The line of `name` and the level [`Self::set`] writes it at; refused for a name no setting
+    /// has, or one written at neither.
+    fn direct_line(&self, name: &str) -> Result<(SettingKey, Level), Refusal> {
         if self.absent.is_some() {
             return Err(Refusal::NoHost);
         }
         let key = self.key(name).ok_or(Refusal::Unknown)?;
-        if self.settable(key) {
-            Ok(key)
-        } else {
-            Err(Refusal::Fixed)
-        }
+        let level = self
+            .line(key)
+            .and_then(Self::direct_level)
+            .ok_or(Refusal::Fixed)?;
+        Ok((key, level))
     }
 
     /// The value the words `words` give `key` (`true`, a number, the rank of a choice, a text), as
@@ -817,50 +877,327 @@ impl EngineSettings {
         Ok(value)
     }
 
-    /// Gives `name` the value the words `words` say, in the session of the host, at once: the
-    /// answer comes later and updates its line. Refused now when the name, the line or the words
-    /// do not fit; never waits. A value given while another of its line is in flight waits in the
-    /// place of its line, the last one replacing the one before, with no allocation (a scalar): the
-    /// call is written only when it is sent.
+    /// Gives `name` the value the words `words` say, in the session of the host, at once (in the
+    /// file of the player of this project for a setting the session does not admit): what a
+    /// command, a terminal or a test writes. The answer comes later and updates its line. Refused
+    /// now when the name, the line or the words do not fit; never waits. A value given while
+    /// another of its line is in flight waits in the place of its line, the last one replacing the
+    /// one before, with no allocation (a scalar): the call is written only when it is sent.
     pub(crate) fn set(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
-        let key = self.settable_line(name)?;
+        let (key, level) = self.direct_line(name)?;
         let value = self.value_of_words(key, words)?;
-        self.send(key, Waiting::Write(value));
+        self.give(key, Step::Write(level, value));
         Ok(())
     }
 
-    /// Clears the value the session gives `name`: what is under shows again, once the host answers.
+    /// Clears the value [`Self::set`] gives `name`: what is under shows again, once the host
+    /// answers.
     pub(crate) fn reset(&mut self, name: &str) -> Result<(), Refusal> {
-        let key = self.settable_line(name)?;
-        self.send(key, Waiting::Clear);
+        let (key, level) = self.direct_line(name)?;
+        self.give(key, Step::Clear(level));
         Ok(())
     }
 
-    /// Sends `what` for the line `key`, or keeps it as the last value waiting when a call of the
-    /// line is in flight (one in flight per line, §3.3).
-    fn send(&mut self, key: SettingKey, what: Waiting) {
+    /// The target chosen at the head of the window (`editor.settings.save_target`), as the host
+    /// holds it: « auto » until its line is read.
+    pub(crate) fn target(&self) -> SaveTarget {
+        let chosen = self.key(SAVE_TARGET).and_then(|key| {
+            let line = self.line(key)?;
+            match line.value.as_ref()? {
+                SettingValue::Choice(rank) => line.choices.get(usize::from(*rank)).copied(),
+                _ => None,
+            }
+        });
+        TARGETS
+            .into_iter()
+            .find(|target| Some(target_words(*target)) == chosen)
+            .unwrap_or_default()
+    }
+
+    /// Whether the host has the source Global: a line admits it, and the window offers it.
+    pub(crate) fn has_all_projects(&self) -> bool {
+        self.all_projects
+    }
+
+    /// Where a value of `key` given in the window goes for the target chosen: its level, and
+    /// whether it is the one the target means (else the line says where); none for a setting the
+    /// window writes at no level.
+    pub(crate) fn placed(&self, key: SettingKey) -> Option<Placed> {
+        let line = self.line(key)?;
+        if line.build {
+            return None;
+        }
+        crate::settings_target::place(self.target(), line.admits)
+    }
+
+    /// What gives the value of `key`.
+    pub(crate) fn given(&self, key: SettingKey) -> Option<&Given> {
+        Some(&self.line(key)?.given)
+    }
+
+    /// What the line of `key` says after a write of the window, if anything.
+    pub(crate) fn note(&self, key: SettingKey) -> Option<&LineNote> {
+        self.line(key)?.note.as_ref()
+    }
+
+    /// What would give the value of `key` if the level that gives it went, and that value, once
+    /// read ([`Self::ask_origin`]).
+    pub(crate) fn would_return(&self, key: SettingKey) -> Option<(&str, &str)> {
+        let (position, value) = self.line(key)?.would_return.as_ref()?;
+        Some((position, value))
+    }
+
+    /// The line of `name` the window writes, with its value of the words `words`.
+    fn written_line(&self, name: &str, words: &str) -> Result<(SettingKey, SettingValue), Refusal> {
+        if self.absent.is_some() {
+            return Err(Refusal::NoHost);
+        }
+        let key = self.key(name).ok_or(Refusal::Unknown)?;
+        if !self.settable(key) {
+            return Err(Refusal::Fixed);
+        }
+        Ok((key, self.value_of_words(key, words)?))
+    }
+
+    /// The window gives `name` the value the words `words` say, at the end of a gesture, kept at
+    /// the level the target chosen places it at (§3.3, §3.4): the session at once, then one
+    /// `setting.save` that moves it to its file once the last value of the line is answered; a
+    /// setting the session does not admit is written straight in its file; a trial stays in the
+    /// session. The level written; refused now as [`Self::set`].
+    pub(crate) fn write(&mut self, name: &str, words: &str) -> Result<Level, Refusal> {
+        let (key, value) = self.written_line(name, words)?;
+        let placed = self.placed(key).ok_or(Refusal::Fixed)?;
+        let level = placed.level;
+        let session = self
+            .line(key)
+            .is_some_and(|line| line.admits.level(Level::Trial));
+        if let Some(line) = self.lines.get_mut(key.index()) {
+            // A new gesture: what the line said of the one before goes, but what a dry run
+            // foresaw of this one.
+            if !matches!(line.note, Some(LineNote::Masked { written, .. }) if written == level) {
+                line.note = None;
+            }
+            line.would_return = None;
+        }
+        if level == Level::Trial || !session {
+            self.give(key, Step::Write(level, value));
+        } else {
+            self.give(key, Step::Write(Level::Trial, value));
+            self.end(key, level);
+        }
+        Ok(level)
+    }
+
+    /// Foresees, by a dry run of the command of its level, whether a stronger level would mask a
+    /// value of `name` the window is given (§3.4): the line says it before the value is kept. Only
+    /// for a level of a file of the author (Global, the project); nothing is written.
+    pub(crate) fn foresee(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
+        let (key, _) = self.written_line(name, words)?;
+        let placed = self.placed(key).ok_or(Refusal::Fixed)?;
+        if let Some(line) = self.lines.get_mut(key.index()) {
+            line.note = None;
+        }
+        if matches!(placed.level, Level::AllProjects | Level::Project) {
+            if let Some(line) = self.lines.get_mut(key.index()) {
+                line.foreseen = Some(Box::from(words));
+            }
+            let args = serde_json::json!({"name": name, "value": words}).to_string();
+            self.call_dry(
+                placed.level.set_command(),
+                args,
+                Asked::Foresee(key, placed.level),
+            );
+        }
+        Ok(())
+    }
+
+    /// Writes the words `words` as the value of `name` straight at `level`, one write of its file:
+    /// « Write for this project » under a value of the project that masks a value of Global.
+    pub(crate) fn write_at(
+        &mut self,
+        name: &str,
+        words: &str,
+        level: Level,
+    ) -> Result<(), Refusal> {
+        let (key, value) = self.written_line(name, words)?;
+        if !self.line(key).is_some_and(|line| line.admits.level(level)) {
+            return Err(Refusal::Fixed);
+        }
+        self.say(key, None);
+        self.give(key, Step::Write(level, value));
+        Ok(())
+    }
+
+    /// Where a value of `key` goes for the target `chosen`, whatever the target chosen now: what
+    /// the menu of a line offers.
+    pub(crate) fn placed_for(&self, key: SettingKey, chosen: SaveTarget) -> Option<Placed> {
+        let line = self.line(key)?;
+        if line.build {
+            return None;
+        }
+        crate::settings_target::place(chosen, line.admits)
+    }
+
+    /// Takes the value of `name` back from the level that gives it, in one click (§3.4): the value
+    /// of the level under it shows again. Refused for a value no level the window writes gives.
+    pub(crate) fn put_back(&mut self, name: &str) -> Result<Level, Refusal> {
+        let key = self.key(name).ok_or(Refusal::Unknown)?;
+        match self.given(key) {
+            Some(Given::Level(level)) => {
+                let level = *level;
+                self.take_from(key, level);
+                Ok(level)
+            }
+            _ => Err(Refusal::Fixed),
+        }
+    }
+
+    /// Takes the value of `key` back from `level`.
+    fn take_from(&mut self, key: SettingKey, level: Level) {
+        if let Some(line) = self.lines.get_mut(key.index()) {
+            line.note = None;
+            line.would_return = None;
+        }
+        self.give(key, Step::Clear(level));
+    }
+
+    /// Takes the value of `name` back from `level`: the button of the note of a value masked by
+    /// it.
+    pub(crate) fn remove_from(&mut self, name: &str, level: Level) -> Result<(), Refusal> {
+        let key = self.key(name).ok_or(Refusal::Unknown)?;
+        self.take_from(key, level);
+        Ok(())
+    }
+
+    /// Takes the value of `name` back from the file of the platform that gives it (« Remove
+    /// from… » of the menu of its line, §3.4): `setting.platform.clear`, its file named.
+    pub(crate) fn remove_from_platform(&mut self, name: &str) -> Result<(), Refusal> {
+        let key = self.key(name).ok_or(Refusal::Unknown)?;
+        let Some(Given::Platform(platform)) = self.given(key) else {
+            return Err(Refusal::Fixed);
+        };
+        let args = serde_json::json!({"platform": &**platform, "names": [name]}).to_string();
+        if let Some(line) = self.lines.get_mut(key.index()) {
+            line.note = None;
+            line.would_return = None;
+        }
+        self.call("setting.platform.clear", args, Asked::Settled(key));
+        Ok(())
+    }
+
+    /// Moves the value of `name` from the level that gives it to `to` (« Put in the project », « Put
+    /// in Global », §3.4): a value of the trial by one `setting.save`, one file written; a value of
+    /// a file by a write in the other file, then its removal from the first, each file with its
+    /// previous version. Refused for a value no level gives, or a level the line does not admit.
+    pub(crate) fn move_to(&mut self, name: &str, to: Level) -> Result<(), Refusal> {
+        let key = self.key(name).ok_or(Refusal::Unknown)?;
+        let line = self.line(key).ok_or(Refusal::Unknown)?;
+        let Given::Level(from) = line.given else {
+            return Err(Refusal::Fixed);
+        };
+        if from == to || !line.admits.level(to) || line.build {
+            return Err(Refusal::Fixed);
+        }
+        let value = line.value.clone().ok_or(Refusal::Unfit)?;
+        if let Some(line) = self.lines.get_mut(key.index()) {
+            line.note = None;
+            line.would_return = None;
+        }
+        if from == Level::Trial {
+            self.end(key, to);
+        } else {
+            self.give(key, Step::Write(to, value));
+            self.give(key, Step::Clear(from));
+        }
+        Ok(())
+    }
+
+    /// Asks what would give the value of `name` if the level that gives it went
+    /// (`setting.source.list`): what its button that takes a value back says, once answered.
+    pub(crate) fn ask_origin(&mut self, name: &str) -> Result<(), Refusal> {
+        let key = self.key(name).ok_or(Refusal::Unknown)?;
+        let args = serde_json::json!({ "name": name }).to_string();
+        self.call("setting.source.list", args, Asked::Origin(key, None));
+        Ok(())
+    }
+
+    /// Chooses the target of the window: written in the session, which the window clears at its
+    /// close ([`Self::forget_target`]).
+    pub(crate) fn choose_target(&mut self, target: SaveTarget) -> Result<(), Refusal> {
+        let key = self.key(SAVE_TARGET).ok_or(Refusal::Unknown)?;
+        let rank = self
+            .choices(key)
+            .iter()
+            .position(|choice| *choice == target_words(target))
+            .ok_or(Refusal::Unfit)?;
+        self.set(SAVE_TARGET, &rank.to_string())
+    }
+
+    /// The window closes: the target it chose in the session goes; reopened, it starts from what
+    /// the files say (« auto » by default).
+    pub(crate) fn forget_target(&mut self) {
+        let chosen_here = self
+            .key(SAVE_TARGET)
+            .and_then(|key| self.given(key))
+            .is_some_and(|given| *given == Given::Level(Level::Trial));
+        if chosen_here {
+            // Refused only without a host, which then holds no choice.
+            let _taken_back = self.reset(SAVE_TARGET);
+        }
+    }
+
+    /// Gives `step` to the gesture of the line `key`: sent now, or waiting behind the call in
+    /// flight (one in flight per line, §3.3).
+    fn give(&mut self, key: SettingKey, step: Step) {
         let Some(line) = self.lines.get_mut(key.index()) else {
             return;
         };
-        if line.in_flight {
-            line.waiting = Some(what);
-            return;
+        if let Some(now) = line.gesture.give(step) {
+            self.send(key, &now);
         }
-        line.in_flight = true;
-        let (set, clear) = line.writes.commands();
-        let (name, args) = match what {
-            Waiting::Write(value) => (set, write_args(line, &value)),
-            Waiting::Clear => (
-                clear,
-                serde_json::json!({"names": [&*line.name]}).to_string(),
+    }
+
+    /// Ends the gesture of the line `key`: its value moves from the session to `level` once its
+    /// last value is answered.
+    fn end(&mut self, key: SettingKey, level: Level) {
+        let Some(line) = self.lines.get_mut(key.index()) else {
+            return;
+        };
+        if let Some(now) = line.gesture.end(level) {
+            self.send(key, &now);
+        }
+    }
+
+    /// Sends `step` for the line `key`: its arguments written in JSON now.
+    fn send(&mut self, key: SettingKey, step: &Step) {
+        let Some(line) = self.line(key) else {
+            return;
+        };
+        let names = || serde_json::json!({"names": [&*line.name]}).to_string();
+        let (command, args) = match step {
+            Step::Write(level, value) => (level.set_command(), write_args(line, value)),
+            Step::Clear(level) => (level.clear_command(), names()),
+            Step::Save(level) => (
+                "setting.save",
+                serde_json::json!({
+                    "names": [&*line.name],
+                    "to": level.save_to().unwrap_or_default(),
+                    "keep_in_session": false,
+                })
+                .to_string(),
             ),
         };
-        self.call(name, args, Asked::Write(key));
+        self.call(command, args, Asked::Write(key));
     }
 
     /// Calls `name` with `args` for `asked`, at the next look of the link ([`Self::serve`]).
     fn call(&mut self, name: &'static str, args: String, asked: Asked) {
-        self.outbox.push_back((name, args, asked));
+        self.outbox.push_back((name, args, asked, false));
+    }
+
+    /// Calls `name` with `args` for `asked` as a dry run, at the next look of the link.
+    fn call_dry(&mut self, name: &'static str, args: String, asked: Asked) {
+        self.outbox.push_back((name, args, asked, true));
     }
 
     /// Sends the calls the window asked since the last look, and nothing else: what a gesture does
@@ -875,8 +1212,17 @@ impl EngineSettings {
     /// Sends the calls waiting: an answer ready now is read at once (and what it asks is sent in
     /// turn), else when it comes.
     fn flush(&mut self, link: &mut EngineHostLink) {
-        while let Some((name, args, asked)) = self.outbox.pop_front() {
-            match link.call(name, &args) {
+        while let Some((name, args, asked, dry)) = self.outbox.pop_front() {
+            let ticket = if dry {
+                link.call_dry(name, &args)
+            } else {
+                link.call(name, &args)
+            };
+            match ticket {
+                // A job started: its end comes later, as another answer of the same call.
+                CallTicket::Ready(envelope) if envelope.status == Status::Pending => {
+                    self.asked.push((envelope.invocation, asked));
+                }
                 CallTicket::Ready(envelope) => self.answer(asked, &envelope),
                 CallTicket::Queued(invocation) => self.asked.push((invocation, asked)),
             }
@@ -906,7 +1252,10 @@ impl EngineSettings {
                 .asked
                 .iter()
                 .position(|(invocation, _)| *invocation == envelope.invocation);
-            if let Some(at) = at {
+            // A job started: the call waits for the answer of its end.
+            if let Some(at) = at
+                && envelope.status != Status::Pending
+            {
                 let (_, asked) = self.asked.swap_remove(at);
                 self.answer(asked, &envelope);
             }
@@ -983,16 +1332,23 @@ impl EngineSettings {
             return;
         };
         let changed = event.source != t3dd_settings::Source::Declared;
-        match event
+        let given = Given::of(event.source.as_str());
+        // A platform is named by the position a reading gives, not by the event.
+        let value = event
             .new
             .as_ref()
             .and_then(|value| fitted(line.kind, value))
-        {
+            .filter(|_| !matches!(given, Given::Platform(_)));
+        match value {
             Some(value) => {
                 // The window's own write comes back as an event too: no new reading for it.
-                if line.value.as_ref() != Some(&value) || line.changed != changed {
+                if line.value.as_ref() != Some(&value)
+                    || line.changed != changed
+                    || line.given != given
+                {
                     line.value = Some(value);
                     line.changed = changed;
+                    line.given = given;
                     self.version += 1;
                 }
             }
@@ -1026,32 +1382,18 @@ impl EngineSettings {
                 }
             }
             Asked::Write(key) => {
-                // The line moves when its value or its mark moved ([`Self::take_state`]); a
-                // refusal is said, and the window reads its line again.
-                if let Some(error) = &envelope.error {
-                    let name = self.line_name(key.0).into();
-                    self.refused.push((name, error.to_string().into()));
-                    self.version += 1;
-                }
-                if let Some(written) = envelope.result_as::<Written>() {
-                    self.take_state(key, &written.state);
-                } else if let Some(cleared) = envelope.result_as::<Cleared>() {
-                    for state in cleared
-                        .states
-                        .iter()
-                        .filter(|state| state.target.is_empty())
-                    {
-                        self.take_state(key, state);
-                    }
-                }
-                let waiting = self.lines.get_mut(key.index()).and_then(|line| {
-                    line.in_flight = false;
-                    line.waiting.take()
-                });
-                if let Some(waiting) = waiting {
-                    self.send(key, waiting);
+                self.written(key, envelope);
+                let next = self
+                    .lines
+                    .get_mut(key.index())
+                    .and_then(|line| line.gesture.answered());
+                if let Some(next) = next {
+                    self.send(key, &next);
                 }
             }
+            Asked::Settled(key) => self.written(key, envelope),
+            Asked::Foresee(key, level) => self.foreseen(key, level, envelope),
+            Asked::Origin(key, masked) => self.originated(key, masked, envelope),
             #[cfg(test)]
             Asked::Fence => {}
             Asked::Read => {
@@ -1061,6 +1403,130 @@ impl EngineSettings {
                             self.take_state(key, state);
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// The line of `key` takes the answer `envelope` of a write, a return or a keeping of the
+    /// window: the states it reads back, and what it says on the line, a refusal (said in the log
+    /// of the window too, and the line read again), a file changed on the disk. It moves only when
+    /// its value, its mark or its note moved ([`Self::take_state`]).
+    fn written(&mut self, key: SettingKey, envelope: &Envelope) {
+        let mut note = None;
+        if let Some(error) = &envelope.error {
+            let name = self.line_name(key.0).into();
+            let why: Box<str> = error.to_string().into();
+            self.refused.push((name, why.clone()));
+            note = Some(LineNote::Refused(why));
+            self.version += 1;
+        } else if envelope
+            .warnings
+            .codes()
+            .contains(&t3dd_settings::codes::warnings::FILE_CHANGED_ON_DISK)
+        {
+            note = Some(LineNote::ChangedOnDisk);
+        }
+        // The states read back of this line, its common value: no copy of its name.
+        let states: &[SettingState] = if let Some(written) = envelope.result_as::<Written>() {
+            std::slice::from_ref(&written.state)
+        } else if let Some(cleared) = envelope.result_as::<Cleared>() {
+            &cleared.states
+        } else if let Some(files) = envelope.result_as::<FileWritten>() {
+            &files.states
+        } else {
+            &[]
+        };
+        for state in states {
+            if state.target.is_empty() && state.name == self.line_name(key.0) {
+                self.take_state(key, state);
+            }
+        }
+        if let Some(note) = note {
+            self.say(key, Some(note));
+        }
+    }
+
+    /// The line of `key` says `note` (or nothing): the window shows it again only when it moved.
+    fn say(&mut self, key: SettingKey, note: Option<LineNote>) {
+        if let Some(line) = self.lines.get_mut(key.index())
+            && line.note != note
+        {
+            line.note = note;
+            self.version += 1;
+        }
+    }
+
+    /// The dry run of a write of `key` at `level` answered: when its plan says a stronger position
+    /// masks the value (not the session, which the end of the gesture leaves), the line says it at
+    /// once, and the value of that position is read (`setting.source.list`) for it to say too.
+    fn foreseen(&mut self, key: SettingKey, level: Level, envelope: &Envelope) {
+        let masker = envelope.result_as::<Plan>().and_then(|plan| {
+            plan.changes
+                .iter()
+                .find_map(|change| change.strip_prefix(MASKED_PLAN))
+                .filter(|position| Level::of_position(position) != Some(Level::Trial))
+        });
+        let words = self
+            .lines
+            .get_mut(key.index())
+            .and_then(|line| line.foreseen.take())
+            .unwrap_or_default();
+        let Some(by) = masker else {
+            return;
+        };
+        let note = LineNote::Masked {
+            written: level,
+            words,
+            by: by.into(),
+            value: Box::default(),
+        };
+        self.say(key, Some(note));
+        let args = serde_json::json!({ "name": self.line_name(key.0) }).to_string();
+        self.call("setting.source.list", args, Asked::Origin(key, Some(level)));
+    }
+
+    /// The provenance of `key` answered: for a value foreseen masked at `masked`, the value of the
+    /// position that masks it, said on the line; else what would come back if the level that gives
+    /// the value went, for its button.
+    fn originated(&mut self, key: SettingKey, masked: Option<Level>, envelope: &Envelope) {
+        let Some(row) = envelope
+            .result_as::<ProvenanceResult>()
+            .and_then(|origin| origin.rows.first())
+        else {
+            return;
+        };
+        match masked {
+            Some(written) => {
+                let Some(LineNote::Masked { by, words, .. }) = self.note(key) else {
+                    return;
+                };
+                let value = row
+                    .candidates
+                    .iter()
+                    .find(|candidate| *candidate.position == **by)
+                    .map(|candidate| candidate.value.as_str().into());
+                if let Some(value) = value {
+                    let (by, words) = (by.clone(), words.clone());
+                    let note = LineNote::Masked {
+                        written,
+                        words,
+                        by,
+                        value,
+                    };
+                    self.say(key, Some(note));
+                }
+            }
+            None => {
+                let back = row
+                    .would_return
+                    .as_ref()
+                    .map(|back| (back.position.as_str().into(), back.value.as_str().into()));
+                if let Some(line) = self.lines.get_mut(key.index())
+                    && line.would_return != back
+                {
+                    line.would_return = back;
+                    self.version += 1;
                 }
             }
         }
@@ -1204,11 +1670,14 @@ fn line_of(name: &str, entry: &serde_json::Value, table: ChoiceTable) -> Line {
         (Some(least), Some(most)) => Some((least, most)),
         _ => None,
     };
-    let sources = entry.get("x-t3dd-sources").and_then(Value::as_array);
-    let admits = |wanted: &str| {
-        sources.is_some_and(|sources| sources.iter().any(|source| source.as_str() == Some(wanted)))
-    };
-    let (session, user) = (admits(SESSION_SOURCE), admits(USER_SOURCE));
+    let admits = Admits::of(
+        entry
+            .get("x-t3dd-sources")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    );
     // A setting the build fixes: its effect is `{"build": reason}`.
     let build = entry
         .get("x-t3dd-takes-effect")
@@ -1231,20 +1700,16 @@ fn line_of(name: &str, entry: &serde_json::Value, table: ChoiceTable) -> Line {
                 .unwrap_or_default(),
         ),
         category: own_category(name),
-        writes: if build {
-            Writes::Build
-        } else if session {
-            Writes::Session
-        } else if user {
-            Writes::User
-        } else {
-            Writes::Fixed
-        },
+        admits,
+        build,
         applied: APPLIED_MODULES.contains(&module),
         value: None,
         changed: false,
-        in_flight: false,
-        waiting: None,
+        given: Given::Default,
+        foreseen: None,
+        gesture: LineGesture::default(),
+        note: None,
+        would_return: None,
     }
 }
 
@@ -1314,9 +1779,12 @@ fn choice_table() -> Result<ChoiceTable, String> {
 }
 
 /// The category the editor's or the controls' own declaration gives the setting `name`, read from
-/// their types: the categories are not in the schema yet (demand B).
+/// their types: the categories are not in the schema yet (demand B). The sets the editor follows,
+/// then those it declares and reads only through the window (`editor.settings.*`).
 fn own_category(name: &str) -> Option<&'static str> {
-    FOLLOWED.iter().find_map(|(set, desc, _)| {
+    let followed = FOLLOWED.iter().map(|(set, desc, _)| (*set, *desc));
+    let declared = crate::settings::SETTING_SETS.iter().copied();
+    followed.chain(declared).find_map(|(set, desc)| {
         let setting = set.settings.iter().find(|setting| setting.name == name)?;
         let field = desc.fields.get(*setting.path.first()? as usize)?;
         field.texts.category()
@@ -1346,9 +1814,11 @@ fn fitted(kind: LineKind, value: &SettingValue) -> Option<SettingValue> {
 fn show(line: &mut Line, text: &str, source: &str) -> bool {
     let value = value_of(line, text);
     let changed = source.split(',').next() != Some(DEFAULT_SOURCE);
-    let moved = line.value != value || line.changed != changed;
+    let given = Given::of(source);
+    let moved = line.value != value || line.changed != changed || line.given != given;
     line.value = value;
     line.changed = changed;
+    line.given = given;
     moved
 }
 
@@ -1693,11 +2163,18 @@ mod tests {
             Ok(text) => text,
             Err(error) => panic!("{name}: {error}"),
         };
-        let own = read("engine_settings.rs");
-        let code = own
-            .split("#[cfg(test)]\nmod tests {")
-            .next()
-            .unwrap_or_default();
+        // The window's client of the host, and where it keeps a value (the commands of each level).
+        let code: String = ["engine_settings.rs", "settings_target.rs"]
+            .into_iter()
+            .map(|file| {
+                let own = read(file);
+                let code = own
+                    .split("#[cfg(test)]\nmod tests")
+                    .next()
+                    .unwrap_or_default();
+                code.to_owned()
+            })
+            .collect();
         // Every name of a command the code holds: a text of words between dots, quoted.
         let named: Vec<&str> = code
             .split('"')
@@ -1727,7 +2204,7 @@ mod tests {
             .filter(|name| !name.starts_with("setting."))
             .filter(|name| !LEFT_OUT.iter().any(|(left, _)| left == *name))
             // A setting the window reads by its name, not a command.
-            .filter(|name| **name != STOP_BUDGET)
+            .filter(|name| **name != STOP_BUDGET && **name != SAVE_TARGET)
             .collect();
         assert!(
             foreign.is_empty(),
@@ -1785,7 +2262,9 @@ mod tests {
             .map(SettingKey)
             .find(|key| {
                 settings.line(*key).is_some_and(|line| {
-                    line.writes == Writes::User && line.kind == LineKind::Bool && line.applied
+                    EngineSettings::direct_level(line) == Some(Level::Player)
+                        && line.kind == LineKind::Bool
+                        && line.applied
                 })
             });
         let Some(key) = found else {
@@ -2001,7 +2480,7 @@ mod tests {
             .filter_map(|named| {
                 let found = window.key(named)?;
                 let line = window.line(found)?;
-                if line.writes != Writes::Session || line.changed {
+                if EngineSettings::direct_level(line) != Some(Level::Trial) || line.changed {
                     return None;
                 }
                 let now = line.value.clone()?;

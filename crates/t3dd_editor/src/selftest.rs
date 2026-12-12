@@ -1248,15 +1248,6 @@ impl SelfTest {
                 Gesture::Setting(LANGUAGE_SETTING, None),
                 Expect::OpeningLanguage,
             ),
-            // Where the values of the window go, written by its command.
-            step(
-                Gesture::Setting("settings.scope", Some("1")),
-                Expect::Played("editor.sample.set"),
-            ),
-            step(
-                Gesture::Setting("settings.scope", None),
-                Expect::Played("editor.sample.clear"),
-            ),
             // The panels that take a zone in turn: each opened by its rail closes the one before;
             // the panels of the opening given back.
             step(

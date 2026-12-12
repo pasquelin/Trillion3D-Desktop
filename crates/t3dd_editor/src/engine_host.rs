@@ -700,6 +700,21 @@ impl EngineHostLink {
             .call(&mut self.source, CallRequest::json(name, args))
     }
 
+    /// Calls `name` with the JSON `args` as a dry run, never waiting: nothing is written, the
+    /// answer says what the call would do (the warning that a stronger level masks the value,
+    /// `docs/design/editeur-reglages.md` §3.4).
+    pub(crate) fn call_dry(&mut self, name: &str, args: &str) -> CallTicket {
+        self.commands
+            .call(&mut self.source, CallRequest::json(name, args).dry_run())
+    }
+
+    /// The answer `envelope` as JSON, read by its registry: what a test reads of a result the
+    /// editor has no type for (`backup.list`).
+    #[cfg(test)]
+    pub(crate) fn json_of(&self, envelope: &Envelope) -> serde_json::Value {
+        envelope.json_value(&self.commands)
+    }
+
     /// Lowers the permit of the wake: what comes from now on wakes the loop again. Called before
     /// the answers and the events are read, never after.
     pub(crate) fn lower(&self) {

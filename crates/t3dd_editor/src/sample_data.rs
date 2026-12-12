@@ -30,9 +30,6 @@ pub(crate) enum PageId {
     Input,
     Shortcuts,
     Mcp,
-    /// The values the frame of the editor keeps outside the window of settings (where the values
-    /// of the window go, the panels' lines of example): no page of the window lists them.
-    Frame,
 }
 
 /// Fixed (structure): the groups of the rendering, each a section of the page « Rendu ».
@@ -206,10 +203,6 @@ const RULES: &[Choice] = &[
     Choice::Word(Label::RuleStopQuietest),
 ];
 const VIEWS: &[Choice] = &[Choice::Word(Label::ViewBeauty)];
-const SCOPES: &[Choice] = &[
-    Choice::Word(Label::ScopeProject),
-    Choice::Word(Label::ScopeThisScene),
-];
 const SCHEMES: &[Choice] = &[
     Choice::Word(Label::NavStudio),
     Choice::Word(Label::NavBlender),
@@ -378,7 +371,6 @@ pub(crate) static ROWS: &[SampleRow] = &[
     row(PageId::Mcp, "mcp.connect", (Label::McpConnect, Some(Label::McpConnectHelp)), Kind::Toggle, Initial::Bool(true)),
     row(PageId::Mcp, "mcp.copy_command", (Label::McpCommand, Some(Label::McpCommandHelp)), Kind::Action(Label::McpCopy), Initial::None),
     row(PageId::Mcp, "mcp.copy_config", (Label::McpConfig, Some(Label::McpConfigHelp)), Kind::Action(Label::McpCopy), Initial::None),
-    row(PageId::Frame, "settings.scope", (Label::ScopeProject, Some(Label::ScopeProjectHint)), Kind::Choice(SCOPES), Initial::Choice(0)),
 ];
 
 /// An account of a service of generation: the service, the name its owner gave its key, and
