@@ -269,3 +269,38 @@ fn an_unreadable_all_projects_file_never_stops_a_strict_start() {
         "{row}"
     );
 }
+
+/// A place of the file for all the projects that a file of the session gives refused (an
+/// absolute path) leaves the default place read: the freeze refuses that line, and the setting
+/// holds its default, whose file the start reads. Fault seen failing: nothing read, the file of
+/// the default never in force.
+#[test]
+fn a_refused_place_reads_the_default_all_projects_file() {
+    let _alone = alone();
+    let project = Project::new(None);
+    write_global(&project, GLOBAL);
+    let session = project.folder().join("session.toml");
+    if let Err(error) = std::fs::write(
+        &session,
+        "format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.all_projects_file\" = \"/abs.toml\"\n",
+    ) {
+        panic!("the file of the session is written: {error}");
+    }
+    let mut host = launch(
+        &project,
+        HostProfile::Development,
+        &["--settings-file", "project:session.toml"],
+    );
+    assert_eq!(get(&mut host, "probe.count").0, "8");
+    drop(host);
+    // On the command line, the same text refuses the start, its argument named.
+    let refused = match start(launching(
+        &project,
+        HostProfile::Development,
+        &["--set", "setting.all_projects_file=/abs.toml"],
+    )) {
+        Ok(_) => panic!("an absolute place refuses the start"),
+        Err(error) => t3dd_engine::error_text(&error),
+    };
+    assert!(refused.contains("setting.all_projects_file"), "{refused}");
+}

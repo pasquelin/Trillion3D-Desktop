@@ -43,7 +43,7 @@ use t3dd_settings::file::{FileLimits, SettingsFileError, UserFilePlace};
 use t3dd_settings::{
     DeclIndex, DefaultContext, FactSet, FactValue, FileLayer, ParsedSettingsFile, RegistrySettings,
     SettingSetDecl, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry,
-    VersionOut, value_before_freeze,
+    Source, VersionOut, value_before_freeze,
 };
 use t3dd_tasks::{Scheduler, SchedulerHandle, TASK_SET};
 use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
@@ -401,21 +401,14 @@ fn player_place(
 /// root `user`, on a host that has that source (`Source::read_by`); none on any other host, or
 /// when the setting is empty (no such source: nothing read).
 fn global_file_place(written: &Written<'_>, context: DefaultContext) -> Option<StoragePath> {
-    let text = written.text("setting.all_projects_file")?;
-    // A text that is no place of that file (an absolute path, a path of another system, a file
-    // that is no TOML) is said, never read as another file: the freeze refuses the value by the
-    // check of its set.
-    if let Some(reason) = t3dd_settings::commands::all_projects_path_refusal(&text) {
-        eprintln!("warning: setting.all_projects_file = {text:?}: {reason}");
-        t3dd_journal::journal!(
-            warn,
-            "engine",
-            "the file for all the projects is not read: setting.all_projects_file = {}: {}",
-            String::from(&*text),
-            reason
-        );
+    // A host that never reads the file says nothing of its setting.
+    if !Source::AllProjects.read_by(context.profile) {
         return None;
     }
+    // The text is the one the reader admitted: a place refused by the pattern of the setting
+    // never comes here (`--set` refuses the start with its argument, a line of a file of the
+    // session is refused at its place and the default holds, its file read).
+    let text = written.text("setting.all_projects_file")?;
     t3dd_settings::commands::all_projects_file_of(context.profile, &text)
 }
 
@@ -801,6 +794,14 @@ fn freeze(
         }
         place
     };
+    // The files refused whole, by their layer and their path as read: what the journal says of
+    // their faults (a file refused, not a line).
+    let whole_refused: Vec<(FileLayer, Box<str>)> = files
+        .parsed
+        .iter()
+        .filter(|parsed| parsed.whole_refused)
+        .map(|parsed| (parsed.origin.layer, parsed.origin.path.clone()))
+        .collect();
     for parsed in files.parsed {
         builder.add_source_file(parsed);
     }
@@ -823,10 +824,11 @@ fn freeze(
             why,
         })
         .collect();
-    for (path, refused) in &report.file_errors {
-        let (layer, whole) = report
-            .file_of(path)
-            .map_or((None, false), |(layer, whole)| (Some(layer), whole));
+    for (path, layer, refused) in &report.file_errors {
+        let whole = whole_refused
+            .iter()
+            .any(|(held, file)| held == layer && file == path);
+        let layer = Some(*layer);
         // Each fault on its own line: the error, then each further fault of its sort.
         let mut said = |at: t3dd_settings::FilePosition, message: &str| {
             refused_files.push(Refused {

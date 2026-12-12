@@ -34,10 +34,9 @@ simulation, a setting of the registry itself (`setting.*`) and a setting of the 
 (`dev.*`) never take a value from it: a line of one of them is refused with its place and
 stays in the file. The file holds values (`[values]`) and choices of profiles (`[select]`)
 only; profiles and platforms belong to the project. It has no line naming a schema: write it
-from the Settings window of the editor, with its target “Global” (with the editor's settings
-target, coming with the next editor lot), or with
-`setting.all_projects.set` and `setting.all_projects.clear`; `setting.save {to:
-all_projects}` moves values of the session there. Each write keeps the comments and the order
+with `setting.all_projects.set` and `setting.all_projects.clear`; `setting.save {to:
+all_projects}` moves values of the session there. The Settings window of the editor cannot
+write it yet. Each write keeps the comments and the order
 of the file, changes only its line, and keeps the version before; a file you changed by hand
 since it was read is never written over: the write goes on the text on the disk, and answers
 `setting.file_changed_on_disk`. A write under a value of

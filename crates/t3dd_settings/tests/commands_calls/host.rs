@@ -354,6 +354,41 @@ pub enum PickChoice {
 /// The module of a setting of the simulation.
 pub const SIM_MODULE: ModuleName = ModuleName("sim");
 
+/// The module of a pace imposed by the authority of a world under a cap of the person.
+pub const TILT_MODULE: ModuleName = ModuleName("tilt");
+
+/// A pace of the simulation, which the authority of a world imposes, under a cap the file for all
+/// the projects may give: the check names both.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "tilt.settings", version = 1, default)]
+#[settings(domain = "tilt", group = none, check = tilt_valid)]
+pub struct TiltSettings {
+    /// The pace.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, session", writer = author, simulation)]
+    pub rate: u32,
+    /// The cap.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 4, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, session", writer = author)]
+    pub cap: u32,
+}
+
+/// The pace at most the cap.
+fn tilt_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    match (
+        set.read(TiltSettings::RATE.field).as_unsigned(),
+        set.read(TiltSettings::CAP.field).as_unsigned(),
+    ) {
+        (Some(rate), Some(cap)) if rate > cap => Err(CombinationError {
+            settings: &["tilt.rate", "tilt.cap"],
+            reason: "the pace stays at most the cap",
+        }),
+        _ => Ok(()),
+    }
+}
+
 /// A setting of the simulation, per world: what the file for all the projects never gives
 /// (`docs/design/reglages.md`, amendment 26, point 7).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -501,6 +536,8 @@ pub struct Start {
     pub floored: bool,
     /// Whether the host declares a setting of the simulation (`SimSettings`).
     pub simulated: bool,
+    /// Whether the host declares a pace imposed under a cap (`TiltSettings`).
+    pub tilted: bool,
     /// The profile of the host; development when not said.
     pub profile: Option<HostProfile>,
     /// Whether the system gives a folder of configuration (`os.user_config_dir`): the place of
@@ -571,6 +608,9 @@ impl Host {
         }
         if start.simulated {
             builder.add_set(SIM_MODULE, SimSettings::DECL)?;
+        }
+        if start.tilted {
+            builder.add_set(TILT_MODULE, TiltSettings::DECL)?;
         }
         // The files of the author, read as the facade reads them at the start; a build
         // without them has none.

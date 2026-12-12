@@ -711,7 +711,7 @@ pub(crate) fn clear(
                 refused: lines,
             })) => {
                 removed += count;
-                refused_keys.extend(lines.iter().filter_map(|(_, error)| error.key));
+                refused_keys.extend(lines.iter().filter_map(|(_, _, error)| error.key));
                 let index = service.registry().decl_index();
                 refused.extend(
                     lines

@@ -162,6 +162,18 @@ pub(crate) enum ContextName {
     User(UserProfileId),
 }
 
+impl ContextName {
+    /// The layer of the own source of the context: the scene of a world, the file of a user
+    /// profile; an output has none, its entries are the session's.
+    pub(crate) fn own_layer(self) -> FileLayer {
+        match self {
+            Self::Track(track, _) => FileLayer::Scene(track),
+            Self::User(id) => FileLayer::UserProfile(id),
+            Self::Output(_) => FileLayer::Session,
+        }
+    }
+}
+
 /// A live world, output or user profile.
 pub(crate) struct Context {
     pub(crate) name: ContextName,
@@ -879,13 +891,20 @@ impl SettingsRegistry {
         key: SettingKey,
         ctx: Ctx,
     ) -> Option<(Source, SettingKey, &profiles::ProfileEntry)> {
-        let selector = self.info(key)?.group_selector?;
+        let info = self.info(key)?;
+        let selector = info.group_selector?;
         let state = self.resolved_at(selector, self.ctx_for(selector, ctx))?;
         let SettingValue::Name(name) = state.value else {
             return None;
         };
+        // A profile the file for all the projects chooses gives no value to a setting that does
+        // not take that source (`docs/design/reglages.md`, amendment 49, point 15).
+        let source = state.position.source();
+        if source == Source::AllProjects && !info.decl.sources.contains(Source::AllProjects) {
+            return None;
+        }
         let entry = self.book.find(selector, name)?.get(key)?;
-        Some((state.position.source(), selector, entry))
+        Some((source, selector, entry))
     }
 
     /// What the profile chosen in common by the level of the group of `key` gives `key`, when

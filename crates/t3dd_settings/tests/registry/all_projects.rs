@@ -336,7 +336,7 @@ fn simulation_setting_refuses_all_projects() {
     let refused: Vec<_> = report
         .file_errors
         .iter()
-        .map(|(path, error)| (&**path, error.code, error.at.line))
+        .map(|(path, _, error)| (&**path, error.code, error.at.line))
         .collect();
     assert_eq!(refused, [(GLOBAL, codes::SOURCE_NOT_ALLOWED, 2)]);
     assert_eq!(
@@ -477,7 +477,7 @@ fn the_reading_bounds_never_come_from_the_all_projects_file() {
         report
             .file_errors
             .iter()
-            .any(|(path, error)| &**path == GLOBAL
+            .any(|(path, _, error)| &**path == GLOBAL
                 && error.code == codes::SOURCE_NOT_ALLOWED
                 && error.at.line == 1),
         "{:?}",
@@ -585,6 +585,35 @@ fn a_hand_written_simulation_setting_never_takes_all_projects() {
         Err(error) => {
             assert_eq!(error.code(), Some(codes::SOURCE_NOT_ALLOWED));
             assert!(error.to_string().contains("wind.gust"), "{error}");
+        }
+    }
+}
+
+/// A set written by hand whose setting takes the file for all the projects alone.
+static ALONE_SET: t3dd_settings::SettingSetDecl = t3dd_settings::SettingSetDecl {
+    domain: "alone",
+    type_name: "alone.settings",
+    group: t3dd_settings::GroupName::None,
+    settings: &[t3dd_settings::SettingDecl {
+        sources: t3dd_settings::SourceSet::of(&[Source::AllProjects]),
+        ..crate::sets::base("alone.gust", &[0])
+    }],
+    new_default: |_| Box::new(GravitySettings { on: true }),
+    check: None,
+    outweighs: None,
+};
+
+/// A declaration written by hand whose one source is the file for all the projects is refused
+/// when its set is added: a shipped game, the CI and a server would never read a value of it.
+/// Fault seen failing: the rule held by the derivation alone, the set added.
+#[test]
+fn a_hand_written_setting_never_takes_all_projects_alone() {
+    let mut start = builder(HostProfile::Development);
+    match start.add_set(t3dd_base::ModuleName("alone"), &ALONE_SET) {
+        Ok(()) => panic!("the set is refused"),
+        Err(error) => {
+            assert_eq!(error.code(), Some(codes::SOURCE_NOT_ALLOWED));
+            assert!(error.to_string().contains("alone.gust"), "{error}");
         }
     }
 }

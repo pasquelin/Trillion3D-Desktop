@@ -192,14 +192,19 @@ impl FileWork {
         change: FileChange,
     ) -> Self {
         let held = &registry.all_projects;
+        // A file refused whole holds no text: never taken as unchanged, never changed on the
+        // disk since its reading.
+        let text_held = !registry.all_projects_unreadable;
         // Only a file it holds is compared to, and only its values: no profile, no limit.
-        let held_source = held.origin.is_some().then(|| SourceSnapshot {
+        let held_source = (text_held && held.origin.is_some()).then(|| SourceSnapshot {
             values: held.values.clone(),
             ..SourceSnapshot::default()
         });
+        let work = Self::of(FileLayer::AllProjects, path, Some(held), change);
         Self {
             held_source,
-            ..Self::of(FileLayer::AllProjects, path, Some(held), change)
+            held: work.held.filter(|_| text_held),
+            ..work
         }
     }
 
@@ -642,12 +647,34 @@ fn run_work(
     let paths: Vec<StoragePath> = work.files.iter().map(|file| file.path.clone()).collect();
     let limits = work.limits;
     // Every text first: a file that cannot be read writes nothing of the call.
+    // The file for all the projects read again that cannot be read at all is taken in refused
+    // whole, as at the start: the other files of the call are read again all the same
+    // (`docs/design/reglages.md`, amendment 49). Every other fault stops the call.
+    let reloads_global: Vec<bool> = work
+        .files
+        .iter()
+        .map(|file| {
+            file.layer == FileLayer::AllProjects && matches!(file.change, FileChange::Reload)
+        })
+        .collect();
     let mut reads: Vec<Option<SettingsText>> = Vec::with_capacity(paths.len());
-    for path in &paths {
-        reads.push(
-            read_settings_text(&mut ctx.files(), path, &limits)
-                .map_err(|error| settings_file_error(&error))?,
-        );
+    let mut unread: Vec<Option<ParsedSettingsFile>> = Vec::with_capacity(paths.len());
+    for (path, global) in paths.iter().zip(&reloads_global) {
+        match read_settings_text(&mut ctx.files(), path, &limits) {
+            Ok(read) => {
+                reads.push(read);
+                unread.push(None);
+            }
+            Err(error) if *global && !is_waiting(&error) => {
+                reads.push(None);
+                unread.push(Some(crate::file::unread_file(
+                    FileLayer::AllProjects,
+                    path,
+                    &error,
+                )));
+            }
+            Err(error) => return Err(settings_file_error(&error)),
+        }
     }
     let work = handed_work(ctx.handed())?;
     let AuthorWork {
@@ -694,7 +721,17 @@ fn run_work(
     let mut on_disk = false;
     // The faults of a file whose swap is skipped; the swaps of the end applied add theirs.
     let mut refused = Vec::new();
-    for ((file, read), text) in files.iter().zip(&reads).zip(&texts) {
+    for (((file, read), text), unread) in
+        files.iter().zip(&reads).zip(&texts).zip(unread.iter_mut())
+    {
+        // Not read at all: refused whole, every setting it held changed.
+        if let Some(parsed) = unread.take() {
+            let mut source = prepare_source(&SourceSnapshot::default(), parsed);
+            widen(&mut source, file);
+            changed = changed.saturating_add(t3dd_base::noise::saturated_u32(source.changed.len()));
+            prepared.push(Some(Box::new(source)));
+            continue;
+        }
         let held = read.as_ref().map(|read| read.content);
         // A file read again unchanged (the hash the registry holds) swaps nothing. A file
         // edited to the same text is not written, but is swapped against the text read: a line
@@ -818,6 +855,11 @@ fn run_work(
     }
     result.files = answered;
     Ok(JobStep::Done)
+}
+
+/// Whether `error` is an operation of storage that answers later: the step runs again.
+fn is_waiting(error: &SettingsFileError) -> bool {
+    matches!(error, SettingsFileError::Storage(storage) if storage.waiting)
 }
 
 /// A source prepared against the text read: every setting it poses that the registry does not
@@ -992,8 +1034,8 @@ fn pose(
                     swapped
                         .refused
                         .iter()
-                        .filter(|(file, _)| *file == path)
-                        .map(|(_, error)| error),
+                        .filter(|(file, _, _)| *file == path)
+                        .map(|(_, _, error)| error),
                 )
                 .filter_map(|error| error.key.filter(|key| work.written.contains(key))),
         );

@@ -1019,7 +1019,7 @@ fn profile_values(
                 // The file the compiler took the value from, its parents' and the files of the
                 // project and of the engine told apart: never found again by its line alone.
                 let origin = match (entry.origin, profile.files.get(entry.file)) {
-                    (ValueOrigin::File(at), Some(file)) if !file.is_empty() => {
+                    (ValueOrigin::File(at), Some((file, _))) if !file.is_empty() => {
                         format!("{file}, line {}, column {}", at.line, at.column)
                     }
                     (other, _) => origin_text(other),

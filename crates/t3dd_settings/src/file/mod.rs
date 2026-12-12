@@ -69,7 +69,7 @@ pub use player::{
 pub(crate) use player::{parse_player_file_keeping, source_of};
 pub use storage::{
     PLAYER_FILE_NAME, SettingsText, USER_PROFILES_FOLDER, UserFilePlace, check_unchanged,
-    origin_of, read_settings_text, set_aside_unreadable, stamp_of_today,
+    origin_of, read_settings_text, set_aside_unreadable, stamp_of_today, unread_file,
 };
 
 // The one writer of the values of the settings, for the commands (lot L4b): a value answered

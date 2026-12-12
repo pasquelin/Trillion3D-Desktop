@@ -554,7 +554,7 @@ pub(crate) fn push_refused_entries(
 /// its code, its file and its place (`docs/design/reglages.md`, amendment 19, point 47 (c)).
 pub(crate) fn refused_line(
     index: &DeclIndex,
-    (path, error): &(Box<str>, FileError),
+    (path, _, error): &(Box<str>, FileLayer, FileError),
 ) -> RefusedEntry {
     RefusedEntry {
         name: error
@@ -1575,7 +1575,7 @@ pub(crate) fn machine_run(
                         row.clamped.push(String::from(registry.name(key)));
                     }
                 }
-                for (file, error) in &report.file_errors {
+                for (file, _, error) in &report.file_errors {
                     push_findings(file, error, &mut row.errors);
                 }
                 row.errors.extend(report.notes.iter().map(|note| Finding {

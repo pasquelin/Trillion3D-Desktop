@@ -10,16 +10,15 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use t3dd_collections::ContentHash;
 use t3dd_command::{NativeFiles, StorageBackend, StorageCalls, StoragePath, StorageRoot};
 use t3dd_settings::file::{
     FileLimits, SettingsFileArgument, SettingsFileError, SettingsFileFormat, UserFilePlace,
     origin_of, parse_player_file, parse_settings_file, read_settings_text, set_aside_unreadable,
-    stamp_of_today,
+    stamp_of_today, unread_file,
 };
 use t3dd_settings::{
-    DeclIndex, FileError, FileLayer, FileOrigin, Lookup, ParsedSettingsFile, RegistrySettings,
-    SettingKey, codes,
+    DeclIndex, FileError, FileLayer, Lookup, ParsedSettingsFile, RegistrySettings, SettingKey,
+    codes,
 };
 
 use super::arguments::PROJECT_SETTING;
@@ -177,16 +176,7 @@ impl Reader<'_> {
             // same: its row says it cannot be read, and why (docs/design/reglages.md,
             // amendment 49).
             Err(refused) if layer == FileLayer::AllProjects => {
-                let origin = FileOrigin {
-                    layer,
-                    path: path.to_text().into_boxed_str(),
-                    content: ContentHash::of(&[]),
-                };
-                out.parsed.push(ParsedSettingsFile::refused_whole(
-                    origin,
-                    refused.code(),
-                    refused.to_string(),
-                ));
+                out.parsed.push(unread_file(layer, path, &refused));
             }
             Err(refused) => {
                 out.player_unreadable |=

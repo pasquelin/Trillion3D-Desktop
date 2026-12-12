@@ -155,7 +155,7 @@ pub(crate) fn refusal_text(refusal: &Refusal, close: &[&str]) -> String {
         Refusal::InvalidCombination { error } => error.to_string(),
         Refusal::Judged { refused } => refused
             .iter()
-            .map(|(path, error)| line_refusal_text(path, error))
+            .map(|(path, _, error)| line_refusal_text(path, error))
             .collect::<Vec<_>>()
             .join("; "),
         Refusal::TextTooLong { max } => {

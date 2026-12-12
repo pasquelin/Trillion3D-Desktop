@@ -15,7 +15,7 @@ use t3dd_command::{StorageCalls, StoragePath, StorageRoot};
 use crate::address::UserProfileId;
 use crate::codes;
 use crate::file::{BYTE_ORDER_MARK, FileLimits, LineIndex, SettingsFileError, newer_format_in};
-use crate::source::{FileError, FileLayer, FileOrigin};
+use crate::source::{FileError, FileLayer, FileOrigin, ParsedSettingsFile};
 
 /// The name of the file of the user: JSON (`prep-reglages-formats`, rule 2).
 pub const PLAYER_FILE_NAME: &str = "settings.json";
@@ -127,6 +127,29 @@ pub fn origin_of(layer: FileLayer, path: &StoragePath, read: &SettingsText) -> F
         path: path.to_text().into_boxed_str(),
         content: read.content,
     }
+}
+
+/// The file of `layer` at `path` that could not be read at all, refused whole with `refused`: the
+/// one writing of it, for the start and for a reading again by command
+/// (`docs/design/reglages.md`, amendment 49). A text refused at its place keeps its own fault,
+/// its code and its place said once; any other refusal is said at the start of the file. Its
+/// hash is no hash of a text read: the registry holds it as no text (`FileWork::held`), never
+/// taken as unchanged.
+pub fn unread_file(
+    layer: FileLayer,
+    path: &StoragePath,
+    refused: &SettingsFileError,
+) -> ParsedSettingsFile {
+    let origin = FileOrigin {
+        layer,
+        path: path.to_text().into_boxed_str(),
+        content: ContentHash::of(&[]),
+    };
+    let error = match refused {
+        SettingsFileError::Invalid(inner) => inner.clone(),
+        other => FileError::at_start(other.code(), other.to_string()),
+    };
+    ParsedSettingsFile::refused_whole(origin, error)
 }
 
 /// Checks that the file `path` still holds what was read (`read`, `None` for a file that did

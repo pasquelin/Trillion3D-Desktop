@@ -377,8 +377,11 @@ impl SettingsService {
     /// The refusals of the judgment of a change whose command keeps no place for them (the session
     /// given up after a write to a file, a profile created without its starting values): notes of
     /// the lot, never dropped.
-    pub(crate) fn note_refused(&mut self, refused: &[(Box<str>, crate::source::FileError)]) {
-        for (path, error) in refused {
+    pub(crate) fn note_refused(
+        &mut self,
+        refused: &[(Box<str>, FileLayer, crate::source::FileError)],
+    ) {
+        for (path, _, error) in refused {
             self.out
                 .notes
                 .push(crate::registry::types::line_refusal_note(path, error));
@@ -1141,12 +1144,13 @@ mod tests {
     use super::SettingsService;
     use crate::commands::declare_sets;
     use crate::registry::SettingsBuilder;
-    use crate::source::{FileError, FilePosition};
+    use crate::source::{FileError, FileLayer, FilePosition};
 
     /// The refusal of a line no answer takes, as a judgment gives it.
-    fn refusal(message: &str) -> (Box<str>, FileError) {
+    fn refusal(message: &str) -> (Box<str>, FileLayer, FileError) {
         (
             Box::from("settings/user.toml"),
+            FileLayer::User,
             FileError::of_entry(
                 crate::codes::OUT_OF_RANGE,
                 FilePosition { line: 3, column: 1 },

@@ -15,7 +15,7 @@ use crate::registry::kind::SettingKind;
 use crate::registry::publish::{PublishTarget, SettingsVersion, TrackDelta};
 use crate::registry::shape::CompiledShape;
 use crate::source::{
-    EntryValue, FileError, FilePosition, PreparedSource, SourceSnapshot, ValueOrigin,
+    EntryValue, FileError, FileLayer, FilePosition, PreparedSource, SourceSnapshot, ValueOrigin,
 };
 use crate::value::SettingValue;
 
@@ -252,7 +252,7 @@ pub enum Refusal {
     /// the line written among them.
     Judged {
         /// The lines refused, each with the path of its file (empty for a line of no file).
-        refused: Vec<(Box<str>, FileError)>,
+        refused: Vec<(Box<str>, FileLayer, FileError)>,
     },
     /// `setting.text_too_long`.
     TextTooLong {
@@ -388,7 +388,7 @@ pub struct WriteOutcome {
     /// The lines of other sources that the judgment of the change refused, each with the
     /// path of its file (`docs/design/reglages.md`, amendment 19, point 47 (c)). Empty in the
     /// common case, and then nothing is allocated.
-    pub refused: Vec<(Box<str>, FileError)>,
+    pub refused: Vec<(Box<str>, FileLayer, FileError)>,
 }
 
 /// What a clear did.
@@ -399,7 +399,7 @@ pub struct ClearOutcome {
     /// The lines the judgment of the change refused, each with the path of its file
     /// (`docs/design/reglages.md`, amendment 19, point 47 (c)). Empty in the common case, and
     /// then nothing is allocated.
-    pub refused: Vec<(Box<str>, FileError)>,
+    pub refused: Vec<(Box<str>, FileLayer, FileError)>,
 }
 
 /// What a swap of a source did.
@@ -417,7 +417,7 @@ pub struct SwapOutcome {
     /// The lines the judgment of the swap refused, each with the path of its file, which may
     /// be another file than the one swapped in (`docs/design/reglages.md`, amendment 19,
     /// point 47 (c)). Empty in the common case, and then nothing is allocated.
-    pub refused: Vec<(Box<str>, FileError)>,
+    pub refused: Vec<(Box<str>, FileLayer, FileError)>,
 }
 
 /// What new facts did.

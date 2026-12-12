@@ -301,11 +301,12 @@ impl PublishedCopies {
     /// Takes the refusals of a birth, those `refused` holds from `from` on.
     pub(crate) fn take_refused(
         &mut self,
-        refused: &mut Vec<(Box<str>, crate::source::FileError)>,
+        refused: &mut Vec<(Box<str>, crate::source::FileLayer, crate::source::FileError)>,
         from: usize,
     ) {
         if from < refused.len() {
-            self.refused.extend(refused.drain(from..));
+            self.refused
+                .extend(refused.drain(from..).map(|(path, _, error)| (path, error)));
         }
     }
 

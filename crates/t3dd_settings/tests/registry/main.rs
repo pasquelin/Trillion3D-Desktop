@@ -137,7 +137,7 @@ pub fn swap_errors(replies: &[ReplyOutcome]) -> Vec<(t3dd_base::ErrorCode, u32)>
     };
     swap.errors
         .iter()
-        .chain(swap.refused.iter().map(|(_, error)| error))
+        .chain(swap.refused.iter().map(|(_, _, error)| error))
         .map(|error| (error.code, error.at.line))
         .collect()
 }
@@ -166,7 +166,15 @@ pub fn file_at(
 /// The lines refused, each by its file, its code, its line and its column: the one reading of
 /// a refusal of the judgment, whichever answer carries it.
 pub fn refusals<'r>(
-    lines: impl IntoIterator<Item = &'r (Box<str>, FileError)>,
+    lines: impl IntoIterator<Item = &'r (Box<str>, FileLayer, FileError)>,
+) -> Vec<(String, t3dd_base::ErrorCode, u32, u32)> {
+    copy_refusals(lines.into_iter().map(|(path, _, error)| (path, error)))
+}
+
+/// The refusals a birth hands with its copies, each by its file, its code, its line and its
+/// column: those of [`refusals`], the layer aside.
+pub fn copy_refusals<'r>(
+    lines: impl IntoIterator<Item = (&'r Box<str>, &'r FileError)>,
 ) -> Vec<(String, t3dd_base::ErrorCode, u32, u32)> {
     lines
         .into_iter()

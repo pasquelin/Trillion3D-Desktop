@@ -29,8 +29,9 @@ pub(crate) struct CompiledProfile {
     pub(crate) name: NameKey,
     pub(crate) id: Option<NameId>,
     pub(crate) values: Vec<(SettingKey, ProfileEntry)>,
-    /// The paths of the files of the profile and its parents, which its values name.
-    pub(crate) files: Vec<Box<str>>,
+    /// The paths of the files of the profile and its parents, which its values name, each with
+    /// its layer.
+    pub(crate) files: Vec<(Box<str>, FileLayer)>,
 }
 
 impl CompiledProfile {
@@ -53,11 +54,6 @@ impl CompiledProfile {
             .binary_search_by_key(&key, |(held, _)| *held)
             .ok()
             .map(|at| self.values.remove(at).1)
-    }
-
-    /// The path of the file of `entry`, a value of this profile.
-    pub(crate) fn file_of(&self, entry: &ProfileEntry) -> Box<str> {
-        self.files.get(entry.file).cloned().unwrap_or_default()
     }
 
     /// The settings it sets.
@@ -317,12 +313,12 @@ impl SettingsRegistry {
         }
         // From the root down: a child's value replaces its parent's. Each names its file.
         let mut values: Vec<(SettingKey, ProfileEntry)> = Vec::new();
-        let mut files: Vec<Box<str>> = Vec::new();
+        let mut files: Vec<(Box<str>, FileLayer)> = Vec::new();
         for link in chain.iter().rev() {
-            let file = match files.iter().position(|held| **held == *link.path) {
+            let file = match files.iter().position(|(held, _)| **held == *link.path) {
                 Some(at) => at,
                 None => {
-                    files.push(Box::from(link.path));
+                    files.push((Box::from(link.path), link.layer));
                     files.len() - 1
                 }
             };

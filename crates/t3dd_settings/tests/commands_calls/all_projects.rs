@@ -79,6 +79,7 @@ mod with_files {
     };
 
     use crate::host::{Host, Outcome, Start, all_projects_path, value};
+    use t3dd_settings::Lookup;
 
     /// The file for all the projects of the tests: a comment of the person, two values and a choice
     /// of a profile, each on its line.
@@ -772,6 +773,110 @@ mod with_files {
         let every = host.run("setting.file.reload", "{}");
         assert_eq!(every.status, Status::Done, "{every:?}");
         assert_eq!(value(&mut host, "calls.count")?, "3");
+        Ok(())
+    }
+
+    /// The errors of the row of the file for all the projects.
+    fn global_errors(host: &mut Host) -> Result<Vec<String>, Failure> {
+        Ok(file_rows(host)?
+            .into_iter()
+            .find(|row| row.source == "all_projects")
+            .ok_or("the row of the file for all the projects")?
+            .errors)
+    }
+
+    /// A file for all the projects read again whose lines a check of their set takes out says
+    /// those refusals on its row: the faults of its reading go first, those of the judgment of
+    /// its swap after, never written over. Fault seen failing: the faults of the reading put on
+    /// the row after the judgment, its refusals lost.
+    #[test]
+    fn a_line_of_all_projects_refused_by_its_set_stays_on_its_row() -> Outcome {
+        const BROKEN: &str =
+            "format = \"t3dd.settings.v1\"\n\n[values]\n\"duo.low\" = 9\n\"duo.high\" = 3\n";
+        let mut host = host_with(Some(GLOBAL), None);
+        host.put(&all_projects_path(), BROKEN);
+        let reloaded = host.run("setting.file.reload", "{}");
+        assert_eq!(reloaded.error_code(), None, "{reloaded:?}");
+        let errors = global_errors(&mut host)?;
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("setting.invalid_combination")),
+            "{errors:?}"
+        );
+        Ok(())
+    }
+
+    /// A file for all the projects that cannot be read at all never stops a reading of every
+    /// file: the project is read again, and the row of that file says `unreadable`. Fault seen
+    /// failing: the call refused whole, the project never read again.
+    #[test]
+    fn an_unreadable_all_projects_file_never_stops_a_reading_again() -> Outcome {
+        let mut host = host_with(Some(GLOBAL), Some(PROJECT));
+        if let Err(error) = host
+            .storage
+            .write(&all_projects_path(), &[0xff, 0xfe, 0x80])
+        {
+            return Err(format!("{error:?}").into());
+        }
+        host.put(
+            &crate::host::project_path(crate::host::PROJECT_FILE),
+            &PROJECT.replace("= 7", "= 6"),
+        );
+        let reloaded = host.run("setting.file.reload", "{}");
+        assert_eq!(reloaded.error_code(), None, "{reloaded:?}");
+        assert_eq!(value(&mut host, "calls.count")?, "6");
+        assert_eq!(value(&mut host, "calls.title")?, "\"calls\"");
+        let row = file_rows(&mut host)?
+            .into_iter()
+            .find(|row| row.source == "all_projects")
+            .ok_or("the row")?;
+        assert_eq!(row.state, "unreadable", "{row:?}");
+        // Unreadable, it holds no text: an empty file is no text unchanged, it is read.
+        host.put(&all_projects_path(), "");
+        let reloaded = host.run("setting.file.reload", "{}");
+        assert_eq!(reloaded.error_code(), None, "{reloaded:?}");
+        let row = file_rows(&mut host)?
+            .into_iter()
+            .find(|row| row.source == "all_projects")
+            .ok_or("the row")?;
+        assert_eq!(row.state, "read", "{row:?}");
+        // Written again, it is read.
+        host.put(&all_projects_path(), GLOBAL);
+        let reloaded = host.run("setting.file.reload", "{}");
+        assert_eq!(reloaded.error_code(), None, "{reloaded:?}");
+        assert_eq!(value(&mut host, "calls.title")?, "\"mine\"");
+        Ok(())
+    }
+
+    /// A line of the file for all the projects that a series of values imposed takes out, then
+    /// gives back when the imposition itself leaves, is no longer refused on its row. Fault seen
+    /// failing: its refusal left on the row, refusals piling up.
+    #[test]
+    fn a_line_of_all_projects_given_back_leaves_its_row() -> Outcome {
+        const CAP: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"tilt.cap\" = 10\n";
+        let mut host = Host::new(Start {
+            config_folder: true,
+            all_projects: Some(CAP),
+            tilted: true,
+            ..Start::default()
+        });
+        host.main_world_born();
+        for _ in 0..2 {
+            let registry = host.lent.0.registry_mut();
+            let Lookup::Found { key, .. } = registry.decl_index().lookup("tilt.rate") else {
+                return Err("tilt.rate".into());
+            };
+            let mut imposed = t3dd_settings::ImposedValues::new(t3dd_base::TrackId::from_raw(1));
+            imposed.push(key, t3dd_settings::SettingValue::Unsigned(50));
+            registry
+                .impose(t3dd_command::MAIN_TRACK, &imposed, t3dd_base::TickIndex(0))
+                .map_err(|error| format!("{error}"))?;
+            host.settle();
+        }
+        let errors = global_errors(&mut host)?;
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(value(&mut host, "tilt.cap@0")?, "10");
         Ok(())
     }
 }
