@@ -8,7 +8,6 @@ use std::thread::ThreadId;
 use std::time::Instant;
 
 use t3dd_alloc::{TrimReport, TrimScope};
-/// The track of the tests, read by every case.
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock,
