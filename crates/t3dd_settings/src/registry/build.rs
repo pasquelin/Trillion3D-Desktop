@@ -1289,8 +1289,8 @@ impl SettingsRegistry {
         }
     }
 
-    /// Refuses, in every layer the registry holds, each list past `cap`: the project, the
-    /// platforms, the files of profiles and the profiles compiled from them, the player, the
+    /// Refuses, in every layer the registry holds, each list past `cap`: the project, the file for
+    /// all the projects, the platforms, the files of profiles and the profiles compiled from them, the player, the
     /// session and its entries aimed at a world, an output or a user profile, born or not, and
     /// in each live context its scene or the file of its user profile. Each refusal goes to
     /// `refused` with the file of its entry (none for a value a command or the command line
@@ -1318,6 +1318,12 @@ impl SettingsRegistry {
         for snapshot in snapshots {
             refuse_in_snapshot(index, snapshot, cap, refused, leaving);
         }
+        // The file for all the projects: its refusals are said on its row too, kept with the
+        // faults of its reading (`docs/design/reglages.md`, amendment 49).
+        let global = refused.len();
+        refuse_in_snapshot(index, &mut self.all_projects, cap, refused, leaving);
+        self.all_projects_errors
+            .extend(refused[global..].iter().map(|(_, error)| error.clone()));
         // The profiles compiled from the files: each value names the file it is written in.
         for profile in self.book.profiles_mut() {
             let files = &profile.files;

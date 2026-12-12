@@ -149,10 +149,10 @@ pub(crate) struct FileWork {
     /// meanwhile, 0 at the start or not, the file is not taken in (`docs/design/reglages.md`,
     /// amendment 18, point 13).
     pub(crate) pending: u64,
-    /// The source the registry holds for it, copied at S2, when the work compares a text changed
-    /// on the disk to it rather than taking every setting as changed: the file for all the
-    /// projects, values only, a few dozen lines (`docs/design/reglages.md`, amendment 26,
-    /// point 12, and the amendment of this lot).
+    /// The values the registry holds for it, copied at S2 when it holds a file, which a text read
+    /// is compared to rather than taking every setting as changed: the file for all the projects,
+    /// values only, a few dozen lines (`docs/design/reglages.md`, amendments 26 point 12 and
+    /// 49 point 6). Given back to be freed off the frame at the end applied.
     pub(crate) held_source: Option<SourceSnapshot>,
 }
 
@@ -192,8 +192,13 @@ impl FileWork {
         change: FileChange,
     ) -> Self {
         let held = &registry.all_projects;
+        // Only a file it holds is compared to, and only its values: no profile, no limit.
+        let held_source = held.origin.is_some().then(|| SourceSnapshot {
+            values: held.values.clone(),
+            ..SourceSnapshot::default()
+        });
         Self {
-            held_source: Some(held.clone()),
+            held_source,
             ..Self::of(FileLayer::AllProjects, path, Some(held), change)
         }
     }
@@ -707,6 +712,7 @@ fn run_work(
             (None, Some(read)) => Some((read.text.as_str(), read.content)),
             (None, None) => None,
         };
+        let read_text = now.is_some();
         // Against the text read when it is what the registry holds and the call changed it or
         // edited it; otherwise every setting of both is taken as changed.
         // A file of the player with a change not written yet never is: the registry holds
@@ -762,9 +768,9 @@ fn run_work(
                 continue;
             }
         } else {
-            // Compared to the source the registry holds, the changes are those of its entries;
-            // otherwise every setting it held is taken as changed.
-            if file.held_source.is_none() {
+            // A text read compared to the source the registry holds: the changes are those of
+            // its entries. Otherwise, a file gone among them, every setting it held is changed.
+            if file.held_source.is_none() || !read_text {
                 widen(&mut source, file);
             }
             on_disk |= file.held.is_some()
@@ -897,6 +903,12 @@ pub(crate) fn apply(
                         // says one (a reading never does), and it has this file alone.
                         *changed_on_disk = false;
                     }
+                }
+            }
+            // The values compared to leave to be freed off the frame.
+            for file in &mut work.files {
+                if let Some(held) = file.held_source.take() {
+                    service.release_source(held);
                 }
             }
             for profile in held_users {

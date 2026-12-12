@@ -1169,6 +1169,13 @@ fn users_of(registry: &SettingsRegistry, selector: SettingKey, profile: NameKey)
     if chooses(registry.project.get(selector)) {
         users.push(String::from(PROJECT_FILE));
     }
+    // The file for all the projects chooses it too, for every project of the person.
+    if chooses(registry.all_projects.get(selector)) {
+        users.push(registry.all_projects.origin.as_ref().map_or_else(
+            || String::from(Source::AllProjects.as_str()),
+            |origin| String::from(&*origin.path),
+        ));
+    }
     for platform in &registry.platforms {
         if chooses(platform.snapshot.get(selector)) {
             users.push(format!("the platform {}", platform.name));

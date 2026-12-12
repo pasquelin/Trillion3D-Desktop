@@ -37,13 +37,43 @@ pub const ALL_PROJECTS_FILE_NAME: &str = "t3dd/all-projects.toml";
 
 /// The path of the file for all the projects that `text`, the value of
 /// `setting.all_projects_file`, names under the root `user`, whatever the profile of the host:
-/// how a path is known as that file. None when the text is empty (no such source) or no path of
-/// the storage.
+/// how a path is known as that file. None when the text is empty (no such source) or refused by
+/// [`all_projects_path_refusal`].
 pub(crate) fn all_projects_path(text: &str) -> Option<StoragePath> {
-    if text.is_empty() {
+    if text.is_empty() || all_projects_path_refusal(text).is_some() {
         return None;
     }
     StoragePath::new(StorageRoot::User, text)
+}
+
+/// Fixed (format): the extension of the file for all the projects, a file of the author.
+const ALL_PROJECTS_EXTENSION: &str = ".toml";
+
+/// Why `text`, a value of `setting.all_projects_file`, is no place of that file, if it is not:
+/// empty is admitted (no such source); otherwise a path relative to the storage of the user, its
+/// folders separated by `/` alone, none empty nor `.` nor `..`, without `\`, `:` or a control
+/// character, that ends with `.toml`. An absolute path (`/a/b.toml`) is refused: it would name
+/// `user:a/b.toml`, never the file it says (`docs/design/reglages.md`, amendment 49, point 12).
+pub(crate) fn all_projects_path_refusal(text: &str) -> Option<&'static str> {
+    if text.is_empty() {
+        return None;
+    }
+    if text.starts_with('/') || text.ends_with('/') {
+        return Some(
+            "setting.all_projects_file is a path relative to the folder of configuration of the \
+             user, without `/` at its start or its end",
+        );
+    }
+    if StoragePath::new(StorageRoot::User, text).is_none() {
+        return Some(
+            "setting.all_projects_file is a path in the storage of the user: folders separated by \
+             `/` alone, none empty nor `.` nor `..`, without `\\`, `:` or a control character",
+        );
+    }
+    if !text.ends_with(ALL_PROJECTS_EXTENSION) {
+        return Some("setting.all_projects_file names a file of the author: it ends with `.toml`");
+    }
+    None
 }
 
 /// The place of the file for all the projects on a host of `profile`: the path `text` names, on a
@@ -253,12 +283,20 @@ pub struct FileSettings {
 }
 
 /// The check of the settings of the files: the path of the schema is a path of the project, the
-/// one check a call of `setting.schema.generate` passes for its own `path`.
+/// one check a call of `setting.schema.generate` passes for its own `path`; the file for all the
+/// projects is empty or a file of the author in the storage of the user.
 fn file_settings_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     let path = set.read(FileSettings::SCHEMA_PATH.field);
-    match path.as_text().and_then(project_path_refusal) {
-        Some(reason) => Err(CombinationError {
+    if let Some(reason) = path.as_text().and_then(project_path_refusal) {
+        return Err(CombinationError {
             settings: &["setting.schema_path"],
+            reason,
+        });
+    }
+    let global = set.read(FileSettings::ALL_PROJECTS_FILE.field);
+    match global.as_text().and_then(all_projects_path_refusal) {
+        Some(reason) => Err(CombinationError {
+            settings: &["setting.all_projects_file"],
             reason,
         }),
         None => Ok(()),

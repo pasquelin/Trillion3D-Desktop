@@ -333,19 +333,20 @@ mod with_files {
     }
 
     /// Every command that aims at the source for all the projects where there is none answers
-    /// `setting.all_projects_absent`, its message naming the profile of the host: nothing written,
+    /// `setting.all_projects_absent`, its message saying the one reason (the profile of the host,
+    /// or the empty setting): nothing written,
     /// the values of a save left in the session. Faults seen failing: a write to the default path,
     /// never read back; a list or a comparison answered empty in silence.
     #[test]
     fn all_projects_commands_say_absent_where_there_is_no_source() -> Outcome {
-        for (mut host, profile) in [
-            (headless(), "headless"),
+        for (mut host, reason) in [
+            (headless(), "its profile is headless, not development"),
             (
                 Host::new(Start {
                     user_place: true,
                     ..Start::default()
                 }),
-                "development",
+                "setting.all_projects_file is empty",
             ),
         ] {
             let set = host.run("setting.set", r#"{"name":"calls.count","value":"6"}"#);
@@ -376,7 +377,7 @@ mod with_files {
                     &args.to_string(),
                     codes::ALL_PROJECTS_ABSENT,
                 )?;
-                assert!(message.contains(profile), "{name}: {message}");
+                assert!(message.ends_with(reason), "{name}: {message}");
             }
             assert_eq!(host.storage.snapshot().len(), before, "nothing written");
             assert_eq!(
@@ -611,6 +612,112 @@ mod with_files {
                 .all(|row| row.source != "all_projects"),
             "no row on a headless host"
         );
+        Ok(())
+    }
+
+    /// A list of the file for all the projects past the cap of every list the project sets is
+    /// refused at the start, its value never in force, and the row of the file says the refusal.
+    /// Fault seen failing: the file for all the projects left out of the judgment at the cap,
+    /// its list in force past the cap.
+    #[test]
+    fn an_all_projects_list_past_the_cap_is_refused_at_the_start() -> Outcome {
+        const CAPPED: &str =
+            "format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_list_items\" = 1\n";
+        const LONG: &str =
+            "format = \"t3dd.settings.v1\"\n\n[values]\n\"pick.notes\" = [\"a\", \"b\"]\n";
+        let mut host = Host::new(Start {
+            project: Some(CAPPED),
+            config_folder: true,
+            all_projects: Some(LONG),
+            choices: true,
+            ..Start::default()
+        });
+        assert_eq!(value(&mut host, "pick.notes")?, "[]");
+        let row = file_rows(&mut host)?
+            .into_iter()
+            .find(|row| row.source == "all_projects")
+            .ok_or("the row of the file for all the projects")?;
+        assert!(
+            row.errors
+                .iter()
+                .any(|error| error.contains("setting.list_too_long")),
+            "{row:?}"
+        );
+        Ok(())
+    }
+
+    /// `setting.all_projects_file` holds an empty text or a file of the author in the storage of
+    /// the user: an absolute path, a path of another system, a file that is no TOML are refused
+    /// with the reason, the place in force kept. Fault seen failing: the setting not checked,
+    /// `/a/b.toml` taken as `user:a/b.toml`.
+    #[test]
+    fn the_all_projects_file_setting_is_a_toml_path_of_the_user() -> Outcome {
+        let mut host = host_with(Some(GLOBAL), None);
+        for (text, reason) in [
+            ("/a/b.toml", "without `/` at its start or its end"),
+            ("C:\\a\\b.toml", "without `\\`, `:` or a control character"),
+            ("t3dd/all-projects.json", "it ends with `.toml`"),
+        ] {
+            let message = refused_with(
+                &mut host,
+                "setting.set",
+                &json!({"name": "setting.all_projects_file", "value": text}).to_string(),
+                codes::INVALID_COMBINATION,
+            )?;
+            assert!(message.contains(reason), "{text}: {message}");
+        }
+        assert_eq!(
+            value(&mut host, "setting.all_projects_file")?,
+            "\"t3dd/all-projects.toml\""
+        );
+        for text in ["t3dd/other.toml", ""] {
+            let set = host.run(
+                "setting.set",
+                &json!({"name": "setting.all_projects_file", "value": text}).to_string(),
+            );
+            assert_eq!(set.error_code(), None, "{text}: {set:?}");
+        }
+        Ok(())
+    }
+
+    /// A profile the file for all the projects chooses is in use: its removal is refused, and
+    /// the refusal names that file. Fault seen failing: the choice of the file for all the
+    /// projects passed by, the profile removed under it.
+    #[test]
+    fn a_profile_chosen_in_all_projects_is_in_use() -> Outcome {
+        const TIERS: &str =
+            "format = \"t3dd.settings.v1\"\n\n[profiles.calls_tier.low]\n\"calls.quality\" = 1\n";
+        const CHOOSES: &str =
+            "format = \"t3dd.settings.v1\"\n\n[select]\n\"calls.tier\" = \"low\"\n";
+        let mut host = host_with(Some(CHOOSES), Some(TIERS));
+        assert_eq!(value(&mut host, "calls.quality")?, "1");
+        let message = refused_with(
+            &mut host,
+            "setting.profile.remove",
+            &json!({"selector": "calls.tier", "profile": "low"}).to_string(),
+            codes::PROFILE_IN_USE,
+        )?;
+        assert!(
+            message.contains(&all_projects_path().to_text()),
+            "{message}"
+        );
+        Ok(())
+    }
+
+    /// A file for all the projects removed from the disk, then every file read again: its
+    /// values leave, the defaults show again. Fault seen failing: the comparison to the values
+    /// held skipping the change of every setting it held, the values left in force.
+    #[test]
+    fn a_removed_all_projects_file_read_again_leaves_its_values() -> Outcome {
+        let mut host = host_with(Some(GLOBAL), None);
+        assert_eq!(value(&mut host, "calls.count")?, "9");
+        host.storage
+            .remove(&all_projects_path())
+            .map_err(|error| format!("{error:?}"))?;
+        let every = host.run("setting.file.reload", "{}");
+        assert_eq!(every.error_code(), None, "{every:?}");
+        assert_eq!(value(&mut host, "calls.count")?, "4");
+        assert_eq!(value(&mut host, "calls.title")?, "\"calls\"");
         Ok(())
     }
 

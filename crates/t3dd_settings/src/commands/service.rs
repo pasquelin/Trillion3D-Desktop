@@ -744,6 +744,11 @@ impl SettingsService {
         self.out.released_prepared.push(prepared);
     }
 
+    /// Node S2, a source a work copied leaves, freed off the frame.
+    pub(crate) fn release_source(&mut self, source: crate::source::SourceSnapshot) {
+        self.out.released_sources.push(source);
+    }
+
     /// Node S2, a reading of the file of `profile` took what the file says in place of a
     /// change not written yet: nothing is due for it any more; let go, it is forgotten.
     pub(crate) fn forget_user_change(&mut self, profile: Option<UserProfileId>) {
