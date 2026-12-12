@@ -811,3 +811,35 @@ theirs = "2"
     };
     assert!(!edited.contains("merge_conflict"), "{edited}");
 }
+
+/// A profile a table holds under the name of its group: its removal settles the conflicts kept
+/// on it under the other names of its selector too (`docs/design/reglages.md`, amendment 48,
+/// review round 2). Fault seen failing: only the conflicts under the table held settled.
+#[test]
+fn removing_a_held_profile_settles_its_conflicts_under_every_name() {
+    let index = index();
+    let text = r#"format = "t3dd.settings.v1"
+
+[profiles.shadow_budget.high]
+"shadow.cascades" = 8
+
+[[merge_conflict]]
+section = "profiles.render.shadow_level.high"
+name = "shadow.cascades"
+ours = "1"
+theirs = "2"
+"#;
+    let edited = edit_settings_file(
+        text,
+        &[FileEdit::RemoveProfile {
+            selector: setting_key(&index, "render.shadow_level"),
+            name: name_key("high"),
+        }],
+        &index,
+    );
+    let Ok(edited) = edited else {
+        panic!("the file is edited: {edited:?}");
+    };
+    assert!(!edited.contains("merge_conflict"), "{edited}");
+    assert!(!edited.contains("high"), "{edited}");
+}

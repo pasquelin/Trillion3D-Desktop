@@ -23,12 +23,13 @@ use crate::commands::forms::{
 use crate::commands::observe::{Aim, key_named};
 use crate::commands::service::SettingsService;
 use crate::commands::session::{facts_of, session_keys};
+use crate::commands::set::ProfileTableUse;
 use crate::decl::{Selects, Source, TakesEffect, Writer};
 use crate::fact::FactValue;
 use crate::file::{FileEdit, FileSection};
 use crate::index::SettingKey;
 use crate::registry::SettingsRegistry;
-use crate::registry::profiles::{file_path, written_rank};
+use crate::registry::profiles::{file_path, profile_sources, written_rank};
 use crate::registry::types::{Position, Refusal};
 use crate::source::{ConditionTest, EntryValue, FileLayer, ProfileDef, SourceSnapshot};
 use crate::value::SettingValue;
@@ -651,18 +652,6 @@ pub(crate) fn order_set(
     Ok(AuthorWork::new(service, vec![file]))
 }
 
-/// Every file that writes profiles, with its layer: the project, then the files of profiles.
-pub(crate) fn profile_sources(
-    registry: &SettingsRegistry,
-) -> impl Iterator<Item = (FileLayer, &SourceSnapshot)> {
-    core::iter::once((FileLayer::Project, &registry.project)).chain(
-        registry
-            .profile_files
-            .iter()
-            .map(|(layer, snapshot)| (*layer, snapshot)),
-    )
-}
-
 /// A profile definition, and the file and layer that hold it: of every writing of the profile,
 /// the first by `written_rank`, the one the reader keeps (`docs/design/reglages.md`,
 /// amendment 48).
@@ -749,34 +738,74 @@ fn profile_file<'r>(
 /// one, and `creates` is set for `setting.profile.create`, which makes one only for a profile
 /// that does not exist. `None` when the call is refused (a profile unknown, or one created
 /// that exists): its answer says why.
-pub(crate) fn profile_table_line(
+pub(crate) fn profile_table_lines(
     registry: &SettingsRegistry,
     (selector, profile): (&str, &str),
-    (new_in, creates): (Option<Option<&str>>, bool),
-) -> Option<String> {
-    let (key, selects, name) = selector_named(registry, selector, profile).ok()?;
-    match profile_def(registry, key, name) {
-        // Refused: it exists.
-        Some(_) if creates => return None,
-        Some((def, layer, snapshot)) if layer != FileLayer::EngineProfiles => {
-            let path = crate::commands::files::path_of(snapshot)?;
-            return Some(format!(
+    used: ProfileTableUse<'_>,
+) -> Vec<String> {
+    let Ok((key, selects, name)) = selector_named(registry, selector, profile) else {
+        return Vec::new();
+    };
+    let table = |def: &ProfileDef, snapshot: &SourceSnapshot| {
+        crate::commands::files::path_of(snapshot).map(|path| {
+            format!(
                 "{path}, line {}: the table of the profile {}",
                 def.at.line,
                 name.as_str()
-            ));
+            )
+        })
+    };
+    let new_in = match (used, profile_def(registry, key, name)) {
+        // Every writing of the project, as the removal finds them.
+        (ProfileTableUse::Remove, _) => {
+            let mut writings: Vec<_> = project_writings(registry, key, name).collect();
+            // In the order of the rule: the kept one first.
+            writings.sort_by_key(|&(layer, snapshot, def)| {
+                written_rank(layer, file_path(snapshot), def.at)
+            });
+            return writings
+                .into_iter()
+                .filter_map(|(_, snapshot, def)| table(def, snapshot))
+                .collect();
         }
-        // Refused: no such profile.
-        None if !creates => return None,
-        // A profile of the engine, replaced in the project; or a profile created.
-        _ => {}
-    }
-    let (_, path, _) = profile_file(registry, selector, new_in?).ok()?;
+        // Refused: it exists; or no such profile.
+        (ProfileTableUse::Create(_), Some(_))
+        | (ProfileTableUse::Set(_) | ProfileTableUse::Clear, None) => return Vec::new(),
+        (_, Some((def, layer, snapshot))) if layer != FileLayer::EngineProfiles => {
+            return table(def, snapshot).into_iter().collect();
+        }
+        // A profile of the engine is never cleared.
+        (ProfileTableUse::Clear, Some(_)) => return Vec::new(),
+        // A profile created; a profile of the engine replaced in the project.
+        (ProfileTableUse::Create(file) | ProfileTableUse::Set(file), _) => file,
+    };
+    let Ok((_, path, _)) = profile_file(registry, selector, new_in) else {
+        return Vec::new();
+    };
     let (Selects::Group(group) | Selects::Free(group)) = selects;
-    Some(format!(
+    vec![format!(
         "{path}: a new table [profiles.{group}.{}]",
         name.as_str()
-    ))
+    )]
+}
+
+/// Every writing of the profile `name` of `selector` in the files of the project, file by file
+/// in the order of the sources, each file's in the order it reads them: what a removal takes
+/// away, and what its dry run names.
+fn project_writings(
+    registry: &SettingsRegistry,
+    selector: SettingKey,
+    name: NameKey,
+) -> impl Iterator<Item = (FileLayer, &SourceSnapshot, &ProfileDef)> {
+    profile_sources(registry)
+        .filter(|(layer, _)| *layer != FileLayer::EngineProfiles)
+        .flat_map(move |(layer, snapshot)| {
+            snapshot
+                .profiles
+                .iter()
+                .filter(move |def| def.selector == selector && def.name == name)
+                .map(move |def| (layer, snapshot, def))
+        })
 }
 
 /// The values of a profile given by a call, each checked as a file reads it, within the group
@@ -1104,17 +1133,14 @@ pub(crate) fn profile_remove(
     }
     // From every file of the project that writes it: a writing left would be read as the
     // profile removed.
-    let mut files = Vec::new();
-    let holding =
-        profile_sources(registry).filter(|(layer, _)| *layer != FileLayer::EngineProfiles);
-    for (layer, snapshot) in holding {
-        if !snapshot
-            .profiles
-            .iter()
-            .any(|def| def.selector == selector && def.name == profile)
-        {
+    let mut files: Vec<FileWork> = Vec::new();
+    let mut last: Option<&SourceSnapshot> = None;
+    for (layer, snapshot, _) in project_writings(registry, selector, profile) {
+        // One change per file, whatever the count of its writings.
+        if last.is_some_and(|last| core::ptr::eq(last, snapshot)) {
             continue;
         }
+        last = Some(snapshot);
         let path = crate::commands::files::path_of(snapshot).ok_or_else(|| {
             crate::commands::observe::unknown_profile(&args.selector, &args.profile)
         })?;

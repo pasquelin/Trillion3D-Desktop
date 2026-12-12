@@ -159,6 +159,18 @@ pub(crate) fn file_path(snapshot: &SourceSnapshot) -> &str {
     snapshot.origin.as_ref().map_or("", |origin| &*origin.path)
 }
 
+/// Every file that writes profiles, with its layer: the project, then the files of profiles.
+pub(crate) fn profile_sources(
+    registry: &SettingsRegistry,
+) -> impl Iterator<Item = (FileLayer, &SourceSnapshot)> {
+    core::iter::once((FileLayer::Project, &registry.project)).chain(
+        registry
+            .profile_files
+            .iter()
+            .map(|(layer, snapshot)| (*layer, snapshot)),
+    )
+}
+
 impl SettingsRegistry {
     /// Compiles every profile of every file of the author; the notes say what was refused.
     pub(crate) fn compile_profiles(&mut self) -> Vec<Note> {

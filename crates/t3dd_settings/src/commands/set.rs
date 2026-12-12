@@ -30,6 +30,24 @@ pub static SETTING_COMMANDS: CommandSet = CommandSet {
     topics: TOPICS,
 };
 
+/// What a call does with the tables of a profile, for the lines of its dry run
+/// (`docs/design/reglages.md`, amendment 48).
+#[cfg(feature = "author-files")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ProfileTableUse<'a> {
+    /// `setting.profile.create`: a new table, in the file given, or the default file of
+    /// profiles; none for a profile that exists.
+    Create(Option<&'a str>),
+    /// `setting.profile.set`: the table the reader keeps, or, for a profile of the engine, a
+    /// new table in the project, in the file given or the default one; none for a profile
+    /// unknown.
+    Set(Option<&'a str>),
+    /// `setting.profile.clear`: the table the reader keeps.
+    Clear,
+    /// `setting.profile.remove`: every table of every file of the project that writes it.
+    Remove,
+}
+
 /// Answers a work on the files of the author prepared by `make`; a build without them refuses
 /// it before anything is made.
 macro_rules! author_work {
@@ -66,6 +84,8 @@ macro_rules! author_work {
 /// ```
 #[t3dd_command::command_set]
 pub mod commands {
+    #[cfg(feature = "author-files")]
+    use super::ProfileTableUse;
     use t3dd_command::{
         Applied, CommandError, ControlCtx, EditCtx, HandlerResult, JobCtx, JobStep, ObserveCtx,
         PersistCtx, Plan, Prepared,
@@ -1353,37 +1373,42 @@ pub mod commands {
         }) {
             admitted?;
         }
-        let mut plan = file_plan(summary)?;
-        table_line(
-            &mut plan,
-            ctx,
-            (&args.selector, &args.profile),
-            (Some(args.file.as_deref()), creates),
-        );
+        let plan = file_plan(summary)?;
+        #[cfg(feature = "author-files")]
+        let plan = {
+            let file = args.file.as_deref();
+            let used = if creates {
+                ProfileTableUse::Create(file)
+            } else {
+                ProfileTableUse::Set(file)
+            };
+            with_table_lines(plan, ctx, (&args.selector, &args.profile), used)
+        };
+        #[cfg(not(feature = "author-files"))]
+        let _ = creates;
         Ok(plan)
     }
 
-    /// Adds to `plan` the table of the profile a call goes to, read on the service the batch
-    /// lends at S2 (a dry run); nothing at the gate, where no service is lent
+    /// `plan`, with the tables of the profile a call goes to, read on the service the batch
+    /// lends at S2 (a dry run); nothing more at the gate, where no service is lent
     /// (`docs/design/reglages.md`, amendment 48).
-    fn table_line(
-        plan: &mut Plan,
+    #[cfg(feature = "author-files")]
+    fn with_table_lines(
+        mut plan: Plan,
         ctx: &ObserveCtx<'_>,
         (selector, profile): (&str, &str),
-        new_in: (Option<Option<&str>>, bool),
-    ) {
-        #[cfg(feature = "author-files")]
-        if let Ok(Some(line)) = ctx.with_module_state::<SettingsService, _>(|service| {
-            crate::commands::project::profile_table_line(
+        used: ProfileTableUse<'_>,
+    ) -> Plan {
+        if let Ok(lines) = ctx.with_module_state::<SettingsService, _>(|service| {
+            crate::commands::project::profile_table_lines(
                 service.registry(),
                 (selector, profile),
-                new_in,
+                used,
             )
         }) {
-            plan.changes.push(line);
+            plan.changes.extend(lines);
         }
-        #[cfg(not(feature = "author-files"))]
-        let _ = (plan, ctx, selector, profile, new_in);
+        plan
     }
 
     fn profile_create_prepare(
@@ -1468,16 +1493,19 @@ pub mod commands {
         args: &ProfileClearArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        let mut plan = file_plan(format!(
+        let plan = file_plan(format!(
             "clears the profile {} of {}",
             args.profile, args.selector
         ))?;
-        table_line(
-            &mut plan,
+        #[cfg(feature = "author-files")]
+        let plan = with_table_lines(
+            plan,
             ctx,
             (&args.selector, &args.profile),
-            (None, false),
+            ProfileTableUse::Clear,
         );
+        #[cfg(not(feature = "author-files"))]
+        let _ = ctx;
         Ok(plan)
     }
 
@@ -1515,16 +1543,19 @@ pub mod commands {
     /// The profile removed.
     #[plan]
     fn profile_remove_plan(args: &ProfileArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let mut plan = file_plan(format!(
+        let plan = file_plan(format!(
             "removes the profile {} of {}",
             args.profile, args.selector
         ))?;
-        table_line(
-            &mut plan,
+        #[cfg(feature = "author-files")]
+        let plan = with_table_lines(
+            plan,
             ctx,
             (&args.selector, &args.profile),
-            (None, false),
+            ProfileTableUse::Remove,
         );
+        #[cfg(not(feature = "author-files"))]
+        let _ = ctx;
         Ok(plan)
     }
 

@@ -281,22 +281,39 @@ fn a_profile_written_in_two_files_is_kept_where_the_edit_writes() -> Outcome {
     Ok(())
 }
 
-/// The dry run of `setting.profile.remove` names the table it removes, the one the reader
-/// keeps. Fault seen failing: a plan that names no table.
+/// The dry run of `setting.profile.remove` names every table it removes, the walk of the
+/// removal, in the order of `written_rank`, the kept one first. Faults seen failing: a plan
+/// that names no table (round 1); a plan that names the table kept alone (round 2).
 #[test]
 fn the_dry_run_of_a_profile_remove_names_its_table() -> Outcome {
+    let remove = r#"{"selector":"calls.tier","profile":"high"}"#;
     let mut host = Host::new(Start {
         project: Some(BOTH),
         ..Start::default()
     });
-    let plan = plan_changes(&host.run_dry(
-        "setting.profile.remove",
-        r#"{"selector":"calls.tier","profile":"high"}"#,
-    ));
-    assert!(
-        plan.iter()
-            .any(|line| line
-                == "project:settings/project.toml, line 6: the table of the profile high"),
+    let plan = plan_changes(&host.run_dry("setting.profile.remove", remove));
+    let tables: Vec<&String> = plan.iter().filter(|line| line.contains("table")).collect();
+    assert_eq!(
+        tables,
+        [
+            "project:settings/project.toml, line 6: the table of the profile high",
+            "project:settings/project.toml, line 9: the table of the profile high",
+        ],
+        "{plan:?}"
+    );
+    let mut host = Host::new(Start {
+        project: Some(PROJECT_LATE),
+        files: &[("settings/profiles/tier.toml", PROFILES_EARLY)],
+        ..Start::default()
+    });
+    let plan = plan_changes(&host.run_dry("setting.profile.remove", remove));
+    let tables: Vec<&String> = plan.iter().filter(|line| line.contains("table")).collect();
+    assert_eq!(
+        tables,
+        [
+            "project:settings/project.toml, line 9: the table of the profile high",
+            "project:settings/profiles/tier.toml, line 3: the table of the profile high",
+        ],
         "{plan:?}"
     );
     Ok(())
@@ -447,5 +464,27 @@ fn a_refused_profile_write_names_no_table() -> Outcome {
         !exists.iter().any(|line| line.contains("table")),
         "{exists:?}"
     );
+    Ok(())
+}
+
+/// An array of tables under the name of the group, before the table of the profile: the reader
+/// refuses it as a profile and keeps the table.
+const ARRAY_FIRST: &str = "format = \"t3dd.settings.v1\"\n\n[[profiles.calls_tier.high]]\n\"calls.quality\" = 6\n\n[profiles.\"calls.tier\".high]\n\"calls.quality\" = 2\n";
+
+/// An array of tables is no writing of a profile, for the edit as for the reader: the write goes
+/// to the table the reader keeps. Fault seen failing (review round 2): the array taken as the
+/// first writing, the write refused as written inline.
+#[test]
+fn an_array_of_tables_is_no_writing_of_a_profile() -> Outcome {
+    let mut host = chosen_high(ARRAY_FIRST);
+    assert_eq!(value(&mut host, "calls.quality")?, "2");
+    let set = host.run("setting.profile.set", SET_HIGH);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    assert_eq!(
+        project_text(&host)?,
+        ARRAY_FIRST.replace("= 2", "= 7"),
+        "the table kept, written"
+    );
+    assert_eq!(value(&mut host, "calls.quality")?, "7");
     Ok(())
 }

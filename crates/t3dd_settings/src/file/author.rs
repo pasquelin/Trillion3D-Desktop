@@ -893,6 +893,9 @@ fn profile_writings(
         .filter_map(|(key, item)| {
             let profiles = table_like(Node::of(item)?)?;
             let profile = Node::of(profiles.get(name.as_str())?)?;
+            // A table or an inline table, as the reader reads a profile; an array of tables
+            // is none.
+            table_like(profile)?;
             Some((profile_place(profiles, name.as_str(), profile).start, key))
         })
         .collect();
@@ -909,6 +912,9 @@ struct FoundProfile {
     path: [String; 3],
     /// The keys of every table of the text that holds it, the one kept first.
     held: Vec<String>,
+    /// Whether its path was checked for an inline table: once, by the first change that
+    /// writes in it.
+    checked: bool,
 }
 
 /// The tables of the profiles an edit names, found once for the whole edit on the text as read
@@ -957,12 +963,17 @@ impl ProfileTables {
                         name,
                         path: [String::from(PROFILES), key, String::from(name.as_str())],
                         held,
+                        checked: false,
                     });
                     found.len() - 1
                 }
             };
-            if writes && let Some(profile) = found.get(at) {
+            if writes
+                && let Some(profile) = found.get_mut(at)
+                && !profile.checked
+            {
                 refuse_inline(root, &profile.path)?;
+                profile.checked = true;
             }
         }
         Ok(Self { found })
@@ -973,8 +984,13 @@ impl ProfileTables {
         self.found
             .iter()
             .find(|profile| profile.selector == selector && profile.name == name)
-            .ok_or_else(|| SettingsFileError::Value {
-                name: Box::from(name.as_str()),
+            .ok_or_else(|| SettingsFileError::Refused {
+                code: codes::PROFILE_UNKNOWN,
+                message: format!(
+                    "the profile {} was not looked for in the file before its edit",
+                    name.as_str()
+                )
+                .into_boxed_str(),
             })
     }
 }
@@ -1385,13 +1401,14 @@ fn apply(
                 }
             }
             // The conflicts in the profile, and the one on the profile itself: kept when one
-            // side did not hold it as a table, or by an earlier merge; under each table that
-            // held it, or, when none did, under every name of its selector.
-            let keys: Vec<&str> = if held.is_empty() {
-                selector_names(index, *selector).collect()
-            } else {
-                held.iter().map(String::as_str).collect()
-            };
+            // side did not hold it as a table, or by an earlier merge; under every name of its
+            // selector, and under each table that held it.
+            let mut keys: Vec<&str> = selector_names(index, *selector).collect();
+            for key in held {
+                if !keys.contains(&key.as_str()) {
+                    keys.push(key);
+                }
+            }
             for key in keys {
                 settle_conflicts(document, &[PROFILES, key, name.as_str()].join("."), None);
                 settle_conflicts(document, &[PROFILES, key].join("."), Some(&[name.as_str()]));
