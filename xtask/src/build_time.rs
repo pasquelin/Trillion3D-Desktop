@@ -1696,17 +1696,19 @@ mod tests {
     const SLEEPER_SECONDS: u64 = 120;
 
     /// Fixed (structure): the longest a test waits for the build script stopped with its trial
-    /// to be gone: only the bound of a defect. Past the sleep of the script, so that a script
-    /// left running is seen either still running or awake, never missed.
+    /// to be gone: only the bound of a defect. Shorter than the sleep of the script, so that a
+    /// script the stop missed is seen still running, before it would end of itself.
     #[cfg(unix)]
     const SLEEPER_END_WAIT: std::time::Duration =
-        std::time::Duration::from_secs(SLEEPER_SECONDS + SLEEPER_SECONDS / 2);
+        std::time::Duration::from_secs(SLEEPER_SECONDS / 2);
 
     /// Fixed (structure): the first longest time of the trial of the test of the stop, in
-    /// seconds: enough, on a machine at rest, for the cold trial to build and start the build
-    /// script that sleeps.
+    /// seconds: four times what a cold build of the fixture takes to start the build script of
+    /// `base`, measured on the machine of measure on 2026-12-12 (five builds, 455 to 504 ms, at
+    /// a load near 80, so at most that at rest): the cold trial reaches the script at the first
+    /// run on a machine at rest; the run again with a doubled limit is for a loaded one.
     #[cfg(unix)]
-    const SLEEPER_FIRST_LIMIT_SECONDS: u64 = 1;
+    const SLEEPER_FIRST_LIMIT_SECONDS: u64 = 2;
 
     /// Fixed (structure): the longest time of the trial past which the test is not run again with
     /// a longer one: only the bound of a defect, far below the sleep of the build script.

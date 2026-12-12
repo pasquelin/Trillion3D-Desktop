@@ -156,7 +156,7 @@ pub fn process_exists(pid: &str) -> bool {
 /// that a test proves what it waits for without depending on how fast a loaded machine is, and
 /// `longest` is only the bound of a defect, set far above any wait a passing test makes.
 #[cfg(unix)]
-pub fn waits_for_end(pid: &str, longest: std::time::Duration) -> bool {
+fn waits_for_end(pid: &str, longest: std::time::Duration) -> bool {
     waits_until(longest, PROCESS_LOOK_EVERY, || !process_exists(pid))
 }
 
@@ -203,14 +203,16 @@ impl StopsWhenDropped {
     }
 
     /// Waits, at most `longest`, until the process it names is gone, then disarms: `Ok` once
-    /// gone, or when no number was written; the number still running otherwise, kept armed.
+    /// gone, or when no number was written, then kept armed: a number written later still names
+    /// a process the test started; the number still running otherwise, kept armed.
     pub fn waits_gone(&mut self, longest: std::time::Duration) -> std::result::Result<(), String> {
         match self.number() {
             Some(number) if !waits_for_end(&number, longest) => Err(number),
-            _ => {
+            Some(_) => {
                 self.disarm();
                 Ok(())
             }
+            None => Ok(()),
         }
     }
 
@@ -237,7 +239,9 @@ impl Drop for StopsWhenDropped {
 /// Runs `run` on a thread of its own, at most `longest`: past it, stops what `guard` names, the
 /// program that holds what `run` waits for, so that `run` ends, then fails the test. A defect
 /// that makes `run` wait for that program fails as soon as `longest` is past, not once the
-/// program ends.
+/// program ends. The bound holds only when what blocks `run` is the process of the guard:
+/// anything else that blocks it holds the test until it ends, since the thread is joined. A
+/// panic of `run` is the panic of the test.
 #[cfg(unix)]
 pub fn within<T: Send>(
     longest: std::time::Duration,
@@ -246,14 +250,19 @@ pub fn within<T: Send>(
 ) -> T {
     std::thread::scope(|scope| {
         let (done, ended) = std::sync::mpsc::channel();
-        scope.spawn(move || {
+        let running = scope.spawn(move || {
             let _sent = done.send(run());
         });
         match ended.recv_timeout(longest) {
             Ok(given) => given,
-            Err(error) => {
+            // The thread ended without its result: `run` panicked.
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match running.join() {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(()) => panic!("what the test runs ended without its result"),
+            },
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 guard.stop_now();
-                panic!("what the test runs did not end within {longest:?}: {error}");
+                panic!("what the test runs did not end within {longest:?}");
             }
         }
     })

@@ -281,12 +281,15 @@ impl<'c> StreamReader<'c> {
         // Raised before the write: whatever the thread reads after it may hold the mark, nothing
         // it read before does.
         self.written.store(true, Ordering::SeqCst);
+        // Read before the write, which waits while the pipe is full: the bound of the mark
+        // counts that wait too.
+        let at = Instant::now();
         let written = self
             .marker
             .take()
             .is_some_and(|(mut kept, mark)| kept.write_all(&mark).is_ok());
         self.reading = if written {
-            Reading::ToTheMark(Instant::now())
+            Reading::ToTheMark(at)
         } else {
             Reading::PastTheMark(Instant::now())
         };
@@ -828,15 +831,15 @@ mod tests {
     /// A stream whose first read waits until the reading raised the flag of the mark written,
     /// once it saw the command ended: the thread that reads it reads nothing before the end.
     #[cfg(unix)]
-    struct ReadAfterTheEnd {
-        stream: io::PipeReader,
+    struct ReadAfterTheEnd<R> {
+        stream: R,
         written: Arc<AtomicBool>,
         /// Whether the first read came after the mark was written; unset before it.
         after_the_end: Arc<std::sync::OnceLock<bool>>,
     }
 
     #[cfg(unix)]
-    impl Read for ReadAfterTheEnd {
+    impl<R: Read> Read for ReadAfterTheEnd<R> {
         fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
             self.after_the_end.get_or_init(|| {
                 crate::test_support::waits_until(DEFECT_WAIT, FLAG_LOOK_EVERY, || {
@@ -925,10 +928,10 @@ mod tests {
     /// A stream whose bytes 0 are left out: the mark never comes whole, as on a system that cut
     /// it among the writes of a program left running.
     #[cfg(unix)]
-    struct WithoutNul(io::PipeReader);
+    struct WithoutNul<R>(R);
 
     #[cfg(unix)]
-    impl Read for WithoutNul {
+    impl<R: Read> Read for WithoutNul<R> {
         fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
             loop {
                 let count = self.0.read(into)?;
@@ -947,8 +950,15 @@ mod tests {
         }
     }
 
-    /// A mark that does not come is waited for at most its bound: what the command wrote is
-    /// still given, the reading goes on past it as past the mark, and the result says it.
+    /// Fixed (structure): the bound of the mark in the test of a mark that does not come: a few
+    /// seconds, far below the bound of the run, so that the reading ends by it.
+    #[cfg(unix)]
+    const MISSED_MARK_WAIT: Duration = Duration::from_secs(2);
+
+    /// A mark that does not come is waited for at most its bound: the reading goes on past it as
+    /// past the mark, ends, and the result says it; what it gives was written, nothing invented.
+    /// What the command wrote is not promised once the mark is missed: the thread is held until
+    /// the mark is written, and what it reads after the bound is not waited for.
     #[cfg(unix)]
     #[test]
     fn a_mark_that_does_not_come_is_given_up_and_said() -> Result<()> {
@@ -959,14 +969,38 @@ mod tests {
         let end = EndOfReading {
             look_every: FLAG_LOOK_EVERY,
             after_end: Duration::ZERO,
-            mark_wait: FLAG_LOOK_EVERY,
+            mark_wait: MISSED_MARK_WAIT,
         };
         let ran = crate::test_support::within(DEFECT_WAIT, &mut guard, || {
-            run_reading_errors_through(&mut command, end, |stream, _| WithoutNul(stream), read_all)
+            run_reading_errors_through(
+                &mut command,
+                end,
+                |stream, written| {
+                    WithoutNul(ReadAfterTheEnd {
+                        stream,
+                        written: Arc::clone(written),
+                        after_the_end: Arc::new(std::sync::OnceLock::new()),
+                    })
+                },
+                read_all,
+            )
         })?;
         assert!(ran.status.success());
-        assert!(ran.read.starts_with("one\n"), "{}", ran.read);
         assert!(ran.mark_missed);
+        // Nothing invented: a start of what was written, the text then the mark without its
+        // bytes 0, its number in hexadecimal.
+        let mut written = "one\n".to_owned();
+        written.push_str(&String::from_utf8_lossy(&END_MARK_HEAD[1..]));
+        let given = ran.read.as_str();
+        let invented = if given.len() <= written.len() {
+            !written.starts_with(given)
+        } else {
+            !given.starts_with(&written)
+                || !given[written.len()..]
+                    .chars()
+                    .all(|digit| digit.is_ascii_hexdigit())
+        };
+        assert!(!invented, "{given:?}");
         Ok(())
     }
 

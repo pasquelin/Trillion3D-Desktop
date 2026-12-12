@@ -1163,6 +1163,11 @@ mod shell_tests {
     /// program fails at once past it, not once the program ends.
     const RUN_DEFECT_WAIT: Duration = Duration::from_secs(60);
 
+    /// Fixed (structure): the bound of the mark in the test of a program left running: a few
+    /// seconds, far below the bound of the run, so that a mark missed shows as a run that ends
+    /// with its warning, not as a run held to the bound.
+    const LEFT_RUNNING_MARK_WAIT: Duration = Duration::from_secs(5);
+
     /// A program the bench leaves running, which holds its error stream, does not hold the run:
     /// the end of the bench decides, and the run answers once it read for its delay after it.
     ///
@@ -1188,7 +1193,13 @@ mod shell_tests {
                 number.display()
             ),
         )?;
-        let asked = asked(&root, &MachineGiven::default(), true)?;
+        let asked = Asked {
+            end: EndOfReading {
+                mark_wait: LEFT_RUNNING_MARK_WAIT,
+                ..super::tests::END
+            },
+            ..asked(&root, &MachineGiven::default(), true)?
+        };
         let (ran, events) = within(RUN_DEFECT_WAIT, &mut left_running, || {
             run_with(&asked, &root, &tools, &cargo)
         });
