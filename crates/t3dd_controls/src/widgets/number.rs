@@ -104,7 +104,7 @@ impl NumberSpec {
 
     /// The width of a field of this number that holds its widest bound as the field writes it
     /// ([`format`]) and its unit, within its padding and the band of its axis (the frame
-    /// [`padded`] takes): never less than `least`. Measured once, with the line that shows it,
+    /// `padded` takes): never less than `least`. Measured once, with the line that shows it,
     /// never at an image.
     pub fn width_holding(&self, (text, look): (&Text, &Look), least: i64) -> i64 {
         let widest = [self.min, self.max]
@@ -353,6 +353,8 @@ impl NumberField {
                 self.press_at(point.0, mods.shift);
                 Intent::None
             }
+            // The pointer gone from every window: no point to drag to.
+            Event::Move(..) if event.is_pointer_gone() => Intent::None,
             Event::Move(point, _) => {
                 let Some(mut press) = self.press else {
                     return Intent::None;
@@ -503,6 +505,8 @@ impl NumberField {
                 self.press_at(point.0, mods.shift);
                 Intent::None
             }
+            // The pointer gone from every window: no point to drag to.
+            Event::Move(..) if event.is_pointer_gone() => Intent::None,
             Event::Move(point, mods) => {
                 let Some(mut press) = self.press else {
                     return Intent::None;

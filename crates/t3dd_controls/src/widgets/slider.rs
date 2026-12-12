@@ -29,7 +29,7 @@ pub struct SliderSpec {
 impl SliderSpec {
     /// A slider from `min` to `max`, landing on `step` counted from `min`, its value told on a
     /// step at the full precision of a double (the field of its number tells it at its decimals,
-    /// [`Self::of_number`]).
+    /// `SliderSpec::of_number`).
     pub const fn new(min: f64, max: f64, step: f64) -> Self {
         Self {
             min,
@@ -83,6 +83,9 @@ pub struct Slider {
     /// While the thumb is dragged, the value at the start of the drag: a drag let go where it
     /// began commits nothing.
     began: Option<f64>,
+    /// Where the thumb was taken, from its center, in pixels: the drag follows the pointer less
+    /// that offset (zero for the rail pressed away from the thumb).
+    grab: f32,
     /// Whether it cannot be played.
     pub disabled: bool,
 }
@@ -154,20 +157,32 @@ impl Slider {
                 }
                 ended(began, now)
             }
+            // The thumb pressed is taken where it is held, its offset kept: no jump, and a click on
+            // it puts down nothing; the rail pressed elsewhere sends the thumb there.
             Event::Down(point, _) if rect.contains(point) => {
                 self.began = Some(now);
+                let center = Self::center(look, rect, spec, now) as f32;
+                let half = look.slider_thumb as f32 * HALF;
+                if (point.0 - center).abs() <= half {
+                    self.grab = point.0 - center;
+                    return Some((now, false));
+                }
+                self.grab = 0.0;
                 Some((Self::value_at(look, rect, spec, (point.0, now)), false))
             }
             // The pointer gone (out of every window): no point to drag to; the drag keeps its
             // value until its release, its end or the focus lost.
             Event::Move(..) if event.is_pointer_gone() => None,
             Event::Move(point, _) if self.began.is_some() => {
-                let moved = Self::value_at(look, rect, spec, (point.0, now));
+                let moved = Self::value_at(look, rect, spec, (point.0 - self.grab, now));
                 (moved != now).then_some((moved, false))
             }
             Event::Up(point, _) => {
                 let began = self.began.take()?;
-                ended(began, Self::value_at(look, rect, spec, (point.0, now)))
+                ended(
+                    began,
+                    Self::value_at(look, rect, spec, (point.0 - self.grab, now)),
+                )
             }
             Event::FocusLost => ended(self.began.take()?, now),
             Event::Key(key @ (Key::Left | Key::Right | Key::Up | Key::Down), mods) => {
