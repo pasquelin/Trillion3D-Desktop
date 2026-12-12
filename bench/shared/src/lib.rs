@@ -134,7 +134,7 @@ pub use variant::{VariantOutput, variant_name};
 
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Component, Path, PathBuf};
@@ -2295,10 +2295,15 @@ fn unread_line(line: &str) -> String {
 }
 
 /// A process as the stop of a tree reads it: its number and when it started, and the number of
-/// its parent.
+/// its parent, as the reading checked it (`ppid`) and as the system wrote it (`raw_ppid`).
 struct Lineage {
     start: ProcessStart,
+    /// The parent, or the process's own number when the reading took the link for a stale one
+    /// (Windows: a listed parent created after its child).
     ppid: u32,
+    /// The parent the system wrote, never unlinked: the parent a link to a process no longer
+    /// listed, or listed under another start, is judged by.
+    raw_ppid: u32,
 }
 
 impl Lineage {
@@ -2311,7 +2316,7 @@ impl Lineage {
 
 /// A process seen at one reading: its number, and when it started. Two processes given the same
 /// number one after the other are two values: the second started later.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ProcessStart {
     /// The number of the process.
     pub pid: u32,
@@ -2324,7 +2329,8 @@ pub struct ProcessStart {
 pub struct EndedProcess {
     /// The process, as the reading that showed it gave it.
     pub start: ProcessStart,
-    /// An instant at or after its end: taken once its end was sent.
+    /// An instant at or after its end, on the clock of the listing: the time of the first
+    /// reading made once its end was sent ([`ProcessList::read_at`]).
     pub ended_by: u64,
 }
 
@@ -2335,6 +2341,8 @@ pub struct EndedProcess {
 /// another process in between is never signalled.
 pub struct ProcessList {
     members: Vec<Lineage>,
+    /// The time of the reading, on the clock of its starts, when the listing gives it (Windows).
+    read_at: Option<u64>,
 }
 
 impl ProcessList {
@@ -2350,13 +2358,16 @@ impl ProcessList {
     /// The processes now, as this system lists them.
     #[cfg(target_os = "linux")]
     fn read_here() -> Result<Self, String> {
-        proc_lineage(Path::new(PROC_FOLDER)).map(|members| Self { members })
+        proc_lineage(Path::new(PROC_FOLDER)).map(|members| Self {
+            members,
+            read_at: None,
+        })
     }
 
     /// The processes now, as this system lists them.
     #[cfg(windows)]
     fn read_here() -> Result<Self, String> {
-        windows_lineage(&output_through_file(
+        windows_list(&output_through_file(
             "powershell",
             Command::new("powershell").args([
                 "-NoProfile",
@@ -2365,7 +2376,6 @@ impl ProcessList {
                 WINDOWS_LISTING,
             ]),
         )?)
-        .map(|members| Self { members })
     }
 
     /// The processes now, as this system lists them.
@@ -2407,10 +2417,14 @@ impl ProcessList {
                 Ok(Lineage {
                     start: ProcessStart { pid, started },
                     ppid,
+                    raw_ppid: ppid,
                 })
             })
             .collect::<Result<_, _>>()
-            .map(|members| Self { members })
+            .map(|members| Self {
+                members,
+                read_at: None,
+            })
     }
 
     /// The process `root` and every process it started, at any depth, each with its start: what
@@ -2424,57 +2438,145 @@ impl ProcessList {
             .collect()
     }
 
+    /// The time of this reading, on the clock of its starts, when the listing gives it (Windows).
+    pub fn read_at(&self) -> Option<u64> {
+        self.read_at
+    }
+
+    /// The process this reading lists under the number `pid`, with its start.
+    pub fn start_of(&self, pid: u32) -> Option<ProcessStart> {
+        self.members
+            .iter()
+            .find(|p| p.start.pid == pid)
+            .map(|p| p.start.clone())
+    }
+
     /// The processes descending, at any depth, from the process `held` or from one of `ended`,
     /// each with its start, `held` and `ended` left out: what is left of a tree once its
-    /// processes `ended` were ended, on Windows, whose starts are times of creation, numbers.
-    /// `held` is a process whose number no other process can take (one the caller holds open):
-    /// a child of it is of the tree. A child of a process of `ended` is of the tree only when it
-    /// was created after it, and, unless this reading still lists that process with its start,
-    /// no later than its `ended_by`: a process given the number of a parent once that parent
-    /// ended was created after it ended, and so were its children. A child of a descendant found
-    /// in this reading is of the tree, the link of two listed processes being checked by the
-    /// reading itself. A start that is not a number links nothing.
-    pub fn descendants_of(&self, held: u32, ended: &[EndedProcess]) -> BTreeSet<ProcessStart> {
-        let created = |start: &ProcessStart| start.started.parse::<u64>().ok();
-        let child_of_ended = |child: &ProcessStart, parent: u32| {
-            ended.iter().any(|gone| {
-                let still_listed = self.members.iter().any(|now| now.start == gone.start);
-                gone.start.pid == parent
-                    && match (created(&gone.start), created(child)) {
-                        (Some(parent_at), Some(child_at)) => {
-                            parent_at < child_at && (still_listed || child_at <= gone.ended_by)
-                        }
-                        _ => false,
-                    }
-            })
-        };
-        let mut found: BTreeSet<u32> = BTreeSet::new();
-        loop {
-            let before = found.len();
-            for process in &self.members {
-                let pid = process.start.pid;
-                if pid == held
-                    || pid == process.ppid
-                    || found.contains(&pid)
-                    || ended.iter().any(|gone| gone.start == process.start)
+    /// processes `ended` were ended, on Windows, whose starts are times of creation, numbers. A
+    /// start that is not a number links nothing.
+    ///
+    /// - A child of `held`, a process whose number no other process can take (one the caller
+    ///   holds open), is of the tree when created after `held_start`, when given.
+    /// - A child of a process of `ended`, by the parent the system wrote, is of the tree when
+    ///   created after it and, unless this reading still lists it with its start, no later than
+    ///   its `ended_by`; and, when this reading lists its number with another start, before that
+    ///   start: a process given the number of a parent once that parent ended was created after
+    ///   it ended, and so were its children.
+    /// - A child of a descendant found in this reading is of the tree when the reading kept the
+    ///   link (`ppid`) and it was created after it.
+    ///
+    /// One pass over the reading builds a table of the children of each parent, and the tree is
+    /// walked breadth first from `held` and `ended`: each process is looked at once.
+    pub fn descendants_of(
+        &self,
+        held: u32,
+        held_start: Option<&ProcessStart>,
+        ended: &[EndedProcess],
+    ) -> BTreeSet<ProcessStart> {
+        /// What a parent of the walk is, and what its children must meet.
+        enum Parent {
+            Held {
+                created: Option<u64>,
+            },
+            Ended {
+                created: u64,
+                ended_by: u64,
+                listed: Option<u64>,
+                still: bool,
+            },
+            Found {
+                index: usize,
+                created: u64,
+            },
+        }
+        let created: Vec<Option<u64>> = self
+            .members
+            .iter()
+            .map(|p| p.start.started.parse::<u64>().ok())
+            .collect();
+        let mut children: HashMap<u32, Vec<usize>> = HashMap::new();
+        let mut listed: HashMap<u32, usize> = HashMap::new();
+        for (index, process) in self.members.iter().enumerate() {
+            listed.insert(process.start.pid, index);
+            if process.raw_ppid != process.start.pid {
+                children.entry(process.raw_ppid).or_default().push(index);
+            }
+        }
+        let ended_starts: HashSet<&ProcessStart> = ended.iter().map(|gone| &gone.start).collect();
+        let parse = |start: &ProcessStart| start.started.parse::<u64>().ok();
+        let mut walk: VecDeque<(u32, Parent)> = VecDeque::new();
+        walk.push_back((
+            held,
+            Parent::Held {
+                created: held_start.and_then(parse),
+            },
+        ));
+        for gone in ended {
+            let Some(parent_at) = parse(&gone.start) else {
+                continue;
+            };
+            let now = listed
+                .get(&gone.start.pid)
+                .map(|&index| &self.members[index]);
+            walk.push_back((
+                gone.start.pid,
+                Parent::Ended {
+                    created: parent_at,
+                    ended_by: gone.ended_by,
+                    still: now.is_some_and(|p| p.start == gone.start),
+                    listed: now
+                        .filter(|p| p.start != gone.start)
+                        .and_then(|p| parse(&p.start)),
+                },
+            ));
+        }
+        let mut found = vec![false; self.members.len()];
+        while let Some((pid, parent)) = walk.pop_front() {
+            for &index in children.get(&pid).map(Vec::as_slice).unwrap_or_default() {
+                let process = &self.members[index];
+                if found[index]
+                    || process.start.pid == held
+                    || ended_starts.contains(&process.start)
                 {
                     continue;
                 }
-                if process.ppid == held
-                    || found.contains(&process.ppid)
-                    || child_of_ended(&process.start, process.ppid)
-                {
-                    found.insert(pid);
+                let Some(child_at) = created[index] else {
+                    continue;
+                };
+                let of_the_tree = match parent {
+                    Parent::Held { created } => created.is_none_or(|at| at < child_at),
+                    Parent::Ended {
+                        created,
+                        ended_by,
+                        listed,
+                        still,
+                    } => {
+                        created < child_at
+                            && (still || child_at <= ended_by)
+                            && listed.is_none_or(|other| child_at < other)
+                    }
+                    Parent::Found { index: at, created } => {
+                        self.members[at].start.pid == process.ppid && created < child_at
+                    }
+                };
+                if of_the_tree {
+                    found[index] = true;
+                    walk.push_back((
+                        process.start.pid,
+                        Parent::Found {
+                            index,
+                            created: child_at,
+                        },
+                    ));
                 }
-            }
-            if found.len() == before {
-                break;
             }
         }
         self.members
             .iter()
-            .filter(|p| found.contains(&p.start.pid))
-            .map(|p| p.start.clone())
+            .zip(found)
+            .filter(|(_, found)| *found)
+            .map(|(p, _)| p.start.clone())
             .collect()
     }
 
@@ -2589,6 +2691,7 @@ fn stat_lineage(line: &[u8]) -> Result<Lineage, String> {
             started: started.to_owned(),
         },
         ppid,
+        raw_ppid: ppid,
     })
 }
 
@@ -2618,12 +2721,15 @@ fn descendants(listing: &[Lineage], parents: BTreeSet<u32>) -> BTreeSet<u32> {
     }
 }
 
-/// Fixed (format): what PowerShell runs to list the processes on Windows: on each line the
-/// number, the number of the parent, and the time of creation in units of 100 ns since 1601, in
-/// UTC (`ToFileTimeUtc`), exact and written the same way by two readings; 0 for a process the
-/// system gives no creation time (the idle process).
+/// Fixed (format): what PowerShell runs to list the processes on Windows: first the time of the
+/// reading, then on each line the number, the number of the parent, and the time of creation,
+/// all in units of 100 ns since 1601, in UTC (`ToFileTimeUtc`), on the one clock of the system,
+/// exact and written the same way by two readings; 0 for a process the system gives no creation
+/// time (the idle process). The time of the reading is taken before the list: it is at or after
+/// the end of every process ended before the reading began.
 #[cfg(windows)]
-const WINDOWS_LISTING: &str = "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2}' -f \
+const WINDOWS_LISTING: &str = "[DateTime]::UtcNow.ToFileTimeUtc(); \
+     Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2}' -f \
      $_.ProcessId, $_.ParentProcessId, $(if ($_.CreationDate) { \
      $_.CreationDate.ToFileTimeUtc() } else { 0 }) }";
 
@@ -2632,27 +2738,32 @@ const WINDOWS_LISTING: &str = "Get-CimInstance Win32_Process | ForEach-Object { 
 #[cfg(any(windows, test, all(feature = "test-support", debug_assertions)))]
 const BYTE_ORDER_MARK: char = '\u{feff}';
 
-/// The processes of `listing`, the text of `WINDOWS_LISTING`. Windows gives no other parent to
+/// The processes of `listing`, the text of `WINDOWS_LISTING`, and the time of the reading, its
+/// first line. Windows gives no other parent to
 /// a process whose parent ended: the number of the parent stays, and may name a later process
 /// given that number. A parent created after its child is such a stranger, and the child is then
 /// read as having no parent (the rule the documentation of `Win32_Process` gives for
 /// `ParentProcessId`): the rule that confirms a link on Windows, applied only when both times are
 /// known (0 is a time the system did not give).
 #[cfg(any(windows, test, all(feature = "test-support", debug_assertions)))]
-fn windows_lineage(listing: &str) -> Result<Vec<Lineage>, String> {
+fn windows_list(listing: &str) -> Result<ProcessList, String> {
     // PowerShell may open its output with a mark of the order of the bytes.
-    let read: Vec<(u32, u32, u64)> =
-        filled_lines(listing.strip_prefix(BYTE_ORDER_MARK).unwrap_or(listing))
-            .map(|line| {
-                let (pid, ppid, mut rest) = numbered(line)?;
-                match (rest.next().map(str::parse::<u64>), rest.next()) {
-                    (Some(Ok(created)), None) => Ok((pid, ppid, created)),
-                    _ => Err(unread_line(line)),
-                }
-            })
-            .collect::<Result<_, _>>()?;
+    let mut lines = filled_lines(listing.strip_prefix(BYTE_ORDER_MARK).unwrap_or(listing));
+    let read_at = lines
+        .next()
+        .map(|line| line.trim().parse::<u64>().map_err(|_| unread_line(line)))
+        .transpose()?;
+    let read: Vec<(u32, u32, u64)> = lines
+        .map(|line| {
+            let (pid, ppid, mut rest) = numbered(line)?;
+            match (rest.next().map(str::parse::<u64>), rest.next()) {
+                (Some(Ok(created)), None) => Ok((pid, ppid, created)),
+                _ => Err(unread_line(line)),
+            }
+        })
+        .collect::<Result<_, _>>()?;
     let created: HashMap<u32, u64> = read.iter().map(|&(pid, _, at)| (pid, at)).collect();
-    Ok(read
+    let members = read
         .iter()
         .map(|&(pid, ppid, at)| Lineage {
             start: ProcessStart {
@@ -2665,8 +2776,10 @@ fn windows_lineage(listing: &str) -> Result<Vec<Lineage>, String> {
                 Some(&parent_at) if at != 0 && parent_at != 0 && parent_at > at => pid,
                 _ => ppid,
             },
+            raw_ppid: ppid,
         })
-        .collect())
+        .collect();
+    Ok(ProcessList { members, read_at })
 }
 
 /// This process and the ones that launched it: a launcher that waits for the bench (a shell, a
@@ -5290,6 +5403,7 @@ mod tests {
                 started: String::new(),
             },
             ppid,
+            raw_ppid: ppid,
         };
         // Listed in no order of parents: a grandchild before its parent.
         let listing = [
@@ -5379,31 +5493,44 @@ mod tests {
         assert_eq!(kept.iter().map(|p| p.pid).collect::<Vec<_>>(), [10]);
     }
 
+    /// The members of the Windows listing `listing` ([`windows_list`]), none when it does not
+    /// read, its reading said by the test.
+    fn windows_members(listing: &str) -> Vec<Lineage> {
+        let read = windows_list(listing);
+        assert!(read.is_ok(), "{:?}", read.as_ref().err());
+        read.map(|list| list.members).unwrap_or_default()
+    }
+
     #[test]
     fn a_parent_created_after_its_child_is_not_its_parent_on_windows() {
         // 20 ended, and its number went to a later process: its child 30 keeps the number 20 as
-        // its parent. 40 is a true child of 10.
-        let read = windows_lineage("10 4 100\r\n20 4 300\r\n30 20 200\r\n40 10 150\r\n");
-        assert!(read.is_ok(), "{:?}", read.as_ref().err());
-        let read = read.unwrap_or_default();
+        // its parent, which the system still writes. 40 is a true child of 10.
+        let read = windows_members("900\r\n10 4 100\r\n20 4 300\r\n30 20 200\r\n40 10 150\r\n");
         assert_eq!(tree_below(&read, 20), BTreeSet::from([20]));
         assert_eq!(tree_below(&read, 10), BTreeSet::from([10, 40]));
         assert_eq!(
             read.iter()
-                .map(|p| p.start.started.as_str())
+                .map(|p| (p.start.started.as_str(), p.raw_ppid))
                 .collect::<Vec<_>>(),
-            ["100", "300", "200", "150"]
+            [("100", 4), ("300", 4), ("200", 20), ("150", 10)]
         );
-        assert!(windows_lineage("10 4").is_err());
-        assert!(windows_lineage("10 4 100 extra").is_err());
+        assert!(windows_list("900\n10 4").is_err());
+        assert!(windows_list("900\n10 4 100 extra").is_err());
+        assert!(windows_list("not a time\n10 4 100").is_err());
+        assert_eq!(
+            windows_list("900\n10 4 100").map(|list| list.read_at),
+            Ok(Some(900))
+        );
     }
 
     #[test]
-    fn a_mark_of_the_order_of_the_bytes_does_not_hide_the_first_process_on_windows() {
-        let read = windows_lineage("\u{feff}10 4 100\r\n40 10 150\r\n");
+    fn a_mark_of_the_order_of_the_bytes_does_not_hide_the_time_of_the_reading_on_windows() {
+        let read = windows_list("\u{feff}900\r\n10 4 100\r\n40 10 150\r\n");
         assert!(read.is_ok(), "{:?}", read.as_ref().err());
+        let read = read.ok();
+        assert_eq!(read.as_ref().and_then(ProcessList::read_at), Some(900));
         assert_eq!(
-            tree_below(&read.unwrap_or_default(), 10),
+            tree_below(&read.map(|list| list.members).unwrap_or_default(), 10),
             BTreeSet::from([10, 40])
         );
     }
@@ -5412,9 +5539,7 @@ mod tests {
     fn a_time_of_creation_not_given_never_unlinks_a_parent_on_windows() {
         // 4 has no time (0): its child 10 keeps it. 20 has no time: its parent 10 keeps it, even
         // created later than the 0 it reads.
-        let read = windows_lineage("4 0 0\n10 4 100\n20 10 0\n");
-        assert!(read.is_ok(), "{:?}", read.as_ref().err());
-        let read = read.unwrap_or_default();
+        let read = windows_members("900\n4 0 0\n10 4 100\n20 10 0\n");
         assert_eq!(tree_below(&read, 4), BTreeSet::from([4, 10, 20]));
     }
 

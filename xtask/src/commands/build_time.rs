@@ -274,6 +274,7 @@ impl MeasureArgs {
             stop_reads: settings.stop_tries()?,
             stop_read_pause: settings.stop_read_pause(),
             stop_rounds: settings.stop_round_count()?,
+            frozen_poll: settings.frozen_poll()?,
         })
     }
 }

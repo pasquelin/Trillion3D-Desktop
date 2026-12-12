@@ -272,6 +272,9 @@ pub struct Options {
     pub stop_read_pause: Duration,
     /// How many rounds that stop makes at most on Windows (`dev.build_time.stop_rounds`).
     pub stop_rounds: NonZeroU32,
+    /// The pause between two looks at a timed build answered for as frozen
+    /// (`dev.build_time.frozen_poll_ms`).
+    pub frozen_poll: Duration,
 }
 
 /// The arguments of `dev.build_time.measure` that ask for the measure `options` describe, every

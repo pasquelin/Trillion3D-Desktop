@@ -191,6 +191,13 @@ impl BuildTimeSettings {
         NonZeroU32::new(self.stop_rounds).ok_or_else(|| out_of_bounds(Self::STOP_ROUNDS))
     }
 
+    /// The pause between two looks at a timed build answered for as frozen, never none.
+    pub fn frozen_poll(&self) -> crate::error::Result<Duration> {
+        NonZeroU32::new(self.frozen_poll_ms)
+            .map(|ms| Duration::from_millis(u64::from(ms.get())))
+            .ok_or_else(|| out_of_bounds(Self::FROZEN_POLL_MS))
+    }
+
     /// The pause between two tries of a reading of the processes by the stop of a timed build.
     pub fn stop_read_pause(&self) -> Duration {
         Duration::from_millis(u64::from(self.stop_read_pause_ms))
@@ -295,6 +302,17 @@ pub struct BuildTimeSettings {
               origin = "reasoning: a build starts at most four generations of processes below Cargo (a build script or the compiler, the driver of the linker, the linker); a round ends at least the generation started since the reading before, so four rounds end the deepest tree, and a fifth sees nothing new",
               sources = "project", writer = author)]
     pub stop_rounds: u32,
+
+    /// The pause, in milliseconds, between two looks at a timed build the system answers for as
+    /// frozen rather than ended, while the tool waits for its end without taking it back (macOS
+    /// answers so for a build the stop of a build past its limit froze): how late the end of that
+    /// build is seen. Never 0, which would look without a pause. Read by the tool alone, never by
+    /// a bench nor a series.
+    #[reflect(range(FROZEN_POLL_LEAST..=u32::MAX), unit = "ms")]
+    #[setting(default = 50, machine = none,
+              origin = "reasoning: the wait of CPython for a child with a time limit (subprocess, Popen._wait) looks at it with a pause that doubles from half a millisecond up to 50 ms; 50 ms is a look that costs nothing, and a delay nobody sees beside a stop that already passed its limit",
+              sources = "project", writer = author)]
+    pub frozen_poll_ms: u32,
 }
 
 /// The rule of the load the other programs may take while a bench or a series runs: one core
@@ -680,6 +698,10 @@ pub const END_LOOK_LEAST: u32 = 1;
 /// Setting bound (dev.bench.end_mark_wait_ms): the least wait for the mark of the end of a
 /// bench, a millisecond: a wait of nothing would give the mark up before it is read.
 pub const END_MARK_WAIT_LEAST: u32 = 1;
+
+/// Setting bound (dev.build_time.frozen_poll_ms): the shortest pause between two looks at a
+/// frozen build, a millisecond: a pause of nothing would look without a pause.
+pub const FROZEN_POLL_LEAST: u32 = 1;
 
 /// Setting bound (dev.build_time.stop_rounds): the fewest rounds of the stop of a timed build on
 /// Windows, one: no round would end nothing, the build included.
@@ -1076,6 +1098,7 @@ mod tests {
             log_read_chunk_bytes: 0,
             stop_reads: 0,
             stop_rounds: 0,
+            frozen_poll_ms: 0,
             ..super::BuildTimeSettings::default()
         };
         for refused in [
@@ -1086,6 +1109,7 @@ mod tests {
                 .stop_round_count()
                 .err()
                 .map(|error| error.to_string()),
+            settings.frozen_poll().err().map(|error| error.to_string()),
         ] {
             assert!(
                 refused
@@ -1100,6 +1124,7 @@ mod tests {
                 && defaults.log_chunk().is_ok()
                 && defaults.stop_tries().is_ok()
                 && defaults.stop_round_count().is_ok()
+                && defaults.frozen_poll().is_ok()
         );
     }
 
@@ -1164,9 +1189,10 @@ mod tests {
                 build_time.trial_timeout_seconds,
                 build_time.stop_reads,
                 build_time.stop_read_pause_ms,
-                build_time.stop_rounds
+                build_time.stop_rounds,
+                build_time.frozen_poll_ms
             ),
-            (5, 20, 8_192, 0, 3, 1_000, 5)
+            (5, 20, 8_192, 0, 3, 1_000, 5, 50)
         );
         let graph: CrateGraphSettings = resolved.set();
         assert_eq!(
