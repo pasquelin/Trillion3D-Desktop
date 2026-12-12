@@ -723,8 +723,8 @@ mod tests {
 
     /// What the check finds in one file of source `text`.
     fn exposed_in(text: &str) -> Result<Vec<(String, String)>> {
-        let directory = TemporaryDirectory::create("math-api")?;
-        directory.write("lib.rs", text)?;
+        let directory = TemporaryDirectory::create("math-api");
+        directory.write("lib.rs", text);
         Ok(check(directory.path())?
             .exposed
             .into_iter()
@@ -736,7 +736,7 @@ mod tests {
     /// method, not of its implementation.
     #[test]
     fn a_refused_signature_says_its_line() -> Result<()> {
-        let directory = TemporaryDirectory::create("math-api-lines")?;
+        let directory = TemporaryDirectory::create("math-api-lines");
         directory.write(
             "lib.rs",
             "pub struct Mine;\n\n\
@@ -744,7 +744,7 @@ mod tests {
              impl Mine {\n\
              \x20   pub fn two(&self) -> wide::f32x4 { wide::f32x4::ZERO }\n\
              }\n",
-        )?;
+        );
         let lines: Vec<(String, u32)> = check(directory.path())?
             .exposed
             .into_iter()
@@ -758,12 +758,12 @@ mod tests {
     /// that implementation out: each file is read once (fifth review of LT4, T1).
     #[test]
     fn a_private_trait_read_after_its_implementation_leaves_it_out() -> Result<()> {
-        let directory = TemporaryDirectory::create("math-api-order")?;
+        let directory = TemporaryDirectory::create("math-api-order");
         directory.write(
             "a.rs",
             "pub struct Mine;\nimpl Inner for Mine { type Raw = glam::Vec3; }\n",
-        )?;
-        directory.write("b.rs", "trait Inner { type Raw; }\n")?;
+        );
+        directory.write("b.rs", "trait Inner { type Raw; }\n");
         let report = check(directory.path())?;
         assert_eq!(report.files, 2);
         assert_eq!(report.exposed, Vec::<Exposed>::new());
@@ -774,7 +774,7 @@ mod tests {
     /// line of documentation (review of LT4, zone D, F1).
     #[test]
     fn a_documented_signature_says_the_line_of_its_keyword() -> Result<()> {
-        let directory = TemporaryDirectory::create("math-api-documented")?;
+        let directory = TemporaryDirectory::create("math-api-documented");
         directory.write(
             "lib.rs",
             "/// A struct.\n\
@@ -796,7 +796,7 @@ mod tests {
              }\n\
              /// Five.\n\
              pub struct Five(pub glam::Vec4);\n",
-        )?;
+        );
         let lines: Vec<(String, u32)> = check(directory.path())?
             .exposed
             .into_iter()

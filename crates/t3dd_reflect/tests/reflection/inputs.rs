@@ -49,7 +49,7 @@ fn read_toml_events<'a>(
     text: &str,
     target: &'a mut dyn Reflect,
     unknown: UnknownFields<'a>,
-) -> Result<Vec<ReadError>, Box<dyn std::error::Error>> {
+) -> Outcome<Vec<ReadError>> {
     let source = Source::new(text);
     let tokens = source.lex().into_vec();
     let mut events: Vec<Event> = Vec::new();
@@ -98,10 +98,7 @@ fn read_toml_events<'a>(
 }
 
 /// Closes the document read and ends the reading: every refusal of the reader.
-fn finish(
-    mut reader: ReflectReader<'_>,
-    mut errors: Vec<ReadError>,
-) -> Result<Vec<ReadError>, Box<dyn std::error::Error>> {
+fn finish(mut reader: ReflectReader<'_>, mut errors: Vec<ReadError>) -> Outcome<Vec<ReadError>> {
     feed(&mut reader, E::TableEnd, TextSpan::NONE, &mut errors);
     if let Err(error) = reader.finish() {
         errors.push(error);
@@ -162,7 +159,7 @@ fn read_toml_tree<'a>(
     text: &str,
     target: &'a mut dyn Reflect,
     unknown: UnknownFields<'a>,
-) -> Result<Vec<ReadError>, Box<dyn std::error::Error>> {
+) -> Outcome<Vec<ReadError>> {
     let document = toml_edit::Document::parse(text)?;
     let mut reader = ReflectReader::new(target, unknown, NameRule::Intern);
     let mut errors = Vec::new();

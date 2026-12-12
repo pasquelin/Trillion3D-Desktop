@@ -237,13 +237,17 @@ fn wake_before_wait_returns_at_once() {
             Box::new(helper),
         ];
         for mut waiter in waiters {
-            let far = clock.now().saturating_add(NanoDuration(30_000 * MS));
+            let far_in = NanoDuration(30_000 * MS);
+            let far = clock.now().saturating_add(far_in);
             waiter.wake_handle().wake();
             let started = Instant::now();
             assert_eq!(waiter.wait_until(None), WakeCause::Woken);
             waiter.wake_handle().wake();
             assert_eq!(waiter.wait_until(Some(far)), WakeCause::Woken);
-            assert!(started.elapsed() < Duration::from_secs(10));
+            assert!(
+                started.elapsed() < Duration::from_nanos(far_in.0),
+                "woken before the deadline"
+            );
             assert_eq!(waiter.precision().samples, 0, "no wake at a deadline");
         }
     });

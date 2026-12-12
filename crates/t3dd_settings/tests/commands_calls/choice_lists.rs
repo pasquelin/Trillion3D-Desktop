@@ -5,11 +5,12 @@
 //! its long list.
 
 use serde_json::json;
+use t3dd_base::test_support::Outcome;
 use t3dd_command::{Envelope, Status, StoragePath, StorageRoot};
 use t3dd_settings::codes;
 use t3dd_settings::commands::forms::{ExportResult, GetResult, ImportResult};
 
-use crate::host::{Host, Outcome, Start};
+use crate::host::{Host, Start};
 
 /// The list of choices.
 const CHOICES: &str = "pick.choices";
@@ -344,7 +345,7 @@ fn load_player_notes(host: &mut Host, count: usize) -> Outcome {
 
 /// How many notes `name` holds now.
 #[cfg(feature = "author-files")]
-fn count_of(host: &mut Host, name: &str) -> Result<usize, Box<dyn std::error::Error>> {
+fn count_of(host: &mut Host, name: &str) -> Outcome<usize> {
     Ok(crate::host::value(host, name)?.matches("\"n\"").count())
 }
 

@@ -1088,7 +1088,7 @@ mod tests {
     use crate::test_support::TemporaryDirectory;
 
     /// The root of a repository with no project file.
-    fn bare() -> crate::error::Result<TemporaryDirectory> {
+    fn bare() -> TemporaryDirectory {
         TemporaryDirectory::create("settings")
     }
 
@@ -1141,7 +1141,7 @@ mod tests {
 
     #[test]
     fn the_defaults_are_the_declared_ones() -> crate::error::Result<()> {
-        let root = bare()?;
+        let root = bare();
         let resolved = resolve(root.path(), &Session::new()).map_err(failed)?;
         let hardcoded: HardcodedSettings = resolved.set();
         assert_eq!(
@@ -1213,11 +1213,11 @@ mod tests {
 
     #[test]
     fn the_project_then_the_session_give_their_values() -> crate::error::Result<()> {
-        let root = bare()?;
+        let root = bare();
         root.write(
             PROJECT_FILE,
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.hardcoded.allowed_literals\" = [0, 1, 2]\n\"dev.check.shell\" = \"bash\"\n\"dev.bench.load_limit_percent\" = 300\n",
-        )?;
+        );
         let resolved = resolve(root.path(), &Session::new()).map_err(failed)?;
         let hardcoded: HardcodedSettings = resolved.set();
         assert_eq!(
@@ -1239,7 +1239,7 @@ mod tests {
 
     #[test]
     fn a_refused_value_is_said() -> crate::error::Result<()> {
-        let root = bare()?;
+        let root = bare();
         // Out of its bounds, from the session: invalid arguments, the setting named.
         let mut session = Session::new();
         session.give(BenchSettings::THERMAL_PRESSURE_LIMIT, Some(9_u32));
@@ -1263,7 +1263,7 @@ mod tests {
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.conformity.header_stem_chars\" = 4\n",
             "this is not toml",
         ] {
-            root.write(PROJECT_FILE, text)?;
+            root.write(PROJECT_FILE, text);
             let refused = resolve(root.path(), &Session::new()).err();
             assert!(
                 refused
@@ -1302,7 +1302,7 @@ mod tests {
     #[test]
     fn the_table_of_the_manual_says_what_the_declarations_give() -> crate::error::Result<()> {
         use bench_runner::serde_json::{self, Value};
-        let root = bare()?;
+        let root = bare();
         let resolved = resolve(root.path(), &Session::new()).map_err(failed)?;
         let catalog = t3dd_settings::commands::SettingsCatalog::freeze(resolved.registry());
         let schema: Value =
@@ -1402,7 +1402,7 @@ mod tests {
     #[test]
     fn the_bounds_of_the_counts_of_the_machine_side_are_those_of_the_benches()
     -> crate::error::Result<()> {
-        let root = bare()?;
+        let root = bare();
         let greatest = u64::from(u32::MAX);
         for (setting, key, least, most) in [
             (
@@ -1466,7 +1466,7 @@ mod tests {
                 root.write(
                     PROJECT_FILE,
                     &format!("format = \"t3dd.settings.v1\"\n\n[values]\n\"{name}\" = {value}\n"),
-                )?;
+                );
                 let tool_takes = resolve(root.path(), &Session::new()).is_ok();
                 assert_eq!(tool_takes, bench_takes, "{} = {value}", setting.variable);
                 assert_eq!(
@@ -1485,7 +1485,7 @@ mod tests {
     /// synthetic machine.
     #[test]
     fn every_setting_of_the_tooling_is_covered() -> crate::error::Result<()> {
-        let root = bare()?;
+        let root = bare();
         let resolved = resolve(root.path(), &Session::new()).map_err(failed)?;
         let registry = resolved.registry();
         let index = registry.decl_index();

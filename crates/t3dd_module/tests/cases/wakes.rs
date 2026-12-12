@@ -3,9 +3,10 @@
 //! still prepares, run no lot. (A switch undone by the shortcut: `generations.rs`.)
 
 use super::common::{
-    Latch, Latched, Log, Outcome, TRACK, Witness, ask, behind, closed, commands, launch_in_force,
+    Latch, Latched, Log, TRACK, Witness, ask, behind, closed, commands, launch_in_force,
     launch_target, prepared_host, present, scheduler, serve_only, until, witness, world,
 };
+use t3dd_base::test_support::Outcome;
 use t3dd_module::{ModuleHost, ModuleState, PresentModule, ServeReport, ServiceContext};
 
 /// A lot of service of the main track, as the conductor runs it: only when the board says node

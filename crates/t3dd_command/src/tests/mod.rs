@@ -33,6 +33,7 @@ use t3dd_base::{
 };
 use t3dd_reflect::{Reflect, Reflected, value_as, value_as_mut};
 
+use crate::MAIN_TRACK;
 use crate::boundary::{BoundaryInput, BoundaryReads, BoundaryReport, TrackCommands};
 use crate::context::{
     ControlCtx, DestroyCtx, EditCtx, JobCtx, ObserveCtx, PlayCtx, WorldAccess, WorldRead,
@@ -55,7 +56,8 @@ use crate::registry::{HostFacts, Registry, RegistryBuilder};
 use crate::settings::{BoundaryBudget, CommandSettingsValues};
 use crate::test_support::{HeldJobs, KeptAnswers, ResourceList};
 
-pub(crate) type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::TestFolder;
 
 /// A world of test: a value, the resources the boundary reads.
 pub(crate) struct TestWorld {
@@ -606,7 +608,6 @@ pub(crate) const STEPS_NONZERO: core::num::NonZeroU32 =
         Some(rate) => rate,
         None => panic!("a rate of steps is at least one a second"),
     };
-pub(crate) const MAIN: TrackId = TrackId::from_raw(0);
 
 pub(crate) fn host(caller_may_wait: bool) -> HostFacts {
     HostFacts {
@@ -625,7 +626,7 @@ pub(crate) fn registry_on_storage(
     storage: Box<dyn crate::persist::StorageBackend>,
     values: &CommandSettingsValues,
     sets: &[&'static CommandSet],
-) -> Result<Registry, Box<dyn std::error::Error>> {
+) -> Outcome<Registry> {
     let mut builder = RegistryBuilder::new(DIRECTORY, values, host(true));
     builder.with_storage(storage);
     builder.add_set(&crate::commands::CORE_SET)?;
@@ -683,10 +684,7 @@ pub(crate) struct Track {
 }
 
 impl Track {
-    pub(crate) fn open(
-        registry: &Registry,
-        id: TrackId,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    pub(crate) fn open(registry: &Registry, id: TrackId) -> Outcome<Self> {
         let limits = PlayLimits::with_rules(STEPS_NONZERO);
         let commands = registry.open_track(id, &limits)?;
         Ok(Self {
@@ -818,7 +816,7 @@ pub(crate) fn call_on_track(
     track: &mut Track,
     source: &mut CallSource,
     request: crate::gate::CallRequest<'_>,
-) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+) -> Outcome<Box<Envelope>> {
     match registry.call(source, request) {
         crate::gate::CallTicket::Ready(envelope) => Ok(envelope),
         crate::gate::CallTicket::Queued(invocation) => {
@@ -898,7 +896,7 @@ impl TimeBase for TestTimecodes {
 }
 
 /// The name of a time base of test.
-pub(crate) fn base_name(text: &str) -> Result<TimeBaseName, Box<dyn std::error::Error>> {
+pub(crate) fn base_name(text: &str) -> Outcome<TimeBaseName> {
     Ok(TimeBaseName(t3dd_base::NameKey::new(text)?))
 }
 
@@ -947,7 +945,7 @@ pub(crate) fn moved(
     registry: &Registry,
     source: &mut CallSource,
     dx: i32,
-) -> Result<crate::ids::InvocationId, Box<dyn std::error::Error>> {
+) -> Outcome<crate::ids::InvocationId> {
     match registry.call(
         source,
         crate::gate::CallRequest::json("demo.move", &format!("{{\"dx\":{dx}}}")),
@@ -961,7 +959,7 @@ pub(crate) fn moved(
 pub(crate) fn filler() -> Box<Envelope> {
     Box::new(Envelope::new(
         crate::ids::InvocationId::NONE,
-        MAIN,
+        MAIN_TRACK,
         crate::ids::CallOrigin::Local,
         crate::ids::Author::FIRST_PERSON,
     ))
@@ -975,7 +973,7 @@ pub(crate) fn numbered(source: u32, seq: u32) -> Box<Envelope> {
             source: crate::ids::SourceId::live(source),
             seq,
         },
-        MAIN,
+        MAIN_TRACK,
         crate::ids::CallOrigin::Local,
         crate::ids::Author::FIRST_PERSON,
     ))
@@ -1043,12 +1041,3 @@ pub(crate) static GI_SET: CommandDecl = CommandDecl::new(
 
 /// The player 0.
 pub(crate) const PLAYER_0: PlayerId = PlayerId::FIRST_LOCAL;
-
-/// A folder of the tests, erased when the test ends, failed or not.
-pub(crate) struct TestFolder(pub(crate) std::path::PathBuf);
-
-impl Drop for TestFolder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}

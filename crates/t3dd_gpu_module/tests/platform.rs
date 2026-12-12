@@ -9,7 +9,9 @@ use std::sync::Arc;
 use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock};
 use t3dd_command::{Capabilities, HostFacts};
 use t3dd_gpu::{BackendChoice, GpuSettings};
-use t3dd_module::test_support::{PrepareGiven, host_values, prepare, present_module};
+use t3dd_module::test_support::{
+    PrepareGiven, TEST_DEDICATED_THREADS, host_values, prepare, present_module,
+};
 use t3dd_module::{ModuleHost, ModuleState, PresentModule};
 use t3dd_settings::fact_names::GPU_API;
 use t3dd_settings::{FactSet, FactValue, SettingSetValue};
@@ -29,8 +31,6 @@ static PRESENT: PresentModule = present_module(
 
 /// Fixed (test): the cores of the machine given to the scheduler.
 const CORES: u16 = 4;
-/// Fixed (test): the dedicated threads the modules may open.
-const MAX_DEDICATED_THREADS: usize = 8;
 
 /// What the preparation of the module under `backend` published as `gpu.api`; `None` when it
 /// blocked the module on the capability of the card, no adapter of the machine at the floor.
@@ -41,7 +41,7 @@ fn prepared_api(backend: BackendChoice) -> Option<FactValue> {
     let mut host = ModuleHost::declare(
         &[&PRESENT],
         DIRECTORY,
-        host_values(MAX_DEDICATED_THREADS),
+        host_values(TEST_DEDICATED_THREADS),
         clock,
     )
     .unwrap_or_else(|error| panic!("the module is declared: {error}"));

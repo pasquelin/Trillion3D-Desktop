@@ -1804,6 +1804,7 @@ fn spot(object: Option<StableId>) -> SourceSpot {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::test_support::Outcome;
     use t3dd_ecs::TypeRegistry;
 
     use super::*;
@@ -1814,11 +1815,7 @@ mod tests {
     use crate::identity::derived_id;
     use crate::test_support::Shelf;
 
-    fn open(
-        text: &str,
-        types: &FrozenTypes,
-        migrations: &MigrationRegistry,
-    ) -> Result<Document, Box<dyn std::error::Error>> {
+    fn open(text: &str, types: &FrozenTypes, migrations: &MigrationRegistry) -> Outcome<Document> {
         let context = DocumentRead {
             types,
             migrations,
@@ -1836,7 +1833,7 @@ mod tests {
 
     /// The deepest nesting a resolution admits is the one of its setting.
     #[test]
-    fn the_depth_of_a_resolution_follows_its_setting() -> Result<(), Box<dyn std::error::Error>> {
+    fn the_depth_of_a_resolution_follows_its_setting() -> Outcome {
         let types = TypeRegistry::new().freeze()?;
         let migrations = MigrationRegistry::new();
         let source = "format = \"t3dd.scene.v1\"\nid = \"00000000000000aa-0000000000000001\"\n\n[[object]]\nid = \"00000000000000aa-0000000000000010\"\norder = \"a0\"\n";
@@ -1875,7 +1872,7 @@ mod tests {
     /// instance, and walks nothing else: not the other objects of the source, not those of
     /// the document resolved.
     #[test]
-    fn base_edit_reprojects_only_touched() -> Result<(), Box<dyn std::error::Error>> {
+    fn base_edit_reprojects_only_touched() -> Outcome {
         let types = TypeRegistry::new().freeze()?;
         let migrations = MigrationRegistry::new();
         let mut source = String::from(
@@ -1948,7 +1945,7 @@ mod tests {
     /// A type the freeze does not know, a key outside its table, is walked for references:
     /// nothing is missed; a type of numbers it knows is not (amendment 25 point 1).
     #[test]
-    fn a_type_the_freeze_does_not_know_is_walked() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_type_the_freeze_does_not_know_is_walked() -> Outcome {
         let socle = TypeRegistry::new().freeze()?;
         let things = crate::document::things()?;
         let pointer = things.type_by_name("test.pointer")?;
@@ -1966,8 +1963,7 @@ mod tests {
     /// The text of an override written again walks its value for references only when its
     /// type can hold one: never for a type of numbers (amendment 23 point 3).
     #[test]
-    fn an_override_of_a_type_without_references_is_not_walked()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn an_override_of_a_type_without_references_is_not_walked() -> Outcome {
         let types = crate::document::things()?;
         let migrations = MigrationRegistry::new();
         let source = "format = \"t3dd.scene.v1\"\nid = \"00000000000000aa-0000000000000001\"\n\n[[object]]\nid = \"00000000000000aa-0000000000000010\"\norder = \"a0\"\n\n[object.\"test.thing@1\"]\nlevel = 1\n\n[object.\"test.pointer@1\"]\ntarget = \"00000000000000aa-0000000000000010\"\n";

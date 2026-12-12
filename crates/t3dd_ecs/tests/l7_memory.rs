@@ -16,6 +16,7 @@ mod page_rules;
 mod shared;
 
 use t3dd_alloc::{TrimReport, TrimScope, declare_account};
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::spatial::HIERARCHY_ACCOUNT;
 use t3dd_ecs::{TestWorld, World};
 
@@ -27,7 +28,7 @@ use shared::{page_rules, placement, spawn};
 /// the chunks the storage still holds, a few bytes per chunk, never nothing whatever the pages
 /// kept — and no page is left in the order.
 #[test]
-fn the_table_gives_its_memory_back() -> Result<(), Box<dyn std::error::Error>> {
+fn the_table_gives_its_memory_back() -> Outcome {
     let account = declare_account(HIERARCHY_ACCOUNT)?;
     let start = account.stats().reserved_bytes;
     let mut world = TestWorld::new(&[], &[], &page_rules())?;

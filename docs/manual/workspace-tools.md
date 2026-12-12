@@ -861,6 +861,13 @@ by a feature, of the crate itself (`default = ["test-support"]`) or of a depende
 `test-support` that turns on a dependency or a feature (`test-support-turns-on`). A declaration
 of `[target.'cfg(…)'.dev-dependencies]` is of tests.
 
+One exception: one aid of `t3dd_base::test_support`, the bound of a wait of the tests
+(`TEST_WAIT_LIMIT`), is opened by the option alone, without the debug assertions, as the profile
+`bridge-alloc` builds the tests of `t3dd_gpu_metal` without them, and they take that bound. It
+never enters a build shipped either: the option is turned on only by a declaration of
+`[dev-dependencies]`, which the check holds. The tests in an optimised build run by the profile
+`test-optimized`, which keeps the debug assertions.
+
 The layer of an engine crate is declared in three places that must agree:
 
 - the table `tools/crates.tsv`, which is the authority;
@@ -1842,6 +1849,7 @@ Without an argument, the script runs these steps in this order:
 | `bridge-alloc` | the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line `host:` of `rustc -vV` names `apple`), none elsewhere, where the library of the realization of Metal is empty | `cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1`; then `cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::`, which must say "3 passed" on a host of Apple's systems and "0 passed" elsewhere |
 | `hardcoded` | no value of behaviour written as a literal in the code of the engine, of the tooling, of the examples and of the benches but the sixteen preparatory ones, blocking | `cargo xtask call dev.hardcoded.check` |
 | `release` | the release profile compiles | `cargo build --workspace --release` |
+| `test-optimized` | the tests of the workspace compile in the optimised profile that keeps the debug assertions, behind which the test aids sit (`cargo test --profile test-optimized` runs them) | `cargo check --workspace --tests --profile test-optimized` |
 
 `deny` needs `cargo-deny`. If it is missing, the step fails and prints the command that
 installs the pinned version. To print that command:
@@ -1894,7 +1902,7 @@ runs on a push to `main` and on a pull request.
 
 | Steps | Where |
 |-------|-------|
-| `clippy`, `clippy-all-features`, `test`, `command-parity`, `settings-coverage`, `test-all-features`, `settings-no-default`, `doc`, `bridge-alloc`, `profiling-full`, `release`, `build-time-tool` | macOS, Linux and Windows |
+| `clippy`, `clippy-all-features`, `test`, `command-parity`, `settings-coverage`, `test-all-features`, `settings-no-default`, `doc`, `bridge-alloc`, `profiling-full`, `release`, `test-optimized`, `build-time-tool` | macOS, Linux and Windows |
 | `fmt`, `conformity`, `deny`, `crate-graph`, `math-api`, `hardcoded`, `advisories`, `web-target` | Linux |
 | `mobile-targets` | macOS |
 | `build-settings` | macOS, Linux and Windows, in a job of its own |

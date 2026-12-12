@@ -14,6 +14,8 @@ mod host;
 mod keyed;
 mod later;
 mod order;
+#[path = "../choices/pick_choice.rs"]
+mod pick_choice;
 mod player;
 #[cfg(feature = "author-files")]
 mod profile_tables;

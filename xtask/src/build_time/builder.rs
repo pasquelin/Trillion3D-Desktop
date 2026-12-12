@@ -1621,7 +1621,7 @@ mod tests {
     #[cfg(unix)]
     fn a_build_past_its_limit_is_stopped_with_what_it_started() -> Result<()> {
         test_support::with_doubling_limit(|limit| {
-            let directory = TemporaryDirectory::create("stop-tree")?;
+            let directory = TemporaryDirectory::create("stop-tree");
             let group_file = directory.path().join("group");
             let child_file = directory.path().join("child");
             let child_part = directory.path().join("child.part");
@@ -1670,8 +1670,8 @@ mod tests {
     /// folder through its variable, as the command that replays the measure writes it.
     #[test]
     fn the_measured_command_writes_the_temporary_folder_by_its_variable() -> Result<()> {
-        let directory = TemporaryDirectory::create("measured-command")?;
-        let elsewhere = TemporaryDirectory::create("measured-command-builds")?;
+        let directory = TemporaryDirectory::create("measured-command");
+        let elsewhere = TemporaryDirectory::create("measured-command-builds");
         let mut options = crate::build_time::fixture::options(crate::build_time::Measure::Cold)?;
         options.build_directory = Some(elsewhere.path().join("b"));
         let line = builder_in(&directory, &options, |builder| builder.command_line(None))??;
@@ -1809,9 +1809,9 @@ mod tests {
 
     #[test]
     fn reads_the_last_lines_of_a_log_from_its_end() -> Result<()> {
-        let directory = TemporaryDirectory::create("last-lines")?;
+        let directory = TemporaryDirectory::create("last-lines");
         let lines: Vec<String> = (0..5_000).map(|line| format!("line {line}")).collect();
-        directory.write("log", &format!("{}\n", lines.join("\n")))?;
+        directory.write("log", &format!("{}\n", lines.join("\n")));
         let path = directory.path().join("log");
         let settings = crate::settings::BuildTimeSettings::default();
         let shown = settings.shown_log_lines();
@@ -1819,24 +1819,24 @@ mod tests {
         let read = |count| last_lines(&path, count, chunk).map_err(Error::io("read", &path));
         assert_eq!(read(2)?, "line 4998\nline 4999");
         assert_eq!(read(1)?, "line 4999");
-        directory.write("log", "only\n")?;
+        directory.write("log", "only\n");
         assert_eq!(read(shown)?, "only");
         // No line break at the end.
-        directory.write("log", "first\nsecond")?;
+        directory.write("log", "first\nsecond");
         assert_eq!(read(1)?, "second");
         // A character of two bytes across the boundary of two pieces read.
         let piece = usize::try_from(chunk.get()).unwrap_or_default();
         let before = "x".repeat(piece);
-        directory.write("log", &format!("{before}\né{}\n", "y".repeat(piece - 2)))?;
+        directory.write("log", &format!("{before}\né{}\n", "y".repeat(piece - 2)));
         assert_eq!(read(1)?, format!("é{}", "y".repeat(piece - 2)));
-        directory.write("log", "")?;
+        directory.write("log", "");
         assert_eq!(read(shown)?, "");
         Ok(())
     }
 
     #[test]
     fn finds_the_member_of_each_unit() -> Result<()> {
-        let directory = TemporaryDirectory::create("members-of-units")?;
+        let directory = TemporaryDirectory::create("members-of-units");
         // Two members whose manifests end alike, `core` and `x/core`, their copies, and a
         // manifest of neither.
         for manifest in [
@@ -1846,7 +1846,7 @@ mod tests {
             "snap/x/core/Cargo.toml",
             "elsewhere/core/Cargo.toml",
         ] {
-            directory.write(manifest, "")?;
+            directory.write(manifest, "");
         }
         let root = directory.path().join("root");
         let member = |name: &str, manifest: &str| crate::workspace::Member {
@@ -1900,9 +1900,9 @@ mod tests {
 
     #[test]
     fn tells_which_units_were_rewritten() -> Result<()> {
-        let directory = TemporaryDirectory::create("watch")?;
-        directory.write("first.rlib", "one")?;
-        directory.write("second.rlib", "one")?;
+        let directory = TemporaryDirectory::create("watch");
+        directory.write("first.rlib", "one");
+        directory.write("second.rlib", "one");
         let unit = |label: &str, files: &[&str]| Unit {
             label: label.to_owned(),
             package: label.to_owned(),
@@ -1921,14 +1921,14 @@ mod tests {
         assert!(watch.rebuilt_since_last_look().is_empty());
 
         // A file written again, with another size: its unit was rebuilt.
-        directory.write("second.rlib", "one more")?;
+        directory.write("second.rlib", "one more");
         let rebuilt = watch.rebuilt_since_last_look();
         assert_eq!(watch.labels(&rebuilt), ["second"]);
         assert!(watch.rebuilt_since_last_look().is_empty());
 
         // A file that appears counts too; labels come out sorted.
-        directory.write("first.rmeta", "new")?;
-        directory.write("second.rlib", "again, longer")?;
+        directory.write("first.rmeta", "new");
+        directory.write("second.rlib", "again, longer");
         let rebuilt = watch.rebuilt_since_last_look();
         assert_eq!(watch.labels(&rebuilt), ["first", "second"]);
         Ok(())

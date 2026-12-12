@@ -3,14 +3,13 @@
 //! a link to a stale parent refused by the keeper, a parent changed; the hierarchy read as the
 //! link `spatial.parent`.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::spatial::{
     ChildPlace, HierarchyDepth, PARENT_LINK_NAME, PROPAGATE, ParentLink, ParentRefusal,
 };
 use t3dd_ecs::{EcsError, EntityHandle, World};
 
-use crate::support::{
-    DIRTY_TREES, Outcome, exact, global, links, place, placement, read, spawn, world,
-};
+use crate::support::{DIRTY_TREES, exact, global, links, place, placement, read, spawn, world};
 
 /// The depth of `entity` in its tree, if it is in one.
 fn depth(world: &mut World, entity: EntityHandle) -> Result<Option<u16>, EcsError> {

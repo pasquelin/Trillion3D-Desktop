@@ -16,7 +16,8 @@ use t3dd_journal::{
 };
 
 mod common;
-use common::{DEADLINE, fix_the_budget};
+use common::fix_the_budget;
+use t3dd_base::test_support::TEST_RUN_LIMIT;
 
 /// The records written by every thread together.
 const RECORDS: u64 = 1_000_000;
@@ -62,7 +63,7 @@ fn wait_delivered(writer: usize, count: u64) {
     let started = Instant::now();
     while DELIVERED.per_writer[writer].load(Ordering::Relaxed) < count {
         assert!(
-            started.elapsed() < DEADLINE,
+            started.elapsed() < TEST_RUN_LIMIT,
             "writer {writer} waits for record {count}"
         );
         std::thread::yield_now();
@@ -96,7 +97,7 @@ fn journal_writes_and_drains_allocate_nothing() {
             while (0..writers)
                 .any(|writer| DELIVERED.per_writer[writer].load(Ordering::Relaxed) == 0)
             {
-                if started.elapsed() > DEADLINE {
+                if started.elapsed() > TEST_RUN_LIMIT {
                     return u64::MAX;
                 }
                 drain();

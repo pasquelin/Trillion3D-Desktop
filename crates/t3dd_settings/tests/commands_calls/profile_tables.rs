@@ -4,9 +4,10 @@
 //! table the file holds under either name, the first written when it holds both, the one the
 //! reader keeps, and writes there; a new table is written under the name of the group.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_command::Status;
 
-use crate::host::{Host, Outcome, PROJECT_FILE, Start, project_path, value};
+use crate::host::{Host, PROJECT_FILE, Start, project_path, value};
 use crate::surface::plan_changes;
 
 /// A profile of the tier under the name of its group, with comments around it.

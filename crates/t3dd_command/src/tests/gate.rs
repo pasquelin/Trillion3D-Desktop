@@ -7,8 +7,9 @@ use crate::endpoint::{Grants, KeyLookup};
 use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::ids::{AuthorKind, CallOrigin};
+use t3dd_base::test_support::Outcome;
 
-fn ready(ticket: CallTicket) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+fn ready(ticket: CallTicket) -> Outcome<Box<Envelope>> {
     ticket.ready().ok_or_else(|| "an envelope now".into())
 }
 
@@ -48,7 +49,7 @@ fn module_states_reported() -> Outcome {
 #[test]
 fn invalid_arguments_name_the_field_and_the_range() -> Outcome {
     let registry = registry()?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let refused = ready(registry.call(
         &mut source,
@@ -74,7 +75,7 @@ fn invalid_arguments_name_the_field_and_the_range() -> Outcome {
 #[test]
 fn call_never_panics() -> Outcome {
     let registry = registry()?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let names: Vec<&str> = registry.decls().map(|decl| decl.name).collect();
     let pieces = [
@@ -210,7 +211,7 @@ fn untrusted_text_never_in_descriptions() -> Outcome {
 #[test]
 fn destroy_needs_confirmation_then_applies() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     track.world.value = 7;
     let agent_grants = Grants::NONE
         .grant(Effect::Observe)
@@ -270,7 +271,7 @@ fn destroy_needs_confirmation_then_applies() -> Outcome {
 #[test]
 fn retry_with_same_key_does_not_reapply() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     source.keep_request_keys(8, u64::MAX);
     let ticket = registry.call(
@@ -296,7 +297,7 @@ fn retry_with_same_key_does_not_reapply() -> Outcome {
 #[test]
 fn remote_origin_only_inputs() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut remote = CallSource::new(
         9,
         CallOrigin::Network,
@@ -518,7 +519,7 @@ fn default_registry_widens_by_shipped_synonyms() -> Outcome {
     let shipped = crate::search::parse_synonyms(crate::search::SHIPPED_SYNONYMS)
         .map_err(|error| format!("the shipped table does not read: {error:?}"))?;
     assert!(shipped.contains(&pair));
-    let search = |registry: &Registry| -> Result<bool, Box<dyn std::error::Error>> {
+    let search = |registry: &Registry| -> Outcome<bool> {
         let found = ready(registry.call(
             &mut interface(),
             CallRequest::json("command.search", "{\"query\":\"revert\"}"),
@@ -538,7 +539,7 @@ fn default_registry_widens_by_shipped_synonyms() -> Outcome {
 #[test]
 fn author_set_by_gate() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut agent = CallSource::new(
         5,
         CallOrigin::Link,
@@ -557,7 +558,7 @@ fn author_set_by_gate() -> Outcome {
 
 #[test]
 fn session_info_says_the_project() -> Outcome {
-    let info = |registry: &Registry| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let info = |registry: &Registry| -> Outcome<serde_json::Value> {
         let mut source = interface();
         let envelope = ready(registry.call(&mut source, CallRequest::json("session.info", "{}")))?;
         Ok(serde_json::from_str(&envelope.to_json(registry))?)
@@ -650,7 +651,7 @@ fn approved_call_outlives_its_time_and_is_approved_once() -> Outcome {
     let mut short = settings();
     short.confirmation_ttl_ms = 200;
     let registry = registry_past_bounds(&short, host(true), |_| Ok(()))?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     track.world.value = 7;
     let mut agent = agent_confirming_destroy();
     let asked = ready(registry.call(&mut agent, CallRequest::json("demo.remove", "{}")))?;
@@ -748,7 +749,7 @@ fn agent_under_confirmation() -> CallSource {
 #[test]
 fn a_call_again_with_a_key_in_flight_joins_the_first() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = keeping();
     let args = value_args(3);
     let set = || CallRequest::json("demo.set", &args).key("k1");
@@ -803,7 +804,7 @@ fn a_call_again_while_its_job_runs_starts_no_second_job() -> Outcome {
 #[test]
 fn a_parked_call_again_asks_no_second_confirmation() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     track.world.value = 7;
     let mut agent = agent_under_confirmation();
     let remove = || CallRequest::json("demo.remove", "{}").key("rm");
@@ -845,7 +846,7 @@ fn a_parked_call_again_asks_no_second_confirmation() -> Outcome {
 #[test]
 fn a_full_table_of_keys_in_flight_says_busy() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     source.keep_request_keys(1, u64::MAX);
     let first_args = value_args(1);
@@ -885,7 +886,7 @@ fn a_key_keeps_no_busy_refusal() -> Outcome {
     let mut values = settings();
     values.inbound_capacity = capacity;
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = keeping();
     for value in 0..capacity {
         let args = value_args(i64::from(value));
@@ -914,7 +915,7 @@ fn a_key_keeps_no_busy_refusal() -> Outcome {
 #[test]
 fn a_key_keeps_no_dry_run() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = keeping();
     let args = value_args(5);
     let call = || CallRequest::json("demo.set", &args).key("plan");
@@ -952,7 +953,7 @@ fn a_dry_run_reads_no_kept_key() -> Outcome {
 #[test]
 fn a_key_keeps_no_refusal_of_the_gate() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = keeping();
     let wrong = ready(registry.call(
         &mut source,
@@ -967,7 +968,7 @@ fn a_key_keeps_no_refusal_of_the_gate() -> Outcome {
             &mut source,
             CallRequest::json("demo.set", &args)
                 .key("fix")
-                .on(TrackId::from_raw(MAIN.to_raw() + 1)),
+                .on(TrackId::from_raw(MAIN_TRACK.to_raw() + 1)),
         ),
     )?;
     assert_eq!(elsewhere.error_code(), Some(codes::NOT_FOUND));
@@ -985,7 +986,7 @@ fn a_key_keeps_no_refusal_of_the_gate() -> Outcome {
 #[test]
 fn a_retryable_end_frees_its_key() -> Outcome {
     let registry = registry()?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = keeping();
     let args = value_args(7);
     let call = || CallRequest::json("demo.set", &args).key("again");
@@ -993,9 +994,9 @@ fn a_retryable_end_frees_its_key() -> Outcome {
         return Err("queued".into());
     };
     // Its end refused, worth retrying, as a boundary refuses a call it cannot take.
-    let mut end = Envelope::new(first, MAIN, source.origin, source.author);
+    let mut end = Envelope::new(first, MAIN_TRACK, source.origin, source.author);
     end.request_key = Some("again".to_owned());
-    end.fail(registry.busy(MAIN));
+    end.fail(registry.busy(MAIN_TRACK));
     source.remember(&end, 0);
     // Nothing ran: a call again runs.
     assert!(matches!(
@@ -1008,7 +1009,7 @@ fn a_retryable_end_frees_its_key() -> Outcome {
 #[test]
 fn kept_answers_stay_within_their_bytes() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let bound = 100;
     source.keep_request_keys(KEYS, bound);
@@ -1075,7 +1076,7 @@ fn an_expired_confirmation_frees_its_key() -> Outcome {
 #[test]
 fn a_key_of_another_command_is_refused() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = keeping();
     let args = value_args(8);
     let read = || CallRequest::json("demo.read", r#"{"seed":"1","small":2}"#).key("one");
@@ -1145,7 +1146,7 @@ fn park_removal(
     registry: &Registry,
     agent: &mut CallSource,
     key: &str,
-) -> Result<(Box<Envelope>, u64), Box<dyn std::error::Error>> {
+) -> Outcome<(Box<Envelope>, u64)> {
     let tokens = || -> Vec<u64> {
         let waiting = registry.confirmations.waiting(0);
         waiting.iter().map(|parked| parked.token).collect()
@@ -1213,7 +1214,7 @@ fn an_expired_confirmation_is_said_resolved() -> Outcome {
         .subscribe(crate::ids::SourceId::live(1), &[resolved])
         .ok_or("subscribed")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     track.world.value = 7;
     let mut agent = agent_under_confirmation();
     let (asked, token) = park_removal(&registry, &mut agent, "late")?;
@@ -1298,7 +1299,7 @@ fn a_shrunk_table_tells_an_approved_call_the_truth() -> Outcome {
 #[test]
 fn a_key_longer_than_its_bound_is_refused_before_any_copy() -> Outcome {
     let registry = registry()?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = keeping();
     let longest = usize::try_from(crate::gate::REQUEST_KEY_MAX_BYTES)?;
     let args = value_args(9);
@@ -1323,7 +1324,7 @@ fn a_key_longer_than_its_bound_is_refused_before_any_copy() -> Outcome {
 #[test]
 fn a_key_in_flight_outlives_a_table_set_to_zero() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = keeping();
     let args = value_args(4);
     let set = || CallRequest::json("demo.set", &args).key("zero");
@@ -1433,7 +1434,7 @@ fn switch(
     source: &mut CallSource,
     module: &str,
     dry_run: bool,
-) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+) -> Outcome<Box<Envelope>> {
     let args = format!("{{\"name\":\"{module}\"}}");
     let request = CallRequest::json("gi.set", &args);
     ready(registry.call(source, if dry_run { request.dry_run() } else { request }))
@@ -1512,7 +1513,7 @@ fn a_module_named_by_no_text_is_refused_at_the_registration() -> Outcome {
 #[test]
 fn capabilities_follow_the_installed_modules() -> Outcome {
     let registry = registry()?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     // The host starts without a window: a command that needs one is refused.
     assert_eq!(registry.capabilities(), Capabilities::NONE);

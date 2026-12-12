@@ -4,10 +4,11 @@
 //! their own code; and the recipe of the launch, generation 1, compiles without the host.
 
 use std::sync::Arc;
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    CAUSE_COMMAND, Fault, Heard, Latch, Latched, Log, Outcome, TRACK, UNCHANGED, Witness, ask,
-    behind, closed, commands, head_of, history, launch_target, place, prepared_host, present, rest,
+    CAUSE_COMMAND, Fault, Heard, Latch, Latched, Log, TRACK, UNCHANGED, Witness, ask, behind,
+    closed, commands, head_of, history, launch_target, place, prepared_host, present, rest,
     said_host, scheduler, serve, serve_only, serve_until, until, witness, world,
 };
 use t3dd_base::ModuleName;

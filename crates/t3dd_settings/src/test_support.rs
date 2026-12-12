@@ -5,12 +5,13 @@
 //! atlas the test sets derive, the facts of a machine's memory, a write of the session (an entry,
 //! or applied to a service by name), the profile of a person, a file written by hand, the registry
 //! of the sets of a crate, the facts of a synthetic machine, the waits of a reload a lot said, the
-//! rows of `setting.pending.list`, a list of notes long enough to meet a cap of lists, a path of
-//! the project, and a chain of derived defaults under a check.
+//! rows of `setting.pending.list`, a list of notes long enough to meet a cap of lists, a path
+//! of the project, the settings service of a registry of the tests (reglages.md amendment
+//! 43), and a chain of derived defaults under a check.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::{ContentHash, NameId, intern};
-use t3dd_command::{MemoryStorage, StoragePath, StorageRoot};
+use t3dd_command::{CallSource, MemoryStorage, StoragePath, StorageRoot};
 use t3dd_reflect::Reflect;
 
 use crate::{
@@ -270,6 +271,21 @@ pub fn project_path(relative: &str) -> StoragePath {
         Some(path) => path,
         None => panic!("{relative} is a path"),
     }
+}
+
+/// Fixed (structure): the number of the source of calls of the interface the settings service of
+/// the tests keeps for its saves, which no test makes.
+pub const TEST_SAVES_SOURCE: u32 = 7;
+
+/// The settings service of `registry`, its compiler of the profiles that of the registry, its
+/// saves on the source of calls `saves` of the interface ([`TEST_SAVES_SOURCE`] unless the test
+/// needs another): the one making of the service of the tests of every crate.
+pub fn test_settings_service(
+    registry: SettingsRegistry,
+    saves: u32,
+) -> crate::commands::SettingsService {
+    let compiler = registry.profile_compiler();
+    crate::commands::SettingsService::new(registry, compiler, CallSource::interface(saves).id())
 }
 
 /// A chain of derived defaults under a check, for the dry runs that recompute them: `cx.half`

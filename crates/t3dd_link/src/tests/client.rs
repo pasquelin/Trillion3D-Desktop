@@ -3,6 +3,7 @@
 //! message; an attach to a host that never welcomes gives up.
 
 use std::sync::mpsc;
+use t3dd_base::test_support::Outcome;
 
 use super::*;
 

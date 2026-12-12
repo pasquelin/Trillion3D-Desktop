@@ -13879,10 +13879,10 @@ mod tests {
 
     #[test]
     fn the_layout_kept_is_taken_back_and_one_unreadable_leaves_the_opening_s_and_says_so() {
-        let folder =
-            std::env::temp_dir().join(format!("t3dd-editor-layout-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&folder);
-        let path = folder.join(crate::layout::FILE_NAME);
+        // Removed whatever ends the test; its files removed by the test to read the case of no
+        // file, the folder left to its guard.
+        let kept = t3dd_base::test_support::TestFolder::new("t3dd-editor-layout");
+        let path = kept.path().join(crate::layout::FILE_NAME);
         let mut events = EventsLog::default();
         let mut moved = crate::session::Editor::new(crate::history::DEPTH);
         moved.kept_mut(command::Writ::for_tests()).layout.place(
@@ -13943,7 +13943,8 @@ mod tests {
             "put aside"
         );
         // No file: the opening's, said nowhere.
-        let _ = std::fs::remove_dir_all(&folder);
+        let removed = std::fs::remove_file(put_aside(&path));
+        assert!(removed.is_ok(), "{removed:?}");
         restore_layout(
             &path,
             &mut editor,
@@ -13957,9 +13958,10 @@ mod tests {
     /// be read leaves the keys by default and the log says so; no file says nothing.
     #[test]
     fn the_shortcuts_kept_are_taken_back_and_unreadable_ones_leave_the_defaults_and_say_so() {
-        let folder =
-            std::env::temp_dir().join(format!("t3dd-editor-shortcuts-{}", std::process::id()));
-        let path = folder.join(command::SHORTCUTS_FILE);
+        // Removed whatever ends the test; its files removed by the test to read the case of no
+        // file, the folder left to its guard.
+        let kept = t3dd_base::test_support::TestFolder::new("t3dd-editor-shortcuts");
+        let path = kept.path().join(command::SHORTCUTS_FILE);
         let mut events = EventsLog::default();
         let mut given = command::Shortcuts::new();
         let undo_u = (
@@ -14017,10 +14019,13 @@ mod tests {
         let aside = put_aside(&path);
         assert!(!path.exists(), "moved");
         keep_file(&path, &shortcuts.written(), "the shortcuts", &mut events);
-        let kept = std::fs::read_to_string(&aside);
-        assert_eq!(kept.ok().as_deref(), Some(later), "kept aside");
+        let read_aside = std::fs::read_to_string(&aside);
+        assert_eq!(read_aside.ok().as_deref(), Some(later), "kept aside");
         // No file: the defaults, said nowhere.
-        let _ = std::fs::remove_dir_all(&folder);
+        for file in [&path, &aside] {
+            let removed = std::fs::remove_file(file);
+            assert!(removed.is_ok(), "{removed:?}");
+        }
         restore_shortcuts(
             (&path, crate::settings::BoostKey::Shift),
             &mut shortcuts,

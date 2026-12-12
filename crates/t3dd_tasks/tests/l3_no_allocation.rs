@@ -15,12 +15,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use l3_common::{
-    Harness, LIMIT, MODULE, Par, Track, back_track, config, drain_fillers, excl, fill_queues,
-    one_level, par, small_queues, step_end, track, within,
+    Harness, MODULE, Par, Track, back_track, config, drain_fillers, excl, fill_queues, one_level,
+    par, small_queues, step_end, track, within,
 };
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::ErrorCode;
-use t3dd_base::test_support::Draws;
+use t3dd_base::test_support::{Draws, TEST_RUN_LIMIT};
 use t3dd_tasks::{
     Band, BlockOutput, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSpec, NoThreads, NodeKind,
     NodeOrigin, NodeSpec, PlanInput, RunInput, RunOutcome, TaskContext, TaskFault, TaskKind,
@@ -253,7 +253,7 @@ fn burst_rearms_and_never_overlaps() {
         };
         let mut back = alone.lot(slot, Band::Urgent, base, input);
         assert_eq!(back.outcome, RunOutcome::Done);
-        assert!(started.elapsed() < LIMIT);
+        assert!(started.elapsed() < TEST_RUN_LIMIT);
         let _ = back_track(&mut back);
         (allocated, played, expected)
     });
@@ -311,7 +311,7 @@ fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
                     seen.fetch_or(1 << ctx.participant().0, Ordering::AcqRel);
                     let started = Instant::now();
                     while seen.load(Ordering::Acquire).count_ones() < FRAME + 1
-                        && started.elapsed() < LIMIT
+                        && started.elapsed() < TEST_RUN_LIMIT
                     {
                         std::thread::yield_now();
                     }

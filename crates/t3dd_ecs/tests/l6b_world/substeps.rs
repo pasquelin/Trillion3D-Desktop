@@ -5,11 +5,12 @@
 //! application after the last, in the order of the passes; a pass the step does not make plans
 //! nothing. Played on the workers of a scheduler, at 1 and at 9 participants.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::{Component, FingerprintForm};
 
 use crate::runner::{Machine, Runner, Shape};
 use crate::support::{
-    Body, BornIn, Cadence, Outcome, SETTLE, TRACE, Trail, create, duel, set_cadence, values,
+    Body, BornIn, Cadence, SETTLE, TRACE, Trail, create, duel, set_cadence, values,
 };
 
 /// The passes compiled for the family.
@@ -21,17 +22,12 @@ type Left = (Vec<f32>, Vec<u32>, t3dd_collections::ContentHash, Trail);
 
 /// A world of `bodies` bodies played one step on `workers` workers, the family `settle`, then
 /// `trace`, in `PASSES` passes, of which the step makes `made`.
-fn one_step(workers: u32, bodies: u32, made: u32) -> Result<Left, Box<dyn std::error::Error>> {
+fn one_step(workers: u32, bodies: u32, made: u32) -> Outcome<Left> {
     steps(workers, bodies, made, 1)
 }
 
 /// `one_step`, `count` steps in one lot.
-fn steps(
-    workers: u32,
-    bodies: u32,
-    made: u32,
-    count: u64,
-) -> Result<Left, Box<dyn std::error::Error>> {
+fn steps(workers: u32, bodies: u32, made: u32, count: u64) -> Outcome<Left> {
     let mut world = duel()?;
     create(&mut world, bodies, &[(Body::DECL, &Body { x: 0.0 })])?;
     set_cadence(

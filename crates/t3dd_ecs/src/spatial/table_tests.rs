@@ -5,7 +5,7 @@
 //! counts are counts, never a duration.
 
 use core::sync::atomic::Ordering;
-use t3dd_base::test_support::Draws;
+use t3dd_base::test_support::{Draws, Outcome};
 
 use t3dd_alloc::{TrimReport, TrimScope};
 
@@ -21,9 +21,7 @@ use crate::spatial::calibrate::make_tree;
 use crate::spatial::placement::{GlobalPlacement, Placement};
 use crate::spatial::propagate::PropagationState;
 use crate::spatial::table::HierarchyTable;
-use crate::spatial::tests::shared::{
-    DIRTY_TREES, LEVELS, Outcome, is_exact, page_rules, read, spawn,
-};
+use crate::spatial::tests::shared::{DIRTY_TREES, LEVELS, is_exact, page_rules, read, spawn};
 use crate::spatial::tests::{forest, keys, local, play, share_of, world};
 use crate::{DeferredWriter, TestWorld};
 

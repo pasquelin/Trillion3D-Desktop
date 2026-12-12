@@ -3,6 +3,7 @@
 //! naming both; what conflicts between two systems; the activation each declaration gives.
 
 use t3dd_base::HasErrorCode;
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::{AccessMode, QueryState};
 use t3dd_ecs::{
@@ -12,8 +13,8 @@ use t3dd_ecs::{
 use t3dd_tasks::NodeRank;
 
 use crate::support::{
-    ADVANCE, ANNOUNCE, Clock, GREET, HEAL, Health, LISTEN, Outcome, Position, STEER, Speed, Tally,
-    WRAP, Wrapped, flock, populate,
+    ADVANCE, ANNOUNCE, Clock, GREET, HEAL, Health, LISTEN, Position, STEER, Speed, Tally, WRAP,
+    Wrapped, flock, populate,
 };
 
 #[system(module = "flock")]

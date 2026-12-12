@@ -6,9 +6,10 @@
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    KeptOpener, Outcome, SPENT_LOT, TRACK, closed, commands, install_launch, journal_lines_after,
+    KeptOpener, SPENT_LOT, TRACK, closed, commands, install_launch, journal_lines_after,
     launch_target, prepared_host, present, result, said_host, scheduler, serve, serve_in,
     switch_and_serve, until, world,
 };

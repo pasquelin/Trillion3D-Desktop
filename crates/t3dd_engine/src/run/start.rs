@@ -539,10 +539,11 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
 mod tests {
     use std::sync::PoisonError;
 
+    use t3dd_base::test_support::TestFolder;
     use t3dd_settings::Lookup;
 
     use super::super::NO_MARK;
-    use super::super::tests::{RemovedFolder, launch_in};
+    use super::super::tests::launch_in;
     use super::{pass_counts, with_conductor};
     use crate::boot::files::host_storage;
     use crate::boot::{ConductorLaunch, start_parts};
@@ -558,13 +559,12 @@ mod tests {
     #[test]
     fn the_counts_of_the_launch_hold_the_passes_of_the_propagation() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let folder =
-            RemovedFolder(std::env::temp_dir().join(format!("t3dd-passes-{}", std::process::id())));
+        let folder = TestFolder::new("t3dd-passes");
         // Written by the project, the one source the setting takes.
         let project = format!(
             "format = \"t3dd.settings.v1\"\n[values]\n\"ecs.spatial.depth_passes\" = {PASSES}\n"
         );
-        let launch = launch_in(&folder.0, Some(&project));
+        let launch = launch_in(folder.path(), Some(&project));
         let conductor = ConductorLaunch {
             present: &[],
             directory: &[],

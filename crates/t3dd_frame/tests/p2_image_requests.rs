@@ -19,20 +19,19 @@ mod rest;
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{NameKey, NanoDuration, Nanos, Rate, TrackId};
-use t3dd_frame::conductor::{
-    FrameSettings, ImageReport, ImageRequest, LotKind, MAIN_OUTPUT, OutputId, OutputStage,
-};
+use t3dd_frame::conductor::{FrameSettings, LotKind, MAIN_OUTPUT, OutputId};
+use t3dd_frame::test_support::OnDemandStage;
 use t3dd_frame::track::TrackState;
-use t3dd_settings::PublishedCopies;
 use t3dd_settings::test_support::name_key;
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, Scheduler};
 
 use asleep::put_to_sleep;
 use l2_common::{
-    INNER_LIMIT, Probe, Rig, STEP_120, TestStage, graph_of, hold_while, idle_service, image,
-    locked, within, within_alone,
+    Probe, Rig, STEP_120, TestStage, graph_of, hold_while, idle_service, image, locked, within,
+    within_alone,
 };
 use rest::{Relay, seen_rig};
 
@@ -89,38 +88,6 @@ fn drawing_graph(scheduler: &Scheduler, drawings: &Arc<Drawings>) -> BoundGraph 
     })
 }
 
-/// A stage that draws only when the system asks it: the redraw on demand of a window. It keeps
-/// its own mark, as a stage of presentation does, and counts the calls it receives.
-struct OnDemand {
-    pending: bool,
-    calls: Arc<AtomicU64>,
-}
-
-impl OutputStage for OnDemand {
-    fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
-        core::mem::take(&mut self.pending).then_some(ImageRequest {
-            redraw: true,
-            ..ImageRequest::at(now)
-        })
-    }
-
-    fn next_due(&self) -> Option<Nanos> {
-        // Due at once while asked; otherwise only on news.
-        self.pending.then_some(Nanos(0))
-    }
-
-    fn rate(&self) -> Option<Rate> {
-        None
-    }
-
-    fn image_done(&mut self, _: &ImageReport, _: &PublishedCopies) {}
-
-    fn system_image_requested(&mut self) {
-        self.pending = true;
-        self.calls.fetch_add(1, Ordering::AcqRel);
-    }
-}
-
 /// A stage on demand added to `rig` under `name`: its identifier, its images, its calls.
 fn on_demand(rig: &mut Rig, name: &str) -> (OutputId, Arc<Drawings>, Arc<AtomicU64>) {
     let drawings = Arc::new(Drawings::default());
@@ -132,11 +99,8 @@ fn on_demand(rig: &mut Rig, name: &str) -> (OutputId, Arc<Drawings>, Arc<AtomicU
 /// A stage on demand whose image is the graph `graph`, added to `rig` under `name`: its
 /// identifier, its calls.
 fn on_demand_of(rig: &mut Rig, name: &str, graph: BoundGraph) -> (OutputId, Arc<AtomicU64>) {
-    let calls = Arc::new(AtomicU64::new(0));
-    let stage = OnDemand {
-        pending: false,
-        calls: Arc::clone(&calls),
-    };
+    let stage = OnDemandStage::new();
+    let calls = stage.calls();
     let (output, _) = rig.add_output(name_key(name), Box::new(stage), graph);
     (output, calls)
 }
@@ -332,7 +296,7 @@ fn an_image_request_at_rest_wakes_the_conductor_once() {
         let (watch, watched, said) = (Arc::clone(&seen), Arc::clone(&shown), Arc::clone(&step));
         let episode_said = Arc::clone(&episode);
         let base = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
-        rig.run_until(INNER_LIMIT / 2, move || {
+        rig.run_until(TEST_WAIT_LIMIT / 2, move || {
             match said.load(Ordering::Acquire) {
                 0 if watch.resting.load(Ordering::Acquire) => {
                     for (base, count) in base.iter().zip([&watch.woken, &watch.timed]) {
@@ -422,7 +386,7 @@ fn an_image_request_in_play_wakes_nothing() {
         let before = Arc::clone(&played_before);
         let steps = move || u64::try_from(playing.count_of(track)).unwrap_or(u64::MAX);
         // Until the image is drawn and the track has played a step more since the request.
-        rig.run_until(INNER_LIMIT / 2, move || {
+        rig.run_until(TEST_WAIT_LIMIT / 2, move || {
             if !asked.load(Ordering::Acquire) && steps() >= 2 {
                 before.store(steps(), Ordering::Release);
                 requests.request(window);
@@ -615,7 +579,7 @@ fn a_request_raised_before_the_rest_keeps_the_conductor_from_sleeping() {
         let said = Arc::clone(&step);
         // The wakes of the loop when the held image is let go.
         let woken_at = AtomicU64::new(0);
-        rig.run_until(INNER_LIMIT / 2, move || {
+        rig.run_until(TEST_WAIT_LIMIT / 2, move || {
             match said.load(Ordering::Acquire) {
                 // At rest: one cycle, by a wake of the test, whose relay asks for the image.
                 0 if watch.resting.load(Ordering::Acquire) => {

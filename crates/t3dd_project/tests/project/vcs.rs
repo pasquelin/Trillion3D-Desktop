@@ -2,13 +2,14 @@
 //! runs the system's `git` in its own test directory, never in the repository.
 
 use std::path::{Path, PathBuf};
+use t3dd_base::test_support::Outcome;
 
 use t3dd_project::{
     ATTRIBUTES_FILE, GitProgram, IGNORE_FILE, LfsState, MERGE_DRIVER_COMMAND, MERGE_DRIVER_NAME,
     VcsSettings, VersionProvider, codes, vcs_generate, vcs_status,
 };
 
-use crate::support::{DiskWriter, Fixture, Outcome};
+use crate::support::{DiskWriter, Fixture};
 
 /// The modules of the games of these tests: the scene alone.
 const SCENE_ALONE: Option<&[&str]> = Some(&["scene"]);
@@ -92,7 +93,7 @@ fn project_create_prepares_git() -> Outcome {
 
 /// What the system's git prints in `directory`, without the variables that would send it
 /// to another repository.
-fn git_says(directory: &Path, arguments: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+fn git_says(directory: &Path, arguments: &[&str]) -> Outcome<String> {
     let mut command = std::process::Command::new("git");
     command.args(arguments).current_dir(directory);
     for variable in [
@@ -184,7 +185,7 @@ fn vcs_prepare_off_writes_nothing() -> Outcome {
 }
 
 /// The program of git on the search path of the tests.
-fn git_on_search_path() -> Result<PathBuf, Box<dyn std::error::Error>> {
+fn git_on_search_path() -> Outcome<PathBuf> {
     let search_path = std::env::var_os("PATH").ok_or("a search path")?;
     let program = format!("git{}", std::env::consts::EXE_SUFFIX);
     std::env::split_paths(&search_path)

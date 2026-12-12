@@ -4,6 +4,7 @@
 //! a raw name; a set of a module named by a keyword; `SameBits` derived on an enumeration of
 //! fields and on a type with parameters.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_base::{AssetId, RawHandle, StableId};
 use t3dd_ecs::{
     AssetHandle, AssetRef, CellKey64, CellKey128, Component, ComponentSet, DeferredWriter,
@@ -12,7 +13,7 @@ use t3dd_ecs::{
 };
 use t3dd_reflect::Reflect;
 
-use crate::support::{Health, LISTEN, Outcome, Position, Tally, Wrapped, flock, rows_of};
+use crate::support::{Health, LISTEN, Position, Tally, Wrapped, flock, rows_of};
 
 /// A grouping that holds a writer of deferred changes: the task's lifetime, then the world's.
 #[derive(SystemNeeds)]

@@ -29,6 +29,7 @@ mod trial;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::{TEST_TRACK, TEST_WAIT_LIMIT};
 
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::CallRequest;
@@ -300,7 +301,7 @@ fn scene_from(hops: u32, first: u64) -> (World, BTreeMap<u32, f64>, Vec<EntityHa
     // sets of the publication gives it.
     let sets: Vec<(&'static str, &'static SettingSetDecl)> =
         PUBLISH_SETS.iter().map(|&set| ("frame", set)).collect();
-    let copies = TrialSettings::of(&sets).track_born(TrackId::from_raw(0), "suite_world");
+    let copies = TrialSettings::of(&sets).track_born(TEST_TRACK, "suite_world");
     assert!(world.install_settings(copies).is_ok());
     let mut truth = BTreeMap::new();
     let mut entities = Vec::new();
@@ -1696,10 +1697,7 @@ fn settle_but_held_by(rig: &mut Rig, now: Nanos, held: &[&View]) {
         if rig.conductor.in_flight() as u64 <= out {
             return;
         }
-        assert!(
-            started.elapsed() < l2_common::INNER_LIMIT,
-            "lots never back"
-        );
+        assert!(started.elapsed() < TEST_WAIT_LIMIT, "lots never back");
         std::thread::yield_now();
         rig.cycle(now);
     }

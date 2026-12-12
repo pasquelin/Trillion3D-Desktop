@@ -4,15 +4,16 @@
 
 #[cfg(feature = "author-files")]
 use serde_json::json;
+use t3dd_base::test_support::Outcome;
 use t3dd_command::{Status, StoragePath, StorageRoot};
 use t3dd_settings::commands::forms::{CheckResult, DiffResult, ImportResult, UserSaved};
 #[cfg(feature = "author-files")]
 use t3dd_settings::commands::forms::{GetResult, MachineCheck};
 
-use crate::host::{Host, Outcome, Start, value};
+use crate::host::{Host, Start, value};
 
 /// A file of the player with one value, written in the storage of the host.
-fn export_file(host: &Host) -> Result<StoragePath, Box<dyn std::error::Error>> {
+fn export_file(host: &Host) -> Outcome<StoragePath> {
     let path = StoragePath::new(StorageRoot::User, "player/export.json").ok_or("a path")?;
     let text = "{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.count\":21}}";
     if host.storage.write(&path, text.as_bytes()).is_err() {

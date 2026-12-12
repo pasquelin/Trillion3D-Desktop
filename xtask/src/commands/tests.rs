@@ -84,7 +84,7 @@ fn json(text: &str) -> Result<Value> {
 /// The settings of the tooling for the values `session` gives, in a repository without a
 /// project file: their declared defaults beneath.
 fn resolved(session: &crate::settings::Session) -> Result<crate::settings::Resolved> {
-    let bare = crate::test_support::TemporaryDirectory::create("commands-settings")?;
+    let bare = crate::test_support::TemporaryDirectory::create("commands-settings");
     crate::settings::resolve(bare.path(), session).map_err(|error| Error::Failed {
         message: format!("{error:?}"),
     })
@@ -834,7 +834,7 @@ fn a_word_that_is_not_a_step_is_refused() -> Result<()> {
 /// never the code that says its work failed.
 #[test]
 fn what_fails_before_the_work_is_internal() -> Result<()> {
-    let outside = crate::test_support::TemporaryDirectory::create("no-repository")?;
+    let outside = crate::test_support::TemporaryDirectory::create("no-repository");
     match repository_root(outside.path()) {
         Err(error) => assert_eq!(error.code(), codes::INTERNAL),
         Ok(root) => panic!("a temporary folder in a repository: {}", root.display()),
@@ -1128,7 +1128,7 @@ fn test_surroundings(
 /// reads.
 #[test]
 fn a_variable_of_the_machine_side_set_is_refused_by_the_call_and_its_dry_run() -> Result<()> {
-    let tools = crate::test_support::TemporaryDirectory::create("commands-variables")?;
+    let tools = crate::test_support::TemporaryDirectory::create("commands-variables");
     let mut tool = tool()?;
     tool.surroundings = test_surroundings(&tools, |name| name == bench_runner::COOLDOWN.variable);
     // Refused as arguments not understood, the argument `key` named.
@@ -1177,7 +1177,7 @@ fn a_variable_of_the_machine_side_set_is_refused_by_the_call_and_its_dry_run() -
 #[cfg(unix)]
 #[test]
 fn a_bench_run_reaches_the_cargo_of_its_surroundings() -> Result<()> {
-    let tools = crate::test_support::TemporaryDirectory::create("commands-surroundings")?;
+    let tools = crate::test_support::TemporaryDirectory::create("commands-surroundings");
     let record = tools.path().join("received.txt");
     crate::test_support::executable_script(
         &tools,

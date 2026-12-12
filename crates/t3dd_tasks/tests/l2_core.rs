@@ -14,8 +14,9 @@ mod poll;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
-use l2_common::{LIMIT, one_level, progressed, quiet_config, until, within};
+use l2_common::{one_level, progressed, quiet_config, until, within};
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Family, FrameHelpsBackground, PinState, Scheduler,
@@ -211,7 +212,10 @@ fn no_wake_is_lost_when_a_task_is_posted_as_the_worker_sleeps() {
             // the test. Each cycle has its own bound, never the sum of a million: a loaded
             // machine slows every wake, and loses none. Yielding, not pausing: a million cycles.
             while COUNTS[7].load(Ordering::Acquire) < cycle {
-                assert!(posted.elapsed() < LIMIT, "a wake was lost at cycle {cycle}");
+                assert!(
+                    posted.elapsed() < TEST_WAIT_LIMIT,
+                    "a wake was lost at cycle {cycle}"
+                );
                 std::thread::yield_now();
             }
             progressed();
@@ -457,7 +461,7 @@ fn a_scheduler_stops_from_another_thread_than_its_start() {
             let _ = sender.send(0);
         });
         assert_eq!(
-            receiver.recv_timeout(LIMIT / 2).ok(),
+            receiver.recv_timeout(TEST_WAIT_LIMIT / 2).ok(),
             Some(0),
             "the drop did not end"
         );
@@ -473,7 +477,7 @@ fn a_scheduler_stops_from_another_thread_than_its_start() {
         std::thread::spawn(move || {
             let _ = sender.send(scheduler.stop().workers_left);
         });
-        let left = receiver.recv_timeout(LIMIT / 2).ok();
+        let left = receiver.recv_timeout(TEST_WAIT_LIMIT / 2).ok();
         assert!(left.is_some(), "the stop did not end");
         assert_eq!(left, Some(0), "a worker of frame was left");
         Ok::<(), TaskError>(())

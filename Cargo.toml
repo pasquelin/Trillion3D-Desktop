@@ -395,6 +395,23 @@ panic = "unwind"
 inherits = "dev"
 debug-assertions = false
 
+# test-optimized: the tests in an optimised build (`cargo test --profile test-optimized`),
+# checked to build by the step `test-optimized` of tools/check.sh. The code of `release`, with
+# the debug assertions and the overflow checks of `dev`: the aids of the tests sit behind the
+# debug assertions (docs/regles/07-conventions-rust.md, the test aids shared between crates), so
+# `--release` cannot build the tests that take them (core.md amendment 69 point 9 (a)). No
+# link-time optimisation and the codegen units of Cargo's default: a check of tests, not a
+# shipped program, built in a fraction of the time. `panic = "unwind"` as the test harness needs
+# it, the programs a test runs included; the symbols kept, so a failure names its functions.
+[profile.test-optimized]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true
+lto = false
+codegen-units = 16
+panic = "unwind"
+strip = false
+
 # web-release: the web export (DEC-211, DEC-215, docs/design/workspace.md §15.18).
 # WebAssembly does not unwind by default: a panic stops the page or the game module, and
 # nothing in the engine relies on recovering from it. Kept apart from `game-release`.

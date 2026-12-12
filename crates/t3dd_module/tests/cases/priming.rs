@@ -2,10 +2,11 @@
 //! in its prepared value, then in its running state, it falls with the module.
 
 use core::sync::atomic::{AtomicU32, Ordering};
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    Outcome, TRACK, closed, commands, install_launch, prepared_host, present, scheduler,
-    switch_and_serve, until, world,
+    TRACK, closed, commands, install_launch, prepared_host, present, scheduler, switch_and_serve,
+    until, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ErrorCode, ModuleName};

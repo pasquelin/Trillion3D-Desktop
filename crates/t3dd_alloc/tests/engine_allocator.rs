@@ -2,8 +2,6 @@
 //! `memory.info`; and the trim of what owners keep, the footprint of the process read
 //! before and after by the system's own tool under macOS.
 
-use std::error::Error;
-
 use t3dd_alloc::{
     AllocatorChoice, ArenaPolicy, ArenaRetention, FrameBuffer, InstalledAllocator, Pool,
     PoolLayout, PoolLimits, PoolOverflow, TrimReport, TrimScope, WorkerArena, allocator_info,
@@ -13,7 +11,7 @@ use t3dd_base::{HasErrorCode, MIB, NanoDuration};
 
 t3dd_alloc::install_engine_allocator!(auto);
 
-type Outcome = Result<(), Box<dyn Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// A block above the largest object mimalloc serves from its pages: it counts it among its
 /// huge blocks.

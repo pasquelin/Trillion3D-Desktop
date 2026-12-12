@@ -527,7 +527,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, PoisonError};
 
-    use t3dd_base::test_support::until_within;
+    use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, until_within};
     use t3dd_base::{MonotonicClock, Nanos};
     use t3dd_input::settings::Background;
     use t3dd_input::{
@@ -557,10 +557,6 @@ mod tests {
 
     /// The pause between two looks of a wait of a test.
     const LOOK_PAUSE: Duration = Duration::from_millis(1);
-
-    /// The bound of a wait for a state: long beside any load of the machine, a failure only when
-    /// the state never comes.
-    const STATE_WAIT: Duration = Duration::from_secs(30);
 
     /// The pixels of a line of the wheel in the tests.
     const PIXELS_PER_LINE: f32 = 16.0;
@@ -1922,11 +1918,11 @@ mod tests {
         let Ok(id) = client.request_create(&spec()) else {
             panic!("a window is asked");
         };
-        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
+        assert!(until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || {
             client.window(id).is_ok_and(|view| view.created)
         }));
         assert!(client.request_destroy(id).is_ok());
-        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || client
+        assert!(until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || client
             .window(id)
             .is_err()));
         super::ask_leave(&client);
@@ -1979,7 +1975,7 @@ mod tests {
     const POSTED_TASKS: u32 = 64;
 
     #[test]
-    fn pump_runs_no_engine_task() -> Result<(), Box<dyn std::error::Error>> {
+    fn pump_runs_no_engine_task() -> Outcome {
         // The loop attaches its thread in the role `Main`, at its class, listed while it runs and
         // gone when it leaves; tasks posted while it runs all run, none on its thread.
         let scheduler = t3dd_tasks::test_support::test_scheduler(
@@ -2041,7 +2037,7 @@ mod tests {
                 t3dd_tasks::Band::Frame,
             )?;
         }
-        assert!(until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
+        assert!(until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || {
             TASKS_RAN.load(Ordering::SeqCst) == POSTED_TASKS
         }));
         assert_eq!(
@@ -2090,7 +2086,7 @@ mod tests {
         let first = clock.now().saturating_add(TURN_GAP);
         assert!(client.ask_turn_for_tests(id, first).is_ok());
         assert!(
-            until_within(STATE_WAIT, LOOK_PAUSE, &mut || {
+            until_within(TEST_WAIT_LIMIT, LOOK_PAUSE, &mut || {
                 came.lock().unwrap_or_else(PoisonError::into_inner).len() >= 4
             }),
             "four passages due"

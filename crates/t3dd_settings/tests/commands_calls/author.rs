@@ -3,6 +3,7 @@
 //! project that leaves a newer value of the session, the profiles and platforms checked before
 //! anything is written, a file read again unchanged that swaps nothing.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_command::{Status, StoragePath, StorageRoot};
 use t3dd_settings::codes;
 use t3dd_settings::commands::FileSettings;
@@ -10,7 +11,7 @@ use t3dd_settings::commands::forms::{
     CheckResult, DiffResult, FileWritten, MigrateResult, ProfileRow, SelectorList,
 };
 
-use crate::host::{Host, Outcome, PROJECT_FILE, Start, project_path, queued, value};
+use crate::host::{Host, PROJECT_FILE, Start, project_path, queued, value};
 use crate::surface::{outweighing_warned, plan_changes};
 
 /// A project that orders its platforms and holds a profile of the tier.

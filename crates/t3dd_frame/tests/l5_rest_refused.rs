@@ -18,13 +18,14 @@ mod l5_common;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings};
 use t3dd_frame::idle::drains_refused;
 use t3dd_journal::{JournalEntry, JournalGap, RecordObserver, any_ring_pending, journal};
 use t3dd_tasks::{Band, Choice, Count, TaskContext, TaskKind, TaskPayload};
 
-use l2_common::{INNER_LIMIT, Lift, Rig, config, wait_for, within};
+use l2_common::{Lift, Rig, config, wait_for, within};
 use l5_common::{CountedWakes, drain_everything, give_waker};
 
 /// The reserve of tasks of fixed payload of the scheduler of the test: the fewest it takes,
@@ -60,7 +61,7 @@ fn hold(_: &TaskContext<'_>, _: TaskPayload) {
             })
             .is_err()
     {
-        assert!(started.elapsed() < INNER_LIMIT, "never released");
+        assert!(started.elapsed() < TEST_WAIT_LIMIT, "never released");
         std::thread::yield_now();
     }
     ENDED.fetch_add(1, Ordering::AcqRel);
@@ -125,42 +126,44 @@ fn a_refused_rest_drain_wakes_the_loop() {
         }
         TOKENS.store(1, Ordering::Release);
         wait_for("a place let go", || ENDED.load(Ordering::Acquire) == 1);
-        drain_everything(Instant::now(), INNER_LIMIT);
+        drain_everything(Instant::now(), TEST_WAIT_LIMIT);
         let refused_before = drains_refused();
         let deadlines_before = rig.conductor.status().wakes_at_deadline;
         let phase = Arc::new(AtomicU8::new(0));
         let seen = Arc::clone(&phase);
-        rig.run_until(INNER_LIMIT, move || match seen.load(Ordering::Acquire) {
-            0 => {
-                journal!(info, "test.rest", "{}", TRIGGER);
-                seen.store(TRIGGERED, Ordering::Release);
-                false
-            }
-            TRIGGERED => {
-                if drains_refused() > refused_before {
-                    ALL_RELEASED.store(true, Ordering::Release);
-                    seen.store(RELEASED, Ordering::Release);
+        rig.run_until(TEST_WAIT_LIMIT, move || {
+            match seen.load(Ordering::Acquire) {
+                0 => {
+                    journal!(info, "test.rest", "{}", TRIGGER);
+                    seen.store(TRIGGERED, Ordering::Release);
+                    false
                 }
-                false
-            }
-            // The record the refused drain left is drained by the loop, which it woke. Woken
-            // while the reserve was still full, the loop's own drain was refused too, and the
-            // loop waits for a wake, the wake of the log armed before that refusal was counted:
-            // a thread made for each refusal counted since the last one writes into its new
-            // ring and wakes it; a look after a drain sees the rings drained, and makes none.
-            _ => {
-                let refused = drains_refused();
-                if refused > refused_before + 1
-                    && HELPED_AT.fetch_max(refused, Ordering::AcqRel) < refused
-                {
-                    let _ = std::thread::spawn(|| {
-                        journal!(info, "test.rest", "a record of a thread of its own");
-                    })
-                    .join();
+                TRIGGERED => {
+                    if drains_refused() > refused_before {
+                        ALL_RELEASED.store(true, Ordering::Release);
+                        seen.store(RELEASED, Ordering::Release);
+                    }
+                    false
                 }
-                let drained = !any_ring_pending();
-                DRAINED.fetch_or(drained, Ordering::AcqRel);
-                drained
+                // The record the refused drain left is drained by the loop, which it woke. Woken
+                // while the reserve was still full, the loop's own drain was refused too, and the
+                // loop waits for a wake, the wake of the log armed before that refusal was counted:
+                // a thread made for each refusal counted since the last one writes into its new
+                // ring and wakes it; a look after a drain sees the rings drained, and makes none.
+                _ => {
+                    let refused = drains_refused();
+                    if refused > refused_before + 1
+                        && HELPED_AT.fetch_max(refused, Ordering::AcqRel) < refused
+                    {
+                        let _ = std::thread::spawn(|| {
+                            journal!(info, "test.rest", "a record of a thread of its own");
+                        })
+                        .join();
+                    }
+                    let drained = !any_ring_pending();
+                    DRAINED.fetch_or(drained, Ordering::AcqRel);
+                    drained
+                }
             }
         });
         assert!(ANSWERED.load(Ordering::Acquire), "the drain never answered");

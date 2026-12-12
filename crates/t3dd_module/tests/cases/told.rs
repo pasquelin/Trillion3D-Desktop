@@ -7,9 +7,10 @@
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Outcome, TRACK, ask, closed, commands, installed, prepared_host, present, put_facts,
+    DIRECTORY, TRACK, ask, closed, commands, installed, prepared_host, present, put_facts,
     scheduler, serve_with, settings_service, until, values, world, write_setting,
 };
 use super::settings::TunedSettings;
