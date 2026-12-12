@@ -77,9 +77,9 @@ use t3dd_settings::{
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use crate::commands::{commands_on, test_settings_service};
-use crate::l2_common::facts::{registry_of, session_write, test_rules};
+use crate::l2_common::facts::{named_session_write, registry_of, test_rules};
 use crate::l2_common::journal::journal_lines_after;
-use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
+use crate::l2_common::settings::{TrialTrack, as_u32, world_value};
 use crate::l2_common::{
     INNER_LIMIT, Rig, config, locked, wait_for, wakes, within, within_alone, world_of,
 };
@@ -87,7 +87,7 @@ use crate::tally::{
     SPENT_PERMILLE, TALLY_READER, Tally, TallyBoundarySettings, TallyPlaySettings, read_spent,
     tally_registry,
 };
-use crate::trial::{add_track_in, install_copies, main_settings, service_graph};
+use crate::trial::{add_track_in, install_born, main_settings, service_graph};
 
 /// The arguments of the global job of the tests: the digit its end appends to the tally, and in
 /// how many slices its end is applied.
@@ -362,7 +362,7 @@ fn units_of(view: &FactView<'_>) -> SettingValue {
 const SETS: [(&str, &SettingSetDecl); 5] = [
     ("tally", TallyBoundarySettings::DECL),
     ("tally", TallyPlaySettings::DECL),
-    ("trial", &TRIAL_TRACK_SET),
+    ("trial", TrialTrack::DECL),
     (SETTING_MODULE.0, FileSettings::DECL),
     ("idle", RipeSettings::DECL),
 ];
@@ -470,10 +470,7 @@ impl Bench {
             panic!("the boundary opens: {error}");
         }
         let mut service = Box::new(test_settings_service(registry_of(&SETS)));
-        let copies = service
-            .registry_mut()
-            .track_born(main, Some(key("main")), None);
-        install_copies(&mut rig, main, copies);
+        install_born(&mut rig, &mut service, main, "main");
         prepare(&mut service);
         rig.conductor
             .set_settings_service(main_settings(&registry, service));
@@ -746,7 +743,7 @@ fn paused() -> Bench {
 
 /// An entry that sets the page of the lists of the settings service, `value`.
 fn page_write(value: u64) -> SettingsEntry {
-    session_write("setting.list_page_size", SettingValue::Unsigned(value))
+    named_session_write("setting.list_page_size", SettingValue::Unsigned(value))
 }
 
 /// The clock of the engine, now.
@@ -916,7 +913,7 @@ fn a_paused_track_cut_by_its_budget_gets_its_next_lot() {
             ..TALLY_READER
         };
         let mut bench = Bench::new(true, reader, |service| {
-            let entry = session_write(
+            let entry = named_session_write(
                 "tally.boundary.budget_permille@main",
                 SettingValue::Unsigned(SPENT_PERMILLE.into()),
             );
@@ -974,7 +971,7 @@ fn a_fact_that_matured_is_not_idle() {
     within(|| {
         // The facts that give means back settle a short time, which the test waits for.
         let mut bench = Bench::new(true, TALLY_READER, |service| {
-            let entry = session_write("setting.fact_settle_ms", SettingValue::Unsigned(1));
+            let entry = named_session_write("setting.fact_settle_ms", SettingValue::Unsigned(1));
             assert!(service.push(entry).is_ok());
             let cores = FactSet::new().with("cpu.available_total", FactValue::Unsigned(4));
             assert!(service.push(SettingsEntry::Facts(cores)).is_ok());

@@ -17,10 +17,10 @@ use t3dd_ecs::{
     TypeRegistry, World, component_set, system,
 };
 use t3dd_reflect::{Reflect, TypeDesc, ValueKind};
-use t3dd_settings::{SettingValue, Settings};
+use t3dd_settings::Settings;
 
 use super::commands::{commands_on, commands_with};
-use super::{BoundarySettingsReader, STEP_RESOURCES, SimStep};
+use super::{BoundarySettingsReader, STEP_RESOURCES, SimStep, as_u32, world_value};
 
 /// The digits a call appends, in the order they came: the order of a few calls is read in its
 /// digits, which a long run of calls wraps around; the order of a long run in its fold.
@@ -285,8 +285,7 @@ pub struct TallyBoundarySettings {
     /// Thousandths of a step for the calls of the surfaces.
     #[reflect(range(0..=1000), unit = "count(thousandths)")]
     #[setting(default = 30, machine = none, origin = "reasoning: a value of the tests",
-              scope = track, sources = "project, session", writer = author,
-              takes_effect = next_boundary)]
+              scope = track, sources = "project, session", writer = author)]
     pub budget_permille: u32,
 }
 
@@ -298,24 +297,13 @@ pub struct TallyPlaySettings {
     /// Actions per step and per player.
     #[reflect(range(1..=4096), unit = "count(actions)")]
     #[setting(default = 2, machine = none, origin = "reasoning: a value of the tests",
-              scope = track, sources = "project, session", writer = author,
-              takes_effect = next_boundary)]
+              scope = track, sources = "project, session", writer = author)]
     pub max_per_tick: u32,
 }
 
-/// The value of the field `field` of the copy of `set` in `world`, when it holds one.
-fn read_field(
-    world: &World,
-    set: &'static t3dd_settings::SettingSetDecl,
-    field: t3dd_settings::FieldIndex,
-) -> Option<u32> {
-    let mut value = None;
-    let _ = world.with_settings(set, &mut |copy, _| {
-        if let SettingValue::Unsigned(read) = copy.read(field) {
-            value = u32::try_from(read).ok();
-        }
-    });
-    value
+/// The value of the setting `at` in the copies of `world`, as a `u32`, when it holds its set.
+fn read_field(world: &World, at: t3dd_settings::SettingRef) -> Option<u32> {
+    as_u32(&world_value(world, at)?)
 }
 
 /// The budget the tests set to have a boundary whose budget is spent as soon as it begins.
@@ -343,26 +331,18 @@ pub fn read_spent(world: &World, rate: Rate) -> (BoundaryBudget, PlayLimits) {
 }
 
 /// The budget and the bounds of the tests in the copies of `world`, the declared defaults
-/// where it has none.
+/// where it has none: the tests of the crate run boundaries of worlds without these sets.
 pub fn read_boundary(world: &World, rate: Rate) -> (BoundaryBudget, PlayLimits) {
     let step_ns = SimStep::of_rate(rate).duration_ns;
     let declared_budget = TallyBoundarySettings::default();
     let declared_play = TallyPlaySettings::default();
     let budget = BoundaryBudget {
-        budget_permille: read_field(
-            world,
-            TallyBoundarySettings::DECL,
-            TallyBoundarySettings::BUDGET_PERMILLE.field,
-        )
-        .unwrap_or(declared_budget.budget_permille),
+        budget_permille: read_field(world, TallyBoundarySettings::BUDGET_PERMILLE)
+            .unwrap_or(declared_budget.budget_permille),
         ..BoundaryBudget::with_defaults(step_ns)
     };
-    let max_per_tick = read_field(
-        world,
-        TallyPlaySettings::DECL,
-        TallyPlaySettings::MAX_PER_TICK.field,
-    )
-    .unwrap_or(declared_play.max_per_tick);
+    let max_per_tick =
+        read_field(world, TallyPlaySettings::MAX_PER_TICK).unwrap_or(declared_play.max_per_tick);
     let values = PlayValues {
         max_per_tick: Some(max_per_tick),
         ..PlayValues::default()
