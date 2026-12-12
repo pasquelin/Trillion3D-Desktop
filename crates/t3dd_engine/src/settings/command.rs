@@ -11,7 +11,7 @@ use t3dd_command::settings::bounds as b;
 use t3dd_command::settings::defaults as d;
 use t3dd_command::settings::{
     PATH_SETTING_MAX_BYTES, PersistSync, SearchSettings, Stemming, field_weights_refusal,
-    history_total_bytes_rule,
+    history_total_bytes_rule, source_subscriptions_rule,
 };
 use t3dd_command::{
     CommandSettingsValues, FIELDS, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST, SHIPPED_SYNONYMS,
@@ -135,6 +135,18 @@ fn history_total_bytes(view: &FactView<'_>) -> SettingValue {
 fn max_running(view: &FactView<'_>) -> SettingValue {
     let capacity = whole(view, "command.inbound_capacity").unwrap_or(u64::from(d::JOB_MAX_RUNNING));
     SettingValue::Unsigned(capacity)
+}
+
+/// `event.max_source_subscriptions`: `event.max_subscriptions` divided by
+/// `event.source_subscriptions_divisor`, at least one.
+fn max_source_subscriptions(view: &FactView<'_>) -> SettingValue {
+    let topic = whole_32(view, "event.max_subscriptions", d::EVENT_MAX_SUBSCRIPTIONS);
+    let divisor = whole_32(
+        view,
+        "event.source_subscriptions_divisor",
+        d::EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR,
+    );
+    SettingValue::Unsigned(u64::from(source_subscriptions_rule(topic, divisor)))
 }
 
 /// The words of the search shipped with the engine.
@@ -491,13 +503,30 @@ pub struct EventSettings {
               sources = "project, platform", writer = author)]
     pub ring_capacity: u32,
 
-    /// The subscriptions of a source.
+    /// The subscriptions of a topic, whatever their connections.
     #[reflect(range(b::EVENT_MAX_SUBSCRIPTIONS_LEAST..=b::EVENT_MAX_SUBSCRIPTIONS_MOST),
               unit = "count(subscriptions)")]
     #[setting(default = d::EVENT_MAX_SUBSCRIPTIONS, machine = none,
               origin = "reasoning: a reader follows a few topics",
               sources = "project", writer = author)]
     pub max_subscriptions: u32,
+
+    /// What the places of a topic are divided by to give the default bound of one connection.
+    #[reflect(range(b::EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR_LEAST..=b::EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR_MOST),
+              unit = "ratio")]
+    #[setting(default = d::EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR, machine = none,
+              origin = "reasoning: a quarter of the places of a topic for one connection: a reader follows a few topics, and the other connections keep places; 1 lets one connection take them all",
+              sources = "project", writer = author)]
+    pub source_subscriptions_divisor: u32,
+
+    /// The subscriptions one connection holds at once; one more is refused.
+    #[reflect(range(b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_LEAST..=b::EVENT_MAX_SOURCE_SUBSCRIPTIONS_MOST),
+              unit = "count(subscriptions)")]
+    #[setting(default = derived(max_source_subscriptions,
+                                reads = ["event.max_subscriptions", "event.source_subscriptions_divisor"]),
+              origin = "reasoning: a reader follows a few topics; event.max_subscriptions divided by event.source_subscriptions_divisor, at least one, so that the other connections keep places; at most event.max_subscriptions, checked by event.*; at equality, one connection alone may take every place of a topic",
+              sources = "project", writer = author)]
+    pub max_source_subscriptions: u32,
 
     /// The events of a read when a call gives no limit; at most `read_limit_max`.
     #[reflect(range(b::EVENT_READ_LIMIT_LEAST..=b::EVENT_READ_LIMIT_MOST), unit = "count(events)")]
@@ -521,7 +550,11 @@ pub struct EventSettings {
     pub read_wait_max_ms: u32,
 }
 
-/// The events of a read are at most its greatest read.
+/// The two rules of the set `event.*`: the events of a read are at most its greatest read
+/// (`event.read_limit` ≤ `event.read_limit_max`), and the subscriptions of a connection are at
+/// most those of a topic (`event.max_source_subscriptions` ≤ `event.max_subscriptions`; at
+/// equality, one connection alone may take every place of a topic). A default derived from
+/// `event.max_subscriptions` always holds the second: only a value written above it is refused.
 fn event_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     CombinationError::unless_at_most(
         set,
@@ -532,6 +565,18 @@ fn event_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
         CombinationError {
             settings: &["event.read_limit", "event.read_limit_max"],
             reason: "the events of a read are at most its greatest read",
+        },
+    )?;
+    CombinationError::unless_at_most(
+        set,
+        (
+            EventSettings::MAX_SOURCE_SUBSCRIPTIONS.field,
+            EventSettings::MAX_SUBSCRIPTIONS.field,
+        ),
+        CombinationError {
+            settings: &["event.max_source_subscriptions", "event.max_subscriptions"],
+            reason: "the subscriptions of a connection are at most those of a topic; below them, \
+                     the other connections keep places",
         },
     )
 }
@@ -771,6 +816,7 @@ impl CommandCoreSettings {
             job_checkpoint_kept: self.job.checkpoint_kept,
             event_ring_capacity: self.event.ring_capacity,
             event_max_subscriptions: self.event.max_subscriptions,
+            event_max_source_subscriptions: self.event.max_source_subscriptions,
             event_read_limit: self.event.read_limit,
             event_read_limit_max: self.event.read_limit_max,
             event_read_wait_max_ms: self.event.read_wait_max_ms,
@@ -814,6 +860,7 @@ mod tests {
         // The rules on a machine that tells nothing, as the registry resolves them.
         sets.history.max_total_bytes = defaults.history_max_total_bytes;
         sets.job.max_running = defaults.job_max_running;
+        sets.event.max_source_subscriptions = defaults.event_max_source_subscriptions;
         assert_eq!(sets.values(), defaults);
     }
 
@@ -825,6 +872,11 @@ mod tests {
         let mut event = EventSettings::default();
         event.read_limit = event.read_limit_max + 1;
         assert!(event_valid(&event).is_err());
+        event = EventSettings::default();
+        event.max_source_subscriptions = event.max_subscriptions + 1;
+        assert!(event_valid(&event).is_err());
+        event.max_source_subscriptions = event.max_subscriptions;
+        assert!(event_valid(&event).is_ok());
         let mut search = CommandSearchSettings {
             synonyms: String::from("no tab here"),
             ..CommandSearchSettings::default()

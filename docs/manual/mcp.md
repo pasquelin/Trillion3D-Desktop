@@ -92,6 +92,46 @@ alone, with the same rule: one waits per resource until you read it.
 All the `resources/subscribe` of a connection make **one** subscription together: they count
 for one in `mcp.open_subscriptions`, and their resources share `mcp.subscription_uris`.
 
+## Following a topic with the tools
+
+The resources tell you when a topic changes. You can also follow a topic with the tools, as
+with any command, and read it when you choose, without notifications. Call `event.subscribe`
+(directly, or through `command.call` in the mode `search`), keep the number it gives, and read
+from where you stopped with `event.read` and that number; or read the topics after the last
+number you saw, and wait for the next event with `wait_ms`:
+
+```json
+{"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+ "params": {"name": "event.subscribe", "arguments": {"topics": ["job.finished"]}}}
+{"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+ "params": {"name": "event.read", "arguments": {"subscription": 1}}}
+{"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+ "params": {"name": "event.read", "arguments": {"topics": ["job.finished"], "after": 0, "wait_ms": 10000}}}
+```
+
+`event.subscribe` and `event.unsubscribe` are commands of observation: the default grants of MCP
+are enough, and no person confirms them. A subscription changes nothing in what you make with
+the engine, but it is not a plain read: the tools say so to your client (`readOnlyHint` false;
+each `event.subscribe` opens one more subscription; `event.unsubscribe` ends only what your
+connection opened, and is not destructive).
+A subscription belongs to the connection of the server to the engine. It lasts until
+`event.unsubscribe`, or until that connection ends, which is when the server ends. Over HTTP,
+the clients of one server share its connection, and so its subscriptions. A read by the number of
+a subscription answers at once; a read of topics with `wait_ms` is answered as soon as an event
+comes, at the latest after `wait_ms` (at most `event.read_wait_max_ms`). The number of a
+subscription that ended, or of another connection, answers `command.not_found`.
+
+A subscription names one topic at least (`topics: []` is refused `command.invalid_arguments`); a
+topic named twice counts once. Each subscription takes a place of `event.max_subscriptions` in
+each of its topics, and one connection holds `event.max_source_subscriptions` subscriptions at
+most: by default `event.max_subscriptions` divided by `event.source_subscriptions_divisor` (4,
+a quarter), at least one (16 at the defaults), so a project that lowers
+`event.max_subscriptions` alone lowers it too. One more is refused `command.limit_exceeded`,
+which says how many the connection holds and the most allowed. It is at
+most `event.max_subscriptions`, checked by `event.*`: a value written above is refused; at
+equality, one connection alone may take every place of a topic. Call `event.unsubscribe` when
+you are done.
+
 ## How the server watches
 
 The server reads the events through the host with `event.read`, a command of observation, on

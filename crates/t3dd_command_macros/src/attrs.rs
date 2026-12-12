@@ -178,6 +178,7 @@ pub(crate) struct CommandAttrs {
     pub(crate) when_module_off: Option<ModuleOffWord>,
     pub(crate) admin: Option<Span>,
     pub(crate) destructive: Option<Span>,
+    pub(crate) connection_state: Option<Span>,
     pub(crate) idempotent: Option<Span>,
     pub(crate) alloc_free: Option<Span>,
     pub(crate) gesture: Option<LitStr>,
@@ -523,6 +524,8 @@ impl CommandAttrs {
             set_flag(&mut self.admin, meta)
         } else if path.is_ident("destructive") {
             set_flag(&mut self.destructive, meta)
+        } else if path.is_ident("connection_state") {
+            set_flag(&mut self.connection_state, meta)
         } else if path.is_ident("idempotent") {
             set_flag(&mut self.idempotent, meta)
         } else if path.is_ident("alloc_free") {
@@ -564,7 +567,8 @@ impl CommandAttrs {
             Err(meta.error(
                 "a command takes `name`, `title`, `effect`, `phase`, `scope`, `undo`, `play`, \
                  `rate`, `errors`, `example`, `requires`, `when_module_off`, `admin`, \
-                 `destructive`, `idempotent`, `alloc_free`, `gesture`, `priority`, `resumable`, \
+                 `destructive`, `connection_state`, `idempotent`, `alloc_free`, `gesture`, \
+                 `priority`, `resumable`, \
                  `since`, `deprecated`, `available`, `checked_by`, `applied_at_boundary`, \
                  `prepared_at_boundary`, `switches_module` and `ending`",
             ))
