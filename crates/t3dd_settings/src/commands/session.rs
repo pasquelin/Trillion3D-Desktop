@@ -262,9 +262,15 @@ pub(crate) fn file_write_lines(
     )
 }
 
+/// The start of the line of a plan that says a stronger position masks the value written: the
+/// position follows it, as the provenance writes it. Public for a client of the dry run until the
+/// plan carries the masking position in a form of its own (`docs/design/reglages.md`, amendment
+/// 50), then private again.
+pub const MASKED_PLAN: &str = "masked by the ";
+
 /// The line of a plan that says a stronger position masks the value written.
 fn masked_line(registry: &SettingsRegistry, position: Position) -> String {
-    format!("masked by the {}", position_text(registry, position))
+    format!("{MASKED_PLAN}{}", position_text(registry, position))
 }
 
 /// The lines of a plan that say what other settings of its set do to `value`, the value of

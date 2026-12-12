@@ -145,7 +145,7 @@ holds the queue of the graphics card, the longest a window sleeps waiting for th
 tries again, the window that holds it waking it sooner, and the end of the device) and
 `editor.view.bands`, `threads_most` and `bands_per_thread` (the threads of the view). Some lines
 are greyed, and say why: the lines of a set the engine declares but the editor does not apply
-yet, and those only the files of the project set; « Reduce motion », since the editor has no animation to reduce yet. The choice `system` of
+yet, those the build fixes, and those only a platform or a scene sets; « Reduce motion », since the editor has no animation to reduce yet. The choice `system` of
 `editor.tooltip.host` says that the engine has not the system's bubbles yet: with it, no bubble
 shows but the readout's. `editor.unbuilt.list` lists all of them, each with what its line says,
 answered at the next image. The history goes back to a step at a
@@ -295,13 +295,49 @@ defaults of its settings: the window of settings then says, at the head of its f
 engine did not start, and why.
 
 The window of settings is a client of that host, as a terminal or an agent is: it reads the
-settings by `setting.get_schema` and `setting.list`, writes a value by `setting.set` (in the
-session of the host, at once) and puts it back by `setting.clear`, and follows what another writer
-changes by the topic `setting.changed`. It never waits for an answer: a line shows the value the host
-gives back. A setting the session does not take but the file of the player does is written there
-(`setting.user.set`, `setting.user.clear`); a setting only the files of the project set, or one the
-build fixes, is greyed and says which. A value refused, by the window or by the host, is said in the
-log, with the setting and why. The lines of example of the window, which wait for their setting, are written by
+settings by `setting.get_schema` and `setting.list`, and follows what another writer changes by the
+topic `setting.changed`. It never waits for an answer: a line shows the value the host gives back.
+
+**Where a value is kept.** The head of the window chooses it: « Auto », « Global », « This
+project », « Trial » (the setting `editor.settings.save_target`, default `auto`). The levels go
+Default < Global < Project, the most precise winning. Auto keeps a setting of the engine or of a
+module in this project (`settings/project.toml`, for the whole team, versioned with it) and a
+preference of the editor in Global (for you, in all your projects, on this machine). This project
+keeps a preference of the editor in the file of the player of this project, out of the project: a
+preference never enters the versioned project. Trial keeps the value in the session, lost when the
+editor closes. A line the session does not hold is greyed while Trial is chosen, and says why: a trial never falls back to a file. Global is the file `<folder of configuration>/t3dd/all-projects.toml` of the person (the setting
+`setting.all_projects_file`), read by a host of development only, never by a game shipped. A tooltip
+says where a value goes when it is elsewhere than the target means (the nearest level the setting
+takes).
+The target chosen lives in the session and goes when the window closes. A target kept in a file
+(`editor.settings.save_target` in Global, or in the file of the player of this project) is the one
+the window opens on: it starts from Auto only when no file keeps another.
+
+A value is written at Apply or OK: in the session of the host first (`setting.set`); once the
+values of every line applied are answered, the session is read again, and the values of the lines
+kept at a level go to its file by one `setting.save` with all their names: one write of the file, one
+previous version kept (`backup.list`), one line of the file changed a setting, its comments and its
+order kept. A line whose value of the trial another writer changed meanwhile has the window's value
+written straight at its level, and says so. A
+setting the session does not take is written straight in its file (`setting.project.set`,
+`setting.user.set`). Before a value is kept in a file, the window asks the host by a dry run whether
+a stronger level would mask it: the line then says, under its sentence, which level sets which value
+here, with a button that takes that value back. A write refused (a file that cannot be written), or a
+file a teammate changed on the disk since the host read it (the value is written into the file as it
+is now, the teammate's lines kept), is said on the line too, and a refusal in the log, with the
+setting and why. Only a setting the build fixes, or one only a platform or a scene sets, is greyed
+and says which.
+
+The button at the end of a line takes the value back from the level that gives it, one level at a
+time (`setting.clear`, `setting.project.clear`, `setting.all_projects.clear`, `setting.user.clear`);
+its tooltip says which
+level, and, once the host answered `setting.source.list`, which value comes back. A right click on
+a line opens its menu: « Put in the project » for a value of the trial or of Global, « Put in
+Global » for a value of the trial, « Remove from the platform <name> » for a value of a platform, the platform named as
+the host gives it. The values the editor itself gives (the project it opens, a list of a panel,
+the self-test) stay in the session, whatever the target: only OK, Apply and the buttons and menu of
+a line keep a value where the target places it. The words of the host a line quotes (why a write
+was refused, a profile that gives a value) are in English until they are translated. The lines of example of the window, which wait for their setting, are written by
 `editor.sample.set` and `editor.sample.clear`. When the editor closes, the host stops in its
 order: what the file of the player waits for is written before the editor ends.
 

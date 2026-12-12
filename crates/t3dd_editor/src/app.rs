@@ -2718,6 +2718,13 @@ impl Running {
             },
             (Some(_), false) => {
                 self.config = None;
+                // The target the window chose goes with it: reopened, it starts from « auto »; and
+                // what a dry run foresaw of a value never applied.
+                self.session.settings.forget_target();
+                self.session.settings.forget_foreseen(None);
+                if let Some(link) = self.host_link.as_mut() {
+                    self.session.settings.send_calls(link);
+                }
                 // A line `--open` named and never pressed goes with the window.
                 self.config_press = None;
                 self.config_goto = None;
@@ -4047,11 +4054,15 @@ impl Running {
         let setup = (&self.text, &self.inputs.look);
         match owner {
             Some(Owner::Settings) => {
-                if let Some(config) = self.config.as_mut() {
-                    config.event_surface(event, setup.1, size);
-                }
+                let intent = self
+                    .config
+                    .as_mut()
+                    .map(|config| config.event_surface(event, setup.1, size));
                 if let Some(pane) = self.settings_pane.as_mut() {
                     pane.stale = true;
+                }
+                if let Some(intent) = intent {
+                    self.play_settings(intent, Source::Button);
                 }
             }
             Some(Owner::List(place)) => {
@@ -5674,9 +5685,22 @@ impl Running {
         match intent {
             ConfigIntent::None | ConfigIntent::Close => {}
             ConfigIntent::Calls(calls, _) => {
+                // The values of the engine applied together: one save a level for them all.
+                let mut applied: Vec<(String, String)> = Vec::new();
                 for (name, value) in calls {
-                    self.call_setting(name, value);
+                    let sample = crate::sample_data::Samples::rank(&name).is_some();
+                    match value {
+                        Some(words) if !sample => applied.push((name, words)),
+                        // The button at the end of a line: the value taken back from the level
+                        // that gives it (§3.4).
+                        None if !sample => {
+                            let sent = self.session.settings.put_back(&name).map(|_| ());
+                            self.sent_settings(&name, sent);
+                        }
+                        value => self.call_setting(name, value),
+                    }
                 }
+                self.apply_settings(&applied);
             }
             ConfigIntent::Ask(words) => {
                 self.asked = Some((Question::of(words), Asker::Settings));
@@ -5688,6 +5712,7 @@ impl Running {
                     }
                 }
             }
+            ConfigIntent::Settings(asked) => self.ask_settings(asked),
         }
         // Closed once what it asked is played.
         if let Some(source) = closing {
@@ -5804,10 +5829,65 @@ impl Running {
             self.send(command, args, Source::Button);
             return;
         }
-        let sent = match &value {
-            Some(words) => self.session.settings.set(&name, words),
-            None => self.session.settings.reset(&name),
+        // A value the program gives (the project opened, a list of a panel, the self-test): the
+        // session, never a file; OK, Apply and the button of a line keep theirs where the target
+        // places them ([`ConfigIntent::Calls`]).
+        let sent = self
+            .session
+            .settings
+            .give_from_program(&name, value.as_deref());
+        self.sent_settings(&name, sent);
+    }
+
+    /// The values `applied` of the engine, given together by Apply or OK, each kept where the
+    /// target chosen places it, by one save a level ([`EngineSettings::apply`]); a refusal said
+    /// for each.
+    fn apply_settings(&mut self, applied: &[(String, String)]) {
+        if applied.is_empty() {
+            return;
+        }
+        let values: Vec<(&str, &str)> = applied
+            .iter()
+            .map(|(name, words)| (name.as_str(), words.as_str()))
+            .collect();
+        let sent = self.session.settings.apply(&values);
+        for ((name, _), sent) in applied.iter().zip(sent) {
+            self.sent_settings(name, sent.map(|_| ()));
+        }
+    }
+
+    /// Plays what the window of settings asks of the host of the engine (its target, a dry run, a
+    /// provenance, a value moved or taken back), by its commands `setting.*`.
+    fn ask_settings(&mut self, asked: crate::config::SettingsAsk) {
+        use crate::config::SettingsAsk;
+        let settings = &mut self.session.settings;
+        let sent = match &asked {
+            SettingsAsk::Target(target) => settings.choose_target(*target),
+            // Each dry run asked, each refusal said on its own setting.
+            SettingsAsk::Foresee(values) => {
+                for (name, words) in values {
+                    let sent = self.session.settings.foresee(name, words);
+                    self.sent_settings(name, sent);
+                }
+                return;
+            }
+            SettingsAsk::Origin(name) => settings.ask_origin(name),
+            SettingsAsk::RemoveFrom(name, level) => settings.remove_from(name, *level),
+            SettingsAsk::MoveTo(name, level) => settings.move_to(name, *level),
+            SettingsAsk::WriteAt(name, words, level) => settings.write_at(name, words, *level),
+            SettingsAsk::RemoveFromPlatform(name) => settings.remove_from_platform(name),
+            SettingsAsk::Forget(name) => {
+                settings.forget_foreseen(name.as_deref());
+                Ok(())
+            }
         };
+        self.sent_settings(asked.name().unwrap_or_default(), sent);
+    }
+
+    /// What the window sent to the host for the setting `name` is sent in this turn, an answer
+    /// ready at once read and drawn now; a refusal before it was sent is said in the log, never in
+    /// silence.
+    fn sent_settings(&mut self, name: &str, sent: Result<(), crate::engine_settings::Refusal>) {
         match sent {
             // Sent in the same turn, nothing else read: the host answers at a wake. A value given
             // while one of its line is in flight waits in its line, sent at its answer.
@@ -5829,15 +5909,15 @@ impl Running {
                     crate::engine_settings::Refusal::Fixed => {
                         let settings = &self.session.settings;
                         settings
-                            .key(&name)
+                            .key(name)
                             .and_then(|key| settings.greyed(key))
-                            .unwrap_or(Label::SetFixedByProject)
+                            .unwrap_or(Label::SetByPlatformOrScene)
                     }
                     crate::engine_settings::Refusal::Unfit => Label::RefusedSetting,
                     crate::engine_settings::Refusal::NoHost => Label::EngineHostAbsent,
                 };
                 self.log.noted(
-                    [&name, why.text(self.language), ""],
+                    [name, why.text(self.language), ""],
                     (LogLevel::Error, LogTopic::Shell),
                 );
                 self.woken = true;

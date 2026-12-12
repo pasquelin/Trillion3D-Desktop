@@ -52,6 +52,7 @@ pub use search::{SettingsSearch, declaration_lacks};
 pub use service::{
     PendingCommonReload, PendingReload, SettingsService, UserSave, invocation_of, invocation_word,
 };
+pub use session::MASKED_PLAN;
 pub use set::{SETTING_COMMANDS, commands};
 pub use topics::{
     EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingChangedEvent, SETTING_CHANGED,
