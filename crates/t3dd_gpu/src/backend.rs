@@ -32,9 +32,9 @@ pub use submit::{
     ATTACHMENT_WITHOUT_TARGET_USE, BatchKind, BatchList, COPY_ACROSS_FORMATS, COPY_OVERLAPPING,
     COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE, EncodeReport, HeadCuts, KeptBatch,
     KeptEntry, KeptStale, NativeBatch, OUTSIDE_ITS_RESOURCE, PASS_COMMAND_REFUSED,
-    READ_OF_ANOTHER_FORMAT, ReadRingId, SkipReason, SkippedCommand, SlotRead, SubmitBackend,
-    WaitOutcome, check_apart, check_copy_destination, check_copy_source, check_fill, check_inside,
-    check_rows_hold, check_rows_steps, faulty_command, misused_command,
+    READ_OF_ANOTHER_FORMAT, ReadRingId, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand,
+    SlotRead, SubmitBackend, WaitOutcome, check_apart, check_copy_destination, check_copy_source,
+    check_fill, check_inside, check_rows_hold, check_rows_steps, faulty_command, misused_command,
 };
 pub use surface::{
     ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,

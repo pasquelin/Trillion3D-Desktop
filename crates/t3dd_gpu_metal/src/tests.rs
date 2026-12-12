@@ -17,12 +17,13 @@ use t3dd_gpu::{
     AccessMask, BackgroundSubmit, BlockReason, BufferCopy, BufferDesc, BufferId, BufferRange,
     BufferRef, BufferTexels, BufferUsage, COPY_OVERLAPPING, COPY_WITHOUT_DESTINATION_USE,
     COPY_WITHOUT_SOURCE_USE, ColorAttachment, CommandTape, CreateRequest, DeviceObject,
-    DeviceOptions, EncodeReport, GpuDevice, GpuError, HeapDesc, LoadAction, MemoryKind,
-    NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, OUTSIDE_ITS_RESOURCE,
+    DeviceOptions, EncodeReport, GpuDevice, GpuError, HandleKind, HandleWord, HeapDesc, LoadAction,
+    MemoryKind, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, OUTSIDE_ITS_RESOURCE,
     ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome,
     ReadSource, ReadTicket, ReadbackRing, RegionOutcome, Released, RenderPassDesc, ResourceDesc,
-    ResourceState, SkipReason, StageMask, StoreAction, SubmitBackend, SyncCut, Technique,
-    TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, WaitOutcome,
+    ResourceState, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, StageMask, StoreAction, SubmitBackend,
+    SyncCut, Technique, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion,
+    TextureUsage, WaitOutcome,
 };
 
 use t3dd_metal_bridge as bridge;
@@ -919,6 +920,40 @@ fn a_read_of_a_texture_says_its_faults_in_the_order_of_the_reference() {
     assert!(
         matches!(other, Some(GpuError::InvalidDescription { .. })),
         "the format: {other:?}"
+    );
+}
+
+/// A handle of a buffer read where its command names a texture, and a handle of a texture read
+/// where it names a buffer, are each skipped at fault by the refusal of the reference, a range or
+/// a place outside its resource (`OUTSIDE_ITS_RESOURCE`); each read as its command names it
+/// holds. Fault seen failing: a misuse of the layer in its own words (`gpu.usage_mismatch`), as
+/// Metal answered before `docs/design/gpu.md` amendment 56 line 2 bis.
+#[test]
+fn a_handle_of_another_sort_is_refused_as_on_the_reference() {
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let buffer = card.buffer(BufferUsage::COPY_SOURCE);
+    let texture = card.texture(TextureFormat::Rgba8Unorm, TextureUsage::COPY_SOURCE);
+    card.settle();
+    let word = |kind, raw: t3dd_base::RawHandle| HandleWord {
+        kind,
+        index: raw.index(),
+        generation: raw.generation().get(),
+    };
+    let of_buffer = word(HandleKind::Buffer, buffer.raw());
+    let of_texture = word(HandleKind::Texture, texture.raw());
+    let metal = metal(&card.device);
+    let handles = card.device.handles();
+    assert_eq!(
+        metal.other_sort_refusals(&handles, of_buffer, of_texture),
+        [Some(SKIPPED_OUTSIDE_ITS_RESOURCE); 2],
+        "a buffer where a texture is named, then a texture where a buffer is named"
+    );
+    assert_eq!(
+        metal.other_sort_refusals(&handles, of_texture, of_buffer),
+        [None; 2],
+        "each handle read as its command names it"
     );
 }
 

@@ -248,12 +248,14 @@ impl BatchList {
 pub type SkippedCommand = (SkipReason, GpuError);
 
 /// A command at fault, skipped with its refusal `error`.
+#[inline]
 pub const fn faulty_command(error: GpuError) -> SkippedCommand {
     (SkipReason::Faulty, error)
 }
 
 /// A command at fault for a use its resource lacks or a misuse of the layer, named by `what`
 /// (`gpu.usage_mismatch`).
+#[inline]
 pub const fn misused_command(what: &'static str) -> SkippedCommand {
     faulty_command(GpuError::UsageMismatch { what })
 }
@@ -264,6 +266,10 @@ pub const fn misused_command(what: &'static str) -> SkippedCommand {
 pub const OUTSIDE_ITS_RESOURCE: GpuError = GpuError::OutOfBounds {
     what: "a range or a place outside its resource",
 };
+
+/// A command skipped for `OUTSIDE_ITS_RESOURCE`, written once: a constant, so that a check
+/// that passes builds no refusal.
+pub const SKIPPED_OUTSIDE_ITS_RESOURCE: SkippedCommand = faulty_command(OUTSIDE_ITS_RESOURCE);
 
 /// The refusal of a copy from a resource without `COPY_SOURCE`, the same on every realization.
 pub const COPY_WITHOUT_SOURCE_USE: GpuError = GpuError::UsageMismatch {
@@ -392,7 +398,7 @@ pub fn check_inside(offset: u64, bytes: u64, length: u64) -> Result<(), SkippedC
     if offset.checked_add(bytes).is_some_and(|end| end <= length) {
         Ok(())
     } else {
-        Err(faulty_command(OUTSIDE_ITS_RESOURCE))
+        Err(SKIPPED_OUTSIDE_ITS_RESOURCE)
     }
 }
 
@@ -412,7 +418,7 @@ pub fn check_rows_hold(
     let texel = texel.max(1);
     let on_texel = offset.is_multiple_of(texel) && row_bytes.is_multiple_of(texel);
     if row_bytes < row || bytes < needed || !on_texel {
-        return Err(faulty_command(OUTSIDE_ITS_RESOURCE));
+        return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
     }
     Ok(())
 }
@@ -978,5 +984,99 @@ mod tests {
             *case = batch.take().map_or(0, |(case, ..)| case);
         }
         assert_eq!(cases, [1, 2]);
+    }
+
+    /// The refusals both realizations give, each pinned to the variant and the words, to the
+    /// character, that the reference and Metal wrote each on its own before they were written
+    /// once (`docs/design/gpu.md` amendment 56 line 2): a change of their text is seen here.
+    #[test]
+    fn the_shared_refusals_keep_their_words() {
+        let pinned = [
+            (
+                OUTSIDE_ITS_RESOURCE,
+                GpuError::OutOfBounds {
+                    what: "a range or a place outside its resource",
+                },
+            ),
+            (
+                COPY_WITHOUT_SOURCE_USE,
+                GpuError::UsageMismatch {
+                    what: "a copy from a resource without copy_source",
+                },
+            ),
+            (
+                COPY_WITHOUT_DESTINATION_USE,
+                GpuError::UsageMismatch {
+                    what: "a copy into a resource without copy_destination",
+                },
+            ),
+            (
+                FILL_OFF_THE_WORD,
+                GpuError::OutOfBounds {
+                    what: "a fill not aligned on its word",
+                },
+            ),
+            (
+                FILL_WITHOUT_DESTINATION_USE,
+                GpuError::UsageMismatch {
+                    what: "a fill into a buffer without copy_destination",
+                },
+            ),
+            (
+                COPY_OFF_THE_STEP_FROM_TEXTURE,
+                GpuError::OutOfBounds {
+                    what: "an offset of rows off the step of a copy from a texture",
+                },
+            ),
+            (
+                COPY_OFF_THE_STEP_TO_TEXTURE,
+                GpuError::OutOfBounds {
+                    what: "an offset of rows off the step of a copy to a texture",
+                },
+            ),
+            (
+                COPY_OFF_THE_PITCH,
+                GpuError::OutOfBounds {
+                    what: "a step of rows off the pitch of a copy",
+                },
+            ),
+            (
+                COPY_OVERLAPPING,
+                GpuError::OutOfBounds {
+                    what: "a copy within one resource whose source and destination overlap",
+                },
+            ),
+            (
+                COPY_ACROSS_FORMATS,
+                GpuError::InvalidDescription {
+                    reason: "a copy between textures of one format",
+                },
+            ),
+            (
+                READ_OF_ANOTHER_FORMAT,
+                GpuError::InvalidDescription {
+                    reason: "a read of another format than its texture's",
+                },
+            ),
+            (
+                ATTACHMENT_WITHOUT_TARGET_USE,
+                GpuError::UsageMismatch {
+                    what: "an attachment without render_target",
+                },
+            ),
+            (
+                PASS_COMMAND_REFUSED,
+                GpuError::UsageMismatch {
+                    what: "a command of a render pass refused",
+                },
+            ),
+        ];
+        for (at, (refusal, words)) in pinned.iter().enumerate() {
+            assert_eq!(refusal, words, "{at}");
+        }
+        assert_eq!(
+            SKIPPED_OUTSIDE_ITS_RESOURCE,
+            (SkipReason::Faulty, OUTSIDE_ITS_RESOURCE)
+        );
     }
 }

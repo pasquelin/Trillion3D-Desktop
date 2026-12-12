@@ -61,8 +61,8 @@ use crate::backend::objects::{
 };
 use crate::backend::submit::{
     ATTACHMENT_WITHOUT_TARGET_USE, BatchKind, BatchList, COPY_ACROSS_FORMATS, EncodeReport,
-    HeadCuts, KeptBatch, KeptStale, NativeBatch, OUTSIDE_ITS_RESOURCE, PASS_COMMAND_REFUSED,
-    READ_OF_ANOTHER_FORMAT, ReadRingId, SkipReason, SkippedCommand, SlotRead, SubmitBackend,
+    HeadCuts, KeptBatch, KeptStale, NativeBatch, PASS_COMMAND_REFUSED, READ_OF_ANOTHER_FORMAT,
+    ReadRingId, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SlotRead, SubmitBackend,
     WaitOutcome, check_apart, check_copy_destination, check_copy_source, check_fill, check_inside,
     check_rows_hold, check_rows_steps, faulty_command, misused_command,
 };
@@ -1755,7 +1755,7 @@ impl ReferenceDevice {
     ) -> Result<(HandleWord, Shape), SkippedCommand> {
         let (native, shape) = self.native(handles, word)?;
         if shape.sort != Sort::Buffer {
-            return Err(faulty_command(OUTSIDE_ITS_RESOURCE));
+            return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
         }
         check_inside(offset, bytes, shape.bytes)?;
         Ok((native, shape))
@@ -1805,7 +1805,7 @@ impl ReferenceDevice {
     ) -> Result<(HandleWord, Shape), SkippedCommand> {
         let (native, shape) = self.native(handles, place.texture)?;
         if !shape.holds(place.place, extent) {
-            return Err(faulty_command(OUTSIDE_ITS_RESOURCE));
+            return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
         }
         Ok((native, shape))
     }
@@ -1827,8 +1827,8 @@ impl ReferenceDevice {
             // nothing.
             Opcode::Cuts | Opcode::PushData | Opcode::NextPhase => Ok(()),
             Opcode::CopyBuffer => {
-                let from = words.range().ok_or(faulty_command(OUTSIDE_ITS_RESOURCE))?;
-                let to = words.handle().ok_or(faulty_command(OUTSIDE_ITS_RESOURCE))?;
+                let from = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
+                let to = words.handle().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let to_offset = words.wide();
                 let (source, from_shape) = self.native_range(handles, from)?;
                 let (target, to_shape) = self.native_range(handles, (to, to_offset, from.2))?;
@@ -1845,7 +1845,7 @@ impl ReferenceDevice {
                 Ok(())
             }
             Opcode::FillBuffer => {
-                let range = words.range().ok_or(faulty_command(OUTSIDE_ITS_RESOURCE))?;
+                let range = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let value = words.word();
                 let (target, shape) = self.native_range(handles, range)?;
                 check_fill(range.1, range.2, shape.copies_into())?;
@@ -1871,7 +1871,7 @@ impl ReferenceDevice {
             }
             Opcode::CopyTexture => {
                 let (copy, extent) =
-                    read_texel_copy(&mut words).ok_or(faulty_command(OUTSIDE_ITS_RESOURCE))?;
+                    read_texel_copy(&mut words).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 // Every handle resolved and checked before a word is written.
                 let rows = |sink: &mut Recorded<'_>, native: HandleWord, rows: Rows| {
                     sink.span(native, rows.offset, rows.bytes);
@@ -1932,8 +1932,8 @@ impl ReferenceDevice {
             }
             Opcode::BeginRender => self.encode_pass(handles, words, length, out),
             Opcode::DrawIndirect | Opcode::DrawMeshIndirect => {
-                let args = words.range().ok_or(faulty_command(OUTSIDE_ITS_RESOURCE))?;
-                let count = words.range().ok_or(faulty_command(OUTSIDE_ITS_RESOURCE))?;
+                let args = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
+                let count = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let max_count = words.word();
                 let stride = words.word();
                 let (args_native, args_shape) = self.native_range(handles, args)?;
@@ -1959,7 +1959,7 @@ impl ReferenceDevice {
                     }));
                 }
                 if args.2 < needed || count.2 < INDIRECT_ALIGN {
-                    return Err(faulty_command(OUTSIDE_ITS_RESOURCE));
+                    return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
                 }
                 let mut sink = Recorded(out);
                 sink.word(header(opcode, length));
@@ -2045,33 +2045,34 @@ impl ReferenceDevice {
         sink.word(flags);
         for _ in 0..attachments {
             let attachment = words.attachment();
-            let resolved = attachment
-                .ok_or(faulty_command(OUTSIDE_ITS_RESOURCE))
-                .and_then(|(place, load, stored)| {
-                    let (native, shape) = self.native(handles, place.0)?;
-                    if shape.sort == Sort::Texture
-                        && shape.usage & TextureUsage::RENDER_TARGET.bits() == 0
-                    {
-                        return Err(faulty_command(ATTACHMENT_WITHOUT_TARGET_USE));
-                    }
-                    let transient = shape.usage & TextureUsage::TRANSIENT.bits() != 0;
-                    if transient && (load == LoadAction::Load || stored) {
-                        return Err(misused_command("a transient attachment loaded or stored"));
-                    }
-                    if shape.sort == Sort::Texture && shape.samples > 1 {
-                        return Err((
-                            SkipReason::PathBlocked,
-                            GpuError::PathBlocked {
-                                capability: Opcode::BeginRender.as_str(),
-                                reason: SINGLE_SAMPLE,
-                            },
-                        ));
-                    }
-                    if !shape.holds(place.1, [1, 1]) {
-                        return Err(faulty_command(OUTSIDE_ITS_RESOURCE));
-                    }
-                    Ok((native, place.1, load, stored))
-                });
+            let resolved =
+                attachment
+                    .ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)
+                    .and_then(|(place, load, stored)| {
+                        let (native, shape) = self.native(handles, place.0)?;
+                        if shape.sort == Sort::Texture
+                            && shape.usage & TextureUsage::RENDER_TARGET.bits() == 0
+                        {
+                            return Err(faulty_command(ATTACHMENT_WITHOUT_TARGET_USE));
+                        }
+                        let transient = shape.usage & TextureUsage::TRANSIENT.bits() != 0;
+                        if transient && (load == LoadAction::Load || stored) {
+                            return Err(misused_command("a transient attachment loaded or stored"));
+                        }
+                        if shape.sort == Sort::Texture && shape.samples > 1 {
+                            return Err((
+                                SkipReason::PathBlocked,
+                                GpuError::PathBlocked {
+                                    capability: Opcode::BeginRender.as_str(),
+                                    reason: SINGLE_SAMPLE,
+                                },
+                            ));
+                        }
+                        if !shape.holds(place.1, [1, 1]) {
+                            return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
+                        }
+                        Ok((native, place.1, load, stored))
+                    });
             let (native, place, load, stored) = match resolved {
                 Ok(resolved) => resolved,
                 Err(skip) => {
@@ -2097,10 +2098,10 @@ impl ReferenceDevice {
     ) -> Result<(), SkippedCommand> {
         let ring = ReadRingId::new(words.word(), words.word());
         let slot = words.word();
-        let kind = ReadKind::of(words.word()).ok_or(faulty_command(OUTSIDE_ITS_RESOURCE))?;
+        let kind = ReadKind::of(words.word()).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
         let (source, bytes) = match kind {
             ReadKind::Buffer => {
-                let range = words.range().ok_or(faulty_command(OUTSIDE_ITS_RESOURCE))?;
+                let range = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let (native, shape) = self.native_range(handles, range)?;
                 // Its target, a case made for this use alone, is not checked.
                 copy_usages(Some(&shape), None)?;
@@ -2110,7 +2111,7 @@ impl ReferenceDevice {
                 )
             }
             ReadKind::Texture => {
-                let place = read_place(&mut words).ok_or(faulty_command(OUTSIDE_ITS_RESOURCE))?;
+                let place = read_place(&mut words).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let extent = [words.word(), words.word()];
                 let declared = TextureFormat::ALL.get(widen(words.word())).copied();
                 let row_bytes = words.wide();
@@ -2133,7 +2134,7 @@ impl ReferenceDevice {
                     || !row_bytes.is_multiple_of(shape.texel().max(1))
                     || !row_bytes.is_multiple_of(pitch)
                 {
-                    return Err(faulty_command(OUTSIDE_ITS_RESOURCE));
+                    return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
                 }
                 let bytes = u64::from(extent[1]).saturating_mul(row_bytes);
                 let format = shape.format as u32;
