@@ -17,11 +17,11 @@ use crate::places::{Place, Places};
 use crate::server::{
     Changed, Completion, HEADER_MISMATCH, INTERNAL_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND,
     McpServer, Opened, Outcome, PARSE_ERROR, PreparedCall, RpcError, answer, answer_error,
-    cancel_job, list_head, list_tail, progress_notification, request_revision, served, watch,
-    zero_waits,
+    cancel_job, give_back, list_head, list_tail, progress_notification, request_revision, served,
+    watch, zero_waits,
 };
 use crate::subscriptions::{
-    RESOURCES_LIST_CHANGED, TOOLS_LIST_CHANGED, WatchPace, WatchRead, list_changed_line,
+    Give, RESOURCES_LIST_CHANGED, TOOLS_LIST_CHANGED, WatchPace, WatchRead, list_changed_line,
 };
 
 /// One message the server writes: bytes already made, or the answer of a list whose page is
@@ -490,6 +490,8 @@ enum Task {
     Call(Box<PreparedCall>, Option<Place>),
     /// A job to cancel (`job.cancel`).
     Cancel(String),
+    /// Subscriptions of the engine to give back (`event.unsubscribe`).
+    Give(Vec<Give>),
 }
 
 /// How the server gets the threads it serves on: the tool's own ([`StdThreads`]), or the
@@ -550,7 +552,7 @@ struct Watcher<'a> {
     /// When a read may start, shared with the thread: the loop wakes it, and stops it.
     pace: Arc<WatchPace>,
     /// Where the reads go, once the thread started.
-    reads: Option<mpsc::Sender<WatchRead>>,
+    reads: Option<mpsc::Sender<Box<WatchRead>>>,
     /// The thread did not start: the error, the first time, and no read is made.
     failed: bool,
 }
@@ -573,12 +575,12 @@ impl Watcher<'_> {
 
     /// Gives `read` to the thread, started at the first read. A thread that does not start
     /// gives the read back, with its error the first time.
-    fn give(&mut self, read: WatchRead) -> Result<(), (WatchRead, Option<io::Error>)> {
+    fn give(&mut self, read: Box<WatchRead>) -> Result<(), (Box<WatchRead>, Option<io::Error>)> {
         if self.failed {
             return Err((read, None));
         }
         if self.reads.is_none() {
-            let (reads, queue) = mpsc::channel::<WatchRead>();
+            let (reads, queue) = mpsc::channel::<Box<WatchRead>>();
             let host = Arc::clone(&self.host);
             let events = self.events.clone();
             let pace = Arc::clone(&self.pace);
@@ -587,13 +589,9 @@ impl Watcher<'_> {
                 Box::new(move || {
                     // Made on the thread: a thread that never started says nothing.
                     let leaving = Leaving(events);
-                    for read in queue {
-                        let answered = watch(host.as_ref(), &pace, &read);
-                        if leaving
-                            .0
-                            .send(Event::Watched(Box::new(read), answered))
-                            .is_err()
-                        {
+                    for mut read in queue {
+                        let answered = watch(host.as_ref(), &pace, &mut read);
+                        if leaving.0.send(Event::Watched(read, answered)).is_err() {
                             break;
                         }
                     }
@@ -668,6 +666,10 @@ fn serve_tasks(
             }
             Ok(Task::Cancel(job)) => {
                 cancel_job(host.as_ref(), &job);
+                busy.fetch_sub(1, Ordering::AcqRel);
+            }
+            Ok(Task::Give(gives)) => {
+                give_back(host.as_ref(), &gives);
                 busy.fetch_sub(1, Ordering::AcqRel);
             }
             Err(_) => return,
@@ -916,11 +918,22 @@ pub fn serve_lines_on(
                 });
                 unwritten.clear();
             }
+            // What a read that watches took in the engine is kept, to be given back below.
+            Ok(Event::Watched(mut read, answered)) => {
+                let mut told = Vec::new();
+                server.watched(&mut read, answered.as_ref(), &mut told);
+            }
             Ok(_) => {}
             // Each thread holds a sender until it is gone: none is left.
             Err(_) => break,
         }
     }
+    // Every thread ended: what the server still holds in the engine is given back here, on the
+    // caller's thread, before it returns, whatever the end (the input, its failure, that of the
+    // output); at the end of the input, the group gave back what the last turns let go.
+    let mut ends = Vec::new();
+    server.close_subscriptions(&mut ends);
+    give_back(host.as_ref(), &server.take_gives());
     looped
 }
 
@@ -978,10 +991,10 @@ fn serve_loop(
                     server.answered(number);
                 }
             }
-            Event::Watched(read, answered) => {
+            Event::Watched(mut read, answered) => {
                 // The read taken first, then a catalogue the host froze again meanwhile, which
                 // tells the streams that asked it: the order of the server on `rmcp`.
-                server.watched(&read, answered.as_ref(), &mut notices);
+                server.watched(&mut read, answered.as_ref(), &mut notices);
                 let _unreadable = server.keep_fresh();
             }
             Event::TooLong => lines.push(too_long()),
@@ -999,6 +1012,7 @@ fn serve_loop(
             match task {
                 Task::Call(call, _place) => stopped_call(server, &call, &mut lines),
                 cancel @ Task::Cancel(_) => threads.group.queue(cancel),
+                give @ Task::Give(_) => threads.group.queue(give),
             }
             for call in waiting.drain(..) {
                 stopped_call(server, &call, &mut lines);
@@ -1012,13 +1026,25 @@ fn serve_loop(
             server.close_subscriptions(&mut notices);
             threads.watcher.stop();
         }
+        // What the clients let go in the engine this turn (an unsubscription, a stream ended, an
+        // opening refused, the end), given back by the group, out of the loop; on this thread
+        // when the group cannot start the thread it needs.
+        let gives = server.take_gives();
+        if !gives.is_empty()
+            && let Err(Refused {
+                task: Task::Give(gives),
+                ..
+            }) = threads.group.give(Task::Give(gives))
+        {
+            give_back(server.host().as_ref(), &gives);
+        }
         if server.take_woken() {
             threads.watcher.wake();
         }
         if let Some(read) = server.next_watch()
-            && let Err((read, error)) = threads.watcher.give(read)
+            && let Err((mut read, error)) = threads.watcher.give(Box::new(read))
         {
-            server.watched(&read, None, &mut notices);
+            server.watched(&mut read, None, &mut notices);
             unwatched = unwatched.or(error);
         }
         // The acknowledgment of a stream opened at once is among `lines`, written before the

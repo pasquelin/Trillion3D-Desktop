@@ -1002,3 +1002,47 @@ fn a_topic_named_twice_is_counted_once() -> Outcome {
     assert_eq!(registry.subscribers(finished), 0);
     Ok(())
 }
+
+/// A subscription refused at a bound names the setting that refused it and its value in the
+/// details of its envelope, for the places of a topic (`event.max_subscriptions`) as for those
+/// of a connection (`event.max_source_subscriptions`): a surface says which bound to raise
+/// without reading a text (MCP refuses it `-32602`, amendment 36 point 2). Fault posed: the
+/// refusal of a full topic says no setting → the server of MCP cannot name it.
+#[test]
+fn a_subscription_refused_at_a_bound_names_its_setting() -> Outcome {
+    let details = |registry: &Registry, refused: &crate::envelope::Envelope| {
+        let json: serde_json::Value = serde_json::from_str(&refused.to_json(registry))?;
+        Ok::<_, Box<dyn std::error::Error>>(json["error"]["details"].clone())
+    };
+    let registry = registry()?;
+    let finished = topic(&registry, "job.finished")?;
+    let max = settings().event_max_subscriptions;
+    for _ in 0..max {
+        registry
+            .subscribe(SourceId::live(999), &[finished])
+            .ok_or("a place")?;
+    }
+    let mut agent = observer(2);
+    let topics = r#"{"topics":["job.finished"]}"#;
+    let refused = called_at_once(&registry, &mut agent, "event.subscribe", topics)?;
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::LIMIT_EXCEEDED),
+        "{refused:?}"
+    );
+    let said = details(&registry, &refused)?;
+    assert_eq!(said["setting"], "event.max_subscriptions", "{said}");
+    assert_eq!(said["most"], max, "{said}");
+    let mut values = settings();
+    values.event_max_source_subscriptions = 1;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let mut agent = observer(2);
+    let subscribed = called_at_once(&registry, &mut agent, "event.subscribe", topics)?;
+    assert_eq!(subscribed.status, Status::Done, "{subscribed:?}");
+    let refused = called_at_once(&registry, &mut agent, "event.subscribe", topics)?;
+    let said = details(&registry, &refused)?;
+    assert_eq!(said["setting"], "event.max_source_subscriptions", "{said}");
+    assert_eq!(said["most"], 1, "{said}");
+    assert_eq!(said["held"], 1, "{said}");
+    Ok(())
+}

@@ -46,6 +46,12 @@ pub const EVENT_READ: &str = "event.read";
 /// The name of `event.list_topics`, which MCP reads for the resources of the topics.
 pub const EVENT_LIST_TOPICS: &str = "event.list_topics";
 
+/// The name of `event.subscribe`, which MCP calls for a topic its clients follow.
+pub const EVENT_SUBSCRIBE: &str = "event.subscribe";
+
+/// The name of `event.unsubscribe`, which MCP calls once no client follows a topic.
+pub const EVENT_UNSUBSCRIBE: &str = "event.unsubscribe";
+
 /// The name of `confirmation.list`, which a surface names to a person who must confirm.
 pub const CONFIRMATION_LIST: &str = "confirmation.list";
 
@@ -1385,7 +1391,7 @@ mod declared {
         if held >= u64::from(most) {
             return Err(CommandError::new(
                 codes::LIMIT_EXCEEDED,
-                t3dd_base::message!("this connection holds {held} subscriptions; event.max_source_subscriptions allows {most}", held = held, most = most; hint_command = "event.unsubscribe"),
+                t3dd_base::message!("this connection holds {held} subscriptions; {setting} allows {most}", held = held, setting = "event.max_source_subscriptions", most = most; hint_command = "event.unsubscribe"),
             ));
         }
         let topics = topics_of(registry, &args.topics)?;
@@ -1403,9 +1409,12 @@ mod declared {
                     ),
                 );
             }
+            // The setting and its value in the details, as the bound of a connection gives them:
+            // a surface names what refused (MCP, `-32602`).
+            let most = LiveSettings::get(&registry.live.event_max_subscriptions);
             CommandError::new(
                 codes::LIMIT_EXCEEDED,
-                t3dd_base::message!("too many subscriptions on this topic"),
+                t3dd_base::message!("a topic holds {most} subscriptions at most, and this one holds them: {setting}", most = most, setting = "event.max_subscriptions"),
             )
         })?;
         source.subscriptions.push(subscription);

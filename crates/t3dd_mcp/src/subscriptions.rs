@@ -29,12 +29,24 @@
 //! - **The acknowledgment of a stream is its first message**: nothing is told to a stream, a
 //!   topic nor a list, before it is written.
 //! - **Nothing kept of a closed subscription.**
+//! - **One subscription of the engine a topic followed** (amendment 36 point 2): a topic nothing
+//!   reads in the engine keeps nothing, so the server takes, by `event.subscribe`, one
+//!   subscription of the engine for each topic its clients follow, at the first subscription
+//!   that names it (with the first read of that subscription, so that a bound of the engine
+//!   refuses the subscription of the client), and gives it back, by `event.unsubscribe`, once no
+//!   subscription of a client names it any more, nor any opening whose first read is out, and at
+//!   its end. Its count is never kept apart: the subscriptions open and the openings are the
+//!   truth, looked at when one ends, so it never drifts. A subscription of the engine belongs to
+//!   the registry of its generation: a new one (a hot reload) took it away, and the read that
+//!   watches takes the topics still followed again. The takes and the gives go out of the
+//!   reading loop and of any lock, as every call of the host; the reads of events stay those of
+//!   `event.read`, and a publication pays nothing more.
 
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use t3dd_command::{EVENT_READ, codes};
+use t3dd_command::{EVENT_READ, EVENT_SUBSCRIBE, codes};
 use t3dd_settings::SettingRef;
 
 use crate::host::{HostCall, McpHost};
@@ -114,6 +126,68 @@ pub(crate) fn beyond(count: usize, limit: u32) -> bool {
     u32::try_from(count).map_or(true, |count| count > limit)
 }
 
+/// Takes one subscription of the engine for each of `topics`, by `event.subscribe`, through
+/// `host`, in order, until the engine refuses one at a bound: for each, its topic, the
+/// generation of the registry (read once it answered) and the envelope. Kept as JSON, as every
+/// answer of the host: the server reads it under its own state ([`Subscriptions::adopt`]).
+pub(crate) fn take_in(host: &dyn McpHost, topics: &[Box<str>]) -> Vec<Value> {
+    let mut taken = Vec::with_capacity(topics.len());
+    for topic in topics {
+        let args = json!({"topics": [&**topic]}).to_string();
+        let envelope = host.call_value(&HostCall::new(EVENT_SUBSCRIBE, &args));
+        let generation = host.generation();
+        // Past a bound of the engine the subscription of the client is refused whole: the
+        // topics after are not taken, and what it took is given back.
+        let refused = past_engine_bound(&envelope).is_some();
+        taken.push(json!({"topic": &**topic, "generation": generation, "envelope": envelope}));
+        if refused {
+            break;
+        }
+    }
+    taken
+}
+
+/// The refusal of a subscription of a client the engine refused at one of its bounds
+/// (`event.max_subscriptions` the places of a topic, `event.max_source_subscriptions` those of
+/// the connection), when `envelope`, an answer of `event.subscribe`, is one: `-32602`, the code
+/// of the engine, the setting it names and its value, as a bound of this server is refused.
+fn past_engine_bound(envelope: &Value) -> Option<RpcError> {
+    let error = &envelope["error"];
+    if error["code"] != codes::LIMIT_EXCEEDED.as_str() {
+        return None;
+    }
+    let mut refused = RpcError::new(
+        INVALID_PARAMS,
+        error["message"]
+            .as_str()
+            .unwrap_or("past a bound of the subscriptions of the engine"),
+    );
+    refused.data = Some(json!({"code": codes::LIMIT_EXCEEDED.as_str(),
+                               "setting": error["details"]["setting"],
+                               "limit": error["details"]["most"]}));
+    Some(refused)
+}
+
+/// A subscription of the engine to give back: its number, and the generation of the registry
+/// that gave it (a registry of another generation never knew it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Give {
+    pub(crate) number: u64,
+    pub(crate) generation: u64,
+}
+
+/// The subscription of the engine the server holds for a topic its clients follow.
+struct Held {
+    topic: Box<str>,
+    /// Its number in the engine; `None` when the engine declined it (a ring of no place, a host
+    /// without the command, a bound met by a read that watches): the topic keeps what the
+    /// engine keeps for others, and is not asked again until a new generation, or until no one
+    /// follows it.
+    number: Option<u64>,
+    /// The generation of the registry that gave it.
+    generation: u64,
+}
+
 /// Which subscription a message tells.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Stream {
@@ -136,13 +210,35 @@ pub(crate) struct Opening {
     pub(crate) resources_list_changed: bool,
     /// Whether it asks `notifications/tools/list_changed`.
     pub(crate) tools_list_changed: bool,
+    /// Its key among the openings whose first read is out ([`Subscriptions::opening`]): its
+    /// topics stay held for it until it ends.
+    pub(crate) key: u64,
+    /// The topics of its resources the server holds no subscription of the engine for: taken
+    /// with its first read.
+    pub(crate) takes: Vec<Box<str>>,
 }
 
 impl Opening {
+    /// Its first call of the host: the subscriptions of the engine it takes
+    /// ([`Opening::takes`], [`take_in`]), under `taken`; then, unless the engine refused one at
+    /// a bound, the level of its topics ([`Opening::levels`]), under `levels`.
+    pub(crate) fn read_first(&self, host: &dyn McpHost) -> Value {
+        let taken = take_in(host, &self.takes);
+        let refused = taken
+            .last()
+            .is_some_and(|last| past_engine_bound(&last["envelope"]).is_some());
+        let levels = if refused {
+            Value::Array(Vec::new())
+        } else {
+            self.levels(host)
+        };
+        json!({"taken": taken, "levels": levels})
+    }
+
     /// The level of the topics of its resources, read through `host`: one newest read of all of
     /// them; when the host refuses it (a topic it does not know), one of each, to know which.
     /// Their envelopes, as one array of JSON values: one for all, or one per resource.
-    pub(crate) fn read_first(&self, host: &dyn McpHost) -> Value {
+    fn levels(&self, host: &dyn McpHost) -> Value {
         let level = |topics: &[&str]| {
             let args = json!({"topics": topics, "newest": true, "limit": LEVEL_READ_LIMIT});
             host.call_value(&HostCall::new(EVENT_READ, &args.to_string()))
@@ -211,9 +307,28 @@ pub(crate) struct WatchRead {
     pub(crate) period: Duration,
     /// The numbering of the events it reads ([`Subscriptions::epoch`]).
     epoch: u64,
+    /// The topics followed the server holds no subscription of the engine for (a new
+    /// generation took them away): taken before the read ([`WatchRead::take`]).
+    takes: Vec<Box<str>>,
+    /// What those takes gave ([`take_in`]), until the server keeps it.
+    taken: Vec<Value>,
 }
 
 impl WatchRead {
+    /// Takes, through `host`, the subscriptions of the engine of the topics followed that have
+    /// none: nothing when none is to take.
+    pub(crate) fn take(&mut self, host: &dyn McpHost) {
+        if !self.takes.is_empty() {
+            self.taken = take_in(host, &self.takes);
+        }
+    }
+
+    /// Whether it took something in the engine the server has not kept yet.
+    #[cfg(feature = "rmcp")]
+    pub(crate) fn took(&self) -> bool {
+        !self.taken.is_empty()
+    }
+
     /// The number it reads after.
     #[cfg(test)]
     pub(crate) fn after(&self) -> u64 {
@@ -333,6 +448,17 @@ pub(crate) struct Subscriptions {
     /// The numbering of the events the watches hold, one more at each new generation: a read
     /// prepared under another one moves no watch.
     epoch: u64,
+    /// The subscriptions the server holds in the engine, one a topic followed.
+    held: Vec<Held>,
+    /// The highest generation of the registry seen: a subscription of the engine of an older
+    /// one went with its registry.
+    generation: u64,
+    /// The openings whose first read is out, by their key, with their topics: held for them.
+    openings: Vec<(u64, Vec<Box<str>>)>,
+    /// The key of the last opening.
+    last_opening: u64,
+    /// The subscriptions of the engine to give back, out of the loop and of any lock.
+    gives: Vec<Give>,
 }
 
 impl Default for Subscriptions {
@@ -347,6 +473,11 @@ impl Default for Subscriptions {
             apart: false,
             subscribing: Vec::new(),
             epoch: 0,
+            held: Vec::new(),
+            generation: 0,
+            openings: Vec::new(),
+            last_opening: 0,
+            gives: Vec::new(),
         }
     }
 }
@@ -492,6 +623,7 @@ impl Subscriptions {
         ) {
             Some(rank) => {
                 self.open.remove(rank);
+                self.give_unnamed();
                 true
             }
             None => false,
@@ -525,16 +657,142 @@ impl Subscriptions {
                 self.open.remove(rank);
             }
         }
+        self.give_unnamed();
     }
 
     /// The server closes: each stream is answered `complete` (the end its client reads), and
-    /// nothing of any subscription is kept.
+    /// nothing of any subscription is kept; every subscription of the engine is to give back,
+    /// and one an opening still out takes is given back when it comes.
     pub(crate) fn close(&mut self, out: &mut Vec<Vec<u8>>) {
         for subscription in self.open.drain(..) {
             if let Stream::Listen(id) = &subscription.stream {
                 out.push(completed(id));
             }
         }
+        self.openings.clear();
+        self.give_unnamed();
+    }
+
+    /// Whether a subscription open, or an opening whose first read is out, names `topic`.
+    fn names(&self, topic: &str) -> bool {
+        self.watches().any(|watch| *watch.topic == *topic)
+            || self
+                .openings
+                .iter()
+                .any(|(_, topics)| topics.iter().any(|named| **named == *topic))
+    }
+
+    /// Whether the server holds a subscription of the engine for `topic` (or the engine
+    /// declined it).
+    fn holds(&self, topic: &str) -> bool {
+        self.held.iter().any(|held| *held.topic == *topic)
+    }
+
+    /// An opening of the resources `uris` starts its first read: their topics stay held while
+    /// it is out. Its key, and the topics the server holds no subscription of the engine for,
+    /// to take with that read.
+    pub(crate) fn opening(&mut self, uris: &[(String, Box<str>)]) -> (u64, Vec<Box<str>>) {
+        let mut takes: Vec<Box<str>> = Vec::new();
+        for (_, topic) in uris {
+            if !self.holds(topic) && !takes.contains(topic) {
+                takes.push(topic.clone());
+            }
+        }
+        self.last_opening += 1;
+        let topics = uris.iter().map(|(_, topic)| topic.clone()).collect();
+        self.openings.push((self.last_opening, topics));
+        (self.last_opening, takes)
+    }
+
+    /// The opening `key` ended, however it ended (opened, refused, cancelled, failed): its
+    /// topics are no longer held for it.
+    pub(crate) fn opened(&mut self, key: u64) {
+        if let Some(rank) = self.openings.iter().position(|(open, _)| *open == key) {
+            self.openings.swap_remove(rank);
+        }
+        self.give_unnamed();
+    }
+
+    /// Keeps what the takes `taken` brought ([`take_in`]), whatever becomes of what asked them:
+    /// a subscription of the engine for a topic held already (two openings took it together)
+    /// is given back, one of a registry gone is not kept. The refusal of the engine at a bound,
+    /// when one came, for the subscription of the client that asked it.
+    pub(crate) fn adopt(&mut self, taken: &[Value]) -> Option<RpcError> {
+        let mut refused = None;
+        for take in taken {
+            let (Some(topic), Some(generation)) =
+                (take["topic"].as_str(), take["generation"].as_u64())
+            else {
+                continue;
+            };
+            let envelope = &take["envelope"];
+            let number = (envelope["status"] == "done")
+                .then(|| number_of(&envelope["result"]["subscription"]))
+                .flatten();
+            if refused.is_none() {
+                refused = past_engine_bound(envelope);
+            }
+            self.seen(generation);
+            if generation < self.generation {
+                continue;
+            }
+            if self.holds(topic) {
+                self.gives
+                    .extend(number.map(|number| Give { number, generation }));
+                continue;
+            }
+            self.held.push(Held {
+                topic: Box::from(topic),
+                number,
+                generation,
+            });
+        }
+        refused
+    }
+
+    /// The registry of `generation` is the host's: a subscription of the engine of an older one
+    /// went with its registry, and is no longer held (nor given back); the topics still
+    /// followed are taken again by the next read that watches.
+    pub(crate) fn seen(&mut self, generation: u64) {
+        if generation > self.generation {
+            self.generation = generation;
+            self.held.retain(|held| held.generation >= generation);
+        }
+    }
+
+    /// Gives back each subscription of the engine no subscription open, nor any opening whose
+    /// first read is out, names any more.
+    fn give_unnamed(&mut self) {
+        let mut held = std::mem::take(&mut self.held);
+        held.retain(|held| {
+            let named = self.names(&held.topic);
+            if !named && let Some(number) = held.number {
+                self.gives.push(Give {
+                    number,
+                    generation: held.generation,
+                });
+            }
+            named
+        });
+        self.held = held;
+    }
+
+    /// Keeps what the takes of the read that watches, `read`, brought, once: a bound met there
+    /// refuses no one (its topic is followed already), and is not asked again until a new
+    /// generation; what no subscription names any more (the server closed meanwhile) is given
+    /// back.
+    pub(crate) fn settle(&mut self, read: &mut WatchRead) {
+        if read.taken.is_empty() {
+            return;
+        }
+        let taken = std::mem::take(&mut read.taken);
+        let _no_client = self.adopt(&taken);
+        self.give_unnamed();
+    }
+
+    /// The subscriptions of the engine to give back now, out of the loop and of any lock.
+    pub(crate) fn take_gives(&mut self) -> Vec<Give> {
+        std::mem::take(&mut self.gives)
     }
 
     /// The read that watches, when there is one to make: the topics of the open subscriptions
@@ -556,6 +814,14 @@ impl Subscriptions {
         if topics.is_empty() {
             return None;
         }
+        // The topics followed that hold no subscription of the engine: none but after a new
+        // generation, and nothing allocated then.
+        let mut takes: Vec<Box<str>> = Vec::new();
+        for watch in self.watches() {
+            if !self.holds(&watch.topic) && !takes.contains(&watch.topic) {
+                takes.push(watch.topic.clone());
+            }
+        }
         let wait_ms = if self.waits {
             u64::try_from(period.as_millis()).unwrap_or(u64::MAX)
         } else {
@@ -576,6 +842,8 @@ impl Subscriptions {
             waits: self.waits && !apart,
             period,
             epoch: self.epoch,
+            takes,
+            taken: Vec::new(),
         })
     }
 
@@ -600,10 +868,11 @@ impl Subscriptions {
     /// no topic: the next read goes at once.
     pub(crate) fn watched(
         &mut self,
-        read: &WatchRead,
+        read: &mut WatchRead,
         answered: Option<&Value>,
         out: &mut Vec<Vec<u8>>,
     ) {
+        self.settle(read);
         self.watching = false;
         if read.epoch != self.epoch {
             self.brought = true;
@@ -895,6 +1164,8 @@ pub(crate) mod tests {
                 .collect(),
             resources_list_changed: false,
             tools_list_changed: false,
+            key: 0,
+            takes: Vec::new(),
         }
     }
 
@@ -946,14 +1217,14 @@ pub(crate) mod tests {
         // Not watched before its acknowledgment is written.
         assert!(subscriptions.next_watch(period).is_none());
         subscriptions.answered(number);
-        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        let mut read = subscriptions.next_watch(period).ok_or("a read")?;
         assert_eq!(args_of(&read)?["after"], 10);
         assert!(!read.paced);
         // One read at a time.
         assert!(subscriptions.next_watch(period).is_none());
         let mut out = Vec::new();
         subscriptions.watched(
-            &read,
+            &mut read,
             Some(&events_page(
                 &[("job.finished", 11), ("job.finished", 12)],
                 12,
@@ -962,15 +1233,15 @@ pub(crate) mod tests {
         );
         assert_eq!(out.len(), 1, "one notification for the topic");
         // The topic told is no longer read: the other one alone, after the last event read.
-        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        let mut read = subscriptions.next_watch(period).ok_or("a read")?;
         assert_eq!(args_of(&read)?["topics"], json!(["job.progress"]));
         assert_eq!(args_of(&read)?["after"], 12);
         // It brought something: at once.
         assert!(!read.paced);
-        subscriptions.watched(&read, Some(&events_page(&[], 12)), &mut out);
+        subscriptions.watched(&mut read, Some(&events_page(&[], 12)), &mut out);
         // Read by the client, an older page: watched again from what it was told, nothing new.
         subscriptions.read("job.finished", 11);
-        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        let mut read = subscriptions.next_watch(period).ok_or("a read")?;
         assert_eq!(
             args_of(&read)?["topics"],
             json!(["job.finished", "job.progress"])
@@ -979,7 +1250,7 @@ pub(crate) mod tests {
         // The read before brought nothing: this one waits for its period.
         assert!(read.paced);
         subscriptions.watched(
-            &read,
+            &mut read,
             Some(&events_page(&[("job.finished", 12)], 12)),
             &mut out,
         );
@@ -1009,23 +1280,23 @@ pub(crate) mod tests {
         let period = Duration::from_millis(u64::from(McpSettings::default().event_watch_ms()));
         // One topic known far ahead (read by its client), one behind.
         let mut subscriptions = watching(&["job.progress", "job.finished"], &[40, 10])?;
-        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        let mut read = subscriptions.next_watch(period).ok_or("a read")?;
         assert_eq!(args_of(&read)?["after"], 10);
         // A gap of the topic known ahead is no news to it: what it lost, it had read.
         let gapped = json!({"status": "done", "result": {"events": [], "last": 10,
                                                             "gaps": ["job.progress: 3"]}});
         let mut out = Vec::new();
-        subscriptions.watched(&read, Some(&gapped), &mut out);
+        subscriptions.watched(&mut read, Some(&gapped), &mut out);
         assert!(out.is_empty(), "{out:?}");
         // A gap of the topic known no further than the read is news.
-        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        let mut read = subscriptions.next_watch(period).ok_or("a read")?;
         let gapped = json!({"status": "done", "result": {"events": [], "last": 10,
                                                             "gaps": ["job.finished: 3"]}});
-        subscriptions.watched(&read, Some(&gapped), &mut out);
+        subscriptions.watched(&mut read, Some(&gapped), &mut out);
         assert_eq!(out.len(), 1, "{out:?}");
         // A watch answered while a read from further was out is left to the next read.
         let mut subscriptions = watching(&["job.finished"], &[40])?;
-        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        let mut read = subscriptions.next_watch(period).ok_or("a read")?;
         subscriptions
             .open(
                 &opening(2, &["job.finished"]),
@@ -1036,7 +1307,7 @@ pub(crate) mod tests {
             .map_err(|error| error.message)?;
         subscriptions.answered(2);
         subscriptions.watched(
-            &read,
+            &mut read,
             Some(&events_page(&[("job.finished", 41)], 41)),
             &mut out,
         );
@@ -1059,17 +1330,17 @@ pub(crate) mod tests {
             .open(&opening(2, &["job.finished"]), 2, &[Some(40)], &settings)
             .map_err(|error| error.message)?;
         subscriptions.answered(2);
-        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        let mut read = subscriptions.next_watch(period).ok_or("a read")?;
         assert_eq!(args_of(&read)?["after"], 10);
         let gapped = json!({"status": "done", "result": {"events": [], "last": 50,
                                                             "gaps": ["job.finished: 3"]}});
         let mut out = Vec::new();
-        subscriptions.watched(&read, Some(&gapped), &mut out);
+        subscriptions.watched(&mut read, Some(&gapped), &mut out);
         assert_eq!(out.len(), 1, "the one behind told: {out:?}");
         // The one ahead stays where it is: the next read starts from it, and tells it.
-        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        let mut read = subscriptions.next_watch(period).ok_or("a read")?;
         assert_eq!(args_of(&read)?["after"], 40);
-        subscriptions.watched(&read, Some(&gapped), &mut out);
+        subscriptions.watched(&mut read, Some(&gapped), &mut out);
         assert_eq!(out.len(), 2, "the one ahead told: {out:?}");
         Ok(())
     }
@@ -1080,20 +1351,20 @@ pub(crate) mod tests {
         let mut subscriptions = watching(&["job.finished", "gone.topic"], &[0, 0])?;
         let refused = json!({"status": "failed", "error": {"code": "command.not_found"}});
         let mut out = Vec::new();
-        let read = subscriptions.next_watch(period).ok_or("a read")?;
-        subscriptions.watched(&read, Some(&refused), &mut out);
+        let mut read = subscriptions.next_watch(period).ok_or("a read")?;
+        subscriptions.watched(&mut read, Some(&refused), &mut out);
         // The next read reads each topic apart, to know which one the host no longer knows.
-        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        let mut read = subscriptions.next_watch(period).ok_or("a read")?;
         assert!(read.apart);
         let apart = json!([events_page(&[("job.finished", 1)], 1), refused]);
-        subscriptions.watched(&read, Some(&apart), &mut out);
+        subscriptions.watched(&mut read, Some(&apart), &mut out);
         assert_eq!(out.len(), 1, "the other topic still told: {out:?}");
         // Read again by its client: the vanished topic alone is no longer read.
         subscriptions.read("job.finished", 1);
-        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        let mut read = subscriptions.next_watch(period).ok_or("a read")?;
         assert!(!read.apart);
         assert_eq!(args_of(&read)?["topics"], json!(["job.finished"]));
-        subscriptions.watched(&read, Some(&events_page(&[], 1)), &mut out);
+        subscriptions.watched(&mut read, Some(&events_page(&[], 1)), &mut out);
         // A new generation: every topic watched again, from the start of the numbering.
         subscriptions.generation_changed();
         assert!(subscriptions.take_woken());
@@ -1121,21 +1392,21 @@ pub(crate) mod tests {
             )
             .map_err(|error| error.message)?;
         subscriptions.answered(number);
-        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        let mut read = subscriptions.next_watch(period).ok_or("a read")?;
         assert_eq!(args_of(&read)?["wait_ms"], settings.event_watch_ms());
         let mut out = Vec::new();
-        subscriptions.watched(&read, Some(&json!({"status": "pending"})), &mut out);
+        subscriptions.watched(&mut read, Some(&json!({"status": "pending"})), &mut out);
         // The next one asks no wait, in its period: never a loop of reads.
-        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        let mut read = subscriptions.next_watch(period).ok_or("a read")?;
         assert_eq!(args_of(&read)?["wait_ms"], 0);
         assert!(read.paced);
-        subscriptions.watched(&read, Some(&events_page(&[], 0)), &mut out);
+        subscriptions.watched(&mut read, Some(&events_page(&[], 0)), &mut out);
         // Nothing came: one read a period, still asking none.
-        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        let mut read = subscriptions.next_watch(period).ok_or("a read")?;
         assert_eq!(args_of(&read)?["wait_ms"], 0);
         assert!(read.paced);
         subscriptions.watched(
-            &read,
+            &mut read,
             Some(&events_page(&[("job.finished", 1)], 1)),
             &mut out,
         );
@@ -1170,6 +1441,8 @@ pub(crate) mod tests {
                     waits: true,
                     period,
                     epoch: 0,
+                    takes: Vec::new(),
+                    taken: Vec::new(),
                 };
                 let _gone = tell.send(waiting.start(&read));
             });
