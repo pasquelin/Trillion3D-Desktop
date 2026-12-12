@@ -297,7 +297,7 @@ mod sysfs {
             return Some(Vec::new());
         }
         let mut cores = Vec::new();
-        for range in text.split(',') {
+        for range in crate::list_items(text) {
             match range.split_once('-') {
                 Some((first, last)) => {
                     let (first, last): (u64, u64) = (first.parse().ok()?, last.parse().ok()?);
@@ -422,8 +422,8 @@ mod tests {
 
     /// A folder of devices made by hand under the temporary folder, for one test: each file
     /// of `files` written in it, its path relative to it.
-    fn devices(test: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
-        crate::tests::scratch_with(&format!("devices-{test}"), files)
+    fn devices(test: &str, files: &[(&str, &str)]) -> crate::test_support::TestFolder {
+        crate::test_support::TestFolder::with(&format!("devices-{test}"), files)
     }
 
     #[test]
@@ -456,7 +456,6 @@ mod tests {
             ],
         );
         let levels = sysfs::levels_under(&root, DEFAULT_SAME_LEVEL_PERCENT);
-        let _cleaned = std::fs::remove_dir_all(&root);
         // The offline core 3 is not counted.
         assert_eq!(levels.logical_cores, [2, 2]);
         assert!(levels.read_with.contains("cpu_core"));
@@ -473,7 +472,6 @@ mod tests {
             ],
         );
         let by_value = sysfs::levels_under(&unlisted, DEFAULT_SAME_LEVEL_PERCENT);
-        let _cleaned = std::fs::remove_dir_all(&unlisted);
         assert_eq!(by_value.logical_cores, [1, 1]);
         assert!(!by_value.read_with.contains("cpu_core"));
     }
@@ -523,9 +521,6 @@ mod tests {
         let nothing = devices("nothing", &[("devices/system/cpu/cpu0/online", "1")]);
         let read = [&frequencies, &capacities, &nothing]
             .map(|root| sysfs::levels_under(root, DEFAULT_SAME_LEVEL_PERCENT));
-        for root in [frequencies, capacities, nothing] {
-            let _cleaned = std::fs::remove_dir_all(root);
-        }
         assert_eq!(read[0].logical_cores, [2, 3]);
         assert_eq!(read[1].logical_cores, [2, 1]);
         assert!(read[2].logical_cores.is_empty());

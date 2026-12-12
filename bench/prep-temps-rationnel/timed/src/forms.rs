@@ -7,7 +7,7 @@
 //! The 64-bit forms wrap past `u64::MAX` in the release build (no overflow checks): a group that
 //! calls them is placed only where its indices keep every product under it (`span.rs`).
 
-pub use crate::span::NS_PER_SECOND;
+use bench_runner::NANOS_PER_SECOND;
 
 /// A rate of `num / den` images or steps per second, reduced (the command reduces it), `num`
 /// and `den` at least 1.
@@ -29,14 +29,15 @@ impl Rate {
 /// `⌊k × 10⁹ / rate⌋` in 64 bits: the formula the designs had before DEC-181, for a whole rate
 /// (`den = 1`; `num` is the rate).
 pub fn reference_integer(k: u64, rate: Rate) -> u64 {
-    k * NS_PER_SECOND / u64::from(rate.num)
+    k * NANOS_PER_SECOND / u64::from(rate.num)
 }
 
 /// `⌊k × 10⁹ × den / num⌋` in 128 bits: the rational rate of the design (`core.md` §3.13). Under
 /// 2¹²⁶ for every `k` under 2⁶⁴: no overflow; the quotient fits in 64 bits as long as the
 /// instant is under 2⁶⁴ ns, which the parts check for their indices.
 pub fn reference_rational(k: u64, rate: Rate) -> u64 {
-    (u128::from(k) * u128::from(NS_PER_SECOND) * u128::from(rate.den) / u128::from(rate.num)) as u64
+    (u128::from(k) * u128::from(NANOS_PER_SECOND) * u128::from(rate.den) / u128::from(rate.num))
+        as u64
 }
 
 /// [`reference_rational`], with a branch that takes [`reference_integer`] when `den = 1`: the
@@ -52,13 +53,13 @@ pub fn reference_rational_den1(k: u64, rate: Rate) -> u64 {
 /// `⌊ns × rate / 10⁹⌋` in 64 bits: the image that holds the instant `ns` at a whole rate, the
 /// inverse of [`reference_integer`].
 pub fn reference_integer_inverse(ns: u64, rate: Rate) -> u64 {
-    ns * u64::from(rate.num) / NS_PER_SECOND
+    ns * u64::from(rate.num) / NANOS_PER_SECOND
 }
 
 /// `⌊ns × num / (10⁹ × den)⌋` in 128 bits: the image that holds the instant `ns`, the inverse
 /// the design writes (`core.md` §3.13).
 pub fn reference_rational_inverse(ns: u64, rate: Rate) -> u64 {
-    (u128::from(ns) * u128::from(rate.num) / (u128::from(NS_PER_SECOND) * u128::from(rate.den)))
+    (u128::from(ns) * u128::from(rate.num) / (u128::from(NANOS_PER_SECOND) * u128::from(rate.den)))
         as u64
 }
 
@@ -94,7 +95,7 @@ mod tests {
                 reference_rational(k, NTSC)
             );
         }
-        for ns in [0, 1, 8_333_333, 8_333_334, 86_400 * NS_PER_SECOND] {
+        for ns in [0, 1, 8_333_333, 8_333_334, 86_400 * NANOS_PER_SECOND] {
             assert_eq!(
                 reference_integer_inverse(ns, GAME),
                 reference_rational_inverse(ns, GAME)

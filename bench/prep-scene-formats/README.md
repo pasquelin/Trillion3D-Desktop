@@ -317,7 +317,7 @@ ses budgets (`result.results.reading_aid`), et chaque comparaison avec son verdi
   chaque build par `--config`, comme `prep-maths` (toutes sauf `strip`, qui ne change aucune
   instruction mesurée ; un test vérifie que les clés redites sont celles de `work/Cargo.toml`) ;
   niveau de CPU `apple-m2` par `--config
-  'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]'`, jamais `RUSTFLAGS`.
+  'target."<hôte>".rustflags=["-C","target-cpu=apple-m2"]'` (l'hôte lu sur la machine par le compilateur, `aarch64-apple-darwin` sur celle de la mesure, jamais écrit dans le banc ; un niveau que le compilateur ne connaît pas est refusé, `CpuLevel::named`), jamais `RUSTFLAGS`.
   Sans instrumentation (DEC-094). Les variables qui changeraient un build (`RUSTFLAGS`,
   `CARGO_PROFILE_*`…) sont refusées ; celles qui le situent sont relevées (mêmes listes que
   `prep-maths`, vérifiées par un test). Ce que cela ne couvre pas : un fichier de
@@ -326,8 +326,9 @@ ses budgets (`result.results.reading_aid`), et chaque comparaison avec son verdi
 - **Deux builds**, chacun dans son dossier (`target/bench/prep-scene-formats-work/<build>`) :
   `base`, et `simd` (`toml_parser/simd`). Les features s'unifient : dans `simd`, `toml` lit
   aussi par la voie vectorisée ; seules les lectures `toml_parser` y sont chronométrées.
-  Chaque build dit pour quoi il a été compilé (`describe` : option `simd`, extensions de
-  l'M2, aucune assertion de débogage), et la commande vérifie par `cargo tree -e features -i
+  Chaque build dit pour quoi il a été compilé (`describe` : option `simd`, extensions du
+  niveau `apple-m2`, aucune assertion de débogage), contrôlé par le contrôle commun par niveau de processeur (`CpuLevel::check_release_described` de `bench/shared/`) : chaque extension que le programme décrit, active exactement quand le compilateur l'active à ce niveau sur cette machine, lue et jamais supposée (DEC-148), un niveau qui demanderait une extension absente de la machine refusé avant tout build ; la commande
+  vérifie aussi par `cargo tree -e features -i
   winnow@1.0.5` que la feature `simd` de `winnow` est allumée dans `simd` et éteinte dans
   `base` ; chaque partie, et chaque lancement d'un relevé de mémoire, revérifie le build
   qu'elle a lancé.

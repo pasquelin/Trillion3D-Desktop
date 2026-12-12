@@ -46,9 +46,9 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, Resolved, RunFolder, SplitMix64, Stop, bench_folder, command_line, config_args,
-    given_folder, mode_setting, noise_rule_text, output_of, pinned_release_stripped,
-    recorded_versions, setting_text, text_in, whole_setting,
+    Bench, CheckedBuild, Context, CpuLevel, Replays, Resolved, RunFolder, SplitMix64, Stop,
+    TimedProgram, bench_folder, command_line, config_args, given_folder, mode_setting, named_level,
+    noise_rule_text, output_of, pinned_release_stripped, recorded_versions, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -200,6 +200,9 @@ struct PrepReglagesFormats {
     removed_left_runs: Vec<String>,
     versions: Value,
     toolchain: Value,
+    /// The build of each variant of the measured program, by its name, as a line that runs again
+    /// from the root: built for the host and at the level read in the build.
+    replays: Replays,
     /// The level the minimal program is built at (F5, F6).
     floor_cpu: String,
     sizes: Value,
@@ -220,19 +223,8 @@ const SCRATCH_SETTING: &str = "T3DD_PREP_REGLAGES_FORMATS_SCRATCH";
 
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let name = "T3DD_PREP_REGLAGES_FORMATS_FLAT_SIZES";
-    let text = setting_text(name)?.unwrap_or_else(|| "100,1000,10000".into());
-    let mut flat_sizes: Vec<u64> = text
-        .split(',')
-        .map(|s| s.trim().parse())
-        .collect::<Result<_, _>>()
-        .map_err(|_| Stop::Usage(format!("{name}: cannot read '{text}'")))?;
-    flat_sizes.sort_unstable();
-    flat_sizes.dedup();
-    if flat_sizes.is_empty() || flat_sizes.contains(&0) {
-        return Err(Stop::Usage(format!(
-            "{name}: at least one size, none of them 0"
-        )));
-    }
+    // At least one size (an empty list is not read), none of them 0.
+    let flat_sizes = bench_runner::sorted_wholes_setting(name, "100,1000,10000", 1)?;
     let least = if trial {
         LEAST_TRIAL_SAMPLES
     } else {
@@ -286,26 +278,18 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     })
 }
 
-/// The build of `variant` of the measured program, run in its folder.
-fn work_build_args(variant: &Variant) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "build",
-        "--release",
-        "--locked",
-        "--no-default-features",
-        "--target-dir",
-        &bench_runner::back_to_root(WORK, &format!("{BUILD_FOLDER}/{}", variant.name)),
-        "--config",
-        &bench_runner::named_level_config(CPU),
-    ]
-    .map(str::to_owned)
-    .to_vec();
+/// The build of `variant` of the measured program at `cpu`, for the host read, run in its folder.
+fn work_build_args(variant: &Variant, cpu: &CpuLevel) -> Vec<String> {
     // The release profile of `work/Cargo.toml` and `minimal/Cargo.toml`, `strip` with it: F6
     // reads a size, which it changes.
-    args.extend(config_args(&pinned_release_stripped()));
-    if !variant.features.is_empty() {
-        args.extend(["--features".to_owned(), variant.features.to_owned()]);
-    }
+    let mut args = WORK_PROGRAM.variant_build_args(
+        cpu,
+        variant.name,
+        &pinned_release_stripped(),
+        variant.features,
+    );
+    // The options of the variant alone, the default one left out (`work/Cargo.toml`).
+    args.push("--no-default-features".to_owned());
     args
 }
 
@@ -339,20 +323,30 @@ fn minimal_build_args(features: &str, release: bool, target: &Path) -> Vec<Strin
     args
 }
 
+/// The measured program, each variant built into a folder of its own.
+const WORK_PROGRAM: TimedProgram = TimedProgram {
+    bench: "prep-reglages-formats",
+    folder: WORK,
+    build_folder: BUILD_FOLDER,
+    // Its versions are read with the variants, not by `TimedBuild::build_at_machine_level`.
+    recorded_packages: &[],
+    program: PROGRAM,
+};
+
 fn work_program(root: &Path, variant: &Variant) -> PathBuf {
-    bench_runner::released_program(&root.join(BUILD_FOLDER).join(variant.name), PROGRAM)
+    WORK_PROGRAM.variant_path(root, variant.name)
 }
 
-/// Whether the build of `variant` is the one asked for: the extensions of the level of the
-/// measuring machine, the `span` option of kdl and the `simd` option of the parser of TOML as
-/// asked, no debug assertions.
-fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
-    let has = |option: &str| variant.features.split(',').any(|f| f == option);
-    compiled["target_features"]["bf16"] == json!(true)
-        && compiled["target_features"]["i8mm"] == json!(true)
-        && compiled["kdl_span"] == json!(has("kdl-span"))
-        && compiled["toml_parser_simd"] == json!(has(SIMD))
-        && compiled["debug_assertions"] == json!(false)
+/// Whether the build of `variant` is the one asked for, or why not: at the level `cpu`, its
+/// extensions on exactly as the compiler sets them there, no debug assertions
+/// (`CpuLevel::check_release_with`, DEC-148); the `span` option of kdl and the `simd`
+/// option of the parser of TOML as asked.
+fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> Result<(), String> {
+    let has = |option: &str| bench_runner::list_items(variant.features).any(|f| f == option);
+    cpu.check_release_with(
+        compiled,
+        &json!({ "kdl_span": has("kdl-span"), "toml_parser_simd": has(SIMD) }),
+    )
 }
 
 /// The crates a build compiled, from Cargo's progress lines.
@@ -369,17 +363,6 @@ fn with_mark(text: &str, mark: u64) -> Option<String> {
     let start = text.find("const MARK: i64 = ")? + "const MARK: i64 = ".len();
     let end = start + text[start..].find(';')?;
     Some(format!("{}{mark}{}", &text[..start], &text[end..]))
-}
-
-/// `text` read as JSON.
-fn parsed(text: &str) -> Result<Value, Stop> {
-    serde_json::from_str(text).map_err(|e| Stop::Failed(e.to_string()))
-}
-
-/// The JSON file at `path`; a failure names it.
-fn read_json(path: &Path) -> Result<Value, Stop> {
-    let text = std::fs::read_to_string(path).map_err(bench_runner::failed_on(path))?;
-    serde_json::from_str(&text).map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))
 }
 
 /// The level the minimal program is built at: the `target-cpu` of the root's
@@ -453,7 +436,7 @@ fn timed_build(folder: &Path, args: &[String]) -> Result<(f64, String), Stop> {
 
 impl PrepReglagesFormats {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params)
+        bench_runner::read_before(&self.params, "the settings")
     }
 
     fn run_folder(&self) -> Result<&Path, Stop> {
@@ -652,10 +635,6 @@ impl Bench for PrepReglagesFormats {
         "bench/resultats/P1/prep-reglages-formats.json"
     }
 
-    fn launch(&self) -> &'static str {
-        "cargo run --locked --manifest-path bench/prep-reglages-formats/Cargo.toml --target-dir target/bench/prep-reglages-formats --"
-    }
-
     fn manifest_dir(&self) -> &'static str {
         env!("CARGO_MANIFEST_DIR")
     }
@@ -702,44 +681,31 @@ impl Bench for PrepReglagesFormats {
         versions.insert("work".into(), resolved_versions(&work)?);
         versions.insert("minimal".into(), resolved_versions(&minimal)?);
         self.versions = Value::Object(versions);
-        let toolchain = text_in(&work, "rustc", &["-vV"]).map_err(Stop::Failed)?;
-
+        // The level of the builds, read by the compiler on this machine, never assumed; the
+        // toolchain, as that read printed it (`rustc -vV`).
+        let cpu = named_level(&work, CPU)?;
+        let mut replays = Replays::default();
         for variant in &VARIANTS {
             eprintln!(
                 "prep-reglages-formats: building the measured program, {}",
                 variant.name
             );
-            let args = work_build_args(variant);
-            let output = Command::new("cargo")
-                .args(&args)
-                .current_dir(&work)
-                .output()
-                .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-            let log = context.raw.join(format!("build-{}.log", variant.name));
-            let mut text = output.stdout;
-            text.extend(output.stderr);
-            std::fs::write(&log, &text).map_err(bench_runner::failed_on(&log))?;
-            if !output.status.success() {
-                return Err(Stop::Failed(format!(
-                    "the build of {} failed; its log: {}",
-                    variant.name,
-                    log.display()
-                )));
-            }
-            let described = output_of(
-                PROGRAM,
-                Command::new(work_program(root, variant)).arg("describe"),
-            )
-            .map_err(Stop::Failed)?;
-            let compiled = parsed(&described)?;
-            if !built_as_asked(variant, &compiled) {
-                return Err(Stop::Failed(format!(
-                    "the build {} is not the one asked for (level {CPU}, options '{}', no debug \
-                     assertions): it was compiled for {compiled}",
+            let built = CheckedBuild {
+                folder: &work,
+                from_root: Some(WORK),
+                args: &work_build_args(variant, &cpu),
+                log: &context.raw.join(format!("build-{}.log", variant.name)),
+                what: &cpu.build_named(&format!(
+                    "the build {} (options '{}')",
                     variant.name, variant.features
-                )));
+                )),
+                program: &work_program(root, variant),
+                describe: &["--describe"],
             }
+            .run(&|compiled| built_as_asked(&cpu, variant, compiled))?;
+            replays.keep(variant.name, built.replay);
         }
+        self.replays = replays;
 
         // The minimal program, copied with the files of the root that set its toolchain and
         // its level; its dependencies fetched now, so that no build of F5 reaches the network.
@@ -763,27 +729,31 @@ impl Bench for PrepReglagesFormats {
             .ok_or_else(|| Stop::Failed(format!("{CARGO_CONFIG}: no target-cpu")))?
             .to_owned();
         let copied_toolchain = text_in(&copy, "rustc", &["-vV"]).map_err(Stop::Failed)?;
-        if copied_toolchain != toolchain {
+        if copied_toolchain != cpu.version {
             return Err(Stop::Failed(format!(
                 "the copy of the minimal program does not build with the toolchain of the \
-                 repository:\n{copied_toolchain}\nagainst\n{toolchain}"
+                 repository:\n{copied_toolchain}\nagainst\n{}",
+                cpu.version
             )));
         }
-        self.toolchain = json!({
-            "rustc": toolchain,
-            "cargo": text_in(&work, "cargo", &["-V"]).map_err(Stop::Failed)?,
-        });
+        self.toolchain = cpu.toolchain()?;
 
         let loads = self.run_folder()?.join("loads");
         std::fs::create_dir_all(&loads).map_err(bench_runner::failed_on(&loads))?;
-        let written = output_of(
+        let printed = bench_runner::printed_json(
             PROGRAM,
             Command::new(work_program(root, &VARIANTS[0]))
-                .args(["loads", &self.params()?.work_settings(1, 0)])
-                .arg(&loads),
-        )
-        .map_err(Stop::Failed)?;
-        self.loads = parsed(&written)?;
+                .args([
+                    "--part",
+                    "loads",
+                    "--params",
+                    &self.params()?.work_settings(1, 0),
+                ])
+                .arg("--folder")
+                .arg(&loads)
+                .args(["--output", "-"]),
+        )?;
+        self.loads = printed["result"].clone();
         self.sizes = self.sizes(&loads)?;
         Ok(())
     }
@@ -802,8 +772,13 @@ impl Bench for PrepReglagesFormats {
                 );
                 let output = context.raw.join(format!("{}-run{run}.json", variant.name));
                 let status = Command::new(work_program(&context.root, variant))
-                    .arg("measure")
-                    .arg(p.work_settings(samples, run))
+                    .args([
+                        "--part",
+                        "measure",
+                        "--params",
+                        &p.work_settings(samples, run),
+                    ])
+                    .arg("--output")
                     .arg(&output)
                     .status()
                     .map_err(|e| Stop::Failed(format!("{PROGRAM}: {e}")))?;
@@ -824,7 +799,9 @@ impl Bench for PrepReglagesFormats {
         }
         let mut merged: Vec<Option<Value>> = vec![None; VARIANTS.len()];
         for (k, output) in outputs {
-            let mut result = read_json(&output)?;
+            // The result of the launch (`bench_runner::launch_result`): what it measured.
+            let mut result =
+                bench_runner::read_json(&output).map_err(Stop::Failed)?["result"].take();
             match &mut merged[k] {
                 Some(base) => summary::merge_run(base, &result).map_err(Stop::Failed)?,
                 None => {
@@ -843,11 +820,14 @@ impl Bench for PrepReglagesFormats {
             output_of(
                 PROGRAM,
                 Command::new(work_program(&context.root, variant))
-                    .arg("faults")
+                    .args(["--part", "faults", "--output"])
                     .arg(&output),
             )
             .map_err(Stop::Failed)?;
-            faults.push((variant.name.to_owned(), read_json(&output)?));
+            faults.push((
+                variant.name.to_owned(),
+                bench_runner::read_json(&output).map_err(Stop::Failed)?,
+            ));
         }
 
         let build_times = self.build_times(context)?;
@@ -869,17 +849,15 @@ impl Bench for PrepReglagesFormats {
             .iter()
             .zip(merged)
             .map(|(v, result)| {
-                json!({
+                Ok(json!({
                     "name": v.name,
                     "features": v.features,
                     "cpu": CPU,
-                    "build": format!("(cd {WORK} && {})", command_line(
-                        &std::iter::once("cargo".to_owned()).chain(work_build_args(v)).collect::<Vec<_>>()
-                    )),
+                    "build": self.replays.line(v.name)?,
                     "result": result,
-                })
+                }))
             })
-            .collect();
+            .collect::<Result<_, Stop>>()?;
         Ok(json!({
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
@@ -912,7 +890,7 @@ fn copy_file(from: &Path, to: &Path) -> Result<(), Stop> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::profile_table;
+    use bench_runner::test_support::{self, profile_table};
 
     #[test]
     fn a_mark_is_changed_on_its_line_only() {
@@ -947,9 +925,7 @@ mod tests {
 
     /// The options of a build, sorted.
     fn options(set: &str) -> Vec<String> {
-        let mut all: Vec<String> = set
-            .split(',')
-            .map(str::trim)
+        let mut all: Vec<String> = bench_runner::list_items(set)
             .filter(|o| !o.is_empty())
             .map(ToOwned::to_owned)
             .collect();
@@ -1135,14 +1111,17 @@ mod tests {
 
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
+        let at_m2 = test_support::M2_FEATURES;
+        let cpu = test_support::aarch64_level(CPU, &at_m2);
         let compiled = |m2: bool, span: bool, simd: bool, debug: bool| {
-            json!({
-                "target_features": { "bf16": m2, "i8mm": m2 },
-                "kdl_span": span,
-                "toml_parser_simd": simd,
-                "debug_assertions": debug,
-            })
+            let on: &[&str] = if m2 { &at_m2 } else { &["neon"] };
+            let mut described = test_support::described("aarch64", &at_m2, on, debug);
+            described["kdl_span"] = json!(span);
+            described["toml_parser_simd"] = json!(simd);
+            described
         };
+        let built_as_asked =
+            |variant, compiled: &Value| built_as_asked(&cpu, variant, compiled).is_ok();
         let (base, span, no_simd) = (&VARIANTS[0], &VARIANTS[1], &VARIANTS[2]);
         assert!(built_as_asked(base, &compiled(true, false, true, false)));
         assert!(built_as_asked(span, &compiled(true, true, true, false)));
@@ -1188,12 +1167,14 @@ mod tests {
 
     #[test]
     fn a_level_and_the_profile_are_given_by_config() {
-        let args = work_build_args(&VARIANTS[1]);
+        // Built for the host read, never for a host written here.
+        let cpu = test_support::x86_64_level("x86-64-v3", &[]);
+        let args = work_build_args(&VARIANTS[1], &cpu);
         let line = command_line(&args);
         assert!(line.contains(
-            "--config 'target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
+            "--config 'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=x86-64-v3\"]'"
         ));
-        assert!(line.ends_with("--features simd,kdl-span"));
+        assert!(line.contains("--features simd,kdl-span"));
         assert!(line.contains("--no-default-features"));
         let dev = minimal_build_args("json", false, Path::new("/t"));
         assert_eq!(

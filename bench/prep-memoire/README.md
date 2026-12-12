@@ -656,7 +656,7 @@ relevé de A5 (il ne se ferait jamais).
   `debug-assertions=false`, `overflow-checks=false`, `incremental=false`) ; un test exige
   chaque clé du manifeste dans ces `--config`, sauf `strip`, écartée comme dans `prep-maths`
   (elle ne change aucune instruction mesurée). Niveau de CPU `apple-m2` par `--config
-  'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]'`, comme
+  'target."<hôte>".rustflags=["-C","target-cpu=apple-m2"]'` (l'hôte lu sur la machine par le compilateur, `aarch64-apple-darwin` sur celle de la mesure, jamais écrit dans le banc ; un niveau que le compilateur ne connaît pas est refusé, `CpuLevel::named`), comme
   `prep-maths`. Sans instrumentation (DEC-094). Ce que ces `--config` ne couvrent pas (un
   fichier de configuration de Cargo hors du dépôt qui ajouterait des `rustflags`, changerait
   `rustc` ou un profil par paquet) est décrit dans la fiche de `prep-maths` et vaut ici. Les
@@ -665,8 +665,10 @@ relevé de A5 (il ne se ferait jamais).
   (`result.toolchain`).
 - **Après chaque build**, la commande demande au programme ce qu'il est (`--describe`) :
   son allocateur, la version majeure de mimalloc qu'il exécute (3 pour `mimalloc3` et
-  `count-cap`, 2 pour `mimalloc2`, aucune ailleurs), les extensions d'`apple-m2` (`bf16`,
-  `i8mm`), aucune assertion de débogage ; sinon le lancement s'arrête (sortie 1). Il dit
+  `count-cap`, 2 pour `mimalloc2`, aucune ailleurs), et le contrôle commun par niveau de
+  processeur (`CpuLevel::check_release_described`, voir `bench/shared/README.md`) au niveau
+  `apple-m2`, lu sur la machine avant tout build (DEC-148) ; sinon le lancement s'arrête
+  (sortie 1), avec la raison. Il dit
   aussi le pas de son horloge (`clock_step_mean_ns`, celui que lisent les résolutions : voir
   « Pas de l'horloge »), la ligne de cache de la machine
   et l'alignement des parties B et G (`machine_cache_line_bytes`, `own_line_bytes`), essaie la
@@ -719,7 +721,8 @@ relevé de A5 (il ne se ferait jamais).
   pourquoi, ses paramètres) et les autres continuent. Le banc échoue si aucun lancement n'a
   donné de résultat. **En vraie mesure, un seul lancement en échec fait échouer le banc**
   (sortie 1) : le résultat fusionné de ceux qui ont tourné est écrit dans le dossier brut
-  (`partial-result.json`), et le message d'erreur donne la liste des lancements en échec et
+  (`partial-result.json`, indenté et les chemins personnels cachés, comme un résultat :
+  `bench_runner::write_hidden_json`), et le message d'erreur donne la liste des lancements en échec et
   ce chemin ; le résultat officiel ne porte alors que l'erreur. À l'essai à blanc, le
   résultat fusionné est écrit comme d'habitude, avec `failed_launches`, et l'essai sort en 0.
 - **Dans un lancement**, les cas d'une partie sont mesurés **en tours**
