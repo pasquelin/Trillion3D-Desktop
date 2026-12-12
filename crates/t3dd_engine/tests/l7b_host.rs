@@ -17,7 +17,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName};
-use t3dd_command::test_support::{Heard, answer_json, envelope_json, interface_person};
+use t3dd_command::test_support::{
+    Heard, KeptAnswers, answer_json, envelope_json, interface_person,
+};
 use t3dd_command::{CallRequest, CallTicket, Grants, Registry};
 use t3dd_module::{
     BuildMark, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, PrepareContext,
@@ -1441,12 +1443,9 @@ fn answered_within(
     invocation: t3dd_command::InvocationId,
     patience: &mut Patience,
 ) -> Result<Option<t3dd_base::TickIndex>, String> {
+    let mut answers = KeptAnswers::default();
     loop {
-        while let Some(envelope) = registry.take_outbound() {
-            if envelope.invocation != invocation || envelope.status == t3dd_command::Status::Pending
-            {
-                continue;
-            }
+        if let Some(envelope) = answers.take_final(registry, invocation) {
             if envelope.status != t3dd_command::Status::Done {
                 return Err(format!("{name}: {}", envelope_json(registry, &envelope)));
             }
@@ -1794,12 +1793,11 @@ fn waits_of_a_call(
     let invocation = asked(registry, name, args)?;
     let mut patience = Patience::new();
     let mut answered = false;
+    let mut answers = KeptAnswers::default();
     while !(answered && effect.seen(registry)) {
-        while let Some(envelope) = registry.take_outbound() {
-            if envelope.invocation != invocation || envelope.status == t3dd_command::Status::Pending
-            {
-                continue;
-            }
+        // Once answered, its answer is not looked for again; its end read by its outcome is,
+        // at each round, as an end other than done fails the call.
+        if !answered && let Some(envelope) = answers.take_final(registry, invocation) {
             if envelope.status != t3dd_command::Status::Done {
                 return Err(format!("{name}: {}", envelope_json(registry, &envelope)));
             }
@@ -2207,10 +2205,9 @@ fn engine_stop_ends_a_host_without_a_track_in_success() {
         );
         // The stop asked, once its lot answered it: the loop takes it at the end of that lot.
         if let CallTicket::Queued(invocation) = asked {
+            let mut answers = KeptAnswers::default();
             let _answered = wait_until(&commands, "engine.stop is answered", |commands| {
-                commands
-                    .take_outbound()
-                    .is_some_and(|answer| answer.invocation == invocation)
+                answers.take(commands, invocation).is_some()
             });
         }
         // What a server stopped from outside gives back: nothing finished, an error.

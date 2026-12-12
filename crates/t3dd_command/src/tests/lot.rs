@@ -60,12 +60,11 @@ pub(super) fn run_until_answered(
     rounds: usize,
 ) -> (Option<Box<Envelope>>, usize) {
     let mut turns = 0;
+    let mut answers = KeptAnswers::default();
     for _ in 0..rounds {
         turns += runner.run_once(registry);
         track.step(registry);
-        if let Some(envelope) = drain(registry).into_iter().find(|envelope| {
-            envelope.invocation == invocation && envelope.status != Status::Pending
-        }) {
+        if let Some(envelope) = answers.take_final(registry, invocation) {
             return (Some(envelope), turns);
         }
     }
@@ -1620,9 +1619,9 @@ fn writes_that_spend_the_budget_never_starve_the_reads() -> Outcome {
         let report = track.step_within_budget(&registry);
         assert_eq!((report.applied, report.reads), (1, 1));
         assert!(
-            drain(&registry)
-                .iter()
-                .any(|envelope| envelope.invocation == read && envelope.status == Status::Done),
+            KeptAnswers::default()
+                .take(&registry, read)
+                .is_some_and(|envelope| envelope.status == Status::Done),
             "the read starved behind the writes"
         );
     }
@@ -1998,13 +1997,12 @@ fn recorded_script_sleeps_until_its_next_line() -> Outcome {
     let mut values = Vec::new();
     let mut report = None;
     let mut turns = 0;
+    let mut answers = KeptAnswers::default();
     for _ in 0..20 {
         turns += runner.run_once(&registry);
         track.step(&registry);
         values.push(track.world.value);
-        if let Some(envelope) = drain(&registry).into_iter().find(|envelope| {
-            envelope.invocation == pending.invocation && envelope.status != Status::Pending
-        }) {
+        if let Some(envelope) = answers.take_final(&registry, pending.invocation) {
             report = Some(envelope);
             break;
         }
@@ -3077,12 +3075,10 @@ fn group_undo_resumed_after_its_first_document_ends_the_one_cut() -> Outcome {
     // Resumed, the call finds its group in the second document, though the one it names
     // holds it applied no more, and ends it.
     track.step(&registry);
-    let answers = drain(&registry);
-    let answer = answers
-        .iter()
-        .find(|answer| answer.invocation == invocation)
+    let answer = KeptAnswers::default()
+        .take(&registry, invocation)
         .ok_or("answered")?;
-    assert_eq!(answer.status, Status::Done, "{answers:?}");
+    assert_eq!(answer.status, Status::Done, "{answer:?}");
     assert_eq!(value_of(&mut track, second), Some(4));
     assert!(!track.history.is_sliced(second));
     Ok(())
