@@ -311,7 +311,7 @@ impl std::ops::Deref for Help {
 
 /// The words of a line and its parts laid for them, kept together: the words are given once, when
 /// the line is made, and are read only, so that no change of its words leaves its parts laid for
-/// other words; new words come with a new [`said::Said`], laid again.
+/// other words; a new note is laid again ([`said::Said::set_note`]).
 mod said {
     use super::Help;
     use std::borrow::Cow;
@@ -335,29 +335,20 @@ mod said {
     impl Said {
         /// The words `title` and `help`, not laid yet.
         pub(super) fn new(title: Cow<'static, str>, help: Help) -> Self {
-            Self::noted(title, help, None)
-        }
-
-        /// The words `title`, `help` and the note `note` (its words, those of its button, whether
-        /// it warns), not laid yet.
-        pub(super) fn noted(
-            title: Cow<'static, str>,
-            help: Help,
-            note: Option<super::NoteWords>,
-        ) -> Self {
             Self {
                 title,
                 help,
-                note,
+                note: None,
                 line: SettingLine::default(),
                 laid_width: None,
             }
         }
 
-        /// Its words and its note, taken back: what a new [`Said`] is made of when its note
-        /// changes.
-        pub(super) fn words(self) -> (Cow<'static, str>, Help) {
-            (self.title, self.help)
+        /// Its note becomes `note` (its words, those of its button, whether it warns): laid again
+        /// at the next drawing.
+        pub(super) fn set_note(&mut self, note: Option<super::NoteWords>) {
+            self.note = note;
+            self.laid_width = None;
         }
 
         /// Its note, if it has one: its words, those of its button, whether it warns.
@@ -450,6 +441,21 @@ pub(crate) enum SettingsAsk {
     RemoveFromPlatform(String),
 }
 
+impl SettingsAsk {
+    /// The setting it asks about: the one of the target for [`Self::Target`].
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Target(_) => crate::settings_target::SAVE_TARGET,
+            Self::Foresee(name, _)
+            | Self::Origin(name)
+            | Self::RemoveFrom(name, _)
+            | Self::MoveTo(name, _)
+            | Self::WriteAt(name, _, _)
+            | Self::RemoveFromPlatform(name) => name,
+        }
+    }
+}
+
 /// The menu of a line, open at a right click on it, and its lines.
 #[derive(Debug)]
 struct LineMenu {
@@ -506,6 +512,13 @@ struct Row {
     fixed: bool,
     /// The width of its control ([`own_width`]), measured when the page area shows it.
     width: Option<i64>,
+    /// Where the host keeps its value: for a setting of the engine alone.
+    kept: Kept,
+}
+
+/// Where the host keeps the value of a line of the engine, as the window last read it.
+#[derive(Debug, Default)]
+struct Kept {
     /// The level that gives its value, which its button takes it back from; none at its default,
     /// or for a value of a platform, a scene, a profile.
     back: Option<Level>,
@@ -538,7 +551,7 @@ impl Row {
             _ if self.fixed => None,
             // A setting of the engine: its button takes the value back from the level that gives it.
             _ if matches!(self.source, Source::Engine(_)) => {
-                Some(self.back.is_some() || self.staged.is_some())
+                Some(self.kept.back.is_some() || self.staged.is_some())
             }
             _ => Some(self.differs || self.staged.is_some()),
         }
@@ -1031,11 +1044,7 @@ impl Config {
                 greyed,
                 fixed: false,
                 width: None,
-                back: None,
-                goes: None,
-                note: None,
-                note_act: None,
-                note_line: ActionLine::default(),
+                kept: Kept::default(),
             });
         }
     }
@@ -1060,11 +1069,7 @@ impl Config {
                 greyed: None,
                 fixed: false,
                 width: None,
-                back: None,
-                goes: None,
-                note: None,
-                note_act: None,
-                note_line: ActionLine::default(),
+                kept: Kept::default(),
             });
         };
         for account in sample_data::ACCOUNTS {
@@ -1162,11 +1167,7 @@ impl Config {
                 greyed: None,
                 fixed: false,
                 width: None,
-                back: None,
-                goes: None,
-                note: None,
-                note_act: None,
-                note_line: ActionLine::default(),
+                kept: Kept::default(),
             });
         }
         // The lines of each section, counted as they come.
@@ -1294,11 +1295,7 @@ impl Config {
                 greyed,
                 fixed,
                 width: None,
-                back: None,
-                goes: None,
-                note: None,
-                note_act: None,
-                note_line: ActionLine::default(),
+                kept: Kept::default(),
             });
         }
         for (section, count) in self.sections.iter_mut().zip(counts) {
@@ -1373,32 +1370,28 @@ impl Config {
             let Source::Engine(key) = row.source else {
                 continue;
             };
-            row.back = match settings.given(key) {
+            row.kept.back = match settings.given(key) {
                 Some(Given::Level(level)) => Some(*level),
                 _ => None,
             };
-            row.goes = settings
-                .placed(key)
+            row.kept.goes = settings
+                .placed_for(key, head.0)
                 .filter(|placed| !placed.as_chosen)
                 .map(|placed| placed.level);
             let note = settings.note(key);
-            if note == row.note.as_ref() {
+            if note == row.kept.note.as_ref() {
                 continue;
             }
-            row.note = note.cloned();
+            row.kept.note = note.cloned();
             let said = row
+                .kept
                 .note
                 .as_ref()
                 .and_then(|note| note_said(note, self.language));
             let (words, act) = said.map_or((None, None), |(words, act)| (Some(words), act));
-            let kept = std::mem::replace(
-                &mut row.said,
-                said::Said::new(Cow::Borrowed(""), Help::Static("")),
-            );
-            let (title, help) = kept.words();
-            row.said = said::Said::noted(title, help, words);
-            row.note_act = act;
-            row.note_line = ActionLine::default();
+            row.said.set_note(words);
+            row.kept.note_act = act;
+            row.kept.note_line = ActionLine::default();
             self.laid_for = None;
         }
     }
@@ -1782,21 +1775,21 @@ impl Config {
                 .find(|(_, rect)| rect.w > 0 && rect.contains(point))
                 .map(|(rank, rect)| (TIP_TARGET + rank, rect))
         });
-        let back = target.is_none() && layout.view.contains(point);
-        let back = back
-            .then(|| {
-                self.visible.iter().find_map(|(item, rect)| match *item {
-                    Item::Row(index) => {
-                        let reset = self.line_at(index, *rect).reset;
-                        reset.contains(point).then_some((index, reset))
-                    }
-                    _ => None,
-                })
+        // The button that takes a value back, on the line under the pointer alone: one line laid.
+        let back = if target.is_none() && layout.view.contains(point) {
+            self.visible.iter().find_map(|(item, rect)| match *item {
+                Item::Row(index) if rect.contains(point) => {
+                    let reset = self.line_at(index, *rect).reset;
+                    reset.contains(point).then_some((index, reset))
+                }
+                _ => None,
             })
-            .flatten();
+        } else {
+            None
+        };
         if let Some((index, reset)) = back
             && let Some(row) = self.rows.get(index)
-            && let (Source::Engine(key), Some(level)) = (row.source, row.back)
+            && let (Source::Engine(key), Some(level)) = (row.source, row.kept.back)
         {
             let language = self.language;
             let (name, explains) = &mut self.tip_words;
@@ -1806,17 +1799,22 @@ impl Config {
                 Label::TipPutBack.text(language),
                 &[level_words(level, language)],
             );
-            explains.clear();
-            match session.settings.would_return(key) {
-                Some((position, value)) => crate::labels::fill(
-                    explains,
-                    Label::TipComesBack.text(language),
-                    &[&source_words(position, language), value],
-                ),
-                None if self.tip.map(|(id, _)| id) != Some(TIP_BACK + index as u64) => {
-                    self.asked = Some(SettingsAsk::Origin(row.name.to_string()));
+            let fresh = self.tip.map(|(id, _)| id) != Some(TIP_BACK + index as u64);
+            let would_return = session.settings.would_return(key);
+            // What comes back is composed once it is read, not at each move over the button.
+            if fresh || explains.is_empty() != would_return.is_none() {
+                explains.clear();
+                match would_return {
+                    Some((position, value)) => crate::labels::fill(
+                        explains,
+                        Label::TipComesBack.text(language),
+                        &[&source_words(position, language), value],
+                    ),
+                    None if fresh => {
+                        self.asked = Some(SettingsAsk::Origin(row.name.to_string()));
+                    }
+                    None => {}
                 }
-                None => {}
             }
             self.tip = Some((TIP_BACK + index as u64, reset));
             return;
@@ -1842,7 +1840,7 @@ impl Config {
                 }
                 self.rows
                     .get(index)
-                    .is_some_and(|row| !row.settable() || row.goes.is_some())
+                    .is_some_and(|row| !row.settable() || row.kept.goes.is_some())
                     .then(|| (TIP_ROW + index as u64, self.line_at(index, *rect).label))
             })
         });
@@ -1852,7 +1850,7 @@ impl Config {
             && let Some(goes) = self
                 .rows
                 .get(usize::try_from(id - TIP_ROW).unwrap_or(usize::MAX))
-                .and_then(|row| row.goes)
+                .and_then(|row| row.kept.goes)
         {
             let explains = &mut self.tip_words.1;
             explains.clear();
@@ -2426,11 +2424,7 @@ impl Config {
         let layout = self.layout;
         if let Some(open) = self.menu.as_mut() {
             match open.menu.event_opener(event, &open.lines) {
-                Intent::Chosen(line) => {
-                    let asked = open.lines.0.get(line).map(|(_, asked)| asked.clone());
-                    self.menu = None;
-                    return asked.map_or(ConfigIntent::None, ConfigIntent::Settings);
-                }
+                Intent::Chosen(line) => return self.chosen(line),
                 Intent::Closed => {
                     self.menu = None;
                     // A press away still acts where it falls.
@@ -2856,6 +2850,16 @@ impl Config {
         self.show(text, look);
     }
 
+    /// The line `line` of the menu of a line chosen: the menu closes, and what the line asks goes.
+    fn chosen(&mut self, line: usize) -> ConfigIntent {
+        self.menu
+            .take()
+            .and_then(|open| open.lines.0.into_iter().nth(line))
+            .map_or(ConfigIntent::None, |(_, asked)| {
+                ConfigIntent::Settings(asked)
+            })
+    }
+
     /// `event` to the button of the note of the line `index`, at `row`: what its press asks of the
     /// host, if it was pressed.
     fn note_event(
@@ -2868,14 +2872,14 @@ impl Config {
         let line = self.rows.get_mut(index)?;
         let (words, action, warns) = line.said.note()?;
         let said = note_words(words, action, warns, look);
-        if line.note_line.event(event, (text, look), row, &said) != Intent::Pressed {
+        if line.kept.note_line.event(event, (text, look), row, &said) != Intent::Pressed {
             return None;
         }
         let name = line.name.to_string();
-        let ask = match line.note_act? {
+        let ask = match line.kept.note_act? {
             NoteAct::Remove(level) => SettingsAsk::RemoveFrom(name, level),
             NoteAct::WriteAt(level) => {
-                let Some(LineNote::Masked { words, .. }) = &line.note else {
+                let Some(LineNote::Masked { words, .. }) = &line.kept.note else {
                     return None;
                 };
                 SettingsAsk::WriteAt(name, words.to_string(), level)
@@ -2984,7 +2988,7 @@ impl Config {
         row.staged = None;
         // A line of the engine with only a value waiting: forgotten, the line shows the host's value
         // again; no level gives it anything to take back.
-        if matches!(row.source, Source::Engine(_)) && row.back.is_none() {
+        if matches!(row.source, Source::Engine(_)) && row.kept.back.is_none() {
             self.skipped = Some(index);
             return Some(ConfigIntent::None);
         }
@@ -3283,11 +3287,7 @@ impl Config {
                 .menu
                 .event_surface((level, event), look, &open.lines, size)
             {
-                Intent::Chosen(line) => {
-                    let asked = open.lines.0.get(line).map(|(_, asked)| asked.clone());
-                    self.menu = None;
-                    return asked.map_or(ConfigIntent::None, ConfigIntent::Settings);
-                }
+                Intent::Chosen(line) => return self.chosen(line),
                 Intent::Closed => self.menu = None,
                 _ => {}
             }
@@ -3696,7 +3696,9 @@ impl Config {
         );
         if let Some((words, action, warns)) = row.said.note() {
             let said = note_words(words, action, warns, look);
-            row.note_line.draw(canvas, (text, look), line.note, &said);
+            row.kept
+                .note_line
+                .draw(canvas, (text, look), line.note, &said);
         }
         match &mut row.control {
             Control::Toggle(toggle, on) => {
@@ -3910,7 +3912,6 @@ fn holds(source: Source, session: &Session, value: &Value) -> bool {
     }
 }
 
-/// Shows in `row` its value in `session`, and whether that value is not its default.
 /// The words and the tooltip of the target `target` in `language`.
 fn target_label(target: SaveTarget, language: Language) -> (&'static str, &'static str) {
     let (words, hint) = match target {
@@ -4003,6 +4004,7 @@ fn note_said(note: &LineNote, language: Language) -> Option<(NoteWords, Option<N
     }
 }
 
+/// Shows in `row` its value in `session`, and whether that value is not its default.
 fn read_row(row: &mut Row, session: &Session) {
     // A shortcut shows what the session holds, unless a capture waits on it.
     if let Control::Capture(shortcut) = &mut row.control {
@@ -4706,7 +4708,7 @@ mod tests {
         crate::test_kit::settle(&mut session, &mut on.link);
         let mut config = window(&session, setup, PageId::Project);
         let (index, _) = shown_line(&mut config, PageId::Project, &|row| row.name == name, setup);
-        assert_eq!(config.rows[index].back, Some(Level::Trial));
+        assert_eq!(config.rows[index].kept.back, Some(Level::Trial));
         let Some(rect) = config
             .visible
             .iter()
@@ -4985,7 +4987,7 @@ mod tests {
         assert_eq!(config.rows[greyed].reset_differs(), Some(false));
         // Given by a level the window writes (the session): its button takes it back.
         config.rows[greyed].differs = true;
-        config.rows[greyed].back = Some(Level::Trial);
+        config.rows[greyed].kept.back = Some(Level::Trial);
         assert_eq!(config.rows[greyed].reset_differs(), Some(true));
     }
 
@@ -5351,7 +5353,7 @@ mod tests {
         };
         assert_eq!(config.rows[index].reset_differs(), Some(false));
         config.rows[index].differs = true;
-        config.rows[index].back = Some(Level::Trial);
+        config.rows[index].kept.back = Some(Level::Trial);
         assert_eq!(config.rows[index].reset_differs(), Some(true));
     }
 

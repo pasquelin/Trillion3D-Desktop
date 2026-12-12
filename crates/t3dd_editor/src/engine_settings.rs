@@ -179,7 +179,7 @@ impl Given {
     /// What `position` names; allocates only for a platform.
     pub(crate) fn of(position: &str) -> Self {
         match crate::settings_target::first_word(position) {
-            "default" => Self::Default,
+            DEFAULT_SOURCE => Self::Default,
             "platform" => Self::Platform(Box::from(
                 position
                     .split(',')
@@ -926,11 +926,7 @@ impl EngineSettings {
     /// whether it is the one the target means (else the line says where); none for a setting the
     /// window writes at no level.
     pub(crate) fn placed(&self, key: SettingKey) -> Option<Placed> {
-        let line = self.line(key)?;
-        if line.build {
-            return None;
-        }
-        crate::settings_target::place(self.target(), line.admits)
+        self.placed_for(key, self.target())
     }
 
     /// What gives the value of `key`.
@@ -1057,11 +1053,17 @@ impl EngineSettings {
 
     /// Takes the value of `key` back from `level`.
     fn take_from(&mut self, key: SettingKey, level: Level) {
+        self.forget_said(key);
+        self.give(key, Step::Clear(level));
+    }
+
+    /// What the line of `key` said of a write before, and what its button that takes a value back
+    /// would show again, forgotten: a new move of its value.
+    fn forget_said(&mut self, key: SettingKey) {
         if let Some(line) = self.lines.get_mut(key.index()) {
             line.note = None;
             line.would_return = None;
         }
-        self.give(key, Step::Clear(level));
     }
 
     /// Takes the value of `name` back from `level`: the button of the note of a value masked by
@@ -1080,10 +1082,7 @@ impl EngineSettings {
             return Err(Refusal::Fixed);
         };
         let args = serde_json::json!({"platform": &**platform, "names": [name]}).to_string();
-        if let Some(line) = self.lines.get_mut(key.index()) {
-            line.note = None;
-            line.would_return = None;
-        }
+        self.forget_said(key);
         self.call("setting.platform.clear", args, Asked::Settled(key));
         Ok(())
     }
@@ -1102,10 +1101,7 @@ impl EngineSettings {
             return Err(Refusal::Fixed);
         }
         let value = line.value.clone().ok_or(Refusal::Unfit)?;
-        if let Some(line) = self.lines.get_mut(key.index()) {
-            line.note = None;
-            line.would_return = None;
-        }
+        self.forget_said(key);
         if from == Level::Trial {
             self.end(key, to);
         } else {
@@ -1184,7 +1180,7 @@ impl EngineSettings {
                 "setting.save",
                 serde_json::json!({
                     "names": [&*line.name],
-                    "to": level.save_to().unwrap_or_default(),
+                    "to": level.source(),
                     "keep_in_session": false,
                 })
                 .to_string(),

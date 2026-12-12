@@ -5828,37 +5828,16 @@ impl Running {
     fn ask_settings(&mut self, asked: crate::config::SettingsAsk) {
         use crate::config::SettingsAsk;
         let settings = &mut self.session.settings;
-        let (name, sent) = match asked {
-            SettingsAsk::Target(target) => (
-                crate::settings_target::SAVE_TARGET.to_owned(),
-                settings.choose_target(target),
-            ),
-            SettingsAsk::Foresee(name, words) => {
-                let sent = settings.foresee(&name, &words);
-                (name, sent)
-            }
-            SettingsAsk::Origin(name) => {
-                let sent = settings.ask_origin(&name);
-                (name, sent)
-            }
-            SettingsAsk::RemoveFrom(name, level) => {
-                let sent = settings.remove_from(&name, level);
-                (name, sent)
-            }
-            SettingsAsk::MoveTo(name, level) => {
-                let sent = settings.move_to(&name, level);
-                (name, sent)
-            }
-            SettingsAsk::WriteAt(name, words, level) => {
-                let sent = settings.write_at(&name, &words, level);
-                (name, sent)
-            }
-            SettingsAsk::RemoveFromPlatform(name) => {
-                let sent = settings.remove_from_platform(&name);
-                (name, sent)
-            }
+        let sent = match &asked {
+            SettingsAsk::Target(target) => settings.choose_target(*target),
+            SettingsAsk::Foresee(name, words) => settings.foresee(name, words),
+            SettingsAsk::Origin(name) => settings.ask_origin(name),
+            SettingsAsk::RemoveFrom(name, level) => settings.remove_from(name, *level),
+            SettingsAsk::MoveTo(name, level) => settings.move_to(name, *level),
+            SettingsAsk::WriteAt(name, words, level) => settings.write_at(name, words, *level),
+            SettingsAsk::RemoveFromPlatform(name) => settings.remove_from_platform(name),
         };
-        self.sent_settings(&name, sent);
+        self.sent_settings(asked.name(), sent);
     }
 
     /// What the window sent to the host for the setting `name` is sent in this turn, an answer

@@ -69,19 +69,17 @@ impl Level {
     /// The level of the source a position names (`project`, `user, its own entry`…), if the
     /// window writes at it; none for the default, a platform, a scene, a profile, a value imposed.
     pub(crate) fn of_position(position: &str) -> Option<Self> {
-        let source = first_word(position);
+        Self::of_source(first_word(position))
+    }
+
+    /// The level of the source named `source`, if the window writes at it.
+    fn of_source(source: &str) -> Option<Self> {
         LEVELS.into_iter().find(|level| level.source() == source)
     }
 
-    /// The file `setting.save` moves a value of the session to (`to`); none for the trial, which
-    /// is the session.
-    pub(crate) const fn save_to(self) -> Option<&'static str> {
-        match self {
-            Self::AllProjects => Some("all_projects"),
-            Self::Project => Some("project"),
-            Self::Player => Some("user"),
-            Self::Trial => None,
-        }
+    /// Its bit in [`Admits`].
+    const fn bit(self) -> u8 {
+        1 << self as u8
     }
 
     /// The command that writes a value straight at this level.
@@ -111,51 +109,36 @@ pub(crate) fn first_word(position: &str) -> &str {
     position.split([' ', ',']).next().unwrap_or_default()
 }
 
-/// The levels a setting admits, read once from `x-t3dd-sources` of its schema.
+/// The levels a setting admits, read once from `x-t3dd-sources` of its schema: one bit a level.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Admits {
-    all_projects: bool,
-    project: bool,
-    player: bool,
-    trial: bool,
-}
+pub(crate) struct Admits(u8);
 
 impl Admits {
     /// The levels the sources `sources` name.
     pub(crate) fn of<'a>(sources: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut admits = Self::default();
-        for source in sources {
-            match LEVELS.into_iter().find(|level| level.source() == source) {
-                Some(Level::AllProjects) => admits.all_projects = true,
-                Some(Level::Project) => admits.project = true,
-                Some(Level::Player) => admits.player = true,
-                Some(Level::Trial) => admits.trial = true,
-                None => {}
-            }
-        }
-        admits
+        Self(
+            sources
+                .into_iter()
+                .filter_map(Level::of_source)
+                .fold(0, |bits, level| bits | level.bit()),
+        )
     }
 
     /// Whether it admits `level`.
     pub(crate) const fn level(self, level: Level) -> bool {
-        match level {
-            Level::AllProjects => self.all_projects,
-            Level::Project => self.project,
-            Level::Player => self.player,
-            Level::Trial => self.trial,
-        }
+        self.0 & level.bit() != 0
     }
 
     /// Whether the window writes it at any level.
     pub(crate) const fn any(self) -> bool {
-        self.all_projects || self.project || self.player || self.trial
+        self.0 != 0
     }
 
     /// Whether it is a preference of the editor: what the player's file admits and the project
     /// does not (`editor.*`, `controls.look.*`, §3.4): « this project » keeps it out of the
     /// versioned project, and « auto » puts it in Global.
     pub(crate) const fn preference(self) -> bool {
-        !self.project && (self.player || self.all_projects)
+        !self.level(Level::Project) && (self.level(Level::Player) || self.level(Level::AllProjects))
     }
 }
 
