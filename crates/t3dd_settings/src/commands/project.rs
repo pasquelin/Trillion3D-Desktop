@@ -23,7 +23,6 @@ use crate::commands::forms::{
 use crate::commands::observe::{Aim, key_named};
 use crate::commands::service::SettingsService;
 use crate::commands::session::{facts_of, session_keys};
-use crate::commands::set::ProfileTableUse;
 use crate::decl::{Selects, Source, TakesEffect, Writer};
 use crate::fact::FactValue;
 use crate::file::{FileEdit, FileSection};
@@ -660,15 +659,25 @@ pub(crate) fn profile_def(
     selector: SettingKey,
     name: NameKey,
 ) -> Option<(&ProfileDef, FileLayer, &SourceSnapshot)> {
-    profile_sources(registry)
-        .flat_map(|(layer, snapshot)| {
-            snapshot
-                .profiles
-                .iter()
-                .filter(move |def| def.selector == selector && def.name == name)
-                .map(move |def| (def, layer, snapshot))
-        })
-        .min_by_key(|&(def, layer, snapshot)| written_rank(layer, file_path(snapshot), def.at))
+    writings(registry, selector, name)
+        .min_by_key(|&(layer, snapshot, def)| written_rank(layer, file_path(snapshot), def.at))
+        .map(|(layer, snapshot, def)| (def, layer, snapshot))
+}
+
+/// Every writing of the profile `name` of `selector`, file by file in the order of the sources,
+/// each file's in the order it reads them.
+fn writings(
+    registry: &SettingsRegistry,
+    selector: SettingKey,
+    name: NameKey,
+) -> impl Iterator<Item = (FileLayer, &SourceSnapshot, &ProfileDef)> {
+    profile_sources(registry).flat_map(move |(layer, snapshot)| {
+        snapshot
+            .profiles
+            .iter()
+            .filter(move |def| def.selector == selector && def.name == name)
+            .map(move |def| (layer, snapshot, def))
+    })
 }
 
 /// The selector named by a call, which must be one, and the profile.
@@ -731,13 +740,27 @@ fn profile_file<'r>(
     Ok((FileLayer::ProjectProfiles, path, held))
 }
 
-/// The line of the plan of a write of a profile that names its table (`docs/design/reglages.md`,
-/// amendment 48): the file and the line of the table the reader keeps, or the new table a
-/// write makes, under the name of the group of its selector, in the file `new_in` names (the
-/// default file of profiles when it names none); `new_in` is `None` for a call that never makes
-/// one, and `creates` is set for `setting.profile.create`, which makes one only for a profile
-/// that does not exist. `None` when the call is refused (a profile unknown, or one created
-/// that exists): its answer says why.
+/// What a call does with the tables of a profile, for the lines of its dry run
+/// (`docs/design/reglages.md`, amendment 48).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ProfileTableUse<'a> {
+    /// `setting.profile.create`: a new table, in the file given, or the default file of
+    /// profiles; none for a profile that exists.
+    Create(Option<&'a str>),
+    /// `setting.profile.set`: the table the reader keeps, or, for a profile of the engine, a
+    /// new table in the project, in the file given or the default one; none for a profile
+    /// unknown.
+    Set(Option<&'a str>),
+    /// `setting.profile.clear`: the table the reader keeps.
+    Clear,
+    /// `setting.profile.remove`: every table of every file of the project that writes it.
+    Remove,
+}
+
+/// The lines of the plan of a write of a profile that name its tables (`docs/design/reglages.md`,
+/// amendment 48), as `used` says: the file and the line of each table, or the new table a write
+/// makes, under the name of the group of its selector. None when the call is refused (a profile
+/// unknown, or one created that exists): its answer says why.
 pub(crate) fn profile_table_lines(
     registry: &SettingsRegistry,
     (selector, profile): (&str, &str),
@@ -756,10 +779,10 @@ pub(crate) fn profile_table_lines(
         })
     };
     let new_in = match (used, profile_def(registry, key, name)) {
-        // Every writing of the project, as the removal finds them.
+        // Every writing of the project, as the removal finds them, in the order of the rule:
+        // the kept one first.
         (ProfileTableUse::Remove, _) => {
             let mut writings: Vec<_> = project_writings(registry, key, name).collect();
-            // In the order of the rule: the kept one first.
             writings.sort_by_key(|&(layer, snapshot, def)| {
                 written_rank(layer, file_path(snapshot), def.at)
             });
@@ -789,23 +812,14 @@ pub(crate) fn profile_table_lines(
     )]
 }
 
-/// Every writing of the profile `name` of `selector` in the files of the project, file by file
-/// in the order of the sources, each file's in the order it reads them: what a removal takes
-/// away, and what its dry run names.
+/// Every writing of the profile `name` of `selector` in the files of the project, in the order
+/// of `writings`: what a removal takes away, and what its dry run names.
 fn project_writings(
     registry: &SettingsRegistry,
     selector: SettingKey,
     name: NameKey,
 ) -> impl Iterator<Item = (FileLayer, &SourceSnapshot, &ProfileDef)> {
-    profile_sources(registry)
-        .filter(|(layer, _)| *layer != FileLayer::EngineProfiles)
-        .flat_map(move |(layer, snapshot)| {
-            snapshot
-                .profiles
-                .iter()
-                .filter(move |def| def.selector == selector && def.name == name)
-                .map(move |def| (layer, snapshot, def))
-        })
+    writings(registry, selector, name).filter(|(layer, _, _)| *layer != FileLayer::EngineProfiles)
 }
 
 /// The values of a profile given by a call, each checked as a file reads it, within the group
