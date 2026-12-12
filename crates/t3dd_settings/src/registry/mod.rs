@@ -122,6 +122,9 @@ pub(crate) struct SetState {
     pub(crate) keys: Vec<Option<SettingKey>>,
     /// Every setting of the set, settings per key included.
     pub(crate) members: Vec<SettingKey>,
+    /// Its members whose default is a rule, in the order of the dependencies (a rule after
+    /// what it reads): what a dry run recomputes, ranked once at the freeze.
+    pub(crate) derived_members: Vec<SettingKey>,
     /// The running common values: what `current` gives, and where a write is checked.
     pub(crate) reference: Box<dyn SettingSetValue>,
     /// The fields of the reference changed by the last batch.
@@ -137,6 +140,7 @@ impl Clone for SetState {
             module: self.module,
             keys: self.keys.clone(),
             members: self.members.clone(),
+            derived_members: self.derived_members.clone(),
             reference: self.reference.clone_set(),
             changed: self.changed.clone(),
             scoped: self.scoped,
@@ -922,17 +926,28 @@ impl SettingsRegistry {
         ctx: Ctx,
         released: &mut Vec<SettingValue>,
     ) -> (SettingValue, bool) {
+        let lookup = LookupAt {
+            registry: self,
+            ctx,
+        };
+        self.derive_through(key, &lookup, released)
+    }
+
+    /// The default of `key` as [`Self::derive`] gives it, its rule reading the settings through
+    /// `lookup`: the resolved values, or, for a dry run, the values tried in their place.
+    pub(crate) fn derive_through(
+        &self,
+        key: SettingKey,
+        lookup: &dyn SettingLookup,
+        released: &mut Vec<SettingValue>,
+    ) -> (SettingValue, bool) {
         let Some(info) = self.info(key) else {
             return (SettingValue::Empty, false);
         };
         let DefaultRule::Derived { rule, reads } = info.decl.default else {
             return (info.declared.clone(), false);
         };
-        let lookup = LookupAt {
-            registry: self,
-            ctx,
-        };
-        let value = rule(&FactView::with_settings(&self.facts, reads, &lookup));
+        let value = rule(&FactView::with_settings(&self.facts, reads, lookup));
         if info.kind.check(&value).is_err() {
             release_into(value, released);
             return (info.declared.clone(), true);
@@ -973,6 +988,23 @@ impl SettingsRegistry {
         ctx: Ctx,
         released: &mut Vec<SettingValue>,
     ) -> Resolved {
+        let lookup = LookupAt {
+            registry: self,
+            ctx,
+        };
+        self.resolve_through(key, ctx, &lookup, released)
+    }
+
+    /// Resolves `key` in `ctx` as [`Self::resolve`] does, a derived default (the declared one,
+    /// or an `auto` at any position) reading the settings through `lookup`: the resolved values,
+    /// or, for a dry run, the values tried in their place.
+    pub(crate) fn resolve_through(
+        &self,
+        key: SettingKey,
+        ctx: Ctx,
+        lookup: &dyn SettingLookup,
+        released: &mut Vec<SettingValue>,
+    ) -> Resolved {
         let limit = self.limit_of(key);
         let mut found: Option<(Position, SettingValue, bool)> = None;
         self.visit_candidates(key, ctx, &mut |position, candidate| {
@@ -981,7 +1013,9 @@ impl SettingsRegistry {
             }
             let (value, derived_clamped) = match candidate {
                 CandidateRef::Value(value, _) => (value.clone(), false),
-                CandidateRef::Auto(_) | CandidateRef::Default => self.derive(key, ctx, released),
+                CandidateRef::Auto(_) | CandidateRef::Default => {
+                    self.derive_through(key, lookup, released)
+                }
             };
             found = Some((position, value, derived_clamped));
             true

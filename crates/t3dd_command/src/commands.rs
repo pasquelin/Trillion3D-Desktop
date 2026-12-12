@@ -15,6 +15,7 @@ pub(crate) use declared::{
 #[cfg(test)]
 pub(crate) use declared::{
     CallList, EventPage, GestureList, HistoryPage, JobList, ListResult, PlayerList, ScriptErrors,
+    SubscriptionResult,
 };
 pub use declared::{JobReport, NoArgs, NoResult};
 /// The commands that change the players of a world, and their arguments, as the boundary
@@ -1208,18 +1209,23 @@ mod declared {
         pub gaps: Vec<String>,
     }
 
+    /// The topics `names` name, each once, in the order of their first name: a topic named
+    /// twice is checked and counted once.
     fn topics_of(
         registry: &Registry,
         names: &[String],
     ) -> Result<Vec<crate::events::TopicId>, CommandError> {
-        names
-            .iter()
-            .map(|name| {
-                registry
-                    .topic(name)
-                    .ok_or_else(|| built(codes::NOT_FOUND, format!("no topic {name}")))
-            })
-            .collect()
+        let mut topics = Vec::with_capacity(names.len());
+        for name in names {
+            let topic = registry
+                .topic(name)
+                .ok_or_else(|| built(codes::NOT_FOUND, format!("no topic {name}")))?;
+            // A few topics a call: a look along them costs less than a set.
+            if !topics.contains(&topic) {
+                topics.push(topic);
+            }
+        }
+        Ok(topics)
     }
 
     /// Read the events of topics after a number; gaps are said, never silent.
@@ -1348,22 +1354,41 @@ mod declared {
         pub subscription: u64,
     }
 
-    /// Subscribe to topics: their events are kept for the readers.
+    /// Subscribe this connection to topics: their events are kept for its reading.
+    ///
+    /// Of the class `observe`: the subscription changes nothing of the game nor of the project,
+    /// and is this connection's alone. It lasts until `event.unsubscribe` or the end of the
+    /// connection, whichever comes first; what it keeps is bounded by `event.max_subscriptions`
+    /// a topic, `event.max_source_subscriptions` a connection, and `event.ring_capacity`. It names
+    /// one topic at least.
     #[command(
         name = "event.subscribe",
-        effect = control,
+        effect = observe,
+        connection_state,
         phase = immediate,
         example(args = "{\"topics\":[\"job.finished\"]}"),
     )]
     fn event_subscribe(
         args: &EventArgs,
         out: &mut SubscriptionResult,
-        ctx: &mut ControlCtx<'_>,
+        ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
         let registry = ctx.site.registry;
-        let topics = topics_of(registry, &args.topics)?;
+        some_topic(args)?;
         // Bound to its connection, which gives it back at its end.
         let source = ctx.site.source.as_deref_mut().ok_or_else(no_source)?;
+        // The bound of a connection: at most `event.max_subscriptions`, checked by `event.*`; at
+        // equality, one connection alone may take every place of a topic. Checked before the
+        // topics are resolved, so a refusal costs one atomic read.
+        let most = LiveSettings::get(&registry.live.event_max_source_subscriptions);
+        let held = u64::try_from(source.subscriptions.len()).unwrap_or(u64::MAX);
+        if held >= u64::from(most) {
+            return Err(CommandError::new(
+                codes::LIMIT_EXCEEDED,
+                t3dd_base::message!("this connection holds {held} subscriptions; event.max_source_subscriptions allows {most}", held = held, most = most; hint_command = "event.unsubscribe"),
+            ));
+        }
+        let topics = topics_of(registry, &args.topics)?;
         let subscription = registry.subscribe(source.id(), &topics).ok_or_else(|| {
             // Its reason, read on the refusal only: a ring of no place, or the topic full.
             let ring = LiveSettings::get(&registry.live.event_ring_capacity);
@@ -1387,23 +1412,47 @@ mod declared {
         out.subscription = subscription.0;
         Ok(Applied::Done)
     }
-    /// What `event.subscribe` would change.
+    /// What `event.subscribe` would change. The plan refuses a subscription of no topic, as the
+    /// call does. It reads no bound: `event.max_source_subscriptions` counts the subscriptions of
+    /// the connection, which a dry run does not lend its plan; `event.max_subscriptions`, the
+    /// places of a topic, needs no connection, but is checked when the call subscribes: its
+    /// value read first, then the count of each topic compared to it under the lock of the
+    /// subscriptions, where a place counted is a place taken.
     #[plan]
     fn event_subscribe_plan(args: &EventArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        some_topic(args)?;
         plan_by_name(args)
     }
 
-    /// End a subscription to topics.
+    /// The refusal of a subscription that names no topic: it would take the place of no topic,
+    /// so no bound of a topic would count it. The call and its dry run refuse it alike.
+    fn some_topic(args: &EventArgs) -> Result<(), CommandError> {
+        if args.topics.is_empty() {
+            return Err(built(
+                codes::INVALID_ARGUMENTS,
+                "a subscription names one topic at least".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// End a subscription of this connection to topics.
+    ///
+    /// Of the class `observe`, as `event.subscribe`: the number of another connection's
+    /// subscription is refused as an unknown one. It ends only a state its connection opened:
+    /// never destructive, as no observation is.
     #[command(
         name = "event.unsubscribe",
-        effect = control,
+        effect = observe,
+        connection_state,
+        idempotent,
         phase = immediate,
         example(args = "{\"subscription\":1}"),
     )]
     fn event_unsubscribe(
         args: &UnsubscribeArgs,
         _out: &mut NoResult,
-        ctx: &mut ControlCtx<'_>,
+        ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
         let registry = ctx.site.registry;
         let id = crate::events::SubscriptionId(args.subscription);
