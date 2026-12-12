@@ -57,8 +57,8 @@ fn items_of(host: &mut RunningHost, name: &str) -> usize {
         // Answered in the service batch: one lot of the loop serves it.
         CallTicket::Queued(invocation) => {
             host.service_loop().lot();
-            let answered = core::iter::from_fn(|| commands.take_outbound())
-                .find(|envelope| envelope.invocation == invocation);
+            let answered =
+                t3dd_command::test_support::KeptAnswers::default().take(&commands, invocation);
             match answered {
                 Some(envelope) => envelope,
                 None => panic!("setting.get is answered by the lot"),

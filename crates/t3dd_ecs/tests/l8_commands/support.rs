@@ -7,7 +7,7 @@
 use std::num::NonZeroU32;
 
 use t3dd_base::{Nanos, TickIndex};
-use t3dd_command::test_support::{local_person, result_of};
+use t3dd_command::test_support::{KeptAnswers, local_person, result_of};
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource, CallTicket, Envelope,
     MAIN_TRACK, NoDocuments, PlayLimits, Registry, Status, TrackCommands, apply_surface_writes,
@@ -82,6 +82,8 @@ pub struct Bench {
     source: CallSource,
     limits: PlayLimits,
     tick: u64,
+    /// The answers to other calls met while looking for one.
+    answers: KeptAnswers,
 }
 
 impl Bench {
@@ -113,6 +115,7 @@ impl Bench {
             source: local_person(true),
             limits,
             tick: 0,
+            answers: KeptAnswers::default(),
         })
     }
 
@@ -146,12 +149,9 @@ impl Bench {
         } else {
             play_boundary_reads(&self.registry, &self.world, 0..reads, Nanos(u64::MAX));
         }
-        while let Some(envelope) = self.registry.take_outbound() {
-            if envelope.invocation == invocation {
-                return Ok(envelope);
-            }
-        }
-        Err(format!("{name} gave no answer").into())
+        self.answers
+            .take(&self.registry, invocation)
+            .ok_or_else(|| format!("{name} gave no answer").into())
     }
 
     /// The result of `name` called with `args`, read as `T`, its reads on the world.

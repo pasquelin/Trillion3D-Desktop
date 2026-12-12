@@ -197,9 +197,8 @@ fn change_players(
         return Err("a change of players waits for a boundary".into());
     };
     track.step_with(registry, Some(hook));
-    drain(registry)
-        .into_iter()
-        .find(|envelope| envelope.invocation == invocation)
+    KeptAnswers::default()
+        .take(registry, invocation)
         .ok_or_else(|| "no envelope".into())
 }
 
@@ -288,9 +287,8 @@ fn player_removal_unread_fails_the_call() -> Outcome {
         .map_err(|_| "a place in the queue")?;
     let mut group = RecordingHook::new(ChangeRoute::DatedForGroup);
     let report = track.step_with(&registry, Some(&mut group));
-    let answered = drain(&registry)
-        .into_iter()
-        .find(|envelope| envelope.invocation == invocation)
+    let answered = KeptAnswers::default()
+        .take(&registry, invocation)
         .ok_or("answered")?;
     // Refused: applied nowhere, never past the hook.
     assert_eq!(answered.status, Status::Failed, "{answered:?}");
@@ -585,10 +583,11 @@ fn a_lot_without_step_plays_no_dated_action() -> Outcome {
     assert_eq!(report.play_applied, 1);
     assert_eq!(track.world.moves, [(0, 7)]);
     assert_eq!(track.commands.dated(), 0);
-    let answered = drain(&registry);
+    let answered = KeptAnswers::default().take(&registry, action);
     assert!(
-        answered.iter().any(|envelope| envelope.invocation == action
-            && envelope.applied_at_tick == Some(TickIndex(tick))),
+        answered
+            .as_ref()
+            .is_some_and(|envelope| envelope.applied_at_tick == Some(TickIndex(tick))),
         "{answered:?}"
     );
     assert_eq!(ranks_at(&registry, tick), [(0, player.id(), true, 0)]);
@@ -608,10 +607,11 @@ fn an_undated_action_in_a_pause_plays_at_the_first_step_opened() -> Outcome {
     let report = track.step(&registry);
     assert_eq!(report.play_applied, 1);
     assert_eq!(track.world.moves, [(0, 7)]);
-    let answered = drain(&registry);
+    let answered = KeptAnswers::default().take(&registry, action);
     assert!(
-        answered.iter().any(|envelope| envelope.invocation == action
-            && envelope.applied_at_tick == Some(TickIndex(tick))),
+        answered
+            .as_ref()
+            .is_some_and(|envelope| envelope.applied_at_tick == Some(TickIndex(tick))),
         "{answered:?}"
     );
     Ok(())
@@ -1164,11 +1164,9 @@ fn a_stop_passes_every_queue_filled_by_a_caller_that_never_reads() -> Outcome {
     assert!(service.registry.stop_lane.is_empty());
     // Its answer goes out in the order of the table, once room is made.
     let mut answered = None;
+    let mut answers = KeptAnswers::default();
     for _ in 0..4 {
-        if let Some(envelope) = drain(&service.registry)
-            .into_iter()
-            .find(|envelope| envelope.invocation == stop)
-        {
+        if let Some(envelope) = answers.take(&service.registry, stop) {
             answered = Some(envelope.status);
             break;
         }

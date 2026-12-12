@@ -222,9 +222,9 @@ fn a_mark_refused_by_a_full_queue_is_deposited_again() -> Outcome {
     while inbound.inbound.push(filler()).is_ok() {}
     runner.run_once(&registry);
     assert!(
-        drain(&registry)
-            .iter()
-            .any(|envelope| envelope.invocation == pending.invocation),
+        KeptAnswers::default()
+            .take(&registry, pending.invocation)
+            .is_some(),
         "the replay ended"
     );
     assert_eq!(

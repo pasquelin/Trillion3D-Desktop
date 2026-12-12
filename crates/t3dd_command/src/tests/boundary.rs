@@ -344,9 +344,9 @@ fn tracks_boundaries_share_nothing() -> Outcome {
         (7, 1, 2)
     );
     assert!(
-        drain(&registry)
-            .iter()
-            .any(|envelope| envelope.invocation == invocation && envelope.status == Status::Done)
+        KeptAnswers::default()
+            .take(&registry, invocation)
+            .is_some_and(|envelope| envelope.status == Status::Done)
     );
     Ok(())
 }

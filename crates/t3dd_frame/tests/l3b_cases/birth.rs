@@ -796,9 +796,9 @@ fn a_call_to_a_track_being_removed_is_answered() {
         assert_eq!(facade.removed, vec![track]);
         // Answered with its world, by a worker of the background, off the cycle of the conductor.
         let mut answer = None;
+        let mut answers = t3dd_command::test_support::KeptAnswers::default();
         wait_for("the answer of the call", || {
-            answer = core::iter::from_fn(|| registry.take_outbound())
-                .find(|answer| answer.invocation == invocation);
+            answer = answers.take(&registry, invocation);
             answer.is_some()
         });
         assert!(

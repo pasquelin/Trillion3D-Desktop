@@ -53,9 +53,9 @@ fn an_idle_boundary_pops_no_queue() -> Outcome {
     assert_eq!(popped, 1);
     assert_eq!(track.world.value, 7);
     assert!(
-        drain(&registry)
-            .iter()
-            .any(|envelope| envelope.invocation == invocation && envelope.status == Status::Done)
+        KeptAnswers::default()
+            .take(&registry, invocation)
+            .is_some_and(|envelope| envelope.status == Status::Done)
     );
     Ok(())
 }
@@ -141,9 +141,9 @@ fn a_read_finished_for_want_of_room_goes_out_at_the_next_boundary() -> Outcome {
         "looks at the reads finished"
     );
     assert!(
-        drain(&registry)
-            .iter()
-            .any(|envelope| envelope.invocation == invocation && envelope.status == Status::Done)
+        KeptAnswers::default()
+            .take(&registry, invocation)
+            .is_some_and(|envelope| envelope.status == Status::Done)
     );
     Ok(())
 }
@@ -221,10 +221,8 @@ fn an_action_dated_ahead_is_not_walked_before_its_step() -> Outcome {
     });
     assert_eq!(visited, 1);
     assert_eq!(track.world.value, 3);
-    let applied = drain(&registry);
-    let applied = applied
-        .iter()
-        .find(|envelope| envelope.invocation == invocation)
+    let applied = KeptAnswers::default()
+        .take(&registry, invocation)
         .ok_or("its answer")?;
     assert_eq!(applied.applied_at_tick, Some(aimed));
     // Nothing left: the next steps walk nothing.
@@ -1251,9 +1249,8 @@ fn set_then_add_player(
         report = Some(track.step_with(registry, hook));
     });
     assert_eq!(report.ok_or("a boundary ran")?.applied, 2);
-    let added = drain(registry)
-        .into_iter()
-        .find(|envelope| envelope.invocation == invocation)
+    let added = KeptAnswers::default()
+        .take(registry, invocation)
         .ok_or("the change of players is answered")?;
     Ok((read, added))
 }

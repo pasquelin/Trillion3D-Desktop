@@ -266,6 +266,91 @@ pub fn queued(ticket: CallTicket) -> crate::InvocationId {
     }
 }
 
+/// The answers a test took from the outbound queue of a registry, each kept until its caller asks
+/// for it (docs/design/commandes.md amendment 84): the reads of a boundary are played in parallel,
+/// so their answers come out in any order, and the answer to one call met while looking for
+/// another is kept, as long as the same `KeptAnswers` is asked again: an aid that makes one for a
+/// single look lets go of the others when it ends.
+#[derive(Default)]
+pub struct KeptAnswers {
+    /// The answers taken out and not asked for yet, in the order they came out.
+    #[expect(
+        clippy::vec_box,
+        reason = "the boxes come from the outbound queue and go to the test as they are"
+    )]
+    kept: Vec<Box<Envelope>>,
+}
+
+impl KeptAnswers {
+    /// The first answer to `invocation`, kept or still in the outbound queue of `registry`, if it
+    /// came out; the answers to other calls taken on the way are kept.
+    pub fn take(
+        &mut self,
+        registry: &Registry,
+        invocation: crate::InvocationId,
+    ) -> Option<Box<Envelope>> {
+        self.take_first(registry, invocation, false)
+    }
+
+    /// The final answer to `invocation`, its `pending` answers passed and let go, if it came out;
+    /// the answers to other calls taken on the way are kept.
+    pub fn take_final(
+        &mut self,
+        registry: &Registry,
+        invocation: crate::InvocationId,
+    ) -> Option<Box<Envelope>> {
+        self.take_first(registry, invocation, true)
+    }
+
+    /// The first answer kept, else the next one in the outbound queue of `registry`, whichever
+    /// call it answers: one answer taken, so at most one place of the queue freed.
+    pub fn take_next(&mut self, registry: &Registry) -> Option<Box<Envelope>> {
+        if self.kept.is_empty() {
+            registry.take_outbound()
+        } else {
+            Some(self.kept.remove(0))
+        }
+    }
+
+    /// Every answer kept, then every one left in the outbound queue of `registry`, in the order
+    /// they came out.
+    pub fn take_all(&mut self, registry: &Registry) -> Vec<Box<Envelope>> {
+        let mut all = core::mem::take(&mut self.kept);
+        all.extend(core::iter::from_fn(|| registry.take_outbound()));
+        all
+    }
+
+    /// The first answer to `invocation` among the kept ones, then the queue, the `pending` ones
+    /// passed and let go when `only_final`.
+    fn take_first(
+        &mut self,
+        registry: &Registry,
+        invocation: crate::InvocationId,
+        only_final: bool,
+    ) -> Option<Box<Envelope>> {
+        let wanted = |envelope: &Envelope| {
+            envelope.invocation == invocation && !(only_final && envelope.status == Status::Pending)
+        };
+        if only_final {
+            self.kept.retain(|envelope| {
+                envelope.invocation != invocation || envelope.status != Status::Pending
+            });
+        }
+        if let Some(at) = self.kept.iter().position(|envelope| wanted(envelope)) {
+            return Some(self.kept.remove(at));
+        }
+        while let Some(envelope) = registry.take_outbound() {
+            if wanted(&envelope) {
+                return Some(envelope);
+            }
+            if envelope.invocation != invocation {
+                self.kept.push(envelope);
+            }
+        }
+        None
+    }
+}
+
 /// Fixed (structure): the memory the rules of the settings of the commands of the tests read,
 /// one gibibyte.
 const TEST_MEMORY_BYTES: u64 = 1 << 30;
@@ -567,6 +652,7 @@ pub struct CommandGate {
     registry: Arc<Registry>,
     lot: TestServiceLot,
     source: CallSource,
+    answers: KeptAnswers,
 }
 
 impl CommandGate {
@@ -576,6 +662,7 @@ impl CommandGate {
             registry: Arc::clone(registry),
             lot: TestServiceLot::open(registry)?,
             source: interface_person(),
+            answers: KeptAnswers::default(),
         })
     }
 
@@ -593,10 +680,8 @@ impl CommandGate {
         };
         for _ in 0..ANSWER_LOTS {
             self.lot.run(&self.registry, lent);
-            while let Some(envelope) = self.registry.take_outbound() {
-                if envelope.invocation == invocation {
-                    return Ok(envelope);
-                }
+            if let Some(envelope) = self.answers.take(&self.registry, invocation) {
+                return Ok(envelope);
             }
         }
         Err(format!("{name} answers after {ANSWER_LOTS} service lots"))
@@ -631,10 +716,8 @@ impl CommandGate {
             }
             std::thread::yield_now();
             self.lot.run(&self.registry, lent);
-            while let Some(out) = self.registry.take_outbound() {
-                if out.invocation == envelope.invocation {
-                    envelope = out;
-                }
+            if let Some(out) = self.answers.take_final(&self.registry, envelope.invocation) {
+                envelope = out;
             }
         }
         result_of(name, &envelope)
