@@ -17,11 +17,10 @@ web-target = true
 
 [features]
 # The aids the tests of other crates share (`test_support`). Asked only by a
-# `[dev-dependencies]`, so no shipped build holds them: the module opens by the option alone, its
-# outcome of a test, track and bound of a wait, folder of a test and generator of scattered
-# numbers, as the profile `bridge-alloc` builds tests without the debug assertions (the tests of
-# `t3dd_gpu_metal` take the bound of a wait there); every other aid stays under
-# `cfg(any(test, all(feature = "test-support", debug_assertions)))`
+# `[dev-dependencies]`, so no shipped build holds them: the module opens by the option alone, and
+# with it the bound of a wait of the tests (`TEST_WAIT_LIMIT`), as the profile `bridge-alloc`
+# builds tests without the debug assertions (the tests of `t3dd_gpu_metal` take that bound there);
+# every other aid stays under `cfg(any(test, all(feature = "test-support", debug_assertions)))`
 # (docs/regles/07-conventions-rust.md; docs/design/core.md amendment 66 point 7).
 test-support = []
 

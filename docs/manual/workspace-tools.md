@@ -842,12 +842,12 @@ by a feature, of the crate itself (`default = ["test-support"]`) or of a depende
 `test-support` that turns on a dependency or a feature (`test-support-turns-on`). A declaration
 of `[target.'cfg(…)'.dev-dependencies]` is of tests.
 
-One exception: five aids of `t3dd_base::test_support` — the outcome of a test (`Outcome`), the
-generator of scattered numbers (`scattered`), the track and the bound of a wait of the tests
-(`TEST_TRACK`, `TEST_WAIT_LIMIT`) and the folder of a test (`TestFolder`) — are opened by the
-option alone, without the debug assertions, as the profile `bridge-alloc` builds tests without
-them. They never enter a build shipped either: the option is turned on only by a declaration of
-`[dev-dependencies]`, which the check holds.
+One exception: one aid of `t3dd_base::test_support`, the bound of a wait of the tests
+(`TEST_WAIT_LIMIT`), is opened by the option alone, without the debug assertions, as the profile
+`bridge-alloc` builds the tests of `t3dd_gpu_metal` without them, and they take that bound. It
+never enters a build shipped either: the option is turned on only by a declaration of
+`[dev-dependencies]`, which the check holds. The tests in an optimised build run by the profile
+`test-optimized`, which keeps the debug assertions.
 
 The layer of an engine crate is declared in three places that must agree:
 

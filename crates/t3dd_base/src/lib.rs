@@ -30,9 +30,8 @@ mod module;
 pub mod noise;
 mod panic_text;
 mod rate;
-// The aids the tests share: five with the option alone (the outcome of a test, the track and the
-// bound of a wait, the folder of a test, the generator of its names), the others behind the debug
-// assertions too (core.md amendment 66 point 7).
+// The aids the tests share: the bound of a wait with the option alone, the others behind the
+// debug assertions too (core.md amendment 66 point 7).
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 mod text;

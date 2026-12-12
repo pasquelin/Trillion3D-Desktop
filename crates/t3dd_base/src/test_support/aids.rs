@@ -1,9 +1,92 @@
 //! The aids of the tests behind the barrier of the debug assertions: everything [`super`] gives
-//! but the five it holds itself (core.md amendment 66 point 7).
+//! but the bound of a wait, which it holds itself (core.md amendment 66 point 7).
 
-use super::scattered;
 #[cfg(test)]
 use core::fmt::Debug;
+use core::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+
+/// The outcome of a test, or of a step of one that gives a value: a failure says what went
+/// wrong. Generic for that value alone, `()` by default: an alias makes no code (no
+/// monomorphisation), so it costs nothing to the crates that name it (core.md amendment 66).
+pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// The next number of the generator of the kind xorshift held in `state`: enough to scatter the
+/// cases of a test, the same on every machine (its shifts are its definition). `state` is never
+/// 0: from 0 it stays 0.
+pub fn scattered(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+/// The track of the tests of every crate: the main one, the track of a host of the tests.
+pub const TEST_TRACK: crate::TrackId = crate::TrackId::MAIN;
+
+/// Numbers the folders of the tests of a process apart, mixed into the name of each.
+static FOLDERS: AtomicU64 = AtomicU64::new(0);
+
+/// Fixed (structure): the names a new folder of a test tries before the test fails: each meets a
+/// folder already there only when another process, or another test of this one, drew the same
+/// name, or a folder was left by a process stopped short.
+const NAME_TRIES: u32 = 64;
+
+/// A folder of a test, its own, removed with what it holds when the test ends, failed or not. The
+/// one writing of the folder of a test of every crate (core.md amendment 66): a tool without a
+/// dependency on the engine (`tools/conformity`) keeps its own.
+#[must_use = "the folder is removed when the value goes"]
+pub struct TestFolder(PathBuf);
+
+impl TestFolder {
+    /// A new, empty folder of the temporary folder of the system, named after `label` and a token
+    /// drawn from the instant, this process and a count of it, scattered, made only where
+    /// nothing is: a name met already (two draws may meet), a folder of another test or one left
+    /// by a process stopped short, is never taken, the next token is tried. A failure of the
+    /// test, said, when it cannot be made.
+    pub fn new(label: &str) -> Self {
+        Self::new_in(&std::env::temp_dir(), label)
+    }
+
+    /// A new, empty folder of `base`, which exists, named as [`TestFolder::new`] names it.
+    pub fn new_in(base: &Path, label: &str) -> Self {
+        let instant = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos() as u64);
+        let start = instant ^ (u64::from(std::process::id()) << 32);
+        for _ in 0..NAME_TRIES {
+            // Each name drawn from the start and the count of this try alone, the count above the
+            // low bit, which `| 1` sets. Two tries may still draw one token (the token is a part
+            // of the draw): the folder already there is refused by `create_dir`, and the next
+            // count draws another name, at most `NAME_TRIES` times.
+            let count = FOLDERS.fetch_add(1, Ordering::Relaxed);
+            let token = scattered(&mut ((start ^ (count << 1)) | 1)) as u32;
+            let path = base.join(format!("{label}-{token:08x}"));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("the folder of a test {} is made: {error}", path.display()),
+            }
+        }
+        panic!(
+            "no new folder of a test in {} after {NAME_TRIES} names",
+            base.display()
+        )
+    }
+
+    /// The folder.
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestFolder {
+    fn drop(&mut self) {
+        // A folder that cannot be removed is left to the cleaning of the temporary folder of the
+        // system: the outcome of the test does not depend on it.
+        let _removed = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 /// Checks a list of values kept by hand next to the `match` of their texts.
 ///
@@ -24,7 +107,7 @@ pub(crate) fn check_keyword_list<T: Copy + Debug>(
     rank_of: fn(T) -> usize,
     text_of: fn(T) -> &'static str,
     refusal: Result<T, crate::BaseError>,
-) -> super::Outcome {
+) -> Outcome {
     assert_eq!(all.len(), variants, "the list misses a value");
     for (at, value) in all.iter().enumerate() {
         assert_eq!(rank_of(*value), at, "{value:?} out of its place");
@@ -45,7 +128,7 @@ pub(crate) fn check_keyword_list<T: Copy + Debug>(
 
 /// The error of `result`, or a failure when it was accepted.
 #[cfg(test)]
-pub(crate) fn refused<T: Debug, E>(result: Result<T, E>) -> super::Outcome<E> {
+pub(crate) fn refused<T: Debug, E>(result: Result<T, E>) -> Outcome<E> {
     match result {
         Ok(value) => Err(format!("accepted, should be refused: {value:?}").into()),
         Err(error) => Ok(error),
