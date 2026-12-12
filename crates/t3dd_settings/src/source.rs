@@ -27,6 +27,9 @@ pub struct FilePosition {
 /// Which source of the registry a file feeds.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum FileLayer {
+    /// The file of the person for all the projects on this computer, outside every project
+    /// (`setting.all_projects_file`): values and choices of profiles only.
+    AllProjects,
     /// `settings/project.toml`.
     Project,
     /// `settings/platforms/<name>.toml`.
@@ -124,6 +127,18 @@ pub struct ProfileDef {
     pub values: Vec<FileEntry>,
     /// Where it is written.
     pub at: FilePosition,
+    /// Where it is written inline, when it is: it reads, but an edit refuses it, and the dry run
+    /// of an edit refuses it alike (`docs/design/reglages.md`, amendment 48).
+    pub inline: Option<InlineWriting>,
+}
+
+/// The first table on the way to a profile that a file writes inline (`<part> = { … }`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct InlineWriting {
+    /// The section, its keys joined by `.`, up to the table written inline.
+    pub section: Box<str>,
+    /// The key of the table written inline.
+    pub part: Box<str>,
 }
 
 /// A test of a condition of a platform file on a fact.
@@ -286,6 +301,9 @@ pub struct ParsedSettingsFile {
     pub kept: Vec<KeptEntry>,
     /// The errors.
     pub errors: Vec<FileError>,
+    /// Whether the file could not be read as settings at all (its text not read, not of the
+    /// format, of a newer engine): nothing of it applies, its one error says why.
+    pub whole_refused: bool,
 }
 
 impl ParsedSettingsFile {
@@ -300,7 +318,17 @@ impl ParsedSettingsFile {
             limits: Vec::new(),
             kept: Vec::new(),
             errors: Vec::new(),
+            whole_refused: false,
         }
+    }
+
+    /// A file of `origin` that could not be read as settings at all: its one error, of `code` at
+    /// its start, says why.
+    pub fn refused_whole(origin: FileOrigin, error: FileError) -> Self {
+        let mut parsed = Self::new(origin);
+        parsed.errors.push(error);
+        parsed.whole_refused = true;
+        parsed
     }
 
     /// Adds the entry `name = value`, named through `index`: a name of an absent module is
@@ -437,6 +465,8 @@ pub struct PreparedSource {
     pub errors: Vec<FileError>,
     /// The entries of absent modules, kept.
     pub kept: Vec<KeptEntry>,
+    /// Whether the file could not be read as settings at all: nothing of it applies.
+    pub whole_refused: bool,
     /// For a file of the session, each setting it gives a list, sorted, with the path of the
     /// file, made off the frame: the swap moves the path of each list it poses into the table
     /// of the files of the lists of the session, without a copy. Empty for any other source.
@@ -455,6 +485,7 @@ impl PreparedSource {
             shape: None,
             errors: Vec::new(),
             kept: Vec::new(),
+            whole_refused: false,
             session_lists: Vec::new(),
         }
     }
@@ -473,6 +504,7 @@ pub fn prepare_source(old: &SourceSnapshot, new: ParsedSettingsFile) -> Prepared
         mut limits,
         kept,
         mut errors,
+        whole_refused,
     } = new;
     let layer = origin.layer;
     let mut sorted: Vec<(SettingKey, SourceEntry)> = Vec::with_capacity(values.len());
@@ -528,6 +560,7 @@ pub fn prepare_source(old: &SourceSnapshot, new: ParsedSettingsFile) -> Prepared
         shape: None,
         errors,
         kept,
+        whole_refused,
         session_lists,
     }
 }

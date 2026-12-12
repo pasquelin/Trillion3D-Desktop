@@ -30,9 +30,11 @@ const PROJECT_COUNT: &str = if cfg!(feature = "author-files") {
     "4"
 };
 
-/// The commands of `docs/design/reglages.md` §9, `setting.user.save` included, in the order of
-/// their names.
-const SECTION_9_COMMANDS: [&str; 50] = [
+/// The commands of `docs/design/reglages.md` §9, `setting.user.save` included, and the two of the
+/// file for all the projects (amendment 26), in the order of their names.
+const SECTION_9_COMMANDS: [&str; 52] = [
+    "setting.all_projects.clear",
+    "setting.all_projects.set",
     "setting.clear",
     "setting.coverage.check",
     "setting.describe",
@@ -366,6 +368,7 @@ const TEXT_MARKS: &[(&str, &str, bool)] = &[
     ("setting.fact_row", "provider", false),
     ("setting.fact_row", "value", true),
     ("setting.facts_result", "unknown", true),
+    ("setting.file_row", "errors", true),
     ("setting.file_row", "fingerprint", false),
     ("setting.file_row", "format", false),
     ("setting.file_row", "path", true),

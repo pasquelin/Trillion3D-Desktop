@@ -478,6 +478,46 @@ mod tests {
         }
     }
 
+    /// Each of the seven sources goes and comes back through the words of `setting.changed`, and
+    /// the word of `setting.file.changed` names the source of each layer by its rank in
+    /// `Source::ALL` (`docs/design/reglages.md`, amendment 26, point 2). Fault seen failing: a
+    /// rank coded on the former table of six.
+    #[test]
+    fn events_carry_each_of_the_seven_sources() {
+        assert_eq!(Source::ALL.len(), 7);
+        for &source in Source::ALL {
+            let position = match source {
+                Source::Declared => crate::registry::types::Position::Default { derived: false },
+                other => crate::registry::types::Position::direct(other, false),
+            };
+            let event = SettingChanged {
+                key: SettingKey(3),
+                target: None,
+                position,
+                cause: Cause::File,
+                version: 1,
+                invocation: 0,
+                old: None,
+                new: None,
+            };
+            let words = setting_changed_words(&event, 0);
+            let read = SettingChangedEvent::from_words(&words).map(|event| event.source);
+            assert_eq!(read, Some(source));
+        }
+        for layer in [
+            FileLayer::AllProjects,
+            FileLayer::Project,
+            FileLayer::User,
+            FileLayer::Session,
+        ] {
+            let words = file_words(layer, None, 1);
+            let named = usize::try_from(words[0])
+                .ok()
+                .and_then(|rank| Source::ALL.get(rank));
+            assert_eq!(named, Some(&source_of(layer)));
+        }
+    }
+
     #[test]
     fn an_unknown_mark_loses_its_value_only() {
         // A mark of a scalar no table knows (a newer engine's): the event stays, without that

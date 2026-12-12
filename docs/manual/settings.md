@@ -13,11 +13,44 @@ strongest:
 | Source | Where it lives | Who writes it |
 |--------|----------------|---------------|
 | default | the code of the engine or of the module | nobody: it is the declaration |
+| `all_projects` (“Global” in the editor) | `t3dd/all-projects.toml` in your configuration folder, outside every project (`setting.all_projects_file`) | you, for all your projects on this computer |
 | project | `settings/project.toml` | the author |
 | platform | `settings/platforms/<name>.toml`, when its conditions hold on the machine | the author |
 | scene | the root document of a world's scene (settings per world only) | the author |
 | user | the player's file, `settings.json`, and one file per user profile | the player, in the game or by hand |
 | session | the command line, the tools, the editor; lost when the program closes | whoever runs the program |
+
+**Your choices for all your projects (“Global”).** The source `all_projects` holds what you
+choose for every project you open on this computer: the preferences of the editor first, and
+any setting a project may set. It sits under the project, which always wins, profiles
+included: when the project chooses a level, the values of that level apply even where your
+file sets one, and `setting.source.list` names the profile and the project's choice. It is
+read only by a host of development (the editor, the tool and what they launch), never by a
+shipped game, the export to the web, the CI, a bench or a server: they give the same result on
+every machine. A headless host, the one that serves the settings to agents among them, does
+not read it and says so: `setting.file.list` has no row of it, and every command aimed at it
+answers `setting.all_projects_absent` with the profile of the host. A setting of the
+simulation, a setting of the registry itself (`setting.*`) and a setting of the tooling
+(`dev.*`) never take a value from it: a line of one of them is refused with its place and
+stays in the file. The file holds values (`[values]`) and choices of profiles (`[select]`)
+only; profiles and platforms belong to the project. It has no line naming a schema: write it
+with `setting.all_projects.set` and `setting.all_projects.clear`; `setting.save {to:
+all_projects}` moves values of the session there. The Settings window of the editor cannot
+write it yet. Each write keeps the comments and the order
+of the file, changes only its line, and keeps the version before; a file you changed by hand
+since it was read is never written over: the write goes on the text on the disk, and answers
+`setting.file_changed_on_disk`. A write under a value of
+the project is kept, and answers `setting.masked`; its dry run says so first.
+`setting.source.list` shows where a value comes from: `all_projects`, the path of the file,
+and its line. A fault in this file never stops a start, even with `setting.strict_files`
+on: the faulty line is said (its line and column, in the answer of the start, the journal and
+`setting.file.list`), the others apply. `setting.list {winning_source: all_projects}` lists
+the settings whose value comes from it: what a shipped game, which never reads the file, will
+not have. An empty `setting.all_projects_file` (a system without a
+configuration folder) means no such source; otherwise it is a path relative to your
+configuration folder that ends with `.toml` (an absolute path such as `/a/b.toml` is refused). A
+file that cannot be read at all (too big, not text, written by a newer engine) shows on its row
+of `setting.file.list` with the state `unreadable` and why, and gives no value.
 
 Writing to a weaker source is never refused because a stronger one is set: the value is kept,
 masked, and the answer names what masks it. It takes effect as soon as the stronger value is
@@ -104,6 +137,26 @@ A **profile** is a named set of values, chosen by a **selector**: a quality leve
 instance, chosen in the project, in a platform file or by the player. A profile may extend
 another one. Profiles are written in `settings/profiles/*.toml` or in the project file, under
 `[profiles.<selector>.<name>]`.
+
+The selector in that header may be written two ways, and both read the same: by the group it
+chooses (`[profiles.calls_tier.high]`, the usual form) or by the full name of the setting, in
+quotes (`[profiles."calls.tier".high]`). The commands that edit a profile
+(`setting.profile.set`, `setting.profile.clear`) write in the table the file already holds,
+whichever form it uses, and keep its comments; a new profile is written under the name of the
+group. If a file holds the same profile twice, only the one written first counts, whether it
+is a header, dotted keys under `[profiles]` or an inline table (`setting.profile.check` reports
+the other as `setting.profile_exists`): the commands write in that first one and never in the
+one ignored. A profile whose first writing is an inline table is not edited: the command and
+its dry run say so at once and ask for a table. A dry run names the table it would write, or every table it would
+remove: its file and line, or the new table; a call that is refused names none.
+
+The same rule holds when a profile is written in two files of the project: `settings/project.toml`
+counts first, then the files of profiles in the order of their names, then the place in the
+file. The first one counts: `setting.profile.describe` shows it and the commands edit it; each
+other one is reported as `setting.profile_exists`, with its file and line, and extends no
+profile. `setting.profile.remove` removes the profile from every file of the project and in
+every form. A profile of the project always replaces a profile of the same name shipped with
+the engine.
 
 A **platform file** applies when its `[match]` conditions hold on the machine: an operating
 system, an amount of memory, a number of cores. It may set values and narrow the device's
@@ -279,6 +332,7 @@ t3dd call setting.get --args '{"names": ["setting.list_page_size"]}'
 | try a value | `setting.set` and `setting.clear`: the session, lost when the program closes |
 | keep a player's choice | `setting.user.set`, `setting.user.clear`; user profiles: `setting.user.create`, `setting.user.list`, `setting.user.remove`; `setting.user.save` writes the file now |
 | change the project | `setting.project.set`, `setting.project.clear`; `setting.save` moves values of the session to a file |
+| keep your choices for all your projects (“Global”) | `setting.all_projects.set`, `setting.all_projects.clear`; `setting.save {to: all_projects}`; `setting.list {winning_source: all_projects}`; `setting.diff` with `all_projects` as a side |
 | describe a device | `setting.platform.list`, `setting.platform.create`, `setting.platform.set` (a value, or a limit of the device), `setting.platform.clear`, `setting.platform.remove`, `setting.platform.match.set` and `setting.platform.match.clear` (its conditions), `setting.platform.order.set` |
 | edit the levels | `setting.selector.list`, `setting.profile.list`, `setting.profile.describe`, `setting.profile.diff`, `setting.profile.check`, `setting.profile.create`, `setting.profile.set`, `setting.profile.clear`, `setting.profile.remove` |
 | check another machine | `setting.fact.list` (each fact in the form `--fact` reads back), `setting.machine.check` (what each synthetic machine would run), `setting.get` with `facts` (what another device would run: the facts you give in place of this machine's, nothing changed), `setting.fact.simulate` and `setting.fact.clear` (development only) |
@@ -352,6 +406,7 @@ of the registry itself. Each module adds its own.
 
 | Setting | Type | Default | Unit | Scope | Sources | Writer | Takes effect |
 |---|---|---|---|---|---|---|---|
+| `setting.all_projects_file` | text | rule on `os.user_config_dir` | — | global | session | author | reload of the settings files |
 | `setting.author_files` | boolean | `true` | — | global | build only | author | build |
 | `setting.delta_capacity` | integer 64 to 1048576 | `4096` | fields | global | project | author | restart of the program |
 | `setting.dev_user_dir` | text | rule on `os.user_config_dir` | — | global | session | author | reload of the settings files |
@@ -377,6 +432,7 @@ of the registry itself. Each module adds its own.
 | `setting.user_file` | text | rule on `os.user_config_dir` | — | global | project, session | author | restart of the program |
 | `setting.user_save_delay_ms` | integer 0 to 60000 | `500` | ms | global | project, user, session | player | next step |
 
+- `setting.all_projects_file`: The file of the values of the person for all the projects on this computer (shown « Global »), a path in the user's storage, outside every project; read by a host of development alone. Empty: no such source, nothing read nor written. Its place comes from the session alone: a project never moves the file of a person, and the file cannot say where it is itself. A path relative to the folder of configuration, its folders separated by `/` alone, none empty nor `.` nor `..`, that ends with `.toml`; or empty. Why this default: it follows the machine (`os.user_config_dir`): outside every project, one file for all the projects of the person. Writing it needs the scope admin; without it, a person confirms each change at the moment it is asked.
 - `setting.author_files`: Whether this build reads and edits the author's TOML files. Off in a shipped game, which reads only its prepared table and the player's file. Why this default: measured, reading the author's TOML files against reading the prepared table.
 - `setting.delta_capacity`: How many changed fields the buffer of one world holds without growing. Why this default: a first choice, to be measured.
 - `setting.dev_user_dir`: The folder, in the user's storage, that holds one user file per project for a development host, never inside the project. Empty when the system has no configuration folder. Why this default: it follows the machine (`os.user_config_dir`): outside the project, one file per project. Writing it needs the scope admin; without it, a person confirms each change at the moment it is asked.

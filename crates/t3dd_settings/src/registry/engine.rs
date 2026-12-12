@@ -110,12 +110,13 @@ pub(crate) enum WaitStep {
 
 /// Whether a value at `position` follows its rule, so the facts of the platform: its derived
 /// default, or `"auto"` from a source the person does not write (the project, a platform
-/// file). What the person or the session chose is theirs, never posed for them.
+/// file). What the person or the session chose is theirs, never posed for them: the file for
+/// all the projects is the person's choice too (`docs/design/reglages.md`, amendment 49).
 fn follows_rule(position: Position) -> bool {
     match position {
         Position::Default { derived } => derived,
         Position::Direct { auto, source, .. } => {
-            auto && !matches!(source, Source::User | Source::Session)
+            auto && !matches!(source, Source::AllProjects | Source::User | Source::Session)
         }
         _ => false,
     }
@@ -1249,22 +1250,26 @@ impl SettingsRegistry {
             message.push_str("; refused in ");
             message.push_str(&self.context_text(ctx));
         }
-        let (entry, path, file) = self.take_line(key, at_ctx, line, restore)?;
+        let (entry, path, layer, file) = self.take_line(key, at_ctx, line, restore)?;
         // A place only for a line of a file, the file it names.
         let at = if path.is_empty() {
             FilePosition::default()
         } else {
             entry.origin.place()
         };
-        self.judging.errors.push((
-            path,
-            FileError::of_entry(
-                codes::INVALID_COMBINATION,
-                at,
-                message.into_boxed_str(),
-                Some(key),
-            ),
-        ));
+        let refusal = FileError::of_entry(
+            codes::INVALID_COMBINATION,
+            at,
+            message.into_boxed_str(),
+            Some(key),
+        );
+        // A line of the file for all the projects that leaves is said on its row too, at a place
+        // kept: it goes again if the line comes back.
+        let all_projects_said = matches!(line, Line::AllProjects).then(|| {
+            self.all_projects_errors.push(refusal.clone());
+            self.all_projects_errors.len() - 1
+        });
+        self.judging.errors.push((path, layer, refusal));
         // In a series of values imposed, the line is kept: it comes back if the imposition itself
         // leaves.
         if self.judging.imposing {
@@ -1275,6 +1280,7 @@ impl SettingsRegistry {
                 entry,
                 file,
                 said: self.judging.errors.len() - 1,
+                all_projects_said,
             });
         } else if let EntryValue::Value(value) = entry.value {
             release_into(value, &mut self.leaving);
@@ -1402,11 +1408,23 @@ impl SettingsRegistry {
                 self.judging
                     .errors
                     .get(kept.said)
-                    .is_some_and(|(_, error)| error.key == Some(kept.key)),
+                    .is_some_and(|(_, _, error)| error.key == Some(kept.key)),
                 "the refusal of a line kept lies at its place"
             );
             if kept.said < self.judging.errors.len() {
                 self.judging.errors.remove(kept.said);
+            }
+            // A line of the file for all the projects that comes back is no longer refused on its
+            // row: the last kept first, so its place is still its own.
+            if let Some(at) = kept.all_projects_said
+                && at < self.all_projects_errors.len()
+            {
+                let removed = self.all_projects_errors.remove(at);
+                debug_assert_eq!(
+                    removed.key,
+                    Some(kept.key),
+                    "the refusal of a line of the file for all the projects lies at its place"
+                );
             }
             let everywhere = !kept.line.is_own();
             self.put_line(kept.key, kept.ctx, kept.line, kept.entry, kept.file);
@@ -1416,8 +1434,10 @@ impl SettingsRegistry {
                 self.mark(kept.key, kept.ctx);
             }
         }
+        // Values imposed are no line of a file: they count as the session.
         self.judging.errors.push((
             Box::default(),
+            FileLayer::Session,
             FileError::of_entry(
                 codes::INVALID_COMBINATION,
                 FilePosition::default(),
@@ -1613,6 +1633,10 @@ impl SettingsRegistry {
                 source: Source::Project,
                 ..
             } => (Line::Project, self.project.get(key)?.origin),
+            Position::Direct {
+                source: Source::AllProjects,
+                ..
+            } => (Line::AllProjects, self.all_projects.get(key)?.origin),
             Position::Profile { selector, .. } => {
                 let name = match self.info(selector)?.decl.selects? {
                     Selects::Group(_) => match self
@@ -1689,7 +1713,7 @@ impl SettingsRegistry {
         ctx: Ctx,
         line: Line,
         restore: bool,
-    ) -> Option<(SourceEntry, Box<str>, usize)> {
+    ) -> Option<(SourceEntry, Box<str>, FileLayer, usize)> {
         // The path of the file of a line, only when it comes from a file: a line a command posed
         // has none.
         let path_of =
@@ -1712,45 +1736,56 @@ impl SettingsRegistry {
                 } else {
                     Box::default()
                 };
-                (taken, path, 0)
+                (taken, path, FileLayer::Session, 0)
             }
             Line::SessionAimed => {
                 let taken = sorted_pose(&mut self.context_mut(ctx)?.session, key, None)?;
-                (taken, Box::default(), 0)
+                (taken, Box::default(), FileLayer::Session, 0)
             }
             Line::UserCommon => {
                 let taken = self.user.get_mut(key.index())?.take()?;
                 let path = path_of(&taken, self.user_origin.as_ref());
-                (taken, path, 0)
+                (taken, path, FileLayer::User, 0)
             }
             Line::UserOwn | Line::Scene => {
-                let own = &mut self.context_mut(ctx)?.own;
+                let context = self.context_mut(ctx)?;
+                let layer = context.name.own_layer();
+                let own = &mut context.own;
                 let taken = sorted_pose(&mut own.values, key, None)?;
                 let path = path_of(&taken, own.origin.as_ref());
-                (taken, path, 0)
+                (taken, path, layer, 0)
             }
             Line::Platform(at) => {
-                let snapshot = &mut self.platforms.get_mut(at)?.snapshot;
+                let platform = self.platforms.get_mut(at)?;
+                let layer = FileLayer::Platform(platform.name);
+                let snapshot = &mut platform.snapshot;
                 let taken = sorted_pose(&mut snapshot.values, key, None)?;
                 let path = path_of(&taken, snapshot.origin.as_ref());
-                (taken, path, 0)
+                (taken, path, layer, 0)
             }
             Line::Project => {
                 let taken = sorted_pose(&mut self.project.values, key, None)?;
                 let path = path_of(&taken, self.project.origin.as_ref());
-                (taken, path, 0)
+                (taken, path, FileLayer::Project, 0)
             }
-            // A value of a profile names the file of its profile.
+            Line::AllProjects => {
+                let taken = sorted_pose(&mut self.all_projects.values, key, None)?;
+                let path = path_of(&taken, self.all_projects.origin.as_ref());
+                (taken, path, FileLayer::AllProjects, 0)
+            }
+            // A value of a profile names the file of its profile, and its layer.
             Line::Profile(selector, name) => {
                 let profile = self.book.profile_mut(selector, name)?;
                 let taken = profile.take(key)?;
-                let path = profile.file_of(&taken);
+                let (path, layer) =
+                    crate::registry::profiles::profile_file(&profile.files, taken.file);
                 (
                     SourceEntry {
                         value: taken.value,
                         origin: taken.origin,
                     },
                     path,
+                    layer,
                     taken.file,
                 )
             }
@@ -1791,6 +1826,7 @@ impl SettingsRegistry {
                 .get_mut(at)
                 .and_then(|held| sorted_pose(&mut held.snapshot.values, key, Some(entry))),
             Line::Project => sorted_pose(&mut self.project.values, key, Some(entry)),
+            Line::AllProjects => sorted_pose(&mut self.all_projects.values, key, Some(entry)),
             Line::Profile(selector, name) => {
                 if let Some(profile) = self.book.profile_mut(selector, name) {
                     profile.put(
@@ -1851,7 +1887,7 @@ impl SettingsRegistry {
     /// Takes the refusals of the judgment that no answer took (a write, a clear, facts): each
     /// a note of the batch, with its file and its place.
     fn note_judged_refusals(&mut self, out: &mut VersionOut) {
-        for (path, error) in self.judging.errors.drain(..) {
+        for (path, _, error) in self.judging.errors.drain(..) {
             out.notes
                 .push(crate::registry::types::line_refusal_note(&path, &error));
         }
@@ -1867,6 +1903,7 @@ impl SettingsRegistry {
             keys_only,
         };
         match layer {
+            FileLayer::AllProjects => Some(common(Source::AllProjects, false)),
             FileLayer::Project => Some(common(Source::Project, false)),
             FileLayer::User => Some(common(Source::User, false)),
             FileLayer::Session => Some(common(Source::Session, true)),
@@ -2530,7 +2567,7 @@ impl SettingsRegistry {
 
     /// The refusals of the judgment of a change, for its answer: none taken, nothing allocated,
     /// the list kept with its capacity.
-    fn take_judged_refusals(&mut self) -> Vec<(Box<str>, FileError)> {
+    fn take_judged_refusals(&mut self) -> crate::registry::build::RefusedLines {
         if self.judging.errors.is_empty() {
             Vec::new()
         } else {
@@ -2773,8 +2810,29 @@ impl SettingsRegistry {
     ) -> SwapOutcome {
         // Its content moves out; the box, with what is left (the list of its changes, its
         // kept entries), leaves to be freed off the frame.
-        let (layer, shape_changed, moved) =
-            (prepared.layer, prepared.shape_changed, prepared.moved);
+        let (layer, shape_changed, moved, whole_refused) = (
+            prepared.layer,
+            prepared.shape_changed,
+            prepared.moved,
+            prepared.whole_refused,
+        );
+        // The file for all the projects, on a host without that source (`Source::read_by`), is
+        // never swapped in, so that no reading makes it enter (`docs/design/reglages.md`,
+        // amendment 26, point 5). Nothing of it is posed; the refusal is its one error.
+        if layer == FileLayer::AllProjects && !Source::AllProjects.read_by(self.profile) {
+            out.released_prepared.push(prepared);
+            let errors = vec![FileError::at_start(
+                codes::ALL_PROJECTS_ABSENT,
+                codes::all_projects_absent_text(self.profile),
+            )];
+            return SwapOutcome {
+                changed: 0,
+                posed: 0,
+                read_errors: errors.len(),
+                errors,
+                refused: Vec::new(),
+            };
+        }
         let mut snapshot = core::mem::take(&mut prepared.snapshot);
         let mut errors = core::mem::take(&mut prepared.errors);
         let shape = prepared.shape.take();
@@ -2815,6 +2873,11 @@ impl SettingsRegistry {
         // when a file of platform or of profiles comes in.
         let mut reshape = shape_changed;
         let ctx = match layer {
+            FileLayer::AllProjects => {
+                let former = core::mem::replace(&mut self.all_projects, snapshot);
+                out.released_sources.push(former);
+                Ctx::Common
+            }
             FileLayer::Project => {
                 let former = core::mem::replace(&mut self.project, snapshot);
                 out.released_sources.push(former);
@@ -2968,6 +3031,12 @@ impl SettingsRegistry {
             }
             None => {}
         }
+        // The faults of the reading of the file for all the projects, before the refusals of the
+        // cap and of the judgment of this swap, which add to them on its row.
+        if layer == FileLayer::AllProjects {
+            self.all_projects_errors.clone_from(&errors);
+            self.all_projects_unreadable = whole_refused;
+        }
         // The cap went down: every list the registry holds is judged at it in this swap, before
         // the pass publishes, as a launch with the same files would. Each list refused falls to
         // the next source, resolved in this pass; its refusal goes with those of the swap, and
@@ -2975,7 +3044,7 @@ impl SettingsRegistry {
         let mut cap_refused = Vec::new();
         if rejudged {
             self.refuse_held_lists(self.own.max_list_items, &mut cap_refused, true);
-            for (path, error) in &cap_refused {
+            for (path, _, error) in &cap_refused {
                 out.notes
                     .push(crate::registry::types::line_refusal_note(path, error));
             }
@@ -3010,7 +3079,7 @@ impl SettingsRegistry {
         // may be another one, in the order of the files.
         let mut refused = self.take_judged_refusals();
         refused.append(&mut cap_refused);
-        refused.sort_by(|(a, first), (b, second)| {
+        refused.sort_by(|(a, _, first), (b, _, second)| {
             (a, first.at.line, first.at.column).cmp(&(b, second.at.line, second.at.column))
         });
         SwapOutcome {
@@ -3025,6 +3094,7 @@ impl SettingsRegistry {
     /// The entry `layer` holds for `key` now, before a swap replaces it.
     fn layer_entry(&self, layer: FileLayer, key: SettingKey) -> Option<&SourceEntry> {
         match layer {
+            FileLayer::AllProjects => self.all_projects.get(key),
             FileLayer::Project => self.project.get(key),
             FileLayer::Platform(name) => self
                 .platforms
@@ -3059,15 +3129,7 @@ impl SettingsRegistry {
         snapshot: &mut SourceSnapshot,
         errors: &mut Vec<FileError>,
     ) {
-        let source = match layer {
-            FileLayer::Project | FileLayer::EngineProfiles | FileLayer::ProjectProfiles => {
-                Source::Project
-            }
-            FileLayer::Platform(_) => Source::Platform,
-            FileLayer::User | FileLayer::UserProfile(_) => Source::User,
-            FileLayer::Scene(_) => Source::Scene,
-            FileLayer::Session => Source::Session,
-        };
+        let source = crate::file::source_of(layer);
         // The file of a world or of a user profile poses only the settings of its scope.
         let only = match layer {
             FileLayer::Scene(_) => Some((Scope::Track, codes::NOT_PER_TRACK)),
@@ -4522,14 +4584,17 @@ impl SettingsRegistry {
         // takes out.
         let before = self.judging.errors.len();
         if !errors.is_empty() {
-            let path = self
-                .context(ctx)
+            // The file and the layer of the context when it is there; otherwise no file, the
+            // session's layer: the refusals are kept all the same.
+            let context = self.context(ctx);
+            let path = context
                 .and_then(|context| context.own.origin.as_ref())
                 .map(|origin| origin.path.clone())
                 .unwrap_or_default();
+            let layer = context.map_or(FileLayer::Session, |context| context.name.own_layer());
             self.judging
                 .errors
-                .extend(errors.into_iter().map(|error| (path.clone(), error)));
+                .extend(errors.into_iter().map(|error| (path.clone(), layer, error)));
         }
         if let (Some(position), true, true) = (own, self.judging.on, own_lines) {
             self.judging.arriving = Some(Arriving {
@@ -4558,8 +4623,12 @@ impl SettingsRegistry {
                     self.context_text(at_ctx)
                 )
                 .into_boxed_str();
+                let layer = self
+                    .context(at_ctx)
+                    .map_or(FileLayer::Session, |context| context.name.own_layer());
                 self.judging.errors.push((
                     Box::default(),
+                    layer,
                     FileError::unplaced(codes::INVALID_COMBINATION, message),
                 ));
             }
@@ -4918,6 +4987,8 @@ enum Place {
     PlatformProfile,
     Project,
     ProjectProfile,
+    AllProjects,
+    AllProjectsProfile,
     DeclaredProfile,
     Default,
 }
@@ -4936,6 +5007,7 @@ fn place_of(position: Position) -> Place {
             (Source::Scene, _) => Place::Scene,
             (Source::Platform, _) => Place::Platform,
             (Source::Project, _) => Place::Project,
+            (Source::AllProjects, _) => Place::AllProjects,
             (Source::Declared, _) => Place::Default,
         },
         Position::Profile { source, .. } => match source {
@@ -4944,6 +5016,7 @@ fn place_of(position: Position) -> Place {
             Source::Scene => Place::SceneProfile,
             Source::Platform => Place::PlatformProfile,
             Source::Project => Place::ProjectProfile,
+            Source::AllProjects => Place::AllProjectsProfile,
             Source::Declared => Place::DeclaredProfile,
         },
         Position::Default { .. } => Place::Default,
@@ -5431,6 +5504,8 @@ enum Line {
     Platform(usize),
     /// The entry of the file of the project.
     Project,
+    /// The entry of the file for all the projects.
+    AllProjects,
     /// The value of the profile of this selector, by its name (none for a free one).
     Profile(SettingKey, Option<t3dd_collections::NameId>),
 }
@@ -5469,7 +5544,7 @@ pub(crate) struct JudgeScratch {
     /// The derived defaults a dry run recomputes, before they are held (`dry_derived`).
     derived: Vec<(SettingKey, SettingValue)>,
     /// The lines refused, each with the path of its file.
-    pub(crate) errors: Vec<(Box<str>, FileError)>,
+    pub(crate) errors: crate::registry::build::RefusedLines,
     /// The source whose lines arrive, if one does.
     arriving: Option<Arriving>,
     /// Whether only the lines of a context may leave: its birth.
@@ -5511,6 +5586,9 @@ struct Withdrawn {
     file: usize,
     /// Where its refusal lies in the refusals of the series.
     said: usize,
+    /// For a line of the file for all the projects, where its refusal lies on the row of that
+    /// file (`all_projects_errors`).
+    all_projects_said: Option<usize>,
 }
 
 impl JudgeScratch {

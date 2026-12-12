@@ -687,6 +687,15 @@ impl Registry {
             .map(|topic| (topic.decl, topic.subscriptions.load(Ordering::Relaxed)))
     }
 
+    /// The topic `topic`, by its rank, with its subscriptions: one look, no walk along the
+    /// others. `None` for a topic this registry does not know.
+    pub(crate) fn topic_decl(&self, topic: TopicId) -> Option<(&'static TopicDecl, u32)> {
+        self.events
+            .topics
+            .get(usize::from(topic.0))
+            .map(|state| (state.decl, state.subscriptions.load(Ordering::Relaxed)))
+    }
+
     /// Emits an event: one atomic read and nothing else when nobody listens; otherwise a
     /// fixed record into a lock-free queue, and a read of the mark « something waits ». The
     /// first event since the last pass of the sorter, emitted from another thread than the

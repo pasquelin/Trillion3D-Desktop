@@ -368,7 +368,7 @@ fn refused(report: &t3dd_settings::FreezeReport) -> Vec<(String, u32, String)> {
     report
         .file_errors
         .iter()
-        .map(|(_, error)| {
+        .map(|(_, _, error)| {
             (
                 error.code.to_string(),
                 error.at.line,
@@ -463,7 +463,7 @@ fn a_session_list_past_the_cap_is_refused_in_its_own_file_and_the_one_before_sta
     let refused: Vec<_> = report
         .file_errors
         .iter()
-        .map(|(path, error)| (&**path, error.code.to_string()))
+        .map(|(path, _, error)| (&**path, error.code.to_string()))
         .collect();
     assert_eq!(
         refused,
