@@ -3176,7 +3176,11 @@ impl Running {
             entity_index,
             entity_generation,
         };
-        self.send("editor.field.set", Box::new(args), Source::Mouse);
+        self.send(
+            command::commands::FieldSetCommand::REF.name,
+            Box::new(args),
+            Source::Mouse,
+        );
     }
 
     /// The model `index` of the generation chosen: shown at once, kept by its command.
@@ -5120,7 +5124,11 @@ impl Running {
             _ => None,
         };
         if let Some(args) = asked {
-            self.send("editor.settings.open", Box::new(args), Source::Mouse);
+            self.send(
+                command::commands::SettingsOpenCommand::REF.name,
+                Box::new(args),
+                Source::Mouse,
+            );
         }
         let Some(config) = self.config.as_mut() else {
             return false;
@@ -5278,11 +5286,11 @@ impl Running {
         if crate::sample_data::Samples::rank(&name).is_some() {
             let (command, args): (&str, Box<dyn t3dd_reflect::Reflect>) = match value {
                 Some(value) => (
-                    "editor.sample.set",
+                    command::commands::SampleSetCommand::REF.name,
                     Box::new(command::SettingArgs { name, value }),
                 ),
                 None => (
-                    "editor.sample.clear",
+                    command::commands::SampleResetCommand::REF.name,
                     Box::new(command::SettingNameArgs { name }),
                 ),
             };
@@ -5763,7 +5771,11 @@ impl Running {
             entity: command::entity_args(entity),
             name,
         };
-        self.send("editor.entity_name.set", Box::new(args), Source::Key);
+        self.send(
+            command::commands::EntityNameSetCommand::REF.name,
+            Box::new(args),
+            Source::Key,
+        );
     }
 
     /// Whether a name typed over at `field` keeps `event` from the tree: its keys and its text,
@@ -5819,7 +5831,11 @@ impl Running {
         {
             let name = Label::CollectionNew.text(self.language).to_owned();
             let args = command::NamedArgs { name };
-            self.send("editor.collection.create", Box::new(args), Source::Button);
+            self.send(
+                command::commands::CollectionCreateCommand::REF.name,
+                Box::new(args),
+                Source::Button,
+            );
         }
         if let Some(action) = folded {
             let source = if event.is_pointer() {
@@ -6444,7 +6460,11 @@ impl Running {
             panel: u32::from(index),
             words,
         };
-        self.send("editor.filter.set", Box::new(args), Source::Key);
+        self.send(
+            command::commands::FilterSetCommand::REF.name,
+            Box::new(args),
+            Source::Key,
+        );
         self.woken = true;
     }
 

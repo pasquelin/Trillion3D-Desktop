@@ -454,15 +454,14 @@ pub struct SettingNameArgs {
     pub name: String,
 }
 
-/// An action a key plays, by its number on the page of the shortcuts, a place of its shortcut,
+/// An action a key plays, by its name ([`binding_name`]), a place of its shortcut,
 /// and the keys that place is given, written as the page writes them (`⇧⌘Z`, `P`, `Esc`; empty:
 /// none); or, `default`, its keys by default given back (the keys then unread).
 #[t3dd_command::command_args]
 #[reflect(name = "editor.shortcut_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShortcutArgs {
-    #[reflect(range(0..=LAST_BOUND))]
-    pub action: u32,
+    pub action: String,
     #[reflect(range(0..=LAST_SLOT))]
     pub slot: u32,
     pub keys: String,
@@ -800,7 +799,10 @@ pub mod commands {
 
     /// Stop the world: what moves stays where it is.
     #[command(name = "editor.world.pause", effect = control, example(args = "{}"))]
-    fn pause(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn pause(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         paused_at(ctx, true)
     }
     #[plan]
@@ -815,7 +817,10 @@ pub mod commands {
     /// the engine the editor does not apply yet among them (read from the session, at the
     /// boundary).
     #[command(name = "editor.unbuilt.list", effect = observe, example(args = "{}"))]
-    fn unbuilt_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<UnbuiltList, CommandError> {
+    pub(crate) fn unbuilt_list(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<UnbuiltList, CommandError> {
         let session = ctx
             .world()
             .and_then(|world| world.as_any().downcast_ref::<Session>())
@@ -861,7 +866,10 @@ pub mod commands {
 
     /// Start the world again.
     #[command(name = "editor.world.resume", effect = control, example(args = "{}"))]
-    fn resume(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn resume(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         paused_at(ctx, false)
     }
     #[plan]
@@ -876,7 +884,10 @@ pub mod commands {
     #[command(name = "editor.swarm.add", effect = control,
               errors(codes::MAKING, codes::AT_BOUND),
               example(args = "{}"))]
-    fn swarm_add(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn swarm_add(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         session.editor.asked_world = Some(boxes_asked(session, true)?);
         Ok(NoResult::default())
@@ -891,7 +902,10 @@ pub mod commands {
     #[command(name = "editor.swarm.remove", effect = control,
               errors(codes::MAKING, codes::AT_BOUND),
               example(args = "{}"))]
-    fn swarm_remove(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn swarm_remove(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         session.editor.asked_world = Some(boxes_asked(session, false)?);
         Ok(NoResult::default())
@@ -903,7 +917,10 @@ pub mod commands {
 
     /// Put the camera back where it started.
     #[command(name = "editor.camera.restore", effect = control, example(args = "{}"))]
-    fn camera_restore(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn camera_restore(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.camera.restart();
         Ok(NoResult::default())
     }
@@ -915,7 +932,10 @@ pub mod commands {
     /// Turn the camera around the scene, raise it, bring it closer.
     #[command(name = "editor.camera.move", effect = control,
               example(args = r#"{"across": 0.1, "up": 0.0, "closer": 0.0}"#))]
-    fn camera_move(args: &CameraArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn camera_move(
+        args: &CameraArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let camera = &mut session(ctx)?.editor.camera;
         camera.turn(args.across, args.up);
         camera.approach(args.closer);
@@ -932,7 +952,10 @@ pub mod commands {
     /// never up nor down (back when negative). What it looks at goes along.
     #[command(name = "editor.camera.move_head", effect = control, errors(codes::TOO_FAR),
               example(args = r#"{"across": 0.1, "up": 0.0, "forward": 1.0}"#))]
-    fn camera_look(args: &LookArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn camera_look(
+        args: &LookArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         within_travel(session, &[args.forward])?;
         session
@@ -953,7 +976,10 @@ pub mod commands {
     /// along. Refused with no way given (all three naught).
     #[command(name = "editor.camera.step", effect = control, errors(codes::NO_WAY, codes::TOO_FAR),
               example(args = r#"{"forward": 1.0, "right": 0.0, "rise": 0.0, "metres": 2.0}"#))]
-    fn camera_fly(args: &FlyArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn camera_fly(
+        args: &FlyArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         if [args.forward, args.right, args.rise] == [0.0; crate::numbers::AXES] {
             return Err(refuse(
                 &codes::NO_WAY,
@@ -976,7 +1002,10 @@ pub mod commands {
     /// Slide the camera in the plane of its view, `right` and `up` metres, nothing turned.
     #[command(name = "editor.camera.move_across", effect = control, errors(codes::TOO_FAR),
               example(args = r#"{"right": 1.0, "up": 0.0}"#))]
-    fn camera_slide(args: &SlideArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn camera_slide(
+        args: &SlideArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         within_travel(session, &[args.right, args.up])?;
         session.editor.camera.slide(args.right, args.up);
@@ -990,7 +1019,7 @@ pub mod commands {
     /// The speed the camera flies and walks at, in metres a second.
     #[command(name = "editor.camera_speed.set", effect = control,
               example(args = r#"{"speed": 8.0}"#))]
-    fn camera_speed_set(
+    pub(crate) fn camera_speed_set(
         args: &SpeedArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -1011,7 +1040,7 @@ pub mod commands {
     /// view; one with no shape, on where it stands.
     #[command(name = "editor.camera_target.set", effect = control, errors(codes::GONE),
               example(args = r#"{"index": 1, "generation": 1}"#))]
-    fn camera_target_set(
+    pub(crate) fn camera_target_set(
         args: &EntityArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -1031,7 +1060,7 @@ pub mod commands {
     #[command(name = "editor.camera_target.set_chosen", effect = control,
               errors(codes::NONE_CHOSEN, codes::GONE),
               example(args = "{}"))]
-    fn camera_target_set_chosen(
+    pub(crate) fn camera_target_set_chosen(
         _args: &NoArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -1053,7 +1082,10 @@ pub mod commands {
 
     /// Close the editor.
     #[command(name = "editor.app.close", effect = control, example(args = "{}"))]
-    fn app_close(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn app_close(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.closing = true;
         Ok(NoResult::default())
     }
@@ -1120,7 +1152,10 @@ pub mod commands {
     #[command(name = "editor.edit.undo", effect = control,
               errors(codes::MAKING, codes::NO_HISTORY, codes::NOTHING_TO_UNDO, codes::GONE),
               example(args = "{}"))]
-    fn edit_undo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn edit_undo(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         replayed(ctx, true)
     }
     #[plan]
@@ -1134,7 +1169,10 @@ pub mod commands {
     #[command(name = "editor.edit.redo", effect = control,
               errors(codes::MAKING, codes::NO_HISTORY, codes::NOTHING_TO_REDO, codes::GONE),
               example(args = "{}"))]
-    fn edit_redo(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn edit_redo(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         replayed(ctx, false)
     }
     #[plan]
@@ -1145,7 +1183,10 @@ pub mod commands {
     /// Make a box over the middle of the floor, and choose it.
     #[command(name = "editor.entity.create", effect = control, errors(codes::MAKING),
               example(args = "{}"))]
-    fn entity_create(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn entity_create(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         not_making(&session.editor)?;
         session.editor.made += 1;
@@ -1169,7 +1210,10 @@ pub mod commands {
     #[command(name = "editor.entity.remove", effect = control,
               errors(codes::MAKING, codes::NONE_CHOSEN, codes::GONE),
               example(args = "{}"))]
-    fn entity_remove(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn entity_remove(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         not_making(&session.editor)?;
         let entity =
@@ -1195,7 +1239,10 @@ pub mod commands {
     #[command(name = "editor.colour.set", effect = control,
               errors(codes::MAKING, codes::GONE, codes::NO_SHAPE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "red": 230, "green": 90, "blue": 60}"#))]
-    fn colour_set(args: &ColourArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn colour_set(
+        args: &ColourArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         let (entity, from, to) = recolouring(session, args)?;
         if to == from {
@@ -1219,7 +1266,10 @@ pub mod commands {
     #[command(name = "editor.colour_shown.set", effect = control,
               errors(codes::MAKING, codes::GONE, codes::NO_SHAPE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "red": 230, "green": 90, "blue": 60}"#))]
-    fn colour_show(args: &ColourArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn colour_show(
+        args: &ColourArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         let (entity, from, to) = recolouring(session, args)?;
         if to != from {
@@ -1235,7 +1285,10 @@ pub mod commands {
     /// The tool of the mouse in the view: move the entity chosen along its axes (on), or choose
     /// (off).
     #[command(name = "editor.tool.set", effect = control, example(args = r#"{"on": true}"#))]
-    fn tool_set(args: &SwitchArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn tool_set(
+        args: &SwitchArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.kept_mut(writ()).moving = args.on;
         Ok(NoResult::default())
     }
@@ -1247,7 +1300,7 @@ pub mod commands {
     /// Open the root of the tree of the scene, its entities shown under it (on), or fold it.
     #[command(name = "editor.scene_root.set", effect = control,
               example(args = r#"{"on": false}"#))]
-    fn scene_root_set(
+    pub(crate) fn scene_root_set(
         args: &SwitchArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -1264,7 +1317,7 @@ pub mod commands {
     /// Choose an entity.
     #[command(name = "editor.selection.set", effect = control, errors(codes::GONE),
               example(args = r#"{"index": 1, "generation": 1}"#))]
-    fn selection_set(
+    pub(crate) fn selection_set(
         args: &EntityArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -1283,7 +1336,10 @@ pub mod commands {
 
     /// Choose nothing.
     #[command(name = "editor.selection.clear", effect = control, example(args = "{}"))]
-    fn selection_clear(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn selection_clear(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.kept_mut(writ()).chosen = None;
         Ok(NoResult::default())
     }
@@ -1298,7 +1354,10 @@ pub mod commands {
     #[command(name = "editor.position.set", effect = control,
               errors(codes::MAKING, codes::GONE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "x": 0.0, "y": 1.0, "z": 0.0}"#))]
-    fn position_set(args: &PlaceArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn position_set(
+        args: &PlaceArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let entity = handle(&args.entity)?;
         let session = session(ctx)?;
         not_making(&session.editor)?;
@@ -1319,7 +1378,10 @@ pub mod commands {
     #[command(name = "editor.entity.move", effect = control,
               errors(codes::MAKING, codes::GONE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "from_x": 0.0, "from_y": 0.5, "from_z": 0.0, "to_x": 1.0, "to_y": 0.5, "to_z": 0.0}"#))]
-    fn entity_move(args: &MoveArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn entity_move(
+        args: &MoveArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let entity = handle(&args.entity)?;
         let session = session(ctx)?;
         not_making(&session.editor)?;
@@ -1349,7 +1411,10 @@ pub mod commands {
     #[command(name = "editor.visibility.set", effect = control,
               errors(codes::MAKING, codes::GONE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "shown": false}"#))]
-    fn visibility_set(args: &ShowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn visibility_set(
+        args: &ShowArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let entity = handle(&args.entity)?;
         let session = session(ctx)?;
         not_making(&session.editor)?;
@@ -1385,7 +1450,7 @@ pub mod commands {
     #[command(name = "editor.visibility.set_chosen", effect = control,
               errors(codes::MAKING, codes::NONE_CHOSEN, codes::GONE),
               example(args = r#"{"on": false}"#))]
-    fn visibility_set_chosen(
+    pub(crate) fn visibility_set_chosen(
         args: &SwitchArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -1415,7 +1480,7 @@ pub mod commands {
     #[command(name = "editor.entity_name.set", effect = control,
               errors(codes::MAKING, codes::GONE, codes::NO_NAME),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "name": "Table"}"#))]
-    fn entity_name_set(
+    pub(crate) fn entity_name_set(
         args: &NameArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -1466,7 +1531,10 @@ pub mod commands {
     /// Open a panel, or close it.
     #[command(name = "editor.panel.set", effect = control,
               example(args = r#"{"panel": 4, "open": true}"#))]
-    fn panel_set(args: &PanelArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn panel_set(
+        args: &PanelArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
         if let Some(panel) = PanelId::of(args.panel) {
             editor.set_open(writ(), panel, args.open);
@@ -1485,7 +1553,7 @@ pub mod commands {
     /// back.
     #[command(name = "editor.panel.move", effect = control, errors(codes::BAD_FRAME),
               example(args = r#"{"panel": 0, "zone": 3, "rank": 0}"#))]
-    fn panel_move(
+    pub(crate) fn panel_move(
         args: &PanelMoveArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -1535,7 +1603,10 @@ pub mod commands {
     /// it).
     #[command(name = "editor.panel_rail.set", effect = control,
               example(args = r#"{"panel": 4, "open": false}"#))]
-    fn panel_rail(args: &PanelArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn panel_rail(
+        args: &PanelArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
         if let Some(panel) = PanelId::of(args.panel) {
             if !args.open {
@@ -1553,7 +1624,10 @@ pub mod commands {
     /// Show a panel: its icon back on its rail if it was taken off, the panel open in its zone.
     #[command(name = "editor.panel.open", effect = control,
               example(args = r#"{"panel": 4, "open": true}"#))]
-    fn panel_show(args: &PanelArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn panel_show(
+        args: &PanelArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
         if let Some(panel) = PanelId::of(args.panel) {
             editor.kept_mut(writ()).layout.set_railed(panel, true);
@@ -1614,7 +1688,7 @@ pub mod commands {
     /// size. Kept with the layout, never undone (a choice of the editor, not of a document).
     #[command(name = "editor.layout.size.set", effect = control,
               example(args = r#"{"edge": 0, "size": 320.0}"#))]
-    fn layout_size_set(
+    pub(crate) fn layout_size_set(
         args: &LayoutSizeArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -1672,7 +1746,7 @@ pub mod commands {
     /// image: the scene shows the view, another kind its editor.
     #[command(name = "editor.document.open", effect = control,
               example(args = r#"{"document": 2}"#))]
-    fn document_open(
+    pub(crate) fn document_open(
         args: &DocumentArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -1698,7 +1772,10 @@ pub mod commands {
     /// Choose the tab of a document open: it comes in front.
     #[command(name = "editor.document.set_chosen", effect = control,
               example(args = r#"{"tab": 0}"#))]
-    fn document_choose(args: &TabArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn document_choose(
+        args: &TabArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let documents = &mut session(ctx)?.editor.kept_mut(writ()).documents;
         let tab = tab_of(documents, args.tab)?;
         documents.choose(tab);
@@ -1718,7 +1795,10 @@ pub mod commands {
     /// welcome. Nothing is lost: no document is saved yet, so none has work to lose.
     #[command(name = "editor.document.close", effect = control,
               example(args = r#"{"tab": 0}"#))]
-    fn document_close(args: &TabArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn document_close(
+        args: &TabArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let kept = session(ctx)?.editor.kept_mut(writ());
         let tab = tab_of(&kept.documents, args.tab)?;
         kept.documents.close(tab);
@@ -1746,7 +1826,10 @@ pub mod commands {
     /// looking kept for the session, never undone.
     #[command(name = "editor.fold.set", effect = control,
               example(args = r#"{"panel": 2, "section": 3, "open": true}"#))]
-    fn fold_set(args: &FoldArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn fold_set(
+        args: &FoldArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let folds = &mut session(ctx)?.editor.kept_mut(writ()).folds;
         let place = usize::try_from(args.panel).unwrap_or(usize::MAX);
         if !folds.set(place, args.section, args.open) {
@@ -1778,7 +1861,7 @@ pub mod commands {
     /// `editor.camera_speed.set`); `line` its line. The view follows at the image.
     #[command(name = "editor.view_tool.set", effect = control,
               example(args = r#"{"list": 7, "line": 2}"#))]
-    fn view_tool_set(
+    pub(crate) fn view_tool_set(
         args: &ViewToolArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -1820,7 +1903,7 @@ pub mod commands {
     /// `tile` is the side of the tiles, in points; 0 keeps the chart's (`editor.chart.tile`).
     #[command(name = "editor.files_view.set", effect = control,
               example(args = r#"{"grid": true, "tile": 96.0}"#))]
-    fn files_view_set(
+    pub(crate) fn files_view_set(
         args: &FilesViewArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -1908,7 +1991,10 @@ pub mod commands {
     /// the engine has them; never undone.
     #[command(name = "editor.field.set", effect = control,
               example(args = r#"{"field": "generation.family", "value": "1"}"#))]
-    fn field_set(args: &FieldArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn field_set(
+        args: &FieldArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         let fields = field_written(session, args)?;
         // An axis is held for an entity that is there.
@@ -1940,7 +2026,7 @@ pub mod commands {
     /// none).
     #[command(name = "editor.collection.create", effect = control,
               example(args = r#"{"name": "Rocks"}"#))]
-    fn collection_create(
+    pub(crate) fn collection_create(
         args: &NamedArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<RankResult, CommandError> {
@@ -1974,7 +2060,10 @@ pub mod commands {
 
     /// Put every panel back where it lay at the opening, at its size, open or closed as it was.
     #[command(name = "editor.layout.restore", effect = control, example(args = "{}"))]
-    fn layout_reset(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn layout_reset(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.reset_layout(writ());
         Ok(NoResult::default())
     }
@@ -1990,7 +2079,7 @@ pub mod commands {
     /// meanwhile closes. Asked as it stands, nothing changes.
     #[command(name = "editor.view_maximized.set", effect = control,
               example(args = r#"{"on": true}"#))]
-    fn view_maximized_set(
+    pub(crate) fn view_maximized_set(
         args: &SwitchArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -2016,7 +2105,10 @@ pub mod commands {
     /// keeps it within its end at the image.
     #[command(name = "editor.scroll.move", effect = control,
               example(args = r#"{"lines": -1.0, "panel": 2}"#))]
-    fn scroll_move(args: &ScrollArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn scroll_move(
+        args: &ScrollArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let place = scroll_place(args)?;
         let session = session(ctx)?;
         if place.is_none() {
@@ -2072,7 +2164,10 @@ pub mod commands {
     /// The search of the tree of the scene shows the tree from its first row again.
     #[command(name = "editor.filter.set", effect = control,
               example(args = r#"{"panel": 1, "words": "light"}"#))]
-    fn filter_set(args: &FilterArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn filter_set(
+        args: &FilterArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
         if let Some(place) = usize::try_from(args.panel)
             .ok()
@@ -2100,7 +2195,7 @@ pub mod commands {
     /// stay: only what the log shows changes.
     #[command(name = "editor.log_filter.set", effect = control,
               example(args = r#"{"levels": 6, "topics": 0}"#))]
-    fn log_filter_set(
+    pub(crate) fn log_filter_set(
         args: &LogFilterArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -2119,7 +2214,10 @@ pub mod commands {
 
     /// Clear every line of the log; its filters stay as they are.
     #[command(name = "editor.log.clear", effect = control, example(args = "{}"))]
-    fn log_clear(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn log_clear(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.log_cleared = true;
         Ok(NoResult::default())
     }
@@ -2138,7 +2236,10 @@ pub mod commands {
     #[command(name = "editor.history_step.set", effect = control,
               errors(codes::MAKING, codes::NO_HISTORY, codes::UNKNOWN, codes::GONE),
               example(args = r#"{"row": 0}"#))]
-    fn history_go(args: &RowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn history_go(
+        args: &RowArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         history_ready(&session.editor)?;
         let (done, undone) = session.editor.history.depths();
@@ -2172,7 +2273,10 @@ pub mod commands {
     /// forget.
     #[command(name = "editor.history.clear", effect = destroy, errors(codes::NOTHING_TO_UNDO),
               example(args = "{}"))]
-    fn history_clear(_args: &NoArgs, ctx: &mut DestroyCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn history_clear(
+        _args: &NoArgs,
+        ctx: &mut DestroyCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let history = &mut session_in(ctx.world()?)?.editor.history;
         if history.depths() == (0, 0) {
             return Err(refuse(
@@ -2190,7 +2294,10 @@ pub mod commands {
 
     /// Choose a folder of the files of the project.
     #[command(name = "editor.folder.set", effect = control, example(args = r#"{"row": 0}"#))]
-    fn folder_set(args: &RowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn folder_set(
+        args: &RowArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.kept_mut(writ()).folder = Some(args.row);
         Ok(NoResult::default())
     }
@@ -2219,7 +2326,7 @@ pub mod commands {
     /// Its number: 0 the collections, 1 the project; what it holds is shown under it while open.
     #[command(name = "editor.folder_branch.set", effect = control, errors(codes::UNKNOWN),
               example(args = r#"{"branch": 1, "on": false}"#))]
-    fn folder_branch_set(
+    pub(crate) fn folder_branch_set(
         args: &BranchArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -2246,7 +2353,10 @@ pub mod commands {
 
     /// Sort the files from Z to A (on), or from A to Z.
     #[command(name = "editor.sort.set", effect = control, example(args = r#"{"on": true}"#))]
-    fn sort_set(args: &SwitchArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn sort_set(
+        args: &SwitchArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.kept_mut(writ()).descending = args.on;
         Ok(NoResult::default())
     }
@@ -2259,7 +2369,10 @@ pub mod commands {
     ///
     /// The way of counting is kept with the layout, for the next launch.
     #[command(name = "editor.readout.set", effect = control, example(args = r#"{"on": true}"#))]
-    fn readout_set(args: &SwitchArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn readout_set(
+        args: &SwitchArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.kept_mut(writ()).readout = if args.on {
             crate::readout::ReadoutMode::Image
         } else {
@@ -2275,7 +2388,7 @@ pub mod commands {
     /// Fill the screen with the window, or give it back its size.
     #[command(name = "editor.fullscreen.set", effect = control,
               example(args = r#"{"on": true}"#))]
-    fn fullscreen_set(
+    pub(crate) fn fullscreen_set(
         args: &SwitchArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -2290,7 +2403,7 @@ pub mod commands {
     /// Open the window of settings.
     #[command(name = "editor.settings.open", effect = control,
               example(args = r#"{"name": "editor.readout.per_image"}"#))]
-    fn settings_open(
+    pub(crate) fn settings_open(
         args: &SettingsOpenArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -2364,7 +2477,10 @@ pub mod commands {
 
     /// Close the window of settings.
     #[command(name = "editor.settings.close", effect = control, example(args = "{}"))]
-    fn settings_close(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn settings_close(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         session(ctx)?.editor.kept_mut(writ()).settings_open = false;
         Ok(NoResult::default())
     }
@@ -2379,7 +2495,10 @@ pub mod commands {
     /// again while open, the window comes to the front: never a second one.
     #[command(name = "editor.window.set", effect = control,
               example(args = r#"{"window": 0, "open": true}"#))]
-    fn window_set(args: &WindowArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn window_set(
+        args: &WindowArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
         if let Some(kind) = WindowKind::of(args.window) {
             let place = kind.index();
@@ -2396,7 +2515,10 @@ pub mod commands {
     /// Switch a module of the engine on or off, for the whole project.
     #[command(name = "editor.module.set", effect = control, errors(codes::UNKNOWN),
               example(args = r#"{"module": 0, "on": false}"#))]
-    fn module_set(args: &ModuleArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn module_set(
+        args: &ModuleArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
         switched_at(
             &mut editor.kept_mut(writ()).modules,
@@ -2421,7 +2543,10 @@ pub mod commands {
     /// place of its section among those of the properties of the scene.
     #[command(name = "editor.scene_part.set", effect = control, errors(codes::UNKNOWN),
               example(args = r#"{"part": 3, "on": true}"#))]
-    fn scene_part_set(args: &PartArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn scene_part_set(
+        args: &PartArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         if crate::panels::part_title(args.part).is_none() {
             return Err(refuse(
                 &codes::UNKNOWN,
@@ -2449,7 +2574,10 @@ pub mod commands {
     /// refuses its name, and a line that shows a setting is written by the setting's name.
     #[command(name = "editor.sample.set", effect = control, errors = codes::SETTING,
               example(args = r#"{"name": "general.language", "value": "1"}"#))]
-    fn sample_set(args: &SettingArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+    pub(crate) fn sample_set(
+        args: &SettingArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
         session(ctx)?
             .set_sample(&args.name, &args.value)
             .map_err(setting_refused)?;
@@ -2490,7 +2618,7 @@ pub mod commands {
     /// shows a setting, as `editor.sample.set`.
     #[command(name = "editor.sample.clear", effect = control, errors = codes::SETTING,
               example(args = r#"{"name": "general.language"}"#))]
-    fn sample_reset(
+    pub(crate) fn sample_reset(
         args: &SettingNameArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
@@ -2509,7 +2637,8 @@ pub mod commands {
 
     /// Give a place of the shortcut of an action a combination of keys, or empty it.
     ///
-    /// The action by its number on the page of the shortcuts, the place 0 or 1, the keys as the
+    /// The action by its name (that of its command, and `:` and a variant where two play the
+    /// same: `editor.camera.step:forward`), the place 0 or 1, the keys as the
     /// page writes them (`⇧⌘Z`, `P`, `Esc`; empty: none), or `default` to give the place back its
     /// keys by default (keys the same as those by default are a combination given, read by the
     /// sign its key types). The keys pressed play it from the next press, and the menus write
@@ -2519,16 +2648,24 @@ pub mod commands {
     /// refused. Keys given with `default` are refused too: one or the other. Unchanged when no
     /// place changes.
     #[command(name = "editor.shortcut.set", effect = control, errors(codes::BAD_KEYS),
-              example(args = r#"{"action": 3, "slot": 0, "keys": "⌘U"}"#))]
-    fn shortcut_set(
+              example(args = r#"{"action": "editor.edit.undo", "slot": 0, "keys": "⌘U"}"#))]
+    pub(crate) fn shortcut_set(
         args: &ShortcutArgs,
         _result: &mut NoResult,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let keys = args.keys.trim();
-        let action = usize::try_from(args.action)
-            .ok()
-            .and_then(|rank| super::BOUND.get(rank).copied());
+        let action = super::binding_rank(&args.action)
+            .and_then(|rank| super::BOUND.get(rank).copied())
+            .ok_or_else(|| {
+                refuse(
+                    &codes::UNKNOWN_NAME,
+                    t3dd_base::message!(
+                        "no action a key plays is named {name}",
+                        name = args.action
+                    ),
+                )
+            })?;
         // Both would leave the client believing the place holds the keys it gave.
         if args.default && !keys.is_empty() {
             return Err(refuse(
@@ -2556,7 +2693,7 @@ pub mod commands {
                 ));
             }
             // Shift and Option held while it flies would make them another key.
-            if action.is_some_and(|action| !super::may_hold(action, combination)) {
+            if !super::may_hold(action, combination) {
                 return Err(refuse(
                     &codes::BAD_KEYS,
                     t3dd_base::message!(
@@ -2567,10 +2704,7 @@ pub mod commands {
             super::Held::Given(Some(combination))
         };
         let slot = usize::try_from(args.slot).unwrap_or(usize::MAX);
-        let changed = match action {
-            Some(action) => session(ctx)?.shortcuts.set(action, slot, held),
-            None => false,
-        };
+        let changed = session(ctx)?.shortcuts.set(action, slot, held);
         Ok(if changed {
             Applied::Done
         } else {
@@ -2579,7 +2713,18 @@ pub mod commands {
     }
     #[plan]
     fn shortcut_set_plan(args: &ShortcutArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        nothing(args)
+        if super::binding_rank(&args.action).is_none() {
+            return Err(refuse(
+                &codes::UNKNOWN_NAME,
+                t3dd_base::message!("no action a key plays is named {name}", name = args.action),
+            ));
+        }
+        Ok(plan_of(format!(
+            "the place {slot} of the shortcut of {name} takes {keys}",
+            slot = args.slot,
+            name = args.action,
+            keys = args.keys
+        )))
     }
 
     /// Plays `edit` backwards (`undo`) or again: the edit as it now stands (an entity made
@@ -2832,14 +2977,17 @@ impl Action {
             Box::new(CameraArgs { across, up, closer })
         };
         match self {
-            Self::TogglePause if paused => ("editor.world.resume", none()),
-            Self::TogglePause => ("editor.world.pause", none()),
-            Self::MoreBoxes => ("editor.swarm.add", none()),
-            Self::FewerBoxes => ("editor.swarm.remove", none()),
-            Self::CameraBack => ("editor.camera.restore", none()),
-            Self::Camera(across, up, closer) => ("editor.camera.move", camera(across, up, closer)),
+            Self::TogglePause if paused => (commands::ResumeCommand::REF.name, none()),
+            Self::TogglePause => (commands::PauseCommand::REF.name, none()),
+            Self::MoreBoxes => (commands::SwarmAddCommand::REF.name, none()),
+            Self::FewerBoxes => (commands::SwarmRemoveCommand::REF.name, none()),
+            Self::CameraBack => (commands::CameraRestoreCommand::REF.name, none()),
+            Self::Camera(across, up, closer) => (
+                commands::CameraMoveCommand::REF.name,
+                camera(across, up, closer),
+            ),
             Self::Look(across, up, forward) => (
-                "editor.camera.move_head",
+                commands::CameraLookCommand::REF.name,
                 Box::new(LookArgs {
                     across,
                     up,
@@ -2847,7 +2995,7 @@ impl Action {
                 }),
             ),
             Self::Fly(forward, right, rise, metres) => (
-                "editor.camera.step",
+                commands::CameraFlyCommand::REF.name,
                 Box::new(FlyArgs {
                     forward,
                     right,
@@ -2856,27 +3004,40 @@ impl Action {
                 }),
             ),
             Self::Slide(right, up) => (
-                "editor.camera.move_across",
+                commands::CameraSlideCommand::REF.name,
                 Box::new(SlideArgs { right, up }),
             ),
-            Self::CameraSpeed(speed) => ("editor.camera_speed.set", Box::new(SpeedArgs { speed })),
-            Self::Quit => ("editor.app.close", none()),
-            Self::Undo => ("editor.edit.undo", none()),
-            Self::Redo => ("editor.edit.redo", none()),
-            Self::CreateBox => ("editor.entity.create", none()),
-            Self::Remove => ("editor.entity.remove", none()),
-            Self::Colour(entity, colour) => ("editor.colour.set", colour_args(entity, colour)),
-            Self::ColourShown(entity, colour) => {
-                ("editor.colour_shown.set", colour_args(entity, colour))
-            }
-            Self::ToolSelect => ("editor.tool.set", switch(false)),
-            Self::ToolMove => ("editor.tool.set", switch(true)),
-            Self::Frame(entity) => ("editor.camera_target.set", Box::new(entity_args(entity))),
-            Self::FrameChosen => ("editor.camera_target.set_chosen", none()),
-            Self::Choose(entity) => ("editor.selection.set", Box::new(entity_args(entity))),
-            Self::ChooseNone => ("editor.selection.clear", none()),
+            Self::CameraSpeed(speed) => (
+                commands::CameraSpeedSetCommand::REF.name,
+                Box::new(SpeedArgs { speed }),
+            ),
+            Self::Quit => (commands::AppCloseCommand::REF.name, none()),
+            Self::Undo => (commands::EditUndoCommand::REF.name, none()),
+            Self::Redo => (commands::EditRedoCommand::REF.name, none()),
+            Self::CreateBox => (commands::EntityCreateCommand::REF.name, none()),
+            Self::Remove => (commands::EntityRemoveCommand::REF.name, none()),
+            Self::Colour(entity, colour) => (
+                commands::ColourSetCommand::REF.name,
+                colour_args(entity, colour),
+            ),
+            Self::ColourShown(entity, colour) => (
+                commands::ColourShowCommand::REF.name,
+                colour_args(entity, colour),
+            ),
+            Self::ToolSelect => (commands::ToolSetCommand::REF.name, switch(false)),
+            Self::ToolMove => (commands::ToolSetCommand::REF.name, switch(true)),
+            Self::Frame(entity) => (
+                commands::CameraTargetSetCommand::REF.name,
+                Box::new(entity_args(entity)),
+            ),
+            Self::FrameChosen => (commands::CameraTargetSetChosenCommand::REF.name, none()),
+            Self::Choose(entity) => (
+                commands::SelectionSetCommand::REF.name,
+                Box::new(entity_args(entity)),
+            ),
+            Self::ChooseNone => (commands::SelectionClearCommand::REF.name, none()),
             Self::Place(entity, at) => (
-                "editor.position.set",
+                commands::PositionSetCommand::REF.name,
                 Box::new(PlaceArgs {
                     entity: entity_args(entity),
                     x: at.x,
@@ -2885,7 +3046,7 @@ impl Action {
                 }),
             ),
             Self::Move(entity, from, to) => (
-                "editor.entity.move",
+                commands::EntityMoveCommand::REF.name,
                 Box::new(MoveArgs {
                     entity: entity_args(entity),
                     from_x: from.x,
@@ -2897,16 +3058,21 @@ impl Action {
                 }),
             ),
             Self::Show(entity, shown) => (
-                "editor.visibility.set",
+                commands::VisibilitySetCommand::REF.name,
                 Box::new(ShowArgs {
                     entity: entity_args(entity),
                     shown,
                 }),
             ),
-            Self::HideChosen => ("editor.visibility.set_chosen", switch(false)),
-            Self::Panel(panel, open) => ("editor.panel.set", panel_args(panel, open)),
+            Self::HideChosen => (
+                commands::VisibilitySetChosenCommand::REF.name,
+                switch(false),
+            ),
+            Self::Panel(panel, open) => {
+                (commands::PanelSetCommand::REF.name, panel_args(panel, open))
+            }
             Self::PanelMove(panel, zone, rank) => (
-                "editor.panel.move",
+                commands::PanelMoveCommand::REF.name,
                 Box::new(PanelMoveArgs {
                     panel: number(panel.index()),
                     zone: number(zone.index()),
@@ -2915,7 +3081,7 @@ impl Action {
                 }),
             ),
             Self::PanelDetach(panel, frame) => (
-                "editor.panel.move",
+                commands::PanelMoveCommand::REF.name,
                 Box::new(PanelMoveArgs {
                     panel: number(panel.index()),
                     zone: t3dd_base::noise::saturated_u32_of(DETACHED),
@@ -2926,91 +3092,119 @@ impl Action {
                     height: frame.height as f32,
                 }),
             ),
-            Self::PanelRail(panel, open) => ("editor.panel_rail.set", panel_args(panel, open)),
-            Self::PanelShow(panel) => ("editor.panel.open", panel_args(panel, true)),
-            Self::ResetLayout => ("editor.layout.restore", none()),
+            Self::PanelRail(panel, open) => (
+                commands::PanelRailCommand::REF.name,
+                panel_args(panel, open),
+            ),
+            Self::PanelShow(panel) => (
+                commands::PanelShowCommand::REF.name,
+                panel_args(panel, true),
+            ),
+            Self::ResetLayout => (commands::LayoutResetCommand::REF.name, none()),
             Self::ViewTool(list, line) => (
-                "editor.view_tool.set",
+                commands::ViewToolSetCommand::REF.name,
                 Box::new(ViewToolArgs { list, line }),
             ),
             Self::FilesView(grid, tile) => (
-                "editor.files_view.set",
+                commands::FilesViewSetCommand::REF.name,
                 Box::new(FilesViewArgs { grid, tile }),
             ),
             Self::Fold(panel, section, open) => (
-                "editor.fold.set",
+                commands::FoldSetCommand::REF.name,
                 Box::new(FoldArgs {
                     panel,
                     section,
                     open,
                 }),
             ),
-            Self::DocumentOpen(document) => {
-                ("editor.document.open", Box::new(DocumentArgs { document }))
-            }
-            Self::DocumentChoose(tab) => ("editor.document.set_chosen", Box::new(TabArgs { tab })),
-            Self::DocumentClose(tab) => ("editor.document.close", Box::new(TabArgs { tab })),
+            Self::DocumentOpen(document) => (
+                commands::DocumentOpenCommand::REF.name,
+                Box::new(DocumentArgs { document }),
+            ),
+            Self::DocumentChoose(tab) => (
+                commands::DocumentChooseCommand::REF.name,
+                Box::new(TabArgs { tab }),
+            ),
+            Self::DocumentClose(tab) => (
+                commands::DocumentCloseCommand::REF.name,
+                Box::new(TabArgs { tab }),
+            ),
             Self::LayoutSize(edge, size) => (
-                "editor.layout.size.set",
+                commands::LayoutSizeSetCommand::REF.name,
                 Box::new(LayoutSizeArgs {
                     edge: number(edge.rank()),
                     size,
                 }),
             ),
-            Self::Maximize(on) => ("editor.view_maximized.set", switch(on)),
-            Self::ToggleMaximize => ("editor.view_maximized.set", switch(true)),
+            Self::Maximize(on) => (commands::ViewMaximizedSetCommand::REF.name, switch(on)),
+            Self::ToggleMaximize => (commands::ViewMaximizedSetCommand::REF.name, switch(true)),
             Self::Scroll(lines) => (
-                "editor.scroll.move",
+                commands::ScrollMoveCommand::REF.name,
                 Box::new(ScrollArgs { lines, panel: None }),
             ),
             Self::ScrollPanel(place, lines) => (
-                "editor.scroll.move",
+                commands::ScrollMoveCommand::REF.name,
                 Box::new(ScrollArgs {
                     lines,
                     panel: Some(place),
                 }),
             ),
-            Self::SceneOpen(on) => ("editor.scene_root.set", switch(on)),
-            Self::Folder(row) => ("editor.folder.set", Box::new(RowArgs { row })),
+            Self::SceneOpen(on) => (commands::SceneRootSetCommand::REF.name, switch(on)),
+            Self::Folder(row) => (
+                commands::FolderSetCommand::REF.name,
+                Box::new(RowArgs { row }),
+            ),
             Self::FolderBranch(branch, on) => (
-                "editor.folder_branch.set",
+                commands::FolderBranchSetCommand::REF.name,
                 Box::new(BranchArgs { branch, on }),
             ),
-            Self::Sort(on) => ("editor.sort.set", switch(on)),
-            Self::ReadoutPerImage(on) => ("editor.readout.set", switch(on)),
+            Self::Sort(on) => (commands::SortSetCommand::REF.name, switch(on)),
+            Self::ReadoutPerImage(on) => (commands::ReadoutSetCommand::REF.name, switch(on)),
             Self::Settings(true) => (
-                "editor.settings.open",
+                commands::SettingsOpenCommand::REF.name,
                 Box::new(SettingsOpenArgs::default()),
             ),
             Self::SettingsPage(page) => (
-                "editor.settings.open",
+                commands::SettingsOpenCommand::REF.name,
                 Box::new(SettingsOpenArgs {
                     page: Some(crate::config::page_name(page).to_owned()),
                     ..SettingsOpenArgs::default()
                 }),
             ),
-            Self::Settings(false) => ("editor.settings.close", none()),
-            Self::FullScreen(on) => ("editor.fullscreen.set", switch(on)),
+            Self::Settings(false) => (commands::SettingsCloseCommand::REF.name, none()),
+            Self::FullScreen(on) => (commands::FullscreenSetCommand::REF.name, switch(on)),
             Self::Window(kind, open) => (
-                "editor.window.set",
+                commands::WindowSetCommand::REF.name,
                 Box::new(WindowArgs {
                     window: number(kind.index()),
                     open,
                 }),
             ),
-            Self::Module(module, on) => ("editor.module.set", Box::new(ModuleArgs { module, on })),
-            Self::Part(part, on) => ("editor.scene_part.set", Box::new(PartArgs { part, on })),
+            Self::Module(module, on) => (
+                commands::ModuleSetCommand::REF.name,
+                Box::new(ModuleArgs { module, on }),
+            ),
+            Self::Part(part, on) => (
+                commands::ScenePartSetCommand::REF.name,
+                Box::new(PartArgs { part, on }),
+            ),
             Self::LogFilter(levels, topics) => (
-                "editor.log_filter.set",
+                commands::LogFilterSetCommand::REF.name,
                 Box::new(LogFilterArgs { levels, topics }),
             ),
-            Self::ClearLog => ("editor.log.clear", none()),
-            Self::ClearHistory => ("editor.history.clear", none()),
-            Self::HistoryGo(row) => ("editor.history_step.set", Box::new(RowArgs { row })),
-            Self::Shortcut(action, slot, held) => (
-                "editor.shortcut.set",
+            Self::ClearLog => (commands::LogClearCommand::REF.name, none()),
+            Self::ClearHistory => (commands::HistoryClearCommand::REF.name, none()),
+            Self::HistoryGo(row) => (
+                commands::HistoryGoCommand::REF.name,
+                Box::new(RowArgs { row }),
+            ),
+            Self::Shortcut(rank, slot, held) => (
+                commands::ShortcutSetCommand::REF.name,
                 Box::new(ShortcutArgs {
-                    action,
+                    action: usize::try_from(rank)
+                        .ok()
+                        .and_then(binding_name)
+                        .unwrap_or_default(),
                     slot,
                     keys: match held {
                         Held::Given(Some(combination)) => combination_words(combination),
@@ -3304,10 +3498,63 @@ const KEYS: &[(KeyMatch, Action, usize)] = &[
 /// How many actions a key plays: as many as [`BOUND_LIST`] writes.
 const BOUND_COUNT: usize = BOUND_LIST.len();
 
-/// The last number of an action a key plays, and of a place of its shortcut: the bounds of the
-/// arguments of `editor.shortcut.set`.
-const LAST_BOUND: u64 = BOUND_COUNT as u64 - 1;
+/// The last place of a shortcut: the bound of the argument of `editor.shortcut.set`.
 const LAST_SLOT: u64 = SLOTS as u64 - 1;
+
+/// What follows the name of its command in the name of each action a key plays, in the order of
+/// [`BOUND_LIST`], where two actions play the same command (empty: its command alone names it).
+/// **Written once**, beside the list: the names never change ([`binding_name`]).
+const BOUND_VARIANTS: [&str; BOUND_COUNT] = [
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "toggle",
+    "",
+    "",
+    "",
+    "",
+    "turn_left",
+    "turn_right",
+    "turn_up",
+    "turn_down",
+    "closer",
+    "farther",
+    "",
+    "select",
+    "move",
+    "toggle",
+    "",
+    "forward",
+    "back",
+    "left",
+    "right",
+    "up",
+    "down",
+];
+
+/// The name of the action of place `rank` among [`BOUND`], as `editor.shortcut.set` and the file
+/// of the shortcuts name it (PIL-1): the name of its command, and `:` and its variant where two
+/// actions play the same command (`editor.camera.step:forward`).
+pub(crate) fn binding_name(rank: usize) -> Option<String> {
+    let action = BOUND.get(rank)?;
+    let command = action.request(false).0;
+    Some(
+        match BOUND_VARIANTS.get(rank).copied().unwrap_or_default() {
+            "" => command.to_owned(),
+            variant => format!("{command}:{variant}"),
+        },
+    )
+}
+
+/// The place among [`BOUND`] of the action named `name` ([`binding_name`]), if one has it.
+pub(crate) fn binding_rank(name: &str) -> Option<usize> {
+    let (command, variant) = name.split_once(':').unwrap_or((name, ""));
+    (0..BOUND_COUNT)
+        .find(|rank| BOUND[*rank].request(false).0 == command && BOUND_VARIANTS[*rank] == variant)
+}
 
 /// Every action a key plays, each once: the lines of the page of the shortcuts, and the numbers
 /// `editor.shortcut.set` and the file of the shortcuts name them by, which never change (an action
@@ -3408,7 +3655,11 @@ pub(crate) enum Held {
 
 /// The first line of the file of the shortcuts: what it is and the version of its writing. A file
 /// of another version is not read.
-const SHORTCUTS_HEAD: &str = "trillion3d-editor-shortcuts 1";
+const SHORTCUTS_HEAD: &str = "trillion3d-editor-shortcuts 2";
+
+/// The first line of the file of the shortcuts of the version before, which named an action by its
+/// number on the page of the shortcuts: still read, so that no shortcut a person gave is lost.
+const SHORTCUTS_HEAD_NUMBERED: &str = "trillion3d-editor-shortcuts 1";
 
 /// The name of the file of the shortcuts, beside that of the layout, in the folder of the
 /// person's preferences of the program: they follow the person in every project.
@@ -3511,9 +3762,9 @@ impl Shortcuts {
         let _ = writeln!(out, "{SHORTCUTS_HEAD}");
         for (rank, places) in self.held.iter().enumerate() {
             for (slot, held) in places.iter().enumerate() {
-                if let Held::Given(combination) = held {
+                if let (Held::Given(combination), Some(name)) = (held, binding_name(rank)) {
                     let words = combination.map(combination_words).unwrap_or_default();
-                    let _ = writeln!(out, "place {rank} {slot} {words}");
+                    let _ = writeln!(out, "place {name} {slot} {words}");
                 }
             }
         }
@@ -3532,9 +3783,12 @@ impl Shortcuts {
     /// unknown, keys no press makes. Nothing is half read.
     pub(crate) fn read(text: &str) -> Result<(Self, Vec<LeftOut>), String> {
         let mut lines = text.lines();
-        if lines.next() != Some(SHORTCUTS_HEAD) {
-            return Err(format!("its first line is not « {SHORTCUTS_HEAD} »"));
-        }
+        // The version before named an action by its number, which never changed.
+        let numbered = match lines.next() {
+            Some(SHORTCUTS_HEAD) => false,
+            Some(SHORTCUTS_HEAD_NUMBERED) => true,
+            _ => return Err(format!("its first line is not « {SHORTCUTS_HEAD} »")),
+        };
         let mut shortcuts = Self::new();
         let mut left_out = Vec::new();
         for line in lines {
@@ -3542,14 +3796,24 @@ impl Shortcuts {
             if words.next() != Some("place") {
                 return Err(format!("« {line} » is no place"));
             }
-            let mut number = |most: usize| {
-                words
-                    .next()
-                    .and_then(|word| word.parse::<usize>().ok())
-                    .filter(|number| *number < most)
-                    .ok_or_else(|| format!("« {line} » names no place"))
-            };
-            let (rank, slot) = (number(BOUND_COUNT)?, number(SLOTS)?);
+            let no_place = || format!("« {line} » names no place");
+            let rank = words
+                .next()
+                .and_then(|word| {
+                    if numbered {
+                        word.parse::<usize>()
+                            .ok()
+                            .filter(|rank| *rank < BOUND_COUNT)
+                    } else {
+                        binding_rank(word)
+                    }
+                })
+                .ok_or_else(no_place)?;
+            let slot = words
+                .next()
+                .and_then(|word| word.parse::<usize>().ok())
+                .filter(|slot| *slot < SLOTS)
+                .ok_or_else(no_place)?;
             let combination = match words.next() {
                 None => None,
                 Some(keys) => Some(
@@ -4628,13 +4892,20 @@ mod tests {
         host.boundary(&mut session);
         let status = host.answer().map(|envelope| envelope.status);
         assert_eq!(status, Some(Status::Unchanged));
-        let json = format!(r#"{{"action": {undo}, "slot": 0, "keys": "⌘⌘?!"}}"#);
+        let json = format!(
+            r#"{{"action": "{}", "slot": 0, "keys": "⌘⌘?!"}}"#,
+            name_of(undo)
+        );
         assert_eq!(
             code_of((&mut host, &mut session), "editor.shortcut.set", &json),
             Some(codes::BAD_KEYS)
         );
-        let past = format!(r#"{{"action": {}, "slot": 0, "keys": ""}}"#, BOUND.len());
-        assert!(host.call_json("editor.shortcut.set", &past).is_some());
+        // An action no key plays: refused by its name.
+        let past = r#"{"action": "editor.no_such:action", "slot": 0, "keys": ""}"#;
+        assert_eq!(
+            code_of((&mut host, &mut session), "editor.shortcut.set", past),
+            Some(codes::UNKNOWN_NAME)
+        );
     }
 
     /// Keys a row of the menus of the system keeps, its own or those a field of text edits with,
@@ -4646,7 +4917,10 @@ mod tests {
             panic!("a key plays undo");
         };
         for keys in ["⌘I", "⌘C", "⇧⌘S", "⌘↩"] {
-            let json = format!(r#"{{"action": {undo}, "slot": 0, "keys": "{keys}"}}"#);
+            let json = format!(
+                r#"{{"action": "{}", "slot": 0, "keys": "{keys}"}}"#,
+                name_of(undo)
+            );
             assert_eq!(
                 code_of((&mut host, &mut session), "editor.shortcut.set", &json),
                 Some(codes::BAD_KEYS),
@@ -4657,7 +4931,10 @@ mod tests {
             session.shortcuts.places(Action::Undo),
             [Held::Default; SLOTS]
         );
-        let json = format!(r#"{{"action": {undo}, "slot": 0, "keys": "⌘U"}}"#);
+        let json = format!(
+            r#"{{"action": "{}", "slot": 0, "keys": "⌘U"}}"#,
+            name_of(undo)
+        );
         assert_eq!(
             code_of((&mut host, &mut session), "editor.shortcut.set", &json),
             None
@@ -4677,7 +4954,10 @@ mod tests {
             panic!("a key flies back");
         };
         for keys in ["⌥↑", "⇧I", "⌥I", "1"] {
-            let json = format!(r#"{{"action": {rank}, "slot": 0, "keys": "{keys}"}}"#);
+            let json = format!(
+                r#"{{"action": "{}", "slot": 0, "keys": "{keys}"}}"#,
+                name_of(rank)
+            );
             assert_eq!(
                 code_of((&mut host, &mut session), "editor.shortcut.set", &json),
                 Some(codes::BAD_KEYS),
@@ -4685,7 +4965,10 @@ mod tests {
             );
         }
         assert_eq!(session.shortcuts.places(back), [Held::Default; SLOTS]);
-        let json = format!(r#"{{"action": {rank}, "slot": 0, "keys": "↑"}}"#);
+        let json = format!(
+            r#"{{"action": "{}", "slot": 0, "keys": "↑"}}"#,
+            name_of(rank)
+        );
         assert_eq!(
             code_of((&mut host, &mut session), "editor.shortcut.set", &json),
             None
@@ -4713,19 +4996,28 @@ mod tests {
         let Some(undo) = bound_rank(Action::Undo) else {
             panic!("a key plays undo");
         };
-        let given = format!(r#"{{"action": {undo}, "slot": 0, "keys": "⌘U"}}"#);
+        let given = format!(
+            r#"{{"action": "{}", "slot": 0, "keys": "⌘U"}}"#,
+            name_of(undo)
+        );
         assert_eq!(
             code_of((&mut host, &mut session), "editor.shortcut.set", &given),
             None
         );
         let held = session.shortcuts.places(Action::Undo);
-        let both = format!(r#"{{"action": {undo}, "slot": 0, "keys": "⌘J", "default": true}}"#);
+        let both = format!(
+            r#"{{"action": "{}", "slot": 0, "keys": "⌘J", "default": true}}"#,
+            name_of(undo)
+        );
         assert_eq!(
             code_of((&mut host, &mut session), "editor.shortcut.set", &both),
             Some(codes::BAD_KEYS)
         );
         assert_eq!(session.shortcuts.places(Action::Undo), held, "unchanged");
-        let default = format!(r#"{{"action": {undo}, "slot": 0, "keys": " ", "default": true}}"#);
+        let default = format!(
+            r#"{{"action": "{}", "slot": 0, "keys": " ", "default": true}}"#,
+            name_of(undo)
+        );
         assert_eq!(
             code_of((&mut host, &mut session), "editor.shortcut.set", &default),
             None
@@ -4746,14 +5038,20 @@ mod tests {
             panic!("a key plays the pause");
         };
         for keys in ["⌥P", "⇧1"] {
-            let json = format!(r#"{{"action": {pause}, "slot": 0, "keys": "{keys}"}}"#);
+            let json = format!(
+                r#"{{"action": "{}", "slot": 0, "keys": "{keys}"}}"#,
+                name_of(pause)
+            );
             assert_eq!(
                 code_of((&mut host, &mut session), "editor.shortcut.set", &json),
                 Some(codes::BAD_KEYS),
                 "{keys}"
             );
         }
-        let json = format!(r#"{{"action": {pause}, "slot": 0, "keys": "␣"}}"#);
+        let json = format!(
+            r#"{{"action": "{}", "slot": 0, "keys": "␣"}}"#,
+            name_of(pause)
+        );
         assert_eq!(
             code_of((&mut host, &mut session), "editor.shortcut.set", &json),
             None
@@ -5864,6 +6162,78 @@ mod tests {
             );
         }
         assert_eq!(view(&session), asked, "nothing asked");
+    }
+
+    /// The interior parity (`commandes.md` §3.10, docs/design/editeur.md amendment 16 point 4):
+    /// every binding of the interface names a command the registry holds, by the constant of
+    /// its command (`REF`): each row of the menus of the system, each key and each action a key
+    /// plays, each kind of action (the buttons, the bars of the view, the menus of a right click,
+    /// the chooser of the project, the gestures), paused or not. A reference to no command is
+    /// refused (the fault posed).
+    #[test]
+    fn every_row_key_and_button_names_a_command_of_the_registry() {
+        let (host, _session) = opened();
+        let mut actions: Vec<Action> = one_of_each_action();
+        actions.extend(BOUND);
+        actions.extend(KEYS.iter().map(|(_, action, _)| *action));
+        fn rows(lines: &[crate::shell::Line], into: &mut Vec<Action>) {
+            for line in lines {
+                if let crate::shell::Row::Sub(sub) = line.row {
+                    rows(sub, into);
+                }
+                into.extend(line.row.action());
+            }
+        }
+        for (_, lines) in crate::shell::MENUS {
+            rows(lines, &mut actions);
+        }
+        for action in actions {
+            for paused in [false, true] {
+                let (name, _) = action.request(paused);
+                assert!(
+                    host.resolves(name),
+                    "{action:?} names {name}, which the registry holds"
+                );
+            }
+        }
+        assert!(
+            !host.resolves("editor.no_such.command"),
+            "a reference to no command"
+        );
+    }
+
+    /// Each action a key plays has a name of its own (PIL-1), that of its command and a variant
+    /// where two play the same, which names it back; the file of the shortcuts writes it.
+    #[test]
+    fn each_action_a_key_plays_is_named_by_its_command_once() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (rank, action) in BOUND.into_iter().enumerate() {
+            let Some(name) = binding_name(rank) else {
+                panic!("{action:?} is named");
+            };
+            assert!(
+                name.starts_with(action.request(false).0),
+                "{name}: its command's"
+            );
+            assert_eq!(binding_rank(&name), Some(rank), "{name} names it back");
+            assert!(seen.insert(name.clone()), "{name}: one action");
+        }
+        assert_eq!(binding_rank("editor.camera.step:sideways"), None);
+        let mut shortcuts = Shortcuts::new();
+        let Some(undo) = bound_rank(Action::Undo) else {
+            panic!("a key plays undo");
+        };
+        assert!(shortcuts.set(BOUND[undo], 1, Held::Given(None)));
+        assert!(shortcuts.written().contains("place editor.edit.undo 1"));
+    }
+
+    /// The name of the action of place `rank` among those a key plays, as `editor.shortcut.set`
+    /// takes it.
+    fn name_of<T: TryInto<usize>>(rank: T) -> String {
+        rank.try_into()
+            .ok()
+            .and_then(binding_name)
+            .unwrap_or_default()
     }
 
     /// The declaration of the command `name`.
@@ -7246,10 +7616,16 @@ mod capture_tests {
             assert_eq!(read.words(action), shortcuts.words(action), "{action:?}");
         }
         for wrong in [
-            words.replacen("shortcuts 1", "shortcuts 9", 1),
+            words.replacen("shortcuts 2", "shortcuts 9", 1),
             format!("{words}place {BOUND_COUNT} 0 P\n"),
-            format!("{words}place 0 {SLOTS} P\n"),
-            format!("{words}place 0 0 ⌥P\n"),
+            format!(
+                "{words}place {} {SLOTS} P\n",
+                super::binding_name(0).unwrap_or_default()
+            ),
+            format!(
+                "{words}place {} 0 ⌥P\n",
+                super::binding_name(0).unwrap_or_default()
+            ),
             format!("{words}nothing\n"),
         ] {
             assert!(Shortcuts::read(&wrong).is_err(), "{wrong}");
@@ -7264,7 +7640,8 @@ mod capture_tests {
     fn a_file_of_earlier_keys_reads_as_a_capture_gives_them() {
         let pause = bound_rank(Action::TogglePause).unwrap_or(usize::MAX);
         let undo = bound_rank(Action::Undo).unwrap_or(usize::MAX);
-        let head = super::SHORTCUTS_HEAD;
+        // Written by the version before, which named an action by its number.
+        let head = super::SHORTCUTS_HEAD_NUMBERED;
         let words = format!("{head}\nplace {pause} 0 R\nplace {undo} 1 G\n");
         let (read, left_out) = match Shortcuts::read(&words) {
             Ok(read) => read,
@@ -7330,7 +7707,11 @@ mod capture_tests {
         let Some(rank) = bound_rank(back) else {
             panic!("a key flies back");
         };
-        let words = format!("{}\nplace {rank} 0 ⌥↑\n", super::SHORTCUTS_HEAD);
+        let words = format!(
+            "{}\nplace {} 0 ⌥↑\n",
+            super::SHORTCUTS_HEAD,
+            super::binding_name(rank).unwrap_or_default()
+        );
         let (read, left_out) = match Shortcuts::read(&words) {
             Ok(read) => read,
             Err(why) => panic!("{why}: {words}"),

@@ -989,6 +989,15 @@ impl Host {
         self.request(CallRequest::json(name, args).dry_run())
     }
 
+    /// Whether the registry resolves the reference `name` to a command it holds, as the interface
+    /// resolves its bindings (`commandes.md` §3.10).
+    #[cfg(test)]
+    pub(crate) fn resolves(&self, name: &'static str) -> bool {
+        self.registry
+            .resolve(&t3dd_command::CommandRef::new(name))
+            .is_ok()
+    }
+
     /// Sends `request`: its envelope if it is refused at once.
     fn request(&mut self, request: CallRequest<'_>) -> Option<Box<Envelope>> {
         match self.registry.call(&mut self.source, request) {
