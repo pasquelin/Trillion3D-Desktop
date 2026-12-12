@@ -1252,9 +1252,8 @@ fn set_then_add_player(
         report = Some(track.step_with(registry, hook));
     });
     assert_eq!(report.ok_or("a boundary ran")?.applied, 2);
-    let added = drain(registry)
-        .into_iter()
-        .find(|envelope| envelope.invocation == invocation)
+    let added = KeptAnswers::default()
+        .take(registry, invocation)
         .ok_or("the change of players is answered")?;
     Ok((read, added))
 }

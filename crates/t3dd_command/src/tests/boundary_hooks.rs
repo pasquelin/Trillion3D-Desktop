@@ -196,9 +196,8 @@ fn change_players(
         return Err("a change of players waits for a boundary".into());
     };
     track.step_with(registry, Some(hook));
-    drain(registry)
-        .into_iter()
-        .find(|envelope| envelope.invocation == invocation)
+    KeptAnswers::default()
+        .take(registry, invocation)
         .ok_or_else(|| "no envelope".into())
 }
 
@@ -287,9 +286,8 @@ fn player_removal_unread_fails_the_call() -> Outcome {
         .map_err(|_| "a place in the queue")?;
     let mut group = RecordingHook::new(ChangeRoute::DatedForGroup);
     let report = track.step_with(&registry, Some(&mut group));
-    let answered = drain(&registry)
-        .into_iter()
-        .find(|envelope| envelope.invocation == invocation)
+    let answered = KeptAnswers::default()
+        .take(&registry, invocation)
         .ok_or("answered")?;
     // Refused: applied nowhere, never past the hook.
     assert_eq!(answered.status, Status::Failed, "{answered:?}");
@@ -1163,11 +1161,9 @@ fn a_stop_passes_every_queue_filled_by_a_caller_that_never_reads() -> Outcome {
     assert!(service.registry.stop_lane.is_empty());
     // Its answer goes out in the order of the table, once room is made.
     let mut answered = None;
+    let mut answers = KeptAnswers::default();
     for _ in 0..4 {
-        if let Some(envelope) = drain(&service.registry)
-            .into_iter()
-            .find(|envelope| envelope.invocation == stop)
-        {
+        if let Some(envelope) = answers.take(&service.registry, stop) {
             answered = Some(envelope.status);
             break;
         }

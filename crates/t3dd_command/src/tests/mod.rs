@@ -53,7 +53,7 @@ use crate::jobs::{BackgroundRunner, JobPoll, JobTask};
 use crate::play::{PlayLimits, PlayerTable, TimeBase, TimeBaseName};
 use crate::registry::{HostFacts, Registry, RegistryBuilder};
 use crate::settings::{BoundaryBudget, CommandSettingsValues};
-use crate::test_support::{HeldJobs, ResourceList};
+use crate::test_support::{HeldJobs, KeptAnswers, ResourceList};
 
 pub(crate) type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -797,11 +797,7 @@ impl Track {
     reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
 )]
 pub(crate) fn drain(registry: &Registry) -> Vec<Box<Envelope>> {
-    let mut out = Vec::new();
-    while let Some(envelope) = registry.take_outbound() {
-        out.push(envelope);
-    }
-    out
+    KeptAnswers::default().take_all(registry)
 }
 
 /// Calls `name` and runs boundaries until its envelope comes back.
@@ -814,12 +810,10 @@ pub(crate) fn call_on_track(
     match registry.call(source, request) {
         crate::gate::CallTicket::Ready(envelope) => Ok(envelope),
         crate::gate::CallTicket::Queued(invocation) => {
+            let mut answers = KeptAnswers::default();
             for _ in 0..4 {
                 track.step(registry);
-                if let Some(envelope) = drain(registry)
-                    .into_iter()
-                    .find(|envelope| envelope.invocation == invocation)
-                {
+                if let Some(envelope) = answers.take(registry, invocation) {
                     return Ok(envelope);
                 }
             }

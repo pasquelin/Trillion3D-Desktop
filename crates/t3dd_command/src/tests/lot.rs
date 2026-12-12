@@ -60,12 +60,11 @@ pub(super) fn run_until_answered(
     rounds: usize,
 ) -> (Option<Box<Envelope>>, usize) {
     let mut turns = 0;
+    let mut answers = KeptAnswers::default();
     for _ in 0..rounds {
         turns += runner.run_once(registry);
         track.step(registry);
-        if let Some(envelope) = drain(registry).into_iter().find(|envelope| {
-            envelope.invocation == invocation && envelope.status != Status::Pending
-        }) {
+        if let Some(envelope) = answers.take_final(registry, invocation) {
             return (Some(envelope), turns);
         }
     }
@@ -1998,13 +1997,12 @@ fn recorded_script_sleeps_until_its_next_line() -> Outcome {
     let mut values = Vec::new();
     let mut report = None;
     let mut turns = 0;
+    let mut answers = KeptAnswers::default();
     for _ in 0..20 {
         turns += runner.run_once(&registry);
         track.step(&registry);
         values.push(track.world.value);
-        if let Some(envelope) = drain(&registry).into_iter().find(|envelope| {
-            envelope.invocation == pending.invocation && envelope.status != Status::Pending
-        }) {
+        if let Some(envelope) = answers.take_final(&registry, pending.invocation) {
             report = Some(envelope);
             break;
         }
