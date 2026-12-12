@@ -68,7 +68,6 @@ impl DocumentsKept {
     }
 
     /// The document shown, by its place in [`DOCUMENTS`]; none: the welcome.
-    #[cfg(test)]
     pub(crate) fn shown(&self) -> Option<usize> {
         self.open.get(self.chosen).copied()
     }
@@ -127,11 +126,9 @@ impl DocumentsKept {
 /// the welcome.
 #[derive(Debug)]
 pub(crate) struct Documents {
-    /// The documents open, by their places in [`DOCUMENTS`], in the order of their tabs; the tab
-    /// chosen; those of the project opened last, the most recent first: as kept.
-    open: Vec<usize>,
-    chosen: usize,
-    recent: Vec<usize>,
+    /// The documents open, the tab chosen, those of the project opened last: a copy of what is
+    /// kept, the one writing of them ([`DocumentsKept`]).
+    kept: DocumentsKept,
     /// The band of the tabs.
     strip: TabStrip,
     /// What each document says of itself under its name, by its place in [`DOCUMENTS`] (its kind
@@ -147,11 +144,8 @@ pub(crate) struct Documents {
 impl Documents {
     /// What shows the documents kept at the start: the scene open and chosen.
     pub(crate) fn new() -> Self {
-        let kept = DocumentsKept::new();
         Self {
-            open: kept.open,
-            chosen: kept.chosen,
-            recent: kept.recent,
+            kept: DocumentsKept::new(),
             strip: TabStrip::default(),
             hints: (std::array::from_fn(|_| String::new()), None),
             start: LibraryView::scenes(),
@@ -162,7 +156,7 @@ impl Documents {
     /// The documents of the project opened last, the most recent first, by their places in
     /// [`DOCUMENTS`].
     pub(crate) fn recent(&self) -> &[usize] {
-        &self.recent
+        &self.kept.recent
     }
 
     /// Writes what each document says of itself under its name in `language`, if it is not
@@ -197,18 +191,18 @@ impl Documents {
         (tiles, side): (Rect, i64),
     ) -> Option<(Rect, &str)> {
         let view = &self.start;
-        if !self.open.is_empty() || !view.recent || view.recent_folded {
+        if !self.kept.open.is_empty() || !view.recent || view.recent_folded {
             return None;
         }
         let rank = view.tiles.hovered()?;
-        let document = *self.recent.get(rank)?;
+        let document = *self.kept.recent.get(rank)?;
         let tile = Tiles::place(setup.0, setup.1, (tiles, 0), TileLay::Grid(side), rank);
         Some((tile, self.hint(document)))
     }
 
     /// The document shown, by its place in [`DOCUMENTS`]; none: the welcome.
     pub(crate) fn shown(&self) -> Option<usize> {
-        self.open.get(self.chosen).copied()
+        self.kept.shown()
     }
 
     /// Whether the scene is the document shown: the view shows it.
@@ -226,12 +220,12 @@ impl Documents {
     ) -> widgets::Cursor {
         let (tabs, count) = self.tabs();
         self.strip
-            .cursor_at(setup, band, (&tabs[..count], self.chosen), point)
+            .cursor_at(setup, band, (&tabs[..count], self.kept.chosen), point)
     }
 
     /// The count of the documents open.
     pub(crate) fn count(&self) -> usize {
-        self.open.len()
+        self.kept.count()
     }
 
     /// Shows the documents `kept` (after a boundary): copied into the room made at the start,
@@ -240,11 +234,9 @@ impl Documents {
     pub(crate) fn follow(&mut self, kept: &DocumentsKept, welcome: (bool, i64)) -> bool {
         let (recent_folded, offset) = welcome;
         let mut moved = (self.start.recent_folded, self.start.offset) != welcome;
-        if (self.chosen, &self.open, &self.recent) != (kept.chosen, &kept.open, &kept.recent) {
-            let emptied = !self.open.is_empty() && kept.open.is_empty();
-            self.open.clone_from(&kept.open);
-            self.recent.clone_from(&kept.recent);
-            self.chosen = kept.chosen;
+        if self.kept != *kept {
+            let emptied = !self.kept.open.is_empty() && kept.open.is_empty();
+            self.kept.clone_from(kept);
             if emptied {
                 self.start = LibraryView::scenes();
             }
@@ -264,13 +256,13 @@ impl Documents {
             unsaved: false,
             closable: true,
         }; DOCUMENT_COUNT];
-        for (tab, document) in tabs.iter_mut().zip(&self.open) {
+        for (tab, document) in tabs.iter_mut().zip(&self.kept.open) {
             let (kind, name) = DOCUMENTS[*document];
             tab.label = name;
             tab.icon = Some(NEW_KINDS[kind].icon);
             tab.unsaved = *document == SCENE && self.scene_unsaved;
         }
-        (tabs, self.open.len())
+        (tabs, self.kept.open.len())
     }
 
     /// Takes `event` for the band of the tabs at `band`: a tab chosen, a tab closed, asked of
@@ -285,9 +277,11 @@ impl Documents {
         let before = self.strip;
         match self
             .strip
-            .event(event, setup, band, (&tabs[..count], self.chosen))
+            .event(event, setup, band, (&tabs[..count], self.kept.chosen))
         {
-            TabIntent::Choose(tab) if tab < count && tab != self.chosen => DocumentAsk::Choose(tab),
+            TabIntent::Choose(tab) if tab < count && tab != self.kept.chosen => {
+                DocumentAsk::Choose(tab)
+            }
             TabIntent::Close(tab) if tab < count => DocumentAsk::Close(tab),
             // The menu of a tab is the system's, which the editor has not yet.
             _ if self.strip == before => DocumentAsk::None,
@@ -298,7 +292,13 @@ impl Documents {
     /// Where the button that closes the tab shown lies in the band at `band`, as the band lays it.
     pub(crate) fn close_place(&self, setup: (&Text, &Look), band: Rect) -> Option<Rect> {
         let (tabs, count) = self.tabs();
-        TabStrip::tab_rect(setup, band, (&tabs[..count], self.chosen), self.chosen)?.1
+        TabStrip::tab_rect(
+            setup,
+            band,
+            (&tabs[..count], self.kept.chosen),
+            self.kept.chosen,
+        )?
+        .1
     }
 
     /// The menu of the overflow of the band: what the window gives the clock to, and the pointer
@@ -310,7 +310,8 @@ impl Documents {
     /// What the menu of the overflow of the band opens over the content, if open.
     pub(crate) fn surface(&self, setup: (&Text, &Look)) -> Option<Surface> {
         let (tabs, count) = self.tabs();
-        self.strip.surface(setup, (&tabs[..count], self.chosen))
+        self.strip
+            .surface(setup, (&tabs[..count], self.kept.chosen))
     }
 
     /// Takes `event`, in the pixels of the surface of the overflow (`size` large).
@@ -323,7 +324,7 @@ impl Documents {
         let (tabs, count) = self.tabs();
         match self
             .strip
-            .event_surface(event, look, (&tabs[..count], self.chosen), size)
+            .event_surface(event, look, (&tabs[..count], self.kept.chosen), size)
         {
             TabIntent::Choose(tab) if tab < count => DocumentAsk::Choose(tab),
             _ => DocumentAsk::None,
@@ -338,7 +339,7 @@ impl Documents {
     ) -> widgets::Cursor {
         let (tabs, count) = self.tabs();
         self.strip
-            .surface_cursor(look, (&tabs[..count], self.chosen), at)
+            .surface_cursor(look, (&tabs[..count], self.kept.chosen), at)
     }
 
     /// Draws the surface of the overflow at (0, 0) of `canvas`, `size` large.
@@ -350,7 +351,7 @@ impl Documents {
     ) {
         let (tabs, count) = self.tabs();
         self.strip
-            .draw_surface(canvas, setup, (&tabs[..count], self.chosen), size);
+            .draw_surface(canvas, setup, (&tabs[..count], self.kept.chosen), size);
     }
 }
 
@@ -358,11 +359,7 @@ impl Documents {
 impl Documents {
     /// What the commands `editor.document.*` keep, as this copy shows it.
     fn as_kept(&self) -> DocumentsKept {
-        DocumentsKept {
-            open: self.open.clone(),
-            chosen: self.chosen,
-            recent: self.recent.clone(),
-        }
+        self.kept.clone()
     }
 
     /// The document of place `document` opened by its command, and shown.
@@ -404,7 +401,7 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene
     let whole = paint.canvas.clip_to((room.x, room.y, room.w, room.h));
     paint.card(document);
     paint.canvas.restore(whole);
-    if paint.inputs.documents.open.is_empty() {
+    if paint.inputs.documents.kept.open.is_empty() {
         home(paint, document);
         return;
     }
@@ -417,7 +414,7 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene
         paint.text,
         &look,
         (band, true),
-        (&tabs[..count], documents.chosen),
+        (&tabs[..count], documents.kept.chosen),
     );
     // Under the scene, the view lies over its room: the editor of a document is not painted.
     if documents.scene_shown() {
@@ -661,7 +658,7 @@ mod tests {
     #[test]
     fn each_kind_of_the_library_wears_its_color_and_its_count_of_templates() {
         let (mut inputs, mut ui, text) = welcome();
-        inputs.documents.recent.clear();
+        inputs.documents.kept.recent.clear();
         let canvas = painted(&mut inputs, &mut ui, &text);
         let look = inputs.look;
         let Some(column) = ui.rect_of(Hit::LibraryKinds(LibraryPlace::Start)) else {

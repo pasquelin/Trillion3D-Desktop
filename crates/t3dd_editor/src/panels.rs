@@ -384,18 +384,6 @@ impl Folds {
         self.folded[fold.panel.index()] ^= 1 << fold.section;
     }
 
-    /// Folds the sections `shown` of `panel` while one is open, else opens them all, as the
-    /// commands of the button of its head do.
-    #[cfg(test)]
-    fn fold_all(&mut self, panel: PanelId, shown: u32) {
-        let bits = &mut self.folded[panel.index()];
-        if *bits & shown == shown {
-            *bits &= !shown;
-        } else {
-            *bits |= shown;
-        }
-    }
-
     /// Whether the section `section` of the place `place` ([`FOLD_PLACES`]) is open; none past
     /// the places or the bits.
     pub(crate) fn open_at(&self, place: usize, section: u32) -> Option<bool> {
@@ -5425,11 +5413,34 @@ mod tests {
         assert!(!folds.open(PanelId::Quality, QUALITY_DIAGNOSTIC));
         // The button of the head folds them all, then unfolds them.
         assert!(folds.open(PanelId::Quality, 0) && folds.open(PanelId::Quality, 1));
-        let all = sections_of(PanelId::Quality, false);
-        folds.fold_all(PanelId::Quality, all);
+        click_fold_all(&mut folds, PanelId::Quality);
         assert!(!folds.open(PanelId::Quality, 0) && !folds.open(PanelId::Quality, 1));
-        folds.fold_all(PanelId::Quality, all);
+        click_fold_all(&mut folds, PanelId::Quality);
         assert!(folds.open(PanelId::Quality, 1));
+    }
+
+    /// The button of the head of `panel` that folds everything, clicked: what it asks of the
+    /// commands (`FoldPlaces::fold_all`), applied to `folds` as `editor.fold.set` applies it, the
+    /// one rule.
+    fn click_fold_all(folds: &mut Folds, panel: PanelId) {
+        let editor = crate::session::Editor::new(crate::history::DEPTH);
+        let shelves = crate::ui::Inputs::new().shelves;
+        let places = FoldPlaces {
+            folds,
+            shelves: &shelves,
+            editor: &editor,
+            entities: false,
+        };
+        if let FoldAsk::Sections {
+            place,
+            sections,
+            open,
+        } = places.fold_all(panel)
+        {
+            for section in (0..u32::BITS).filter(|section| sections & (1 << section) != 0) {
+                assert!(folds.set(place, section, open));
+            }
+        }
     }
 
     #[test]
@@ -6251,7 +6262,7 @@ mod tests {
             }
         }
         assert_eq!(folds.shown(panel, shown), FoldShown::Folded);
-        folds.fold_all(panel, shown);
+        click_fold_all(&mut folds, panel);
         assert!((0..SCENE_SECTIONS.len() as u8).all(|section| folds.open(panel, section)));
     }
 
