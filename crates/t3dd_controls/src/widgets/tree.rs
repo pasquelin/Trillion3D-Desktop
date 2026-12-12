@@ -702,7 +702,8 @@ impl ScrolledTree {
     }
 
     /// Draws the tree at `rect` showing `branches`: only the rows in view, then its bar; the row
-    /// `renamed`, if any, shows the one field of text.
+    /// `renamed`, if any, shows the one field of text. Answers the most pixels it scrolls down, as
+    /// laid ([`super::scroll::most`]): what the host bounds a scroll asked from outside with.
     pub fn draw(
         &self,
         canvas: &mut Canvas,
@@ -710,8 +711,8 @@ impl ScrolledTree {
         rect: Rect,
         branches: &dyn Branches,
         renamed: Option<(usize, &mut TextField)>,
-    ) {
-        self.draw_rows(canvas, (text, look), rect, branches, (renamed, None, None));
+    ) -> i64 {
+        self.draw_rows(canvas, (text, look), rect, branches, (renamed, None, None))
     }
 
     /// [`Self::draw`], each eye of the rows drawn told to `eye` where it lies within `rect`, as
@@ -723,15 +724,16 @@ impl ScrolledTree {
         (rect, branches): (Rect, &dyn Branches),
         renamed: Option<(usize, &mut TextField)>,
         eye: &mut dyn FnMut(Rect),
-    ) {
+    ) -> i64 {
         let parts = (renamed, None, Some(eye));
-        self.draw_rows(canvas, (text, look), rect, branches, parts);
+        self.draw_rows(canvas, (text, look), rect, branches, parts)
     }
 
     /// Draws the tree at `rect` showing `branches` flat under a head of `columns` laid at `spans`
     /// ([`super::ColumnHead::spans`] across the width of its rows, `rect` less the room of its
     /// bar, which the head shares): each row's name in the first column, its chosen ground across
-    /// the whole row, its other cells after, quiet unless the row is chosen.
+    /// the whole row, its other cells after, quiet unless the row is chosen. Answers the most
+    /// pixels it scrolls down, as [`Self::draw`].
     pub fn draw_columns(
         &self,
         canvas: &mut Canvas,
@@ -739,18 +741,19 @@ impl ScrolledTree {
         rect: Rect,
         branches: &dyn Branches,
         (columns, spans): (&[Column<'_>], &Spans),
-    ) {
+    ) -> i64 {
         self.draw_rows(
             canvas,
             (text, look),
             rect,
             branches,
             (None, Some((columns, spans)), None),
-        );
+        )
     }
 
     /// Draws the rows in view and the bar, with the field of the row renamed, under columns if
-    /// given; each eye drawn told to `eyes`, if given, cut to `rect`.
+    /// given; each eye drawn told to `eyes`, if given, cut to `rect`. Answers the most pixels it
+    /// scrolls down.
     fn draw_rows(
         &self,
         canvas: &mut Canvas,
@@ -758,7 +761,7 @@ impl ScrolledTree {
         rect: Rect,
         branches: &dyn Branches,
         (mut renamed, columns, mut eyes): RowsDrawn<'_, '_, '_>,
-    ) {
+    ) -> i64 {
         let rows = self.rows(look, rect, branches);
         let before = paint::clip(canvas, rect);
         for index in rows.seen() {
@@ -795,6 +798,7 @@ impl ScrolledTree {
         }
         canvas.restore(before);
         self.scroll.draw(canvas, look, rect, rows.content());
+        rows.most()
     }
 
     /// Draws the ground of the row `index` at `line` if `chosen`, and its cells past the first

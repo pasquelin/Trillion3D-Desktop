@@ -10,7 +10,7 @@
 //! with Command or Control held. Out of a flight these letters are the commands' again, or kept by
 //! a row the engine has not yet (S, kept by « Échelle »).
 //!
-//! Every move plays a command (`preview.camera.*`): one call a move of the pointer, one an image of
+//! Every move plays a command (`editor.camera.*`): one call a move of the pointer, one an image of
 //! a flight, never more. The rectangle that chooses (Control, Option and the left button) and the
 //! other profiles are not here yet.
 

@@ -297,14 +297,15 @@ impl NumberField {
                 }
                 Intent::None
             }
-            Event::Up(..) => match self.press.take() {
+            Event::Up(point, _) => match self.press.take() {
                 Some(press) if press.dragging => Intent::Committed(self.value),
-                // A click without moving: the value typed, all of it selected.
-                Some(_) => {
+                // A click without moving: the value typed, all of it selected; let go off the
+                // field (out of the window), the click is given up.
+                Some(_) if rect.contains(point) => {
                     self.start_typing(spec, look);
                     Intent::None
                 }
-                None => Intent::None,
+                _ => Intent::None,
             },
             Event::FocusLost if self.press.take().is_some_and(|press| press.dragging) => {
                 Intent::Committed(self.value)
@@ -347,6 +348,11 @@ impl NumberField {
     /// Whether it is being edited.
     pub fn is_editing(&self) -> bool {
         self.field.is_editing()
+    }
+
+    /// Whether a press on it is under way: a drag that gives its value, or a click not let go.
+    pub fn is_pressed(&self) -> bool {
+        self.press.is_some()
     }
 
     /// Gives up the press, the run of keys or the typing under way, if one is: the value it
@@ -453,6 +459,10 @@ impl NumberField {
                 };
                 if press.dragging {
                     return Intent::Committed(self.value);
+                }
+                // Let go off the field (out of the window): the click is given up.
+                if !rect.contains(point) {
+                    return Intent::None;
                 }
                 // A click: the field is edited, the caret where it was clicked.
                 self.set_typed_from(spec, look);

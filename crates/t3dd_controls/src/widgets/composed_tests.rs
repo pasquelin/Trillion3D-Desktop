@@ -580,6 +580,29 @@ fn the_lines_of_a_panel_of_categories_keep_the_spaces_of_the_chart() {
     );
 }
 
+/// What the host keeps of a panel of categories is given back to it: its categories folded, a
+/// bit each, and the one category shown; a category past the last shows them all.
+#[test]
+fn a_panel_of_categories_gives_back_its_folds_and_the_category_it_shows() {
+    let mut panel = Shelves::new(3, 64);
+    assert_eq!(
+        (panel.categories(), panel.folded()),
+        (3, 0),
+        "all open at first"
+    );
+    panel.set_folded(0b101);
+    assert_eq!(panel.folded(), 0b101);
+    assert_eq!(panel.fold_shown(), FoldShown::Open, "the second still open");
+    panel.set_folded(0b111);
+    assert_eq!(panel.fold_shown(), FoldShown::Folded);
+    panel.fold_all();
+    assert_eq!(panel.folded(), 0, "the button of the head opens them all");
+    panel.show(Some(2));
+    assert_eq!(panel.shown(), Some(2));
+    panel.show(Some(3));
+    assert_eq!(panel.shown(), None, "past the last: all");
+}
+
 #[test]
 fn a_panel_of_categories_lights_takes_and_folds() {
     let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
@@ -1532,6 +1555,30 @@ const FIELDS: [FormField<'static>; 4] = [
         tool: None,
     },
 ];
+
+/// A number dragged is still being given until the press is let go: the caller keeps nothing of
+/// it at each move of the pointer, and the value it ended on once let go.
+#[test]
+fn a_number_dragged_is_given_until_it_is_let_go() {
+    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let rect = (Rect::new(0, 0, 400, 200), 0);
+    let mut form = Form::new(&FIELDS, &[], &look);
+    let number = Rect::middle(form_line(&look, 1).control);
+    let to = (number.0 + 4.0 * look.drag_threshold, number.1);
+    let [down, moved, up] = drag(number, to, NONE);
+    form.event_form(down, (&text, &look), rect, &FIELDS);
+    form.event_form(moved, (&text, &look), rect, &FIELDS);
+    assert_ne!(form.value(1), Some(FormValue::Number(1.0)), "dragged");
+    assert_eq!(form.editing(), Some(1), "still given while pressed");
+    form.event_form(up, (&text, &look), rect, &FIELDS);
+    assert_eq!(form.editing(), None, "final once let go");
+    // Pressed without moving, let go off the field (out of the window): the click is given up,
+    // nothing typed.
+    form.event_form(Event::Down(number, NONE), (&text, &look), rect, &FIELDS);
+    let off = Event::Up((number.0, -1.0), NONE);
+    form.event_form(off, (&text, &look), rect, &FIELDS);
+    assert_eq!(form.editing(), None, "a click let go off it");
+}
 
 /// A field the engine cannot apply yet is greyed and played by nothing: a click on its number
 /// and a key typed leave its value as it was.
@@ -3277,8 +3324,9 @@ fn a_tree_of_twenty_thousand_rows_reads_only_those_in_view() {
         ),
         TreeIntent::Row(19_999, CHOSEN)
     );
-    let counted =
-        allocation_counter::measure(|| tree.draw(&mut canvas, (&text, &look), rect, &forest, None));
+    let counted = allocation_counter::measure(|| {
+        tree.draw(&mut canvas, (&text, &look), rect, &forest, None);
+    });
     assert_eq!(counted.count_total, 0, "{counted:?}");
 }
 
