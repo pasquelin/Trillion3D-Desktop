@@ -2,6 +2,7 @@
 //! written, imported back, compared; each synthetic machine frozen in a job.
 
 use serde_json::json;
+use t3dd_base::test_support::Outcome;
 use t3dd_command::{Status, StoragePath, StorageRoot};
 use t3dd_settings::commands::forms::{
     CheckResult, DiffResult, ExportResult, GetResult, ImportResult,
@@ -13,7 +14,7 @@ use t3dd_settings::commands::forms::{MachineCheck, SettingState};
 use t3dd_settings::synthetic_machines;
 use t3dd_settings::{FactSet, FactValue, SettingsEntry};
 
-use crate::host::{Host, NS_PER_MS, Outcome, Start, queued, value};
+use crate::host::{Host, NS_PER_MS, Start, queued, value};
 
 #[test]
 fn export_import_and_diff_go_round() -> Outcome {
@@ -650,7 +651,7 @@ fn a_change_made_while_the_player_file_is_read_stays() -> Outcome {
 
 /// A host whose player's file is written, then changed by hand to `calls.count: 5`: nothing
 /// is due, the registry holds what it wrote.
-fn player_file_changed_by_hand() -> Result<Host, Box<dyn std::error::Error>> {
+fn player_file_changed_by_hand() -> Outcome<Host> {
     let mut host = Host::new(Start {
         user_place: true,
         ..Start::default()

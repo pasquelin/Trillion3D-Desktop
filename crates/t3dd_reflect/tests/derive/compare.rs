@@ -286,7 +286,7 @@ fn derived_desc_equals_handwritten() -> Outcome {
 }
 
 /// The value of every kind of the tests of the reflection, by hand.
-fn kinds_by_hand() -> Result<handwritten::Kinds, Box<dyn std::error::Error>> {
+fn kinds_by_hand() -> Outcome<handwritten::Kinds> {
     Ok(handwritten::Kinds {
         target: RawHandle::new(17, NonZeroU32::new(3).ok_or("a generation above zero")?),
         mesh: AssetId::from_bits(0x0123_4567_89ab_cdef_0011_2233_4455_6677),

@@ -28,8 +28,7 @@ use t3dd_tasks::NodeRank;
 
 use crate::track::{RATE, at, on, track_step};
 
-/// The result of a test that may fail on an error of the world.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// The versions of a step of `nodes` nodes after the boundary of `world`.
 fn next_step(world: &World, nodes: u64) -> VersionRange {

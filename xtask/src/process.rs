@@ -853,7 +853,7 @@ mod tests {
     impl<R: Read> Read for ReadAfterTheEnd<R> {
         fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
             self.after_the_end.get_or_init(|| {
-                crate::test_support::waits_until(DEFECT_WAIT, FLAG_LOOK_EVERY, || {
+                t3dd_base::test_support::until_within(DEFECT_WAIT, FLAG_LOOK_EVERY, &mut || {
                     self.written.load(Ordering::SeqCst)
                 })
             });
@@ -895,7 +895,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn what_a_command_wrote_is_given_however_late_its_stream_is_read() -> Result<()> {
-        let directory = crate::test_support::TemporaryDirectory::create("late-reading")?;
+        let directory = crate::test_support::TemporaryDirectory::create("late-reading");
         let left_running = directory.path().join("left-running");
         let mut guard = crate::test_support::StopsWhenDropped(vec![left_running.clone()]);
         let mut command = writes_and_leaves_running("one\\ntwo\\n", &left_running);
@@ -968,7 +968,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_mark_that_does_not_come_is_given_up_and_said() -> Result<()> {
-        let directory = crate::test_support::TemporaryDirectory::create("mark-missed")?;
+        let directory = crate::test_support::TemporaryDirectory::create("mark-missed");
         let left_running = directory.path().join("left-running");
         let mut guard = crate::test_support::StopsWhenDropped(vec![left_running.clone()]);
         let mut command = writes_and_leaves_running("one\\n", &left_running);

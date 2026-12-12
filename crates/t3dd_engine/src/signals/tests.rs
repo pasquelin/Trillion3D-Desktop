@@ -20,7 +20,7 @@ const NEVER_REACHED_MS: u32 = 600_000;
 
 /// Fixed (test): the longest a host without a track may take to stop once a signal asked it,
 /// far above what it takes on a loaded machine.
-const BOUND: Duration = Duration::from_secs(60);
+const BOUND: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 /// The route of the host whose registry is `commands`, a signal during a stop waiting
 /// `exit_after_ms`.

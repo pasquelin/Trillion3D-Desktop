@@ -821,6 +821,7 @@ impl<'w> SystemNeed for StepQuota<'w> {
 #[cfg(test)]
 mod tests {
     use core::num::NonZeroU32;
+    use t3dd_base::test_support::Outcome;
 
     use t3dd_base::{MonotonicClock, NameKey, Rate, TickIndex};
     use t3dd_ecs::system;
@@ -864,7 +865,7 @@ mod tests {
     }
 
     /// One family `name` of `cadence`.
-    fn one(name: &str, cadence: FamilyCadence) -> Result<Families, Box<dyn std::error::Error>> {
+    fn one(name: &str, cadence: FamilyCadence) -> Outcome<Families> {
         let mut families = Families::new();
         declare_test_family(
             &mut families,
@@ -900,7 +901,7 @@ mod tests {
     }
 
     #[test]
-    fn the_quota_is_shared_in_the_order_of_the_ranks() -> Result<(), Box<dyn std::error::Error>> {
+    fn the_quota_is_shared_in_the_order_of_the_ranks() -> Outcome {
         let families = one(
             "physics_solve",
             FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(2)),
@@ -931,7 +932,7 @@ mod tests {
     }
 
     #[test]
-    fn changed_passes_redo_the_share() -> Result<(), Box<dyn std::error::Error>> {
+    fn changed_passes_redo_the_share() -> Outcome {
         let families = one(
             "physics_solve",
             FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(2)),
@@ -959,7 +960,7 @@ mod tests {
     }
 
     #[test]
-    fn lowered_passes_share_every_pass() -> Result<(), Box<dyn std::error::Error>> {
+    fn lowered_passes_share_every_pass() -> Outcome {
         let families = one(
             "physics_solve",
             FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(2)),
@@ -979,11 +980,11 @@ mod tests {
     }
 
     #[test]
-    fn quota_weight_moves_the_mean() -> Result<(), Box<dyn std::error::Error>> {
+    fn quota_weight_moves_the_mean() -> Outcome {
         let families = one("crowd", FamilyCadence::EveryStep)?;
         let nodes = [layout(2, 1, 1)];
         let probe = world(0)?;
-        let mean_after = |weight: f64| -> Result<f64, Box<dyn std::error::Error>> {
+        let mean_after = |weight: f64| -> Outcome<f64> {
             let mut steps = FamilySteps::new(&families, &nodes, MonotonicClock::start(), &probe);
             steps.weight = weight;
             // A first measure of 1 000 ns a unit, then one of 3 000 ns.
@@ -1036,7 +1037,7 @@ mod tests {
     }
 
     #[test]
-    fn rate_family_opens_at_its_cadence() -> Result<(), Box<dyn std::error::Error>> {
+    fn rate_family_opens_at_its_cadence() -> Outcome {
         // A family at 10 openings a second, over steps of 120 a second: open at the steps that
         // hold an instant of its rate, the first of each twelve.
         let rate = Rate::whole(10);
@@ -1081,8 +1082,7 @@ mod tests {
     }
 
     #[test]
-    fn single_pass_family_shares_its_quota_among_its_members()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn single_pass_family_shares_its_quota_among_its_members() -> Outcome {
         let systems = [&SINGLE_A, &SINGLE_B, &SINGLE_C].map(|decl| StepSystem {
             decl,
             presence: None,
@@ -1123,7 +1123,7 @@ mod tests {
     }
 
     #[test]
-    fn quota_outside_a_family_says_why_at_assembly() -> Result<(), Box<dyn std::error::Error>> {
+    fn quota_outside_a_family_says_why_at_assembly() -> Outcome {
         let probe = world(0)?;
         let systems = [StepSystem {
             decl: &LONELY,

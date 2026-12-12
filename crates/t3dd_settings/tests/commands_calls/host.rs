@@ -24,11 +24,13 @@ use t3dd_settings::commands::{
 use t3dd_settings::file::UserFilePlace;
 use t3dd_settings::test_support::{interned, name_key};
 use t3dd_settings::{
-    CombinationError, DeclaredKey, FactView, FieldIndex, KeyedSetting, SettingChoice, SettingDecl,
-    SettingList, SettingSetDecl, SettingSetValue, SettingValue, Settings, SettingsBuilder,
+    CombinationError, DeclaredKey, FactView, FieldIndex, KeyedSetting, SettingDecl, SettingList,
+    SettingSetDecl, SettingSetValue, SettingValue, Settings, SettingsBuilder,
 };
 
-pub type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
+
+use crate::pick_choice::PickChoice;
 
 /// Nanoseconds in a millisecond: a setting in milliseconds turned into the clock of the host.
 pub const NS_PER_MS: u64 = 1_000_000;
@@ -339,18 +341,6 @@ fn trusted_folder(view: &FactView<'_>) -> SettingValue {
     ))
 }
 
-/// A choice without a starting value, as the scopes of the link are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, SettingChoice, Reflect)]
-#[reflect(name = "pick.choice")]
-pub enum PickChoice {
-    /// The first.
-    Alpha,
-    /// The second.
-    Beta,
-    /// The third.
-    Gamma,
-}
-
 /// The module of a setting of the simulation.
 pub const SIM_MODULE: ModuleName = ModuleName("sim");
 
@@ -468,7 +458,7 @@ pub struct PickSettings {
 
 /// The file of the project.
 #[cfg(feature = "author-files")]
-pub const PROJECT_FILE: &str = "settings/project.toml";
+pub const PROJECT_FILE: &str = t3dd_settings::test_support::PROJECT_FILE_PATH;
 
 #[cfg(feature = "author-files")]
 pub use t3dd_settings::test_support::project_path;
@@ -584,7 +574,7 @@ impl Host {
         }
     }
 
-    fn try_new(start: Start) -> Result<Self, Box<dyn std::error::Error>> {
+    fn try_new(start: Start) -> Outcome<Self> {
         let storage = Arc::new(MemoryStorage::new());
         let profile = start.profile.unwrap_or(HostProfile::Development);
         let mut builder = SettingsBuilder::new(&[], HostKind::Game, profile);
@@ -960,7 +950,7 @@ impl Host {
 }
 
 /// The value of `name` the registry runs, as text: the first state `setting.get` answers.
-pub fn value(host: &mut Host, name: &str) -> Result<String, Box<dyn std::error::Error>> {
+pub fn value(host: &mut Host, name: &str) -> Outcome<String> {
     let envelope = host.run("setting.get", &format!(r#"{{"names":["{name}"]}}"#));
     let states = envelope
         .result_as::<t3dd_settings::commands::forms::GetResult>()

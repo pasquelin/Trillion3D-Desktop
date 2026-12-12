@@ -276,12 +276,13 @@ impl SettingsRoute {
 #[cfg(test)]
 mod tests {
     use t3dd_base::TrackId;
+    use t3dd_base::test_support::Outcome;
     use t3dd_settings::{SettingValue, SettingsBatch, VersionOut};
 
     use super::*;
     use crate::settings::FrameFamilySettings;
     use crate::step::FRAME_MODULE;
-    use crate::step::tests::{Outcome, commands, facts};
+    use crate::step::tests::{commands, facts};
 
     /// `count` buffers, one per track of one version: what the containers move.
     fn deltas(count: u16) -> Outcome<Vec<TrackDelta>> {

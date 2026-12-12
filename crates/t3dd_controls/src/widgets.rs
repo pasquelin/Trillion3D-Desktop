@@ -36,7 +36,8 @@
 //! | `FileNameField` | the name of a file to create: its name above, the field, its extension after | `event` → the field's intents; `draw`; `height` |
 //! | `FolderColumns` (with `FolderTree`) | the folders in columns, each the content of the one chosen before it; the path above | `event` → `Chosen`; `draw` |
 //! | `NumberField`, `VectorField` | a number dragged or typed, its unit at its end (`NumberSpec::unit`); X Y Z | `event` → `Changed`, `Committed` |
-//! | `Slider` | a value on a rail; its readout, the value then its unit (`SliderSpec::unit`) | `event` → `Changed`, `Committed`; `draw`; `draw_readout` |
+//! | `Slider` | a value on a rail, on its steps counted from its start or from `step_base`; its readout | `event` → `Changed`, `Committed`; `draw`; `draw_readout` |
+//! | `SliderField` | a slider and the field of its number at its end: dragged or typed exactly, one value, one `NumberSpec` | `event` → `Changed`, `Committed`; `draw`; `parts`; its field as wide as `NumberSpec::width_holding` |
 //! | `Select` | a list to choose from | `event_field` → `Opened`, `Chosen`; `draw`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `Menu` | the list of a menu, a submenu (`Level`) | `open_under`, `open_beside`; `event_opener`; `surface`, `sub_surface`, `event_surface` → `Chosen`, `ChosenIn` |
 //! | `ColorField` | a swatch, its value, its picker | `event_field` → `ColorIntent`; `draw`; its picker, in a window of its own, one open at a time: `window_size`, `event_window`, `draw_window`, `close_window` |
@@ -77,7 +78,7 @@
 //! | `EmptyState`, `draw_task` | waiting and empty | drawn only |
 //! | `draw_status_task`, `status_task_width` | the face of a task under way in the status bar | drawn only |
 //! | `StatusFlyout` (with `StatusLine`) | the flyout a face of the status bar opens: tasks, activity | `event_face` → `Opened`, `Closed`; `surface`, `event_surface` → `Chosen`, `Closed`; `draw_surface` |
-//! | `draw_readout`, `draw_help`, `draw_block` | words of a line | drawn only |
+//! | `draw_help`, `draw_block` | words of a line | drawn only |
 //! | `draw_field_name` | the name over a field of a form | drawn only |
 //! | `draw_legend`, `legend_height` | the legend of a page, wrapped on its lines | drawn only |
 //! | `draw_about`, `about_height` | the sentence of a section, wrapped on its lines | drawn only |
@@ -195,7 +196,7 @@ pub use panel_head::{PanelHead, ToolPlaces};
 pub use progress::{draw_status_task, draw_task, status_task_width};
 pub use property::{
     ActionLine, ActionWords, ChooserColumns, PropertyLine, ResetButton, about_height, draw_about,
-    draw_block, draw_field_name, draw_legend, draw_readout, legend_height,
+    draw_block, draw_field_name, draw_legend, legend_height,
 };
 pub use rail_drag::RailDrag;
 pub use rename::{NameEdit, NameIntent};
@@ -204,7 +205,7 @@ pub use scroll::{ScrollBar, ScrollShown, bounded as scroll_bounded, most as scro
 pub use section::{FoldShown, SectionHead, SectionSpec};
 pub use select::Select;
 pub use setting::{SettingLine, SettingWords};
-pub use slider::{Slider, SliderSpec};
+pub use slider::{Slider, SliderField, SliderSpec};
 pub use status::{StatusFlyout, StatusLine};
 pub use surface::Surface;
 pub use tab_walk::{TabPlace, tab_target, tab_way};

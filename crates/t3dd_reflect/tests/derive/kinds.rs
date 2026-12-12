@@ -101,7 +101,7 @@ pub struct Everything {
 }
 
 /// A value of every kind, at rest.
-fn everything() -> Result<Everything, Box<dyn std::error::Error>> {
+fn everything() -> Outcome<Everything> {
     Ok(Everything {
         on: false,
         small: 0,

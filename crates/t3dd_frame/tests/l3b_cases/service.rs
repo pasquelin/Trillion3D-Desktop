@@ -7,6 +7,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_command::Registry;
@@ -34,8 +35,8 @@ use crate::l2_common::facts::{named_session_write, registry_of};
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::TrialTrack;
 use crate::l2_common::{
-    INNER_LIMIT, MODULE, Rig, STEP_120, ServiceScript, locked, lot, main_graph, main_service,
-    service_lots, wait_for, within, within_alone,
+    MODULE, Rig, STEP_120, ServiceScript, locked, lot, main_graph, main_service, service_lots,
+    wait_for, within, within_alone,
 };
 
 /// What the fan-out of the tests was told: the track, the version, the step.
@@ -246,7 +247,10 @@ fn opens_on_time(rig: &mut Rig, main: TrackId, due: Nanos) {
             "the lot of service did not leave at its deadline"
         );
         assert!(report.deadline.is_some_and(|deadline| deadline <= due));
-        assert!(started.elapsed() < INNER_LIMIT, "the deadline never came");
+        assert!(
+            started.elapsed() < TEST_WAIT_LIMIT,
+            "the deadline never came"
+        );
         std::thread::yield_now();
     }
 }

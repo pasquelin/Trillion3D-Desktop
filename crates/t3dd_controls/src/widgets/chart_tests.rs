@@ -670,14 +670,7 @@ fn chart_sheet(canvas: &mut Canvas, x: i64, scale: f64) {
     color.draw(canvas, &text, &look, line.control);
     let line = PropertyLine::at(&look, row(2.0));
     line.draw_label(canvas, &text, &look, "Intensité", None);
-    draw_readout(
-        canvas,
-        &text,
-        &look,
-        line.control,
-        line.control.right(),
-        "1,25 lx",
-    );
+    Slider::draw_readout(canvas, (&text, &look), line.control, "1,25 lx");
     draw_help(
         canvas,
         &text,

@@ -189,6 +189,7 @@ impl Document {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::test_support::Outcome;
     use t3dd_base::{IdSource, SessionSeed};
 
     use super::*;
@@ -228,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn siblings_stay_linked_both_ways_in_their_order() -> Result<(), Box<dyn std::error::Error>> {
+    fn siblings_stay_linked_both_ways_in_their_order() -> Outcome {
         let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
         let mut ids = IdSource::new(SessionSeed(43), 1)?;
         let mut slots: Vec<ObjectSlot> = Vec::new();
@@ -254,8 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn edits_among_a_hundred_thousand_siblings_take_no_step()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn edits_among_a_hundred_thousand_siblings_take_no_step() -> Outcome {
         let types = t3dd_ecs::TypeRegistry::new().freeze()?;
         let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
         let mut ids = IdSource::new(SessionSeed(44), 1)?;

@@ -1671,7 +1671,7 @@ pub(crate) mod tests {
     };
     use t3dd_tasks::CoreOccupancy;
 
-    pub(crate) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+    use t3dd_base::test_support::Outcome;
 
     /// Fixed (structure): the bound of time of a step of a test.
     const BOUND: Duration = Duration::from_secs(5);

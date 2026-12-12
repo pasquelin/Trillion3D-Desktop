@@ -9,8 +9,9 @@ use crate::envelope::Status;
 use crate::events::{SubscriptionId, TopicId};
 use crate::gate::CallRequest;
 use crate::ids::{AuthorKind, CallOrigin, InvocationId, SourceId};
+use t3dd_base::test_support::Outcome;
 
-fn topic(registry: &Registry, name: &str) -> Result<TopicId, Box<dyn std::error::Error>> {
+fn topic(registry: &Registry, name: &str) -> Outcome<TopicId> {
     registry.topic(name).ok_or_else(|| name.into())
 }
 
@@ -61,7 +62,13 @@ fn subscriptions_given_back_at_the_end_of_their_connection() -> Outcome {
         registry.end_source(source);
     }
     assert!(
-        !registry.emit(finished, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]),
+        !registry.emit(
+            finished,
+            MAIN_TRACK,
+            TickIndex(0),
+            InvocationId::NONE,
+            [0; 6]
+        ),
         "nobody reads: nothing built"
     );
     let again = registry
@@ -72,7 +79,7 @@ fn subscriptions_given_back_at_the_end_of_their_connection() -> Outcome {
     registry.unsubscribe(SourceId::live(999), again)?;
     // In a batch, played at once on the caller's thread and with no connection to bind a
     // subscription to: refused before any step.
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let batch = call_on_track(
         &registry,
@@ -90,7 +97,13 @@ fn subscriptions_given_back_at_the_end_of_their_connection() -> Outcome {
     );
     assert!(source.subscriptions.is_empty());
     assert!(
-        !registry.emit(finished, MAIN, TickIndex(1), InvocationId::NONE, [0; 6]),
+        !registry.emit(
+            finished,
+            MAIN_TRACK,
+            TickIndex(1),
+            InvocationId::NONE,
+            [0; 6]
+        ),
         "the batch left no reader: nothing built"
     );
     Ok(())
@@ -105,7 +118,13 @@ fn emit_sorted(
     every: u64,
 ) {
     for word in 0..count {
-        registry.emit(topic, MAIN, TickIndex(word), InvocationId::NONE, [word; 6]);
+        registry.emit(
+            topic,
+            MAIN_TRACK,
+            TickIndex(word),
+            InvocationId::NONE,
+            [word; 6],
+        );
         if (word + 1) % every == 0 {
             registry.sort_events(sorter);
         }
@@ -204,7 +223,7 @@ fn command_applied_emitted() -> Outcome {
         .subscribe(SourceId::live(1), &[applied])
         .ok_or("subscribed")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     call_on_track(
         &registry,
@@ -253,7 +272,7 @@ fn confirmation_requested_and_resolved_emitted() -> Outcome {
         .subscribe(SourceId::live(1), &[requested, resolved])
         .ok_or("subscribed")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, MAIN_TRACK)?;
     let mut agent = CallSource::new(
         2,
         CallOrigin::Link,
@@ -301,7 +320,7 @@ fn gesture_closed_emitted() -> Outcome {
         .subscribe(SourceId::live(1), &[closed])
         .ok_or("subscribed")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let opened = call_on_track(
         &registry,
@@ -339,7 +358,7 @@ fn players_added_and_removed_emitted() -> Outcome {
         .subscribe(SourceId::live(1), &[added, removed])
         .ok_or("subscribed")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let player = call_on_track(
         &registry,
@@ -385,7 +404,7 @@ fn event_gap_emitted() -> Outcome {
     for word in 0..200 {
         registry.emit(
             finished,
-            MAIN,
+            MAIN_TRACK,
             TickIndex(word),
             InvocationId::NONE,
             [word; 6],
@@ -419,7 +438,7 @@ fn last_given_back_to_event_read_is_accepted() -> Outcome {
     for word in 0..3 {
         registry.emit(
             finished,
-            MAIN,
+            MAIN_TRACK,
             TickIndex(word),
             InvocationId::NONE,
             [word; 6],
@@ -477,7 +496,7 @@ fn a_loss_is_told_once_and_a_wait_sleeps_until_something_comes() -> Outcome {
     for word in 0..200 {
         registry.emit(
             finished,
-            MAIN,
+            MAIN_TRACK,
             TickIndex(word),
             InvocationId::NONE,
             [word; 6],
@@ -513,7 +532,13 @@ fn a_loss_is_told_once_and_a_wait_sleeps_until_something_comes() -> Outcome {
     assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
     assert!(registry.service_waits(&mut source).is_empty());
     // An event comes: the wait answers it, alone, without the old gap.
-    registry.emit(finished, MAIN, TickIndex(500), InvocationId::NONE, [7; 6]);
+    registry.emit(
+        finished,
+        MAIN_TRACK,
+        TickIndex(500),
+        InvocationId::NONE,
+        [7; 6],
+    );
     registry.sort_events(&mut sorter);
     let answers = registry.service_waits(&mut source);
     assert_eq!(answers.len(), 1);
@@ -535,7 +560,7 @@ fn a_burst_past_the_ring_between_two_reads_is_counted_exactly() -> Outcome {
         for word in 0..count {
             registry.emit(
                 finished,
-                MAIN,
+                MAIN_TRACK,
                 TickIndex(word),
                 InvocationId::NONE,
                 [word; 6],
@@ -588,7 +613,7 @@ fn end_of_a_connection_takes_its_confirmations_away_approved_ones_too() -> Outco
             false,
         )
     };
-    let park = |agent: &mut CallSource| -> Result<(), Box<dyn std::error::Error>> {
+    let park = |agent: &mut CallSource| -> Outcome {
         let asked = registry
             .call(agent, CallRequest::json("demo.remove", "{}"))
             .ready()
@@ -648,7 +673,7 @@ fn a_mark_of_losses_pushed_out_of_the_ring_is_never_an_event_lost() -> Outcome {
         for word in 0..count {
             registry.emit(
                 finished,
-                MAIN,
+                MAIN_TRACK,
                 TickIndex(word),
                 InvocationId::NONE,
                 [word; 6],
@@ -698,7 +723,13 @@ fn event_read_newest_gives_the_last_events() -> Outcome {
     // publication, so that the numbers alternate between the topics).
     for word in 0..10 {
         let topic = if word % 2 == 0 { finished } else { progress };
-        registry.emit(topic, MAIN, TickIndex(word), InvocationId::NONE, [word; 6]);
+        registry.emit(
+            topic,
+            MAIN_TRACK,
+            TickIndex(word),
+            InvocationId::NONE,
+            [word; 6],
+        );
         registry.sort_events(&mut sorter);
     }
     let both = r#"{"topics":["job.finished","job.progress"],"newest":true,"limit":4}"#;
@@ -771,7 +802,7 @@ fn called_at_once(
     source: &mut CallSource,
     name: &str,
     args: &str,
-) -> Result<Box<crate::envelope::Envelope>, Box<dyn std::error::Error>> {
+) -> Outcome<Box<crate::envelope::Envelope>> {
     Ok(registry
         .call(source, CallRequest::json(name, args))
         .ready()
@@ -779,9 +810,7 @@ fn called_at_once(
 }
 
 /// The number of the subscription `envelope` answers.
-fn subscription_of(
-    envelope: &crate::envelope::Envelope,
-) -> Result<u64, Box<dyn std::error::Error>> {
+fn subscription_of(envelope: &crate::envelope::Envelope) -> Outcome<u64> {
     Ok(envelope
         .result_as::<crate::commands::SubscriptionResult>()
         .ok_or("a subscription")?
@@ -825,7 +854,13 @@ fn an_observe_connection_subscribes_for_itself() -> Outcome {
     let number = subscription_of(&subscribed)?;
     assert_eq!(agent.subscriptions, [SubscriptionId(number)]);
     assert!(
-        registry.emit(finished, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]),
+        registry.emit(
+            finished,
+            MAIN_TRACK,
+            TickIndex(0),
+            InvocationId::NONE,
+            [0; 6]
+        ),
         "the subscribed topic keeps its events"
     );
     let ended = called_at_once(
@@ -837,7 +872,13 @@ fn an_observe_connection_subscribes_for_itself() -> Outcome {
     assert_eq!(ended.status, Status::Done, "{ended:?}");
     assert!(agent.subscriptions.is_empty());
     assert!(
-        !registry.emit(finished, MAIN, TickIndex(1), InvocationId::NONE, [0; 6]),
+        !registry.emit(
+            finished,
+            MAIN_TRACK,
+            TickIndex(1),
+            InvocationId::NONE,
+            [0; 6]
+        ),
         "nobody reads: nothing built"
     );
     Ok(())
@@ -870,7 +911,13 @@ fn unsubscribe_of_another_connection_is_refused() -> Outcome {
     }
     assert_eq!(owner.subscriptions, [SubscriptionId(number)]);
     assert!(
-        registry.emit(finished, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]),
+        registry.emit(
+            finished,
+            MAIN_TRACK,
+            TickIndex(0),
+            InvocationId::NONE,
+            [0; 6]
+        ),
         "the owner's subscription stays"
     );
     Ok(())
@@ -1012,7 +1059,7 @@ fn a_topic_named_twice_is_counted_once() -> Outcome {
 fn a_subscription_refused_at_a_bound_names_its_setting() -> Outcome {
     let details = |registry: &Registry, refused: &crate::envelope::Envelope| {
         let json: serde_json::Value = serde_json::from_str(&refused.to_json(registry))?;
-        Ok::<_, Box<dyn std::error::Error>>(json["error"]["details"].clone())
+        Outcome::<serde_json::Value>::Ok(json["error"]["details"].clone())
     };
     let registry = registry()?;
     let finished = topic(&registry, "job.finished")?;

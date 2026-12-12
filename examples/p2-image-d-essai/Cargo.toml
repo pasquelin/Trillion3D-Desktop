@@ -55,6 +55,8 @@ t3dd_metal_bridge = { path = "../../crates/t3dd_metal_bridge" }
 
 # For the tests only: the reader of the file written.
 [dev-dependencies]
+# The folder of a test, removed at its end (`t3dd_base::test_support::TestFolder`).
+t3dd_base = { path = "../../crates/t3dd_base", features = ["test-support"] }
 png = { workspace = true }
 serde_json = { workspace = true }
 

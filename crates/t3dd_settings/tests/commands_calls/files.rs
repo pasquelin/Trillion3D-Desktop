@@ -2,11 +2,12 @@
 //! amendment 16, point 8): prepared at S2 with the compiler of the profiles, written by a job,
 //! applied at S2.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_command::Status;
 use t3dd_settings::codes;
 use t3dd_settings::commands::forms::FileWritten;
 
-use crate::host::{Host, Outcome, PROJECT_FILE, Start, project_path, queued, value};
+use crate::host::{Host, PROJECT_FILE, Start, project_path, queued, value};
 
 /// The project file the tests start from.
 const PROJECT: &str =

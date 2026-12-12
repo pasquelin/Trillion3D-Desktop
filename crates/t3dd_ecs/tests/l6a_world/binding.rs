@@ -6,6 +6,7 @@
 //! graph and rank, none left behind by a graph compiled again (amendment 24 point 11); the
 //! deadlines of the old graph forgotten with its types when a new graph is bound.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
@@ -16,8 +17,8 @@ use t3dd_tasks::{GraphSpec, NodeRank};
 
 use crate::runner::{Machine, Runner, bound_to, compile, refused_by};
 use crate::support::{
-    ADVANCE, FLOCK, FLOCK_RESOURCES, LISTEN, Outcome, Position, SPAWN, STEER, Speed, WRAP, Wrapped,
-    flock, open_step, page_rules, readers, wrapped,
+    ADVANCE, FLOCK, FLOCK_RESOURCES, LISTEN, Position, SPAWN, STEER, Speed, WRAP, Wrapped, flock,
+    open_step, page_rules, readers, wrapped,
 };
 
 /// The shares of the storage held by nodes of `world`.

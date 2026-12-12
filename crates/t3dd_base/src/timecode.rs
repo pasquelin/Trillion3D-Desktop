@@ -297,7 +297,6 @@ mod tests {
     use crate::HasErrorCode;
     use crate::error::codes;
     use crate::test_support::{Outcome, refused};
-    use std::error::Error;
 
     /// Image indices checked from zero at each format.
     const INDICES_CHECKED: u64 = 1_000_000;
@@ -316,7 +315,7 @@ mod tests {
         })
     }
 
-    fn text(timecode: Timecode, drop_frame: bool) -> Result<String, Box<dyn Error>> {
+    fn text(timecode: Timecode, drop_frame: bool) -> Outcome<String> {
         let mut out = [0u8; TIMECODE_TEXT_BYTES];
         let len = timecode.write_text(drop_frame, &mut out);
         Ok(String::from_utf8(out[..len].to_vec())?)
@@ -440,7 +439,7 @@ mod tests {
         days: u64,
         per_second: u64,
         skipped: u64,
-    ) -> Result<u64, Box<dyn Error>> {
+    ) -> Outcome<u64> {
         let fields: Vec<u64> = written
             .split([':', ';'])
             .map(str::parse)

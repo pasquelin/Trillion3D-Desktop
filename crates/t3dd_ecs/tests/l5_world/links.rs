@@ -4,6 +4,7 @@
 //! their key.
 
 use std::sync::{Arc, RwLock};
+use t3dd_base::test_support::Outcome;
 
 use t3dd_ecs::{
     AppliedFrom, EcsError, EntityHandle, StructureKind, StructureObserver, StructureRecord, World,
@@ -13,7 +14,7 @@ use t3dd_ecs::{
 use crate::apply::deferred_world;
 use crate::script::Census;
 use crate::support::{
-    Bundle, CHUNK_SIZES, ChildOf, Holds, MOODY, Mood, Outcome, PartOf, Remembers, WARM_ROUNDS,
+    Bundle, CHUNK_SIZES, ChildOf, Holds, MOODY, Mood, PartOf, Remembers, WARM_ROUNDS,
     steady_allocations, type_key,
 };
 

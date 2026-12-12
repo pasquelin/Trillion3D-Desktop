@@ -1058,8 +1058,7 @@ mod tests {
     use crate::registry::error::BoundValue;
     use crate::test_support::step_versions;
 
-    /// What a test of the log returns.
-    type Outcome = Result<(), Box<dyn std::error::Error>>;
+    use t3dd_base::test_support::Outcome;
 
     /// The fewest steps the log keeps, the lower bound of `ecs.log.retained_ticks`.
     const FEWEST_STEPS: u32 = *EcsLogSettings::RETAINED_TICKS_RANGE.start();
@@ -1081,7 +1080,7 @@ mod tests {
         log.reads.swap(0, Ordering::Relaxed)
     }
 
-    fn log(name: &'static str) -> Result<StructureLog, Box<dyn std::error::Error>> {
+    fn log(name: &'static str) -> Outcome<StructureLog> {
         Ok(StructureLog::new(
             t3dd_alloc::declare_account(name)?,
             FEWEST_STEPS,

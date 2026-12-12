@@ -1,21 +1,18 @@
 //! The settings `ecs.spatial.*`, read by their reader from the copy the world holds: each
 //! changes what it rules.
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
-use t3dd_collections::ContentHash;
+use t3dd_base::HostKind;
+use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::TEST_TRACK;
 use t3dd_ecs::World;
 use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::{GlobalPlacement, PROPAGATE};
 use t3dd_math::{Mat3, Vec3, WorldPosition};
 use t3dd_settings::commands::SettingsSearch;
-use t3dd_settings::{
-    EntryValue, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, SettingValue,
-    SettingsBuilder,
-};
+use t3dd_settings::test_support::registry_of_sets;
+use t3dd_settings::{FactSet, SettingValue};
 
-use crate::support::{
-    CHEAPER_BY_LEVELS, LEVELS, Outcome, all_exact, chain, place, placement, spawn, world,
-};
+use crate::support::{CHEAPER_BY_LEVELS, LEVELS, all_exact, chain, place, placement, spawn, world};
 
 /// Gives `world` the copy of `ecs.spatial.*` where the setting `name` is `value`, written in
 /// the file of the project, and applies its rules.
@@ -25,23 +22,13 @@ fn set(world: &mut World, name: &str, value: f64) -> Outcome {
 
 /// `set`, for a setting of any value.
 fn set_value(world: &mut World, name: &str, value: SettingValue) -> Outcome {
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.add_set(ModuleName("ecs"), EcsSpatialSettings::DECL)?;
-    let path = "settings/project.toml";
-    let mut parsed = ParsedSettingsFile::new(FileOrigin {
-        layer: FileLayer::Project,
-        path: Box::from(path),
-        content: ContentHash::of(path.as_bytes()),
-    });
-    parsed.push_value(
-        builder.decl_index(),
-        name,
-        EntryValue::Value(value),
-        FilePosition { line: 1, column: 1 },
-    );
-    builder.add_source_file(parsed);
-    let (mut registry, _) = builder.freeze()?;
-    world.install_settings(registry.track_born(TrackId::from_raw(0), None, None))?;
+    let mut registry = registry_of_sets(
+        HostKind::Game,
+        &[("ecs", EcsSpatialSettings::DECL)],
+        FactSet::new(),
+        Some(&[(name, value)]),
+    )?;
+    world.install_settings(registry.track_born(TEST_TRACK, None, None))?;
     world.apply_spatial_rules()?;
     Ok(())
 }
@@ -141,9 +128,12 @@ fn the_passes_by_depths_follow_their_setting() -> Outcome {
 /// the kind of its first prefix only (docs/design/ecs.md amendment 31 point 14 (d)).
 #[test]
 fn the_coverage_lists_the_spatial_settings_to_measure() -> Outcome {
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.add_set(ModuleName("ecs"), EcsSpatialSettings::DECL)?;
-    let (registry, _) = builder.freeze()?;
+    let registry = registry_of_sets(
+        HostKind::Game,
+        &[("ecs", EcsSpatialSettings::DECL)],
+        FactSet::new(),
+        None,
+    )?;
     let coverage = SettingsSearch::coverage_of(&registry);
     for name in [
         "ecs.spatial.shear_tolerance",

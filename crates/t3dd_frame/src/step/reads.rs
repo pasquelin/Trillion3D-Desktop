@@ -115,13 +115,14 @@ impl FrameTask for BoundaryReadsNode {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use t3dd_base::test_support::Outcome;
 
     use t3dd_ecs::{FrozenTypes, TypeRegistry, World};
     use t3dd_tasks::FrameTask;
 
     use super::{BoundaryReadsNode, ReadsKeys};
     use crate::step::STEP_RESOURCES;
-    use crate::step::tests::{Outcome, commands, facts};
+    use crate::step::tests::{commands, facts};
 
     /// A freeze of the resources of the step alone: each call gives another freeze.
     fn step_types() -> Outcome<FrozenTypes> {

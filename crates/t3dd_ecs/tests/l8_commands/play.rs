@@ -3,18 +3,18 @@
 //! value standing; on its own entity, on an entity predicted here, or in a world in `off`, it is
 //! written.
 
-use t3dd_base::{IdSource, SessionSeed, TickIndex, TrackId};
-use t3dd_command::{
-    CommandId, NoDocuments, Registry, SentCommandSink, Status, StepSink, command_args, run_sent,
-};
-use t3dd_ecs::test_support::type_key;
+use t3dd_base::test_support::Outcome;
+use t3dd_base::{IdSource, SessionSeed};
+use t3dd_command::test_support::CountingSink;
+use t3dd_command::{command_args, run_sent};
+use t3dd_ecs::test_support::{reflected, type_key};
 use t3dd_ecs::{
     Authority, AuthorityCheck, Component, ComponentDecl, EntityHandle, MachineId, Predicted,
     ReflectedValues, World,
 };
 use t3dd_reflect::Reflect;
 
-use crate::support::{Bench, Health, Outcome};
+use crate::support::{Bench, Health};
 
 /// The arguments of `game.heal`: the entity healed and its new count of life.
 #[command_args]
@@ -61,48 +61,6 @@ pub mod game {
     }
 }
 
-/// What the game actions report: counted.
-struct Sink<'r> {
-    registry: &'r Registry,
-    steps: NoDocuments,
-    ids: IdSource,
-    rank: u32,
-    done: u32,
-}
-
-impl SentCommandSink for Sink<'_> {
-    fn registry(&self) -> &Registry {
-        self.registry
-    }
-
-    fn tick(&self) -> TickIndex {
-        TickIndex(1)
-    }
-
-    fn track(&self) -> TrackId {
-        TrackId::from_raw(0)
-    }
-
-    fn steps(&mut self) -> &mut dyn StepSink {
-        &mut self.steps
-    }
-
-    fn ids(&mut self) -> &mut IdSource {
-        &mut self.ids
-    }
-
-    fn next_rank(&mut self) -> u32 {
-        self.rank += 1;
-        self.rank
-    }
-
-    fn record(&mut self, _command: CommandId, status: Status) {
-        if status == Status::Done {
-            self.done += 1;
-        }
-    }
-}
-
 /// An entity of the machine `owner` with a count of life of 1, predicted here when `predicted`.
 fn owned(
     world: &mut World,
@@ -126,10 +84,7 @@ fn owned(
 
 /// The count of life of `entity`.
 fn health(world: &World, entity: EntityHandle) -> Outcome<u32> {
-    let value = world.read_reflected(entity, type_key::<Health>(world)?)?;
-    Ok(t3dd_reflect::value_as::<Health>(&*value)
-        .ok_or("a count of life")?
-        .0)
+    Ok(reflected::<Health>(world, entity)?.0)
 }
 
 #[test]
@@ -138,20 +93,14 @@ fn remote_world_refuses_foreign_value_writes() -> Outcome {
         &[&t3dd_command::CORE_SET, &game::SET],
         Vec::new(),
     )?;
-    let mut sink = Sink {
-        registry: &registry,
-        steps: NoDocuments,
-        ids: IdSource::new(SessionSeed(0x18), 0)?,
-        rank: 0,
-        done: 0,
-    };
+    let mut sink = CountingSink::new(&registry, IdSource::new(SessionSeed(0x18), 0)?);
     let mut bench = Bench::new()?;
     let world = &mut bench.world;
     world.set_local_machine(MachineId(1))?;
     let mine = owned(world, 1, false)?;
     let foreign = owned(world, 2, false)?;
     let predicted = owned(world, 2, true)?;
-    let heal = |world: &mut World, sink: &mut Sink<'_>, entity| {
+    let heal = |world: &mut World, sink: &mut CountingSink<'_>, entity| {
         run_sent::<game::HealCommand>(&HealArgs { entity, health: 9 }, world, sink);
     };
     // In `off`, every write goes through.
@@ -177,13 +126,7 @@ fn a_game_action_writes_without_allocating() -> Outcome {
         &[&t3dd_command::CORE_SET, &game::SET],
         Vec::new(),
     )?;
-    let mut sink = Sink {
-        registry: &registry,
-        steps: NoDocuments,
-        ids: IdSource::new(SessionSeed(0x19), 0)?,
-        rank: 0,
-        done: 0,
-    };
+    let mut sink = CountingSink::new(&registry, IdSource::new(SessionSeed(0x19), 0)?);
     let mut bench = Bench::new()?;
     let world = &mut bench.world;
     world.set_local_machine(MachineId(1))?;

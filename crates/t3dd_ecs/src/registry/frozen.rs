@@ -768,6 +768,7 @@ pub(crate) fn check_value_bounds(value: &dyn Reflect) -> Result<(), EcsError> {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::test_support::Outcome;
     use t3dd_reflect::{
         NameRule, ReflectError, ReflectReader, TextSpan, UnknownFields, ValueEvent, value_as,
     };
@@ -798,8 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn a_value_read_from_a_scene_keeps_its_infinities_in_the_world()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn a_value_read_from_a_scene_keeps_its_infinities_in_the_world() -> Outcome {
         // docs/design/ecs.md, amendment 18, point 5: `reach = -inf`, as a scene reads it.
         let mut read = Light::default();
         let mut reader = ReflectReader::new(&mut read, UnknownFields::Refuse, NameRule::Intern);

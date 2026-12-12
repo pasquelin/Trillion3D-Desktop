@@ -8,10 +8,8 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_journal::{any_ring_pending, drain, journal, register_current_thread, set_journal_file};
-
-/// The longest the test waits for a ring to be given back.
-const DEADLINE: Duration = Duration::from_secs(60);
 
 /// The threads born and ended while a drain runs beside them.
 const LIVES: u32 = 200;
@@ -23,7 +21,7 @@ fn drain_until_released(rings: u32) {
     let mut released = 0;
     while released < rings {
         assert!(
-            started.elapsed() < DEADLINE,
+            started.elapsed() < TEST_WAIT_LIMIT,
             "{released} of {rings} rings given back; a ring asks for a drain: {}",
             any_ring_pending()
         );

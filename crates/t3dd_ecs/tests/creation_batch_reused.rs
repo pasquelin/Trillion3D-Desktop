@@ -12,8 +12,7 @@ use t3dd_ecs::{
 };
 use t3dd_reflect::Reflect;
 
-/// The outcome of a test.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// A count: every entity of the tests has one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]

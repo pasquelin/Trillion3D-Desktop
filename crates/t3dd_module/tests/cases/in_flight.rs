@@ -3,9 +3,10 @@
 //! undone afterwards still takes the shortcut, with no recipe built.
 
 use super::common::{
-    Log, Outcome, Step, TRACK, Witness, ask, closed, commands, launch_in_force, prepared_host,
-    present, scheduler, serve, serve_only, until, witness, world,
+    Log, Step, TRACK, Witness, ask, closed, commands, launch_in_force, prepared_host, present,
+    scheduler, serve, serve_only, until, witness, world,
 };
+use t3dd_base::test_support::Outcome;
 use t3dd_module::{ModuleState, PresentModule, ServiceContext, codes};
 
 static STAYING_LOG: Log = Log::new();

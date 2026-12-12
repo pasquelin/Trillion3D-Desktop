@@ -29,8 +29,8 @@ const NAME: &str = "presents_alone_give_their_reserves_back";
 mod apple {
     use core::time::Duration;
     use std::sync::Arc;
-    use std::time::Instant;
 
+    use t3dd_base::test_support::{TEST_TRACK, TEST_WAIT_LIMIT};
     use t3dd_base::{FrameIndex, HostKind, HostSet, KnownModule, MonotonicClock, NanoDuration};
     use t3dd_command::test_support::test_registry_builder;
     use t3dd_command::{Capabilities, HostFacts};
@@ -43,7 +43,9 @@ mod apple {
         OutputLastWrite, StageMask, TextureDesc, TextureFormat, TextureUsage, TimelinePoint,
         module_device,
     };
-    use t3dd_module::test_support::{self, PrepareGiven, host_values, present_module, types_of};
+    use t3dd_module::test_support::{
+        self, PrepareGiven, TEST_DEDICATED_THREADS, host_values, present_module, types_of,
+    };
     use t3dd_module::{
         ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServiceContext,
     };
@@ -67,20 +69,14 @@ mod apple {
 
     /// Fixed (test): the presents of the test.
     const PRESENTS: u64 = 8;
-    /// Fixed (test): the bound of a wait for what must come; only a fault reaches it.
-    const WAIT_LIMIT: Duration = Duration::from_secs(10);
     /// Fixed (test): how long an acquisition may wait (Metal bounds it by its layer).
     const WAIT: NanoDuration = NanoDuration(2_000_000_000);
-    /// Fixed (test): the threads of their own the host gives its modules.
-    const MAX_DEDICATED_THREADS: usize = 8;
     /// Fixed (test): the cores of the machine of the scheduler.
     const CORES: u16 = 8;
     /// Fixed (test): the side of the window, in pixels.
     const SIDE: u32 = 64;
     /// Fixed (test): the format of the images of the layer and of the output.
     const FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
-    /// Fixed (test): the track of the test.
-    const TRACK: t3dd_base::TrackId = t3dd_base::TrackId::from_raw(0);
     /// Fixed (test): what the output is left in, which the copy of the surface waits for.
     const COPIED: OutputLastWrite = OutputLastWrite {
         layout: Layout::CopyDestination,
@@ -94,7 +90,7 @@ mod apple {
         host.graphs_in_force(wanted);
         host.serve(
             &mut ServiceContext {
-                track: TRACK,
+                track: TEST_TRACK,
                 world,
                 output: None,
             },
@@ -105,21 +101,20 @@ mod apple {
         );
     }
 
-    /// Passes of the host until `done`, at most `WAIT_LIMIT`; whether it came.
+    /// Passes of the host until `done`, at most `TEST_WAIT_LIMIT`; whether it came.
     fn serve_until(
         host: &mut ModuleHost,
         world: &mut World,
         mut done: impl FnMut() -> bool,
     ) -> bool {
-        let began = Instant::now();
-        while began.elapsed() < WAIT_LIMIT {
+        // No pause but a yield of the thread between two looks: each look serves a pass.
+        t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
             if done() {
                 return true;
             }
             serve(host, world);
-            std::thread::yield_now();
-        }
-        done()
+            false
+        })
     }
 
     /// The device of the module, held for one step.
@@ -154,7 +149,7 @@ mod apple {
         let mut host = ModuleHost::declare(
             &[&PRESENT],
             DIRECTORY,
-            host_values(MAX_DEDICATED_THREADS),
+            host_values(TEST_DEDICATED_THREADS),
             clock,
         )
         .map_err(|error| format!("the host: {error}"))?;
@@ -294,7 +289,7 @@ mod apple {
         drop(window);
         host.stop_all(
             &mut ServiceContext {
-                track: TRACK,
+                track: TEST_TRACK,
                 world: &mut world,
                 output: None,
             },

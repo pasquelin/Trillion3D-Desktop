@@ -5,11 +5,12 @@
 //! a switch undone before node S3 restores the state.
 
 use std::sync::Arc;
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Latch, Latched, Log, Outcome, Step, TRACK, Witness, ask, behind, board_registry,
-    closed, commands, journal_lines_after, launch_in_force, launch_target, points_with_work,
-    prepared_host, present, result, scheduler, serve_only, until, values, witness, world,
+    DIRECTORY, Latch, Latched, Log, Step, TRACK, Witness, ask, behind, board_registry, closed,
+    commands, journal_lines_after, launch_in_force, launch_target, points_with_work, prepared_host,
+    present, result, scheduler, serve_only, until, values, witness, world,
 };
 use t3dd_base::MonotonicClock;
 use t3dd_ecs::AuthorityCheck;

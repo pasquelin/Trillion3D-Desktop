@@ -10,6 +10,7 @@ use t3dd_base::{HostKind, HostProfile};
 use t3dd_command::{MemoryStorage, StorageBackend, StorageRoot};
 
 use crate::boot::{HostLaunch, RunningHost, start_on};
+use crate::test_support::user_fact_arguments;
 
 /// Never two hosts together.
 pub(crate) static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -45,14 +46,9 @@ pub(crate) fn host(more: &[&str]) -> TestHost {
     let alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let files = Arc::new(MemoryStorage::new());
     FILES.with(|held| *held.borrow_mut() = Some(Arc::clone(&files)));
-    let folder = |name: &str| format!("--fact=os.user_{name}_dir=\"/t3dd-test/{name}\"");
-    let mut arguments = vec![
-        String::from("--project=/t3dd-test/project"),
-        folder("config"),
-        folder("data"),
-        folder("cache"),
-        String::from("--set=memory.pressure.poll_interval_ms=0"),
-    ];
+    let mut arguments = vec![String::from("--project=/t3dd-test/project")];
+    arguments.extend(user_fact_arguments(std::path::Path::new("/t3dd-test")));
+    arguments.push(String::from("--set=memory.pressure.poll_interval_ms=0"));
     arguments.extend(more.iter().map(|argument| (*argument).to_owned()));
     let launch = HostLaunch {
         kind: HostKind::Tool,

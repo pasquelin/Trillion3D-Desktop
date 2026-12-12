@@ -1,21 +1,10 @@
 //! The machine the tests of the lots L3, L4 and L5 run their worlds on, written once.
 
-use t3dd_ecs::{EcsFacts, EcsRules};
+use t3dd_ecs::EcsRules;
 
-/// The facts of a machine: a first-level cache of `l1d_bytes`, pages of 4 KiB, 16 GiB
-/// allowed (pages of 4 KiB), memory that returns to the system, a budget of 8 GiB, a step of
-/// 120 per second.
-pub fn facts(l1d_bytes: Option<u32>) -> EcsFacts {
-    EcsFacts {
-        l1d_bytes,
-        ..t3dd_ecs::test_support::test_facts()
-    }
-}
-
-/// The default rules on a machine of a cache of 128 KiB.
-pub fn rules() -> EcsRules {
-    EcsRules::with_rules(facts(Some(128 * 1024)))
-}
+/// The default rules on a machine of a cache of 128 KiB: those of the machine of the tests, under
+/// the name the programs of tests read.
+pub use t3dd_ecs::test_support::test_rules as rules;
 
 /// Rules whose chunks aim at `target_bytes`, a page at least, and hold from `min_rows`: a
 /// target of 1 KiB makes the chunks of a page of the machine, 4 KiB (a world refuses a target

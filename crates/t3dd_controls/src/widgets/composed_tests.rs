@@ -37,6 +37,47 @@ fn a_key_at_the_end_of_a_slider_moves_nothing_and_a_step_counts_from_its_start()
     assert_eq!(NumberSpec::new(0.1, 2).within(0.05, 1.0).snap(0.21), 0.25);
 }
 
+/// The steps of a slider and of the field of a number counted from where the number says (zero,
+/// the values a person reads), whatever their start: from a value between two steps (typed), a
+/// key goes to the next step that way; from a step, one step further; a value that shows as a
+/// step at the decimals of its field is on it, and goes one step further. Fault caught: a key from
+/// 0.7000000001, shown « 0.700 », that moves to 0.7 and shows nothing moved.
+#[test]
+fn a_key_steps_from_a_value_as_it_is_shown_on_steps_counted_from_zero() {
+    let look = crate::widgets::test_kit::look(1.0);
+    let rect = Rect::new(0, 0, 200 + look.slider_thumb, look.control);
+    let mut single = Slider::default();
+    let number = NumberSpec::new(0.1, 3).within(0.05, 1.0).steps_from(0.0);
+    let tenths = SliderSpec::of_number(&number);
+    let mut key = |key, now| match single.event(Event::Key(key, NONE), rect, &look, &tenths, now) {
+        Intent::Committed(stepped) => stepped,
+        other => panic!("a step: {other:?}"),
+    };
+    assert_eq!(key(Key::Right, 0.25), 0.3);
+    assert_eq!(key(Key::Left, 0.25), 0.2);
+    assert_eq!(key(Key::Right, 0.3), 0.4);
+    assert_eq!(key(Key::Left, 0.7000000001), 0.6);
+    assert_eq!(key(Key::Right, 0.6999999999), 0.8);
+    // Shown whole (no decimals given), the same value is between two steps: the web's rule.
+    let whole = SliderSpec {
+        step_base: Some(0.0),
+        ..SliderSpec::new(0.05, 1.0, 0.1)
+    };
+    let Intent::Committed(stepped) = single.event(
+        Event::Key(Key::Left, NONE),
+        rect,
+        &look,
+        &whole,
+        0.7000000001,
+    ) else {
+        panic!("a step");
+    };
+    assert_eq!(stepped, 0.7);
+    // The field counts its steps from where it is told: 0.31 lands on 0.3, never on 0.35, the
+    // step from its start.
+    assert_eq!(number.snap(0.31), 0.3);
+}
+
 /// The things to place, by category; or one category of `many` cubes. It counts the things read,
 /// and the things asked whether they can be added.
 struct Shelf {
@@ -3086,8 +3127,8 @@ fn draw_composed(canvas: &mut Canvas, text: &Text, look: &Look, state: &mut Comp
     let unit = look.control;
     let rail = Rect::new(unit / 2, unit / 2, 8 * unit, unit);
     state.slider.draw(canvas, look, rail, &PERCENT, 40.0);
-    let readout = rail.right() + look.gap + look.readout_width;
-    draw_readout(canvas, text, look, rail, readout, "40");
+    let readout = Rect::new(rail.right() + look.gap, rail.y, look.readout_width, rail.h);
+    Slider::draw_readout(canvas, (text, look), readout, "40");
     let panel = Rect::new(10 * unit, 2 * unit, 9 * unit, 14 * unit);
     state.panel.draw(
         canvas,

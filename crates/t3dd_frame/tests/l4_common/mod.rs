@@ -3,14 +3,14 @@
 //! processor interpolates, and the close of a step whose display sets published records.
 
 use t3dd_alloc::{FrameBuffer, MemoryAccount, declare_account};
-use t3dd_base::{TickIndex, TrackId};
+use t3dd_base::TickIndex;
 use t3dd_frame::clock::{SimClock, SimInstant};
 use t3dd_frame::publish::{TransformRecord, flags};
 use t3dd_frame::ring::FrameSlot;
 use t3dd_math::{Quat, Vec3, WorldPosition};
 
-/// The track of the tests.
-pub const TRACK: TrackId = TrackId::from_raw(0);
+/// The track of the tests, read by every case.
+pub use t3dd_base::test_support::TEST_TRACK as TRACK;
 
 /// The account of the buffers of the tests.
 pub fn account() -> MemoryAccount {

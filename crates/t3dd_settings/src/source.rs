@@ -606,6 +606,7 @@ fn changed_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::PROJECT_FILE_PATH;
 
     fn entry(key: u32, value: u64) -> (SettingKey, SourceEntry) {
         (
@@ -632,7 +633,7 @@ mod tests {
     fn a_key_given_twice_keeps_the_first() {
         let origin = FileOrigin {
             layer: FileLayer::Project,
-            path: Box::from("settings/project.toml"),
+            path: Box::from(PROJECT_FILE_PATH),
             content: ContentHash::of(b""),
         };
         let mut file = ParsedSettingsFile::new(origin);

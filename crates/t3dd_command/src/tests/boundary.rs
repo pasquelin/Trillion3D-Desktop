@@ -5,6 +5,7 @@ use crate::codes;
 use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::settings::CommandSettingsChanged;
+use t3dd_base::test_support::Outcome;
 
 static WORLD_SET: CommandDecl = CommandDecl::new(
     "gi.set",
@@ -29,7 +30,7 @@ static WORLD_SET_OF: CommandSet = CommandSet {
 #[test]
 fn deferred_call_returns_envelope() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let CallTicket::Queued(invocation) =
         registry.call(&mut source, CallRequest::json("demo.set", "{\"value\":5}"))
@@ -56,7 +57,7 @@ fn deferred_call_returns_envelope() -> Outcome {
 #[test]
 fn reads_see_the_writes_of_their_step() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let _ = registry.call(&mut source, CallRequest::json("demo.set", "{\"value\":8}"));
     let _ = registry.call(&mut source, CallRequest::json("demo.get", "{}"));
@@ -93,7 +94,7 @@ fn outbound_full_keeps_envelopes() -> Outcome {
     let mut values = settings();
     values.outbound_capacity = 16;
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     for value in 1..=40 {
         let _ = registry.call(
@@ -118,7 +119,7 @@ fn full_inbound_queue_answers_busy() -> Outcome {
     let mut values = settings();
     values.inbound_capacity = 16;
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let mut busy = None;
     for value in 0..17 {
@@ -148,11 +149,7 @@ fn find_key<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a serde_jso
 
 /// Fills the queue of the main track past its capacity: the delay the call refused with
 /// `busy` advises, in milliseconds.
-fn busy_delay(
-    registry: &Registry,
-    source: &mut CallSource,
-    capacity: u32,
-) -> Result<u64, Box<dyn std::error::Error>> {
+fn busy_delay(registry: &Registry, source: &mut CallSource, capacity: u32) -> Outcome<u64> {
     let mut busy = None;
     for value in 0..=capacity {
         if let CallTicket::Ready(envelope) = registry.call(
@@ -180,7 +177,7 @@ fn busy_delay_follows_its_setting() -> Outcome {
     let mut values = settings();
     values.inbound_capacity = capacity;
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     // The delay a budget advises, by the rule of the code: what this proves is that the
     // boundary publishes the budget of its track, and the gate says it.
@@ -219,7 +216,7 @@ fn busy_delay_follows_its_setting() -> Outcome {
 #[test]
 fn the_boundary_report_gives_the_deadline_of_its_reads() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     // A budget without limit: the reads have no deadline.
     assert_eq!(track.budget.budget_ns(), None);
     assert_eq!(track.step(&registry).reads_deadline, Nanos(u64::MAX));
@@ -244,20 +241,20 @@ fn track_opened_again_keeps_the_places_of_its_queue() -> Outcome {
     let mut values = settings();
     values.inbound_capacity = first;
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
-    let mut track = Track::open(&registry, MAIN)?;
-    let queue_places = || registry.track(MAIN).map(|main| main.places);
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
+    let queue_places = || registry.track(MAIN_TRACK).map(|main| main.places);
     let places = queue_places().ok_or("the queue of the main track")?;
     assert_eq!(u32::try_from(places.get())?, first);
     // Closed, the setting changed smaller then larger, opened again: the queue it keeps is
     // the one of its first opening, and so are the places its tables are sized by (the
     // full queue below is taken in one boundary).
     for changed in [INBOUND_CAPACITY_LEAST, 2 * first] {
-        registry.close_track(MAIN);
+        registry.close_track(MAIN_TRACK);
         registry
             .live
             .inbound_capacity
             .store(changed, Ordering::Relaxed);
-        track.commands = registry.open_track(MAIN, &track.limits)?;
+        track.commands = registry.open_track(MAIN_TRACK, &track.limits)?;
         assert_eq!(queue_places(), Some(places), "after {changed}");
     }
     track.world = TestWorld::new(&track.limits, &track.commands);
@@ -266,7 +263,7 @@ fn track_opened_again_keeps_the_places_of_its_queue() -> Outcome {
     for value in 1..=first {
         let ticket = registry.call(
             &mut source,
-            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")).on(MAIN),
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")).on(MAIN_TRACK),
         );
         assert!(matches!(ticket, CallTicket::Queued(_)), "{value}");
     }
@@ -285,12 +282,12 @@ fn tracks_boundaries_share_nothing() -> Outcome {
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&WORLD_SET_OF).map(|_| ())
     })?;
-    let mut first = Track::open(&registry, MAIN)?;
+    let mut first = Track::open(&registry, MAIN_TRACK)?;
     let mut second = Track::open(&registry, TrackId::from_raw(1))?;
     let mut source = interface();
     let _ = registry.call(
         &mut source,
-        CallRequest::json("demo.set", "{\"value\":1}").on(MAIN),
+        CallRequest::json("demo.set", "{\"value\":1}").on(MAIN_TRACK),
     );
     let _ = registry.call(
         &mut source,
@@ -302,7 +299,7 @@ fn tracks_boundaries_share_nothing() -> Outcome {
         scope.spawn(|| second.step(registry));
     });
     assert_eq!((first.world.value, second.world.value), (1, 2));
-    assert_eq!(registry.calls(MAIN).len(), 1);
+    assert_eq!(registry.calls(MAIN_TRACK).len(), 1);
     assert_eq!(registry.calls(TrackId::from_raw(1)).len(), 1);
     assert_eq!(drain(&registry).len(), 2);
     // A global command is accepted at the boundary of the main track, never applied by a
@@ -357,7 +354,7 @@ fn tracks_boundaries_share_nothing() -> Outcome {
 #[test]
 fn budget_defers_and_keeps_order() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     track.budget = BoundaryBudget {
         budget_permille: 1,
         ..BoundaryBudget::with_defaults(1)
@@ -377,7 +374,11 @@ fn budget_defers_and_keeps_order() -> Outcome {
         track.step(&registry);
     }
     assert_eq!(track.world.value, 5);
-    let ticks: Vec<u64> = registry.calls(MAIN).iter().map(|call| call.tick).collect();
+    let ticks: Vec<u64> = registry
+        .calls(MAIN_TRACK)
+        .iter()
+        .map(|call| call.tick)
+        .collect();
     assert_eq!(ticks, [0, 1, 2, 3, 4]);
     Ok(())
 }
@@ -385,7 +386,7 @@ fn budget_defers_and_keeps_order() -> Outcome {
 #[test]
 fn settings_applied_next_boundary() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let document = open_document(&mut track)?;
     let mut source = interface();
     let edit =
@@ -420,7 +421,7 @@ fn settings_applied_next_boundary() -> Outcome {
 #[test]
 fn boundary_allocates_nothing() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     // Warm: the ring of the record is made at the first call.
     let _ = registry.call(&mut source, CallRequest::json("demo.set", "{\"value\":1}"));
@@ -450,7 +451,7 @@ fn boundary_allocates_nothing() -> Outcome {
 }
 
 /// Opens a document of test on `track`, at the value 0.
-fn open_document(track: &mut Track) -> Result<crate::ids::DocumentId, Box<dyn std::error::Error>> {
+fn open_document(track: &mut Track) -> Outcome<crate::ids::DocumentId> {
     let document =
         crate::ids::DocumentId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN));
     track
@@ -470,7 +471,7 @@ fn open_document(track: &mut Track) -> Result<crate::ids::DocumentId, Box<dyn st
 #[test]
 fn gesture_command_is_one_step() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let document = open_document(&mut track)?;
     let mut source = interface();
     let call = |phase: &str, value: i64| {
@@ -534,7 +535,7 @@ fn gesture_command_is_one_step() -> Outcome {
 #[test]
 fn two_calls_same_objects_two_steps_and_selective_blocked() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let document = open_document(&mut track)?;
     let mut agent = interface();
     for value in [1, 2] {
@@ -623,12 +624,12 @@ fn play_quota_on_64_bits_is_the_quota_on_128() {
 #[test]
 fn a_track_closed_for_good_answers_every_call_it_holds() -> Outcome {
     let registry = registry()?;
-    let track = Track::open(&registry, MAIN)?;
+    let track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     for value in 1..=3 {
         let ticket = registry.call(
             &mut source,
-            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")).on(MAIN),
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")).on(MAIN_TRACK),
         );
         assert!(matches!(ticket, CallTicket::Queued(_)), "{value}");
     }
@@ -652,16 +653,16 @@ fn a_track_closed_for_good_answers_every_call_it_holds() -> Outcome {
 #[test]
 fn closing_a_track_answers_its_queued_calls() -> Outcome {
     let registry = registry()?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     for value in 1..=3 {
         let ticket = registry.call(
             &mut source,
-            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")).on(MAIN),
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")).on(MAIN_TRACK),
         );
         assert!(matches!(ticket, CallTicket::Queued(_)), "{value}");
     }
-    assert!(registry.close_track(MAIN));
+    assert!(registry.close_track(MAIN_TRACK));
     let answers = drain(&registry);
     assert_eq!(answers.len(), 3, "{answers:?}");
     assert!(
@@ -678,9 +679,12 @@ fn closing_a_track_answers_its_queued_calls() -> Outcome {
 #[test]
 fn a_read_left_at_the_closing_is_answered() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
-    let _ = registry.call(&mut source, CallRequest::json("demo.get", "{}").on(MAIN));
+    let _ = registry.call(
+        &mut source,
+        CallRequest::json("demo.get", "{}").on(MAIN_TRACK),
+    );
     assert_eq!(track.step_leaving_reads(&registry).reads, 1);
     assert!(drain(&registry).is_empty(), "the read waits for node 2");
     let Track {
@@ -707,17 +711,17 @@ fn a_read_left_at_the_closing_is_answered() -> Outcome {
 #[test]
 fn a_deposit_is_refused_in_another_generation() -> Outcome {
     let registry = registry()?;
-    let first = Track::open(&registry, MAIN)?;
+    let first = Track::open(&registry, MAIN_TRACK)?;
     let past = first.commands.generation();
     registry.close_track_for_good(first.commands, None);
-    let _second = Track::open(&registry, MAIN)?;
+    let _second = Track::open(&registry, MAIN_TRACK)?;
     let inbound = registry
         .tracks
-        .get(usize::from(MAIN.to_raw()))
+        .get(usize::from(MAIN_TRACK.to_raw()))
         .ok_or("the place of the main track")?;
     let before = inbound.inbound.len();
     assert!(matches!(
-        registry.deposit(inbound, MAIN, past, filler()),
+        registry.deposit(inbound, MAIN_TRACK, past, filler()),
         Err(crate::boundary::Deposit::Gone(_))
     ));
     assert_eq!(inbound.inbound.len(), before, "never pushed");
@@ -730,17 +734,17 @@ fn a_deposit_is_refused_in_another_generation() -> Outcome {
 #[test]
 fn a_call_of_a_past_generation_is_never_played() -> Outcome {
     let registry = registry()?;
-    let first = Track::open(&registry, MAIN)?;
+    let first = Track::open(&registry, MAIN_TRACK)?;
     let past = first.commands.generation();
     registry.close_track_for_good(first.commands, None);
-    let mut second = Track::open(&registry, MAIN)?;
+    let mut second = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     let ticket = registry.call(
         &mut source,
-        CallRequest::json("demo.set", "{\"value\":5}").on(MAIN),
+        CallRequest::json("demo.set", "{\"value\":5}").on(MAIN_TRACK),
     );
     assert!(matches!(ticket, CallTicket::Queued(_)));
-    let inbound = registry.track(MAIN).ok_or("the main track")?;
+    let inbound = registry.track(MAIN_TRACK).ok_or("the main track")?;
     let mut call = inbound.inbound.pop().ok_or("the call in the queue")?;
     call.generation = past;
     assert!(inbound.inbound.push(call).is_ok());
@@ -767,7 +771,7 @@ fn a_call_of_a_past_generation_is_never_played() -> Outcome {
 #[test]
 fn a_late_closing_never_closes_the_table_born_at_its_place() -> Outcome {
     let registry = registry()?;
-    let track = Track::open(&registry, MAIN)?;
+    let track = Track::open(&registry, MAIN_TRACK)?;
     let limits = track.limits;
     let mut generation = track.commands.generation();
     drop(track);
@@ -777,11 +781,11 @@ fn a_late_closing_never_closes_the_table_born_at_its_place() -> Outcome {
         std::thread::scope(|scope| {
             let late = scope.spawn(|| {
                 gate.wait();
-                registry.close_track_of(MAIN, read)
+                registry.close_track_of(MAIN_TRACK, read)
             });
             gate.wait();
-            let _refused = registry.close_track(MAIN);
-            let reopened = registry.open_track(MAIN, &limits);
+            let _refused = registry.close_track(MAIN_TRACK);
+            let reopened = registry.open_track(MAIN_TRACK, &limits);
             let _late = late.join();
             match reopened {
                 Ok(commands) => generation = commands.generation(),
@@ -789,7 +793,7 @@ fn a_late_closing_never_closes_the_table_born_at_its_place() -> Outcome {
             }
         });
         assert!(
-            registry.track(MAIN).is_some(),
+            registry.track(MAIN_TRACK).is_some(),
             "the table born in generation {generation} stays open"
         );
     }
@@ -805,17 +809,17 @@ fn a_late_closing_never_closes_the_table_born_at_its_place() -> Outcome {
 #[test]
 fn the_leavings_of_a_track_removed_never_answer_a_call_of_the_track_born() -> Outcome {
     let registry = registry()?;
-    let track = Track::open(&registry, MAIN)?;
+    let track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = interface();
     for _ in 0..3 {
         let left = registry.call(
             &mut source,
-            CallRequest::json("demo.set", "{\"value\":0}").on(MAIN),
+            CallRequest::json("demo.set", "{\"value\":0}").on(MAIN_TRACK),
         );
         assert!(matches!(left, CallTicket::Queued(_)));
     }
     // The calls refused at the removal, the queue left to its leavings.
-    assert!(registry.close_track_of(MAIN, track.commands.generation()));
+    assert!(registry.close_track_of(MAIN_TRACK, track.commands.generation()));
     let leavings = track.commands;
     let reached = std::sync::Arc::new(std::sync::Barrier::new(2));
     let go = std::sync::Arc::new(std::sync::Barrier::new(2));
@@ -832,10 +836,10 @@ fn the_leavings_of_a_track_removed_never_answer_a_call_of_the_track_born() -> Ou
             shared.close_track_for_good(leavings, None);
         });
         reached.wait();
-        let born = Track::open(&registry, MAIN);
+        let born = Track::open(&registry, MAIN_TRACK);
         let sent = registry.call(
             &mut source,
-            CallRequest::json("demo.set", "{\"value\":7}").on(MAIN),
+            CallRequest::json("demo.set", "{\"value\":7}").on(MAIN_TRACK),
         );
         go.wait();
         let _late = late.join();
@@ -870,7 +874,7 @@ fn a_deposit_against_a_closing_for_good_is_answered_once() -> Outcome {
     let mut source = interface();
     let gate = std::sync::Barrier::new(2);
     for round in 0..10_000_u32 {
-        let track = Track::open(&registry, MAIN)?;
+        let track = Track::open(&registry, MAIN_TRACK)?;
         let commands = track.commands;
         let sent = std::thread::scope(|scope| {
             let closing = scope.spawn(|| {
@@ -880,7 +884,7 @@ fn a_deposit_against_a_closing_for_good_is_answered_once() -> Outcome {
             gate.wait();
             let sent = registry.call(
                 &mut source,
-                CallRequest::json("demo.set", "{\"value\":1}").on(MAIN),
+                CallRequest::json("demo.set", "{\"value\":1}").on(MAIN_TRACK),
             );
             let _closing = closing.join();
             sent
@@ -917,7 +921,7 @@ fn a_deposit_against_a_closing_for_good_is_answered_once() -> Outcome {
 #[test]
 fn a_deposit_pushed_after_the_emptying_answers_what_it_left() -> Outcome {
     let registry = registry()?;
-    let track = Track::open(&registry, MAIN)?;
+    let track = Track::open(&registry, MAIN_TRACK)?;
     let commands = track.commands;
     let admitted = std::sync::Arc::new(std::sync::Barrier::new(2));
     let go = std::sync::Arc::new(std::sync::Barrier::new(2));
@@ -934,7 +938,7 @@ fn a_deposit_pushed_after_the_emptying_answers_what_it_left() -> Outcome {
             });
             shared.call(
                 &mut interface(),
-                CallRequest::json("demo.set", "{\"value\":1}").on(MAIN),
+                CallRequest::json("demo.set", "{\"value\":1}").on(MAIN_TRACK),
             )
         });
         admitted.wait();

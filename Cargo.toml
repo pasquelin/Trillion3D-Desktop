@@ -164,7 +164,9 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 atomic_refcell = "0.1.14"
 # Also the key of docs/design/frame.md, §10. Each crate inherits it under its own target
 # table: Linux for `t3dd_tasks`, Linux and Android for `t3dd_frame`, and Linux and Android
-# for `t3dd_topology`, which adds the `process` feature (docs/design/ordonnanceur.md, amendment 3).
+# for `t3dd_topology`, which adds the `process` feature (docs/design/ordonnanceur.md, amendment 3),
+# and Unix for `xtask`, which adds it too: the wait for the end of a timed build that leaves it to
+# be taken back, and the signals of its stop (docs/design/workspace.md, amendment 43).
 # `time` (no dependency of its own): the monotonic clock of the system, which the futex wait of
 # the conductor takes its absolute deadline on (docs/design/frame.md, amendment 8, point 11).
 rustix = { version = "1.1.6", default-features = false, features = ["thread", "std", "time"] }
@@ -399,6 +401,23 @@ panic = "unwind"
 [profile.bridge-alloc]
 inherits = "dev"
 debug-assertions = false
+
+# test-optimized: the tests in an optimised build (`cargo test --profile test-optimized`),
+# checked to build by the step `test-optimized` of tools/check.sh. The code of `release`, with
+# the debug assertions and the overflow checks of `dev`: the aids of the tests sit behind the
+# debug assertions (docs/regles/07-conventions-rust.md, the test aids shared between crates), so
+# `--release` cannot build the tests that take them (core.md amendment 69 point 9 (a)). No
+# link-time optimisation and the codegen units of Cargo's default: a check of tests, not a
+# shipped program, built in a fraction of the time. `panic = "unwind"` as the test harness needs
+# it, the programs a test runs included; the symbols kept, so a failure names its functions.
+[profile.test-optimized]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true
+lto = false
+codegen-units = 16
+panic = "unwind"
+strip = false
 
 # web-release: the web export (DEC-211, DEC-215, docs/design/workspace.md §15.18).
 # WebAssembly does not unwind by default: a panic stops the page or the game module, and

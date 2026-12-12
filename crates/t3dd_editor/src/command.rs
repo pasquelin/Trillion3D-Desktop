@@ -2905,6 +2905,51 @@ pub mod commands {
         nothing(args)
     }
 
+    /// Put the name of a setting on the clipboard of the system.
+    ///
+    /// Its technical name, as a terminal types it (docs/design/editeur-reglages.md §3.5): what
+    /// « Copy the name » of the menu of a line of the window of settings plays.
+    ///
+    /// Refused for a name no setting has, of the host or of the example lines of the window.
+    #[command(name = "editor.setting.copy_name", effect = control, errors = codes::SETTING,
+              example(args = r#"{"name": "general.autosave"}"#))]
+    pub(crate) fn setting_copy_name(
+        args: &SettingNameArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        setting_named(session, &args.name)?;
+        // Put on the clipboard by the editor once the command is played, off the images.
+        session.editor.copied = Some(args.name.clone());
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn setting_copy_name_plan(
+        args: &SettingNameArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        if let Some(session) = observed(ctx) {
+            setting_named(session, &args.name)?;
+        }
+        Ok(plan_of(format!(
+            "the name {} goes on the clipboard",
+            args.name
+        )))
+    }
+
+    /// Refuses `name` when no setting has it, of the host or of the example lines of the window.
+    fn setting_named(session: &Session, name: &str) -> Result<(), CommandError> {
+        let known = session.settings.key(name).is_some()
+            || crate::sample_data::Samples::rank(name).is_some();
+        if known {
+            return Ok(());
+        }
+        Err(refuse(
+            &codes::SETTING_UNKNOWN,
+            t3dd_base::message!("no setting, of the host or of example, has this name"),
+        ))
+    }
+
     /// Give a place of the shortcut of an action a combination of keys, or empty it.
     ///
     /// The action by its name (that of its command, and `:` and a variant where two play the
@@ -6049,6 +6094,27 @@ mod tests {
             panic!("{name} answers its dry run");
         };
         envelope.error_code()
+    }
+
+    /// The name of a setting no line has is refused by the plan of a dry run as by the call; a
+    /// name a line has is planned. Fault caught: a dry run that foresees a copy the call refuses.
+    #[test]
+    fn copying_the_name_of_a_setting_refuses_in_its_plan_what_its_call_refuses() {
+        let (mut host, mut session) = opened();
+        let name = "editor.setting.copy_name";
+        assert_eq!(
+            codes_planned_and_applied(
+                (&mut host, &mut session),
+                name,
+                r#"{"name": "no.such.setting"}"#
+            ),
+            [Some(codes::SETTING_UNKNOWN); 2],
+        );
+        let known = r#"{"name": "general.autosave"}"#;
+        assert_eq!(
+            codes_planned_and_applied((&mut host, &mut session), name, known),
+            [None; 2]
+        );
     }
 
     /// A handle between two zones sets its size by its command (`editor.layout.size.set`): a

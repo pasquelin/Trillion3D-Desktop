@@ -25,6 +25,12 @@ pub(crate) fn give() -> bool {
     })
 }
 
+/// Puts `text` on the clipboard of the system as a plain text: the technical name of a setting
+/// its command copies (`editor.setting.copy_name`), at a gesture, never while an image is drawn.
+pub(crate) fn put(text: &str) {
+    put_on(&NSPasteboard::generalPasteboard(), text);
+}
+
 /// Puts `text` on `board` as a plain text, in place of what it held.
 fn put_on(board: &NSPasteboard, text: &str) {
     board.clearContents();

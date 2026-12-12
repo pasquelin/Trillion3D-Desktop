@@ -5,9 +5,10 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT};
 
 use super::common::{
-    DIRECTORY, Heard, Log, Outcome, Step, Witness, board_registry, closed, commands, head_of,
+    DIRECTORY, Heard, Log, Step, Witness, board_registry, closed, commands, head_of,
     hold_job_places, prepare_on, present, scheduler, scheduler_refusing_preparations,
     scheduler_with_low_service, scheduler_with_one_blocking_place, until, values, witness,
 };
@@ -134,10 +135,6 @@ static P_HELPED: PresentModule = present("helped", &[], &HELPED);
 /// preparation of the tests takes on a loaded machine.
 const HELP_BUDGET: NanoDuration = NanoDuration(1_000_000_000);
 
-/// Fixed (test): the longest the launch may take, far above what one preparation takes on a
-/// loaded machine; past it, the launch is held and the test fails.
-const LAUNCH_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
-
 /// The launch waits cooperatively (`core.md` §3.7): the one worker of service held on the one
 /// place of the blocking tasks — as the system holds one at `idle` off the cores under a load
 /// of other programs —, the thread that launches plays the preparation itself by its help,
@@ -183,7 +180,7 @@ fn a_launch_plays_its_preparations_while_the_service_is_held() -> Outcome {
         });
         // Ended while the worker is held, or past the bound: the worker let go either way, so
         // that a launch held ends and the scope joins.
-        let in_time = launched.recv_timeout(LAUNCH_BOUND).is_ok();
+        let in_time = launched.recv_timeout(TEST_WAIT_LIMIT).is_ok();
         drop(held);
         (in_time, runner.join())
     });

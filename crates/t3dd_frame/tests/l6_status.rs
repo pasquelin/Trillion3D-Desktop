@@ -15,6 +15,7 @@ mod rest;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
@@ -39,8 +40,8 @@ use t3dd_settings::test_support::name_key;
 
 use l2_common::facts::test_rules;
 use l2_common::{
-    INNER_LIMIT, ImageProbe, MS, Probe, Rig, STEP_120, TestStage, config, idle_service,
-    image_graph, spec, wakes, within, within_alone,
+    ImageProbe, MS, Probe, Rig, STEP_120, TestStage, config, idle_service, image_graph, spec,
+    wakes, within, within_alone,
 };
 use rest::{Relay, WaitsSeen, seen_rig};
 
@@ -866,7 +867,7 @@ fn says_the_counts_of_the_rest() {
         stop: rig.conductor.stop_handle(),
     };
     images.hold.store(true, Ordering::Release);
-    rig.run_until(INNER_LIMIT / 2, move || {
+    rig.run_until(TEST_WAIT_LIMIT / 2, move || {
         let (drawn, seen) = (&let_go.images, &let_go.waits);
         match said.load(Ordering::Acquire) {
             // At rest, and held there until the request is raised, whatever else wakes the
