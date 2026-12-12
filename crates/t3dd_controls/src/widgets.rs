@@ -177,7 +177,7 @@ pub use empty::EmptyState;
 pub use field::{FieldFace, FieldKind, TextField};
 pub use file_name::FileNameField;
 pub use folders::{FolderColumns, FolderTree};
-pub use form::{Form, FormField, FormKind, FormValue};
+pub use form::{Form, FormField, FormIntent, FormKind, FormValue};
 pub use found::holds;
 pub use log_bar::{FACETS, Facet, LogBar, LogIntent, LogWords, bit};
 pub use marks::{
@@ -199,7 +199,7 @@ pub use property::{
 pub use rail_drag::RailDrag;
 pub use rename::{NameEdit, NameIntent};
 pub use sash::{Sash, SashAxis, SashSpec};
-pub use scroll::{ScrollBar, ScrollShown};
+pub use scroll::{ScrollBar, ScrollShown, bounded as scroll_bounded, most as scroll_most};
 pub use section::{FoldShown, SectionHead, SectionSpec};
 pub use select::Select;
 pub use setting::SettingLine;

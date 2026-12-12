@@ -1,7 +1,7 @@
 //! The sample data of the window of settings, in one place: the lines whose setting the engine
 //! does not declare yet (the language, the appearance, the quality, the sound…), with their
 //! values of example; the accounts of the keys of services; the devices. A panel never writes a
-//! value of example itself: it reads this table, and the commands `preview.sample.*` change the
+//! value of example itself: it reads this table, and the commands `editor.sample.*` change the
 //! values here as they change the engine's settings in its registry.
 
 use crate::labels::{Label, Language};
@@ -424,7 +424,7 @@ pub(crate) const PROJECT_NAME: &str = "sample-project";
 /// Fixed (structure): data of example: the count of the modules of example.
 pub(crate) const MODULE_COUNT: usize = 6;
 
-/// Fixed (structure): data of example: the modules of example (the engine does not list its modules to the preview yet).
+/// Fixed (structure): data of example: the modules of example (the engine does not list its modules to the editor yet).
 pub(crate) static MODULES: [SampleModule; MODULE_COUNT] = [
     SampleModule {
         name: Label::ModuleAnimation,
@@ -464,7 +464,7 @@ pub(crate) static MODULES: [SampleModule; MODULE_COUNT] = [
     },
 ];
 
-/// Fixed (structure): data of example: a program or a set of glyphs the preview ships, as the window of the licences lists it: its
+/// Fixed (structure): data of example: a program or a set of glyphs the editor ships, as the window of the licences lists it: its
 /// name, its version, its licence (the libraries at the version its lock file pins, the icons at
 /// the version their outlines were copied from).
 pub(crate) static LICENCES: &[[&str; 3]] = &[

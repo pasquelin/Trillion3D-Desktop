@@ -7,7 +7,7 @@
 //!
 //! A line sets a setting of the engine where the engine declares one (`engine_settings.rs`: read
 //! from the host of the engine, written by its commands `setting.*`), else a line of example
-//! (`sample_data.rs`, written by `preview.sample.set` and `preview.sample.clear`). Every control is a component of
+//! (`sample_data.rs`, written by `editor.sample.set` and `editor.sample.clear`). Every control is a component of
 //! `widgets`: the frame of the window, the search, the list of pages, the head of a section, the
 //! line of a setting, the switch, the list, the number, the slider, the field of text, the field of
 //! a color, the button, the bar of scrolling, the empty state, the keys.
@@ -95,7 +95,7 @@ const TEXT_MEMORY: &str = "text_memory";
 
 /// Fixed (structure): the choices of a setting the engine does not have yet, each written with
 /// its reason on the line (the capability blocked and said, DEC-142) and listed by
-/// `preview.unbuilt.list`: the setting, the choice, the words that say it.
+/// `editor.unbuilt.list`: the setting, the choice, the words that say it.
 pub(crate) const BLOCKED_CHOICES: [(&str, &str, Label); 1] =
     [("editor.tooltip.host", "system", Label::SystemBubblesNotYet)];
 
@@ -171,7 +171,7 @@ enum Control {
     /// A value shown that the window does not set (a list, an optional value): its words.
     Readout(String),
     /// The capture of a shortcut and what it shows: a combination pressed goes to the shortcuts
-    /// of the session by `preview.shortcut.set` ([`ConfigIntent::Shortcuts`]).
+    /// of the session by `editor.shortcut.set` ([`ConfigIntent::Shortcuts`]).
     Capture(Box<Shortcut>),
     /// Nothing at the end of the line.
     None,
@@ -386,7 +386,7 @@ pub(crate) enum ConfigIntent {
     /// Ask this question in a dialog, a window of the system over this one; its answer comes
     /// back by [`Config::answer`].
     Ask(DialogWords<'static>),
-    /// Play these calls of `preview.shortcut.set`: a place of the shortcut of an action given a
+    /// Play these calls of `editor.shortcut.set`: a place of the shortcut of an action given a
     /// combination, emptied, or given back its keys by default.
     Shortcuts(Vec<(Action, usize, Held)>),
 }
@@ -466,6 +466,9 @@ pub(crate) struct Config {
     /// capture starts or ends ([`Config::capture_event`]), read for nothing at each pass of the
     /// loop ([`Config::capture_waits`]).
     waiting_row: Option<usize>,
+    /// The key of the boost of a flight (`editor.navigation.boost_key`): a way of the flight is
+    /// never given it ([`command::may_hold`]).
+    boost: crate::settings::BoostKey,
     /// The swatch of a colour was clicked since the host last looked: its picker opens, or its
     /// window comes to the front.
     colour_clicked: bool,
@@ -604,6 +607,7 @@ impl Config {
             }
         }
         let mut config = Self {
+            boost: session.settings.followed().navigation.now().boost_key,
             room: bounds,
             language,
             search: TextField::new(FieldKind::WindowSearch, "", SEARCH_BYTES),
@@ -1099,6 +1103,7 @@ impl Config {
     /// Reads the value of every line from `session`, but those changed and waiting, and the one
     /// being edited, which is read once its edit ends ([`Config::read_skipped`]).
     pub(crate) fn sync(&mut self, session: &Session) {
+        self.boost = session.settings.followed().navigation.now().boost_key;
         let shortcuts_moved = self.synced.2 != session.shortcuts.version();
         self.synced = Self::versions(session);
         self.skipped = None;
@@ -1619,6 +1624,17 @@ impl Config {
         self.waiting_row.is_some()
     }
 
+    /// Whether the capture that waits is a way of the flight's: it takes the place of the key
+    /// pressed on the keyboard, not the sign it types (amendment 16, point 5).
+    pub(crate) fn capture_takes_places(&self) -> bool {
+        self.waiting_row
+            .and_then(|index| self.rows.get(index))
+            .is_some_and(|row| {
+                matches!(&row.control, Control::Capture(shortcut)
+                    if shortcut.context == KeyContext::Flight)
+            })
+    }
+
     /// Its window lost the keys to another window or application: a capture that waits ends, its
     /// place as it was (`docs/specs/editeur.md`, 18.4); a field edited keeps its edit, given back
     /// with the focus (18.15). Whether one waited: the window shows it ended.
@@ -1789,7 +1805,10 @@ impl Config {
             };
             let holder = crate::sysmenu::kept_by_bar(combination)
                 .map(Holder::Menu)
-                .or_else(|| (!command::may_hold(action, combination)).then_some(Holder::KeyAlone))
+                .or_else(|| {
+                    (!command::may_hold(action, combination, self.boost))
+                        .then_some(Holder::KeyAlone)
+                })
                 .or(line.map(Holder::Line))?;
             Some((slot, holder, combination))
         });
@@ -1900,7 +1919,7 @@ impl Config {
     }
 
     /// The places of the shortcuts that differ from what the session was told, told now: the
-    /// calls of `preview.shortcut.set` that give the session what the window shows. None when
+    /// calls of `editor.shortcut.set` that give the session what the window shows. None when
     /// none changed.
     fn shortcuts_told(&mut self) -> ConfigIntent {
         if !std::mem::take(&mut self.untold) {
@@ -2875,6 +2894,53 @@ impl Config {
         None
     }
 
+    /// Opens the page of the line named `name`, scrolls it until the line is shown whole, and
+    /// gives its control the focus: what `editor.settings.open` asks with `name` (EX-25), which
+    /// opens nothing over it. Whether there is such a line, shown whole.
+    pub(crate) fn go_to(
+        &mut self,
+        name: &str,
+        (text, look): (&Text, &Look),
+        session: &Session,
+    ) -> bool {
+        let Some(index) = self.rows.iter().position(|row| row.name == name) else {
+            return false;
+        };
+        if self.reveal(index, (text, look), session).is_none() {
+            return false;
+        }
+        if self.focus != Some(Focus::Row(index)) {
+            self.lose_focus(text, look);
+            self.focus = Some(Focus::Row(index));
+        }
+        true
+    }
+
+    /// Writes `words` in the search, as `editor.settings.open` asks with `search`: the lines
+    /// found shown from their top.
+    pub(crate) fn search_for(&mut self, words: &str, (text, look): (&Text, &Look)) {
+        if self.search.text() == words {
+            return;
+        }
+        self.search.set(words);
+        self.offset = 0.0;
+        self.show(text, look);
+    }
+
+    /// The words of the search.
+    pub(crate) fn searched(&self) -> &str {
+        self.search.text()
+    }
+
+    /// The name of the line whose control has the focus, if one has it.
+    #[cfg(test)]
+    pub(crate) fn focused_line(&self) -> Option<&str> {
+        match self.focus {
+            Some(Focus::Row(index)) => self.rows.get(index).map(|row| &*row.name),
+            _ => None,
+        }
+    }
+
     /// The page of the line named `name`, if one has it.
     #[cfg(test)]
     pub(crate) fn page_of(&self, name: &str) -> Option<PageId> {
@@ -3365,6 +3431,14 @@ pub(crate) fn page_named(name: &str) -> Option<PageId> {
         .map(|decl| decl.id)
 }
 
+/// The name of the page `page`, as `page_named` reads it back.
+pub(crate) fn page_name(page: PageId) -> &'static str {
+    PAGES
+        .iter()
+        .find(|decl| decl.id == page)
+        .map_or("", |decl| decl.name)
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -3456,6 +3530,47 @@ mod tests {
         assert!(!config.scroll.lingers(), "the bar hidden all the same");
     }
 
+    /// The window opened by the name of a line (`editor.settings.open {name}`), as a command
+    /// opens it, never shown: on the page of the line, scrolled so that the line is shown whole,
+    /// the focus on its control, nothing opened over it; a name no line has goes nowhere.
+    #[test]
+    fn open_by_name_scrolls_to_the_line_and_focuses_it() {
+        let (_, session, _on) = opened();
+        let text = crate::test_kit::text(1.0);
+        let look = crate::test_kit::look(1.0);
+        let setup = (&text, &look);
+        let mut config = Config::open(
+            &session,
+            (Language::French, &look, &text),
+            Rect::new(0, 0, 1520, 600),
+            None,
+        );
+        // A line of example out of view while its page shows from its top.
+        let Some(index) = (0..config.rows.len()).rev().find(|index| {
+            let (page, name) = (config.rows[*index].page, config.rows[*index].name.clone());
+            config.show_page(page, setup);
+            config.place(&look);
+            crate::sample_data::Samples::rank(&name).is_some()
+                && config.control_of(*index, &text, &look).is_none()
+                && config.reveal(*index, setup, &session).is_some()
+        }) else {
+            panic!("a line out of view from the top of its page");
+        };
+        let name = config.rows[index].name.clone();
+        let page = config.rows[index].page;
+        config.show_page(PageId::General, setup);
+        assert!(config.go_to(&name, setup, &session), "{name} found");
+        assert_eq!(config.page_id(), Some(page), "on its page");
+        assert!(config.offset > 0.0, "scrolled down to it");
+        assert!(
+            config.control_of(index, &text, &look).is_some(),
+            "shown whole"
+        );
+        assert_eq!(config.focused_line(), Some(&*name), "the focus on it");
+        assert!(config.open_popup().is_none(), "nothing opened over it");
+        assert!(!config.go_to("no.line", setup, &session));
+    }
+
     /// The registry of commands and the session of a world of 120 entities.
     fn opened() -> (Host, Session, crate::test_kit::OnHost) {
         let (turn, host, session, link) = crate::test_kit::opened_on_host(0);
@@ -3488,9 +3603,9 @@ mod tests {
                 samples += 1;
                 let answer = match value {
                     Some(value) => {
-                        host.call("preview.sample.set", Box::new(SettingArgs { name, value }))
+                        host.call("editor.sample.set", Box::new(SettingArgs { name, value }))
                     }
-                    None => host.call("preview.sample.clear", Box::new(SettingNameArgs { name })),
+                    None => host.call("editor.sample.clear", Box::new(SettingNameArgs { name })),
                 };
                 assert!(answer.is_none(), "refused at once: {answer:?}");
                 continue;
@@ -4458,7 +4573,7 @@ mod tests {
 
     /// A setting the editor does not read (the GPU, the input, the link, MCP: inscribed for their
     /// declarations alone) is greyed and says why, its button that puts the default back kept; the
-    /// settings the editor reads (the text of the controls, the preview's) are not.
+    /// settings the editor reads (the text of the controls, the editor's) are not.
     #[test]
     fn a_setting_the_editor_does_not_read_is_greyed_and_says_why() {
         let (_host, session, _on) = opened();
@@ -4723,11 +4838,11 @@ mod tests {
         assert_eq!(config.capture_seen(Action::Undo), before);
     }
 
-    /// A way of the flight takes a key alone: Option and ↑ captured for it is not taken, its
-    /// warning says so with no button to replace it, and nothing is told to the session; I alone
-    /// is taken.
+    /// A way of the flight never takes the key of the boost (Shift by default): Shift and ↑
+    /// captured for it is not taken, its warning says so with no button to replace it, and nothing
+    /// is told to the session; Option and I is taken (amendment 16, point 5).
     #[test]
-    fn a_way_of_the_flight_captures_a_key_alone_and_warns_of_keys_held_with_it() {
+    fn a_way_of_the_flight_captures_no_key_held_with_the_boost_and_warns_of_it() {
         let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
@@ -4741,8 +4856,12 @@ mod tests {
         };
         let before = config.capture_seen(way);
         assert!(config.press_shortcut((way, 0), setup, &session));
-        let option_up = Event::Key(Key::Up, Mods::NONE.with_alt(true));
-        let told = config.event(option_up, setup, &session);
+        assert!(
+            config.capture_takes_places(),
+            "it takes the place of the key"
+        );
+        let shift_up = Event::Key(Key::Up, Mods::NONE.with_shift(true));
+        let told = config.event(shift_up, setup, &session);
         assert_eq!(told, ConfigIntent::None, "nothing told to the session");
         let words = config
             .conflict
@@ -4756,8 +4875,9 @@ mod tests {
         let _ = config.event(Event::Key(Key::Escape, Mods::default()), setup, &session);
         assert_eq!(config.capture_seen(way), before);
         assert!(config.press_shortcut((way, 0), setup, &session));
-        let _ = config.event(Event::Key(Key::Letter('i'), Mods::NONE), setup, &session);
-        assert!(config.conflict.is_none(), "I alone is taken");
+        let option_i = Event::Key(Key::Letter('i'), Mods::NONE.with_alt(true));
+        let _ = config.event(option_i, setup, &session);
+        assert!(config.conflict.is_none(), "Option and I is taken");
         assert_ne!(config.capture_seen(way), before);
     }
 
@@ -5599,7 +5719,7 @@ mod tests {
         }
         // A value refused is read again too: the line shows the one kept.
         let answer = host.call(
-            "preview.sample.set",
+            "editor.sample.set",
             Box::new(SettingArgs {
                 name: "debug.stats".to_owned(),
                 value: "maybe".to_owned(),
@@ -6019,7 +6139,7 @@ mod tests {
     }
 
     /// The bubbles of the system, which the engine has not yet, are said on the choice of
-    /// `editor.tooltip.host`, and listed with the reduced motion by `preview.unbuilt.list` (M5).
+    /// `editor.tooltip.host`, and listed with the reduced motion by `editor.unbuilt.list` (M5).
     #[test]
     fn the_bubbles_of_the_system_are_said_not_yet_on_their_choice_and_listed() {
         let (mut host, mut session, _on) = opened();
@@ -6046,14 +6166,14 @@ mod tests {
         }
     }
 
-    /// The answer of `preview.unbuilt.list`, as a terminal reads it: called, then answered at the
+    /// The answer of `editor.unbuilt.list`, as a terminal reads it: called, then answered at the
     /// boundary.
     fn unbuilt_list(
         host: &mut crate::session::Host,
         session: &mut Session,
     ) -> crate::command::UnbuiltList {
         assert!(
-            host.call_json("preview.unbuilt.list", "{}").is_none(),
+            host.call_json("editor.unbuilt.list", "{}").is_none(),
             "at the boundary"
         );
         host.boundary(session);
@@ -6067,7 +6187,7 @@ mod tests {
     }
 
     /// Every line of a setting of the engine the window greys, because the editor does not apply
-    /// it yet or only the project sets it, is listed by `preview.unbuilt.list` with what its line
+    /// it yet or only the project sets it, is listed by `editor.unbuilt.list` with what its line
     /// says (§9, §14.1 E2): one the editor does not apply among them.
     #[test]
     fn the_list_of_what_is_not_built_gives_each_setting_greyed_and_why() {
