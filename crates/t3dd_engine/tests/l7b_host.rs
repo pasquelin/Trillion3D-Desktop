@@ -1948,6 +1948,10 @@ const ONE_LATE_MOST: std::time::Duration = std::time::Duration::from_millis(250)
 /// What the module that ticks noted: its services, from the moment the test asks.
 static TICKS: AtomicU32 = AtomicU32::new(0);
 
+/// The instant the last service of the module that ticks ended, in nanoseconds on its clock:
+/// written before `TICKS` counts the service.
+static TICK_SERVED_AT: AtomicU64 = AtomicU64::new(0);
+
 /// The most lateness of the services noted past the due each gave, in nanoseconds.
 static TICK_LATE_MOST: AtomicU64 = AtomicU64::new(0);
 
@@ -2004,9 +2008,11 @@ impl RunningModule for TickingRunning {
             TICK_LATE_MOST.fetch_max(late, Ordering::Relaxed);
             TICK_LATE_SUM.fetch_add(late, Ordering::Relaxed);
         }
-        TICKS.fetch_add(1, Ordering::Relaxed);
         let every = t3dd_base::NanoDuration::from_duration(TICK_EVERY);
-        self.due = Some(self.clock.now().saturating_add(every));
+        let served = self.clock.now();
+        self.due = Some(served.saturating_add(every));
+        TICK_SERVED_AT.store(served.0, Ordering::Relaxed);
+        TICKS.fetch_add(1, Ordering::Release);
     }
 
     fn service_due(&self) -> Option<t3dd_base::Nanos> {
@@ -2030,7 +2036,8 @@ static TICKING_LIST: [&PresentModule; 1] = [&TICKING];
 /// module that ticks served every `TICK_EVERY` after the end of its service, during a rest of
 /// `TICK_REST`: its services come between the counts the bounds name, late by `MEAN_LATE_MOST`
 /// at most in their mean and by `ONE_LATE_MOST` at most each, each costing the conductor at
-/// most two waits, and no lot of service for nothing. A clock of the wait whose origin differs
+/// most two waits, and no lot of service for nothing; the rest opens and closes on a service
+/// wholly counted (`counts_after_a_service`). A clock of the wait whose origin differs
 /// from the host's makes the loop spin (the waits, and the services too many when the origin
 /// is ahead), or each service late (the mean, and the services too few).
 #[test]
@@ -2051,13 +2058,12 @@ fn a_due_at_rest_is_served_on_time() {
         wait_until(lent, "the module is served", |_| {
             TICKS.load(Ordering::Relaxed) > 1
         })?;
-        let (opened, idle_before, _) = ran_counts(lent)?;
+        let ((opened, idle_before, _), ticks) = counts_after_a_service(lent)?;
         TICK_LATE_MOST.store(0, Ordering::Relaxed);
         TICK_LATE_SUM.store(0, Ordering::Relaxed);
-        let ticks = TICKS.load(Ordering::Relaxed);
         std::thread::sleep(TICK_REST);
-        let (closed, idle_after, asleep) = ran_counts(lent)?;
-        let services = u64::from(TICKS.load(Ordering::Relaxed) - ticks);
+        let ((closed, idle_after, asleep), last) = counts_after_a_service(lent)?;
+        let services = u64::from(last - ticks);
         Ok((
             services,
             closed - opened,
@@ -2088,6 +2094,46 @@ fn a_due_at_rest_is_served_on_time() {
     );
     assert!(waits <= 2 * services + 2, "too many waits: {said}");
     assert_eq!(idle, 0, "lots of service for nothing: {said}");
+}
+
+/// The counts of the loop of `registry` (as `loop_counts` reads them) and the services of the
+/// module that ticks, read together at a moment when the last of these services is wholly in
+/// the counts: no service between the two reads of `TICKS`, and the state of the loop published
+/// by a cycle that began after that service ended, with no lot out — the cycle at the return of
+/// its lot, or a later one. So each service the counts hold is counted with its waits, the
+/// sleep until its due and the sleep of its lot, both ended before that cycle; and the sleep in
+/// progress, toward the next due, is in neither. The conductor publishes its state at the end of
+/// its cycle, after it launched its lots: a service read before that publication would leave the
+/// sleep until its due in the window, and the service out of it — on a loaded machine, a wait
+/// too many for the bound (seen once in 792 runs of the test under load).
+fn counts_after_a_service(registry: &Registry) -> Result<((u64, u64, bool), u32), String> {
+    let mut patience = Patience::new();
+    loop {
+        let ticks = TICKS.load(Ordering::Acquire);
+        let served_at = TICK_SERVED_AT.load(Ordering::Relaxed);
+        let status = answer(registry, "frame.status", "{}")
+            .ok_or_else(|| String::from("frame.status answers"))?;
+        let conductor = &status["result"]["conductor"];
+        let count = |name: &str| count_of(&conductor[name]);
+        let whole = status["status"] == "done"
+            && count("now_ns").is_some_and(|now| now > served_at)
+            && count("in_flight") == Some(0)
+            && TICKS.load(Ordering::Acquire) == ticks;
+        let counts = (
+            count("wakes_at_deadline").zip(count("wakes_woken")),
+            count("service_lots_idle"),
+        );
+        if whole && let (Some((deadline, woken)), Some(idle)) = counts {
+            return Ok(((deadline + woken, idle, main_asleep(&status)), ticks));
+        }
+        if patience.spent(registry) {
+            return Err(format!(
+                "the loop never shows a service wholly: {status}, {}",
+                patience.said()
+            ));
+        }
+        std::thread::sleep(DRIVER_LOOK);
+    }
 }
 
 /// Reads `first`, then `second`, then `first` again: whether `second` falls between the two
