@@ -1957,9 +1957,14 @@ réglage, et tout composant de la crate en déclare ainsi.
   scène du web (`trillion3d-interface.md` §7.3, « jusqu'à quatre volets ») : `Single` ; `SideBySide` ;
   `Stacked` ; `Three` (un grand volet au début, deux l'un sur l'autre à la fin) ; `Four` (deux par deux).
   `PaneLayout::holding(n)` donne la disposition qui loge `n` volets (« l'onglet passe à la disposition
-  qui le loge » : 1, 2 côte à côte, 3, 4 ; aucune pour 0 ni au-delà de `MOST_PANES`). `lay` rend où sont
+  qui le loge » : 1, 2 côte à côte, 3, 4 ; aucune pour 0 ni au-delà de `MOST_PANES`). **`PaneLayout::ALL`**
+  donne les cinq dispositions dans l'ordre où une liste les offre, et **`PaneLayout::panes`** le nombre de
+  volets que chacune loge : leur appelant est la liste des dispositions de l'onglet Calibreur au temps 0
+  (A1.2 C, « l'onglet et ses dispositions », pas 7 du §14.2), qui offre chaque disposition et sait combien
+  de mires elle montre ; d'ici là, seuls les essais les lisent. `lay` rend où sont
   les volets, dans l'ordre de lecture (haut gauche, haut droite, bas gauche, bas droite ; pour trois, le
-  grand puis les deux de la fin), et les morceaux de gouttière ; **volets et gouttières pavent le
+  grand puis les deux de la fin ; `PanesLaid::panes`, que l'hôte lit au temps 0 pour dessiner chaque mire
+  dans son volet), et les morceaux de gouttière ; **volets et gouttières pavent le
   rectangle de l'onglet exactement, à toute taille**, une gouttière plus large que la place la prenant
   toute. Chaque frontière (entre colonnes, entre rangées) est gardée comme une part de sa place, si bien
   qu'un onglet redimensionné garde ses proportions ; une poignée (`Sash`) la tire, sans laisser un volet
@@ -2058,7 +2063,7 @@ recevant une image des mêmes côtés : prouvé par des essais.
   les bords nets dont une image d'essai est faite ; le triangle n'en fait aucune et garde la moyenne.
 
 **6. Les essais**, chacun vu rouge avec sa faute posée, puis vert (`cargo test -p t3dd_controls`,
-471 verts et 2 ignorés après le tour 1 de la reprise du lot) :
+472 verts et 2 ignorés après la conformité de la reprise du lot) :
 
 | Essai | Fichier | La faute qu'il voit (posée, vue rouge) |
 |---|---|---|
@@ -2080,6 +2085,7 @@ recevant une image des mêmes côtés : prouvé par des essais.
 | `an_image_prepared_is_only_copied_when_drawn` | `image_pane.rs` | `prepare` qui ne met rien à l'échelle |
 | `while_the_size_moves_the_image_is_copied_and_scaled_once_at_rest` | `image_pane.rs` | chaque taille d'un redimensionnement mise à l'échelle |
 | `a_copy_while_the_size_moves_takes_the_pixel_under_the_centre_of_each` | `image_pane.rs` | le pixel pris au coin au lieu du centre ; une ligne répétée recopiée à moitié ; la première ligne montrée par la découpe sautée ; une ligne de même largeur que l'image qui oublie les pixels coupés à gauche (huit tailles, dont trois de la largeur de l'image, sans découpe et coupées à gauche, à droite, en haut et en bas) |
+| `the_sharp_scaling_and_the_copy_take_the_same_pixel_at_every_size` | `image_pane.rs` | la mise à l'échelle nette qui prend le pixel sous le centre en flottants (4 667 désaccords sous 400 pixels, dont 2 montrés sur 49, pixel 24) ; toutes les paires de côtés jusqu'à 400, depuis le premier pixel et depuis le tiers |
 | `a_copy_while_the_size_moves_allocates_nothing` | `image_pane.rs` | une copie de l'image faite pendant le redimensionnement |
 | `a_row_copied_lands_within_the_clip_and_allocates_nothing` | `canvas.rs` | une ligne recopiée hors de la découpe |
 | `every_value_is_kept_in_places_joined_two_by_two` | `count_curve.rs` | une réunion qui ne double pas les valeurs d'une place (la place d'après une réunion ne garde qu'une valeur) |
@@ -2209,7 +2215,12 @@ pendant un redimensionnement** (relue au tour 1 de la reprise) :
   allocation), sans refaire le pas ;
 - **les lignes que cache la découpe ne sont pas calculées** : la boucle part de la première ligne
   montrée et s'arrête à la dernière (`Canvas::clip_rows`) ;
-- une place trop grande pour se compter (`checked_mul`) saute sa ligne.
+- une place trop grande pour se compter (`checked_mul`) saute sa ligne ;
+- **la règle du pixel sous le centre ne s'écrit qu'une fois** (conformité de la reprise) : `under_centre`
+  la calcule en entiers, et la mise à l'échelle nette (`TapTable::lay`) comme la copie (`Centres`, le pas
+  le long d'une ligne et d'une colonne) la prennent toutes deux ; elles donnent toujours le même pixel,
+  et l'image ne saute pas quand la copie laisse la place à la mise à l'échelle au repos. Chaque
+  conversion `as` du lot porte sa phrase d'invariant ; celles des essais, une phrase par module.
 
 Essais `a_copy_while_the_size_moves_takes_the_pixel_under_the_centre_of_each`,
 `a_copy_while_the_size_moves_allocates_nothing` et `a_row_copied_lands_within_the_clip_and_allocates_nothing`

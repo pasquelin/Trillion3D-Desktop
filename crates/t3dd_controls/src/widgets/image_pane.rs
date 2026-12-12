@@ -120,6 +120,8 @@ impl Tables {
             if alpha == u8::MAX {
                 linear
             } else {
+                // A light of sixteen bits times an alpha below its most, over that most: at most
+                // the light, within sixteen bits.
                 (u32::from(linear) * u32::from(alpha) / u32::from(u8::MAX)) as u16
             }
         };
@@ -127,6 +129,7 @@ impl Tables {
             light(red),
             light(green),
             light(blue),
+            // Eight bits times the factor that widens them to sixteen: at most `u16::MAX`.
             (u32::from(alpha) * EIGHT_TO_SIXTEEN) as u16,
         ]
     }
@@ -140,16 +143,90 @@ fn tables() -> &'static Tables {
         let mut to_linear = [0; CHANNEL_VALUES];
         for (value, linear) in (0u8..=u8::MAX).zip(to_linear.iter_mut()) {
             let light = TransferCurve::Srgb.decode(f32::from(value) / channel_most);
+            // A share in [0, 1] of `u16::MAX`, rounded: within sixteen bits.
             *linear = (light.clamp(0.0, 1.0) * most).round() as u16;
         }
+        // 2¹⁴ steps and less: exact in an f32, whose mantissa holds twenty-four bits.
         let last = (ENCODE_STEPS - 1) as f32;
         let mut to_srgb = [0; ENCODE_STEPS];
         for (step, value) in to_srgb.iter_mut().enumerate() {
+            // A step below 2¹⁴: exact in an f32.
             let encoded = TransferCurve::Srgb.encode(step as f32 / last);
+            // A share in [0, 1] of `u8::MAX`, rounded: within eight bits.
             *value = (encoded.clamp(0.0, 1.0) * channel_most).round() as u8;
         }
         Tables { to_linear, to_srgb }
     })
+}
+
+/// The pixel under the centre of the pixel `at` of a side of `to` pixels shown, from a side of
+/// `from` pixels: `⌊(2·at + 1)·from / (2·to)⌋`, and the rest of that division over its base,
+/// `2·to`. The one writing of the rule, for the scaling kept sharp ([`TapTable::lay`]) and the
+/// copy while the size moves ([`Centres`]): both always take the same pixel. None for a side of
+/// nothing, or a rest no usize holds.
+fn under_centre(at: usize, (from, to): (usize, usize)) -> Option<(usize, usize)> {
+    let wide = |count: usize| u128::try_from(count).ok();
+    let base = wide(to)?.checked_mul(u128::from(HALVES_U16))?;
+    if base == 0 {
+        return None;
+    }
+    // A usize and its double plus one, times a usize, hold in 128 bits.
+    let place = (wide(at)? * u128::from(HALVES_U16) + 1) * wide(from)?;
+    Some((
+        usize::try_from(place / base).ok()?,
+        usize::try_from(place % base).ok()?,
+    ))
+}
+
+/// The pixels under the centres of the pixels shown along a side, from a pixel shown on, each the
+/// one [`under_centre`] gives, with no division by pixel: from one pixel shown to the next, the
+/// place steps by `2·from` over the base `2·to`, its whole and its rest (an integer differential
+/// analyser). Endless: the caller takes as many as it shows.
+#[derive(Clone, Copy, Debug)]
+struct Centres {
+    /// The pixel under the centre of the pixel shown next.
+    pixel: usize,
+    /// The rest of its place over the base, below the base.
+    rest: usize,
+    /// The whole of a step, `from / to`.
+    whole: usize,
+    /// The rest of a step over the base, `2·(from mod to)`, below the base.
+    part: usize,
+    /// The base, `2·to`.
+    base: usize,
+}
+
+impl Centres {
+    /// The pixels under the centres from the pixel `first` shown of a side of `to` shown, from a
+    /// side of `from`; none for a side of nothing, or a base no usize holds.
+    fn from(first: usize, (from, to): (usize, usize)) -> Option<Self> {
+        let (pixel, rest) = under_centre(first, (from, to))?;
+        Some(Self {
+            pixel,
+            rest,
+            whole: from / to,
+            part: (from % to).checked_mul(TWICE_USIZE)?,
+            base: to.checked_mul(TWICE_USIZE)?,
+        })
+    }
+}
+
+impl Iterator for Centres {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        let pixel = self.pixel;
+        // `rest` and `part` are below the base: neither the sum nor the test overflows; a pixel
+        // and a step of the side lie below twice the side, which saturates rather than wraps.
+        if self.rest >= self.base - self.part {
+            self.rest -= self.base - self.part;
+            self.pixel = self.pixel.saturating_add(self.whole).saturating_add(1);
+        } else {
+            self.rest += self.part;
+            self.pixel = self.pixel.saturating_add(self.whole);
+        }
+        Some(pixel)
+    }
 }
 
 /// The pixels of the image a pixel shown takes, along one side: the first, and their weights.
@@ -187,15 +264,20 @@ impl TapTable {
         self.taps.clear();
         self.weights.clear();
         self.most = 1;
+        // Sides of an image and of a pane, counts far below 2⁵³: exact in an f64, as each pixel
+        // shown below.
         let step = source as f64 / target as f64;
         let last = source.saturating_sub(1);
         let nearest = (sharp && step <= 1.0) || source == target;
         for shown in 0..target {
+            // A pixel shown, a count far below 2⁵³: exact in an f64.
             let centre = (shown as f64 + HALF_WIDE) * step;
             if nearest {
                 self.taps.push(Taps {
-                    // The centre of a pixel shown, inside the image (positive, below its side).
-                    first: (centre.floor() as usize).min(last),
+                    // The pixel under the centre of the pixel shown, by the one writing of the
+                    // rule; below the side of the image, kept there in any case.
+                    first: under_centre(shown, (source, target))
+                        .map_or(last, |(pixel, _)| pixel.min(last)),
                     at: self.weights.len(),
                     count: 1,
                 });
@@ -210,6 +292,7 @@ impl TapTable {
             // a step on each side: within a usize; the end is kept within the image.
             let end = ((centre + reach).ceil() as usize).clamp(first + 1, source);
             let tent = |pixel: usize| {
+                // A pixel of the image, a count far below 2⁵³: exact in an f64.
                 let distance = ((pixel as f64 + HALF_WIDE - centre) / width).abs();
                 (TENT_REACH - distance).max(0.0)
             };
@@ -329,6 +412,8 @@ impl ImagePane {
     /// alpha, rows packed top to bottom), in place of the one before. Its bytes are copied into
     /// the pane's storage, which grows only for a larger image than any before.
     pub fn show(&mut self, (width, height): (u32, u32), rgba: &[u8]) -> Result<(), ImageRefused> {
+        // Thirty-two bits widened to a usize, at least as wide on every platform the engine
+        // builds for (`Canvas` counts its pixels the same way).
         let (width, height) = (width as usize, height as usize);
         if width == 0 || height == 0 {
             return Err(ImageRefused::Empty);
@@ -443,23 +528,9 @@ impl ImagePane {
         ) else {
             return;
         };
-        let (Some(base_w), Some(base_h), Some(step)) = (
-            to_w.checked_mul(TWICE_USIZE),
-            to_h.checked_mul(TWICE_USIZE),
-            from_w.checked_mul(TWICE_USIZE),
-        ) else {
-            return;
-        };
         if from_w == 0 || from_h == 0 || to_w == 0 || to_h == 0 {
             return;
         }
-        let (whole, part) = (step / base_w, step % base_w);
-        // The place of the centre of the pixel `at` of `to` shown, over a base of twice `to`.
-        let centre = |at: usize, from: usize| {
-            at.checked_mul(TWICE_USIZE)?
-                .checked_add(1)?
-                .checked_mul(from)
-        };
         // The rows the clip shows, and no other.
         let (top, bottom) = canvas.clip_rows();
         let first = usize::try_from(top.saturating_sub(shown.y)).unwrap_or(0);
@@ -469,11 +540,14 @@ impl ImagePane {
         let pixels = self.scaled.pixels();
         // The row of the image the row drawn last took, and where it was drawn.
         let mut drawn: Option<(usize, i64)> = None;
+        let Some(rows) = Centres::from(first, (from_h, to_h)) else {
+            return;
+        };
         // The first row computed lies at the top of the clip, or of the image shown if lower.
-        for (y, at_y) in (first..past).zip(shown.y.max(top)..) {
-            let Some(row) = centre(y, from_h).map(|place| place / base_h) else {
-                continue;
-            };
+        for (row, at_y) in rows
+            .take(past.saturating_sub(first))
+            .zip(shown.y.max(top)..)
+        {
             if let Some((_, above)) = drawn.filter(|(taken, _)| *taken == row) {
                 canvas.copy_row(above, at_y, shown.x, shown.w);
                 drawn = Some((row, at_y));
@@ -496,21 +570,12 @@ impl ImagePane {
                     line.copy_from_slice(kept);
                 }
             } else {
-                let Some(place) = centre(skipped, from_w) else {
+                let Some(columns) = Centres::from(skipped, (from_w, to_w)) else {
                     continue;
                 };
-                let (mut column, mut rest) = (place / base_w, place % base_w);
-                for pixel in line {
+                for (pixel, column) in line.iter_mut().zip(columns) {
                     if let Some(kept) = source.get(column) {
                         *pixel = *kept;
-                    }
-                    // `rest` and `part` are below the base: neither the sum nor the test overflows.
-                    if rest >= base_w - part {
-                        rest -= base_w - part;
-                        column += whole + 1;
-                    } else {
-                        rest += part;
-                        column += whole;
                     }
                 }
             }
@@ -556,6 +621,7 @@ impl ImagePane {
         // Every pixel is written below: the storage is not cleared first.
         self.scaled.resize_kept(shown_w, shown_h);
         let row_width = i64::from(shown_w);
+        // Thirty-two bits widened to a usize, as in `show`.
         let (shown_w, shown_h) = (shown_w as usize, shown_h as usize);
         let nearest_across = self.across.lay((width, shown_w), sharp);
         let nearest_down = self.down.lay((height, shown_h), sharp);
@@ -600,6 +666,7 @@ impl ImagePane {
         // Each row shown: the rows of the ring it takes added row by row, then written back in
         // sRGB over the ground.
         self.row_sum.resize(shown_w, [0; IMAGE_CHANNELS]);
+        // At most sixteen bits shifted down to fourteen: an index of the table, within a usize.
         let encode = |linear: u32| tables.to_srgb[(linear.min(most) >> ENCODE_SHIFT) as usize];
         for (y, taps) in (0..).zip(&self.down.taps) {
             // The rows of the image it takes, not yet scaled across, scaled into the ring.
@@ -654,6 +721,7 @@ impl ImagePane {
                         encode(plain(green)),
                         encode(plain(blue)),
                     );
+                    // An alpha of sixteen bits over the factor that widened it: within eight bits.
                     let coverage = ((alpha + EIGHT_TO_SIXTEEN / halves) / EIGHT_TO_SIXTEEN) as u8;
                     if coverage == u8::MAX {
                         color
@@ -673,6 +741,7 @@ fn fitted((width, height): (usize, usize), rect: Rect) -> Rect {
     if rect.w <= 0 || rect.h <= 0 || width == 0 || height == 0 {
         return Rect::new(rect.x, rect.y, 0, 0);
     }
+    // Sides of an image, usizes of at most sixty-four bits: within an i128.
     let (iw, ih) = (width as i128, height as i128);
     let (rw, rh) = (i128::from(rect.w), i128::from(rect.h));
     // The image is as wide as the pane when it is wider in proportion; as high otherwise. The
@@ -709,8 +778,11 @@ fn fill_around(canvas: &mut Canvas, rect: Rect, inner: Rect, ground: Pixel) {
 }
 
 #[cfg(test)]
+// Every `as` of these tests converts a small count, size, place or test value (pixels, places,
+// channels below a few thousands, shares of a thousand): within the type it goes to, and exact in
+// a float.
 mod tests {
-    use super::{IMAGE_CHANNELS, ImagePane, ImageRefused, fitted};
+    use super::{Centres, IMAGE_CHANNELS, ImagePane, ImageRefused, TapTable, fitted};
     use crate::canvas::{Pixel, rgb};
     use crate::icons::Icon;
     use crate::widgets::test_kit::{count_of, filled_canvas, look, text};
@@ -846,6 +918,38 @@ mod tests {
         });
         assert_eq!(counted.count_total, 0, "{counted:?}");
         assert_eq!(canvas.pixel(80, 45), Some(rgb(9, 99, 199)));
+    }
+
+    /// The scaling kept sharp and the copy while the size moves take the same pixel under each
+    /// centre, the one `⌊(2x + 1)·from / (2·to)⌋` gives, at every pair of sides up to 400 pixels
+    /// and from any pixel shown on: the image never jumps when the copy gives way to the scaling.
+    #[test]
+    fn the_sharp_scaling_and_the_copy_take_the_same_pixel_at_every_size() {
+        let most = 400usize;
+        let mut table = TapTable::default();
+        for from in 1..=most {
+            for to in 1..=most {
+                let under = |x: usize| (2 * x + 1) * from / (2 * to);
+                let Some(centres) = Centres::from(0, (from, to)) else {
+                    panic!("{from} on {to}: no centres");
+                };
+                for (x, pixel) in centres.take(to).enumerate() {
+                    assert_eq!(pixel, under(x), "{from} on {to}, pixel {x}");
+                }
+                let first = to / 3;
+                if let Some(centres) = Centres::from(first, (from, to)) {
+                    for (x, pixel) in (first..to).zip(centres) {
+                        assert_eq!(pixel, under(x), "{from} on {to} from {first}, pixel {x}");
+                    }
+                }
+                if from <= to {
+                    assert!(table.lay((from, to), true), "{from} on {to}: the nearest");
+                    for (x, taps) in table.taps.iter().enumerate() {
+                        assert_eq!(taps.first, under(x), "{from} shown on {to}, pixel {x}");
+                    }
+                }
+            }
+        }
     }
 
     /// The copy made while the size moves takes, for each pixel, the pixel of the image scaled

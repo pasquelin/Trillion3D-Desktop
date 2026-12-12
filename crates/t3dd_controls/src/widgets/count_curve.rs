@@ -197,6 +197,7 @@ impl CountCurve {
     /// The column of the place `at` (0: the first) in a box at `rect`: the places it can hold
     /// spread evenly from the start of the box to its end.
     fn column_of(&self, rect: Rect, at: usize) -> f64 {
+        // Counts of places (at most 65 536) and places in pixels, far below 2⁵³: exact in an f64.
         let last = (self.places.len() - 1) as f64;
         let across = (rect.w - 1).max(0) as f64;
         rect.x as f64 + across * at as f64 / last
@@ -225,6 +226,7 @@ impl CountCurve {
         let newest = self.taken().last()?.last;
         let x = self.column_of(rect, self.held - 1);
         let y = row_of(newest, (rect, line_in(look, rect)), self.range());
+        // A place within the box, in pixels: within an i64.
         Some((x.floor() as i64, y.round() as i64))
     }
 
@@ -257,6 +259,7 @@ impl CountCurve {
         let range = self.range();
         if range.0 < 0.0 {
             // Zero lies within the height: its line.
+            // A row of the box (`row_of` keeps it there), in pixels: within an i64.
             let zero = row_of(0.0, (rect, line), range).round() as i64;
             canvas.fill(rect.x, zero, rect.w, look.edge, look.border);
         }
@@ -301,6 +304,7 @@ fn line_in(look: &Look, rect: Rect) -> i64 {
 /// (its rows from the middle less half the line less one, rounded down, to the middle plus half
 /// the line, rounded down).
 fn row_of(value: f64, (rect, line): (Rect, i64), (low, high): (f64, f64)) -> f64 {
+    // Rows and heights in pixels, far below 2⁵³: exact in an f64.
     let room = (rect.h - line).max(0) as f64;
     let top = (rect.y + (line - 1).max(0) / HALVES) as f64;
     // Halved before their difference, which two finite values then never overflow.
@@ -316,6 +320,8 @@ fn row_of(value: f64, (rect, line): (Rect, i64), (low, high): (f64, f64)) -> f64
 /// Gives `column` each column of pixels the straight line from `from` to `to` crosses (their
 /// columns in order, `to` at or after `from`), with the rows it spans in that column.
 fn walk_segment(from: (f64, f64), to: (f64, f64), mut column: impl FnMut(i64, (f64, f64))) {
+    // Columns of the box (`column_of` keeps them there), in pixels: within an i64, and each
+    // column back in an f64 below, exact far below 2⁵³.
     let (first, last) = (from.0.floor() as i64, to.0.floor() as i64);
     let across = to.0 - from.0;
     let row_at = |x: f64| from.1 + (to.1 - from.1) * ((x - from.0) / across).clamp(0.0, 1.0);
@@ -359,8 +365,10 @@ impl Thick<'_> {
     /// Takes the column `column` of the curve, its rows thickened down by the line, then fills the
     /// column of pixels no column of the curve after it can reach any more.
     fn push(&mut self, canvas: &mut Canvas, look: &Look, column: Column) {
+        // Rows of the box (`row_of` keeps them there), in pixels: within an i64.
         let top = column.rows.0.round() as i64 - (self.line - 1) / HALVES;
         let bottom = column.rows.1.round() as i64 + self.line / HALVES;
+        // A remainder by the thickness, at least one: in [0, line), a place of the ring.
         let at = column.x.rem_euclid(self.line) as usize;
         self.spans[at] = (top, bottom);
         self.first.get_or_insert(column.x);
@@ -393,6 +401,7 @@ impl Thick<'_> {
         let highest = reached.min(self.last);
         let lowest = (reached - self.line + 1).max(first);
         let rows = (lowest..=highest)
+            // A remainder by the thickness, at least one: in [0, line), a place of the ring.
             .map(|x| self.spans[x.rem_euclid(self.line) as usize])
             .reduce(|(top, bottom), (up, down)| (top.min(up), bottom.max(down)));
         if let Some((top, bottom)) = rows {
@@ -402,6 +411,9 @@ impl Thick<'_> {
 }
 
 #[cfg(test)]
+// Every `as` of these tests converts a small count, size, place or test value (pixels, places,
+// channels below a few thousands, shares of a thousand): within the type it goes to, and exact in
+// a float.
 mod tests {
     use super::CountCurve;
     use crate::canvas::{Canvas, rgb};

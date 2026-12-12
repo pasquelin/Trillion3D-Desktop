@@ -355,6 +355,7 @@ impl PaneSplit {
     fn share_at(edge: SplitEdge, look: &Look, rect: Rect, boundary: f64) -> Option<f64> {
         let start = edge.along(rect).0;
         let room = Self::room(edge, look, rect);
+        // Places and rooms in pixels, far below 2⁵³: exact in an f64.
         (room > 0).then(|| ((boundary - start as f64) / room as f64).clamp(0.0, 1.0))
     }
 
@@ -374,6 +375,7 @@ impl PaneSplit {
                 _ => Rect::default(),
             };
             let spec = Self::spec(edge, look, rect);
+            // A place in pixels, far below 2⁵³: exact in an f64.
             let boundary = (edge.along(rect).0 + self.first(edge, look, rect)) as f64;
             let index = edge.index();
             let held_before = self.sashes[index].holds();
@@ -461,6 +463,9 @@ impl PaneSplit {
 }
 
 #[cfg(test)]
+// Every `as` of these tests converts a small count, size, place or test value (pixels, places,
+// channels below a few thousands, shares of a thousand): within the type it goes to, and exact in
+// a float.
 mod tests {
     use super::{MOST_PANES, PaneLayout, PaneSplit, SplitEdge, SplitIntent, cut};
     use crate::canvas::rgb;
