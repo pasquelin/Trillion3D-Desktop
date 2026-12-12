@@ -48,7 +48,7 @@ use t3dd_controls::widgets::{
     ColorField, ColorIntent, Cursor, DialogWords, EmptyState, Event, FieldKind, Intent, Key,
     KeyCapture, Look, Menu, MenuEntry, MenuItem, Mods, NavIntent, NavList, NavPage, NumberField,
     NumberSpec, ResetButton, ScrollBar, SectionHead, SectionSpec, Select, SettingLine, Slider,
-    SliderSpec, TextField, Toggle,
+    SliderField, SliderSpec, TextField, Toggle,
 };
 
 /// The name `--open` gives the capture of a shortcut given a combination another command holds.
@@ -167,10 +167,12 @@ enum Control {
     Toggle(Toggle, bool),
     Choice(Select, Vec<&'static str>, usize),
     Number(NumberField, NumberSpec),
-    /// A slider, its value and the words of its value. The readout of a setting of the engine is
-    /// as wide as its widest value, measured with the line ([`own_width`], amendment 3 point 9);
-    /// that of a line of example keeps the width of the look.
+    /// A slider of a line of example, its value and the words of its readout.
     Slider(Slider, SliderSpec, f64, String),
+    /// A slider of a setting of the engine and the field of its number at its end, dragged or
+    /// typed exactly; its field as wide as its widest value, measured with the line
+    /// ([`own_width`], amendment 3 point 9, amendment 5 point 8).
+    SliderField(SliderField, NumberSpec),
     Text(TextField),
     Color(Box<ColorField>),
     /// A button that acts: it does nothing yet.
@@ -1084,7 +1086,12 @@ impl Config {
                         ..NumberSpec::new(step, decimals)
                     },
                 ),
-                Kind::Slider { min, max, step } => slider_of(SliderSpec::new(min, max, step)),
+                Kind::Slider { min, max, step } => Control::Slider(
+                    Slider::default(),
+                    SliderSpec::new(min, max, step),
+                    0.0,
+                    String::new(),
+                ),
                 Kind::Text => Control::Text(TextField::new(FieldKind::Text, "", TEXT_BYTES)),
                 Kind::Color => {
                     let color = match row.default {
@@ -1346,7 +1353,7 @@ impl Config {
                 // A whole number its declaration shows as a slider, between its bounds.
                 Some(LineKind::Whole { .. }) if slider && bounded.is_some() => {
                     let (min, max) = bounded.unwrap_or_default();
-                    (slider_of(SliderSpec::new(min, max, 1.0).unit(unit)), true)
+                    (engine_pair(NumberSpec::new(1.0, 0), (min, max), unit), true)
                 }
                 Some(LineKind::Whole { .. }) => {
                     let (min, max) = settings.range(key).unwrap_or((0.0, f64::from(u32::MAX)));
@@ -1358,12 +1365,12 @@ impl Config {
                     };
                     (Control::Number(NumberField::new(0.0), spec), true)
                 }
-                // A decimal between two bounds: a slider (§3.5), its readout as wide as its widest
-                // value.
+                // A decimal between two bounds: a slider (§3.5) and the field its value is typed
+                // in exactly, as wide as its widest value.
                 Some(LineKind::Decimal) if bounded.is_some() => {
                     let (min, max) = bounded.unwrap_or_default();
-                    let spec = SliderSpec::new(min, max, ENGINE_STEP).unit(unit);
-                    (slider_of(spec), false)
+                    let number = NumberSpec::new(ENGINE_STEP, ENGINE_DECIMALS);
+                    (engine_pair(number, (min, max), unit), false)
                 }
                 Some(LineKind::Decimal) => {
                     let (min, max) = settings
@@ -1480,6 +1487,7 @@ impl Config {
         if shortcuts_moved {
             self.find_clashes();
         }
+        self.compose_open_tip(session);
     }
 
     /// Reads from `session` where the values are kept, and for each line of the engine the level
@@ -1544,14 +1552,7 @@ impl Config {
             row.kept.note = note.cloned();
             row.kept.state = state.cloned();
             let language = self.language;
-            let said = match (&row.kept.note, &row.kept.state) {
-                (Some(note), _) => note_said(note, language),
-                (None, Some(state)) => {
-                    let (words, action, act) = state.said(language);
-                    Some(((words, action, false), act.map(NoteAct::State)))
-                }
-                (None, None) => None,
-            };
+            let said = line_note(row.kept.note.as_ref(), row.kept.state.as_ref(), language);
             let (words, act) = said.map_or((None, None), |(words, act)| (Some(words), act));
             row.said.set_note(words);
             row.kept.note_act = act;
@@ -1648,7 +1649,7 @@ impl Config {
                 Item::Section(_) => look.control,
                 Item::Row(index) => self.rows.get_mut(index).map_or(0, |row| {
                     if row.width.is_none() {
-                        row.width = own_width(row, (text, look));
+                        row.width = own_width(&row.control, (text, look));
                     }
                     row.said.laid((text, look), width).row.h
                 }),
@@ -1997,37 +1998,8 @@ impl Config {
         };
         if let Some((index, _, line)) = hovered
             && line.reset.contains(point)
-            && let Some(row) = self.rows.get(index)
-            && row.reset_differs() == Some(true)
-            && let (Source::Engine(key), Some(level)) = (row.source, row.kept.back)
+            && self.back_tip(index, session, false)
         {
-            let language = self.language;
-            let (name, explains) = &mut self.tip_words;
-            name.clear();
-            crate::labels::fill(
-                name,
-                Label::TipPutBack.text(language),
-                &[level_words(level, language)],
-            );
-            let fresh = self.tip.map(|(id, _)| id) != Some(TIP_BACK + index as u64);
-            let would_return = session.settings.would_return(key);
-            // What comes back is composed once it is read, not at each move over the button.
-            if fresh || explains.is_empty() != would_return.is_none() {
-                // What it said moved away (the value changed): read again for the bubble shown.
-                let said = !explains.is_empty();
-                explains.clear();
-                match would_return {
-                    Some((position, value)) => crate::labels::fill(
-                        explains,
-                        Label::TipComesBack.text(language),
-                        &[&source_words(position, language), value],
-                    ),
-                    None if fresh || said => {
-                        self.origin_asked = Some(row.name.to_string());
-                    }
-                    None => {}
-                }
-            }
             self.tip = Some((TIP_BACK + index as u64, line.reset));
             return;
         }
@@ -2042,7 +2014,7 @@ impl Config {
             }
         });
         if let Some((id, rect, index)) = mark {
-            self.mark_tip(id, index, session);
+            self.mark_tip(id, index, session, false);
             self.tip = Some((id, rect));
             return;
         }
@@ -2101,7 +2073,7 @@ impl Config {
     /// The words of the bubble of the mark `id` of the line `index`: the whole provenance of its
     /// value, asked of the host once and composed when it came (and again when it moved); or why
     /// its lock is there.
-    fn mark_tip(&mut self, id: u64, index: usize, session: &Session) {
+    fn mark_tip(&mut self, id: u64, index: usize, session: &Session, again: bool) {
         let language = self.language;
         let Some(row) = self.rows.get(index) else {
             return;
@@ -2109,7 +2081,7 @@ impl Config {
         let Source::Engine(key) = row.source else {
             return;
         };
-        let fresh = self.tip.map(|(shown, _)| shown) != Some(id);
+        let fresh = again || self.tip.map(|(shown, _)| shown) != Some(id);
         let (name, explains) = &mut self.tip_words;
         if id >= TIP_LOCK {
             if fresh {
@@ -2132,6 +2104,75 @@ impl Config {
                 None => self.origin_asked = Some(row.name.to_string()),
             }
         }
+    }
+
+    /// The words of the bubble of the button of the line `index` that takes a value back: the
+    /// level it takes it from, and what comes back, asked of the host once and composed when it
+    /// came (`again`: composed anew, its value having moved). Whether the button has a bubble: a
+    /// line of the engine whose value a level gives.
+    fn back_tip(&mut self, index: usize, session: &Session, again: bool) -> bool {
+        let Some(row) = self.rows.get(index) else {
+            return false;
+        };
+        let (Source::Engine(key), Some(level)) = (row.source, row.kept.back) else {
+            return false;
+        };
+        if row.reset_differs() != Some(true) {
+            return false;
+        }
+        let language = self.language;
+        let (name, explains) = &mut self.tip_words;
+        name.clear();
+        crate::labels::fill(
+            name,
+            Label::TipPutBack.text(language),
+            &[level_words(level, language)],
+        );
+        let fresh = again || self.tip.map(|(id, _)| id) != Some(TIP_BACK + index as u64);
+        let would_return = session.settings.would_return(key);
+        // What comes back is composed once it is read, not at each move over the button.
+        if fresh || explains.is_empty() != would_return.is_none() {
+            // What it said moved away (the value changed): read again for the bubble shown.
+            let said = !explains.is_empty();
+            explains.clear();
+            match would_return {
+                Some((position, value)) => crate::labels::fill(
+                    explains,
+                    Label::TipComesBack.text(language),
+                    &[
+                        &source_words(position, language),
+                        &settings_origin::readable(value, crate::labels::decimal_sign()),
+                    ],
+                ),
+                None if fresh || said => {
+                    self.origin_asked = Some(row.name.to_string());
+                }
+                None => {}
+            }
+        }
+        true
+    }
+
+    /// Composes anew the words of the bubble open of the mark of a line or of its button that
+    /// takes a value back, the values having moved: a provenance come while the pointer rests, a
+    /// limit come with a state, are said at once, never at the next move of the pointer.
+    fn compose_open_tip(&mut self, session: &Session) {
+        let Some((id, _)) = self.tip else {
+            return;
+        };
+        let index = |from: u64| usize::try_from(id - from).unwrap_or(usize::MAX);
+        if (TIP_BACK..TIP_LEVEL).contains(&id) && !self.back_tip(index(TIP_BACK), session, true) {
+            // The button has no bubble any more (its value is the default now).
+            self.tip = None;
+        } else if (TIP_LEVEL..TIP_LOCK).contains(&id) {
+            self.mark_tip(id, index(TIP_LEVEL), session, true);
+        }
+    }
+
+    /// What reading the values again asked of the host (the provenance of a bubble open whose
+    /// value moved): played by the editor once it followed the window.
+    pub(crate) fn asked_by_follow(&mut self) -> Option<SettingsAsk> {
+        self.origin_asked.take().map(SettingsAsk::Origin)
     }
 
     /// Places the items the view shows, whole or in part, in [`Self::visible`], from the top of
@@ -2237,6 +2278,9 @@ impl Config {
             Control::Choice(select, ..) => select.cursor(),
             Control::Number(field, _) => field.cursor(),
             Control::Slider(slider, ..) => slider.cursor(),
+            Control::SliderField(pair, _) => {
+                pair.cursor(look, (control, measured_field(row, look)), point)
+            }
             Control::Text(field) => field.cursor(),
             Control::Color(field) => field.cursor_at(look, control, point),
             Control::Action(state, _) => state.cursor(),
@@ -2751,13 +2795,7 @@ impl Config {
                 None
             } else {
                 self.visible.iter().find_map(|(item, rect)| match *item {
-                    Item::Row(index)
-                        if self.own_control(index, *rect).contains(point)
-                            && matches!(
-                                self.rows[index].control,
-                                Control::Text(_) | Control::Number(..)
-                            ) =>
-                    {
+                    Item::Row(index) if self.typed_part(index, *rect, look).contains(point) => {
                         Some(Focus::Row(index))
                     }
                     _ => None,
@@ -2990,6 +3028,7 @@ impl Config {
             Some(Focus::Row(index)) => match self.rows.get_mut(index).map(|row| &mut row.control) {
                 Some(Control::Text(field)) => field.focus_back(),
                 Some(Control::Number(field, _)) => field.focus_back(),
+                Some(Control::SliderField(pair, _)) => pair.field.focus_back(),
                 _ => {}
             },
             None => {}
@@ -3002,9 +3041,7 @@ impl Config {
     /// no field, or one no longer shown (its page left), the first, or the last going back. No
     /// allocation.
     fn field_after(&self, from: Option<Focus>, backward: bool) -> Option<Focus> {
-        let typed = |row: &Row| {
-            row.settable() && matches!(row.control, Control::Text(_) | Control::Number(..))
-        };
+        let typed = |row: &Row| row.settable() && typed_control(&row.control);
         // The search comes first, then each line at its place on the page, in one column; each
         // known by its number: the search 0, a line one past its index.
         let at_place = |at: usize| (at as i64, 0);
@@ -3046,6 +3083,7 @@ impl Config {
                 match self.rows.get_mut(index).map(|row| &mut row.control) {
                     Some(Control::Text(field)) => field.start_selected(),
                     Some(Control::Number(field, spec)) => field.start_typing(spec, look),
+                    Some(Control::SliderField(pair, spec)) => pair.field.start_typing(spec, look),
                     _ => return,
                 }
             }
@@ -3058,7 +3096,21 @@ impl Config {
         match self.rows.get(index).map(|row| &row.control) {
             Some(Control::Text(field)) => field.is_editing(),
             Some(Control::Number(field, _)) => field.is_editing(),
+            Some(Control::SliderField(pair, _)) => pair.field.is_editing(),
             _ => false,
+        }
+    }
+
+    /// The part of the control of the line `index` at `rect` a click gives the keys to: a field of
+    /// text, of a number, the field of a slider and its field; empty for any other control.
+    fn typed_part(&self, index: usize, rect: Rect, look: &Look) -> Rect {
+        let control = self.own_control(index, rect);
+        match self.rows.get(index) {
+            Some(row) if matches!(row.control, Control::SliderField(..)) => {
+                SliderField::parts(look, control, measured_field(row, look)).1
+            }
+            Some(row) if typed_control(&row.control) => control,
+            _ => Rect::default(),
         }
     }
 
@@ -3206,7 +3258,7 @@ impl Config {
                 lines.push((words, SettingsAsk::MoveTo(name.clone(), placed.level)));
             }
         }
-        if let Some(Given::Platform(platform)) = given {
+        if let Some(platform) = given.and_then(Given::platform) {
             let mut words = String::new();
             crate::labels::fill(
                 &mut words,
@@ -3357,7 +3409,7 @@ impl Config {
         };
         // A text typed ends (validated or given up): what waits now is given, as a value clicked.
         let mut typed_end = false;
-        let readout = measured_readout(row, look);
+        let field_width = measured_field(row, look);
         let staged = match &mut row.control {
             Control::Toggle(toggle, on) => {
                 let switch = Toggle::at_end(look, rect, 0);
@@ -3380,8 +3432,15 @@ impl Config {
                 Intent::Committed(value) if field.changed() => Some(Value::Number(value)),
                 _ => None,
             },
+            // Dragged: the value moves and waits once let go; typed: as a field of a number.
+            Control::SliderField(pair, spec) => {
+                match pair.event(event, (rect, field_width), spec, (text, look)) {
+                    Intent::Committed(value) => Some(Value::Number(value)),
+                    _ => None,
+                }
+            }
             Control::Slider(slider, spec, value, words) => {
-                let (track, _) = slider_parts(rect, look, readout);
+                let (track, _) = slider_parts(rect, look);
                 match slider.event(event, track, look, spec, *value) {
                     Intent::Changed(now) => {
                         *value = now;
@@ -4046,7 +4105,7 @@ impl Config {
                 .note_line
                 .draw(canvas, (text, look), line.note, &said);
         }
-        let readout = measured_readout(row, look);
+        let field_width = measured_field(row, look);
         match &mut row.control {
             Control::Toggle(toggle, on) => {
                 toggle.draw(canvas, look, Toggle::at_end(look, control, 0), *on);
@@ -4056,8 +4115,11 @@ impl Config {
                 select.draw(canvas, text, look, control, label);
             }
             Control::Number(field, spec) => field.draw(canvas, text, look, spec, control),
+            Control::SliderField(pair, spec) => {
+                pair.draw(canvas, (text, look), (control, field_width), spec);
+            }
             Control::Slider(slider, spec, value, words) => {
-                let (track, readout) = slider_parts(control, look, readout);
+                let (track, readout) = slider_parts(control, look);
                 slider.draw(canvas, look, track, spec, *value);
                 Slider::draw_readout(canvas, (text, look), readout, spec, words);
             }
@@ -4151,15 +4213,15 @@ fn holder_of(
 /// choice, a field, a slider and its value, the buttons of a shortcut, a button as its word, the
 /// swatch of a colour alone); none for a switch, a readout and keys, which take the room the line
 /// keeps and lay themselves in it.
-fn own_width(row: &Row, (text, look): (&Text, &Look)) -> Option<i64> {
+fn own_width(control: &Control, (text, look): (&Text, &Look)) -> Option<i64> {
     let widths = look.setting_controls;
-    Some(match &row.control {
+    Some(match control {
         Control::Choice(_, options, _) => Select::width(text, look, options).min(widths.most),
         Control::Number(..) | Control::Text(_) => widths.field,
-        // A setting of the engine: its readout as wide as its widest value, measured here, with
-        // the line, never at an image ([`measured_readout`] reads it back).
-        Control::Slider(_, spec, ..) if matches!(row.source, Source::Engine(_)) => {
-            widths.slider.0 + look.gap + spec.readout_width(text, look, &widest_words(spec))
+        // A setting of the engine: its field as wide as its widest value and its unit, measured
+        // here, with the line, never at an image ([`measured_field`] reads it back).
+        Control::SliderField(_, spec) => {
+            widths.slider.0 + look.gap + SliderField::field_width(text, look, spec, widths.field)
         }
         Control::Slider(..) => widths.slider.0 + look.gap + widths.slider.1,
         Control::Capture(_) => {
@@ -4181,43 +4243,30 @@ fn own_rect(width: Option<i64>, room: Rect) -> Rect {
     Rect::new(room.right() - width, room.y, width, room.h)
 }
 
-/// The width of the readout of the slider of `row` measured for its widest value, read back from
-/// the width of its control ([`own_width`]): a setting of the engine, once measured; none for a
-/// line of example, whose readout keeps the width of the look.
-fn measured_readout(row: &Row, look: &Look) -> Option<i64> {
-    match (&row.source, &row.control, row.width) {
-        (Source::Engine(_), Control::Slider(..), Some(width)) => {
-            Some(width - look.setting_controls.slider.0 - look.gap)
-        }
-        _ => None,
-    }
+/// The width of the field of the slider and field of `row`, read back from the width of its
+/// control measured with the line ([`own_width`]); the field of the look before it is measured.
+fn measured_field(row: &Row, look: &Look) -> i64 {
+    let widths = look.setting_controls;
+    row.width
+        .map_or(widths.field, |width| width - widths.slider.0 - look.gap)
 }
 
-/// The words of the widest value a slider of `spec` may show: its bound written the widest, with
-/// the decimals of a readout ([`write_slider_words`]).
-fn widest_words(spec: &SliderSpec) -> String {
-    let (mut least, mut most) = (String::new(), String::new());
-    write_slider_words(&mut least, spec.min);
-    write_slider_words(&mut most, spec.max);
-    if least.chars().count() > most.chars().count() {
-        least
-    } else {
-        most
-    }
+/// Whether `control` is typed in: a field of text, of a number, the field of a slider and field.
+fn typed_control(control: &Control) -> bool {
+    matches!(
+        control,
+        Control::Text(_) | Control::Number(..) | Control::SliderField(..)
+    )
 }
 
-/// The rail of a slider and the readout of its value at its end, in `control`: the readout
-/// `readout` wide when it was measured for its widest value, a rail a control long kept before it;
-/// else the width of the look, never more than half of the control.
-fn slider_parts(control: Rect, look: &Look, readout: Option<i64>) -> (Rect, Rect) {
-    let readout = match readout {
-        Some(widest) => widest.min(control.w - look.gap - look.control).max(0),
-        None => look
-            .setting_controls
-            .slider
-            .1
-            .min(control.w / crate::numbers::HALVES),
-    };
+/// The rail of a slider and the readout of its value at its end, in `control`: the readout of the
+/// look, never more than half of the control.
+fn slider_parts(control: Rect, look: &Look) -> (Rect, Rect) {
+    let readout = look
+        .setting_controls
+        .slider
+        .1
+        .min(control.w / crate::numbers::HALVES);
     let track = Rect::new(
         control.x,
         control.y,
@@ -4283,6 +4332,7 @@ fn set_disabled(control: &mut Control, disabled: bool) {
         Control::Choice(select, ..) => select.disabled = disabled,
         Control::Number(field, _) => field.disabled = disabled,
         Control::Slider(slider, ..) => slider.disabled = disabled,
+        Control::SliderField(pair, _) => pair.set_disabled(disabled),
         Control::Text(field) => field.disabled = disabled,
         Control::Color(field) => field.disabled = disabled,
         Control::Action(state, _) => state.disabled = disabled,
@@ -4290,9 +4340,17 @@ fn set_disabled(control: &mut Control, disabled: bool) {
     }
 }
 
-/// A slider of `spec`, at its start until its value is read.
-fn slider_of(spec: SliderSpec) -> Control {
-    Control::Slider(Slider::default(), spec, 0.0, String::new())
+/// The slider and field of a setting of the engine of `number` (its step and its decimals: none
+/// for a whole number, `ENGINE_DECIMALS` for a decimal), between `min` and `max`, in `unit`: what
+/// is typed kept as typed, the engine checking its bounds.
+fn engine_pair(number: NumberSpec, (min, max): (f64, f64), unit: &'static str) -> Control {
+    let spec = NumberSpec {
+        min,
+        max,
+        exact_typing: true,
+        ..number.unit(unit)
+    };
+    Control::SliderField(SliderField::new(min), spec)
 }
 
 /// Whether `session` holds `value` as the value of the line read from `source` (no setting of the
@@ -4376,6 +4434,21 @@ fn note_said(note: &LineNote, language: Language) -> Option<(NoteWords, Option<N
     }
 }
 
+/// What a line says under its sentence in `language`: the note of the window (`note`, born of a
+/// gesture) first, else the note of the state of its value (`state`); a note of the window that
+/// says nothing yet (a value masked whose masking value is not read) leaves the note of the state
+/// said. Its words, those of its button, whether it warns, and what its button does.
+fn line_note(
+    note: Option<&LineNote>,
+    state: Option<&StateNote>,
+    language: Language,
+) -> Option<(NoteWords, Option<NoteAct>)> {
+    note.and_then(|note| note_said(note, language)).or_else(|| {
+        let (words, action, act) = state?.said(language);
+        Some(((words, action, false), act.map(NoteAct::State)))
+    })
+}
+
 /// Shows in `row` its value in `session`, and whether that value is not its default.
 fn read_row(row: &mut Row, session: &Session) {
     // A shortcut shows what the session holds, unless a capture waits on it.
@@ -4436,13 +4509,11 @@ fn show_engine(control: &mut Control, value: &SettingValue) {
         (Control::Number(field, _), SettingValue::Unsigned(number)) => field.set(*number as f64),
         (Control::Number(field, _), SettingValue::Signed(number)) => field.set(*number as f64),
         (Control::Number(field, _), SettingValue::Float(number)) => field.set(*number),
-        // A slider: its value and its words, written in their room.
-        (Control::Slider(_, _, shown, words), value) => {
-            let Some(number) = value.as_float() else {
-                return;
-            };
-            *shown = number;
-            write_slider_words(words, number);
+        // A slider and its field: the value, which the field holds and writes.
+        (Control::SliderField(pair, _), value) => {
+            if let Some(number) = value.as_float() {
+                pair.set(number);
+            }
         }
         (Control::Text(field), SettingValue::Text(words)) => field.set(words),
         (Control::Readout(words), value) => {
@@ -7370,6 +7441,13 @@ mod tests {
         }
     }
 
+    /// `value` as a field of `spec` writes it with the decimal sign of `look`.
+    fn written(value: f64, spec: &NumberSpec, look: &Look) -> String {
+        let mut words = String::new();
+        let _ = widgets::write_number(&mut words, value, spec.decimals, look.decimal);
+        words
+    }
+
     /// The line `name` of `page`, shown and placed: its rank and its parts where the view shows it.
     fn seen_line(
         config: &mut Config,
@@ -7516,10 +7594,10 @@ mod tests {
             let fits = match (settings.kind(key), &row.control) {
                 (Some(LineKind::Bool), Control::Toggle(..))
                 | (Some(LineKind::Choice), Control::Choice(..))
-                | (Some(LineKind::Whole { .. }), Control::Number(..) | Control::Slider(..))
+                | (Some(LineKind::Whole { .. }), Control::Number(..) | Control::SliderField(..))
                 | (Some(LineKind::Text), Control::Text(_))
                 | (Some(LineKind::Other), Control::Readout(_)) => true,
-                (Some(LineKind::Decimal), Control::Slider(..)) => bounded,
+                (Some(LineKind::Decimal), Control::SliderField(..)) => bounded,
                 (Some(LineKind::Decimal), Control::Number(..)) => !bounded,
                 _ => false,
             };
@@ -7531,32 +7609,121 @@ mod tests {
             matches!(bytes, Control::Number(_, spec) if spec.unit == "octets"),
             "{bytes:?}"
         );
-        // A decimal in radians between two bounds: a slider and its unit.
+        // A decimal in radians between two bounds: a slider and the field of its number, with its
+        // unit and the decimals of a number of the engine.
         let turn = "editor.key_turn";
         let index = row_named(&config, turn);
-        assert!(
-            matches!(&config.rows[index].control, Control::Slider(_, spec, ..) if spec.unit == "rad"),
-            "{:?}",
-            config.rows[index].control
-        );
-        // Its readout holds its widest value and its unit, measured with the line.
+        let Control::SliderField(_, spec) = &config.rows[index].control else {
+            panic!(
+                "{turn} is a slider and its field: {:?}",
+                config.rows[index].control
+            );
+        };
+        assert_eq!((spec.unit, spec.decimals), ("rad", ENGINE_DECIMALS));
+        // Its field holds its widest value and its unit, measured with the line.
         let _ = seen_line(&mut config, PageId::General, turn, setup);
         let row = &config.rows[index];
-        let (Control::Slider(_, spec, ..), Some(readout)) =
-            (&row.control, measured_readout(row, &look))
-        else {
-            panic!("{turn} is a slider of the engine, measured");
+        let Control::SliderField(_, spec) = &row.control else {
+            return;
         };
-        let widest = text.width(Style::Figures, &widest_words(spec));
-        assert!(readout >= widest + text.width(look.value_style, " rad"));
-        // A slider of a line of example keeps the readout of the look.
-        let size = config.rows.iter().find(|row| {
-            matches!(
-                (row.source, &row.control),
-                (Source::Sample(_), Control::Slider(..))
-            )
-        });
-        assert!(size.is_some_and(|row| measured_readout(row, &look).is_none()));
+        let widest = text.width(look.value_style, &written(spec.max, spec, &look));
+        assert!(measured_field(row, &look) >= widest + text.width(look.value_style, " rad"));
+        // A whole number shown as a slider writes no decimal.
+        let Control::SliderField(_, whole) = engine_pair(NumberSpec::new(1.0, 0), (0.0, 16.0), "")
+        else {
+            panic!("a slider and its field");
+        };
+        assert_eq!(whole.decimals, 0);
+        // A slider of a line of example keeps its readout, of the look's width.
+        assert!(config.rows.iter().any(|row| matches!(
+            (row.source, &row.control),
+            (Source::Sample(_), Control::Slider(..))
+        )));
+    }
+
+    /// A note of the window that has nothing to say yet (a value masked whose masking value is not
+    /// read) leaves the note of the state of the value said; a note of the window that says
+    /// something comes first. Fault caught: a reload awaited hidden by an empty note.
+    #[test]
+    fn a_note_of_the_window_that_says_nothing_leaves_the_note_of_the_state() {
+        let masked = LineNote::Masked {
+            written: Level::Project,
+            words: Box::from("8"),
+            kept: false,
+            by: Box::from("user"),
+            value: Box::default(),
+        };
+        let state = StateNote::Waiting {
+            running: Box::from("4"),
+            waiting: Box::from("8"),
+            reload: settings_origin::Reload::Host,
+            module: Box::from("editor"),
+        };
+        let said = line_note(Some(&masked), Some(&state), Language::English);
+        let Some(((words, ..), _)) = said else {
+            panic!("the state is said");
+        };
+        assert!(words.contains("4 now"), "{words}");
+        let refused = LineNote::Refused(Box::from("no"));
+        let said = line_note(Some(&refused), Some(&state), Language::English);
+        assert!(said.is_some_and(|((words, ..), _)| !words.contains("4 now")));
+    }
+
+    /// The value a slider of the engine writes is the one its field shows: dragged, on its step
+    /// counted from zero (0.25 on `editor.key_turn`, whose start is 0.001, never 0.251); typed in
+    /// its field, exactly as typed.
+    #[test]
+    fn a_slider_of_the_engine_writes_the_value_its_field_shows() {
+        // The fault: a step counted from the start, 0.251 written under « 0.25 »; no value typed.
+        let (_host, session, _on) = opened();
+        let text = crate::test_kit::text(1.0);
+        let look = crate::test_kit::look(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::General);
+        let turn = "editor.key_turn";
+        let (index, line) = seen_line(&mut config, PageId::General, turn, setup);
+        let control = config.own_control(index, line.row);
+        let field = measured_field(&config.rows[index], &look);
+        let (rail, room) = SliderField::parts(&look, control, field);
+        let Control::SliderField(_, spec) = &config.rows[index].control else {
+            panic!("{turn} is a slider and its field");
+        };
+        // The point of the rail where the value is a quarter of a radian, give or take a pixel.
+        let share = (0.25 - spec.min) / (spec.max - spec.min);
+        let reach = (rail.w - look.slider_thumb) as f64;
+        let x = rail.x as f64 + look.slider_thumb as f64 / 2.0 + share * reach;
+        let at = (x as f32, rail.centre().1 as f32);
+        let mods = Mods::default();
+        let _ = config.event(Event::Down(at, mods), setup, &session);
+        let _ = config.event(Event::Up(at, mods), setup, &session);
+        let Some(Value::Number(dragged)) = config.rows[index].staged.clone() else {
+            panic!("a value waits: {:?}", config.rows[index].staged);
+        };
+        let steps = dragged / ENGINE_STEP;
+        assert!(
+            (steps - steps.round()).abs() < 1e-9,
+            "{dragged} is on a step counted from zero"
+        );
+        let Control::SliderField(pair, spec) = &config.rows[index].control else {
+            return;
+        };
+        let shown = written(pair.value(), spec, &look);
+        let read = shown.replace(look.decimal, ".");
+        assert_eq!(
+            read.parse::<f64>().ok(),
+            Some(dragged),
+            "the field shows {shown}"
+        );
+        // Typed in its field: the value as typed, more precise than the step.
+        let _ = click(&mut config, Rect::middle(room), setup, &session);
+        let _ = config.event(Event::Key(Key::End, mods), setup, &session);
+        for _ in 0..16 {
+            let _ = config.event(Event::Key(Key::Backspace, mods), setup, &session);
+        }
+        let typed = format!("0{}1234", look.decimal);
+        let _ = config.event(Event::Text(&typed), setup, &session);
+        let _ = config.event(Event::Key(Key::Enter, mods), setup, &session);
+        assert_eq!(config.rows[index].staged, Some(Value::Number(0.1234)));
     }
 
     /// The bubble of the mark of a line lists every position that gives a value, from the
@@ -7587,12 +7754,19 @@ mod tests {
         assert_eq!(tip.explains, "", "nothing said before the host answers");
         assert_eq!(session.settings.ask_origin(name), Ok(()));
         crate::test_kit::settle(&mut session, &mut on.link);
+        // The pointer at rest: the bubble says the provenance once it came, with no move.
         let _ = config.follow(&session);
+        assert_eq!(config.asked_by_follow(), None, "asked once");
+        let Some((_, tip)) = config.tip() else {
+            panic!("its mark has a bubble");
+        };
+        let rested = tip.explains.to_owned();
         let again = config.event(Event::Move(mark, mods), setup, &session);
         assert_eq!(again, ConfigIntent::None, "asked once");
         let Some((_, tip)) = config.tip() else {
             panic!("its mark has a bubble");
         };
+        assert_eq!(tip.explains, rested, "said before the pointer moved");
         for part in [
             "Essai : 12",
             "Projet : 777",

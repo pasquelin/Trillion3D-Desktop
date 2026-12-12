@@ -184,6 +184,9 @@ pub(crate) struct Live {
     pub(crate) origin: Option<Origin>,
     /// What its line says of the state of its value, made again only when that state moves.
     pub(crate) note: Option<StateNote>,
+    /// The reading of `setting.pending.list` that last named its value: a line that waited and
+    /// that a newer reading does not name waits no more ([`Self::take_pending`]).
+    pending_read: u64,
 }
 
 impl Default for Live {
@@ -195,6 +198,7 @@ impl Default for Live {
             asked: None,
             origin: None,
             note: None,
+            pending_read: 0,
         }
     }
 }
@@ -247,9 +251,36 @@ impl Live {
 
     /// Takes the row of `setting.pending.list` of the value of a line of `declared`, or none when
     /// no value of it waits any more. Whether it moved.
-    pub(crate) fn take_pending(&mut self, row: Option<&PendingRow>, declared: &Declared) -> bool {
+    fn take_pending(&mut self, row: Option<&PendingRow>, declared: &Declared) -> bool {
         self.set_waiting(row.map(|row| (row.running.as_str(), row.waiting.as_str())))
             && self.settle(declared)
+    }
+
+    /// Takes the row of the reading `read` of `setting.pending.list` that names its value: a line
+    /// named is marked by that reading. Whether it moved.
+    pub(crate) fn take_pending_of(
+        &mut self,
+        (row, read): (&PendingRow, u64),
+        declared: &Declared,
+    ) -> bool {
+        self.pending_read = read;
+        self.take_pending(Some(row), declared)
+    }
+
+    /// After the reading `read` of `setting.pending.list`: a value that waited and that it did
+    /// not name waits no more. Whether it moved; nothing to do for a line that did not wait.
+    pub(crate) fn pending_read(&mut self, read: u64, declared: &Declared) -> bool {
+        self.waiting.is_some() && self.pending_read != read && self.take_pending(None, declared)
+    }
+
+    /// The last number the window wrote of it becomes `asked`: what its note says of a value a
+    /// limit brought within it made again. Whether that note moved.
+    pub(crate) fn set_asked(&mut self, asked: Option<SettingValue>, declared: &Declared) -> bool {
+        if self.asked == asked {
+            return false;
+        }
+        self.asked = asked;
+        self.settle(declared)
     }
 
     /// Its module is on when `on`: whether that moved.
@@ -280,7 +311,7 @@ impl Live {
 
     /// Makes again what the line of `declared` says of the state of its value, the state having
     /// moved: whether it says something else.
-    fn settle(&mut self, declared: &Declared) -> bool {
+    pub(crate) fn settle(&mut self, declared: &Declared) -> bool {
         let note = StateNote::of(declared, self);
         if note == self.note {
             return false;
@@ -435,7 +466,7 @@ fn limit_words(least: &str, most: &str, language: Language) -> String {
 /// shortest form that reads back as the same number (`64`, not `64.0`; `0.25`), its decimal sign
 /// `sign`, as the window writes a number; a whole number as it is, whatever its size; other words
 /// as they are.
-fn readable(value: &str, sign: char) -> Cow<'_, str> {
+pub(crate) fn readable(value: &str, sign: char) -> Cow<'_, str> {
     // A whole number keeps all its digits: an `f64` would lose those past 2^53.
     if value.parse::<i128>().is_ok() {
         return Cow::Borrowed(value);
@@ -478,9 +509,11 @@ pub(crate) fn level_mark(given: &Given, language: Language) -> (Cow<'static, str
             (Cow::Borrowed(level_words(*level, language)), Ink::Accent)
         }
         Given::Level(level) => (Cow::Borrowed(level_words(*level, language)), Ink::Text),
-        Given::Platform(name) => (named(Label::SourcePlatform, name, language), Ink::Text),
+        Given::Platform { name, .. } => (named(Label::SourcePlatform, name, language), Ink::Text),
         Given::Scene => (Cow::Borrowed(Label::SourceScene.text(language)), Ink::Text),
-        Given::Profile(selector) => (named(Label::SourceProfile, selector, language), Ink::Text),
+        Given::Profile { selector, .. } => {
+            (named(Label::SourceProfile, selector, language), Ink::Text)
+        }
         Given::Other(words) => (Cow::Owned(words.to_string()), Ink::Text),
     }
 }
@@ -525,13 +558,15 @@ pub(crate) fn write_origin(
         }
         first = false;
     };
+    // A value as the window writes a number, not as the host writes it in JSON.
+    let sign = crate::labels::decimal_sign();
     for candidate in &origin.candidates {
         part(out);
         let source = source_words(&candidate.position, language);
         crate::labels::fill(
             out,
             Label::OriginCandidate.text(language),
-            &[&source, &candidate.value],
+            &[&source, &readable(&candidate.value, sign)],
         );
         if !candidate.origin.is_empty() {
             crate::labels::fill(out, ORIGIN_WHERE, &[&candidate.origin]);
@@ -546,7 +581,10 @@ pub(crate) fn write_origin(
         crate::labels::fill(
             out,
             Label::TipComesBack.text(language),
-            &[&source_words(&back.position, language), &back.value],
+            &[
+                &source_words(&back.position, language),
+                &readable(&back.value, sign),
+            ],
         );
     }
     if let Some(limit) = limit {
@@ -650,12 +688,13 @@ mod tests {
                 derived_reads: vec![String::from("cpu.cores")],
                 ..SettingState::default()
             },
+            // The values as the host writes them, in JSON: what the bubble writes as a number.
             candidates: vec![
-                candidate("session", "12", "setting.set", false),
-                candidate("project", "8", "settings/project.toml:4", true),
+                candidate("session", "12.0", "setting.set", false),
+                candidate("project", "8.0", "settings/project.toml:4", true),
                 candidate("default, by its rule", "4", "", true),
             ],
-            would_return: Some(candidate("project", "8", "settings/project.toml:4", true)),
+            would_return: Some(candidate("project", "8.0", "settings/project.toml:4", true)),
         };
         let mut bubble = String::new();
         write_origin(&mut bubble, &Origin::of(&row), None, english());

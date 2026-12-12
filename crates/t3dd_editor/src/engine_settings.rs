@@ -168,12 +168,17 @@ pub(crate) enum Given {
     Default,
     /// A level the window writes at.
     Level(Level),
-    /// The file of the platform of this name.
-    Platform(Box<str>),
+    /// The file of the platform of this name, and the whole position (an entry of its own, the
+    /// rule of a default).
+    Platform { name: Box<str>, position: Box<str> },
     /// The table of settings of a scene.
     Scene,
-    /// A level of quality: the profile its selector of this name chose.
-    Profile(Box<str>),
+    /// A level of quality: the profile its selector of this name chose, and the whole position
+    /// (the source the selector is set in).
+    Profile {
+        selector: Box<str>,
+        position: Box<str>,
+    },
     /// Another position, in the host's words: a value imposed by a world.
     Other(Box<str>),
 }
@@ -188,22 +193,37 @@ impl Given {
         match GivenWords::of(position) {
             GivenWords::Default => Self::Default,
             GivenWords::Level(level) => Self::Level(level),
-            GivenWords::Platform(name) => Self::Platform(Box::from(name)),
+            GivenWords::Platform(name) => Self::Platform {
+                name: Box::from(name),
+                position: Box::from(position),
+            },
             GivenWords::Scene => Self::Scene,
-            GivenWords::Profile(selector) => Self::Profile(Box::from(selector)),
+            GivenWords::Profile(selector) => Self::Profile {
+                selector: Box::from(selector),
+                position: Box::from(position),
+            },
             GivenWords::Other(words) => Self::Other(Box::from(words)),
         }
     }
 
-    /// Whether `position` names it: compared in place, nothing allocated.
+    /// Whether `position` names it: compared in place, nothing allocated; a platform, a profile
+    /// and a value imposed by their whole position.
     fn is(&self, position: &str) -> bool {
         match (self, GivenWords::of(position)) {
             (Self::Default, GivenWords::Default) | (Self::Scene, GivenWords::Scene) => true,
             (Self::Level(level), GivenWords::Level(now)) => *level == now,
-            (Self::Platform(name), GivenWords::Platform(now))
-            | (Self::Profile(name), GivenWords::Profile(now))
-            | (Self::Other(name), GivenWords::Other(now)) => **name == *now,
+            (Self::Platform { position: was, .. }, GivenWords::Platform(_))
+            | (Self::Profile { position: was, .. }, GivenWords::Profile(_))
+            | (Self::Other(was), GivenWords::Other(_)) => **was == *position,
             _ => false,
+        }
+    }
+
+    /// The name of the platform that gives the value, if a platform does.
+    pub(crate) fn platform(&self) -> Option<&str> {
+        match self {
+            Self::Platform { name, .. } => Some(name),
+            _ => None,
         }
     }
 }
@@ -353,6 +373,9 @@ impl Line {
         self.gesture = old.gesture;
         self.note = old.note;
         self.live = old.live;
+        // What the line says of the state of its value, made again for its new declaration (its
+        // effect, its module).
+        self.live.settle(&self.declared);
     }
 
     /// What its dry runs were for is gone: the one asked next goes, and a dry run in flight
@@ -579,6 +602,8 @@ pub(crate) struct EngineSettings {
     keeping: Vec<SettingKey>,
     /// The line of `editor.settings.save_target`.
     target_key: Option<SettingKey>,
+    /// How many readings of `setting.pending.list` were taken: the mark of the last.
+    pending_reads: u64,
 }
 
 /// The lines of the window made from the schema of the host, sorted by their names: made on the
@@ -681,6 +706,7 @@ impl EngineSettings {
             saving: Vec::new(),
             keeping: Vec::new(),
             target_key: None,
+            pending_reads: 0,
         }
     }
 
@@ -1643,7 +1669,7 @@ impl EngineSettings {
     /// from… » of the menu of its line, §3.4): `setting.platform.clear`, its file named.
     pub(crate) fn remove_from_platform(&mut self, name: &str) -> Result<(), Refusal> {
         let key = self.key(name).ok_or(Refusal::Unknown)?;
-        let Some(Given::Platform(platform)) = self.given(key) else {
+        let Some(Given::Platform { name: platform, .. }) = self.given(key) else {
             return Err(Refusal::Fixed);
         };
         let args = serde_json::json!({"platform": &**platform, "names": [name]}).to_string();
@@ -1752,8 +1778,9 @@ impl EngineSettings {
             value @ (SettingValue::Signed(_) | SettingValue::Unsigned(_) | SettingValue::Float(_)),
         ) = step
             && let Some(line) = self.lines.get_mut(key.index())
+            && line.live.set_asked(Some(value.clone()), &line.declared)
         {
-            line.live.asked = Some(value.clone());
+            self.version += 1;
         }
     }
 
@@ -1895,7 +1922,7 @@ impl EngineSettings {
                     && let Some(event) = SettingChangedEvent::from_words(&record.payload)
                     && event.target.is_none()
                 {
-                    self.changed_by(&event);
+                    self.changed_by(&event, link.is_own_call(event.invocation));
                 }
             }
         }
@@ -1912,9 +1939,9 @@ impl EngineSettings {
         }
     }
 
-    /// The line of `event` changed: its value when the event carries one of its kind, else read
-    /// again ([`Self::read_events`]).
-    fn changed_by(&mut self, event: &SettingChangedEvent) {
+    /// The line of `event` changed, by a call of the window's (`own`) or of another writer: its
+    /// value when the event carries one of its kind, else read again ([`Self::read_events`]).
+    fn changed_by(&mut self, event: &SettingChangedEvent, own: bool) {
         let key = event.key;
         let Some(line) = self.lines.get_mut(key.index()) else {
             return;
@@ -1938,6 +1965,11 @@ impl EngineSettings {
         }
         line.version = event.version;
         line.answered_by = event.invocation;
+        // A value another writer gave: what the window asked is no longer the value a limit
+        // brought within it.
+        if !own && line.live.set_asked(None, &line.declared) {
+            self.version += 1;
+        }
         let changed = event.source != t3dd_settings::Source::Declared;
         let given = Given::of(event.source.as_str());
         // A platform is named by the position a reading gives, not by the event.
@@ -1945,7 +1977,7 @@ impl EngineSettings {
             .new
             .as_ref()
             .and_then(|value| fitted(line.kind, value))
-            .filter(|_| !matches!(given, Given::Platform(_)));
+            .filter(|_| !matches!(given, Given::Platform { .. }));
         match value {
             Some(value) => {
                 // The window's own write comes back as an event too: no new reading for it.
@@ -2298,25 +2330,20 @@ impl EngineSettings {
     /// The values that wait for a reload, as `pending` says them: each line takes its common
     /// value's row, or none when nothing of it waits any more.
     fn take_pending(&mut self, pending: &PendingResult) {
-        let common = || pending.rows.iter().filter(|row| row.target.is_empty());
+        // This reading marks every line it names; a line that waited and is left unmarked waits
+        // no more: one pass over its rows, one over the lines, no search of one in the other.
+        self.pending_reads += 1;
+        let read = self.pending_reads;
         let mut moved = false;
-        // The lines that wait, found by their names.
-        for row in common() {
+        for row in pending.rows.iter().filter(|row| row.target.is_empty()) {
             if let Some(key) = self.key(&row.name)
                 && let Some(line) = self.lines.get_mut(key.index())
             {
-                moved |= line.live.take_pending(Some(row), &line.declared);
+                moved |= line.live.take_pending_of((row, read), &line.declared);
             }
         }
-        // A line that waited and is no longer listed waits no more.
-        for line in self
-            .lines
-            .iter_mut()
-            .filter(|line| line.live.waiting.is_some())
-        {
-            if !common().any(|row| *row.name == *line.name) {
-                moved |= line.live.take_pending(None, &line.declared);
-            }
+        for line in &mut self.lines {
+            moved |= line.live.pending_read(read, &line.declared);
         }
         if moved {
             self.version += 1;
@@ -3061,7 +3088,7 @@ mod tests {
             false,
         );
         let older = event_of(&settings, VERSIONED, (10, WINDOW_CALL), 610);
-        settings.changed_by(&older);
+        settings.changed_by(&older, false);
         assert_eq!(settings.value(key), Some(&SettingValue::Unsigned(611)));
     }
 
@@ -3077,7 +3104,7 @@ mod tests {
             false,
         );
         let older = event_of(&settings, VERSIONED, (10, OTHER_CALL), 610);
-        settings.changed_by(&older);
+        settings.changed_by(&older, false);
         assert_eq!(settings.value(key), Some(&SettingValue::Unsigned(611)));
     }
 
@@ -3087,7 +3114,7 @@ mod tests {
     fn an_older_answer_leaves_the_newer_event() {
         let (_turn, mut settings, _link, key) = versioned_line();
         let newer = event_of(&settings, VERSIONED, (12, OTHER_CALL), 612);
-        settings.changed_by(&newer);
+        settings.changed_by(&newer, false);
         settings.take_answered(
             key,
             &state_of(VERSIONED, "611"),
@@ -3111,7 +3138,7 @@ mod tests {
         );
         let other = "setting.list_page_size";
         let moved = event_of(&settings, other, (11, WINDOW_CALL), 77);
-        settings.changed_by(&moved);
+        settings.changed_by(&moved, false);
         let Some(other_key) = settings.key(other) else {
             panic!("{other} has a line");
         };
@@ -3131,10 +3158,10 @@ mod tests {
             false,
         );
         let own = event_of(&settings, VERSIONED, (11, WINDOW_CALL), 611);
-        settings.changed_by(&own);
+        settings.changed_by(&own, false);
         assert!(!settings.reread.contains(&key), "its own change: left");
         let other = event_of(&settings, VERSIONED, (11, OTHER_CALL), 620);
-        settings.changed_by(&other);
+        settings.changed_by(&other, false);
         assert!(
             settings.reread.contains(&key),
             "another call of the pass: read again"
@@ -3301,7 +3328,7 @@ mod tests {
             match *arrival {
                 Arrival::Teammate(offset) => {
                     let teammate = event_of(&settings, VERSIONED, (base + offset, OTHER_CALL), 65);
-                    settings.changed_by(&teammate);
+                    settings.changed_by(&teammate, false);
                 }
                 Arrival::Answer(offset) => {
                     let answer = offset.map(|offset| base + offset);
@@ -4457,5 +4484,107 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A state of `name` of the value `words`, its module on, brought within the limit 1 to 16.
+    fn clamped_state(name: &str, words: &str) -> SettingState {
+        SettingState {
+            limit: vec![String::from("1"), String::from("16")],
+            clamped: true,
+            module_on: true,
+            ..state_of(name, words)
+        }
+    }
+
+    /// The note of a value a limit brought within it names the last value the window asked, and
+    /// forgets it once another writer gives the value. Fault caught: « Asked 64 » after 128 was
+    /// asked; « Asked 8, taken 16 » after another writer set 64.
+    #[test]
+    fn a_limit_note_names_the_last_value_asked_and_none_after_another_writer() {
+        let (_turn, mut settings, _link, key) = versioned_line();
+        let asked = |settings: &EngineSettings| match settings.state_note(key) {
+            Some(StateNote::Clamped { asked, .. }) => asked.as_deref().map(str::to_owned),
+            other => panic!("a value brought within its limit: {other:?}"),
+        };
+        settings.send(key, &Step::Write(Level::Trial, SettingValue::Unsigned(64)));
+        settings.take_answered(
+            key,
+            &clamped_state(VERSIONED, "16"),
+            (Some(11), WINDOW_CALL),
+            true,
+        );
+        assert_eq!(asked(&settings).as_deref(), Some("64"));
+        // Asked again, brought within the same limit: the note names the new value at once.
+        settings.send(key, &Step::Write(Level::Trial, SettingValue::Unsigned(128)));
+        assert_eq!(asked(&settings).as_deref(), Some("128"));
+        // Another writer gives the value: what the window asked is no longer said.
+        let teammate = event_of(&settings, VERSIONED, (12, OTHER_CALL), 16);
+        settings.changed_by(&teammate, false);
+        assert_eq!(asked(&settings), None);
+    }
+
+    /// The values that wait for a reload are taken from each reading of `setting.pending.list`: a
+    /// line it names waits, a line that waited and that a later reading does not name waits no
+    /// more. Fault caught: a value said to wait after its reload.
+    #[test]
+    fn a_reading_of_the_values_that_wait_marks_those_it_names_only() {
+        let (_turn, mut settings, _link, key) = versioned_line();
+        let row = t3dd_settings::commands::forms::PendingRow {
+            name: String::from(VERSIONED),
+            waits_for: String::from("host"),
+            running: String::from("4"),
+            waiting: String::from("8"),
+            ..Default::default()
+        };
+        settings.take_pending(&PendingResult { rows: vec![row] });
+        assert!(
+            settings
+                .line(key)
+                .is_some_and(|line| line.live.waiting.is_some())
+        );
+        settings.take_pending(&PendingResult { rows: Vec::new() });
+        assert!(
+            settings
+                .line(key)
+                .is_some_and(|line| line.live.waiting.is_none())
+        );
+    }
+
+    /// A line of a schema come later takes what the line before held, and says what its own
+    /// declaration makes of it. Fault caught: a reload awaited still said under a declaration that
+    /// takes effect at once.
+    #[test]
+    fn a_line_carried_to_a_new_schema_says_its_state_again() {
+        let table: ChoiceTable = &[];
+        let reloads = serde_json::json!({
+            "type": "integer",
+            "x-t3dd-takes-effect": {"reload": "host", "reason": "read at the start"},
+        });
+        let mut old = line_of(VERSIONED, &reloads, table);
+        let waits = SettingState {
+            running: Some(String::from("4")),
+            module_on: true,
+            ..state_of(VERSIONED, "8")
+        };
+        assert!(old.live.take_state(&waits, &old.declared));
+        assert!(matches!(old.live.note, Some(StateNote::Waiting { .. })));
+        let now = serde_json::json!({"type": "integer", "x-t3dd-takes-effect": "next_boundary"});
+        let mut new = line_of(VERSIONED, &now, table);
+        new.carry_from(old);
+        assert_eq!(new.live.note, None);
+    }
+
+    /// What gives a value is the same only for the same whole position: a platform with an entry
+    /// of its own, a selector set in another source, are other positions. Fault caught: a
+    /// provenance kept for a position that moved.
+    #[test]
+    fn what_gives_a_value_is_told_by_its_whole_position() {
+        let platform = Given::of("platform phone");
+        assert!(platform.is("platform phone"));
+        assert!(!platform.is("platform phone, its own entry"));
+        let profile = Given::of("profile chosen by render.quality in the project");
+        assert!(profile.is("profile chosen by render.quality in the project"));
+        assert!(!profile.is("profile chosen by render.quality in the user"));
+        assert_eq!(platform.platform(), Some("phone"));
     }
 }

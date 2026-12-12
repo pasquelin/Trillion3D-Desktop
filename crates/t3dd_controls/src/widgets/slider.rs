@@ -5,9 +5,9 @@
 
 use super::number::{on_step, unit_width, write_unit};
 use super::property::draw_figures;
-use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
+use super::{Cursor, Event, Intent, Key, Look, NumberField, NumberSpec, Rect, paint};
 use crate::canvas::Canvas;
-use crate::numbers::{BACKWARD_F64, HALF, HALF_WIDE, HALVES};
+use crate::numbers::{BACKWARD_F64, HALF, HALF_WIDE, HALVES, TWICE};
 use crate::text::Text;
 
 /// What a slider moves over.
@@ -40,23 +40,16 @@ impl SliderSpec {
         Self { unit, ..self }
     }
 
-    /// The width of a readout that holds `widest`, the widest value it may show (written by the
-    /// caller as it writes its value), then a space and its unit: never less than a readout of the
-    /// look. Measured once, with the line that shows it, never at an image.
-    pub fn readout_width(&self, text: &Text, look: &Look, widest: &str) -> i64 {
-        let value = text.width(crate::text::Style::Figures, widest);
-        (value + unit_width(text, look.value_style, self.unit)).max(look.readout_width)
-    }
-
     /// The value at `t` of the way, on the step.
     fn at(&self, t: f64) -> f64 {
         let value = self.min + t.clamp(0.0, 1.0) * (self.max - self.min);
         self.within(value)
     }
 
-    /// `value` on the step, within the ends.
+    /// `value` on the step, counted from zero (the values a person reads: 0.25, never 0.251 on a
+    /// slider whose start is 0.001), within the ends.
     fn within(&self, value: f64) -> f64 {
-        on_step(value, self.step, self.min).clamp(self.min.min(self.max), self.max.max(self.min))
+        on_step(value, self.step, 0.0).clamp(self.min.min(self.max), self.max.max(self.min))
     }
 
     /// How far along `value` is, 0 to 1.
@@ -234,6 +227,134 @@ impl Slider {
             (right, (right - row.x).max(0)),
             words,
         );
+    }
+}
+
+/// A slider and, at its end, the field of its number: the pair a panel of properties shows, a
+/// value dragged on the rail or typed exactly in the field, both showing the one value the field
+/// holds. Its number ([`NumberSpec`]: bounds, step, decimals, unit) is the one spec of both: the
+/// rail runs between its bounds on its step, the field writes its decimals and its unit.
+#[derive(Debug)]
+pub struct SliderField {
+    slider: Slider,
+    /// The field, which holds the value.
+    pub field: NumberField,
+}
+
+impl SliderField {
+    /// The pair holding `value`.
+    pub fn new(value: f64) -> Self {
+        Self {
+            slider: Slider::default(),
+            field: NumberField::new(value),
+        }
+    }
+
+    /// The value it holds.
+    pub fn value(&self) -> f64 {
+        self.field.value()
+    }
+
+    /// It holds `value`.
+    pub fn set(&mut self, value: f64) {
+        self.field.set(value);
+    }
+
+    /// Whether neither part can be played.
+    pub fn set_disabled(&mut self, disabled: bool) {
+        self.slider.disabled = disabled;
+        self.field.disabled = disabled;
+    }
+
+    /// What the pointer looks like over the part at `point` of the pair at `rect`, its field
+    /// `field` wide.
+    pub fn cursor(&self, look: &Look, (rect, field): (Rect, i64), point: (f32, f32)) -> Cursor {
+        let (_, room) = Self::parts(look, rect, field);
+        if room.contains(point) {
+            self.field.cursor()
+        } else {
+            self.slider.cursor()
+        }
+    }
+
+    /// The width of a field that holds `widest`, the widest value of `spec` as the field writes it
+    /// ([`super::number::format`]), and its unit, within the padding of a field: never less than
+    /// `least`. Measured once, with the line that shows it, never at an image.
+    pub fn field_width(text: &Text, look: &Look, spec: &NumberSpec, least: i64) -> i64 {
+        let widest = [spec.min, spec.max]
+            .map(|bound| super::number::format(bound, spec, look))
+            .into_iter()
+            .map(|written| text.width(look.value_style, written.as_str()))
+            .max()
+            .unwrap_or(0);
+        let inner = widest + unit_width(text, look.value_style, spec.unit);
+        (inner + TWICE * look.input_padding).max(least)
+    }
+
+    /// The rail and the field in `rect`, the field `field` wide at its end, a rail at least one
+    /// control long kept before it.
+    pub fn parts(look: &Look, rect: Rect, field: i64) -> (Rect, Rect) {
+        let field = field.min(rect.w - look.gap - look.control).max(0);
+        (
+            Rect::new(rect.x, rect.y, (rect.w - field - look.gap).max(0), rect.h),
+            Rect::new(rect.right() - field, rect.y, field, rect.h),
+        )
+    }
+
+    /// Takes `event` for the pair at `rect`, its field `field` wide: the field first while it is
+    /// typed (the arrows move its caret), else the rail, then the field. A value dragged is
+    /// `Changed`, the drag let go `Committed`, as a value typed and validated.
+    pub fn event(
+        &mut self,
+        event: Event<'_>,
+        (rect, field): (Rect, i64),
+        spec: &NumberSpec,
+        (text, look): (&Text, &Look),
+    ) -> Intent {
+        let (rail, room) = Self::parts(look, rect, field);
+        if !self.field.is_editing() {
+            let slider = Self::slider_spec(spec);
+            match self
+                .slider
+                .event(event, rail, look, &slider, self.field.value())
+            {
+                Intent::None => {}
+                Intent::Changed(now) => {
+                    self.field.set(now);
+                    return Intent::Changed(now);
+                }
+                Intent::Committed(now) => {
+                    self.field.set(now);
+                    return Intent::Committed(now);
+                }
+                other => return other,
+            }
+        }
+        self.field.event(event, room, spec, look, text)
+    }
+
+    /// Draws the pair at `rect`, its field `field` wide.
+    pub fn draw(
+        &mut self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        (rect, field): (Rect, i64),
+        spec: &NumberSpec,
+    ) {
+        let (rail, room) = Self::parts(look, rect, field);
+        self.slider.draw(
+            canvas,
+            look,
+            rail,
+            &Self::slider_spec(spec),
+            self.field.value(),
+        );
+        self.field.draw(canvas, text, look, spec, room);
+    }
+
+    /// The rail of `spec`: its bounds and its step; its unit is the field's.
+    fn slider_spec(spec: &NumberSpec) -> SliderSpec {
+        SliderSpec::new(spec.min, spec.max, spec.step)
     }
 }
 

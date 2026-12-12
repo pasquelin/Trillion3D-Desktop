@@ -2685,6 +2685,9 @@ impl Running {
     /// shows in it the values the commands just wrote.
     fn follow_settings(&mut self, event_loop: &ActiveEventLoop) {
         let open = self.session.editor.kept().settings_open;
+        // What the window asks of the host as it reads the values again (the provenance of a
+        // bubble open whose value moved): played once the window is followed.
+        let mut followed = None;
         match (&mut self.config, open) {
             (None, true) => match self.open_settings_pane(event_loop) {
                 Ok(pane) => {
@@ -2744,8 +2747,12 @@ impl Running {
                 {
                     pane.stale = true;
                 }
+                followed = config.asked_by_follow();
             }
             (None, false) => {}
+        }
+        if let Some(asked) = followed {
+            self.ask_settings(asked);
         }
         // Asked again from elsewhere while open (never by the window itself, which asks to stay
         // in place): brought to the front.

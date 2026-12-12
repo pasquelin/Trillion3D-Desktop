@@ -811,6 +811,18 @@ impl EngineHostLink {
         self.pending
     }
 
+    /// Whether the call of the word `invocation` (`invocation_word`, as an event names its call)
+    /// is one of the window's own: its source is the window's, whatever its rank.
+    pub(crate) fn is_own_call(&self, invocation: u64) -> bool {
+        let word = |seq| {
+            t3dd_settings::commands::invocation_word(t3dd_command::InvocationId {
+                source: self.source.id(),
+                seq,
+            })
+        };
+        (word(0)..=word(u32::MAX)).contains(&invocation)
+    }
+
     /// Whether `topic` says a module was turned on or off.
     pub(crate) fn is_module_topic(&self, topic: TopicId) -> bool {
         self.modules.contains(&Some(topic))

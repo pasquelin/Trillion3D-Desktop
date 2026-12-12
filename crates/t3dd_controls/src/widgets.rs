@@ -37,6 +37,7 @@
 //! | `FolderColumns` (with `FolderTree`) | the folders in columns, each the content of the one chosen before it; the path above | `event` → `Chosen`; `draw` |
 //! | `NumberField`, `VectorField` | a number dragged or typed, its unit at its end (`NumberSpec::unit`); X Y Z | `event` → `Changed`, `Committed` |
 //! | `Slider` | a value on a rail; its readout, the value then its unit (`SliderSpec::unit`) | `event` → `Changed`, `Committed`; `draw`; `draw_readout` |
+//! | `SliderField` | a slider and the field of its number at its end: dragged or typed exactly, one value, one `NumberSpec` | `event` → `Changed`, `Committed`; `draw`; `field_width`, `parts` |
 //! | `Select` | a list to choose from | `event_field` → `Opened`, `Chosen`; `draw`; its list: `surface`, `event_surface`, `draw_surface` |
 //! | `Menu` | the list of a menu, a submenu (`Level`) | `open_under`, `open_beside`; `event_opener`; `surface`, `sub_surface`, `event_surface` → `Chosen`, `ChosenIn` |
 //! | `ColorField` | a swatch, its value, its picker | `event_field` → `ColorIntent`; `draw`; its picker, in a window of its own, one open at a time: `window_size`, `event_window`, `draw_window`, `close_window` |
@@ -204,7 +205,7 @@ pub use scroll::{ScrollBar, ScrollShown, bounded as scroll_bounded, most as scro
 pub use section::{FoldShown, SectionHead, SectionSpec};
 pub use select::Select;
 pub use setting::{SettingLine, SettingWords};
-pub use slider::{Slider, SliderSpec};
+pub use slider::{Slider, SliderField, SliderSpec};
 pub use status::{StatusFlyout, StatusLine};
 pub use surface::Surface;
 pub use tab_walk::{TabPlace, tab_target, tab_way};
