@@ -322,10 +322,11 @@ impl ParsedSettingsFile {
         }
     }
 
-    /// A file of `origin` that could not be read as settings at all, `error` saying why.
-    pub fn refused_whole(origin: FileOrigin, error: FileError) -> Self {
+    /// A file of `origin` that could not be read as settings at all: its one error, of `code` at
+    /// its start, says why.
+    pub fn refused_whole(origin: FileOrigin, code: ErrorCode, why: impl Into<Box<str>>) -> Self {
         let mut parsed = Self::new(origin);
-        parsed.errors.push(error);
+        parsed.errors.push(FileError::at_start(code, why));
         parsed.whole_refused = true;
         parsed
     }

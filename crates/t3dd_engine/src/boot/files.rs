@@ -18,8 +18,8 @@ use t3dd_settings::file::{
     stamp_of_today,
 };
 use t3dd_settings::{
-    DeclIndex, FileError, FileLayer, FileOrigin, FilePosition, Lookup, ParsedSettingsFile,
-    RegistrySettings, SettingKey, codes,
+    DeclIndex, FileError, FileLayer, FileOrigin, Lookup, ParsedSettingsFile, RegistrySettings,
+    SettingKey, codes,
 };
 
 use super::arguments::PROJECT_SETTING;
@@ -182,14 +182,11 @@ impl Reader<'_> {
                     path: path.to_text().into_boxed_str(),
                     content: ContentHash::of(&[]),
                 };
-                let error = FileError::of_entry(
+                out.parsed.push(ParsedSettingsFile::refused_whole(
+                    origin,
                     refused.code(),
-                    FilePosition { line: 1, column: 1 },
-                    refused.to_string().into_boxed_str(),
-                    None,
-                );
-                out.parsed
-                    .push(ParsedSettingsFile::refused_whole(origin, error));
+                    refused.to_string(),
+                ));
             }
             Err(refused) => {
                 out.player_unreadable |=
