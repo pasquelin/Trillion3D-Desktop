@@ -774,3 +774,258 @@ fn export_script_replays_a_gesture_written_in_place() -> Outcome {
     assert_eq!(track.world.value, reached);
     Ok(())
 }
+
+// --- The reserve under several commands, and the paths that stop early ---------------------
+
+/// One step of a gesture of `name`: called with `args` lent, the boundary played, its answer
+/// read and given back.
+fn gesture_step(
+    registry: &Registry,
+    track: &mut Track,
+    source: &mut CallSource,
+    answers: &mut KeptAnswers,
+    request: CallRequest<'_>,
+) {
+    let invocation = match registry.call(source, request) {
+        CallTicket::Queued(invocation) => invocation,
+        CallTicket::Ready(envelope) => {
+            source.give_back(envelope);
+            return;
+        }
+    };
+    track.step(registry);
+    if let Some(envelope) = answers.take(registry, invocation) {
+        source.give_back(envelope);
+    }
+}
+
+#[test]
+fn several_commands_up_to_the_reserve_allocate_nothing_once_warm() -> Outcome {
+    let registry = local_registry(&local_settings(SMALL_RING * 8, 4))?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
+    let mut source = keeping_source(&registry);
+    let mut answers = KeptAnswers::default();
+    let mut drag_args = drag(1);
+    let mut mark = MarkArgs { which: 0, value: 1 };
+    let mut far = FarArgs { far: 1.0 };
+    let mut kinds = KindsArgs::default();
+    // Two commands in turn, then four, as many as the reserve.
+    for (commands, rounds) in [(2, 200), (4, 400)] {
+        for round in 0..rounds {
+            drag_args.steps = round % 3;
+            mark.value = i64::from(round % 100);
+            far.far = f64::from(round);
+            kinds.count = round % 5;
+            let counted = allocation_counter::measure(|| {
+                let request = match round % commands {
+                    0 => CallRequest::lent("gi.view.set", &drag_args),
+                    1 => CallRequest::lent("gi.mark.set", &mark),
+                    2 => CallRequest::lent("gi.far.set", &far),
+                    _ => CallRequest::lent("gi.kinds.set", &kinds),
+                };
+                gesture_step(&registry, &mut track, &mut source, &mut answers, request);
+            })
+            .count_total;
+            if round >= 2 * commands {
+                assert_eq!(counted, 0, "{commands} commands, round {round}");
+            }
+        }
+    }
+    let counts = source.reserve_counts();
+    assert_eq!(counts.kept, 4, "{counts:?}");
+    assert_eq!(counts.misses, 4, "{counts:?}");
+    Ok(())
+}
+
+#[test]
+fn a_full_reserve_gives_its_oldest_to_another_command() -> Outcome {
+    let registry = local_registry(&local_settings(SMALL_RING, 2))?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
+    let mut source = keeping_source(&registry);
+    let mut answers = KeptAnswers::default();
+    let drag_args = drag(1);
+    let mark = MarkArgs { which: 0, value: 1 };
+    let far = FarArgs { far: 1.0 };
+    // Kept in this order: the drag, then the mark; the reserve full.
+    for request in [
+        CallRequest::lent("gi.view.set", &drag_args),
+        CallRequest::lent("gi.mark.set", &mark),
+    ] {
+        gesture_step(&registry, &mut track, &mut source, &mut answers, request);
+    }
+    // A third command takes the oldest, the drag's: the mark's stays for its next call.
+    let request = CallRequest::lent("gi.far.set", &far);
+    gesture_step(&registry, &mut track, &mut source, &mut answers, request);
+    let before = source.reserve_counts();
+    let request = CallRequest::lent("gi.mark.set", &mark);
+    gesture_step(&registry, &mut track, &mut source, &mut answers, request);
+    assert_eq!(source.reserve_counts().hits, before.hits + 1);
+    Ok(())
+}
+
+#[test]
+fn an_unknown_name_takes_no_kept_envelope() -> Outcome {
+    let registry = local_registry(&local_settings(SMALL_RING, 1))?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
+    let mut source = keeping_source(&registry);
+    let mut answers = KeptAnswers::default();
+    let drag_args = drag(1);
+    let request = CallRequest::lent("gi.view.set", &drag_args);
+    gesture_step(&registry, &mut track, &mut source, &mut answers, request);
+    let refused = registry
+        .call(&mut source, CallRequest::lent("gi.nothing.set", &drag_args))
+        .ready()
+        .ok_or("refused at once")?;
+    assert_eq!(refused.error_code(), Some(codes::UNKNOWN_COMMAND));
+    let counts = source.reserve_counts();
+    assert_eq!(counts.kept, 1, "{counts:?}");
+    let before = counts.hits;
+    let request = CallRequest::lent("gi.view.set", &drag_args);
+    gesture_step(&registry, &mut track, &mut source, &mut answers, request);
+    assert_eq!(source.reserve_counts().hits, before + 1);
+    Ok(())
+}
+
+#[test]
+fn reserve_envelopes_makes_the_ring_whole_ahead() -> Outcome {
+    let ring = SMALL_RING * 8;
+    let registry = local_registry(&local_settings(ring, 8))?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
+    let mut source = interface();
+    let mut answers = KeptAnswers::default();
+    let args = drag(3);
+    // A call before the reserve: the ring grows only as far as it is written.
+    let answer = lent_call(
+        &registry,
+        &mut track,
+        &mut source,
+        &mut answers,
+        CallRequest::lent("gi.view.set", &args),
+    )?;
+    assert!(source.args_log_bytes() < usize::try_from(ring)?);
+    // The reserve made: the ring whole before any call, what it held still read.
+    source.reserve_envelopes(&registry);
+    assert_eq!(source.args_log_bytes(), usize::try_from(ring)?);
+    assert_eq!(source.arguments(&answer), Some(&canonical(&args)?[..]));
+    Ok(())
+}
+
+#[test]
+fn a_kept_box_that_takes_no_copy_gives_way_to_a_new_one() -> Outcome {
+    let registry = local_registry(&local_settings(SMALL_RING, 8))?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
+    let mut source = keeping_source(&registry);
+    let mut answers = KeptAnswers::default();
+    let args = drag(2);
+    let mut answer = lent_call(
+        &registry,
+        &mut track,
+        &mut source,
+        &mut answers,
+        CallRequest::lent("gi.view.set", &args),
+    )?;
+    // A box of another type kept for the drag: the next copy into it fails.
+    answer.args = Some(Box::new(MarkArgs::default()));
+    source.give_back(answer);
+    let answer = lent_call(
+        &registry,
+        &mut track,
+        &mut source,
+        &mut answers,
+        CallRequest::lent("gi.view.set", &args),
+    )?;
+    assert_eq!(answer.status, Status::Done, "{answer:?}");
+    assert_eq!(source.reserve_counts().hits, 1);
+    Ok(())
+}
+
+#[test]
+fn a_call_joined_by_its_key_gives_its_envelope_back() -> Outcome {
+    let registry = local_registry(&local_settings(SMALL_RING, 8))?;
+    let _track = Track::open(&registry, MAIN_TRACK)?;
+    let mut source = keeping_source(&registry);
+    source.follow_request_key_settings();
+    let mark = MarkArgs { which: 0, value: 1 };
+    let first = match registry.call(
+        &mut source,
+        CallRequest::lent("gi.mark.set", &mark).key("mark-1"),
+    ) {
+        CallTicket::Queued(invocation) => invocation,
+        CallTicket::Ready(envelope) => return Err(format!("{envelope:?}").into()),
+    };
+    let again = registry.call(
+        &mut source,
+        CallRequest::lent("gi.mark.set", &mark).key("mark-1"),
+    );
+    assert!(matches!(again, CallTicket::Queued(joined) if joined == first));
+    // The envelope the joined call did not use waits in the reserve.
+    assert_eq!(source.reserve_counts().kept, 1);
+    Ok(())
+}
+
+#[test]
+fn a_call_refused_after_its_arguments_keeps_their_box() -> Outcome {
+    let registry = local_registry(&local_settings(SMALL_RING, 8))?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
+    let mut source = keeping_source(&registry);
+    source.follow_request_key_settings();
+    let mut answers = KeptAnswers::default();
+    let args = drag(1);
+    let request = CallRequest::lent("gi.view.set", &args);
+    gesture_step(&registry, &mut track, &mut source, &mut answers, request);
+    // The key held by a call of another command: the drag is refused once its arguments are
+    // copied, and their box stays with its envelope.
+    let mark = MarkArgs { which: 0, value: 1 };
+    let held = registry.call(
+        &mut source,
+        CallRequest::lent("gi.mark.set", &mark).key("shared"),
+    );
+    assert!(matches!(held, CallTicket::Queued(_)));
+    let refused = registry
+        .call(
+            &mut source,
+            CallRequest::lent("gi.view.set", &args).key("shared"),
+        )
+        .ready()
+        .ok_or("refused at once")?;
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_ARGUMENTS),
+        "{refused:?}"
+    );
+    assert_eq!(source.reserve_counts().hits, 1);
+    assert!(
+        refused
+            .kept
+            .as_ref()
+            .is_some_and(|boxes| boxes.args.is_some())
+    );
+    Ok(())
+}
+
+#[test]
+fn a_call_refused_before_its_name_is_checked_keeps_its_command() -> Outcome {
+    let registry = local_registry(&local_settings(SMALL_RING, 8))?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
+    let mut source = keeping_source(&registry);
+    let mut answers = KeptAnswers::default();
+    let args = drag(1);
+    let request = CallRequest::lent("gi.view.set", &args);
+    gesture_step(&registry, &mut track, &mut source, &mut answers, request);
+    // An empty key is refused before any step of the gate: the envelope keeps its command.
+    let refused = registry
+        .call(&mut source, CallRequest::lent("gi.view.set", &args).key(""))
+        .ready()
+        .ok_or("refused at once")?;
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_ARGUMENTS),
+        "{refused:?}"
+    );
+    source.give_back(refused);
+    let before = source.reserve_counts().hits;
+    let request = CallRequest::lent("gi.view.set", &args);
+    gesture_step(&registry, &mut track, &mut source, &mut answers, request);
+    assert_eq!(source.reserve_counts().hits, before + 1);
+    Ok(())
+}

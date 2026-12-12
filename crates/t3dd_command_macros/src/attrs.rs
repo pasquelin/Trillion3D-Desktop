@@ -676,17 +676,22 @@ fn doc_line(attr: &Attribute) -> Option<String> {
 
 /// Fixed (format): the keys of the reflection that say how far a text is to be trusted: a
 /// result's, never an argument's.
-const TRUST_KEYS: [&str; 2] = ["untrusted", "trusted"];
+pub(crate) const TRUST_KEYS: &[&str] = &["untrusted", "trusted"];
 
-/// The keys of `#[reflect(…)]` that say how far a text is to be trusted, with where each is
-/// written; every other key is the reflection's, and passed over.
-pub(crate) fn trust_keys(attrs: &[Attribute]) -> syn::Result<Vec<(String, Span)>> {
+/// Fixed (format): the key of the reflection that leaves a field out of the walk: never on a
+/// field of the arguments or of the result of a command, whose box is kept from one call to
+/// the next and written by a copy that walks the fields (docs/design/commandes.md, amendment 85).
+pub(crate) const SKIP_KEYS: &[&str] = &["skip"];
+
+/// The keys of `#[reflect(…)]` among `keys`, with where each is written; every other key is
+/// the reflection's, and passed over.
+pub(crate) fn reflect_keys(attrs: &[Attribute], keys: &[&str]) -> syn::Result<Vec<(String, Span)>> {
     let mut found = Vec::new();
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("reflect")) {
         attr.parse_nested_meta(|meta| {
             if let Some(ident) = meta.path.get_ident() {
                 let text = ident.to_string();
-                if TRUST_KEYS.contains(&text.as_str()) {
+                if keys.contains(&text.as_str()) {
                     found.push((text, ident.span()));
                 }
             }

@@ -11,7 +11,7 @@ use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, LitStr};
 
 use crate::Refusals;
-use crate::attrs::trust_keys;
+use crate::attrs::{SKIP_KEYS, TRUST_KEYS, reflect_keys};
 use crate::set::{MACRO_SUPPORT, reflect_crate};
 
 /// What the type is to its command.
@@ -116,10 +116,24 @@ pub(crate) fn command_type(
             ),
         ));
     }
-    if role == Role::Args {
-        let mut refusals = Refusals::default();
-        for field in all_fields(&input.data) {
-            for (key, at) in trust_keys(&field.attrs)? {
+    let are = match role {
+        Role::Args => "are",
+        Role::Result => "is",
+    };
+    let mut refusals = Refusals::default();
+    for field in all_fields(&input.data) {
+        for (_, at) in reflect_keys(&field.attrs, SKIP_KEYS)? {
+            refusals.at(
+                at,
+                format!(
+                    "`skip` leaves a field out of the walk; the {what} of `{ident}` {are} kept from \
+                     one call to the next and written by a copy that walks every field, so a \
+                     field left out would keep the value of an earlier call: remove it"
+                ),
+            );
+        }
+        if role == Role::Args {
+            for (key, at) in reflect_keys(&field.attrs, TRUST_KEYS)? {
                 refusals.at(
                     at,
                     format!(
@@ -130,8 +144,8 @@ pub(crate) fn command_type(
                 );
             }
         }
-        refusals.finish()?;
     }
+    refusals.finish()?;
     let refusal = LitStr::new(
         &format!(
             "the {what} `{ident}` {have} no starting value, which {} fills: `#[reflect(default)]` \

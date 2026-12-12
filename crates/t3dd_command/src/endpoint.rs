@@ -183,16 +183,30 @@ impl ArgsLog {
     /// its capacity; or, for a source that keeps envelopes (`whole`), made whole at once, so
     /// that it never grows again.
     fn make_room(&mut self, place: usize, len: usize, whole: bool) {
-        if whole && self.bytes.len() < self.capacity {
-            if self.bytes.is_empty() {
-                // One allocation of zeros, whose pages the system fills at their first touch.
-                self.bytes = vec![0; self.capacity];
-            } else {
-                self.bytes.resize(self.capacity, 0);
-            }
+        if whole {
+            self.make_whole();
         } else if place + len > self.bytes.len() {
             self.bytes.resize(place + len, 0);
         }
+    }
+
+    /// Makes the ring whole, once: one allocation of zeros, whose pages the system fills only
+    /// at their first touch, and what the ring held copied at its start. Never a fill of zeros
+    /// over the whole capacity, which would touch every page during a call.
+    fn make_whole(&mut self) {
+        if self.bytes.len() >= self.capacity {
+            return;
+        }
+        let mut whole = vec![0; self.capacity];
+        whole[..self.bytes.len()].copy_from_slice(&self.bytes);
+        self.bytes = whole;
+    }
+
+    /// Makes the ring whole ahead of the calls of a source that keeps envelopes, at
+    /// `session.args_log_bytes` (`capacity`): out of the path of a call.
+    pub(crate) fn make_whole_at(&mut self, capacity: u64) {
+        self.follow(capacity);
+        self.make_whole();
     }
 
     /// The reference of `len` bytes written at `at`, the end moved past them.
@@ -333,8 +347,12 @@ pub(crate) struct EnvelopeReserve {
 
 impl EnvelopeReserve {
     /// An envelope kept, for a call of `command`: one of that command, found in at most as many
-    /// comparisons as envelopes kept; else another, its boxes let go; else none. A reserve made
-    /// counts the call, a hit or a miss. The envelope is made new by the gate.
+    /// comparisons as envelopes kept. Else, while the reserve has room, none: the gate makes a
+    /// new one, which comes back to the reserve, so that each command of a gesture ends with
+    /// its own. Only a full reserve gives another command's, the one kept the longest, its
+    /// boxes let go. A name the index does not know takes nothing. The order of the list is
+    /// the order of the give backs, the oldest first. A reserve made counts the call, a hit or
+    /// a miss. The envelope is made new by the gate.
     pub(crate) fn take(
         &mut self,
         command: Option<crate::decl::CommandId>,
@@ -342,21 +360,27 @@ impl EnvelopeReserve {
         if self.kept.capacity() == 0 {
             return None;
         }
-        if let Some(at) = command.and_then(|command| {
-            self.kept
-                .iter()
-                .position(|envelope| envelope.command == Some(command))
-        }) {
+        let command = command?;
+        if let Some(at) = self
+            .kept
+            .iter()
+            .position(|envelope| envelope.command == Some(command))
+        {
             self.hits = self.hits.saturating_add(1);
-            return Some(self.kept.swap_remove(at));
+            // In order: the oldest stays first.
+            return Some(self.kept.remove(at));
         }
         self.misses = self.misses.saturating_add(1);
-        let mut other = self.kept.pop()?;
-        if let Some(boxes) = other.kept.as_deref_mut() {
+        let most = usize::try_from(self.most).unwrap_or(usize::MAX);
+        if self.kept.is_empty() || self.kept.len() < most.min(self.kept.capacity()) {
+            return None;
+        }
+        let mut oldest = self.kept.remove(0);
+        if let Some(boxes) = oldest.kept.as_deref_mut() {
             // The boxes of another command go: the next call makes its own.
             *boxes = crate::envelope::KeptBoxes::default();
         }
-        Some(other)
+        Some(oldest)
     }
 
     /// Keeps `envelope`, read by its caller: its arguments and its result go back to its kept
@@ -1018,6 +1042,9 @@ impl CallSource {
     /// envelopes back calls when it opens. A greater value set since is taken here.
     pub fn reserve_envelopes(&mut self, registry: &crate::Registry) {
         self.reserve.make(registry.envelope_reserve());
+        if self.keeps_envelopes() {
+            self.args_log.make_whole_at(registry.args_log_bytes());
+        }
     }
 
     /// What the reserve of envelopes counted, and the arguments its journal did not keep.
@@ -1067,6 +1094,14 @@ impl crate::Registry {
     pub fn joined_wait(&self, wait_ms: u32) -> Option<core::time::Duration> {
         self.bounded_wait_ms(wait_ms, &self.live.job_wait_max_ms)
             .map(|bounded| core::time::Duration::from_millis(u64::from(bounded)))
+    }
+
+    /// `session.args_log_bytes`: the bytes of the journal of the arguments of each source. One
+    /// atomic read.
+    pub(crate) fn args_log_bytes(&self) -> u64 {
+        self.live
+            .session_args_log_bytes
+            .load(core::sync::atomic::Ordering::Relaxed)
     }
 
     /// `command.local.envelope_reserve`: the envelopes a source that gives them back keeps.
