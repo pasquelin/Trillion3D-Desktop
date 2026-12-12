@@ -30,6 +30,8 @@
 //! The files of the author need the build setting `setting.author_files`; the file of the
 //! player and of its profiles (JSON) is read again and migrated in every build.
 
+use std::collections::HashSet;
+
 use t3dd_base::{ErrorCode, NameKey};
 use t3dd_collections::ContentHash;
 use t3dd_command::{
@@ -37,13 +39,13 @@ use t3dd_command::{
     Prepared, StoragePath,
 };
 
-use crate::address::UserProfileId;
+use crate::address::{Address, UserProfileId};
 use crate::codes;
 use crate::commands::answer::{
     ValueTexts, author_files_absent, catalog, failure, no_service, settings_file_error,
 };
 use crate::commands::forms::{FileWritten, PATH_BYTES, SettingState};
-use crate::commands::observe::states_of;
+use crate::commands::observe::{Aim, Said, written_states_of};
 use crate::commands::service::SettingsService;
 use crate::decl::Source;
 use crate::file::{
@@ -230,6 +232,9 @@ pub(crate) struct AuthorWork {
     schema: Option<String>,
     /// The settings whose entries the call writes: refused once written, the answer says so.
     written: Vec<SettingKey>,
+    /// What the call fills of them, for what its answer says (`docs/design/reglages.md`,
+    /// amendment 45).
+    aim: Aim,
     /// The entries of the session to clear once the files are in (`setting.save`), each with
     /// the value written: an entry the session changed meanwhile stays.
     clear_session: Vec<(SettingKey, EntryValue)>,
@@ -263,10 +268,11 @@ impl AuthorWork {
         }
     }
 
-    /// The settings the call writes.
+    /// The settings the call writes, and what it fills of them (`Aim`).
     #[cfg(feature = "author-files")]
-    pub(crate) fn writes(mut self, keys: Vec<SettingKey>) -> Self {
+    pub(crate) fn writes(mut self, keys: Vec<SettingKey>, aim: Aim) -> Self {
         self.written = keys;
+        self.aim = aim;
         self
     }
 
@@ -788,7 +794,7 @@ pub(crate) fn apply(
     let compiler = work.compiler.take();
     let held_users = core::mem::take(&mut work.held_users);
     let mut changed_during_read = false;
-    let refused = ctx
+    let (refused, said) = ctx
         .with_module_state::<SettingsService, _>(|service| {
             if let Some(compiler) = compiler {
                 service.give_back_compiler(compiler);
@@ -832,7 +838,7 @@ pub(crate) fn apply(
             if finished {
                 pose(service, call, &mut work, result)
             } else {
-                Ok(Vec::new())
+                Ok((Vec::new(), Said::default()))
             }
         })
         .map_err(|_| no_service())??;
@@ -844,6 +850,12 @@ pub(crate) fn apply(
     }
     if changed_during_read {
         ctx.site().warn(codes::warnings::CHANGED_DURING_READ);
+    }
+    // A value written that a stronger position masks, or that another setting of its set
+    // outweighs, or that outweighs another (`docs/design/reglages.md` §3.8, amendment 45): never
+    // without effect in silence (REG-14).
+    for code in said.codes() {
+        ctx.site().warn(code);
     }
     if !refused.is_empty() {
         return Err(failure(
@@ -857,13 +869,14 @@ pub(crate) fn apply(
     Ok(Some(work))
 }
 
-/// The sources of the work swapped in the pass; the names of the settings written and refused.
+/// The sources of the work swapped in the pass; the names of the settings written and refused,
+/// and what `setting.masked` and `setting.outweighs` say of those not refused (`Said`).
 fn pose(
     service: &mut SettingsService,
     call: InvocationId,
     work: &mut AuthorWork,
     result: &mut FileWritten,
-) -> Result<Vec<String>, CommandError> {
+) -> Result<(Vec<String>, Said), CommandError> {
     let mut refused: Vec<SettingKey> = Vec::new();
     for prepared in work.prepared.drain(..).flatten() {
         // The file written: a line of another file the judgment took out is no value of the
@@ -906,6 +919,8 @@ fn pose(
                 .filter_map(|error| error.key.filter(|key| work.written.contains(key))),
         );
     }
+    // Looked up once per setting below: a set, never a walk of the list.
+    let refused_set: HashSet<SettingKey> = refused.iter().copied().collect();
     // The session gives up only what was written, not refused, and still as written: an entry
     // the session changed during the job stays (`docs/design/reglages.md`, amendment 18,
     // point 5).
@@ -916,7 +931,7 @@ fn pose(
             .get(key.index())
             .and_then(Option::as_ref)
             .is_some_and(|entry| entry.value == value);
-        if !still || refused.contains(&key) {
+        if !still || refused_set.contains(&key) {
             continue;
         }
         let name = Box::from(registry.name(key));
@@ -938,24 +953,27 @@ fn pose(
             );
         }
     }
-    let refused: Vec<String> = refused
-        .iter()
-        .map(|key| String::from(service.registry().name(*key)))
-        .collect();
     let registry = service.registry();
     let mut texts = ValueTexts::new(registry.decl_index());
     let mut states: Vec<SettingState> = Vec::new();
+    let mut said = Said::default();
     for key in &work.written {
-        let name = String::from(registry.name(*key));
-        states_of(
+        let of_key = written_states_of(
             registry,
             &mut texts,
-            *key,
-            crate::address::Address::Common,
-            &name,
+            (*key, Address::Common),
+            work.aim,
             &mut states,
         )?;
+        // A value the registry refused acts nowhere: nothing to say of it but its refusal.
+        if !refused_set.contains(key) {
+            said = said.and(of_key);
+        }
     }
     result.states = states;
-    Ok(refused)
+    let refused: Vec<String> = refused
+        .iter()
+        .map(|key| String::from(registry.name(*key)))
+        .collect();
+    Ok((refused, said))
 }

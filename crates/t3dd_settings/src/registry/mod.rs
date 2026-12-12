@@ -610,6 +610,7 @@ impl SettingsRegistry {
             clamped: resolved.clamped,
             derived_reads,
             module_on: self.module_on(info.set),
+            outweighing: self.outweighing(key, ctx, &resolved.value),
         })
     }
 

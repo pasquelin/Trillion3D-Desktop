@@ -95,7 +95,8 @@ pub struct HostLaunch {
 
 /// What a host that runs a conductor adds to its launch (amendment 28 point 2 (a)), filled by
 /// `EngineBuilder`: the modules present, in the order of the start, the directory of every
-/// module of the engine, the build mark, and the seed of the session when one is given.
+/// module of the engine, the build mark, the seed of the session when one is given, and the
+/// values the program offers its modules.
 pub(crate) struct ConductorLaunch {
     /// The modules present, in the order of the start.
     pub(crate) present: &'static [&'static PresentModule],
@@ -105,6 +106,9 @@ pub(crate) struct ConductorLaunch {
     pub(crate) mark: BuildMark,
     /// The seed of the session given by the program; none: `id.session_seed`, else the entropy.
     pub(crate) seed: Option<SessionSeed>,
+    /// The values the program offers the modules that take them, each under its name
+    /// (`EngineBuilder::host_offer`); none by default.
+    pub(crate) host_offers: Vec<(&'static str, Box<dyn core::any::Any + Send>)>,
 }
 
 impl ConductorLaunch {
@@ -1098,7 +1102,7 @@ fn common_start(
         modules
             .iter()
             .flat_map(ModuleHost::declarations)
-            .map(|(module, declared)| (module, declared.codes())),
+            .map(|(module, declared)| (module, declared.code_lists())),
     )?;
     builder.with_storage(storage_of(storage_roots(early, &commands_values)));
     // One origin per host: the registry reads its deadlines on the clock of the freeze.
@@ -1311,6 +1315,11 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
             copy
         })
         .collect();
+    // The one sorter of the events of the host, taken by its loop at its birth: no other part of
+    // the host takes it, so a registry just built always gives it.
+    let sorter = commands
+        .event_sorter()
+        .ok_or_else(|| error::part("the sorter of the events", &"taken already"))?;
     forget_posted_drain();
     let post_retry_us =
         resolved::<EngineSettings>(service.registry(), EngineSettings::DECL).post_retry_us;
@@ -1347,6 +1356,8 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         budget,
         play,
         lot_budget: NanoDuration::from_micros(base.service_only.lot_budget_us),
+        event_sort_interval: NanoDuration::from_micros(base.service_only.event_sort_interval_us),
+        next_event_sort: None,
         drain_retry: NanoDuration::from_micros(post_retry_us),
         drain_retry_due: None,
         reads_left: false,
@@ -1366,6 +1377,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         stop_due: None,
         active_since_poll: false,
         signals,
+        sorter,
     };
     Ok(RunningHost {
         service_loop,

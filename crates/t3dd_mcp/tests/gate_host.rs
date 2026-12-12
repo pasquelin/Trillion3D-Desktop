@@ -879,9 +879,10 @@ fn a_held_read_answers_when_its_event_is_sorted() -> Outcome {
     until("the router asleep again, the read held", || {
         gate.router_sleeps() > asleep
     })?;
-    // An event of another topic does not answer it. (That it wakes no one is kept by the test
-    // of the sorter in `t3dd_command`, which counts the wakes on the thread that sorts: a wake
-    // shows here only later, on the router's thread.)
+    // An event of another topic does not answer it. (Read by the subscription of the test, it
+    // wakes the endpoint all the same: a topic numbered that a live reader reads wakes it,
+    // `commandes.md` amendment 71 point 2; the test of the sorter in `t3dd_command` counts those
+    // wakes on the thread that sorts. The router, woken, finds nothing for this read.)
     publish(progress, &mut sorter);
     assert!(!reading.is_finished(), "a read answered by another topic");
     // An event of its topic: the sorter wakes the router, which answers the read with it, long

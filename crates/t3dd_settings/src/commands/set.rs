@@ -585,7 +585,7 @@ pub mod commands {
                 Ok::<_, CommandError>(outcome)
             })
             .map_err(|_| no_service())??;
-        for code in session::warnings_of(&outcome) {
+        for code in session::warnings_of(&outcome, &result.state) {
             ctx.site().warn(code);
         }
         Ok(match outcome.status {
@@ -637,11 +637,15 @@ pub mod commands {
               errors = READ)]
     fn clear(args: &NamesArgs, result: &mut Cleared, ctx: &mut ControlCtx<'_>) -> HandlerResult {
         let call = ctx.site().invocation();
-        *result = ctx
+        let said;
+        (*result, said) = ctx
             .with_module_state::<SettingsService, _>(|service| {
                 session::clear(service, call, args, Source::Session)
             })
             .map_err(|_| no_service())??;
+        for code in said.codes() {
+            ctx.site().warn(code);
+        }
         Ok(if result.removed == 0 {
             Applied::Unchanged
         } else {
@@ -916,6 +920,12 @@ pub mod commands {
             "settings/project.toml: {} = {}",
             args.name, args.value
         ))?;
+        // What the value written would leave: masked, outweighed or outweighing (amendment 45).
+        if let Ok(lines) = ctx.with_module_state::<SettingsService, _>(|service| {
+            session::file_write_lines(service.registry(), &args.name, &args.value, Source::Project)
+        }) {
+            plan.changes.extend(lines);
+        }
         let (targets, change) = one_write(&args.name, &args.value, Source::Project);
         session::mark_plan(&mut plan, ctx, targets, change);
         Ok(plan)

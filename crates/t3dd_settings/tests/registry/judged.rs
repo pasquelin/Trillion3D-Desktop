@@ -83,6 +83,7 @@ pub static PAIR_SET: SettingSetDecl = SettingSetDecl {
     settings: &[base("pair.low", &[0]), base("pair.high", &[1])],
     new_default: |_| Box::new(PairSettings::default()),
     check: Some(pair_ordered),
+    outweighs: None,
 };
 
 settings_set!(PairSettings, PAIR_SET, "pair.settings", PAIR_FIELDS, [
@@ -126,6 +127,7 @@ pub static LANE_SET: SettingSetDecl = SettingSetDecl {
     ],
     new_default: |_| Box::new(LaneSettings::default()),
     check: Some(lane_ordered),
+    outweighs: None,
 };
 
 settings_set!(LaneSettings, LANE_SET, "lane.settings", PAIR_FIELDS, [

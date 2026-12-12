@@ -95,6 +95,10 @@ t3dd_link = { path = "../t3dd_link" }
 # The settings of the presentation (`present.*`), shown on the page of the rendering.
 t3dd_present = { path = "../t3dd_present" }
 t3dd_mcp = { path = "../t3dd_mcp", default-features = false }
+# The reader of the schema of the settings the host gives (`setting.get_schema`, JSON Schema
+# 2020-12), read once at the opening of the window (docs/design/editeur-reglages.md, amendment 1
+# point 3); already in the tree of the editor through `t3dd_command` and `t3dd_reflect`.
+serde_json = { workspace = true }
 # The controls of the interface, each written once (DEC-265): its fields, lists, menus, tabs, their
 # drawing, their text and icons (docs/design/editeur.md §3.2, lot E1b).
 t3dd_controls = { path = "../t3dd_controls" }

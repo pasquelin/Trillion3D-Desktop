@@ -230,9 +230,9 @@ the web editor; the names of the code are ours.
 
 Of the engine: the window library the design chose (`winit`), the maths of the view (`t3dd_math`),
 the ECS of the scene (`t3dd_ecs`, with the reflection its components carry, `t3dd_reflect`), the
-registry of commands (`t3dd_command`), the registry of settings (`t3dd_settings`, with the sets
-the engine's crates declare: the window of settings reads and writes them,
-`src/engine_settings.rs`), and the bridge to Metal. Not of the engine: the image itself,
+registry of commands (`t3dd_command`), the host of the engine (`t3dd_engine`), which the editor
+starts on the project it opens and whose registry of settings the window of settings reads and
+writes, and the bridge to Metal. Not of the engine: the image itself,
 the 3D view included, drawn on the processor (the bridge has no shader nor render pipeline yet);
 the panels and their pieces, the text and the icons, the preview's own (the engine has no interface
 nor rendering of text yet); the icons are glyphs of the web editor, the outlines of Material Design
@@ -251,6 +251,39 @@ line is one of their sources: `--history`, `--readout-period`, `--width`, `--hei
 `--project`, `--font`, `--zoom`, `--swarm`, `--icons`, `--icon-bytes`, `--least-presented`,
 `--most-idle-wakes` and the options of the full screen write their setting for the session. The settings of the engine the editor does not apply
 are shown greyed, their bubble saying so.
+
+## The host of the engine in the editor
+
+The editor starts the host of the engine at its launch, on a thread of its own
+(`t3dd-editor-engine-host`), on the project `--project` names (else the sample beside the editor).
+The host reads the machine, the files of settings of the project, the file of the player of this
+project and the command line; it knows the settings of every module the editor links (the GPU, the
+input, the window, the presentation, the link), which it declares without running them. The editor
+waits for it before its first image, at most `editor.engine_host.start_wait_ms` (`--host-wait <ms>`,
+default 10 000). At its close, the editor waits for the stop of its host at most the budget the
+host keeps for the files of the person (`engine.stop.user_files_budget_ms`) and a margin
+(`editor.engine_host.stop_margin_ms`, `--host-stop-margin <ms>`, default 2 000), both as the host
+holds them when the editor waits: a value the person's file or the window gives counts, the command
+line before them. Started again on another project, the editor first says it waits for the end of
+the host before, at most `editor.engine_host.restart_wait_factor` times that bound
+(`--host-restart-factor <n>`, default 4); a host that does not stop leaves the editor without a
+host, said as a start refused. A host not ended within its bound is left to the end of the program,
+and the journal of the editor says so. The window of settings reads the events of the settings
+changed at most `editor.engine_host.events_per_read` at once (default 64). A host that
+cannot start, or that takes longer, leaves the editor open on the
+defaults of its settings: the window of settings then says, at the head of its first page, that the
+engine did not start, and why.
+
+The window of settings is a client of that host, as a terminal or an agent is: it reads the
+settings by `setting.get_schema` and `setting.list`, writes a value by `setting.set` (in the
+session of the host, at once) and puts it back by `setting.clear`, and follows what another writer
+changes by the topic `setting.changed`. It never waits for an answer: a line shows the value the host
+gives back. A setting the session does not take but the file of the player does is written there
+(`setting.user.set`, `setting.user.clear`); a setting only the files of the project set, or one the
+build fixes, is greyed and says which. A value refused, by the window or by the host, is said in the
+log, with the setting and why. The lines of example of the window, which wait for their setting, are written by
+`preview.sample.set` and `preview.sample.clear`. When the editor closes, the host stops in its
+order: what the file of the player waits for is written before the editor ends.
 
 `--self-test` plays by itself what a person would do: sizes, minimized, hidden; the swarm, the pause;
 a button of a rail pointed at, held, released, released off it; a box made, undone, removed; an entity

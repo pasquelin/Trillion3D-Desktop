@@ -5,10 +5,11 @@
 //! Each read builds its answer and nothing else: no list of the registry is made for it, no
 //! value of the registry is changed.
 
-use t3dd_base::{NameKey, TrackId};
+use t3dd_base::{ErrorCode, NameKey, TrackId};
 use t3dd_command::CommandError;
 
 use crate::address::{Address, split_address};
+use crate::codes;
 use crate::commands::answer::{
     ValueTexts, effect_text, failure, kind_text, position_text, refusal_error, reload_text,
     target_text,
@@ -27,7 +28,9 @@ use crate::decl::{GroupName, Selects, Source, TakesEffect, Writer};
 use crate::index::{Lookup, SettingKey};
 use crate::registry::ProfileCompiler;
 use crate::registry::profiles::CompiledProfile;
-use crate::registry::types::{Candidate, Position, ProvenanceRow, Refusal};
+use crate::registry::types::{
+    Candidate, Outweighing, Position, Provenance, ProvenanceRow, Refusal,
+};
 use crate::registry::{ContextName, Ctx, SettingsRegistry};
 use crate::source::{
     ConditionTest, EntryValue, FileLayer, FilePosition, ProfileDef, SourceSnapshot, ValueOrigin,
@@ -86,6 +89,7 @@ pub(crate) fn state_of(
     let limit = row.limit.as_ref().map_or_else(Vec::new, |(min, max, _)| {
         limit_texts(texts, key, min.as_ref(), max.as_ref())
     });
+    let (outweighed_by, outweighs) = outweighing_texts(registry, texts, &row.outweighing);
     SettingState {
         name: String::from(registry.name(key)),
         target: target_text(row.target),
@@ -97,7 +101,383 @@ pub(crate) fn state_of(
         clamped: row.clamped,
         derived_reads: derived_reads_of(row.derived_reads),
         module_on: row.module_on,
+        outweighed_by,
+        outweighs,
     }
+}
+
+/// What other settings of its set do to a setting, as its state says it (`<name>: <value>`):
+/// the one whose value acts in its place, and those it acts in place of
+/// (`docs/design/reglages.md`, amendment 45). Nothing is allocated when nothing is outweighed.
+pub(crate) fn outweighing_texts(
+    registry: &SettingsRegistry,
+    texts: &mut ValueTexts<'_>,
+    outweighing: &Outweighing,
+) -> (Option<String>, Vec<String>) {
+    let by = outweighing
+        .by
+        .as_ref()
+        .map(|by| outweighing_text(registry, texts, "", by));
+    let over = outweighing
+        .over
+        .iter()
+        .map(|over| outweighing_text(registry, texts, "", over))
+        .collect();
+    (by, over)
+}
+
+/// The lines of a plan that say what other settings of its set would do to a value
+/// (`docs/design/reglages.md`, amendment 45): `outweighed by <name>: <value>`, then one
+/// `outweighs <name>: <value>` per setting it would act in place of.
+pub(crate) fn outweighing_lines(
+    registry: &SettingsRegistry,
+    texts: &mut ValueTexts<'_>,
+    outweighing: &Outweighing,
+) -> Vec<String> {
+    let mut lines =
+        Vec::with_capacity(usize::from(outweighing.by.is_some()) + outweighing.over.len());
+    if let Some(by) = &outweighing.by {
+        lines.push(outweighing_text(registry, texts, "outweighed by ", by));
+    }
+    for over in &outweighing.over {
+        lines.push(outweighing_text(registry, texts, "outweighs ", over));
+    }
+    lines
+}
+
+/// One setting of an outweighing, `<lead><name>: <value>`: the one writing of its text, for a
+/// state and for a plan.
+fn outweighing_text(
+    registry: &SettingsRegistry,
+    texts: &mut ValueTexts<'_>,
+    lead: &str,
+    (key, value): &(SettingKey, SettingValue),
+) -> String {
+    format!(
+        "{lead}{}: {}",
+        registry.name(*key),
+        texts.value(*key, value)
+    )
+}
+
+/// What `setting.masked` and `setting.outweighs` say of a write or a clear
+/// (`docs/design/reglages.md` §3.8, amendment 45), read on the states it reads back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Said {
+    /// `setting.masked`: a value read back masked by a stronger position or outweighed by
+    /// another setting of its set.
+    pub(crate) masked: bool,
+    /// `setting.outweighs`: a value read back that acts in place of another setting.
+    pub(crate) outweighs: bool,
+}
+
+impl Said {
+    /// What a state read back says, `masked` when a stronger position masks the value written:
+    /// masked by that position or by another setting of its set; acting in place of another
+    /// setting only when the value written acts, masked by nothing stronger — otherwise the
+    /// warning would name a setting the write did not touch. The one rule of the warnings of
+    /// every write and clear.
+    pub(crate) fn of(state: &SettingState, masked: bool) -> Self {
+        Self {
+            masked: masked || state.outweighed_by.is_some(),
+            outweighs: !masked && !state.outweighs.is_empty(),
+        }
+    }
+
+    /// What two reads say together.
+    #[must_use]
+    pub(crate) fn and(self, other: Self) -> Self {
+        Self {
+            masked: self.masked || other.masked,
+            outweighs: self.outweighs || other.outweighs,
+        }
+    }
+
+    /// The warnings said, `setting.masked` then `setting.outweighs`.
+    pub(crate) fn codes(self) -> impl Iterator<Item = ErrorCode> {
+        [
+            (self.masked, codes::warnings::MASKED),
+            (self.outweighs, codes::warnings::OUTWEIGHS),
+        ]
+        .into_iter()
+        .filter_map(|(said, code)| said.then_some(code))
+    }
+}
+
+/// What a write or a clear of a source fills, for the judgment of what its answer says
+/// (`docs/design/reglages.md` §3.8, amendment 45).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Aim {
+    /// A value posed at this position: a direct entry of the project, of a platform that
+    /// applies, of the user source, of the session.
+    Direct(Position),
+    /// A value of the profile `profile` of `selector`: a file of profiles of the author.
+    #[cfg(feature = "author-files")]
+    Profile {
+        /// The selector.
+        selector: SettingKey,
+        /// The profile.
+        profile: NameKey,
+    },
+    /// The profile of `Profile` as the registry stands (`Aim::resolved`): the places
+    /// `Position::Profile { source, selector }` of each source in `sources` whose choice of the
+    /// selector is that profile or one that extends it.
+    #[cfg(feature = "author-files")]
+    Profiles {
+        /// The selector.
+        selector: SettingKey,
+        /// The sources whose choice reaches the profile.
+        sources: crate::decl::SourceSet,
+    },
+    /// A profile some source chooses, by a choice a stronger one masks: the value written is
+    /// masked whatever its key (`Aim::resolved`).
+    #[cfg(feature = "author-files")]
+    ChoiceMasked,
+    /// Entries removed at this position: what shows again, judged when it comes from this
+    /// position or one under it (a platform by its rank).
+    Cleared(Position),
+    /// Nothing the judgment can place (a platform that does not apply, the values of a profile
+    /// removed): the answer says nothing more.
+    #[default]
+    Unplaced,
+}
+
+impl Aim {
+    /// The aim as the registry stands, for `key`: a profile is placed in each source whose
+    /// choice of its selector is that profile or one that extends it; chosen by none, it fills no
+    /// place; masked when only a losing choice reaches it, or when the winning choice reaches it
+    /// through a closer profile that gives `key` itself.
+    #[cfg(feature = "author-files")]
+    fn resolved(self, registry: &SettingsRegistry, key: SettingKey) -> Self {
+        match self {
+            Self::Profile { selector, profile } => {
+                match choosing_sources(registry, (selector, profile), key) {
+                    Reached::Winning(sources) => Self::Profiles { selector, sources },
+                    Reached::Losing => Self::ChoiceMasked,
+                    Reached::Nowhere => Self::Unplaced,
+                }
+            }
+            aim => aim,
+        }
+    }
+
+    /// The aim as the registry stands: without the files of the author, no profile to choose.
+    #[cfg(not(feature = "author-files"))]
+    fn resolved(self, _registry: &SettingsRegistry, _key: SettingKey) -> Self {
+        self
+    }
+}
+
+/// Whether two positions are the same place of a resolution: a direct entry by its source,
+/// its address and its platform, `auto` or not; any other by itself.
+fn same_place(held: Position, aimed: Position) -> bool {
+    match (held, aimed) {
+        (
+            Position::Direct {
+                source,
+                addressed,
+                platform,
+                ..
+            },
+            Position::Direct {
+                source: aimed_source,
+                addressed: aimed_addressed,
+                platform: aimed_platform,
+                ..
+            },
+        ) => source == aimed_source && addressed == aimed_addressed && platform == aimed_platform,
+        _ => held == aimed,
+    }
+}
+
+/// How the choices of a selector reach a profile, for one key.
+#[cfg(feature = "author-files")]
+enum Reached {
+    /// The winning choice reaches it, and gives the key from it: the sources whose choice reaches
+    /// it.
+    Winning(crate::decl::SourceSet),
+    /// Only a losing choice reaches it, or the winning one through a closer profile that gives
+    /// the key itself.
+    Losing,
+    /// No choice reaches it.
+    Nowhere,
+}
+
+/// How the choices of `selector` reach the profile `profile` for `key` — the profile itself, or
+/// one that extends it, the chain of `extends` followed (each candidate of the common value of
+/// the selector, its default included).
+#[cfg(feature = "author-files")]
+fn choosing_sources(
+    registry: &SettingsRegistry,
+    (selector, profile): (SettingKey, NameKey),
+    key: SettingKey,
+) -> Reached {
+    let Some(selects) = registry.info(selector).and_then(|info| info.decl.selects) else {
+        return Reached::Nowhere;
+    };
+    let Some(row) = registry
+        .provenance(selector, Address::Common)
+        .and_then(|provenance| provenance.rows.into_iter().next())
+    else {
+        return Reached::Nowhere;
+    };
+    // A chain is followed at most once per profile the registry holds: a cycle ends there.
+    let held = registry.project.profiles.len()
+        + registry
+            .profile_files
+            .iter()
+            .map(|(_, snapshot)| snapshot.profiles.len())
+            .sum::<usize>();
+    let mut sources = crate::decl::SourceSet::NONE;
+    let mut winning = None;
+    for candidate in &row.candidates {
+        let chosen = match (selects, &candidate.value) {
+            (Selects::Group(_), SettingValue::Name(name)) => Some(name.text()),
+            (Selects::Free(name), SettingValue::Bool(true)) => Some(name),
+            _ => None,
+        };
+        let Some(closer) =
+            chosen.and_then(|chosen| reaches(registry, (selector, chosen, profile), key, held))
+        else {
+            continue;
+        };
+        sources = sources.with(candidate.position.source());
+        if candidate.position == row.position {
+            winning = Some(closer);
+        }
+    }
+    match winning {
+        Some(false) => Reached::Winning(sources),
+        Some(true) => Reached::Losing,
+        None if sources == crate::decl::SourceSet::NONE => Reached::Nowhere,
+        None => Reached::Losing,
+    }
+}
+
+/// Whether the profile `chosen` of `selector` is `profile` or extends it, its chain of
+/// `extends` followed at most `held` steps: `None` when it does not reach it; `Some(true)` when
+/// a profile of the chain before it gives `key` itself, `Some(false)` otherwise.
+#[cfg(feature = "author-files")]
+fn reaches(
+    registry: &SettingsRegistry,
+    (selector, chosen, profile): (SettingKey, &str, NameKey),
+    key: SettingKey,
+    held: usize,
+) -> Option<bool> {
+    let mut name = NameKey::new(chosen).ok();
+    let mut closer = false;
+    for _ in 0..=held {
+        let at = name?;
+        if at == profile {
+            return Some(closer);
+        }
+        let def =
+            crate::commands::project::profile_def(registry, selector, at).map(|(def, _, _)| def);
+        closer |= def.is_some_and(|def| def.values.iter().any(|entry| entry.key == key));
+        name = def.and_then(|def| def.extends);
+    }
+    None
+}
+
+/// Whether the position `held` is `cleared` or under it: a weaker source, or, between two
+/// platforms, one the order puts at or under the rank of the other.
+fn at_or_under(held: Position, cleared: Position) -> bool {
+    match (held, cleared) {
+        (
+            Position::Direct {
+                source: Source::Platform,
+                platform: held,
+                ..
+            },
+            Position::Direct {
+                source: Source::Platform,
+                platform: cleared,
+                ..
+            },
+        ) => held <= cleared,
+        _ => held.source() <= cleared.source(),
+    }
+}
+
+/// What `aim` is in `row`: `Some(false)` when its value is the one that wins, `Some(true)` when
+/// a stronger position masks the value it holds, `None` when the judgment has nothing to say —
+/// the source holds no value there (a platform whose conditions do not hold, a profile not
+/// chosen), or, for a clear, a stronger source than the one cleared gives the value.
+fn judged(row: &ProvenanceRow, aim: Aim) -> Option<bool> {
+    // The value `fills` places: the one that wins, or one a stronger position masks.
+    let placed = |fills: &dyn Fn(Position) -> bool| {
+        if fills(row.position) {
+            Some(false)
+        } else {
+            row.candidates
+                .iter()
+                .any(|candidate| fills(candidate.position))
+                .then_some(true)
+        }
+    };
+    match aim {
+        Aim::Unplaced => None,
+        Aim::Cleared(cleared) => at_or_under(row.position, cleared).then_some(false),
+        Aim::Direct(aimed) => placed(&|position| same_place(position, aimed)),
+        #[cfg(feature = "author-files")]
+        Aim::Profiles { selector, sources } => placed(&|position| {
+            matches!(
+                position,
+                Position::Profile { selector: held, source } if held == selector && sources.contains(source)
+            )
+        }),
+        #[cfg(feature = "author-files")]
+        Aim::ChoiceMasked => Some(true),
+        // Resolved before it is judged (`Aim::resolved`).
+        #[cfg(feature = "author-files")]
+        Aim::Profile { .. } => None,
+    }
+}
+
+/// The states of `key` at `address` a write or a clear reads back, pushed to `out`, and what
+/// they say (`Said`), judged on the row of the address written alone, as `setting.set` is
+/// (`judged`): masked by a stronger position, outweighed or outweighing; nothing when the
+/// judgment has nothing to say.
+pub(crate) fn written_states_of(
+    registry: &SettingsRegistry,
+    texts: &mut ValueTexts<'_>,
+    (key, address): (SettingKey, Address),
+    aim: Aim,
+    out: &mut Vec<SettingState>,
+) -> Result<Said, CommandError> {
+    let provenance = provenance_of(registry, key, address, registry.name(key))?;
+    let aim = aim.resolved(registry, key);
+    let mut said = Said::default();
+    // Its first row is that of the address written.
+    for (at, row) in provenance.rows.iter().enumerate() {
+        let state = state_of(registry, texts, key, row);
+        if at == 0
+            && let Some(masked) = judged(row, aim)
+        {
+            said = Said::of(&state, masked);
+        }
+        out.push(state);
+    }
+    Ok(said)
+}
+
+/// What a write of `key` at `address` says (`Said`), judged on the row of that address alone,
+/// as `written_states_of` judges it, with no state read back but that row's.
+pub(crate) fn written_said(
+    registry: &SettingsRegistry,
+    texts: &mut ValueTexts<'_>,
+    (key, address): (SettingKey, Address),
+    aim: Aim,
+) -> Said {
+    let aim = aim.resolved(registry, key);
+    registry
+        .provenance(key, address)
+        .and_then(|provenance| provenance.rows.into_iter().next())
+        .and_then(|row| {
+            let masked = judged(&row, aim)?;
+            Some(Said::of(&state_of(registry, texts, key, &row), masked))
+        })
+        .unwrap_or_default()
 }
 
 /// The bounds of a limit, as `setting.get` says them: the least, then the greatest; a bound
@@ -129,13 +509,23 @@ pub(crate) fn states_of(
     target: &str,
     out: &mut Vec<SettingState>,
 ) -> Result<(), CommandError> {
-    let provenance = registry
-        .provenance(key, address)
-        .ok_or_else(|| refusal_error(registry, target, &unknown_context(address)))?;
-    for row in &provenance.rows {
+    for row in &provenance_of(registry, key, address, target)?.rows {
         out.push(state_of(registry, texts, key, row));
     }
     Ok(())
+}
+
+/// The provenance of `key` at `address`, or the refusal of an address that names no live
+/// context, `target` as the call named it.
+fn provenance_of(
+    registry: &SettingsRegistry,
+    key: SettingKey,
+    address: Address,
+    target: &str,
+) -> Result<Provenance, CommandError> {
+    registry
+        .provenance(key, address)
+        .ok_or_else(|| refusal_error(registry, target, &unknown_context(address)))
 }
 
 /// The refusal of an address that names no live world, output or profile.

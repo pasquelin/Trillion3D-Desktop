@@ -15,8 +15,8 @@ use t3dd_reflect::{FieldDesc, Reflect, TypeDesc, value_as};
 use crate::address::{Address, UserProfileId, split_address};
 use crate::codes;
 use crate::decl::{
-    DefaultContext, DefaultRule, FieldBits, GroupName, MachineRule, OnlyIn, Scope, Selects,
-    SettingDecl, SettingSetDecl, Source, TakesEffect,
+    DefaultContext, DefaultRule, FieldBits, FieldIndex, GroupName, MachineRule, OnlyIn, Scope,
+    Selects, SettingDecl, SettingSetDecl, Source, TakesEffect, outweighs_admitted,
 };
 use crate::fact::{FactSet, FactView};
 use crate::index::{DeclIndex, DeclaredKey, IndexRefusal, Lookup, SettingKey};
@@ -74,6 +74,9 @@ pub enum SettingsError {
     DefaultCycle(Vec<&'static str>),
     /// A setting per key whose set of keys no one declared.
     UnknownKeySet(&'static str),
+    /// A rule `outweighs` of a set that links two settings of different scopes, or a setting
+    /// per key, named by the setting outweighed (`docs/design/reglages.md`, amendment 45).
+    OutweighsAcrossScopes(&'static str),
     /// A value of the command line refused, with the rank of its argument.
     CommandLine {
         /// The rank of the argument.
@@ -237,6 +240,10 @@ impl fmt::Display for SettingsError {
             Self::UnknownKeySet(name) => {
                 write!(f, "`{name}` is per key of a set of keys no one declared")
             }
+            Self::OutweighsAcrossScopes(name) => write!(
+                f,
+                "the rule `outweighs` of its set links `{name}` to a setting of another scope, or per key"
+            ),
             Self::CommandLine {
                 argument,
                 refusal,
@@ -388,6 +395,7 @@ impl SettingsBuilder {
         }) {
             return Err(SettingsError::UnknownKeySet(setting.name));
         }
+        self.check_outweighs(set)?;
         let keys = self
             .index
             .add_set(module, set, keep)
@@ -396,6 +404,31 @@ impl SettingsBuilder {
                 IndexRefusal::Duplicate(name) => SettingsError::Duplicate(name),
             })?;
         self.sets.push((module, set, keys));
+        Ok(())
+    }
+
+    /// The rule `outweighs` of `set` links only settings of one scope, none per key
+    /// (`docs/design/reglages.md`, amendment 45): judged on the default of the set for this
+    /// host, each field asked once; a pair the default does not show is set aside when the
+    /// registry reads it (`SettingsRegistry::outweighing`).
+    fn check_outweighs(&self, set: &'static SettingSetDecl) -> Result<(), SettingsError> {
+        let Some(rule) = set.outweighs else {
+            return Ok(());
+        };
+        let values = (set.new_default)(&DefaultContext {
+            host: self.host,
+            profile: self.profile,
+        });
+        for (at, setting) in set.settings.iter().enumerate() {
+            let Ok(field) = u16::try_from(at).map(FieldIndex) else {
+                break;
+            };
+            if let Some(other) = rule(&*values, field)
+                && !outweighs_admitted(set, field, other)
+            {
+                return Err(SettingsError::OutweighsAcrossScopes(setting.name));
+            }
+        }
         Ok(())
     }
 

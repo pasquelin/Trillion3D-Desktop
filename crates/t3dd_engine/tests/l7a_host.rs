@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use t3dd_base::NanoDuration;
 use t3dd_collections::DEFAULT_NAME_MAX_BYTES;
 use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
-use t3dd_command::test_support::interface_person;
+use t3dd_command::test_support::{Heard, interface_person};
 use t3dd_command::{CallRequest, Envelope, Status};
 use t3dd_engine::settings::boundary::BOUNDARY_READER;
 use t3dd_engine::settings::build::BUILD_SETS;
@@ -563,6 +563,62 @@ fn a_host_without_frames_lifts_a_written_idle_to_the_floor() {
     );
 }
 
+/// A class of service written below its floor is lifted to it: the answer says so and names
+/// the floor and its value (`setting.masked`, REG-14, `reglages.md` amendment 45); a class at
+/// or above the floor answers without warning; a floor written above the class set says that
+/// it outweighs it (`setting.outweighs`). The floor is written by the project, so that the
+/// test reads the same on every system.
+#[test]
+fn a_class_written_below_its_floor_names_the_floor() {
+    let _alone = alone();
+    let project = Project::new(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_class_floor\" = \"economy\"\n",
+    ));
+    let mut host = project.launch(&[], &[]);
+    let mut write = |name: &str, value: &str| {
+        let written = call(
+            &mut host,
+            "setting.project.set",
+            &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+        );
+        assert_eq!(written.status, Status::Done, "{:?}", written.error);
+        let answer = json(&host, &written);
+        let warned = |code: &str| {
+            answer["warnings"]
+                .as_array()
+                .is_some_and(|warnings| warnings.iter().any(|warning| warning == code))
+        };
+        let state = &answer["result"]["states"][0];
+        let over: Vec<String> = state["outweighs"]
+            .as_array()
+            .map(|over| {
+                over.iter()
+                    .filter_map(|text| text.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        (
+            (warned("setting.masked"), warned("setting.outweighs")),
+            state["outweighed_by"].as_str().map(String::from),
+            over,
+        )
+    };
+    let (warned, by, over) = write("task.service_class", "idle");
+    assert_eq!(warned, (true, false), "idle under the floor is said masked");
+    assert_eq!(
+        by.as_deref(),
+        Some(r#"task.service_class_floor: "economy""#)
+    );
+    assert!(over.is_empty(), "{over:?}");
+    let (warned, by, over) = write("task.service_class", "standard");
+    assert_eq!(warned, (false, false), "standard is above the floor");
+    assert_eq!((by, over.len()), (None, 0));
+    let (warned, by, over) = write("task.service_class_floor", "prompt");
+    assert_eq!(warned, (false, true), "the floor lifts the class set");
+    assert_eq!(by, None);
+    assert_eq!(over, [r#"task.service_class: "standard""#]);
+}
+
 #[test]
 fn topology_reread_only_when_its_settings_differ() {
     let _alone = alone();
@@ -981,6 +1037,66 @@ fn probe_allocations() -> u64 {
 /// Rounds of the loop a test lets pass before it measures: the readings and the drains of
 /// the start are over.
 const SETTLE_ROUNDS: u64 = 8;
+
+/// The lots that sort an event each while the allocations are counted: fewer than the places of
+/// a ring (`event.ring_capacity`), so that none is let go.
+const SORTED_LOTS: usize = 4;
+
+/// After the first event of a topic, which makes its ring, lots of the loop that sort its events
+/// allocate nothing (`docs/design/core.md` amendment 64 point 5): the loop sorts them itself, and
+/// a reader finds them numbered. Fault posed: a table made again at each sorting → counted.
+#[test]
+fn sorting_allocates_nothing_once_the_ring_of_the_topic_is_made() {
+    let _alone = alone();
+    let project = Project::new(None);
+    // The pressure read at its longest interval, as in the lot where nothing changes: no lot
+    // measured reads it.
+    let longest = t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_HIGHEST.to_string();
+    let interval = format!("memory.pressure.poll_interval_ms={longest}");
+    let ceiling = format!("memory.pressure.idle_poll_max_ms={longest}");
+    let mut host = project.launch(&["--set", &interval, "--set", &ceiling], &[]);
+    let commands = Arc::clone(host.commands());
+    let Some(topic) = commands.topic("job.finished") else {
+        panic!("the topic is declared");
+    };
+    // Read, so that its events are kept: the test reads what the loop numbered.
+    let mut heard = Heard::sorted_by_the_host(&commands, &["job.finished"])
+        .unwrap_or_else(|said| panic!("{said}"));
+    let emit = || {
+        commands.emit(
+            topic,
+            t3dd_command::MAIN_TRACK,
+            t3dd_base::TickIndex(0),
+            t3dd_command::InvocationId::NONE,
+            [1; t3dd_command::EVENT_PAYLOAD_WORDS],
+        )
+    };
+    // The first event makes the ring of the topic; the first lots take what they keep.
+    assert!(emit(), "the event is emitted");
+    for _ in 0..SETTLE_ROUNDS {
+        host.service_loop().lot();
+    }
+    assert_eq!(
+        heard.all(&commands, 1).len(),
+        1,
+        "the loop numbered the first event"
+    );
+    let lots = allocation_counter::measure(|| {
+        for _ in 0..SORTED_LOTS {
+            let _emitted = emit();
+            host.service_loop().lot();
+        }
+    });
+    assert_eq!(
+        lots.count_total, 0,
+        "a lot that sorts the events of a topic whose ring is made allocates nothing"
+    );
+    assert_eq!(
+        heard.all(&commands, SORTED_LOTS + 1).len(),
+        SORTED_LOTS + 1,
+        "each lot numbered its event"
+    );
+}
 
 #[test]
 fn service_only_lot_budget_follows_its_setting() {
