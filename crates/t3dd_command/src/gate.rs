@@ -43,12 +43,16 @@ static CONFIRMATION_EXPIRED: t3dd_base::MessageTemplate = t3dd_base::MessageTemp
 );
 
 /// The arguments of a call: JSON read by the reflection, or a value already typed (the
-/// interface, the code of the game).
+/// interface, the code of the game), given or lent.
 pub enum CallArgs<'a> {
     /// A JSON text.
     Json(&'a str),
     /// A value of the type of the arguments.
     Value(Box<dyn Reflect>),
+    /// A value of the type of the arguments, lent by its caller, which keeps it from one call
+    /// to the next: the gate copies it into a box its source keeps (docs/design/commandes.md,
+    /// amendment 82 point 2).
+    Lent(&'a dyn Reflect),
 }
 
 /// The stamp a script line or a remote client brings: reimposed by the gate.
@@ -104,6 +108,15 @@ impl<'a> CallRequest<'a> {
     pub fn value(name: &'a str, args: Box<dyn Reflect>) -> Self {
         Self {
             args: CallArgs::Value(args),
+            ..Self::json(name, "")
+        }
+    }
+
+    /// A call of `name` with typed arguments its caller lends: with a source that gives its
+    /// envelopes back, a call that allocates nothing once its command has its envelope kept.
+    pub fn lent(name: &'a str, args: &'a dyn Reflect) -> Self {
+        Self {
+            args: CallArgs::Lent(args),
             ..Self::json(name, "")
         }
     }
@@ -682,12 +695,22 @@ impl Registry {
         }
         let invocation = source.next_invocation();
         let track = request.track.unwrap_or(MAIN_TRACK);
-        let mut envelope = Box::new(Envelope::new(
-            invocation,
-            track,
-            source.origin,
-            source.author,
-        ));
+        // 1. The name, looked up in the index before the envelope is born: an envelope its
+        // source keeps for that command, made new, or a new one (amendment 82 point 3).
+        let found = self.find(request.name);
+        source.reserve.most = self.envelope_reserve();
+        let mut envelope = match source.reserve.take(found) {
+            Some(mut kept) => {
+                kept.renew(invocation, track, source.origin, source.author);
+                kept
+            }
+            None => Box::new(Envelope::new(
+                invocation,
+                track,
+                source.origin,
+                source.author,
+            )),
+        };
         // A key out of its bounds is refused before it is copied, noted or kept anywhere.
         if request.request_key.is_some_and(|key| !key_in_bounds(key)) {
             envelope.fail(key_out_of_bounds());
@@ -696,7 +719,7 @@ impl Registry {
         envelope.request_key = request.request_key.map(str::to_owned);
         envelope.dry_run = request.dry_run;
         envelope.group = request.group;
-        match self.check(source, &request, &mut envelope) {
+        match self.check(source, &request, found, &mut envelope) {
             Ok(Checked::Run(decl)) => self.dispatch(envelope, decl, Some(source), request.wait_ms),
             Ok(Checked::Kept(kept)) => CallTicket::Ready(kept),
             Ok(Checked::Joined(first)) => CallTicket::Queued(first),
@@ -707,17 +730,16 @@ impl Registry {
         }
     }
 
-    /// The steps 1 to 6 of the gate.
+    /// The steps 1 to 6 of the gate, the command `found` by its name already.
     fn check(
         &self,
         source: &mut CallSource,
         request: &CallRequest<'_>,
+        found: Option<CommandId>,
         envelope: &mut Envelope,
     ) -> Result<Checked, CommandError> {
         // 1. The name.
-        let id = self
-            .find(request.name)
-            .ok_or_else(|| self.unknown(request.name))?;
+        let id = found.ok_or_else(|| self.unknown(request.name))?;
         envelope.command = Some(id);
         let decl = self.decl(id).ok_or_else(|| self.unknown(request.name))?;
         // 2. The scopes, 3. the availability; a command whose class follows from its
@@ -733,16 +755,8 @@ impl Registry {
         // 4. The arguments, then the stamp of a game action.
         let args = match &request.args {
             CallArgs::Json(text) => read_args(decl, text)?,
-            CallArgs::Value(value) => {
-                let mut copy = (decl.args.default_value.ok_or_else(internal)?)();
-                t3dd_reflect::copy_value(copy.as_mut(), value.as_ref()).map_err(|_| {
-                    built(
-                        codes::INVALID_ARGUMENTS,
-                        format!("the arguments are not of the type of {}", decl.name),
-                    )
-                })?;
-                copy
-            }
+            CallArgs::Value(value) => copied_args(decl, envelope, value.as_ref())?,
+            CallArgs::Lent(value) => copied_args(decl, envelope, *value)?,
         };
         if let Some(check) = decl.gate_check {
             confirm = check(self, args.as_ref(), source.grants)?;
@@ -919,19 +933,21 @@ impl Registry {
                 .track(envelope.track)
                 .is_some_and(|inbound| inbound.players.issued() <= 1);
         if !solo_play {
-            let canonical = if crate::batch::carries_nested_args(decl) {
+            let log_bytes = self.live.session_args_log_bytes.load(Ordering::Relaxed);
+            envelope.args_ref = if crate::batch::carries_nested_args(decl) {
+                // A batch or a script: the one call that keeps its pass through a value of JSON.
                 let mut value =
                     serde_json::to_value(ValueToSerde(args.as_ref())).unwrap_or_default();
                 crate::batch::nested_args_as_objects(decl, &mut value);
-                serde_json::to_vec(&value).unwrap_or_default()
+                let canonical = serde_json::to_vec(&value).unwrap_or_default();
+                source.args_log.write(&canonical, log_bytes)
             } else {
-                serde_json::to_vec(&ValueToSerde(args.as_ref())).unwrap_or_default()
+                let whole = source.keeps_envelopes();
+                source.args_log.write_with(log_bytes, args.as_ref(), whole)
             };
-            let log_bytes = self.live.session_args_log_bytes.load(Ordering::Relaxed);
-            envelope.args_ref = source.args_log.write(&canonical, log_bytes);
         }
         envelope.args = Some(args);
-        envelope.result = Some((decl.result.default_value.ok_or_else(internal)?)());
+        envelope.result = Some(result_box(decl, envelope)?);
         if decl.play == PlayKind::Input {
             envelope.stamp = Some(self.stamp(source, request, envelope.track)?);
         }
@@ -1721,6 +1737,55 @@ pub(crate) fn finish(envelope: &mut Envelope, outcome: Result<Applied, CommandEr
         Ok(Applied::Pending) => envelope.status = Status::Pending,
         Err(error) => envelope.fail(error),
     }
+}
+
+/// Typed arguments `value` of `decl`, copied into the box of arguments `envelope` keeps, or
+/// into a new box when it keeps none (docs/design/commandes.md, amendment 82 point 2): a copy
+/// that takes again the room of the box, a text growing only past its longest value seen.
+fn copied_args(
+    decl: &'static CommandDecl,
+    envelope: &mut Envelope,
+    value: &dyn Reflect,
+) -> Result<Box<dyn Reflect>, CommandError> {
+    let not_of_its_type = || {
+        built(
+            codes::INVALID_ARGUMENTS,
+            format!("the arguments are not of the type of {}", decl.name),
+        )
+    };
+    if let Some(boxes) = envelope.kept.as_deref_mut()
+        && let Some(mut spare) = boxes.args.take()
+    {
+        return match t3dd_reflect::copy_value(spare.as_mut(), value) {
+            Ok(()) => Ok(spare),
+            Err(_) => {
+                boxes.args = Some(spare);
+                Err(not_of_its_type())
+            }
+        };
+    }
+    let mut copy = (decl.args.default_value.ok_or_else(internal)?)();
+    t3dd_reflect::copy_value(copy.as_mut(), value).map_err(|_| not_of_its_type())?;
+    Ok(copy)
+}
+
+/// The box of the result of a call of `decl`, at its default: the box `envelope` keeps, set
+/// back by a copy of the default it keeps, made once (docs/design/commandes.md, amendment 82
+/// point 3); a new box when it keeps none, or one of another type (the plan of a dry run).
+fn result_box(
+    decl: &'static CommandDecl,
+    envelope: &mut Envelope,
+) -> Result<Box<dyn Reflect>, CommandError> {
+    let make = decl.result.default_value.ok_or_else(internal)?;
+    if let Some(boxes) = envelope.kept.as_deref_mut() {
+        let default = boxes.result_default.get_or_insert_with(make);
+        if let Some(mut result) = boxes.result.take()
+            && t3dd_reflect::copy_value(result.as_mut(), default.as_ref()).is_ok()
+        {
+            return Ok(result);
+        }
+    }
+    Ok(make())
 }
 
 /// Reads the arguments of `decl` from JSON, in one pass, bounds checked as they are read.

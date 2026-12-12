@@ -450,6 +450,24 @@ pub struct CommandEnvelopeSettings {
     pub max_warnings: u64,
 }
 
+/// The settings `command.local.*`: the calls the program makes itself, from its own thread
+/// (the windows of the editor).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "command.local_settings", version = 1, default)]
+#[settings(domain = "command.local", group = none)]
+pub struct CommandLocalSettings {
+    /// The envelopes a source that gives them back keeps for its next calls, each with the
+    /// boxes of its last command: a call of a command that has its envelope kept allocates
+    /// nothing. At 0, every call makes its envelope. Read at each call; a smaller value lets
+    /// what passes it go at the next give back, a greater one is made when the source makes its
+    /// reserve again.
+    #[reflect(range(b::LOCAL_ENVELOPE_RESERVE_LEAST..=b::LOCAL_ENVELOPE_RESERVE_MOST), unit = "count(envelopes)")]
+    #[setting(default = d::LOCAL_ENVELOPE_RESERVE, machine = none,
+              origin = "reasoning: a continuous gesture sends a call per image, read at most an image later; four images in flight make four calls in flight; twice that lets two gestures pass at once without a miss; to_measure: bench/editeur-interface-locale",
+              sources = "project, user, session", writer = author)]
+    pub envelope_reserve: u32,
+}
+
 /// The settings `job.*`: the background jobs of the commands.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "job.settings", version = 1, default)]
@@ -751,6 +769,7 @@ pub const COMMAND_SETS: &[&SettingSetDecl] = &[
     CommandSearchSettings::DECL,
     CommandPlaySettings::DECL,
     CommandEnvelopeSettings::DECL,
+    CommandLocalSettings::DECL,
     JobSettings::DECL,
     EventSettings::DECL,
     SessionSettings::DECL,
@@ -772,6 +791,8 @@ pub struct CommandCoreSettings {
     pub play: CommandPlaySettings,
     /// `command.envelope.*`.
     pub envelope: CommandEnvelopeSettings,
+    /// `command.local.*`.
+    pub local: CommandLocalSettings,
     /// `job.*`.
     pub job: JobSettings,
     /// `event.*`.
@@ -832,6 +853,7 @@ impl CommandCoreSettings {
             event_read_limit_max: self.event.read_limit_max,
             event_read_wait_max_ms: self.event.read_wait_max_ms,
             event_sort_interval_us: self.event.sort_interval_us,
+            local_envelope_reserve: self.local.envelope_reserve,
             confirmation_ttl_ms: self.confirmation.ttl_ms,
             confirmation_max_pending: self.confirmation.max_pending,
             gesture_max_duration_ms: self.gesture.max_duration_ms,

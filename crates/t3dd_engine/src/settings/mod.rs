@@ -30,9 +30,10 @@ use t3dd_tasks::{
 
 use self::build::BUILD_SETS;
 use self::command::{
-    COMMAND_SETS, CommandCoreSettings, CommandEnvelopeSettings, CommandPlaySettings,
-    CommandSearchSettings, CommandSettings, ConfirmationSettings, EventSettings, GestureSettings,
-    HistorySettings, JobSettings, PersistSettings, ScriptSettings, SessionSettings,
+    COMMAND_SETS, CommandCoreSettings, CommandEnvelopeSettings, CommandLocalSettings,
+    CommandPlaySettings, CommandSearchSettings, CommandSettings, ConfirmationSettings,
+    EventSettings, GestureSettings, HistorySettings, JobSettings, PersistSettings, ScriptSettings,
+    SessionSettings,
 };
 use self::foundation::{
     FOUNDATION_SETS, IdSettings, JOURNAL_CHANNELS, ServiceOnlySettings, journal_level_keys,
@@ -187,6 +188,7 @@ pub(crate) fn command_sets(registry: &SettingsRegistry) -> CommandCoreSettings {
         search: resolved::<CommandSearchSettings>(registry, CommandSearchSettings::DECL),
         play: resolved::<CommandPlaySettings>(registry, CommandPlaySettings::DECL),
         envelope: resolved::<CommandEnvelopeSettings>(registry, CommandEnvelopeSettings::DECL),
+        local: resolved::<CommandLocalSettings>(registry, CommandLocalSettings::DECL),
         job: resolved::<JobSettings>(registry, JobSettings::DECL),
         event: resolved::<EventSettings>(registry, EventSettings::DECL),
         session: resolved::<SessionSettings>(registry, SessionSettings::DECL),

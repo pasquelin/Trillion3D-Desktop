@@ -118,6 +118,11 @@ pub mod defaults {
     /// Setting default (event.sort_interval_us): the millisecond granularity of the timers of
     /// tokio (`tokio::time::sleep`).
     pub const EVENT_SORT_INTERVAL_US: u32 = 1_000;
+    /// Setting default (command.local.envelope_reserve): a continuous gesture sends a call per
+    /// image, answered at the boundary of the next and read by the window at most an image
+    /// later; four images in flight make at most four calls in flight; twice that lets two
+    /// gestures pass at once (the camera and a slider) without a miss.
+    pub const LOCAL_ENVELOPE_RESERVE: u32 = 8;
     /// Setting default (confirmation.ttl_ms): the time a person reads a plan and answers.
     pub const CONFIRMATION_TTL_MS: u32 = 300_000;
     /// Setting default (confirmation.max_pending): a person decides a few requests at a time.
@@ -320,6 +325,12 @@ pub mod bounds {
     /// Setting bound (event.sort_interval_us): a tenth of a second, the delay a person starts
     /// to notice.
     pub const EVENT_SORT_INTERVAL_US_MOST: u32 = 100_000;
+    /// Setting bound (command.local.envelope_reserve): no reserve, every call makes its
+    /// envelope.
+    pub const LOCAL_ENVELOPE_RESERVE_LEAST: u32 = 0;
+    /// Setting bound (command.local.envelope_reserve): the most envelopes a source keeps, as
+    /// many as the most local sources.
+    pub const LOCAL_ENVELOPE_RESERVE_MOST: u32 = 64;
     /// Setting bound (job.finished_kept): no end kept.
     pub const JOB_FINISHED_KEPT_LEAST: u32 = 0;
     /// Setting bound (job.finished_kept): the most ends kept.
@@ -494,6 +505,10 @@ pub struct CommandSettingsValues {
     /// `event.sort_interval_us`: the shortest time between two passes at rest of the sorter of a
     /// host, read by the host at each such pass.
     pub event_sort_interval_us: u32,
+    /// `command.local.envelope_reserve`: the envelopes a source that gives them back keeps for
+    /// its next calls; 0 keeps none. Read by the gate at each call, taken at the next give back
+    /// for a smaller reserve, at the next `CallSource::reserve_envelopes` for a greater.
+    pub local_envelope_reserve: u32,
     /// `confirmation.ttl_ms`.
     pub confirmation_ttl_ms: u32,
     /// `confirmation.max_pending`.
@@ -561,6 +576,7 @@ impl CommandSettingsValues {
             event_read_limit_max: defaults::EVENT_READ_LIMIT_MAX,
             event_read_wait_max_ms: defaults::EVENT_READ_WAIT_MAX_MS,
             event_sort_interval_us: defaults::EVENT_SORT_INTERVAL_US,
+            local_envelope_reserve: defaults::LOCAL_ENVELOPE_RESERVE,
             confirmation_ttl_ms: defaults::CONFIRMATION_TTL_MS,
             confirmation_max_pending: defaults::CONFIRMATION_MAX_PENDING,
             gesture_max_duration_ms: defaults::GESTURE_MAX_DURATION_MS,
@@ -720,6 +736,12 @@ impl CommandSettingsValues {
                 wide(self.event_sort_interval_us),
                 wide(b::EVENT_SORT_INTERVAL_US_LEAST),
                 wide(b::EVENT_SORT_INTERVAL_US_MOST),
+            ),
+            (
+                "command.local.envelope_reserve",
+                wide(self.local_envelope_reserve),
+                wide(b::LOCAL_ENVELOPE_RESERVE_LEAST),
+                wide(b::LOCAL_ENVELOPE_RESERVE_MOST),
             ),
             (
                 "confirmation.ttl_ms",
@@ -937,6 +959,7 @@ impl CommandSettingsChanged {
             event_read_limit_max,
             event_read_wait_max_ms,
             event_sort_interval_us,
+            local_envelope_reserve,
             confirmation_ttl_ms,
             confirmation_max_pending,
             gesture_max_duration_ms,
@@ -1021,6 +1044,10 @@ impl CommandSettingsChanged {
             (
                 *event_sort_interval_us != after.event_sort_interval_us,
                 F::EventSortIntervalUs,
+            ),
+            (
+                *local_envelope_reserve != after.local_envelope_reserve,
+                F::LocalEnvelopeReserve,
             ),
             (
                 *confirmation_ttl_ms != after.confirmation_ttl_ms,
@@ -1173,12 +1200,14 @@ pub enum SettingField {
     EventMaxSourceSubscriptions,
     /// `event.sort_interval_us`.
     EventSortIntervalUs,
+    /// `command.local.envelope_reserve`.
+    LocalEnvelopeReserve,
 }
 
 impl SettingField {
     /// Fixed (structure): every field, in the order of its rank, one bit each in
     /// `CommandSettingsChanged`: the bits of `CommandSettingsChanged::ALL`.
-    pub const ALL: [SettingField; 38] = [
+    pub const ALL: [SettingField; 39] = [
         Self::InboundCapacity,
         Self::OutboundCapacity,
         Self::Suggestions,
@@ -1217,6 +1246,7 @@ impl SettingField {
         Self::StopWaitMaxMs,
         Self::EventMaxSourceSubscriptions,
         Self::EventSortIntervalUs,
+        Self::LocalEnvelopeReserve,
     ];
 }
 
@@ -1379,6 +1409,7 @@ pub(crate) struct LiveSettings {
     pub(crate) event_read_limit_max: AtomicU32,
     pub(crate) event_read_wait_max_ms: AtomicU32,
     pub(crate) event_sort_interval_us: AtomicU32,
+    pub(crate) local_envelope_reserve: AtomicU32,
     pub(crate) confirmation_ttl_ms: AtomicU32,
     pub(crate) confirmation_max_pending: AtomicU32,
     pub(crate) gesture_max_duration_ms: AtomicU32,
@@ -1421,6 +1452,7 @@ impl LiveSettings {
             event_read_limit_max: AtomicU32::new(0),
             event_read_wait_max_ms: AtomicU32::new(0),
             event_sort_interval_us: AtomicU32::new(0),
+            local_envelope_reserve: AtomicU32::new(0),
             confirmation_ttl_ms: AtomicU32::new(0),
             confirmation_max_pending: AtomicU32::new(0),
             gesture_max_duration_ms: AtomicU32::new(0),
@@ -1526,6 +1558,11 @@ impl LiveSettings {
                 F::EventSortIntervalUs,
                 &self.event_sort_interval_us,
                 values.event_sort_interval_us,
+            ),
+            (
+                F::LocalEnvelopeReserve,
+                &self.local_envelope_reserve,
+                values.local_envelope_reserve,
             ),
             (
                 F::ConfirmationTtlMs,
@@ -1752,6 +1789,9 @@ mod tests {
         (SettingField::EventSortIntervalUs, |v| {
             v.event_sort_interval_us += 1
         }),
+        (SettingField::LocalEnvelopeReserve, |v| {
+            v.local_envelope_reserve += 1
+        }),
         (SettingField::ConfirmationTtlMs, |v| {
             v.confirmation_ttl_ms += 1
         }),
@@ -1839,7 +1879,8 @@ mod tests {
             F::RequestKeysBytes => F::StopWaitMaxMs,
             F::StopWaitMaxMs => F::EventMaxSourceSubscriptions,
             F::EventMaxSourceSubscriptions => F::EventSortIntervalUs,
-            F::EventSortIntervalUs => return None,
+            F::EventSortIntervalUs => F::LocalEnvelopeReserve,
+            F::LocalEnvelopeReserve => return None,
         })
     }
 
