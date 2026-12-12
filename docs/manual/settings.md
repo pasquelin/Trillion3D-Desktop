@@ -13,11 +13,41 @@ strongest:
 | Source | Where it lives | Who writes it |
 |--------|----------------|---------------|
 | default | the code of the engine or of the module | nobody: it is the declaration |
+| `all_projects` (“Global” in the editor) | `t3dd/all-projects.toml` in your configuration folder, outside every project (`setting.all_projects_file`) | you, for all your projects on this computer |
 | project | `settings/project.toml` | the author |
 | platform | `settings/platforms/<name>.toml`, when its conditions hold on the machine | the author |
 | scene | the root document of a world's scene (settings per world only) | the author |
 | user | the player's file, `settings.json`, and one file per user profile | the player, in the game or by hand |
 | session | the command line, the tools, the editor; lost when the program closes | whoever runs the program |
+
+**Your choices for all your projects (“Global”).** The source `all_projects` holds what you
+choose for every project you open on this computer: the preferences of the editor first, and
+any setting a project may set. It sits under the project, which always wins, profiles
+included: when the project chooses a level, the values of that level apply even where your
+file sets one, and `setting.source.list` names the profile and the project's choice. It is
+read only by a host of development (the editor, the tool and what they launch), never by a
+shipped game, the export to the web, the CI, a bench or a server: they give the same result on
+every machine. A headless host, the one that serves the settings to agents among them, does
+not read it and says so: `setting.file.list` has no row of it, and every command aimed at it
+answers `setting.all_projects_absent` with the profile of the host. A setting of the
+simulation, a setting of the registry itself (`setting.*`) and a setting of the tooling
+(`dev.*`) never take a value from it: a line of one of them is refused with its place and
+stays in the file. The file holds values (`[values]`) and choices of profiles (`[select]`)
+only; profiles and platforms belong to the project. It has no line naming a schema: write it
+from the Settings window of the editor, with its target “Global”, or with
+`setting.all_projects.set` and `setting.all_projects.clear`; `setting.save {to:
+all_projects}` moves values of the session there. Each write keeps the comments and the order
+of the file, changes only its line, and keeps the version before; a file you changed by hand
+since it was read is never written over: the write goes on the text on the disk, and answers
+`setting.file_changed_on_disk`. A write under a value of
+the project is kept, and answers `setting.masked`; its dry run says so first.
+`setting.source.list` shows where a value comes from: `all_projects`, the path of the file,
+and its line. A fault in this file never stops a start, even with `setting.strict_files`
+on: the faulty line is said (its line and column, in the answer of the start, the journal and
+`setting.file.list`), the others apply. `setting.list {winning_source: all_projects}` lists
+the settings whose value comes from it: what a shipped game, which never reads the file, will
+not have. An empty `setting.all_projects_file` (a system without a
+configuration folder) means no such source.
 
 Writing to a weaker source is never refused because a stronger one is set: the value is kept,
 masked, and the answer names what masks it. It takes effect as soon as the stronger value is
@@ -299,6 +329,7 @@ t3dd call setting.get --args '{"names": ["setting.list_page_size"]}'
 | try a value | `setting.set` and `setting.clear`: the session, lost when the program closes |
 | keep a player's choice | `setting.user.set`, `setting.user.clear`; user profiles: `setting.user.create`, `setting.user.list`, `setting.user.remove`; `setting.user.save` writes the file now |
 | change the project | `setting.project.set`, `setting.project.clear`; `setting.save` moves values of the session to a file |
+| keep your choices for all your projects (“Global”) | `setting.all_projects.set`, `setting.all_projects.clear`; `setting.save {to: all_projects}`; `setting.list {winning_source: all_projects}`; `setting.diff` with `all_projects` as a side |
 | describe a device | `setting.platform.list`, `setting.platform.create`, `setting.platform.set` (a value, or a limit of the device), `setting.platform.clear`, `setting.platform.remove`, `setting.platform.match.set` and `setting.platform.match.clear` (its conditions), `setting.platform.order.set` |
 | edit the levels | `setting.selector.list`, `setting.profile.list`, `setting.profile.describe`, `setting.profile.diff`, `setting.profile.check`, `setting.profile.create`, `setting.profile.set`, `setting.profile.clear`, `setting.profile.remove` |
 | check another machine | `setting.fact.list` (each fact in the form `--fact` reads back), `setting.machine.check` (what each synthetic machine would run), `setting.get` with `facts` (what another device would run: the facts you give in place of this machine's, nothing changed), `setting.fact.simulate` and `setting.fact.clear` (development only) |
