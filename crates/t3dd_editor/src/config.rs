@@ -4061,7 +4061,7 @@ impl Config {
 
     /// Whether a gesture of the pointer holds a line ([`HeldLine`]): the window is not made again
     /// under it.
-    pub(crate) fn holding(&self) -> bool {
+    fn holding(&self) -> bool {
         self.held.is_some()
     }
 

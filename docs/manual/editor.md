@@ -362,7 +362,9 @@ of its number: drag the slider and the value lands on its step, counted from zer
 the range (a power of ten times 1, 2 or 5, about a hundredth of the range: 0.02 over 0 to 1.57);
 type in the field and the value is kept exactly as typed. The arrows move it one step, from a value
 between two steps to the next one that way. A drag let go where it began, a field left as it was,
-change nothing. The field is as wide as the widest value with its unit; the symbols of the
+change nothing. A drag of a slider or of the box of a number goes on when the pointer leaves its
+line or the view, and the wheel does not scroll the page meanwhile; switching to another application
+or changing the language of the editor ends it, and the value dragged waits for Apply. The field is as wide as the widest value with its unit; the symbols of the
 International System are the same in every language, the units that are words are translated.
 The sliders of the lines of example have a readout only, with no field. The lines of example of the window, which wait for their setting, are written by
 `editor.sample.set` and `editor.sample.clear`. When the editor closes, the host stops in its
