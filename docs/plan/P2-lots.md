@@ -58,6 +58,14 @@ Deux jalons visibles avant la fenêtre : la mire écrite dans un fichier image p
 
 **Le 2026-12-03 (décision du mainteneur, questionnaire du 2026-12-03 : « on le jete pas on a travailler dessus et il est en review logiquement on a remplacé l'etat apercu par l'editeur directement et sont design, fini le moteur et place les mires apres (au plus vite) du moins la base du moteur, on fera les modules ensuite step by step », puis « Oui, mets le plan à jour ») : l'aperçu n'est plus jetable, il devient l'éditeur du moteur.** La description de l'aperçu jetable (« jamais fusionné, retiré quand `exemple-L1` fusionne ») est retirée du plan, à sa demande (« vire les spec de l'apercu ») : l'éditeur finit sa relecture complète, reçoit son design (`docs/design/editeur.md`, écrit d'après ce qui existe, la spec `editeur.md` et l'éditeur web, pas une réécriture), puis se fusionne dans `develop` par lots relus comme le reste. `exemple-L1` ne le retire plus. **L'ordre :** la base du moteur d'abord (la fin de P1 et le chemin de la première fenêtre), puis les mires dans l'éditeur au plus vite (le calibreur, avec toutes ses étapes), puis les modules un par un. La question A1.13 de `mires.md` amendement 1 est tranchée : l'éditeur est gardé.
 
+**Lots du moteur que l'éditeur attend** (inscrits le 2026-12-12 par l'architecte ; **brouillons, à valider par l'agent qui conduit (DEC-233)** avec leurs amendements ; le design fait foi pour le contenu, les fichiers, les dépendances et le critère de fin). Ils prennent leur rang dans la file unique de l'éditeur (`editeur.md` §14.2). Chacun part de `develop` après la fusion des lots ouverts qui touchent ses fichiers.
+
+| Lot | Design | Ce qu'il débloque | Fusionnés d'abord | Ne tourne jamais avec | État |
+|-----|--------|-------------------|-------------------|-----------------------|------|
+| `commandes-appel-local` | `commandes.md` amendement 82, partie A | le pas 1b (`editeur-geste-sans-allocation`) | `lot/commandes-reprise-une-place`, `lot/doublons-22-drapeaux`, `lot/doublons-23-aides-essai`, `lot/conducteur-rangeur` | `commandes-source-locale` | pas lancé ; amendement en brouillon |
+| `commandes-source-locale` | `commandes.md` amendement 82, partie B | `core-piste-du-programme` | `commandes-appel-local`, et les quatre mêmes lots s'ils sont encore ouverts | `commandes-appel-local` | pas lancé ; amendement en brouillon |
+| `core-piste-du-programme` | `core.md` amendement 68 | le pas 3 (`editeur-lien`) | `commandes-source-locale` ; `lot/conducteur-rangeur`, `lot/doublons-23-aides-essai`, `lot/doublons-28-petits` s'ils sont encore ouverts | le pas 1b (`engine_host.rs`) | pas lancé ; amendement en brouillon |
+
 
 ## Le calibreur de mires (brouillon, à valider par le mainteneur : capacité neuve)
 
