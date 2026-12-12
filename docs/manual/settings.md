@@ -113,7 +113,13 @@ whichever form it uses, and keep its comments; a new profile is written under th
 group. If a file holds the same profile twice, once in each form, only the first one counts
 (`setting.profile.check` reports the second as `setting.profile_exists`): the commands write in
 that first one and never in the one ignored, and `setting.profile.remove` removes both. A dry
-run names the table it would write: its file and line, or the new table.
+run names the table it would write or remove: its file and line, or the new table.
+
+The same rule holds when a profile is written in two files of the project: `settings/project.toml`
+counts first, then the files of profiles in the order of their names, then the line in the
+file. The first one counts and is the one the commands edit; each other one is reported as
+`setting.profile_exists`, with its file and line. A profile of the project always replaces a
+profile of the same name shipped with the engine.
 
 A **platform file** applies when its `[match]` conditions hold on the machine: an operating
 system, an amount of memory, a number of cores. It may set values and narrow the device's

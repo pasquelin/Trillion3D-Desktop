@@ -1506,14 +1506,13 @@ pub mod commands {
 
     /// The profile removed.
     #[plan]
-    fn profile_remove_plan(
-        args: &ProfileArgs,
-        _ctx: &ObserveCtx<'_>,
-    ) -> Result<Plan, CommandError> {
-        file_plan(format!(
+    fn profile_remove_plan(args: &ProfileArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let mut plan = file_plan(format!(
             "removes the profile {} of {}",
             args.profile, args.selector
-        ))
+        ))?;
+        table_line(&mut plan, ctx, (&args.selector, &args.profile), None);
+        Ok(plan)
     }
 
     fn profile_remove_prepare(

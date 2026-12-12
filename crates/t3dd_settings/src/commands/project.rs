@@ -28,6 +28,7 @@ use crate::fact::FactValue;
 use crate::file::{FileEdit, FileSection};
 use crate::index::SettingKey;
 use crate::registry::SettingsRegistry;
+use crate::registry::profiles::written_rank;
 use crate::registry::types::{Position, Refusal};
 use crate::source::{ConditionTest, EntryValue, FileLayer, ProfileDef, SourceSnapshot};
 use crate::value::SettingValue;
@@ -650,35 +651,40 @@ pub(crate) fn order_set(
     Ok(AuthorWork::new(service, vec![file]))
 }
 
-/// The definition of the profile `name` of `selector` a file holds: the first written, the
-/// one the reader keeps when the file holds it twice, under two names of its selector
-/// (`docs/design/reglages.md`, amendment 48).
-fn first_written(defs: &[ProfileDef], selector: SettingKey, name: NameKey) -> Option<&ProfileDef> {
-    defs.iter()
-        .filter(|def| def.selector == selector && def.name == name)
-        .min_by_key(|def| def.at)
-}
-
-/// A profile definition, and the file and layer that hold it.
+/// A profile definition, and the file and layer that hold it: of every writing of the profile,
+/// the first by `written_rank`, the one the reader keeps (`docs/design/reglages.md`,
+/// amendment 48).
 pub(crate) fn profile_def(
     registry: &SettingsRegistry,
     selector: SettingKey,
     name: NameKey,
 ) -> Option<(&ProfileDef, FileLayer, &SourceSnapshot)> {
-    let in_project = first_written(&registry.project.profiles, selector, name)
-        .map(|def| (def, FileLayer::Project, &registry.project));
-    in_project.or_else(|| {
-        [FileLayer::ProjectProfiles, FileLayer::EngineProfiles]
-            .into_iter()
-            .find_map(|wanted| {
-                registry.profile_files.iter().find_map(|(layer, snapshot)| {
-                    (*layer == wanted)
-                        .then(|| first_written(&snapshot.profiles, selector, name))
-                        .flatten()
-                        .map(|def| (def, *layer, snapshot))
-                })
-            })
-    })
+    core::iter::once((FileLayer::Project, &registry.project))
+        .chain(
+            registry
+                .profile_files
+                .iter()
+                .map(|(layer, snapshot)| (*layer, snapshot)),
+        )
+        .flat_map(|(layer, snapshot)| {
+            snapshot
+                .profiles
+                .iter()
+                .filter(move |def| def.selector == selector && def.name == name)
+                .map(move |def| (def, layer, snapshot))
+        })
+        .min_by(|(a, a_layer, a_file), (b, b_layer, b_file)| {
+            written_rank(*a_layer, file_path(a_file), a.at).cmp(&written_rank(
+                *b_layer,
+                file_path(b_file),
+                b.at,
+            ))
+        })
+}
+
+/// The path of a file as the registry read it; empty for a source without one.
+fn file_path(snapshot: &SourceSnapshot) -> &str {
+    snapshot.origin.as_ref().map_or("", |origin| &*origin.path)
 }
 
 /// The selector named by a call, which must be one, and the profile.

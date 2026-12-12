@@ -194,3 +194,110 @@ fn the_dry_run_of_a_profile_write_names_its_table() -> Outcome {
     );
     Ok(())
 }
+
+/// The project writes the profile `high` late in its file (line 9).
+const PROJECT_LATE: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n\n# The strong machines.\n\n\n[profiles.calls_tier.high]\n\"calls.quality\" = 6\n";
+
+/// A file of profiles that writes `high` too, early (line 3).
+const PROFILES_EARLY: &str =
+    "format = \"t3dd.settings.v1\"\n\n[profiles.calls_tier.high]\n\"calls.quality\" = 2\n";
+
+/// Two files of profiles that write `high`: `b` early (line 3), `a` late (line 6).
+const BY_NAME: &[(&str, &str)] = &[
+    ("settings/profiles/b.toml", PROFILES_EARLY),
+    (
+        "settings/profiles/a.toml",
+        "format = \"t3dd.settings.v1\"\n\n\n\n\n[profiles.calls_tier.high]\n\"calls.quality\" = 4\n",
+    ),
+];
+
+/// The findings of `setting.profile.check` with the code `setting.profile_exists`.
+fn exists_findings(host: &mut Host) -> Result<Vec<String>, &'static str> {
+    let check = host.run("setting.profile.check", "{}");
+    let check = check
+        .result_as::<t3dd_settings::commands::forms::CheckResult>()
+        .ok_or("the findings")?;
+    Ok(check
+        .findings
+        .iter()
+        .filter(|finding| finding.code == t3dd_settings::codes::PROFILE_EXISTS.to_string())
+        .map(|finding| finding.message.clone())
+        .collect())
+}
+
+/// A profile written in two files of the project is decided by the order of the files, then
+/// by the line in the file, one rule for the reader and the edit: the project file first, then
+/// the files of profiles by name. The one kept is the one the edit writes in; the other is said
+/// `setting.profile_exists`, with its file. Fault seen failing: the lines of two files compared,
+/// the profile of the file of profiles kept while the edit wrote in the project file, the value
+/// written lost in silence.
+#[test]
+fn a_profile_written_in_two_files_is_kept_where_the_edit_writes() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(PROJECT_LATE),
+        files: &[("settings/profiles/tier.toml", PROFILES_EARLY)],
+        ..Start::default()
+    });
+    let chosen = host.run("setting.set", r#"{"name":"calls.tier","value":"high"}"#);
+    assert_eq!(chosen.status, Status::Done, "{chosen:?}");
+    assert_eq!(
+        value(&mut host, "calls.quality")?,
+        "6",
+        "the project file first"
+    );
+    let said = exists_findings(&mut host)?;
+    assert!(
+        said.iter()
+            .any(|message| message.contains("project:settings/profiles/tier.toml")),
+        "{said:?}"
+    );
+    let set = host.run("setting.profile.set", SET_HIGH);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    assert_eq!(value(&mut host, "calls.quality")?, "7");
+    let tier = host
+        .file(&project_path("settings/profiles/tier.toml"))
+        .ok_or("the file of profiles")?;
+    assert_eq!(tier, PROFILES_EARLY, "the other file untouched");
+    // Two files of profiles: by name, whatever their lines.
+    let mut host = Host::new(Start {
+        project: Some("format = \"t3dd.settings.v1\"\n"),
+        files: BY_NAME,
+        ..Start::default()
+    });
+    let chosen = host.run("setting.set", r#"{"name":"calls.tier","value":"high"}"#);
+    assert_eq!(chosen.status, Status::Done, "{chosen:?}");
+    assert_eq!(
+        value(&mut host, "calls.quality")?,
+        "4",
+        "a.toml before b.toml"
+    );
+    let set = host.run("setting.profile.set", SET_HIGH);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    assert_eq!(value(&mut host, "calls.quality")?, "7");
+    let a = host
+        .file(&project_path("settings/profiles/a.toml"))
+        .ok_or("a.toml")?;
+    assert!(a.contains("\"calls.quality\" = 7"), "{a}");
+    Ok(())
+}
+
+/// The dry run of `setting.profile.remove` names the table it removes, the one the reader
+/// keeps. Fault seen failing: a plan that names no table.
+#[test]
+fn the_dry_run_of_a_profile_remove_names_its_table() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(BOTH),
+        ..Start::default()
+    });
+    let plan = plan_changes(&host.run_dry(
+        "setting.profile.remove",
+        r#"{"selector":"calls.tier","profile":"high"}"#,
+    ));
+    assert!(
+        plan.iter()
+            .any(|line| line
+                == "project:settings/project.toml, line 6: the table of the profile high"),
+        "{plan:?}"
+    );
+    Ok(())
+}
