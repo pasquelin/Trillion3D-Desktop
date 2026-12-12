@@ -200,18 +200,36 @@ next.
 
 ## The tests that open a window
 
-Two tests of the loop need the real loop of the system on the main thread, and open a window:
+Two checks of the loop need the real loop of the system on the main thread, and open a window:
 the turns asked of the loop, and the loop left without a window once the module is switched off.
-They never run in the daily check nor in the CI, whose machines have no screen: without the
-variable `T3DD_WINDOW_LOOP_TESTS` set to `1`, their program says the test `winit_wait`
-"ignored", with the reason, and succeeds. Its program takes the arguments of the standard test
-harness (`--list`, filters, `--skip`, `--exact`). On a machine with a screen:
+They run as one test, `winit_wait`, in one program, since the loop of the system is made once per
+process. It never runs in the daily check nor in the CI, whose machines have no screen: without
+the variable `T3DD_WINDOW_LOOP_TESTS` set to `1`, the program says `winit_wait` "ignored", with
+the reason, and succeeds. On a machine with a screen:
 
 ```
 T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_platform --features conformance --test winit_wait
 ```
 
-They take about fifteen seconds; the window closes at their end.
+It takes about fifteen seconds; the window closes at its end. The counts of passages of the loop
+it reads go to the error output.
+
+The program takes the arguments of the standard test harness: `--list` lists the test without
+running it, one or more filters, `--skip` (which needs its filter), `--exact`, `--ignored`,
+`--include-ignored`, `--nocapture` or `--no-capture`, `--quiet`, `--format pretty`, `terse` or
+`json`. `--format junit` is refused. An argument it does not know is refused by its name, and the
+program ends with the code 2; a failed test ends it with the code 101.
+
+A test skipped says "ignored", followed by its reason. The programs of tests that open a window,
+this one and those of the presentation and of the graphics device, give these reasons:
+
+| Reason | When |
+|--------|------|
+| `it opens a window: set T3DD_WINDOW_LOOP_TESTS=1 on a machine with a screen` | the variable does not ask the test |
+| ``it runs only where `debug_assertions` holds`` | the program is built without the debug assertions (where the test is for the systems of Apple too, the reason names them: ``it runs only where `all(debug_assertions, target_os = "macos")` holds``) |
+| `no adapter of this machine meets the floor` | no graphics adapter of the machine meets the floor of the engine |
+| `the system sees no screen` | the system sees no screen |
+| `no loop of windows here` | no loop of windows can be made on the machine; the error of the system goes to the error output |
 
 ## Events
 
