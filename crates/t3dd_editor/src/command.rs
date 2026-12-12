@@ -261,12 +261,15 @@ pub struct PanelMoveArgs {
     pub height: f32,
 }
 
-/// A count of lines of a wheel (up for a positive count).
+/// A count of lines of a wheel (up for a positive count), and the panel it scrolls, by its number
+/// (past the panels: the column of the folders of the file browser); none: the tree of the
+/// scene.
 #[t3dd_command::command_args]
 #[reflect(name = "editor.scroll_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScrollArgs {
     pub lines: f32,
+    pub panel: Option<u32>,
 }
 
 /// The last rank of a handle between two zones ([`crate::ui::Edge::ALL`]).
@@ -1994,27 +1997,63 @@ pub mod commands {
         nothing(args)
     }
 
-    /// Scroll the tree of the scene by lines of a wheel.
+    /// Scroll a panel by lines of a wheel.
     ///
-    /// A line is `editor.wheel_rows` rows, three by default.
+    /// `panel` is its number (past the panels, the column of the folders of the file browser);
+    /// without it, the tree of the scene, whose line is `editor.wheel_rows` rows, three by
+    /// default. A positive count scrolls up; a panel goes no higher than its top, and its content
+    /// keeps it within its end at the image.
     #[command(name = "editor.scroll.move", effect = control,
-              example(args = r#"{"lines": -1.0}"#))]
+              example(args = r#"{"lines": -1.0, "panel": 2}"#))]
     fn scroll_move(args: &ScrollArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let place = scroll_place(args)?;
         let session = session(ctx)?;
-        let rows = usize::try_from(session.swarm.entities()).unwrap_or(usize::MAX);
-        let moved =
-            super::wheel_rows(args.lines, session.settings.editor().wheel_rows).round() as i64;
-        let first = i64::try_from(session.editor.kept().tree_first)
-            .unwrap_or(0)
-            .saturating_add(moved);
-        session.editor.kept_mut(writ()).tree_first = usize::try_from(first.max(0))
-            .unwrap_or(0)
-            .min(rows.saturating_sub(1));
+        if place.is_none() {
+            let rows = usize::try_from(session.swarm.entities()).unwrap_or(usize::MAX);
+            let moved =
+                super::wheel_rows(args.lines, session.settings.editor().wheel_rows).round() as i64;
+            let first = i64::try_from(session.editor.kept().tree_first)
+                .unwrap_or(0)
+                .saturating_add(moved);
+            session.editor.kept_mut(writ()).tree_first = usize::try_from(first.max(0))
+                .unwrap_or(0)
+                .min(rows.saturating_sub(1));
+            return Ok(NoResult::default());
+        }
+        if let Some(place) = place {
+            let at = &mut session.editor.kept_mut(writ()).scrolls[place];
+            *at = (*at - args.lines).max(0.0);
+        }
         Ok(NoResult::default())
     }
     #[plan]
     fn scroll_move_plan(args: &ScrollArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        nothing(args)
+        scroll_place(args)?;
+        Ok(plan_of(format!(
+            "the panel {panel:?} scrolls by {lines} lines",
+            panel = args.panel,
+            lines = args.lines
+        )))
+    }
+
+    /// The place `args` scrolls among [`crate::session::SCROLL_PLACES`]; none for the tree of
+    /// the scene (named, or by default): refused for no such place, or a count that is no
+    /// number.
+    fn scroll_place(args: &ScrollArgs) -> Result<Option<usize>, CommandError> {
+        if !args.lines.is_finite() {
+            return Err(refuse(
+                &codes::BAD_SIZE,
+                t3dd_base::message!("{lines} is no count of lines", lines = args.lines),
+            ));
+        }
+        let Some(panel) = args.panel else {
+            return Ok(None);
+        };
+        let place = usize::try_from(panel)
+            .ok()
+            .filter(|place| *place < crate::session::SCROLL_PLACES)
+            .ok_or_else(|| unknown("place that scrolls", panel))?;
+        Ok((place != PanelId::SceneTree.index()).then_some(place))
     }
 
     /// Keep only what holds these words in a panel: its search.
@@ -2639,6 +2678,9 @@ pub(crate) enum Action {
     ToggleMaximize,
     /// The tree scrolled by lines of a wheel.
     Scroll(f32),
+    /// A place that scrolls ([`crate::session::SCROLL_PLACES`]: a panel, or past them the column
+    /// of the folders of the file browser) scrolled by lines of a wheel.
+    ScrollPanel(u32, f32),
     /// The root of the tree of the scene opened, or folded.
     SceneOpen(bool),
     /// A folder of the files chosen, by its row.
@@ -2843,7 +2885,17 @@ impl Action {
             ),
             Self::Maximize(on) => ("editor.view_maximized.set", switch(on)),
             Self::ToggleMaximize => ("editor.view_maximized.set", switch(true)),
-            Self::Scroll(lines) => ("editor.scroll.move", Box::new(ScrollArgs { lines })),
+            Self::Scroll(lines) => (
+                "editor.scroll.move",
+                Box::new(ScrollArgs { lines, panel: None }),
+            ),
+            Self::ScrollPanel(place, lines) => (
+                "editor.scroll.move",
+                Box::new(ScrollArgs {
+                    lines,
+                    panel: Some(place),
+                }),
+            ),
             Self::SceneOpen(on) => ("editor.scene_root.set", switch(on)),
             Self::Folder(row) => ("editor.folder.set", Box::new(RowArgs { row })),
             Self::FolderBranch(branch, on) => (
@@ -2938,6 +2990,7 @@ impl Action {
             }
             Self::Maximize(_) | Self::ToggleMaximize => Label::MenuMaximize,
             Self::Scroll(_) | Self::SceneOpen(_) => Label::PanelOutline,
+            Self::ScrollPanel(..) => Label::PanelFiles,
             Self::Folder(_) | Self::FolderBranch(..) => Label::ChooseFolder,
             Self::Sort(_) => Label::SortFolders,
             Self::ReadoutPerImage(_) => Label::ReadoutSwitch,
@@ -4811,11 +4864,12 @@ mod tests {
             Action::Fold(..) => 54,
             Action::ViewTool(..) => 55,
             Action::FilesView(..) => 56,
+            Action::ScrollPanel(..) => 57,
         }
     }
 
     /// How many kinds of actions [`kind_rank`] ranks.
-    const ACTION_KINDS: usize = 57;
+    const ACTION_KINDS: usize = 58;
 
     /// One action of each kind [`kind_rank`] ranks, on an entity that is not there.
     fn one_of_each_action() -> Vec<Action> {
@@ -4885,6 +4939,7 @@ mod tests {
             Action::Fold(2, 3, true),
             Action::ViewTool(7, 1),
             Action::FilesView(true, 96.0),
+            Action::ScrollPanel(2, -1.0),
         ]
     }
 
@@ -5633,6 +5688,47 @@ mod tests {
             );
         }
         assert_eq!(fields(&session), before, "nothing moved");
+    }
+
+    /// Any panel scrolls by its command (`editor.scroll.move` with its number), no higher than its
+    /// top, and the column of the folders of the file browser past the panels; without a panel,
+    /// or the tree's, the tree of the scene by its rows, as before; a place past the last is
+    /// refused (`editor.unknown`), by the plan of a dry run too.
+    #[test]
+    fn a_panel_scrolls_by_its_command_no_higher_than_its_top() {
+        let (mut host, mut session) = opened();
+        let name = "editor.scroll.move";
+        let properties = PanelId::Properties.index();
+        let at =
+            |session: &crate::session::Session, place: usize| session.editor.kept().scrolls[place];
+        let down = format!(r#"{{"lines": -3.0, "panel": {properties}}}"#);
+        assert_eq!(dry_code_of((&mut host, &mut session), name, &down), None);
+        assert_eq!(at(&session, properties), 0.0, "a dry run scrolls nothing");
+        assert_eq!(code_of((&mut host, &mut session), name, &down), None);
+        assert_eq!(at(&session, properties), 3.0);
+        let up = format!(r#"{{"lines": 5.0, "panel": {properties}}}"#);
+        assert_eq!(code_of((&mut host, &mut session), name, &up), None);
+        assert_eq!(at(&session, properties), 0.0, "no higher than its top");
+        let folders = crate::session::FOLDERS_SCROLL;
+        let column = format!(r#"{{"lines": -2.0, "panel": {folders}}}"#);
+        assert_eq!(code_of((&mut host, &mut session), name, &column), None);
+        assert_eq!(at(&session, folders), 2.0);
+        // The tree of the scene, named or not, by its rows: its first row, of a scene that has
+        // entities enough, moves; the places kept for the panels do not.
+        let tree = PanelId::SceneTree.index();
+        assert_eq!(at(&session, tree), 0.0);
+        let past = format!(
+            r#"{{"lines": -1.0, "panel": {}}}"#,
+            crate::session::SCROLL_PLACES
+        );
+        assert_eq!(
+            dry_code_of((&mut host, &mut session), name, &past),
+            Some(codes::UNKNOWN)
+        );
+        assert_eq!(
+            code_of((&mut host, &mut session), name, &past),
+            Some(codes::UNKNOWN)
+        );
     }
 
     /// The declaration of the command `name`.

@@ -406,6 +406,17 @@ impl Shelves {
         }
     }
 
+    /// The pixels its body is scrolled down: what the host keeps of it.
+    pub fn offset(&self) -> i64 {
+        self.scroll.offset
+    }
+
+    /// Scrolls its body down by `offset` pixels from its top (a place asked from outside: a
+    /// command); its drawing keeps it within its end.
+    pub fn scroll_to(&mut self, offset: i64) {
+        self.scroll.offset = offset.max(0);
+    }
+
     /// How many categories it has.
     pub fn categories(&self) -> usize {
         self.heads.len()

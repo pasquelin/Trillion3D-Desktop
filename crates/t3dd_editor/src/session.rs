@@ -415,7 +415,18 @@ pub(crate) struct Kept {
     pub(crate) collections: Vec<String>,
     /// The values of the fields of the panels that carry no setting of the engine.
     pub(crate) fields: crate::panels::FieldValues,
+    /// How far each place that scrolls ([`SCROLL_PLACES`]) is scrolled down, in lines of the
+    /// wheel (a line, a control high); the tree of the scene by its first row (`tree_first`).
+    pub(crate) scrolls: [f32; SCROLL_PLACES],
 }
+
+/// Fixed (structure): the places that scroll, kept: each panel, then the column of the folders of
+/// the file browser.
+pub(crate) const SCROLL_PLACES: usize = PANEL_COUNT + 1;
+
+/// Fixed (structure): the place of the column of the folders of the file browser among the places
+/// that scroll.
+pub(crate) const FOLDERS_SCROLL: usize = PANEL_COUNT;
 
 /// The panels open at the opening, by [`PanelId::index`]: the palette, the tree, the properties
 /// and the files; not the log.
@@ -472,6 +483,7 @@ impl Editor {
                 files_tile: 0.0,
                 collections: Vec::new(),
                 fields: crate::panels::FieldValues::opening(),
+                scrolls: [0.0; SCROLL_PLACES],
             },
             camera: Camera::start(),
             history: History::new(depth),

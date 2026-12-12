@@ -1000,6 +1000,11 @@ struct Running {
     /// applies it, and the one not sent yet (one call an image, the last, as the camera's).
     sash_echo: Option<(Edge, f64)>,
     sash_to: Option<(Edge, f64)>,
+    /// The lines each place that scrolls ([`crate::session::SCROLL_PLACES`]) was scrolled by a
+    /// gesture since the last image, sent as one call an image; and how far each is scrolled as
+    /// the panels show it, which what is kept is compared to after a boundary.
+    scroll_to: [f32; crate::session::SCROLL_PLACES],
+    scroll_seen: [f32; crate::session::SCROLL_PLACES],
     /// What the image composed changes of the one before, with what the images composed and not
     /// handed over changed (sent with the next one); emptied once an image is handed over. Kept
     /// from one image to the next, written in place: its room is never copied.
@@ -1592,6 +1597,16 @@ impl Running {
         // The size a handle between the zones was dragged to: one call an image, the last.
         if let Some((edge, size)) = self.sash_to.take() {
             self.call_step(Action::LayoutSize(edge, size), Source::Mouse);
+        }
+        // The lines each place was scrolled by since: one call an image, the place shown
+        // following what the command will keep.
+        for place in 0..crate::session::SCROLL_PLACES {
+            let lines = std::mem::take(&mut self.scroll_to[place]);
+            if lines != 0.0 {
+                self.scroll_seen[place] = (self.scroll_seen[place] - lines).max(0.0);
+                let number = t3dd_base::noise::saturated_u32(place);
+                self.call_step(Action::ScrollPanel(number, lines), Source::Mouse);
+            }
         }
         let Some(at) = self.gesture_to.take() else {
             return;
@@ -2212,6 +2227,7 @@ impl Running {
         let applied = self.apply_calls();
         self.follow_documents();
         self.follow_fields();
+        self.follow_scrolls();
         // The last size of a handle let go applied: what the layout keeps is shown again.
         if self.sash_to.is_none() && !matches!(self.drag, Some(Drag::Edge(_))) {
             self.sash_echo = None;
@@ -2952,6 +2968,45 @@ impl Running {
         if changed != 0 {
             self.fold_sections(place, changed & shown, false);
             self.fold_sections(place, changed & !shown, true);
+        }
+    }
+
+    /// The place `place` that scrolls ([`crate::session::SCROLL_PLACES`]) scrolled by a gesture
+    /// from `before` to `after` pixels down, as shown at once: kept by its command, a line a
+    /// control high, sent at the next image ([`Self::play_gesture_moves`]).
+    fn scrolled_by(&mut self, place: usize, (before, after): (i64, i64)) {
+        if before == after {
+            return;
+        }
+        let control = self.inputs.look.control.max(1) as f32;
+        if let Some(lines) = self.scroll_to.get_mut(place) {
+            *lines += (before - after) as f32 / control;
+            self.woken = true;
+        }
+    }
+
+    /// The places that scroll show how far they are scrolled as kept, when a command moved one
+    /// (a terminal): not after their own gesture, which they show already.
+    fn follow_scrolls(&mut self) {
+        let control = self.inputs.look.control;
+        let kept = self.session.editor.kept().scrolls;
+        for place in 0..crate::session::SCROLL_PLACES {
+            if kept[place] == self.scroll_seen[place] || self.scroll_to[place] != 0.0 {
+                continue;
+            }
+            self.scroll_seen[place] = kept[place];
+            let offset = (f64::from(kept[place]) * control as f64).round() as i64;
+            match PanelId::of(t3dd_base::noise::saturated_u32(place)) {
+                Some(PanelId::Properties) => self.properties.scroll.offset = offset,
+                Some(PanelId::GameSetup) => self.game_scroll.offset = offset,
+                Some(PanelId::Quality) => self.quality.scroll.offset = offset,
+                Some(PanelId::Palette) => self.inputs.shelves.scroll_to(offset),
+                Some(PanelId::Files) => self.inputs.files_list.scroll_to(offset),
+                None => self.inputs.folders.scroll_to(offset),
+                Some(_) => continue,
+            }
+            self.layer_stale = true;
+            self.woken = true;
         }
     }
 
@@ -5435,12 +5490,15 @@ impl Running {
         };
         let catalog = panels::Palette::new(self.language, &self.session.editor);
         let all = Label::PlaceCategory.text(self.language);
+        let before = self.inputs.shelves.offset();
         let intent = self.inputs.shelves.event_listed(
             event,
             (&self.text, &self.inputs.look),
             rect,
             (&catalog, all),
         );
+        let after = self.inputs.shelves.offset();
+        self.scrolled_by(PanelId::Palette.index(), (before, after));
         self.take_shelf(intent);
     }
 
@@ -5661,10 +5719,12 @@ impl Running {
             collections: &self.inputs.collections,
             open: self.session.editor.kept().folders_open,
         };
+        let offset = self.inputs.folders.offset();
         let intent = self
             .inputs
             .folders
             .event(event, &self.inputs.look, rect, &branches);
+        let moved = (offset, self.inputs.folders.offset());
         let folded = match intent {
             widgets::TreeIntent::Row(index, widgets::RowIntent::Fold(open)) => branches
                 .branch_of(index)
@@ -5690,6 +5750,7 @@ impl Running {
         if used {
             self.stale_panel(PanelId::Files);
         }
+        self.scrolled_by(crate::session::FOLDERS_SCROLL, moved);
         used
     }
 
@@ -5707,10 +5768,12 @@ impl Running {
             kind: "",
             chosen: self.session.editor.kept().folder,
         };
+        let offset = self.inputs.files_list.offset();
         let intent = self
             .inputs
             .files_list
             .event(event, &self.inputs.look, rect, &branches);
+        let moved = (offset, self.inputs.files_list.offset());
         if let widgets::TreeIntent::Row(index, widgets::RowIntent::Choose { .. }) = intent
             && let Some(place) = self.file_rows.place(index)
         {
@@ -5725,6 +5788,7 @@ impl Running {
         if used {
             self.stale_panel(PanelId::Files);
         }
+        self.scrolled_by(PanelId::Files.index(), moved);
         used
     }
 
@@ -7507,6 +7571,8 @@ impl App {
             gesture_to: GestureMoves::default(),
             sash_echo: None,
             sash_to: None,
+            scroll_to: [0.0; crate::session::SCROLL_PLACES],
+            scroll_seen: [0.0; crate::session::SCROLL_PLACES],
             changed: Changed::none(),
             painted: Changed::none(),
             frame: made.frame,
@@ -8381,8 +8447,12 @@ impl App {
                 Some(PanelId::Quality) => &mut running.quality.scroll,
                 _ => &mut running.properties.scroll,
             };
+            let before = scroll.offset;
             if scroll.by(step) {
-                running.stale_panel(under.unwrap_or(PanelId::Properties));
+                let after = scroll.offset;
+                let panel = under.unwrap_or(PanelId::Properties);
+                running.stale_panel(panel);
+                running.scrolled_by(panel.index(), (before, after));
             }
         } else if running.ui.at(cursor) == Some(Hit::Shelves) {
             let down = -lines * running.inputs.look.control as f32;
