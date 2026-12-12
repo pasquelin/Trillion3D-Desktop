@@ -125,10 +125,11 @@ use serde_json::{Map, Value, json};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
@@ -1890,9 +1891,135 @@ struct Process {
     program: String,
 }
 
-/// Every process, from one `ps` read in the C locale.
+/// Numbers the files [`OutputFile`] takes in the temporary folder, so that two threads of one
+/// process never share one.
+static NEXT_OUTPUT_FILE: AtomicUsize = AtomicUsize::new(0);
+
+/// The start of the name of a file [`OutputFile`] takes in the temporary folder.
+const OUTPUT_FILE_PREFIX: &str = "bench-runner-output";
+
+/// Fixed (structure): how many names [`OutputFile::create`] tries before it gives up, each with
+/// the next number. A name already taken is one an earlier process of the same number left
+/// behind, so the next one is all but always free; past them, the reading goes through pipes.
+/// Any finite bound does: it only keeps a folder full of such names from being tried without
+/// end, and its value changes no result, the reading being the same through files or pipes; 8
+/// is far above the one or two names a leftover file ever costs.
+const OUTPUT_FILE_ATTEMPTS: usize = 8;
+
+/// A new file of the temporary folder that receives a stream of a program. It is removed as
+/// soon as it is open where the system allows it (Unix; Windows too, whose files the standard
+/// library opens with the sharing that allows it), so that nothing is left even when this
+/// process is stopped; a file that could not be removed then is removed when this is dropped.
+struct OutputFile {
+    file: File,
+    left: Option<PathBuf>,
+}
+
+impl OutputFile {
+    /// A new file of `folder` whose name ends with `stream`, never one that exists: a name taken
+    /// makes it try the next number, at most [`OUTPUT_FILE_ATTEMPTS`] times; the first other
+    /// error is given.
+    fn create(folder: &Path, stream: &str) -> std::io::Result<Self> {
+        let mut taken = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+        for _ in 0..OUTPUT_FILE_ATTEMPTS {
+            let number = NEXT_OUTPUT_FILE.fetch_add(1, Ordering::Relaxed);
+            let path = folder.join(format!(
+                "{OUTPUT_FILE_PREFIX}-{}-{number}-{stream}",
+                std::process::id()
+            ));
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => {
+                    let left = fs::remove_file(&path).is_err().then_some(path);
+                    return Ok(Self { file, left });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => taken = error,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(taken)
+    }
+
+    /// A second handle on the file, given to the program.
+    fn given(&self, program: &str) -> Result<File, String> {
+        self.file.try_clone().map_err(|e| format!("{program}: {e}"))
+    }
+
+    /// What the file holds, from its start, trimmed, a byte that is not text read as a
+    /// replacement character, as [`collect`] reads a stream.
+    fn text(&mut self, program: &str) -> Result<String, String> {
+        let mut bytes = Vec::new();
+        self.file
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| self.file.read_to_end(&mut bytes))
+            .map_err(|e| format!("{program}: {e}"))?;
+        Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
+    }
+}
+
+impl Drop for OutputFile {
+    fn drop(&mut self) {
+        if let Some(path) = &self.left {
+            // A file that cannot be removed is left to the system's own cleaning of its
+            // temporary folder: what was read does not depend on it.
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// What `command` printed, trimmed, read once it ended; its error, when it cannot run or fails,
+/// with what it wrote on its error stream, as [`output_of`] says it.
+///
+/// The output and the error stream go through two files of the temporary folder
+/// (`OutputFile`), never through pipes: the reading then waits for the end of `command` only.
+/// A pipe is read to its end, which comes when every process that holds its writing side closed
+/// it; on a system without an atomic close-on-exec pipe (macOS), a program another thread starts
+/// in the same instant inherits that side and keeps the reading waiting for as long as it runs
+/// (rust-lang/rust#95584). When the temporary folder takes no file (missing, read-only, full),
+/// the reading goes through pipes ([`output_of`]): it never depends on that folder.
+pub fn output_through_file(program: &str, command: &mut Command) -> Result<String, String> {
+    output_through_file_in(&env::temp_dir(), program, command)
+}
+
+/// [`output_through_file`], its files in `folder`: a test gives a folder that takes no file.
+fn output_through_file_in(
+    folder: &Path,
+    program: &str,
+    command: &mut Command,
+) -> Result<String, String> {
+    let (Ok(mut output), Ok(mut errors)) = (
+        OutputFile::create(folder, "out"),
+        OutputFile::create(folder, "err"),
+    ) else {
+        return output_of(program, command);
+    };
+    let status = command
+        .stdin(Stdio::null())
+        .stdout(output.given(program)?)
+        .stderr(errors.given(program)?)
+        .status()
+        .map_err(|e| format!("{program}: {e}"))?;
+    if !status.success() {
+        return Err(failed(program, status, &errors.text(program)?));
+    }
+    output.text(program)
+}
+
+/// The error of `program` that ended with `status`, having written `errors` on its error stream:
+/// the one form of [`collect`] and [`output_through_file`].
+fn failed(program: &str, status: ExitStatus, errors: &str) -> String {
+    format!("{program}: {status}: {errors}")
+}
+
+/// Every process, from one `ps` read in the C locale, through a file
+/// ([`output_through_file`]): a stop that reads the processes of a build is never held by a
+/// program that inherited its reading.
 fn processes() -> Result<Vec<Process>, String> {
-    let listing = output_of(
+    let listing = output_through_file(
         "ps",
         Command::new("ps")
             .args(["-Ao", "pid=,ppid=,%cpu=,comm="])
@@ -2365,10 +2492,10 @@ fn collect(program: &str, child: Result<Child, String>) -> Result<String, String
         .wait_with_output()
         .map_err(|e| format!("{program}: {e}"))?;
     if !output.status.success() {
-        return Err(format!(
-            "{program}: {}: {}",
+        return Err(failed(
+            program,
             output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            String::from_utf8_lossy(&output.stderr).trim(),
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
@@ -4664,6 +4791,115 @@ mod tests {
         assert_eq!(tree_below(&listing, 60), BTreeSet::from([60]));
         // Ended: nothing to stop.
         assert!(tree_below(&listing, 99).is_empty());
+    }
+
+    /// Fixed (test): how long the program a test leaves holding an output sleeps, in seconds: far
+    /// past any reading that does not wait for it, so that still running it proves the reading
+    /// did not wait. Stopped by the test once it looked. Written here, not taken from the
+    /// `LEFT_RUNNING_SECONDS` of the tests of `xtask`: `xtask` depends on this crate, never the
+    /// other way, so this crate cannot reach it.
+    #[cfg(unix)]
+    const HOLDER_SLEEP_SECONDS: u64 = 120;
+
+    /// Fixed (test): the longest the test waits for the reading: only the bound of a defect, far
+    /// above a reading that does not wait for the holder and far below its sleep, so that a
+    /// reading that waits for it fails at once, not when the holder ends.
+    #[cfg(unix)]
+    const READING_DEFECT_WAIT: Duration = Duration::from_secs(30);
+
+    /// The output of a program is read once the program ended, even while a program it left
+    /// running holds that output, as a program started by another thread holds a pipe it
+    /// inherited: proved by a condition, the holder still running when the reading answers, not
+    /// by a duration; a reading that waits for the holder fails at the bound of a defect.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_holding_the_output_does_not_hold_its_reading() {
+        let folder = scratch("holder");
+        let number = folder.join("holder");
+        let (done, ended) = std::sync::mpsc::channel();
+        let given = number.clone();
+        let reading = thread::spawn(move || {
+            let _sent = done.send(output_through_file(
+                "sh",
+                Command::new("sh")
+                    .arg("-c")
+                    .arg(format!(
+                        "echo listed; sleep {HOLDER_SLEEP_SECONDS} & echo $! > \"$1\""
+                    ))
+                    .arg("sh")
+                    .arg(&given),
+            ));
+        });
+        let read = ended.recv_timeout(READING_DEFECT_WAIT);
+        let holder = fs::read_to_string(&number).unwrap_or_default();
+        let holder = holder.trim();
+        let signalled = |signal: &str| {
+            !holder.is_empty()
+                && Command::new("kill")
+                    .args([signal, "--", holder])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+        };
+        let still_running = signalled("-0");
+        let _stopped = signalled("-KILL");
+        // The holder stopped, a reading that waited for it ends: the thread is not left behind.
+        let _joined = reading.join();
+        let _ = fs::remove_dir_all(&folder);
+        assert!(
+            !holder.is_empty(),
+            "the program wrote no number of its holder"
+        );
+        assert_eq!(
+            read.ok(),
+            Some(Ok("listed".to_owned())),
+            "the reading did not answer within {READING_DEFECT_WAIT:?}"
+        );
+        assert!(
+            still_running,
+            "the reading waited for the program that held the output"
+        );
+    }
+
+    /// A program that fails through files is said with its status and its error stream, in the
+    /// form of a reading through pipes.
+    #[cfg(unix)]
+    #[test]
+    fn a_failure_read_through_files_says_the_error_stream() {
+        let failing = output_through_file(
+            "sh",
+            Command::new("sh").args(["-c", "echo refused >&2; exit 3"]),
+        );
+        assert!(
+            failing.as_ref().is_err_and(|e| e.ends_with(": refused")),
+            "{failing:?}"
+        );
+    }
+
+    /// A temporary folder that takes no file sends the reading back to pipes: the output and
+    /// the error stream of the program are read all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_takes_no_file_reads_through_pipes() {
+        let folder = scratch("no-file");
+        let missing = folder.join("missing");
+        let printed = output_through_file_in(
+            &missing,
+            "sh",
+            Command::new("sh").args(["-c", "echo listed"]),
+        );
+        let failing = output_through_file_in(
+            &missing,
+            "sh",
+            Command::new("sh").args(["-c", "echo refused >&2; exit 3"]),
+        );
+        let _ = fs::remove_dir_all(&folder);
+        assert_eq!(printed, Ok("listed".to_owned()));
+        assert!(
+            failing.as_ref().is_err_and(|e| e.ends_with(": refused")),
+            "{failing:?}"
+        );
     }
 
     #[test]
