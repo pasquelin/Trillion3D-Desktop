@@ -52,22 +52,24 @@ pub struct CountCurve {
     /// The values read so far, each one a change to draw.
     read: u64,
     /// The rows of the last columns of the line, as many as it is thick: the ring the line is
-    /// thickened across through. Grows only for a thicker line than any before.
+    /// thickened across through, reserved at its making for the thickness of the look it is made
+    /// with; grows only for a thicker line than that (another density, a setting changed).
     spans: Vec<(i64, i64)>,
     /// What it was last drawn as.
     drawn: Option<Drawn>,
 }
 
 impl CountCurve {
-    /// A curve that keeps `most` values (`look.curve.0`, the setting `controls.look.curve_values`),
-    /// at least two. Its storage is taken here, once.
-    pub fn new(most: usize) -> Self {
+    /// A curve that keeps `most` values, at least two, drawn with a line of `line` pixels: the
+    /// look's `curve` (the settings `controls.look.curve_values` and `controls.look.curve_line`).
+    /// Its storage is taken here, once: drawn with that line or a thinner one, it never allocates.
+    pub fn new((most, line): (usize, i64)) -> Self {
         Self {
             values: vec![0.0; most.max(FEWEST_VALUES)],
             next: 0,
             held: 0,
             read: 0,
-            spans: Vec::new(),
+            spans: vec![(0, 0); line.max(1).unsigned_abs() as usize],
             drawn: None,
         }
     }
@@ -143,7 +145,8 @@ impl CountCurve {
     }
 
     /// Draws the curve in its box at `rect`: the surface of a control, the line of zero, then the
-    /// line of its values in the accent, nothing outside the box. No allocation.
+    /// line of its values in the accent, nothing outside the box. No allocation with the line it
+    /// was made for or a thinner one; a thicker one grows its ring once.
     pub fn draw(&mut self, canvas: &mut Canvas, look: &Look, rect: Rect) {
         self.drawn = Some(self.key(look, rect));
         if rect.w <= 0 || rect.h <= 0 {
@@ -167,6 +170,7 @@ impl CountCurve {
             line: thick_line,
             first: None,
             last: 0,
+            columns: (rect.x, rect.right()),
         };
         let mut column: Option<Column> = None;
         let mut before_point: Option<(f64, f64)> = None;
@@ -248,6 +252,9 @@ struct Thick<'a> {
     first: Option<i64>,
     /// The last column of the curve that came.
     last: i64,
+    /// The columns of pixels of the box, its first and the one past its last: no other is
+    /// computed.
+    columns: (i64, i64),
 }
 
 impl Thick<'_> {
@@ -272,7 +279,7 @@ impl Thick<'_> {
     fn finish(&mut self, canvas: &mut Canvas, look: &Look) {
         if self.first.is_some() {
             let start = self.start(self.last);
-            for pixel in start + 1..start + self.line {
+            for pixel in start + 1..(start + self.line).min(self.columns.1) {
                 self.fill(canvas, look, pixel);
             }
         }
@@ -284,6 +291,9 @@ impl Thick<'_> {
         let Some(first) = self.first else {
             return;
         };
+        if !(self.columns.0..self.columns.1).contains(&pixel) {
+            return;
+        }
         // The columns of the curve whose line covers it.
         let reach = pixel - self.start(pixel);
         let reached = pixel + reach;
@@ -326,7 +336,7 @@ mod tests {
     /// a number is left out.
     #[test]
     fn the_ring_keeps_its_most_values_the_newest_last() {
-        let mut curve = CountCurve::new(4);
+        let mut curve = CountCurve::new((4, 1));
         assert_eq!(curve.held, 0);
         for value in [1.0, 2.0, f64::NAN, 3.0, 4.0, 5.0, f64::INFINITY] {
             curve.push(value);
@@ -338,7 +348,7 @@ mod tests {
             [2.0, 3.0, 4.0, 5.0]
         );
         assert_eq!(curve.range(), (0.0, 5.0));
-        assert_eq!(CountCurve::new(0).values.len(), 2, "at least two");
+        assert_eq!(CountCurve::new((0, 1)).values.len(), 2, "at least two");
         curve.clear();
         assert_eq!(curve.oldest_first().count(), 0);
     }
@@ -350,7 +360,7 @@ mod tests {
         let look = look(1.0);
         let rect = Rect::new(10, 10, 100, 50);
         let mut canvas = filled_canvas(120, 70, rgb(0, 0, 0));
-        let mut curve = CountCurve::new(look.curve.0);
+        let mut curve = CountCurve::new(look.curve);
         for value in [3.0, 4.0, 2.0, 5.0] {
             curve.push(value);
         }
@@ -383,7 +393,7 @@ mod tests {
                 &[-4.0, 7.0, 1e300, -1e300, 3.0],
                 &[2.0; 300],
             ] {
-                let mut curve = CountCurve::new(128);
+                let mut curve = CountCurve::new((128, look.curve.1));
                 for value in values {
                     curve.push(*value);
                 }
@@ -459,7 +469,8 @@ mod tests {
                 &[1.0, 1.0, 1.0, 50.0, 1.0, -8.0, 3.0, 3.0, 30.0, 0.0],
                 &[7.0],
             ] {
-                let mut curve = CountCurve::new(if values.len() > 5 { 64 } else { 4 });
+                let mut curve =
+                    CountCurve::new((if values.len() > 5 { 64 } else { 4 }, look.curve.1));
                 for value in values {
                     curve.push(*value);
                 }
@@ -490,7 +501,7 @@ mod tests {
             ..look(1.0)
         };
         let rect = Rect::new(0, 0, 100, 20);
-        let mut curve = CountCurve::new(100);
+        let mut curve = CountCurve::new((100, look.curve.1));
         for at in 0..100 {
             curve.push(if at == 50 { 10.0 } else { 0.0 });
         }
@@ -513,7 +524,7 @@ mod tests {
     fn a_peak_between_two_columns_is_never_lost() {
         let look = look(1.0);
         let rect = Rect::new(0, 0, 50, 40);
-        let mut curve = CountCurve::new(1_000);
+        let mut curve = CountCurve::new((1_000, look.curve.1));
         for at in 0..1_000 {
             curve.push(if at == 517 { 100.0 } else { 1.0 });
         }
@@ -536,7 +547,7 @@ mod tests {
     fn few_values_are_joined_by_a_line() {
         let look = look(1.0);
         let rect = Rect::new(0, 0, 90, 30);
-        let mut curve = CountCurve::new(4);
+        let mut curve = CountCurve::new((4, 1));
         for value in [0.0, 10.0, 0.0, 10.0] {
             curve.push(value);
         }
@@ -551,16 +562,23 @@ mod tests {
         assert!(count_of(&canvas, look.accent) > 90, "slopes drawn whole");
     }
 
-    /// A value read, and the curve drawn again, allocate nothing; a curve unchanged is not stale,
-    /// a value read or another box makes it so.
+    /// A value read, and the curve drawn, from its first drawing on, allocate nothing; a curve
+    /// unchanged is not stale, a value read or another box makes it so.
     #[test]
     fn a_value_read_and_drawn_allocates_nothing_and_an_unchanged_curve_is_not_drawn_again() {
-        let look = look(2.0);
+        let look = crate::widgets::Look {
+            curve: (crate::theme::CURVE_VALUES as usize, 3),
+            ..look(2.0)
+        };
         let rect = Rect::new(0, 0, 400, 120);
         let mut canvas = filled_canvas(400, 120, rgb(0, 0, 0));
-        let mut curve = CountCurve::new(look.curve.0);
+        let mut curve = CountCurve::new(look.curve);
         assert!(curve.stale(&look, rect), "never drawn");
-        curve.draw(&mut canvas, &look, rect);
+        let first = allocation_counter::measure(|| {
+            curve.push(5.0);
+            curve.draw(&mut canvas, &look, rect);
+        });
+        assert_eq!(first.count_total, 0, "the first drawing: {first:?}");
         assert!(!curve.stale(&look, rect));
         let counted = allocation_counter::measure(|| {
             for at in 0..3_000 {

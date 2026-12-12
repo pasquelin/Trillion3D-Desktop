@@ -138,7 +138,8 @@ pub enum SplitIntent {
     None,
     /// A boundary moves: its new share of its room, already shown by the split.
     Changed(SplitEdge, f64),
-    /// A boundary is let go or stepped: its share, final.
+    /// A boundary is let go after a move, or stepped: its share, final. A release, or a loss
+    /// of the focus, with no move since the press gives [`SplitIntent::None`].
     Committed(SplitEdge, f64),
 }
 
@@ -349,8 +350,10 @@ impl PaneSplit {
     }
 
     /// Takes `event` for the split at `rect`: a press on a gutter takes its handle, a move drags
-    /// it ([`SplitIntent::Changed`], the share already shown), a release or the arrows of a
-    /// handle with the focus end it ([`SplitIntent::Committed`]).
+    /// it ([`SplitIntent::Changed`], the share already shown), a release after a move or the
+    /// arrows of a handle with the focus end it ([`SplitIntent::Committed`]); a release, or a
+    /// loss of the focus, with no move since the press gives [`SplitIntent::None`] and writes no
+    /// share.
     pub fn event(&mut self, event: Event<'_>, look: &Look, rect: Rect) -> SplitIntent {
         let laid = self.lay(look, rect);
         for edge in SplitEdge::BOTH {
@@ -366,7 +369,8 @@ impl PaneSplit {
             let index = edge.index();
             let held_before = self.sashes[index].holds();
             let intent = self.sashes[index].event(event, look, (hit, &spec), boundary);
-            if !held_before && self.sashes[index].holds() {
+            // Each press the handle takes starts with no move, even after a release lost.
+            if hit != Rect::default() && self.sashes[index].holds() {
                 self.dragged[index] = false;
             }
             let (Intent::Changed(moved) | Intent::Committed(moved)) = intent else {
@@ -677,7 +681,8 @@ mod tests {
     }
 
     /// A press and a release on a gutter, with no move, write no share: the boundary drawn at the
-    /// least side of a pane is not the share kept. A real move does.
+    /// least side of a pane is not the share kept. A real move does. After a drag whose release
+    /// was lost, a new press and a release with no move write nothing either.
     #[test]
     fn a_press_and_a_release_with_no_move_write_no_share() {
         let look = look(1.0);
@@ -707,6 +712,19 @@ mod tests {
         assert_eq!(
             split.event(Event::Up((x + 100.0, y), NONE), &look, rect),
             SplitIntent::Committed(SplitEdge::Across, 0.24)
+        );
+        // A drag whose release is lost, then a press and a release with no move.
+        let gutter = split.lay(&look, rect).gutters()[0].1;
+        let x = gutter.x as f32;
+        split.event(Event::Down((x, y), NONE), &look, rect);
+        split.event(Event::Move((x + 60.0, y), NONE), &look, rect);
+        let gutter = split.lay(&look, rect).gutters()[0].1;
+        let x = gutter.x as f32;
+        split.event(Event::Down((x, y), NONE), &look, rect);
+        assert_eq!(
+            split.event(Event::Up((x, y), NONE), &look, rect),
+            SplitIntent::None,
+            "a press after a release lost starts with no move"
         );
     }
 

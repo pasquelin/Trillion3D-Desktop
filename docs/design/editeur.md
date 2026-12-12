@@ -2129,6 +2129,18 @@ l'état vide sont à l'appelant. Le défaut de `curve_values` reste 2 048 ; son 
 valeur par colonne d'une largeur d'écran (point 4). `TapTable::most` est porté par les deux tables, lu
 par celle des rangées seulement : sa doc dit pourquoi.
 
+**Repris au tour 3 (2026-12-12).** `CountCurve::new` prend le `curve` du `Look` (le nombre de valeurs et
+l'épaisseur de la ligne) et réserve dès sa création l'anneau des rangées pour cette épaisseur : dessinée
+avec elle ou une plus fine, la courbe n'alloue rien, dès son premier dessin ; une ligne plus épaisse
+(une autre densité, un réglage changé) le fait grandir une fois. L'essai
+`a_value_read_and_drawn_allocates_nothing_and_an_unchanged_curve_is_not_drawn_again` compte dès le
+premier dessin (rouge quand l'anneau se réserve au premier dessin). La ligne épaisse ne calcule que les
+colonnes de pixels de la boîte. Chaque appui que prend une poignée repart sans mouvement, même après un
+lâcher perdu (essai `a_press_and_a_release_with_no_move_write_no_share`, étendu, rouge quand seul le
+passage de lâchée à tenue efface le mouvement) ; les docs de `SplitIntent::Committed` et de
+`PaneSplit::event` disent qu'un lâcher, ou une perte du focus, sans mouvement depuis l'appui rend
+`SplitIntent::None`.
+
 **8. Ce que cet amendement touche.** Le §3.5 gagne trois composants à sa liste (`PaneSplit`, `ImagePane`,
 `CountCurve`) ; le §9 gagne les cinq lignes du point 4 ; la ligne `composants-calibreur` du §14.2 garde
 son contenu et sa place, ses fichiers lus selon le point 2. Le statut et le bloc « Validation » ne
