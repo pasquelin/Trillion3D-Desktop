@@ -582,10 +582,11 @@ fn a_lot_without_step_plays_no_dated_action() -> Outcome {
     assert_eq!(report.play_applied, 1);
     assert_eq!(track.world.moves, [(0, 7)]);
     assert_eq!(track.commands.dated(), 0);
-    let answered = drain(&registry);
+    let answered = KeptAnswers::default().take(&registry, action);
     assert!(
-        answered.iter().any(|envelope| envelope.invocation == action
-            && envelope.applied_at_tick == Some(TickIndex(tick))),
+        answered
+            .as_ref()
+            .is_some_and(|envelope| envelope.applied_at_tick == Some(TickIndex(tick))),
         "{answered:?}"
     );
     assert_eq!(ranks_at(&registry, tick), [(0, player.id(), true, 0)]);
@@ -605,10 +606,11 @@ fn an_undated_action_in_a_pause_plays_at_the_first_step_opened() -> Outcome {
     let report = track.step(&registry);
     assert_eq!(report.play_applied, 1);
     assert_eq!(track.world.moves, [(0, 7)]);
-    let answered = drain(&registry);
+    let answered = KeptAnswers::default().take(&registry, action);
     assert!(
-        answered.iter().any(|envelope| envelope.invocation == action
-            && envelope.applied_at_tick == Some(TickIndex(tick))),
+        answered
+            .as_ref()
+            .is_some_and(|envelope| envelope.applied_at_tick == Some(TickIndex(tick))),
         "{answered:?}"
     );
     Ok(())

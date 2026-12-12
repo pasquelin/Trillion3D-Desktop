@@ -221,8 +221,9 @@ fn global_observe_runs_at_service_with_lent_state() -> Outcome {
         },
     );
     assert_eq!(report.applied, 1);
-    let out = drain(&registry);
-    let envelope = answer_of(&out, read)?;
+    let envelope = KeptAnswers::default()
+        .take(&registry, read)
+        .ok_or("no envelope for the call")?;
     assert_eq!(envelope.status, Status::Done, "{envelope:?}");
     assert_eq!(
         envelope
@@ -968,11 +969,15 @@ fn prepared_resumable_from_a_checkpoint_refused() {
 #[test]
 fn pose_of_a_job_not_prepared_retries_nothing() -> Outcome {
     let mut host = Prepared3::new()?;
+    let mut answers = KeptAnswers::default();
     let holder = host.save(1, false)?;
     let waiter = host.save(2, false)?;
     host.lot();
     assert_eq!(
-        answer_of(&drain(&host.registry), holder)?.status,
+        answers
+            .take(&host.registry, holder)
+            .ok_or("no envelope for the call")?
+            .status,
         Status::Pending
     );
     assert_eq!(host.registry.later.len(), 1);
@@ -991,13 +996,16 @@ fn pose_of_a_job_not_prepared_retries_nothing() -> Outcome {
     host.runner.hold(holding);
     // The waiting one was prepared once, when it came: nothing gave the tool back since.
     assert_eq!(host.prepares()?, [1, 2]);
-    assert!(answer_of(&drain(&host.registry), waiter).is_err());
+    assert!(answers.take(&host.registry, waiter).is_none());
     // The holder's end gives it back: the waiting one is prepared once more, and takes it.
     host.runner.run_once(&host.registry);
     host.lot();
     assert_eq!(host.prepares()?, [1, 2, 2]);
     assert_eq!(
-        answer_of(&drain(&host.registry), waiter)?.status,
+        answers
+            .take(&host.registry, waiter)
+            .ok_or("no envelope for the call")?
+            .status,
         Status::Pending
     );
     Ok(())
@@ -1006,24 +1014,26 @@ fn pose_of_a_job_not_prepared_retries_nothing() -> Outcome {
 #[test]
 fn waiting_caller_gets_the_final_answer_of_a_prepared_command() -> Outcome {
     let mut host = Prepared3::new()?;
+    let mut answers = KeptAnswers::default();
     // A caller that waits: one answer, the final one, once the job is over and its end
     // applied; never `pending` then a second answer.
     let request = CallRequest::json("gi.save", "{\"value\":4}").wait(60_000);
     let call = queued(host.registry.call(&mut host.source, request))?;
     host.lot();
-    assert!(answer_of(&drain(&host.registry), call).is_err());
+    assert!(answers.take(&host.registry, call).is_none());
     assert!(host.registry.service_waits(&mut host.source).is_empty());
     host.runner.run_once(&host.registry);
     host.lot();
-    let out = drain(&host.registry);
-    let done = answer_of(&out, call)?;
+    let done = answers
+        .take(&host.registry, call)
+        .ok_or("no envelope for the call")?;
     assert_eq!(done.status, Status::Done, "{done:?}");
     assert!(host.registry.service_waits(&mut host.source).is_empty());
     // Past its deadline, the caller hears `pending` and the job, then the final answer.
     let request = CallRequest::json("gi.save", "{\"value\":6}").wait(1);
     let late = queued(host.registry.call(&mut host.source, request))?;
     host.lot();
-    assert!(answer_of(&drain(&host.registry), late).is_err());
+    assert!(answers.take(&host.registry, late).is_none());
     std::thread::sleep(std::time::Duration::from_millis(5));
     let answered = host.registry.service_waits(&mut host.source);
     let pending = answer_of(&answered, late)?;
@@ -1032,7 +1042,10 @@ fn waiting_caller_gets_the_final_answer_of_a_prepared_command() -> Outcome {
     host.runner.run_once(&host.registry);
     host.lot();
     assert_eq!(
-        answer_of(&drain(&host.registry), late)?.status,
+        answers
+            .take(&host.registry, late)
+            .ok_or("no envelope for the call")?
+            .status,
         Status::Done
     );
     Ok(())
@@ -1049,8 +1062,9 @@ fn pose_in_slices_survives_a_full_global_queue() -> Outcome {
     host.lot();
     assert!(host.registry.global_queue.is_full());
     host.lot();
-    let out = drain(&host.registry);
-    let done = answer_of(&out, call)?;
+    let done = KeptAnswers::default()
+        .take(&host.registry, call)
+        .ok_or("no envelope for the call")?;
     assert_eq!(done.status, Status::Done);
     // The step its first slice recorded is said by the answer after the last.
     assert!(done.undo.is_some(), "{done:?}");
@@ -1076,7 +1090,10 @@ fn handed_state_released_once_the_call_is_over() -> Outcome {
         before + 1
     );
     assert_eq!(
-        answer_of(&drain(&host.registry), call)?.status,
+        KeptAnswers::default()
+            .take(&host.registry, call)
+            .ok_or("no envelope for the call")?
+            .status,
         Status::Done
     );
     Ok(())
@@ -1090,8 +1107,9 @@ fn failed_job_keeps_the_step_its_end_recorded() -> Outcome {
     drain(&host.registry);
     host.runner.run_once(&host.registry);
     host.lot();
-    let out = drain(&host.registry);
-    let failed = answer_of(&out, call)?;
+    let failed = KeptAnswers::default()
+        .take(&host.registry, call)
+        .ok_or("no envelope for the call")?;
     assert_eq!(failed.status, Status::Failed);
     assert!(failed.undo.is_some(), "{failed:?}");
     Ok(())
@@ -1105,8 +1123,9 @@ fn dry_run_plan_says_a_job_starts_even_without_a_file() -> Outcome {
     drain(&host.registry);
     host.runner.run_once(&host.registry);
     host.lot();
-    let out = drain(&host.registry);
-    let plan = answer_of(&out, call)?
+    let plan = KeptAnswers::default()
+        .take(&host.registry, call)
+        .ok_or("no envelope for the call")?
         .result_as::<Plan>()
         .ok_or("a plan")?
         .clone();
@@ -1123,8 +1142,9 @@ fn dry_run_plan_leaves_out_the_files_of_a_failed_step() -> Outcome {
     drain(&host.registry);
     host.runner.run_once(&host.registry);
     host.lot();
-    let out = drain(&host.registry);
-    let answer = answer_of(&out, call)?;
+    let answer = KeptAnswers::default()
+        .take(&host.registry, call)
+        .ok_or("no envelope for the call")?;
     assert_eq!(answer.status, Status::Failed);
     let plan = answer.result_as::<Plan>().ok_or("a plan")?;
     assert!(plan.changes.is_empty(), "{plan:?}");
@@ -1179,8 +1199,9 @@ fn prepared_answered_starts_no_job() -> Outcome {
     let mut host = Prepared3::new()?;
     let call = host.save(0, false)?;
     host.lot();
-    let out = drain(&host.registry);
-    let envelope = answer_of(&out, call)?;
+    let envelope = KeptAnswers::default()
+        .take(&host.registry, call)
+        .ok_or("no envelope for the call")?;
     assert_eq!(envelope.status, Status::Unchanged, "{envelope:?}");
     assert_eq!(envelope.job, None);
     assert_eq!(host.jobs(), 0);
@@ -1192,11 +1213,13 @@ fn prepared_answered_starts_no_job() -> Outcome {
 #[test]
 fn prepared_job_hands_state_to_its_apply() -> Outcome {
     let mut host = Prepared3::new()?;
+    let mut answers = KeptAnswers::default();
     let call = host.save(5, false)?;
     // At S2: prepared, the tool taken, the job started from there; the caller hears pending.
     host.lot();
-    let out = drain(&host.registry);
-    let pending = answer_of(&out, call)?;
+    let pending = answers
+        .take(&host.registry, call)
+        .ok_or("no envelope for the call")?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
     let job = pending.job.ok_or("a job")?;
     assert_eq!(host.jobs(), 1);
@@ -1208,8 +1231,9 @@ fn prepared_job_hands_state_to_its_apply() -> Outcome {
         Some(JobState::Finishing)
     );
     host.lot();
-    let out = drain(&host.registry);
-    let done = answer_of(&out, call)?;
+    let done = answers
+        .take(&host.registry, call)
+        .ok_or("no envelope for the call")?;
     assert_eq!(done.status, Status::Done, "{done:?}");
     assert_eq!(
         done.result_as::<ValueResult>().map(|result| result.value),
@@ -1236,16 +1260,20 @@ fn prepared_job_hands_state_to_its_apply() -> Outcome {
 #[test]
 fn prepared_apply_runs_when_its_job_fails() -> Outcome {
     let mut host = Prepared3::new()?;
+    let mut answers = KeptAnswers::default();
     // A job that fails.
     let failing = host.save(-1, false)?;
     host.lot();
-    let job = answer_of(&drain(&host.registry), failing)?
+    let job = answers
+        .take(&host.registry, failing)
+        .ok_or("no envelope for the call")?
         .job
         .ok_or("a job")?;
     host.runner.run_once(&host.registry);
     host.lot();
-    let out = drain(&host.registry);
-    let failed = answer_of(&out, failing)?;
+    let failed = answers
+        .take(&host.registry, failing)
+        .ok_or("no envelope for the call")?;
     assert_eq!(failed.status, Status::Failed);
     assert_eq!(failed.error_code(), Some(codes::IO_FAILED));
     assert_eq!(
@@ -1256,14 +1284,17 @@ fn prepared_apply_runs_when_its_job_fails() -> Outcome {
     // A job cancelled before it ran.
     let cancelled = host.save(3, false)?;
     host.lot();
-    let job = answer_of(&drain(&host.registry), cancelled)?
+    let job = answers
+        .take(&host.registry, cancelled)
+        .ok_or("no envelope for the call")?
         .job
         .ok_or("a job")?;
     assert_eq!(host.registry.cancel_job(job).ok(), Some(true));
     host.runner.run_once(&host.registry);
     host.lot();
-    let out = drain(&host.registry);
-    let stopped = answer_of(&out, cancelled)?;
+    let stopped = answers
+        .take(&host.registry, cancelled)
+        .ok_or("no envelope for the call")?;
     assert_eq!(stopped.error_code(), Some(codes::CANCELLED));
     assert_eq!(
         host.registry.job_info(job).map(|info| info.state),
@@ -1325,18 +1356,21 @@ fn prepared_later_waits_without_a_lot_and_keeps_order() -> Outcome {
 #[test]
 fn dry_run_job_writes_no_file() -> Outcome {
     let mut host = Prepared3::new()?;
+    let mut answers = KeptAnswers::default();
     let before = host.storage.snapshot();
     let call = host.save(9, true)?;
     host.lot();
-    let out = drain(&host.registry);
-    let pending = answer_of(&out, call)?;
+    let pending = answers
+        .take(&host.registry, call)
+        .ok_or("no envelope for the call")?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
     // A dry run takes nothing: the tool stays.
     assert_eq!(host.slot()?.0, Some(7));
     host.runner.run_once(&host.registry);
     host.lot();
-    let out = drain(&host.registry);
-    let answer = answer_of(&out, call)?;
+    let answer = answers
+        .take(&host.registry, call)
+        .ok_or("no envelope for the call")?;
     assert!(answer.dry_run);
     assert_eq!(answer.status, Status::Done, "{answer:?}");
     let plan = answer.result_as::<Plan>().ok_or("the answer is a plan")?;
@@ -1365,6 +1399,7 @@ fn settings_with(
 #[test]
 fn deadline_before_the_job_starts_names_no_job() -> Outcome {
     let mut host = Prepared3::new()?;
+    let mut answers = KeptAnswers::default();
     // The tool is held: the next call waits at S2, its job not started.
     host.save(1, false)?;
     let request = CallRequest::json("gi.save", "{\"value\":2}").wait(1);
@@ -1382,14 +1417,18 @@ fn deadline_before_the_job_starts_names_no_job() -> Outcome {
     // the caller the job.
     host.runner.run_once(&host.registry);
     host.lot();
-    let out = drain(&host.registry);
-    let told = answer_of(&out, call)?;
+    let told = answers
+        .take(&host.registry, call)
+        .ok_or("no envelope for the call")?;
     assert_eq!(told.status, Status::Pending, "{told:?}");
     let job = told.job.ok_or("the job, told")?;
     // Then the end, which the job tells as `job.wait` and `job.status` read it.
     host.runner.run_once(&host.registry);
     host.lot();
-    let done = answer_of(&drain(&host.registry), call)?.status;
+    let done = answers
+        .take(&host.registry, call)
+        .ok_or("no envelope for the call")?
+        .status;
     assert_eq!(done, Status::Done);
     assert_eq!(host.registry.job_report(job).state, "finished");
     // Never a `pending` after the final answer.
@@ -1454,7 +1493,10 @@ fn oldest_call_takes_the_last_place_of_job() -> Outcome {
     host.runner.run_once(&host.registry);
     host.lot();
     assert_eq!(
-        answer_of(&drain(&host.registry), second)?.status,
+        KeptAnswers::default()
+            .take(&host.registry, second)
+            .ok_or("no envelope for the call")?
+            .status,
         Status::Done
     );
     Ok(())
@@ -1469,8 +1511,9 @@ fn preparation_warnings_reach_the_final_answer() -> Outcome {
     host.lot();
     host.runner.run_once(&host.registry);
     host.lot();
-    let out = drain(&host.registry);
-    let done = answer_of(&out, call)?;
+    let done = KeptAnswers::default()
+        .take(&host.registry, call)
+        .ok_or("no envelope for the call")?;
     assert_eq!(done.status, Status::Done);
     assert!(
         done.warnings.codes().contains(&codes::DUPLICATE),
@@ -1496,7 +1539,10 @@ fn handed_state_released_when_the_job_cannot_start() -> Outcome {
         before + 1
     );
     assert_eq!(
-        answer_of(&drain(&host.registry), call)?.status,
+        KeptAnswers::default()
+            .take(&host.registry, call)
+            .ok_or("no envelope for the call")?
+            .status,
         Status::Failed
     );
     Ok(())
@@ -1715,9 +1761,10 @@ fn deadline_during_the_end_applied_names_the_job() -> Outcome {
     let args = format!("{{\"value\":{SLICED}}}");
     let request = CallRequest::json("gi.save", &args).wait(1);
     let call = queued(host.registry.call(&mut host.source, request))?;
+    let mut answers = KeptAnswers::default();
     // The job starts before the deadline: the caller follows it.
     host.lot();
-    assert!(answer_of(&drain(&host.registry), call).is_err());
+    assert!(answers.take(&host.registry, call).is_none());
     // The job is over; its end applied goes on over two passes, past the deadline.
     host.runner.run_once(&host.registry);
     host.lot();
@@ -1727,8 +1774,9 @@ fn deadline_during_the_end_applied_names_the_job() -> Outcome {
     assert_eq!(pending.status, Status::Pending);
     let job = pending.job.ok_or("the job, told at the deadline")?;
     host.lot();
-    let out = drain(&host.registry);
-    let done = answer_of(&out, call)?;
+    let done = answers
+        .take(&host.registry, call)
+        .ok_or("no envelope for the call")?;
     assert_eq!(done.status, Status::Done);
     assert_eq!(done.job, Some(job));
     assert!(host.registry.service_waits(&mut host.source).is_empty());
@@ -1740,8 +1788,9 @@ fn preparation_answering_pending_alone_is_refused() -> Outcome {
     let mut host = Prepared3::new()?;
     let call = host.save(ANSWERS_PENDING, false)?;
     host.lot();
-    let out = drain(&host.registry);
-    let refused = answer_of(&out, call)?;
+    let refused = KeptAnswers::default()
+        .take(&host.registry, call)
+        .ok_or("no envelope for the call")?;
     assert_eq!(refused.status, Status::Failed, "{refused:?}");
     assert_eq!(refused.error_code(), Some(codes::PREPARED_ANSWER_INVALID));
     assert_eq!(host.jobs(), 0);
@@ -1767,8 +1816,13 @@ fn unknown_command_in_the_global_queue_is_answered() -> Outcome {
         .push(stray)
         .map_err(|_| "a place")?;
     host.lot();
-    let out = drain(&host.registry);
-    assert_eq!(answer_of(&out, call)?.error_code(), Some(codes::INTERNAL));
+    assert_eq!(
+        KeptAnswers::default()
+            .take(&host.registry, call)
+            .ok_or("no envelope for the call")?
+            .error_code(),
+        Some(codes::INTERNAL)
+    );
     Ok(())
 }
 
@@ -2333,11 +2387,7 @@ fn reads_finished_without_room_wait_for_a_take() -> Outcome {
         lots_while_woken(&registry, &mut main, &wakes, &mut served, most),
         0
     );
-    assert!(
-        drain(&registry)
-            .iter()
-            .any(|envelope| envelope.invocation == read)
-    );
+    assert!(KeptAnswers::default().take(&registry, read).is_some());
     Ok(())
 }
 
@@ -2368,11 +2418,7 @@ fn a_take_wakes_the_track_whose_answers_wait_for_room() -> Outcome {
     assert_eq!(wakes_of(&wakes), asked + 1);
     // The lot that mark brings puts the answer out.
     main.step(&registry);
-    assert!(
-        drain(&registry)
-            .iter()
-            .any(|envelope| envelope.invocation == write)
-    );
+    assert!(KeptAnswers::default().take(&registry, write).is_some());
     Ok(())
 }
 
@@ -2394,11 +2440,7 @@ fn a_take_raises_the_mark_of_a_waiting_track_without_a_waker() -> Outcome {
     assert!(registry.calls_waiting(MAIN));
     assert!(!registry.calls_waiting(other));
     main.step(&registry);
-    assert!(
-        drain(&registry)
-            .iter()
-            .any(|envelope| envelope.invocation == write)
-    );
+    assert!(KeptAnswers::default().take(&registry, write).is_some());
     Ok(())
 }
 
@@ -3175,11 +3217,15 @@ fn end_in_slices_brings_the_service_lot_until_it_is_over() -> Outcome {
     let mut host = Prepared3::new()?;
     let wakes = count_service_wakes(&host.registry);
     let call = host.save(SLICED, false)?;
+    let mut answers = KeptAnswers::default();
     // The call deposited woke the service once.
     assert_eq!(wakes_of(&wakes), 1);
     host.lot();
     assert_eq!(
-        answer_of(&drain(&host.registry), call)?.status,
+        answers
+            .take(&host.registry, call)
+            .ok_or("no envelope for the call")?
+            .status,
         Status::Pending
     );
     assert!(!conduct(&mut host));
@@ -3193,7 +3239,10 @@ fn end_in_slices_brings_the_service_lot_until_it_is_over() -> Outcome {
     while host.registry.global_queue.pop().is_some() {}
     assert!(conduct(&mut host));
     assert!(!conduct(&mut host));
-    let done = answer_of(&drain(&host.registry), call)?.status;
+    let done = answers
+        .take(&host.registry, call)
+        .ok_or("no envelope for the call")?
+        .status;
     assert_eq!(done, Status::Done);
     assert_eq!(host.slot()?.0, Some(7));
     Ok(())
@@ -3214,7 +3263,10 @@ fn each_slice_of_an_end_is_counted_by_its_pass() -> Outcome {
     // The last slice ends the call: counted once more.
     assert_eq!(host.lot().slices, 1);
     assert_eq!(
-        answer_of(&drain(&host.registry), call)?.status,
+        KeptAnswers::default()
+            .take(&host.registry, call)
+            .ok_or("no envelope for the call")?
+            .status,
         Status::Done
     );
     // Nothing left: a pass of no end counts none.
@@ -3633,7 +3685,10 @@ fn retry_cut_by_the_deadline_goes_on_where_it_stopped() -> Outcome {
     }
     assert_eq!(host.prepares()?, [1, WAITS_ALWAYS, 2, WAITS_ALWAYS, 2]);
     assert_eq!(
-        answer_of(&drain(&host.registry), second)?.status,
+        KeptAnswers::default()
+            .take(&host.registry, second)
+            .ok_or("no envelope for the call")?
+            .status,
         Status::Pending
     );
     // Nothing more to do: no lot after that.
@@ -3669,8 +3724,13 @@ fn preparation_refused_at_its_start_is_recorded_with_its_failure() -> Outcome {
     let second = call(&mut host)?;
     let report = host.lot();
     assert_eq!(report.applied, 2);
-    let out = drain(&host.registry);
-    assert_eq!(answer_of(&out, second)?.error_code(), Some(codes::BUSY));
+    assert_eq!(
+        KeptAnswers::default()
+            .take(&host.registry, second)
+            .ok_or("no envelope for the call")?
+            .error_code(),
+        Some(codes::BUSY)
+    );
     // Recorded once each, the refused one with its failure.
     let statuses: Vec<_> = host
         .registry
@@ -3870,11 +3930,11 @@ fn an_end_in_slices_left_by_a_full_table_runs_no_lot_until_room_is_made() -> Out
     // A take makes room: the service is woken, and the end goes on.
     host.registry.take_outbound().ok_or("an envelope out")?;
     assert!(wakes_of(&wakes) > served);
+    let mut answers = KeptAnswers::default();
     let mut done = None;
     for _ in 0..most * 4 {
         host.lot();
-        let out = drain(&host.registry);
-        if let Ok(answer) = answer_of(&out, call) {
+        if let Some(answer) = answers.take(&host.registry, call) {
             done = Some(answer.status);
             break;
         }

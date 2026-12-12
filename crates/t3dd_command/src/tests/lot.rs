@@ -1619,9 +1619,9 @@ fn writes_that_spend_the_budget_never_starve_the_reads() -> Outcome {
         let report = track.step_within_budget(&registry);
         assert_eq!((report.applied, report.reads), (1, 1));
         assert!(
-            drain(&registry)
-                .iter()
-                .any(|envelope| envelope.invocation == read && envelope.status == Status::Done),
+            KeptAnswers::default()
+                .take(&registry, read)
+                .is_some_and(|envelope| envelope.status == Status::Done),
             "the read starved behind the writes"
         );
     }
@@ -3075,12 +3075,10 @@ fn group_undo_resumed_after_its_first_document_ends_the_one_cut() -> Outcome {
     // Resumed, the call finds its group in the second document, though the one it names
     // holds it applied no more, and ends it.
     track.step(&registry);
-    let answers = drain(&registry);
-    let answer = answers
-        .iter()
-        .find(|answer| answer.invocation == invocation)
+    let answer = KeptAnswers::default()
+        .take(&registry, invocation)
         .ok_or("answered")?;
-    assert_eq!(answer.status, Status::Done, "{answers:?}");
+    assert_eq!(answer.status, Status::Done, "{answer:?}");
     assert_eq!(value_of(&mut track, second), Some(4));
     assert!(!track.history.is_sliced(second));
     Ok(())
