@@ -740,22 +740,30 @@ fn profile_file<'r>(
 /// amendment 48): the file and the line of the table the reader keeps, or the new table a
 /// write makes, under the name of the group of its selector, in the file `new_in` names (the
 /// default file of profiles when it names none); `new_in` is `None` for a call that never makes
-/// one. `None` when the call is refused: its answer says why.
+/// one, and `creates` is set for `setting.profile.create`, which makes one only for a profile
+/// that does not exist. `None` when the call is refused (a profile unknown, or one created
+/// that exists): its answer says why.
 pub(crate) fn profile_table_line(
     registry: &SettingsRegistry,
     (selector, profile): (&str, &str),
-    new_in: Option<Option<&str>>,
+    (new_in, creates): (Option<Option<&str>>, bool),
 ) -> Option<String> {
     let (key, selects, name) = selector_named(registry, selector, profile).ok()?;
-    if let Some((def, layer, snapshot)) = profile_def(registry, key, name)
-        && layer != FileLayer::EngineProfiles
-    {
-        let path = crate::commands::files::path_of(snapshot)?;
-        return Some(format!(
-            "{path}, line {}: the table of the profile {}",
-            def.at.line,
-            name.as_str()
-        ));
+    match profile_def(registry, key, name) {
+        // Refused: it exists.
+        Some(_) if creates => return None,
+        Some((def, layer, snapshot)) if layer != FileLayer::EngineProfiles => {
+            let path = crate::commands::files::path_of(snapshot)?;
+            return Some(format!(
+                "{path}, line {}: the table of the profile {}",
+                def.at.line,
+                name.as_str()
+            ));
+        }
+        // Refused: no such profile.
+        None if !creates => return None,
+        // A profile of the engine, replaced in the project; or a profile created.
+        _ => {}
     }
     let (_, path, _) = profile_file(registry, selector, new_in?).ok()?;
     let (Selects::Group(group) | Selects::Free(group)) = selects;
@@ -1038,11 +1046,22 @@ fn users_of(registry: &SettingsRegistry, selector: SettingKey, profile: NameKey)
             .iter()
             .flat_map(|(_, file)| &file.profiles),
     );
-    for def in defs {
-        if def.selector == selector && def.extends == Some(profile) {
+    // Only a writing the reader keeps uses it: one it sets aside (`setting.profile_exists`)
+    // extends nothing.
+    let kept = |def: &ProfileDef| {
+        profile_def(registry, def.selector, def.name)
+            .is_some_and(|(held, _, _)| core::ptr::eq(held, def))
+    };
+    for def in defs.filter(|def| def.selector == selector) {
+        let extends = def.extends == Some(profile);
+        let after = def.after.contains(&profile);
+        if !(extends || after) || !kept(def) {
+            continue;
+        }
+        if extends {
             users.push(format!("the profile {} extends it", def.name));
         }
-        if def.selector == selector && def.after.contains(&profile) {
+        if after {
             users.push(format!("the profile {} comes after it", def.name));
         }
     }
@@ -1068,8 +1087,8 @@ pub(crate) fn profile_remove(
 ) -> Result<AuthorWork, CommandError> {
     let registry = service.registry();
     let (selector, _, profile) = selector_named(registry, &args.selector, &args.profile)?;
-    let (_, layer, snapshot, path) =
-        editable_profile(registry, selector, profile, (&args.selector, &args.profile))?;
+    // Known and of the project: a profile of the engine is never removed.
+    editable_profile(registry, selector, profile, (&args.selector, &args.profile))?;
     let users = users_of(registry, selector, profile);
     if !users.is_empty() {
         return Err(failure(
@@ -1082,12 +1101,39 @@ pub(crate) fn profile_remove(
             ),
         ));
     }
-    let change = vec![FileEdit::RemoveProfile {
-        selector,
-        name: profile,
-    }];
-    let file = FileWork::of(layer, path, Some(snapshot), edits(change, false));
-    Ok(AuthorWork::new(service, vec![file]))
+    // From every file of the project that writes it: a writing left would be read as the
+    // profile removed.
+    let mut files = Vec::new();
+    let holding = core::iter::once((FileLayer::Project, &registry.project)).chain(
+        registry
+            .profile_files
+            .iter()
+            .filter(|(layer, _)| *layer == FileLayer::ProjectProfiles)
+            .map(|(layer, snapshot)| (*layer, snapshot)),
+    );
+    for (layer, snapshot) in holding {
+        if !snapshot
+            .profiles
+            .iter()
+            .any(|def| def.selector == selector && def.name == profile)
+        {
+            continue;
+        }
+        let path = crate::commands::files::path_of(snapshot).ok_or_else(|| {
+            crate::commands::observe::unknown_profile(&args.selector, &args.profile)
+        })?;
+        let change = vec![FileEdit::RemoveProfile {
+            selector,
+            name: profile,
+        }];
+        files.push(FileWork::of(
+            layer,
+            path,
+            Some(snapshot),
+            edits(change, false),
+        ));
+    }
+    Ok(AuthorWork::new(service, files))
 }
 
 /// `setting.save {to: project|platform}`: values of the session moved to a file of the author.

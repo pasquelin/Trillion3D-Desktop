@@ -776,3 +776,38 @@ theirs = "{}"
     assert!(!edited.contains("merge_conflict"), "{edited}");
     assert!(!edited.contains("high"), "{edited}");
 }
+
+/// A profile no table holds any more: its removal settles the conflicts a merge kept on it
+/// under every name of its selector, the name of the setting and a former one included
+/// (`docs/design/reglages.md`, amendment 48, review round 1). Fault seen failing: only the
+/// conflicts under the name of the group settled.
+#[test]
+fn removing_a_profile_no_table_holds_settles_its_conflicts_under_every_name() {
+    let index = index();
+    let text = r#"format = "t3dd.settings.v1"
+
+[[merge_conflict]]
+section = "profiles.render.shadow_level"
+name = "high"
+ours = "{}"
+theirs = "{}"
+
+[[merge_conflict]]
+section = "profiles.render.shadow_tier.high"
+name = "shadow.cascades"
+ours = "1"
+theirs = "2"
+"#;
+    let edited = edit_settings_file(
+        text,
+        &[FileEdit::RemoveProfile {
+            selector: setting_key(&index, "render.shadow_level"),
+            name: name_key("high"),
+        }],
+        &index,
+    );
+    let Ok(edited) = edited else {
+        panic!("the file is edited: {edited:?}");
+    };
+    assert!(!edited.contains("merge_conflict"), "{edited}");
+}

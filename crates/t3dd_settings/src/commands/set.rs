@@ -1334,17 +1334,19 @@ pub mod commands {
             args,
             ctx,
             format!("creates the profile {} of {}", args.profile, args.selector),
+            true,
         )
     }
 
     /// The plan of a write of the values of a profile: refused as the call refuses a value
     /// whose setting is kept out of the profiles, read on the service the lot lends at S2 (a
     /// dry run); `summary` otherwise, and at the gate, where no service is lent (the call is
-    /// checked again when it runs).
+    /// checked again when it runs). `creates` for `setting.profile.create`.
     fn profile_plan(
         args: &ProfileWriteArgs,
         ctx: &ObserveCtx<'_>,
         summary: String,
+        creates: bool,
     ) -> Result<Plan, CommandError> {
         if let Ok(admitted) = ctx.with_module_state::<SettingsService, _>(|service| {
             values_admitted_in_a_profile(service.registry(), &args.values)
@@ -1356,7 +1358,7 @@ pub mod commands {
             &mut plan,
             ctx,
             (&args.selector, &args.profile),
-            Some(args.file.as_deref()),
+            (Some(args.file.as_deref()), creates),
         );
         Ok(plan)
     }
@@ -1368,7 +1370,7 @@ pub mod commands {
         plan: &mut Plan,
         ctx: &ObserveCtx<'_>,
         (selector, profile): (&str, &str),
-        new_in: Option<Option<&str>>,
+        new_in: (Option<Option<&str>>, bool),
     ) {
         #[cfg(feature = "author-files")]
         if let Ok(Some(line)) = ctx.with_module_state::<SettingsService, _>(|service| {
@@ -1425,6 +1427,7 @@ pub mod commands {
             args,
             ctx,
             format!("changes the profile {} of {}", args.profile, args.selector),
+            false,
         )
     }
 
@@ -1469,7 +1472,12 @@ pub mod commands {
             "clears the profile {} of {}",
             args.profile, args.selector
         ))?;
-        table_line(&mut plan, ctx, (&args.selector, &args.profile), None);
+        table_line(
+            &mut plan,
+            ctx,
+            (&args.selector, &args.profile),
+            (None, false),
+        );
         Ok(plan)
     }
 
@@ -1511,7 +1519,12 @@ pub mod commands {
             "removes the profile {} of {}",
             args.profile, args.selector
         ))?;
-        table_line(&mut plan, ctx, (&args.selector, &args.profile), None);
+        table_line(
+            &mut plan,
+            ctx,
+            (&args.selector, &args.profile),
+            (None, false),
+        );
         Ok(plan)
     }
 

@@ -281,10 +281,7 @@ impl AuthorReading<'_, '_> {
 
     /// The place of the key `name` of `table`, or of `fallback`.
     fn key_place(&self, table: &dyn TableLike, name: &str, fallback: TextSpan) -> TextSpan {
-        match table.key(name).and_then(Key::span) {
-            Some(range) => span_of(Some(range)),
-            None => fallback,
-        }
+        key_place(table, name, fallback)
     }
 
     /// Reads the value of `key` from `node`.
@@ -456,7 +453,7 @@ impl AuthorReading<'_, '_> {
                 let Some(profile) = Node::of(item) else {
                     continue;
                 };
-                let span = self.key_place(profiles, profile_name, profile.span());
+                let span = profile_place(profiles, profile_name, profile);
                 let Some(name) = self.name_key(profile_name, span) else {
                     continue;
                 };
@@ -844,7 +841,7 @@ fn selector_of_table(index: &DeclIndex, name: &str) -> Option<SettingKey> {
 
 /// The group or the free profile the selector `key` selects: the key a new table of its
 /// profiles is written under, `[profiles.<group>.<name>]`, the form the design shows.
-pub(crate) fn selected_name(index: &DeclIndex, key: SettingKey) -> Option<&'static str> {
+fn selected_name(index: &DeclIndex, key: SettingKey) -> Option<&'static str> {
     match index.decl(key)?.selects? {
         crate::decl::Selects::Group(selected) | crate::decl::Selects::Free(selected) => {
             Some(selected)
@@ -852,62 +849,139 @@ pub(crate) fn selected_name(index: &DeclIndex, key: SettingKey) -> Option<&'stat
     }
 }
 
-/// The keys of the tables `[profiles.<key>]` that name `selector` and hold its profile `name`,
-/// each with the place it is written at: the reader keeps the first when the file holds the
-/// profile under two names of its selector, and says the other (`setting.profile_exists`).
-fn profile_tables<'d>(
-    document: &'d DocumentMut,
-    index: &DeclIndex,
-    selector: SettingKey,
-    name: NameKey,
-) -> impl Iterator<Item = (isize, &'d str)> {
-    let selectors = document.get(PROFILES).and_then(Item::as_table_like);
-    // Only a name the selector can have is resolved: its name, a former one, its group.
-    let named = move |key: &str| {
-        key == index.name(selector)
-            || selected_name(index, selector) == Some(key)
-            || index
-                .decl(selector)
-                .is_some_and(|decl| decl.renamed_from.contains(&key))
-    };
-    selectors
-        .into_iter()
-        .flat_map(|selectors| selectors.iter())
-        .filter(move |(key, _)| named(key) && selector_of_table(index, key) == Some(selector))
-        .filter_map(move |(key, item)| {
-            let profile = item.as_table_like()?.get(name.as_str())?;
-            // The header of the profile, else that of its selector; a table no header opens
-            // (dotted keys, inline) after those that one opens, in the order the file holds.
-            let written = profile
-                .as_table()
-                .and_then(Table::position)
-                .or_else(|| item.as_table().and_then(Table::position))
-                .unwrap_or(isize::MAX);
-            Some((written, key))
-        })
+/// The place of the key `name` of `table`, or of `fallback`.
+fn key_place(table: &dyn TableLike, name: &str, fallback: TextSpan) -> TextSpan {
+    match table.key(name).and_then(Key::span) {
+        Some(range) => span_of(Some(range)),
+        None => fallback,
+    }
 }
 
-/// The path of the table of the profile `name` of `selector` an edit writes in: the table the
-/// file holds it in, under either name of its selector, the one the reader keeps when it holds
-/// two; a new table under the name of the group otherwise (`docs/design/reglages.md`,
-/// amendment 48). Never the table the reader sets aside.
-fn profile_path(
-    document: &DocumentMut,
+/// The place a writing of a profile counts from: the key of the profile in its table of
+/// profiles, a header, a dotted key or an inline entry alike, else its value. The reader ranks
+/// the writings of one profile by it, and the edit finds the one kept by it
+/// (`docs/design/reglages.md`, amendment 48).
+fn profile_place(profiles: &dyn TableLike, name: &str, profile: Node<'_>) -> TextSpan {
+    key_place(profiles, name, profile.span())
+}
+
+/// Every name a table `[profiles.<name>]` may give the selector `selector`: its name, the group
+/// or free profile it selects, its former names.
+fn selector_names(index: &DeclIndex, selector: SettingKey) -> impl Iterator<Item = &str> {
+    let former = index
+        .decl(selector)
+        .map_or(&[][..], |decl| decl.renamed_from);
+    core::iter::once(index.name(selector))
+        .chain(selected_name(index, selector))
+        .chain(former.iter().copied())
+}
+
+/// The keys of the tables `[profiles.<key>]` of the text as read that name `selector` and hold
+/// its profile `name`, in the order of the place of the profile (`profile_place`): the first
+/// is the one the reader keeps, the others it says `setting.profile_exists`.
+fn profile_writings(
+    root: &Table,
     index: &DeclIndex,
     selector: SettingKey,
     name: NameKey,
-) -> [String; 3] {
-    let key = profile_tables(document, index, selector, name)
-        .min_by_key(|(written, _)| *written)
-        .map_or_else(
-            || selected_name(index, selector).unwrap_or_else(|| index.name(selector)),
-            |(_, key)| key,
-        );
-    [
-        String::from(PROFILES),
-        String::from(key),
-        String::from(name.as_str()),
-    ]
+) -> Vec<String> {
+    let Some(selectors) = root.get(PROFILES).and_then(Item::as_table_like) else {
+        return Vec::new();
+    };
+    let mut held: Vec<(usize, &str)> = selectors
+        .iter()
+        // Only a name the selector can have is resolved.
+        .filter(|(key, _)| {
+            selector_names(index, selector).any(|named| named == *key)
+                && selector_of_table(index, key) == Some(selector)
+        })
+        .filter_map(|(key, item)| {
+            let profiles = table_like(Node::of(item)?)?;
+            let profile = Node::of(profiles.get(name.as_str())?)?;
+            Some((profile_place(profiles, name.as_str(), profile).start, key))
+        })
+        .collect();
+    held.sort_by_key(|(place, _)| *place);
+    held.into_iter().map(|(_, key)| String::from(key)).collect()
+}
+
+/// A profile an edit names, found once for the whole edit.
+struct FoundProfile {
+    selector: SettingKey,
+    name: NameKey,
+    /// The path of the table the edits write in: the writing the reader keeps, or a new table
+    /// under the name of the group.
+    path: [String; 3],
+    /// The keys of every table of the text that holds it, the one kept first.
+    held: Vec<String>,
+}
+
+/// The tables of the profiles an edit names, found once for the whole edit on the text as read
+/// (`docs/design/reglages.md`, amendment 48): never one search per value written.
+struct ProfileTables {
+    found: Vec<FoundProfile>,
+}
+
+impl ProfileTables {
+    /// Finds the tables of the profiles `edits` name in `root`, the text as read; refuses at
+    /// once, before any change, a profile to write in that the text holds in an inline table.
+    fn resolve(
+        root: &Table,
+        edits: &[FileEdit],
+        index: &DeclIndex,
+    ) -> Result<Self, SettingsFileError> {
+        let mut found: Vec<FoundProfile> = Vec::new();
+        for edit in edits {
+            let (selector, name, writes) = match edit {
+                FileEdit::Set {
+                    section: FileSection::Profile { selector, name },
+                    ..
+                }
+                | FileEdit::Remove {
+                    section: FileSection::Profile { selector, name },
+                    ..
+                }
+                | FileEdit::SetProfileLinks { selector, name, .. } => (*selector, *name, true),
+                FileEdit::RemoveProfile { selector, name } => (*selector, *name, false),
+                _ => continue,
+            };
+            let at = match found
+                .iter()
+                .position(|profile| profile.selector == selector && profile.name == name)
+            {
+                Some(at) => at,
+                None => {
+                    let held = profile_writings(root, index, selector, name);
+                    let key = held.first().cloned().unwrap_or_else(|| {
+                        String::from(
+                            selected_name(index, selector).unwrap_or_else(|| index.name(selector)),
+                        )
+                    });
+                    found.push(FoundProfile {
+                        selector,
+                        name,
+                        path: [String::from(PROFILES), key, String::from(name.as_str())],
+                        held,
+                    });
+                    found.len() - 1
+                }
+            };
+            if writes && let Some(profile) = found.get(at) {
+                refuse_inline(root, &profile.path)?;
+            }
+        }
+        Ok(Self { found })
+    }
+
+    /// The profile `name` of `selector`, found by `resolve`.
+    fn get(&self, selector: SettingKey, name: NameKey) -> Result<&FoundProfile, SettingsFileError> {
+        self.found
+            .iter()
+            .find(|profile| profile.selector == selector && profile.name == name)
+            .ok_or_else(|| SettingsFileError::Value {
+                name: Box::from(name.as_str()),
+            })
+    }
 }
 
 /// A section of a file of the author, for an edit.
@@ -928,13 +1002,18 @@ pub enum FileSection {
 }
 
 impl FileSection {
-    /// The path of its table in `document`.
-    fn path(&self, document: &DocumentMut, index: &DeclIndex) -> Vec<String> {
+    /// Calls `with` on the path of its table: a profile's, as `tables` found it.
+    fn with_path<R>(
+        &self,
+        tables: &ProfileTables,
+        with: impl FnOnce(&[&str]) -> Result<R, SettingsFileError>,
+    ) -> Result<R, SettingsFileError> {
         match self {
-            Self::Values => vec![String::from(VALUES)],
-            Self::Select => vec![String::from(SELECT)],
+            Self::Values => with(&[VALUES]),
+            Self::Select => with(&[SELECT]),
             Self::Profile { selector, name } => {
-                Vec::from(profile_path(document, index, *selector, *name))
+                let [profiles, key, profile] = &tables.get(*selector, *name)?.path;
+                with(&[profiles, key, profile])
             }
         }
     }
@@ -1107,7 +1186,14 @@ fn section_table<'d, S: Borrow<str>>(
     path: &[S],
     create: bool,
 ) -> Result<Option<&'d mut Table>, SettingsFileError> {
-    let mut at: &Table = document.as_table();
+    refuse_inline(document.as_table(), path)?;
+    Ok(table_at(document.as_table_mut(), path, create))
+}
+
+/// Refuses a section `path` of `root` written inline (`values = { … }`), or under a table
+/// written inline: it reads, but an edit keeps a table.
+fn refuse_inline<S: Borrow<str>>(root: &Table, path: &[S]) -> Result<(), SettingsFileError> {
+    let mut at = root;
     for (rank, part) in path.iter().enumerate() {
         let part = part.borrow();
         match at.get(part) {
@@ -1124,7 +1210,7 @@ fn section_table<'d, S: Borrow<str>>(
             }
         }
     }
-    Ok(table_at(document.as_table_mut(), path, create))
+    Ok(())
 }
 
 /// Puts `value` under `name` in `table`, keeping the place, the spaces and the comment of the
@@ -1207,6 +1293,7 @@ fn apply(
     document: &mut DocumentMut,
     edit: &FileEdit,
     values: &mut ValueReader<'_>,
+    tables: &ProfileTables,
 ) -> Result<(), SettingsFileError> {
     let index = values.index();
     match edit {
@@ -1216,12 +1303,10 @@ fn apply(
             value,
         } => {
             let value = toml_of(values, *key, value)?;
-            let path = section.path(document, index);
-            set_entry(document, index, *key, &path, value)?;
+            section.with_path(tables, |path| set_entry(document, index, *key, path, value))?;
         }
         FileEdit::Remove { section, key } => {
-            let path = section.path(document, index);
-            remove_entry(document, index, *key, &path)?;
+            section.with_path(tables, |path| remove_entry(document, index, *key, path))?;
         }
         FileEdit::SetLimit { key, min, max } => {
             let mut bounds = toml_edit::InlineTable::new();
@@ -1277,9 +1362,9 @@ fn apply(
             extends,
             after,
         } => {
-            let path = profile_path(document, index, *selector, *name);
+            let path = &tables.get(*selector, *name)?.path;
             let table =
-                section_table(document, &path, true)?.ok_or_else(|| SettingsFileError::Value {
+                section_table(document, path, true)?.ok_or_else(|| SettingsFileError::Value {
                     name: Box::from(index.name(*selector)),
                 })?;
             match extends {
@@ -1298,27 +1383,23 @@ fn apply(
         }
         FileEdit::RemoveProfile { selector, name } => {
             // Under every name of its selector: a table left would be read as the profile.
-            let mut held: Vec<String> = profile_tables(document, index, *selector, *name)
-                .map(|(_, key)| String::from(key))
-                .collect();
-            if held.is_empty() {
-                // No table holds it: the conflicts a merge kept on it under the name a new
-                // table takes are still settled.
-                let [_, key, _] = profile_path(document, index, *selector, *name);
-                held.push(key);
-            }
+            let held = &tables.get(*selector, *name)?.held;
             for key in held {
-                if let Some(table) = section_table(document, &[PROFILES, &key], false)? {
+                if let Some(table) = section_table(document, &[PROFILES, key], false)? {
                     table.remove(name.as_str());
                 }
-                // The conflicts in the profile, and the one on the profile itself: kept when
-                // one side did not hold it as a table, or by an earlier merge.
-                settle_conflicts(document, &[PROFILES, &key, name.as_str()].join("."), None);
-                settle_conflicts(
-                    document,
-                    &[PROFILES, &key].join("."),
-                    Some(&[name.as_str()]),
-                );
+            }
+            // The conflicts in the profile, and the one on the profile itself: kept when one
+            // side did not hold it as a table, or by an earlier merge; under each table that
+            // held it, or, when none did, under every name of its selector.
+            let keys: Vec<&str> = if held.is_empty() {
+                selector_names(index, *selector).collect()
+            } else {
+                held.iter().map(String::as_str).collect()
+            };
+            for key in keys {
+                settle_conflicts(document, &[PROFILES, key, name.as_str()].join("."), None);
+                settle_conflicts(document, &[PROFILES, key].join("."), Some(&[name.as_str()]));
             }
         }
     }
@@ -1346,6 +1427,11 @@ fn number_toml(number: f64) -> Value {
 
 /// Parses `text` for an edit, refusing a file of a newer engine.
 pub(crate) fn editable(text: &str) -> Result<DocumentMut, SettingsFileError> {
+    parsed(text).map(Document::into_mut)
+}
+
+/// Parses `text` for an edit, the places of its keys kept, refusing a file of a newer engine.
+fn parsed(text: &str) -> Result<Document<&str>, SettingsFileError> {
     let document = Document::parse(text).map_err(|error| {
         if newer_format_in(text.as_bytes()) {
             return SettingsFileError::VersionTooNew;
@@ -1365,7 +1451,7 @@ pub(crate) fn editable(text: &str) -> Result<DocumentMut, SettingsFileError> {
     {
         return Err(SettingsFileError::VersionTooNew);
     }
-    Ok(document.into_mut())
+    Ok(document)
 }
 
 /// Edits the file of the author `text`: only the lines of the entries changed change, the
@@ -1375,10 +1461,12 @@ pub fn edit_settings_file(
     edits: &[FileEdit],
     index: &DeclIndex,
 ) -> Result<String, SettingsFileError> {
-    let mut document = editable(text)?;
+    let read = parsed(text)?;
+    let tables = ProfileTables::resolve(read.as_table(), edits, index)?;
+    let mut document = read.into_mut();
     let mut values = ValueReader::new(index);
     for edit in edits {
-        apply(&mut document, edit, &mut values)?;
+        apply(&mut document, edit, &mut values, &tables)?;
     }
     Ok(document.to_string())
 }
@@ -1402,9 +1490,10 @@ pub fn new_settings_file(
     }
     let mut sorted: Vec<&FileEdit> = edits.iter().collect();
     sorted.sort_by(|a, b| sort_name(index, a).cmp(sort_name(index, b)));
+    let tables = ProfileTables::resolve(document.as_table(), edits, index)?;
     let mut values = ValueReader::new(index);
     for edit in sorted {
-        apply(&mut document, edit, &mut values)?;
+        apply(&mut document, edit, &mut values, &tables)?;
     }
     let mut text = document.to_string();
     // The file ends with a line break.

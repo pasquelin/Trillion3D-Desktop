@@ -301,3 +301,151 @@ fn the_dry_run_of_a_profile_remove_names_its_table() -> Outcome {
     );
     Ok(())
 }
+
+/// The profile `high` written by a dotted key (line 4), then under a header (line 6).
+const DOTTED_FIRST: &str = "format = \"t3dd.settings.v1\"\n\n[profiles]\ncalls_tier.high.\"calls.quality\" = 6\n\n[profiles.\"calls.tier\".high]\n\"calls.quality\" = 2\n";
+
+/// The profile `high` written inline (line 4), then under a header (line 6).
+const INLINE_FIRST: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.calls_tier]\nhigh = { \"calls.quality\" = 6 }\n\n[profiles.\"calls.tier\".high]\n\"calls.quality\" = 2\n";
+
+/// The edit finds the writing the reader keeps by the same place, the key of the profile,
+/// whatever its form: a dotted key before a header is the one written in; an inline table
+/// before a header is refused at once, with its message, nothing written. Faults seen failing
+/// (review round 1): the tables ranked by their header, a table without one last, the value
+/// written under the header the reader sets aside.
+#[test]
+fn a_profile_written_without_a_header_first_is_the_one_edited() -> Outcome {
+    let mut host = chosen_high(DOTTED_FIRST);
+    assert_eq!(value(&mut host, "calls.quality")?, "6");
+    let set = host.run("setting.profile.set", SET_HIGH);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let written = project_text(&host)?;
+    assert_eq!(written, DOTTED_FIRST.replacen("= 6", "= 7", 1), "{written}");
+    assert_eq!(value(&mut host, "calls.quality")?, "7");
+    let mut host = chosen_high(INLINE_FIRST);
+    assert_eq!(value(&mut host, "calls.quality")?, "6");
+    let set = host.run("setting.profile.set", SET_HIGH);
+    assert_eq!(
+        set.error_code(),
+        Some(t3dd_settings::codes::FILE_INVALID),
+        "{set:?}"
+    );
+    assert!(format!("{set:?}").contains("written inline"), "{set:?}");
+    assert_eq!(project_text(&host)?, INLINE_FIRST, "nothing written");
+    Ok(())
+}
+
+/// The row `setting.profile.describe` answers for `high`.
+fn described(host: &mut Host) -> Result<t3dd_settings::commands::forms::ProfileRow, &'static str> {
+    host.run(
+        "setting.profile.describe",
+        r#"{"selector":"calls.tier","profile":"high"}"#,
+    )
+    .result_as::<t3dd_settings::commands::forms::ProfileRow>()
+    .cloned()
+    .ok_or("the row")
+}
+
+/// `setting.profile.describe` shows the writing the reader keeps, by the common rule: in one
+/// file the first by its place, in two files the project file first, then the files of profiles
+/// by name. Fault seen failing (review round 1): the writing found first in the order the files
+/// name their tables, one the compiler sets aside.
+#[test]
+fn a_profile_is_described_as_the_reader_keeps_it() -> Outcome {
+    let mut host = chosen_high(BOTH);
+    let row = described(&mut host)?;
+    assert_eq!((row.file.as_str(), row.line), (PROJECT, 6), "{row:?}");
+    let mut host = Host::new(Start {
+        project: Some(PROJECT_LATE),
+        files: &[("settings/profiles/tier.toml", PROFILES_EARLY)],
+        ..Start::default()
+    });
+    let row = described(&mut host)?;
+    assert_eq!((row.file.as_str(), row.line), (PROJECT, 9), "{row:?}");
+    let mut host = Host::new(Start {
+        project: Some("format = \"t3dd.settings.v1\"\n"),
+        files: BY_NAME,
+        ..Start::default()
+    });
+    let row = described(&mut host)?;
+    assert_eq!(
+        (row.file.as_str(), row.line),
+        ("project:settings/profiles/a.toml", 6),
+        "{row:?}"
+    );
+    Ok(())
+}
+
+/// The project file, as the registry names it.
+const PROJECT: &str = "project:settings/project.toml";
+
+/// `setting.profile.remove` removes the profile from every file of the project that writes it:
+/// none is read again as the profile removed. Fault seen failing (review round 1): the writing
+/// of the file of profiles left, read as the profile.
+#[test]
+fn a_profile_removed_leaves_no_writing_in_another_file() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(PROJECT_LATE),
+        files: &[("settings/profiles/tier.toml", PROFILES_EARLY)],
+        ..Start::default()
+    });
+    let removed = host.run(
+        "setting.profile.remove",
+        r#"{"selector":"calls.tier","profile":"high"}"#,
+    );
+    assert_eq!(removed.status, Status::Done, "{removed:?}");
+    assert!(!project_text(&host)?.contains(".high]"));
+    let tier = host
+        .file(&project_path("settings/profiles/tier.toml"))
+        .ok_or("the file of profiles")?;
+    assert!(!tier.contains(".high]"), "{tier}");
+    let described = host.run(
+        "setting.profile.describe",
+        r#"{"selector":"calls.tier","profile":"high"}"#,
+    );
+    assert_ne!(described.status, Status::Done, "{described:?}");
+    Ok(())
+}
+
+/// `ultra` written twice: the first, kept, stands alone; the second, set aside, extends `high`.
+const ASIDE_EXTENDS: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.calls_tier.high]\n\"calls.quality\" = 6\n\n[profiles.calls_tier.ultra]\n\"calls.quality\" = 7\n\n[profiles.\"calls.tier\".ultra]\nextends = \"high\"\n";
+
+/// A writing the reader sets aside uses no profile: `high`, extended only by it, is removed.
+/// Fault seen failing (review round 1): refused as in use by the writing set aside.
+#[test]
+fn a_writing_set_aside_does_not_hold_a_profile_in_use() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(ASIDE_EXTENDS),
+        ..Start::default()
+    });
+    let removed = host.run(
+        "setting.profile.remove",
+        r#"{"selector":"calls.tier","profile":"high"}"#,
+    );
+    assert_eq!(removed.status, Status::Done, "{removed:?}");
+    Ok(())
+}
+
+/// A dry run names no table for a call that is refused: a profile set that does not exist, a
+/// profile created that exists.
+#[test]
+fn a_refused_profile_write_names_no_table() -> Outcome {
+    let mut host = chosen_high(BOTH);
+    let unknown = plan_changes(&host.run_dry(
+        "setting.profile.set",
+        r#"{"selector":"calls.tier","profile":"nowhere","values":[{"name":"calls.quality","value":"7"}]}"#,
+    ));
+    assert!(
+        !unknown.iter().any(|line| line.contains("table")),
+        "{unknown:?}"
+    );
+    let exists = plan_changes(&host.run_dry(
+        "setting.profile.create",
+        r#"{"selector":"calls.tier","profile":"high"}"#,
+    ));
+    assert!(
+        !exists.iter().any(|line| line.contains("table")),
+        "{exists:?}"
+    );
+    Ok(())
+}
