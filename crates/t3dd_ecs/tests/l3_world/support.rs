@@ -462,8 +462,5 @@ pub fn at(value: f32) -> Position {
 
 /// The position of `entity`, read through the reflection.
 pub fn position_of(world: &World, entity: t3dd_ecs::EntityHandle) -> Result<Position, EcsError> {
-    let value = world.read_reflected(entity, type_key::<Position>(world)?)?;
-    value_as::<Position>(&*value)
-        .copied()
-        .ok_or(EcsError::WrongType)
+    read(world, entity)
 }

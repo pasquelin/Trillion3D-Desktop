@@ -3,8 +3,8 @@
 //! commands, a write read back.
 
 use std::collections::BTreeSet;
-use t3dd_base::test_support::Outcome;
 
+use t3dd_base::test_support::Outcome;
 use t3dd_command::test_support::CountingSink;
 use t3dd_command::{
     CallTicket, Status, WorldAccess, catalog_to_openapi, not_sendable, run_sent_erased,
@@ -160,8 +160,8 @@ fn system_cannot_send_setting_command() -> Outcome {
         );
         run_sent_erased(decl, args.as_ref(), result.as_mut(), world, &mut sink);
         assert_eq!(
-            (sink.done, sink.unchanged, sink.failed),
-            (0, 0, 1),
+            (sink.done, sink.unchanged, sink.failed, sink.pending),
+            (0, 0, 1, 0),
             "{} sent by a system",
             decl.name
         );
@@ -205,7 +205,10 @@ fn untyped_setting_command_from_system_refused() -> Outcome {
     let mut result = Written::default();
     let world: &mut dyn WorldAccess = &mut host.lent;
     run_sent_erased(set, &args, &mut result, world, &mut sink);
-    assert_eq!((sink.done, sink.unchanged, sink.failed), (0, 0, 1));
+    assert_eq!(
+        (sink.done, sink.unchanged, sink.failed, sink.pending),
+        (0, 0, 1, 0)
+    );
     // Nothing was written.
     let envelope = host.run("setting.get", r#"{"names":["calls.count"]}"#);
     let states = envelope.result_as::<GetResult>().ok_or("a state")?;

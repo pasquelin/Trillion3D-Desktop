@@ -152,8 +152,9 @@ fn conduct(
 /// Fixed (structure): how long the thread of an earlier life runs after the stop of its module.
 const THREAD_LINGERS: Duration = Duration::from_millis(50);
 
-/// Fixed (structure): how long the thread of the lingering module waits for its module to drop.
-const CLOSE_LIMIT: Duration = Duration::from_secs(60);
+/// How long the thread of the lingering module waits for its module to drop: the bound of a wait
+/// of a test.
+const CLOSE_LIMIT: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 /// The threads of the lingering module that ended.
 static LINGER_ENDED: AtomicUsize = AtomicUsize::new(0);

@@ -135,9 +135,9 @@ static P_HELPED: PresentModule = present("helped", &[], &HELPED);
 /// preparation of the tests takes on a loaded machine.
 const HELP_BUDGET: NanoDuration = NanoDuration(1_000_000_000);
 
-/// Fixed (test): the longest the launch may take, far above what one preparation takes on a
-/// loaded machine; past it, the launch is held and the test fails.
-const LAUNCH_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
+/// The longest the launch may take, the bound of a wait of a test: far above what one
+/// preparation takes on a loaded machine; past it, the launch is held and the test fails.
+const LAUNCH_BOUND: std::time::Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 /// The launch waits cooperatively (`core.md` §3.7): the one worker of service held on the one
 /// place of the blocking tasks — as the system holds one at `idle` off the cores under a load

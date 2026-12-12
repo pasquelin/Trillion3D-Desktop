@@ -1,5 +1,5 @@
-//! The aids of the tests behind the barrier of the debug assertions: everything
-//! [`super`] gives but the outcome of a test (core.md amendment 66 point 1).
+//! The aids of the tests behind the barrier of the debug assertions: everything [`super`] gives
+//! but the five it holds itself (core.md amendment 66 point 7).
 
 use super::scattered;
 #[cfg(test)]
@@ -84,7 +84,9 @@ impl Draws {
 
 /// Waits until `done` says true, `pause` between two looks, at most `limit`: whether it came. The
 /// one wait for a fact of the tests of every crate: each gives its bound, past which a fault is
-/// said (never a time the test measures), and its pause.
+/// said (never a time the test measures), and its pause. A pause of nothing yields the thread
+/// between two looks: a sleep of nothing would not on every system, and the look would hold a
+/// core the thread it waits for needs.
 pub fn until_within(
     limit: core::time::Duration,
     pause: core::time::Duration,
@@ -95,7 +97,11 @@ pub fn until_within(
         if started.elapsed() > limit {
             return false;
         }
-        std::thread::sleep(pause);
+        if pause.is_zero() {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(pause);
+        }
     }
     true
 }

@@ -38,11 +38,7 @@ impl TestDirectory {
 
     /// A new directory of `base`, named after `label`.
     pub fn new_in(base: &Path, label: &str) -> std::io::Result<Self> {
-        Self::holding_the_toolchain(TestFolder::new_in(base, &format!("t3dd-project-{label}")))
-    }
-
-    /// `folder`, the toolchain of the repository written in it.
-    fn holding_the_toolchain(folder: TestFolder) -> std::io::Result<Self> {
+        let folder = TestFolder::new_in(base, &format!("t3dd-project-{label}"));
         std::fs::write(folder.path().join("rust-toolchain.toml"), TOOLCHAIN_FILE)?;
         Ok(Self { folder })
     }

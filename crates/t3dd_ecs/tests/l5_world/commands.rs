@@ -171,7 +171,10 @@ fn sent_commands_keep_key_order() -> Outcome {
     assert!(world.drain_sent_commands(&mut sink)?, "it ran them");
     // System 3: block 0, rows 3 then 9; block 1. Then system 5.
     assert_eq!(world.resource::<Score>()?.points, 12_478);
-    assert_eq!((sink.done, sink.unchanged, sink.failed), (5, 0, 0));
+    assert_eq!(
+        (sink.done, sink.unchanged, sink.failed, sink.pending),
+        (5, 0, 0, 0)
+    );
     assert!(!world.sent_commands_pending(), "run, none waits");
     // Run once.
     assert!(!world.drain_sent_commands(&mut sink)?, "none left to run");

@@ -5269,7 +5269,6 @@ impl JudgeScratch {
 #[cfg(test)]
 mod tests {
     use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
-
     use t3dd_reflect::Reflect;
 
     use super::*;
@@ -5410,13 +5409,16 @@ mod tests {
         let items = (0..=registry.own.max_list_items)
             .map(|_| SettingValue::Unsigned(1))
             .collect();
-        let parsed = crate::test_support::file_with_values(
+        // The list, a million items long, is moved into the file, never copied.
+        let mut parsed = ParsedSettingsFile::new(crate::test_support::file_origin(
+            FileLayer::UserProfile(id),
+            "user:profiles/player.json",
+        ));
+        parsed.push_value(
             &index,
-            crate::test_support::file_origin(
-                FileLayer::UserProfile(id),
-                "user:profiles/player.json",
-            ),
-            &[("pin.pins", SettingValue::List(items))],
+            "pin.pins",
+            EntryValue::Value(SettingValue::List(items)),
+            crate::source::FilePosition { line: 1, column: 1 },
         );
         registry.user_born(
             id,

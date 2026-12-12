@@ -3160,10 +3160,8 @@ mod tests {
     /// the registry resolved (`rules_in`), not the declared defaults.
     #[test]
     fn the_rules_in_a_registry_are_those_it_resolved() {
-        use t3dd_settings::test_support::file_origin;
-        use t3dd_settings::{
-            EntryValue, FileLayer, FilePosition, ParsedSettingsFile, SettingsBuilder,
-        };
+        use t3dd_settings::SettingsBuilder;
+        use t3dd_settings::test_support::project_file;
 
         let mut builder =
             SettingsBuilder::new(&[], HostKind::Game, t3dd_base::HostProfile::Development);
@@ -3171,12 +3169,9 @@ mod tests {
             panic!("the sets are taken: {error}");
         }
         let written = *TaskRuleSettings::FRAME_MIN_SHARE_RANGE.end();
-        let mut project = ParsedSettingsFile::new(file_origin(FileLayer::Project, "project.toml"));
-        project.push_value(
+        let project = project_file(
             builder.decl_index(),
-            "task.rule.frame_min_share",
-            EntryValue::Value(SettingValue::Float(written)),
-            FilePosition { line: 1, column: 1 },
+            &[("task.rule.frame_min_share", SettingValue::Float(written))],
         );
         builder.add_source_file(project);
         let registry = match builder.freeze() {

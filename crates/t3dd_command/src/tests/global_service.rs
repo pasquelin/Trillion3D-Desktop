@@ -2235,14 +2235,11 @@ fn read_on(
 fn two_reads_for_node_2(
     registry: &Registry,
     id: TrackId,
-) -> Result<
-    (
-        Track,
-        std::sync::Arc<core::sync::atomic::AtomicUsize>,
-        CallSource,
-    ),
-    Box<dyn std::error::Error>,
-> {
+) -> Outcome<(
+    Track,
+    std::sync::Arc<core::sync::atomic::AtomicUsize>,
+    CallSource,
+)> {
     let mut track = Track::open(registry, id)?;
     let wakes = count_service_wakes(registry);
     let mut source = interface();

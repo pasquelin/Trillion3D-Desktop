@@ -979,6 +979,8 @@ pub struct CountingSink<'r> {
     pub unchanged: u32,
     /// The sends refused or failed.
     pub failed: u32,
+    /// The sends left pending: a job running, or the application deferred.
+    pub pending: u32,
 }
 
 impl<'r> CountingSink<'r> {
@@ -992,6 +994,7 @@ impl<'r> CountingSink<'r> {
             done: 0,
             unchanged: 0,
             failed: 0,
+            pending: 0,
         }
     }
 }
@@ -1026,7 +1029,8 @@ impl SentCommandSink for CountingSink<'_> {
         match status {
             Status::Done => self.done += 1,
             Status::Unchanged => self.unchanged += 1,
-            _ => self.failed += 1,
+            Status::Failed => self.failed += 1,
+            Status::Pending => self.pending += 1,
         }
     }
 }

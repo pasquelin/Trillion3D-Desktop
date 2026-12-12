@@ -9,6 +9,7 @@ use t3dd_base::ErrorCode;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::deferred::{ApplyPoint, SystemId, apply_nodes, trim_nodes};
 use t3dd_ecs::query::QueryState;
+use t3dd_ecs::test_support::reflected;
 use t3dd_ecs::{
     BatchOrigin, ComponentKey, CreationBatch, EcsError, GraphSlot, GraphSystems, Query,
     RekeyRefusal, RekeyReport, StorageBinding, StructureKind, SystemSetup, TestWorld, World, codes,
@@ -659,15 +660,12 @@ fn test_world() -> Result<TestWorld, EcsError> {
 fn a_test_world_runs_its_systems_after_rekey() -> Outcome {
     let mut world = test_world()?;
     let one = world.create_now(&mut member(0))?;
-    let speed_of = |world: &World| -> Result<Option<Speed>, EcsError> {
-        let value = world.read_reflected(one, type_key::<Speed>(world)?)?;
-        Ok(t3dd_reflect::value_as::<Speed>(&*value).copied())
-    };
+    let speed_of = |world: &World| reflected::<Speed>(world, one);
     // New keys given to the world itself, before any system ran: the first run builds its
     // system for them.
     World::rekey(&mut world, &types(&REVERSED)?)?;
     world.run(&NUDGE)?;
-    let mut speed = speed_of(&world)?.ok_or("a speed")?;
+    let mut speed = speed_of(&world)?;
     // New keys refused, then taken, through the test world: the system kept, built again,
     // runs on as before after each.
     let wide = Modules {
@@ -680,11 +678,11 @@ fn a_test_world_runs_its_systems_after_rekey() -> Outcome {
     );
     world.run(&NUDGE)?;
     speed.x += 1.0;
-    assert_eq!(speed_of(&world)?, Some(speed));
+    assert_eq!(speed_of(&world)?, speed);
     world.rekey(&types(&IN_ORDER)?)?;
     world.run(&NUDGE)?;
     speed.x += 1.0;
-    assert_eq!(speed_of(&world)?, Some(speed));
+    assert_eq!(speed_of(&world)?, speed);
     Ok(())
 }
 

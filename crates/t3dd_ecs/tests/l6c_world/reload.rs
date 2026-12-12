@@ -7,6 +7,7 @@ use t3dd_base::test_support::Outcome;
 use t3dd_ecs::RekeyRefusal;
 use t3dd_ecs::change::LogReaderId;
 use t3dd_ecs::deferred::{AuthorityCheck, SystemId};
+use t3dd_ecs::test_support::reflected;
 use t3dd_ecs::{Component, EcsError, EntityHandle, StructureKind, World};
 use t3dd_tasks::NodeRank;
 
@@ -194,13 +195,8 @@ fn rekey_keeps_replace_and_companions() -> Outcome {
         ..Bundle::default()
     })?;
     assert!(world.has(born, type_key::<Mark>(&world)?)?);
-    let mark = world.read_reflected(born, type_key::<Mark>(&world)?)?;
-    assert_eq!(
-        t3dd_reflect::value_as::<Mark>(&*mark).copied(),
-        Some(Mark(MARK_AT_START))
-    );
+    assert_eq!(reflected::<Mark>(&world, born)?, Mark(MARK_AT_START));
     // Given later, the spot brings its companion with it, in one move.
-    drop(mark);
     let later = world.create_now(&mut Bundle::default())?;
     world.insert_now(later, Spot(6))?;
     let mark = (StructureKind::Add, Some(type_key::<Mark>(&world)?));
@@ -311,17 +307,8 @@ fn a_writer_kept_records_at_the_new_keys() -> Outcome {
     })?;
     let report = world.write_queued_now()?;
     assert_eq!(report.refused, 0);
-    let anchor = world.read_reflected(held, type_key::<Anchor>(&world)?)?;
-    assert_eq!(
-        t3dd_reflect::value_as::<Anchor>(&*anchor).copied(),
-        Some(Anchor(2))
-    );
-    drop(anchor);
-    let weight = world.read_reflected(held, type_key::<Weight>(&world)?)?;
-    assert_eq!(
-        t3dd_reflect::value_as::<Weight>(&*weight).copied(),
-        Some(Weight(9.0))
-    );
+    assert_eq!(reflected::<Anchor>(&world, held)?, Anchor(2));
+    assert_eq!(reflected::<Weight>(&world, held)?, Weight(9.0));
     Ok(())
 }
 
@@ -399,10 +386,9 @@ fn rekey_finds_a_type_by_its_former_name() -> Outcome {
     assert_eq!(sight(&world)?, sight(&made_renamed)?);
     assert_eq!(rows_of::<Speed>(&mut world)?, population);
     let first = *made.first().ok_or("an entity")?;
-    let speed = world.read_reflected(first, type_key::<Speed>(&world)?)?;
     assert_eq!(
-        t3dd_reflect::value_as::<Speed>(&*speed).copied(),
-        Some(member(0).speed.unwrap_or_default())
+        reflected::<Speed>(&world, first)?,
+        member(0).speed.unwrap_or_default()
     );
     Ok(())
 }

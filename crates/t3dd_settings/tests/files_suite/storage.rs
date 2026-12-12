@@ -9,7 +9,6 @@ use t3dd_settings::file::{
     FileLimits, SettingsFileError, SettingsText, UserFilePlace, migrate_player_file, origin_of,
     parse_player_file, read_settings_text, set_aside_unreadable, write_player_file,
 };
-use t3dd_settings::test_support::PROJECT_FILE_PATH;
 use t3dd_settings::test_support::user_profile;
 use t3dd_settings::{
     Address, DeclIndex, EntryValue, FileLayer, SettingValue, SourceSnapshot, codes,
@@ -90,7 +89,7 @@ fn settings_round_trip_on_memory_storage() {
         FileEdit, FileSection, check_unchanged, edit_settings_file, new_settings_file,
         parse_settings_file, schema_directive,
     };
-    use t3dd_settings::test_support::setting_key;
+    use t3dd_settings::test_support::{PROJECT_FILE_PATH, setting_key};
 
     let storage = MemoryStorage::new();
     let index = index();

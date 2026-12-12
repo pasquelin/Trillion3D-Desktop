@@ -2,7 +2,6 @@
 //! its own, in a folder of its own under the temporary folder of the system, and leaves
 //! nothing behind (the endpoint removes its files, the folder goes with the test).
 
-use std::error::Error;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -453,14 +452,11 @@ const TRACK_PLACES: u32 = t3dd_command::settings::bounds::INBOUND_CAPACITY_LEAST
 /// jobs held for the test, and its main track open with the track `other`: their queues.
 fn two_tracks(
     other: u16,
-) -> Result<
-    (
-        Arc<Registry>,
-        t3dd_command::TrackCommands,
-        t3dd_command::TrackCommands,
-    ),
-    Box<dyn Error>,
-> {
+) -> Outcome<(
+    Arc<Registry>,
+    t3dd_command::TrackCommands,
+    t3dd_command::TrackCommands,
+)> {
     let mut settings = command_settings();
     settings.inbound_capacity = TRACK_PLACES;
     let (registry, _jobs) = probe::registry_with(&settings)?;
@@ -670,7 +666,7 @@ fn read_while_turning_watched(
 /// itself moves on, on this thread —: an error that says `never` once the guard of a read is
 /// spent.
 fn wait_while(mut still: impl FnMut() -> bool, never: &str) -> Outcome {
-    // No pause but the yield of a sleep of nothing.
+    // No pause but a yield of the thread between two looks.
     if t3dd_base::test_support::until_within(READ_GUARD, Duration::ZERO, &mut || !still()) {
         Ok(())
     } else {

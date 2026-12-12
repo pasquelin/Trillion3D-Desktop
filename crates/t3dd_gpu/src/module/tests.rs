@@ -265,7 +265,7 @@ fn serve_until(
     ctx: &mut ServiceContext<'_>,
     mut done: impl FnMut(&ModuleHost) -> bool,
 ) -> bool {
-    // No pause but the yield of a sleep of nothing: each look serves a point.
+    // No pause but a yield of the thread between two looks: each look serves a point.
     t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
         if done(host) {
             return true;

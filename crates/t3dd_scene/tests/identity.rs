@@ -812,13 +812,6 @@ fn a_copy_points_to_its_own_copies() -> Outcome {
     let outside = put(&mut document, ids.next(), None, Some("Outside"), "a0")?;
     let top = put(&mut document, ids.next(), None, Some("Top"), "a1")?;
     let child = put(&mut document, ids.next(), Some(top), Some("Child"), "a0")?;
-    let pointing = |document: &mut Document, at: ObjectSlot| -> Outcome<Crate> {
-        let target = document.id(at).ok_or("an object")?;
-        Ok(Crate {
-            target: Some(document.reference_to(target)),
-            ..Crate::default()
-        })
-    };
     let to_child = pointing(&mut document, child)?;
     document.set_component(top, &types, &to_child, &mut Replaced::default())?;
     let to_outside = pointing(&mut document, outside)?;
@@ -2154,6 +2147,15 @@ fn a_restore_that_fails_changes_nothing_and_can_be_played_again() -> Outcome {
     Ok(())
 }
 
+/// A crate that names the object of `at` in `document`.
+fn pointing(document: &mut Document, at: ObjectSlot) -> Outcome<Crate> {
+    let target = document.id(at).ok_or("an object")?;
+    Ok(Crate {
+        target: Some(document.reference_to(target)),
+        ..Crate::default()
+    })
+}
+
 #[test]
 fn dangling_references_follow_the_edits() -> Outcome {
     let types = types(true)?;
@@ -2161,13 +2163,6 @@ fn dangling_references_follow_the_edits() -> Outcome {
     let x = put(&mut document, ids.next(), None, Some("X"), "a0")?;
     let y = put(&mut document, ids.next(), None, Some("Y"), "a1")?;
     let holder = put(&mut document, ids.next(), None, Some("Holder"), "a2")?;
-    let pointing = |document: &mut Document, at: ObjectSlot| -> Outcome<Crate> {
-        let target = document.id(at).ok_or("an object")?;
-        Ok(Crate {
-            target: Some(document.reference_to(target)),
-            ..Crate::default()
-        })
-    };
     // Named X, then Y: X removed leaves nothing dangling, Y removed does.
     let to_x = pointing(&mut document, x)?;
     document.set_component(holder, &types, &to_x, &mut Replaced::default())?;

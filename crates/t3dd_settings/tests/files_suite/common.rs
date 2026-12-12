@@ -10,6 +10,7 @@ use t3dd_collections::{ContentHash, NameId};
 use t3dd_math::Vec3;
 use t3dd_reflect::Reflect;
 use t3dd_settings::file::{FileLimits, KeptEntries, parse_player_file, write_player_file};
+#[cfg(feature = "author-files")]
 use t3dd_settings::test_support::PROJECT_FILE_PATH;
 use t3dd_settings::test_support::{atlas_edge_rule, interned, name_key, setting_key};
 use t3dd_settings::{

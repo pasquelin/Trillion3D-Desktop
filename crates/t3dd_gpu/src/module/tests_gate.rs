@@ -193,10 +193,7 @@ impl Holder {
                 *me.thread.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some(std::thread::current().id());
                 me.inside.store(true, Ordering::SeqCst);
-                let start = Instant::now();
-                while !me.release.load(Ordering::SeqCst) && start.elapsed() < TEST_WAIT_LIMIT {
-                    std::thread::sleep(PAUSE);
-                }
+                let _released = within_limit(|| me.release.load(Ordering::SeqCst));
                 drop(device);
             }
             Ok(ExclusiveOutcome::Continue)

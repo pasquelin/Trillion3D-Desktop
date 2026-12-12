@@ -2,8 +2,8 @@
 //! step runs again from its start until its reads are answered, and finds its work whole; a
 //! read that answers later is never a line of its answer.
 
-use serde_json::json;
 #[cfg(feature = "author-files")]
+use serde_json::json;
 use t3dd_base::test_support::Outcome;
 use t3dd_command::{Status, StoragePath, StorageRoot};
 use t3dd_settings::commands::forms::{CheckResult, DiffResult, ImportResult, UserSaved};

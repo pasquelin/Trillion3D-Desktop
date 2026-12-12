@@ -7,7 +7,7 @@ use t3dd_base::test_support::Outcome;
 use t3dd_base::{IdSource, SessionSeed};
 use t3dd_command::test_support::CountingSink;
 use t3dd_command::{command_args, run_sent};
-use t3dd_ecs::test_support::type_key;
+use t3dd_ecs::test_support::{reflected, type_key};
 use t3dd_ecs::{
     Authority, AuthorityCheck, Component, ComponentDecl, EntityHandle, MachineId, Predicted,
     ReflectedValues, World,
@@ -84,10 +84,7 @@ fn owned(
 
 /// The count of life of `entity`.
 fn health(world: &World, entity: EntityHandle) -> Outcome<u32> {
-    let value = world.read_reflected(entity, type_key::<Health>(world)?)?;
-    Ok(t3dd_reflect::value_as::<Health>(&*value)
-        .ok_or("a count of life")?
-        .0)
+    Ok(reflected::<Health>(world, entity)?.0)
 }
 
 #[test]

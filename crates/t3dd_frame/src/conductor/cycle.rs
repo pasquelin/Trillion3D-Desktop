@@ -7165,6 +7165,8 @@ impl Drop for FrameConductor {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::test_support::Outcome;
+
     use super::*;
     use crate::conductor::{NoServices, ParkWaiter, StageState};
     use crate::track::TrackRole;
@@ -7194,7 +7196,7 @@ mod tests {
     /// A loop that ends on a failed cycle while it rests gives the rest back, as one that
     /// stops does.
     #[test]
-    fn a_failed_cycle_gives_the_rest_back() -> t3dd_base::test_support::Outcome {
+    fn a_failed_cycle_gives_the_rest_back() -> Outcome {
         let (scheduler, attached, _, _) = crate::step::tests::scheduler()?;
         let waiter = Box::new(ParkWaiter::new(
             scheduler.clock(),
@@ -7280,7 +7282,7 @@ mod tests {
     /// The host opening the boundary of a track at home touches no list of returns: the next
     /// cycle does not count them again.
     #[test]
-    fn opening_a_boundary_asks_no_recount() -> t3dd_base::test_support::Outcome {
+    fn opening_a_boundary_asks_no_recount() -> Outcome {
         let (scheduler, attached, _, _) = crate::step::tests::scheduler()?;
         let waiter = Box::new(ParkWaiter::new(
             scheduler.clock(),
@@ -7329,9 +7331,9 @@ mod tests {
     /// Fixed (test): how long a play of one slice may last on a machine other checks load, far
     /// above the slice of `frame.wait.play_slice_us` and far below `FAR`.
     const ONE_SLICE_AT_MOST: core::time::Duration = core::time::Duration::from_millis(500);
-    /// Fixed (test): the longest the test may take; past it, the play is held and the test
-    /// fails, it never hangs.
-    const BOUND: core::time::Duration = core::time::Duration::from_secs(60);
+    /// The longest the test may take: the bound of a wait of a test; past it, the play is held
+    /// and the test fails, it never hangs.
+    const BOUND: core::time::Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// Raised to end the endless flow of service of `a_flow_of_service_tasks_delays_no_return`.
     static FLOW_ENDS: AtomicBool = AtomicBool::new(false);
@@ -7366,7 +7368,7 @@ mod tests {
     /// A conductor without a worker of the frame nor of the service, and no place of attached
     /// thread (`task.attached_participants_max = 0`), attached on the calling thread, with its
     /// scheduler: what plays everything itself.
-    fn conductor_alone() -> t3dd_base::test_support::Outcome<(Scheduler, FrameConductor)> {
+    fn conductor_alone() -> Outcome<(Scheduler, FrameConductor)> {
         let (scheduler, attached, waiter) = scheduler_alone()?;
         let conductor = FrameConductor::new(
             &FrameSettings::default(),
@@ -7381,8 +7383,7 @@ mod tests {
     /// A scheduler without a worker nor a place of attached thread, the calling thread attached
     /// to it as the conductor's, and a wait on its clock: what `conductor_alone` and
     /// `board_conductor` make their conductor of.
-    fn scheduler_alone()
-    -> t3dd_base::test_support::Outcome<(Scheduler, AttachedThread, Box<ParkWaiter>)> {
+    fn scheduler_alone() -> Outcome<(Scheduler, AttachedThread, Box<ParkWaiter>)> {
         let mut config = t3dd_tasks::SchedulerConfig::for_tests(0, 0);
         config.attached_participants_max = 0;
         let topology = t3dd_topology::test_support::one_level_machine(4);
@@ -7420,7 +7421,7 @@ mod tests {
     /// without worker: the conductor, its board and the scheduler.
     fn board_conductor(
         settings: &FrameSettings,
-    ) -> t3dd_base::test_support::Outcome<(Scheduler, FrameConductor, OutputBoard)> {
+    ) -> Outcome<(Scheduler, FrameConductor, OutputBoard)> {
         let (scheduler, attached, waiter) = scheduler_alone()?;
         let board = OutputBoard::new(
             waiter.wake_handle(),
@@ -7446,8 +7447,7 @@ mod tests {
     /// counted nor said (`frame.output_added`, `frame.output_removed`), its place free; and, no
     /// stage ever kept, the start in lockstep is still refused.
     #[test]
-    fn a_stage_the_lockstep_refuses_is_neither_counted_nor_said() -> t3dd_base::test_support::Outcome
-    {
+    fn a_stage_the_lockstep_refuses_is_neither_counted_nor_said() -> Outcome {
         let settings = FrameSettings {
             clock_mode: ClockMode::Lockstep,
             ..FrameSettings::default()
@@ -7473,7 +7473,7 @@ mod tests {
         let graphs = idle_graphs(&scheduler);
         let world = crate::step::tests::world(0)?;
         let _ = conductor.add_track(&scheduler, spec, world, graphs)?;
-        let ask = |name: &str| -> t3dd_base::test_support::Outcome<StageRequest> {
+        let ask = |name: &str| -> Outcome<StageRequest> {
             Ok(StageRequest {
                 name: NameKey::new(name)?,
                 stage: Box::new(Unseen),
@@ -7555,8 +7555,7 @@ mod tests {
     /// that come back pay, dropped rather than spare again, so that the spares never grow past
     /// the lists the owners need.
     #[test]
-    fn the_lists_of_a_stage_removed_with_its_spares_out_are_owed()
-    -> t3dd_base::test_support::Outcome {
+    fn the_lists_of_a_stage_removed_with_its_spares_out_are_owed() -> Outcome {
         let (scheduler, mut conductor, board) = board_conductor(&FrameSettings::default())?;
         let ask = StageRequest {
             name: NameKey::new("window")?,
@@ -7591,9 +7590,9 @@ mod tests {
     /// (`frame.output_places_full`), nothing of it kept; a place given back, the next one is
     /// added there (`frame.md` amendment 39 point 5).
     #[test]
-    fn a_full_table_of_places_refuses_the_add() -> t3dd_base::test_support::Outcome {
+    fn a_full_table_of_places_refuses_the_add() -> Outcome {
         let (scheduler, mut conductor, board) = board_conductor(&FrameSettings::default())?;
-        let ask = |name: &str| -> t3dd_base::test_support::Outcome<StageRequest> {
+        let ask = |name: &str| -> Outcome<StageRequest> {
             Ok(StageRequest {
                 name: NameKey::new(name)?,
                 stage: Box::new(Unseen),
@@ -7646,7 +7645,7 @@ mod tests {
     }
 
     /// The play of the test, on its own thread: a conductor alone (`conductor_alone`).
-    fn plays_under_a_flow() -> t3dd_base::test_support::Outcome<Plays> {
+    fn plays_under_a_flow() -> Outcome<Plays> {
         let (scheduler, mut conductor) = conductor_alone()?;
         scheduler.spawn_fixed(&FLOW, t3dd_tasks::TaskPayload::default(), Band::Service)?;
         // Without a deadline: one slice, the flow left for the next cycle.
@@ -7746,7 +7745,7 @@ mod tests {
 
     /// The play of the test, on its own thread: how many long tasks the play to a deadline
     /// past one slice ran, then every task left played.
-    fn plays_past_the_deadline() -> t3dd_base::test_support::Outcome<usize> {
+    fn plays_past_the_deadline() -> Outcome<usize> {
         let (scheduler, mut conductor) = conductor_alone()?;
         for _ in 0..LONG_TASKS {
             scheduler.spawn_fixed(&LONG, t3dd_tasks::TaskPayload::default(), Band::Service)?;
@@ -7803,7 +7802,7 @@ mod tests {
 
     /// The play of the test, on its own thread: the stop asked, then the play of the service
     /// left under an endless flow; whether it said that none was left.
-    fn plays_the_service_left_on_a_stop() -> t3dd_base::test_support::Outcome<bool> {
+    fn plays_the_service_left_on_a_stop() -> Outcome<bool> {
         let (scheduler, mut conductor) = conductor_alone()?;
         scheduler.spawn_fixed(&ENDLESS, t3dd_tasks::TaskPayload::default(), Band::Service)?;
         conductor.stop_handle().request();

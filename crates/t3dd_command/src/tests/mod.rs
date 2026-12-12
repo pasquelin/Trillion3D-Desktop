@@ -56,7 +56,7 @@ use crate::settings::{BoundaryBudget, CommandSettingsValues};
 use crate::test_support::{HeldJobs, ResourceList};
 
 use t3dd_base::test_support::Outcome;
-pub(crate) use t3dd_base::test_support::TestFolder;
+use t3dd_base::test_support::TestFolder;
 
 /// A world of test: a value, the resources the boundary reads.
 pub(crate) struct TestWorld {

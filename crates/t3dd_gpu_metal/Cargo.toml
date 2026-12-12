@@ -64,8 +64,10 @@ t3dd_platform = { path = "../t3dd_platform", features = ["test-support"] }
 # module's state, the copies of the settings; the stage drawn only when the system asks it
 # (`t3dd_frame::test_support::OnDemandStage`).
 t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
-# The wait for a fact of the tests (`t3dd_base::test_support::until_within`), in
-# `tests/readiness.rs`, built with the debug assertions only.
+# The track of the tests (`t3dd_base::test_support::TEST_TRACK`), in `tests/presents_alone.rs`
+# and `tests/readiness.rs`, opened by the option alone; the wait for a fact of the tests
+# (`t3dd_base::test_support::until_within`), in `tests/readiness.rs`, built with the debug
+# assertions only.
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }

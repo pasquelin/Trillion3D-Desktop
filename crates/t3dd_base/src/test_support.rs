@@ -8,7 +8,7 @@
 //! a thread of its own under a bound.
 //!
 //! The module is opened by the option `test-support` alone, an exception of the rule of the two
-//! barriers (core.md amendment 66 point 1): the outcome of a test (an alias, no code), the track
+//! barriers (core.md amendment 66 point 7): the outcome of a test (an alias, no code), the track
 //! and the bound of a wait of the tests (constants), the folder of a test and the generator its
 //! names are drawn from, which the tests of a crate built without the debug assertions (`cargo
 //! test --release`) take too, as they wrote them before they were written once. The option is
@@ -56,8 +56,8 @@ pub struct TestFolder(PathBuf);
 
 impl TestFolder {
     /// A new, empty folder of the temporary folder of the system, named after `label` and a token
-    /// that does not come back (the instant, this process and a count of it, scattered), made
-    /// only where nothing is: a name met already, a folder of another test or one left by a
+    /// drawn from the instant, this process and a count of it, scattered, made only where
+    /// nothing is: a name met already (two draws may meet), a folder of another test or one left by a
     /// process stopped short, is never taken, the next token is tried. A failure of the test,
     /// said, when it cannot be made.
     pub fn new(label: &str) -> Self {
@@ -69,10 +69,14 @@ impl TestFolder {
         let instant = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos() as u64);
-        let mut seed = instant ^ (u64::from(std::process::id()) << 32);
+        let start = instant ^ (u64::from(std::process::id()) << 32);
         for _ in 0..NAME_TRIES {
-            seed ^= FOLDERS.fetch_add(1, Ordering::Relaxed);
-            let token = scattered(&mut (seed | 1)) as u32;
+            // Each name drawn from the start and the count of this try alone, the count above the
+            // low bit, which `| 1` sets. Two tries may still draw one token (the token is a part
+            // of the draw): the folder already there is refused by `create_dir`, and the next
+            // count draws another name, at most `NAME_TRIES` times.
+            let count = FOLDERS.fetch_add(1, Ordering::Relaxed);
+            let token = scattered(&mut ((start ^ (count << 1)) | 1)) as u32;
             let path = base.join(format!("{label}-{token:08x}"));
             match std::fs::create_dir(&path) {
                 Ok(()) => return Self(path),

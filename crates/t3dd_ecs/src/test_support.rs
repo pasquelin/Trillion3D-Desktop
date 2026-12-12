@@ -139,11 +139,10 @@ fn placement_from_root_of(
     key: ComponentKey,
     entity: EntityHandle,
 ) -> Result<GlobalPlacement, EcsError> {
-    let own = if world.has(entity, key)? {
-        // Read, its store let go, before the parent.
-        reflected_at::<Placement>(world, entity, key)?
-    } else {
-        Placement::default()
+    // Read, its store let go, before the parent; the entity found once.
+    let own = match reflected_at::<Placement>(world, entity, key) {
+        Err(EcsError::NoComponent) => Placement::default(),
+        read => read?,
     };
     match world.parent_of(entity)? {
         None => Ok(GlobalPlacement::of_root(&own)),

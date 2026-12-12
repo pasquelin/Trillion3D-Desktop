@@ -14,7 +14,7 @@ use t3dd_command::{
     boundary_read_count, play_boundary_reads,
 };
 use t3dd_ecs::spatial::{GlobalPlacement, ParentLink, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
-use t3dd_ecs::test_support::test_world;
+use t3dd_ecs::test_support::{reflected, test_world};
 use t3dd_ecs::{
     Component, EntityHandle, ReflectedValues, RelationOrder, StorageShare, TypeRegistry, World,
     component_set,
@@ -223,19 +223,12 @@ impl Bench {
 
 /// The global placement of `entity`.
 pub fn global_of(world: &World, entity: EntityHandle) -> Outcome<GlobalPlacement> {
-    let key = world
-        .types()
-        .key_of::<GlobalPlacement>()
-        .ok_or("declared")?;
-    let value = world.read_reflected(entity, key)?;
-    Ok(*t3dd_reflect::value_as::<GlobalPlacement>(&*value).ok_or("a global placement")?)
+    Ok(reflected(world, entity)?)
 }
 
 /// The placement of `entity`.
 pub fn placement_of(world: &World, entity: EntityHandle) -> Outcome<Placement> {
-    let key = world.types().key_of::<Placement>().ok_or("declared")?;
-    let value = world.read_reflected(entity, key)?;
-    Ok(*t3dd_reflect::value_as::<Placement>(&*value).ok_or("a placement")?)
+    Ok(reflected(world, entity)?)
 }
 
 /// The text of `entity`, as the commands write it.
