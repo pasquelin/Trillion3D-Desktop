@@ -64,7 +64,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::io::Write;
-use std::num::{NonZeroU64, NonZeroUsize};
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -264,6 +264,18 @@ pub struct Options {
     /// The size of the pieces in which the end of a log is read
     /// (`dev.build_time.log_read_chunk_bytes`).
     pub log_read_chunk_bytes: NonZeroU64,
+    /// How many times the stop of a build past `trial_timeout` tries each reading of the
+    /// processes (`dev.build_time.stop_reads`).
+    pub stop_reads: NonZeroU32,
+    /// The pause between two tries of a reading of the processes by that stop
+    /// (`dev.build_time.stop_read_pause_ms`).
+    pub stop_read_pause: Duration,
+    /// How many rounds that stop makes at most on Windows (`dev.build_time.stop_rounds`).
+    pub stop_rounds: NonZeroU32,
+    /// The pause between two looks at a timed build answered for as frozen
+    /// (`dev.build_time.frozen_poll_ms`), under Unix, where the tool waits so.
+    #[cfg(unix)]
+    pub frozen_poll: Duration,
 }
 
 /// The arguments of `dev.build_time.measure` that ask for the measure `options` describe, every

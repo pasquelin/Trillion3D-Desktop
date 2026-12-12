@@ -4792,6 +4792,7 @@ dependencies = [
  "conformity-check",
  "jsonschema",
  "proc-macro2",
+ "rustix 1.1.6",
  "serde_json",
  "syn 3.0.10",
  "t3dd_base",
