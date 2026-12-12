@@ -289,12 +289,14 @@ fn trial_step(index: usize) -> String {
 
 /// Stops the process `id` and every process it started, at any depth (the compilers Cargo
 /// runs). The build stays in the group of processes of the tool, so that Ctrl-C and a stop of
-/// the tool reach it too; its tree is read from the list of processes instead. Each process
-/// read is frozen first, and the tree read again until it holds no new one (a frozen process
-/// starts no other), then all are stopped at once.
+/// the tool reach it too; its tree is read from the list of processes instead. The process `id`
+/// is frozen at once, before anything is read, so that it starts nothing more while the list is
+/// read; each process read is frozen in turn, and the tree read again until it holds no new one
+/// (a frozen process starts no other), then all are stopped at once.
 #[cfg(unix)]
 fn stop(id: u32) {
-    let mut frozen = BTreeSet::new();
+    signal(FREEZE_SIGNAL, &[id]);
+    let mut frozen = BTreeSet::from([id]);
     // A list that cannot be read leaves the tree as far as it was read.
     while let Ok(tree) = bench_runner::process_tree(id) {
         let new: Vec<u32> = tree.into_iter().filter(|pid| frozen.insert(*pid)).collect();
@@ -303,7 +305,6 @@ fn stop(id: u32) {
         }
         signal(FREEZE_SIGNAL, &new);
     }
-    frozen.insert(id);
     signal(STOP_SIGNAL, &frozen.into_iter().collect::<Vec<_>>());
 }
 
@@ -662,15 +663,17 @@ mod tests {
         "\n",
     );
 
-    /// The group of processes of `pid`, as `ps` gives it.
+    /// The group of processes of `pid`, as `ps` gives it, read through a file as the stop reads
+    /// the processes (`bench_runner::output_through_file`): never held by a program that
+    /// inherited a pipe.
     #[cfg(unix)]
     fn group_of(pid: u32) -> Option<String> {
-        let out = Command::new("ps")
-            .args(["-o", "pgid=", "-p", &pid.to_string()])
-            .output()
-            .ok()?;
-        let text = String::from_utf8(out.stdout).ok()?;
-        Some(text.trim().to_owned()).filter(|group| !group.is_empty())
+        bench_runner::output_through_file(
+            "ps",
+            Command::new("ps").args(["-o", "pgid=", "-p", &pid.to_string()]),
+        )
+        .ok()
+        .filter(|group| !group.is_empty())
     }
 
     /// What `run` gives with a builder of the workspace of the tests, its directory of logs
