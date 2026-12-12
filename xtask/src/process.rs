@@ -96,6 +96,10 @@ const END_MARK_TAIL: &[u8] = b"\0";
 /// and its tail: 128 bits, four bits a digit.
 const END_MARK_DIGITS: usize = 32;
 
+/// Fixed (format): how many draws of 64 bits, each from the hashing of the standard library,
+/// make the number of the mark: two, for its 128 bits.
+const END_MARK_DRAWS: usize = 2;
+
 /// A mark of the end of a command no program writes: its head, a number of 128 bits drawn for
 /// this run by the hashing of the standard library, whose keys are random, and its tail. Far
 /// shorter than the least write a pipe keeps whole on a POSIX system (`PIPE_BUF`, 512 bytes at
@@ -103,8 +107,10 @@ const END_MARK_DIGITS: usize = 32;
 fn end_mark() -> Vec<u8> {
     let draw = || RandomState::new().hash_one(std::process::id());
     let mut mark = END_MARK_HEAD.to_vec();
-    let half = END_MARK_DIGITS / 2;
-    mark.extend_from_slice(format!("{:0half$x}{:0half$x}", draw(), draw()).as_bytes());
+    let digits = END_MARK_DIGITS / END_MARK_DRAWS;
+    for _ in 0..END_MARK_DRAWS {
+        mark.extend_from_slice(format!("{:0digits$x}", draw()).as_bytes());
+    }
     mark.extend_from_slice(END_MARK_TAIL);
     mark
 }
