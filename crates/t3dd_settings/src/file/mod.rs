@@ -54,6 +54,8 @@ pub use author::{
     FileEdit, FileSection, edit_settings_file, merge_conflicts, migrate_settings_file,
     new_settings_file, parse_settings_file, schema_directive,
 };
+#[cfg(feature = "author-files")]
+pub(crate) use author::{new_profile_table_key, written_inline};
 pub use command_line::{
     ArgumentError, CommandLineRead, FACT_FLAG, FILE_FLAG, SET_FLAG, SettingsFileArgument,
     SettingsFileFormat, flag_value, read_command_line, settings_file_format,

@@ -34,6 +34,7 @@ pub(crate) fn profile(
             .map(|(line, (setting, value))| entry(registry, setting, value.clone(), line))
             .collect(),
         at: position(0),
+        inline: None,
     }
 }
 

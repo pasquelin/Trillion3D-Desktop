@@ -148,6 +148,7 @@ fn settings_task_allocates_nothing_in_steady_state() {
                 0,
             )],
             at: position(0),
+            inline: None,
         })
         .collect();
     let mut second = builder(HostProfile::Development);
