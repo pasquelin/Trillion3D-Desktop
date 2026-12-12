@@ -127,6 +127,21 @@ impl Slider {
         Self::first_center(look, rect) + spec.share(value) * Self::reach(look, rect) as f64
     }
 
+    /// A press at `x` on the slider at `rect` whose thumb stands at `now`: on the thumb, the
+    /// thumb taken with the offset of the press from its center (true); elsewhere, no offset, the
+    /// thumb going to the point (false).
+    fn take_thumb(
+        &mut self,
+        x: f32,
+        (rect, look, spec): (Rect, &Look, &SliderSpec),
+        now: f64,
+    ) -> bool {
+        let center = Self::center(look, rect, spec, now) as f32;
+        let on_thumb = (x - center).abs() <= look.slider_thumb as f32 * HALF;
+        self.grab = if on_thumb { x - center } else { 0.0 };
+        on_thumb
+    }
+
     /// Takes `event` for the slider at `rect` whose thumb stands at `now`: its new value, and
     /// whether it is final.
     fn play(
@@ -148,12 +163,14 @@ impl Slider {
         match event {
             // A press while a drag lasts, its release lost: that drag ends on what it dragged to,
             // the next drag starts from there at the move that follows.
+            // The press on the rail is taken as a press of its own.
             Event::Down(..) if self.began.is_some() => {
                 let began = self.began.take()?;
                 if let Event::Down(point, _) = event
                     && rect.contains(point)
                 {
                     self.began = Some(now);
+                    self.take_thumb(point.0, (rect, look, spec), now);
                 }
                 ended(began, now)
             }
@@ -161,13 +178,9 @@ impl Slider {
             // it puts down nothing; the rail pressed elsewhere sends the thumb there.
             Event::Down(point, _) if rect.contains(point) => {
                 self.began = Some(now);
-                let center = Self::center(look, rect, spec, now) as f32;
-                let half = look.slider_thumb as f32 * HALF;
-                if (point.0 - center).abs() <= half {
-                    self.grab = point.0 - center;
+                if self.take_thumb(point.0, (rect, look, spec), now) {
                     return Some((now, false));
                 }
-                self.grab = 0.0;
                 Some((Self::value_at(look, rect, spec, (point.0, now)), false))
             }
             // The pointer gone (out of every window): no point to drag to; the drag keeps its
@@ -300,6 +313,13 @@ impl SliderField {
     /// What the pointer looks like over the part at `point` of the pair at `rect`, its field
     /// `field` wide.
     pub fn cursor(&self, look: &Look, (rect, field): (Rect, i64), point: (f32, f32)) -> Cursor {
+        // A part held by the pointer keeps its look wherever the pointer goes.
+        if self.field.is_pressed() {
+            return self.field.cursor();
+        }
+        if self.slider.is_dragging() {
+            return self.slider.cursor();
+        }
         let (_, room) = Self::parts(look, rect, field);
         if room.contains(point) {
             self.field.cursor()
@@ -360,10 +380,10 @@ impl SliderField {
         }
     }
 
-    /// Whether a gesture holds it: its rail dragged, its field typed. The value its caller reads
-    /// meanwhile from elsewhere is not to be put in it.
+    /// Whether a gesture holds it: its rail dragged, its field pressed or dragged, or typed. The
+    /// value its caller reads meanwhile from elsewhere is not to be put in it.
     pub fn is_held(&self) -> bool {
-        self.slider.is_dragging() || self.field.is_editing()
+        self.slider.is_dragging() || self.field.is_pressed() || self.field.is_editing()
     }
 
     /// Draws the pair at `rect`, its field `field` wide.

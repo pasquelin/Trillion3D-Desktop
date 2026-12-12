@@ -819,6 +819,17 @@ pub(crate) struct Config {
     /// The line whose field was edited when the values of the session were last read, which
     /// kept what it showed: read once its edit ends with nothing waiting.
     skipped: Option<usize>,
+    /// The line a gesture of the pointer holds, from the press that began it to its end by any
+    /// way (released, the keys gone, a press away, the window closed): it captures the pointer.
+    held: Option<HeldLine>,
+}
+
+/// The line a gesture of the pointer holds (amendment 5, point 16): its rank, and the rectangle
+/// of its control taken at the press, which the view keeps (it does not scroll meanwhile).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct HeldLine {
+    index: usize,
+    rect: Rect,
 }
 
 /// Fixed (structure): the identity of the tooltip of a target of where the values are kept; of a
@@ -998,6 +1009,7 @@ impl Config {
             synced: (0, 0, 0),
             untold: false,
             skipped: None,
+            held: None,
             schema_seen: session.settings.schema_version(),
         };
         config.add_samples(&session.samples, &session.settings);
@@ -1486,7 +1498,7 @@ impl Config {
         for (index, row) in self.rows.iter_mut().enumerate() {
             // A line edited or in a gesture (a field typed, a rail or a box dragged) keeps what
             // it shows: read once the gesture ends ([`Self::read_skipped`]).
-            if self.focus == Some(Focus::Row(index)) || in_gesture(&row.control) {
+            if self.held.is_some_and(|held| held.index == index) || typing(&row.control) {
                 self.skipped = Some(index);
                 continue;
             }
@@ -1577,11 +1589,9 @@ impl Config {
         let Some(index) = self.skipped else {
             return;
         };
-        let held = self
-            .rows
-            .get(index)
-            .is_some_and(|row| in_gesture(&row.control));
-        if self.focus == Some(Focus::Row(index)) || held {
+        // Still held by the pointer, or typed in: read at its end. A focus alone keeps nothing.
+        let typed = self.rows.get(index).is_some_and(|row| typing(&row.control));
+        if self.held.is_some_and(|held| held.index == index) || typed {
             return;
         }
         self.skipped = None;
@@ -2258,6 +2268,10 @@ impl Config {
     /// default, what that piece says (not allowed over what cannot be played); the arrow
     /// elsewhere.
     pub(crate) fn cursor_at(&self, look: &Look, point: (f32, f32)) -> Cursor {
+        // The pointer captured by a line: the look of its control, wherever the pointer goes.
+        if let Some(HeldLine { index, rect }) = self.held {
+            return self.control_cursor(index, rect, look, point);
+        }
         let layout = self.layout;
         if layout.search.contains(point) {
             return self.search.cursor();
@@ -2302,6 +2316,20 @@ impl Config {
         if !control.contains(point) {
             return Cursor::Default;
         }
+        self.control_cursor(index, control, look, point)
+    }
+
+    /// What the pointer looks like at `point` over the control of the line `index` at `control`.
+    fn control_cursor(
+        &self,
+        index: usize,
+        control: Rect,
+        look: &Look,
+        point: (f32, f32),
+    ) -> Cursor {
+        let Some(row) = self.rows.get(index) else {
+            return Cursor::Default;
+        };
         if !row.settable() {
             return Cursor::NotAllowed;
         }
@@ -2346,8 +2374,9 @@ impl Config {
 
     /// Its window lost the keys to another window or application: a capture that waits ends, its
     /// place as it was (`docs/specs/editeur.md`, 18.4); a field edited keeps its edit, given back
-    /// with the focus (18.15). A line a reading of `session` skipped under the gesture ended shows
-    /// its value at once. Whether one waited: the window shows it ended.
+    /// with the focus (18.15); a gesture of the pointer under way ends ([`Self::end_gesture`]). A
+    /// line a reading of `session` skipped under the gesture ended shows its value at once.
+    /// Whether a capture waited or a gesture ended: the window shows it ended.
     pub(crate) fn keys_gone(&mut self, (text, look): (&Text, &Look), session: &Session) -> bool {
         // A drag under way ends with the keys gone: its release may never come.
         let ended = self.end_gesture((text, look));
@@ -2360,26 +2389,16 @@ impl Config {
         true
     }
 
-    /// The window lost the pointer and the keys: every gesture of the pointer under way (a rail or
-    /// a box dragged, even the one holding the keys) ends, the line shown or not, putting down the
+    /// The window lost the pointer and the keys: the gesture of the pointer under way (a rail or a
+    /// box dragged, even the one holding the keys) ends, the line shown or not, putting down the
     /// last value dragged (amendment 5, the life of a drag); a release lost never holds a line. A
     /// field being typed in ends as its focus ends ([`Self::lose_focus`]). Whether one ended.
     fn end_gesture(&mut self, (text, look): (&Text, &Look)) -> bool {
-        let mut ended = false;
-        // Every line in a gesture of the pointer (a rail, a box of a number dragged, even with
-        // the keys); a field being typed ends with its focus.
-        for index in 0..self.rows.len() {
-            let held = self
-                .rows
-                .get(index)
-                .is_some_and(|row| in_gesture(&row.control) && !typing(&row.control));
-            if held {
-                let rect = self.control_of(index).unwrap_or_default();
-                self.row_event(index, Event::FocusLost, rect, (text, look));
-                ended = true;
-            }
-        }
-        ended
+        let Some(HeldLine { index, rect }) = self.held.take() else {
+            return false;
+        };
+        self.row_event(index, Event::FocusLost, rect, (text, look));
+        true
     }
 
     /// Whether `event` closes the warning of a combination held, keeping nothing: Escape, the
@@ -2791,16 +2810,16 @@ impl Config {
         if event == Event::FocusLost {
             self.end_gesture((text, look));
         }
-        // The pointer captured by a line in a gesture of the pointer (amendment 5, point 16): its
-        // moves and its release go to it, shown or not; a press away from it is given to it
-        // first, to end its gesture; the wheel scrolls nothing meanwhile.
-        if let Some(index) = self
-            .rows
-            .iter()
-            .position(|row| in_gesture(&row.control) && !typing(&row.control))
-        {
-            let rect = self.control_of(index).unwrap_or_default();
+        // The pointer captured by the line a gesture of the pointer holds (amendment 5, point
+        // 16): its moves and its release go to it at the rectangle of its press, shown whole or
+        // not; a press away from it is given to it first, to end its gesture; the wheel scrolls
+        // nothing meanwhile. The pointer gone from every window goes on to the rest too, which
+        // puts out what it lit.
+        if let Some(HeldLine { index, rect }) = self.held {
             match event {
+                Event::Move(..) if event.is_pointer_gone() => {
+                    self.row_event(index, event, rect, (text, look));
+                }
                 Event::Move(..) | Event::Up(..) => {
                     self.row_event(index, event, rect, (text, look));
                     return ConfigIntent::None;
@@ -3007,6 +3026,8 @@ impl Config {
         if self.asking {
             return ConfigIntent::None;
         }
+        // A drag under way puts down its value first: it may be what waits.
+        self.end_gesture((text, look));
         self.lose_focus(text, look);
         if !self.pending() {
             return ConfigIntent::Close;
@@ -3472,8 +3493,31 @@ impl Config {
         Some(ConfigIntent::Calls(vec![call], false))
     }
 
-    /// `event` to the control of the line `index` at `rect`: a value changed waits for Apply.
+    /// `event` to the control of the line `index` at `rect`: a value changed waits for Apply. The
+    /// line a press begins a gesture of the pointer on is held ([`HeldLine`]) until that gesture ends.
     fn row_event(
+        &mut self,
+        index: usize,
+        event: Event<'_>,
+        rect: Rect,
+        (text, look): (&Text, &Look),
+    ) {
+        self.play_row(index, event, rect, (text, look));
+        let gesture = self
+            .rows
+            .get(index)
+            .is_some_and(|row| pointer_gesture(&row.control));
+        match self.held {
+            Some(held) if held.index == index && !gesture => self.held = None,
+            None if gesture && matches!(event, Event::Down(..)) => {
+                self.held = Some(HeldLine { index, rect });
+            }
+            _ => {}
+        }
+    }
+
+    /// `event` played by the control of the line `index` at `rect` ([`Self::row_event`]).
+    fn play_row(
         &mut self,
         index: usize,
         event: Event<'_>,
@@ -4344,14 +4388,14 @@ fn typing(control: &Control) -> bool {
     }
 }
 
-/// Whether a gesture holds `control`: a rail or the box of a number dragged, a field typed. A
-/// value read meanwhile from the host waits for its end ([`Config::read_skipped`]).
-fn in_gesture(control: &Control) -> bool {
+/// Whether a gesture of the pointer holds `control`: a rail dragged, the box of a number pressed
+/// or dragged, not typed in. Its line captures the pointer ([`HeldLine`]); a value read meanwhile from
+/// the host waits for its end ([`Config::read_skipped`]).
+fn pointer_gesture(control: &Control) -> bool {
     match control {
         Control::Slider(slider, ..) => slider.is_dragging(),
-        Control::SliderField(pair, _) => pair.is_held(),
-        Control::Number(field, _) => field.is_pressed() || field.is_editing(),
-        Control::Text(field) => field.is_editing(),
+        Control::SliderField(pair, _) => pair.is_held() && !pair.field.is_editing(),
+        Control::Number(field, _) => field.is_pressed() && !field.is_editing(),
         _ => false,
     }
 }
@@ -7907,7 +7951,7 @@ mod tests {
             SliderField::parts(&look, control, measured_field(&config.rows[index], &look));
         let at = (rail.x as f32 + rail.w as f32 / 3.0, rail.centre().1 as f32);
         let _ = config.event(Event::Down(at, Mods::default()), setup, &session);
-        assert!(in_gesture(&config.rows[index].control), "dragged");
+        assert!(pointer_gesture(&config.rows[index].control), "dragged");
         // Scrolled away: the line is no longer shown, its release lost.
         config.offset = config.content;
         config.placed = None;
@@ -7917,7 +7961,10 @@ mod tests {
         // (`WindowEvent::Focused(false)`, then `Running::settings_keys_gone`); a test cannot make
         // that window of the system.
         assert!(config.keys_gone(setup, &session), "a gesture ended");
-        assert!(!in_gesture(&config.rows[index].control), "the drag ended");
+        assert!(
+            !pointer_gesture(&config.rows[index].control),
+            "the drag ended"
+        );
         // Fault caught: the line skipped left unread until another event of the window.
         assert_eq!(config.skipped, None, "the line read at once");
     }
@@ -7940,7 +7987,7 @@ mod tests {
             SliderField::parts(&look, control, measured_field(&config.rows[index], &look));
         let at = (rail.x as f32 + rail.w as f32 / 3.0, rail.centre().1 as f32);
         let _ = config.event(Event::Down(at, Mods::default()), setup, &session);
-        assert!(in_gesture(&config.rows[index].control), "dragged");
+        assert!(pointer_gesture(&config.rows[index].control), "dragged");
         // The window made low enough for its page to scroll.
         config.resize(Rect::new(0, 0, 3000, 600), &text, &look);
         config.place(&look);
@@ -7959,7 +8006,10 @@ mod tests {
         let below = (at.0, config.layout.view.bottom() as f32 + 50.0);
         let _ = config.event(Event::Move(below, Mods::default()), setup, &session);
         let _ = config.event(Event::Up(below, Mods::default()), setup, &session);
-        assert!(!in_gesture(&config.rows[index].control), "the drag ended");
+        assert!(
+            !pointer_gesture(&config.rows[index].control),
+            "the drag ended"
+        );
         // A box of a number pressed, the keys its own: it ends when the window loses them.
         let mut config = window(&session, setup, PageId::Physics);
         let is_number = |row: &Row| row.settable() && matches!(row.control, Control::Number(..));
@@ -7970,9 +8020,115 @@ mod tests {
             &session,
         );
         config.focus = Some(Focus::Row(first));
-        assert!(in_gesture(&config.rows[first].control), "pressed");
+        assert!(pointer_gesture(&config.rows[first].control), "pressed");
+        // A reading of the session came under the press: it skipped the line.
+        config.skipped = Some(first);
         assert!(config.keys_gone(setup, &session), "a gesture ended");
-        assert!(!in_gesture(&config.rows[first].control), "the press ended");
+        // Fault caught: the focus left on the box kept its stale value from every reading.
+        assert_eq!(config.skipped, None, "the box read, its focus kept");
+        assert!(
+            !pointer_gesture(&config.rows[first].control),
+            "the press ended"
+        );
+    }
+
+    /// A rail pressed on a line the foot of the view cuts is dragged to where the pointer goes and
+    /// let go there: the line holds the rectangle of its press. Fault caught: an empty rectangle
+    /// given to a line not shown whole, the thumb frozen under the drag.
+    #[test]
+    fn a_rail_cut_by_the_foot_of_the_view_follows_its_drag() {
+        let (_host, session, _on) = opened();
+        let text = crate::test_kit::text(1.0);
+        let look = crate::test_kit::look(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::General);
+        let turn = "editor.key_turn";
+        let (index, line) = seen_line(&mut config, PageId::General, turn, setup);
+        // A window low enough to scroll, the view scrolled for its foot to cut the line a third up
+        // from its bottom.
+        let in_page = (line.row.y - config.layout.view.y) as f64 + config.offset;
+        config.resize(Rect::new(0, 0, 3000, 600), &text, &look);
+        let view = config.layout.view;
+        let cut = (view.bottom() - line.row.h * 2 / 3 - view.y) as f64;
+        assert!(in_page > cut, "a line far enough down: {in_page} {cut}");
+        config.offset = in_page - cut;
+        config.placed = None;
+        config.place(&look);
+        let Some(row) = config
+            .visible
+            .iter()
+            .find_map(|(item, rect)| (*item == Item::Row(index)).then_some(*rect))
+        else {
+            panic!("{turn} is seen");
+        };
+        assert!(row.bottom() > view.bottom(), "cut by the foot");
+        assert_eq!(config.control_of(index), None, "not shown whole");
+        let control = config.own_control(index, row);
+        let (rail, _) =
+            SliderField::parts(&look, control, measured_field(&config.rows[index], &look));
+        let y = rail.centre().1 as f32;
+        assert!(view.contains((rail.x as f32 + 1.0, y)), "the rail is seen");
+        let value = |config: &Config| match &config.rows[index].control {
+            Control::SliderField(pair, _) => pair.field.value(),
+            other => panic!("a slider and its field: {other:?}"),
+        };
+        let before = value(&config);
+        let left = (rail.x as f32 + 1.0, y);
+        let right = (rail.right() as f32 - 1.0, y);
+        let _ = config.event(Event::Down(left, Mods::default()), setup, &session);
+        let _ = config.event(Event::Move(right, Mods::default()), setup, &session);
+        let dragged = value(&config);
+        assert!(
+            dragged > before,
+            "the thumb follows: {before} then {dragged}"
+        );
+        // The pointer captured keeps the look of the rail, out of the view as well.
+        let away = (rail.x as f32, view.bottom() as f32 + 50.0);
+        assert_eq!(config.cursor_at(&look, away), Cursor::hand(false));
+        let _ = config.event(Event::Up(right, Mods::default()), setup, &session);
+        assert!(!pointer_gesture(&config.rows[index].control), "let go");
+        assert_eq!(config.held, None);
+    }
+
+    /// The box of the field of a slider pressed is a gesture of the pointer: it captures the
+    /// pointer, the wheel scrolls nothing, and it ends when the window loses the keys. Fault
+    /// caught: a press left open under a change of application, the view scrolled under it.
+    #[test]
+    fn the_box_of_a_slider_field_pressed_ends_when_the_keys_go() {
+        let (_host, session, _on) = opened();
+        let text = crate::test_kit::text(1.0);
+        let look = crate::test_kit::look(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::General);
+        let turn = "editor.key_turn";
+        let (index, line) = seen_line(&mut config, PageId::General, turn, setup);
+        let control = config.own_control(index, line.row);
+        let (_, room) =
+            SliderField::parts(&look, control, measured_field(&config.rows[index], &look));
+        let _ = config.event(
+            Event::Down(Rect::middle(room), Mods::default()),
+            setup,
+            &session,
+        );
+        assert!(pointer_gesture(&config.rows[index].control), "pressed");
+        assert!(config.held.is_some_and(|held| held.index == index));
+        config.resize(Rect::new(0, 0, 3000, 600), &text, &look);
+        config.place(&look);
+        let offset = config.offset;
+        assert!(
+            config.content > config.layout.view.h as f64,
+            "room to scroll"
+        );
+        let down = if offset > 0.0 { -40.0 } else { 40.0 };
+        let middle = Rect::middle(config.layout.view);
+        let _ = config.event(Event::Wheel(middle, down), setup, &session);
+        assert_eq!(config.offset, offset, "no scroll under a press");
+        assert!(config.keys_gone(setup, &session), "a gesture ended");
+        assert!(
+            !pointer_gesture(&config.rows[index].control),
+            "the press ended"
+        );
+        assert_eq!(config.held, None);
     }
 
     /// The step of the rail of a setting of the engine comes from its range: a power of ten times

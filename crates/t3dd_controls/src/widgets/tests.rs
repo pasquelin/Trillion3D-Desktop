@@ -1642,6 +1642,25 @@ fn the_thumb_is_taken_where_it_is_held_and_a_pointer_gone_moves_no_box() {
         ),
         Intent::Committed(50.0)
     );
+    // A press on the thumb off its center while a drag lasts (its release lost) takes it as a
+    // press of its own: the next move follows the pointer less that offset. Fault caught: the
+    // offset of the drag before kept, the thumb jumping.
+    let far = look.slider_thumb as f32 / 2.0 + 20.0;
+    let _ = slider.event(Event::Down((far, 1.0), NONE), rect, &look, &spec, 50.0);
+    assert!(slider.is_dragging());
+    let thumb = look.slider_thumb as f32 / 2.0 + 20.0 + off;
+    let _ = slider.event(Event::Down((thumb, 1.0), NONE), rect, &look, &spec, 20.0);
+    assert_eq!(
+        slider.event(
+            Event::Move((thumb + 10.0, 1.0), NONE),
+            rect,
+            &look,
+            &spec,
+            20.0
+        ),
+        Intent::Changed(30.0),
+        "taken where it is held"
+    );
     let (text, numbers) = (text(1.0), NumberSpec::new(1.0, 0).within(0.0, 100.0));
     let mut field = NumberField::new(30.0);
     let intents = play_number(
