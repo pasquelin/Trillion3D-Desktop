@@ -16,27 +16,26 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use t3dd_base::{ModuleName, Nanos, Rate, TrackId};
+use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::test_support::{call_now, listen, local_person, result_of, test_registry};
 use t3dd_command::{CallRequest, EventSorter, Registry, SourceId, TopicId};
 use t3dd_frame::clock::{ClockMode, StepMode};
 use t3dd_frame::commands::{FRAME_SET, FrameStatus, StatusBoard};
 use t3dd_frame::conductor::{
-    ConductorDrive, ConductorWaiter, FrameConductor, FrameSettings, ImageGroup, ImageOutcome,
-    ImageReport, ImageRequest, LatenessReader, LatenessWindow, NoServices, OutputBoard, OutputId,
-    OutputRedraw, OutputStage, StageLease, StageRequest, StageState, WaitMethod, WaitPrecision,
-    WakeCause, WakeHandle, codes,
+    ConductorDrive, FrameConductor, FrameSettings, ImageGroup, ImageOutcome, ImageReport,
+    ImageRequest, NoServices, OutputBoard, OutputId, OutputRedraw, OutputStage, ParkWaiter,
+    StageLease, StageRequest, StageState, WakeHandle, codes,
 };
 use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_frame::track::FrameError;
 use t3dd_settings::PublishedCopies;
+use t3dd_settings::test_support::name_key;
 use t3dd_tasks::test_support::exclusive_node;
 use t3dd_tasks::{
     AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, GraphSpec, Scheduler,
     SchedulerConfig, graph_codes,
 };
 
-use l2_common::settings::key;
 use l2_common::{
     INNER_LIMIT, Lift, MODULE, MS, Probe, Rig, ServiceScript, config, graph_of, hold_while,
     idle_service, images_made, locked, main_service, start_scheduler, step_lots, wait_for, wakes,
@@ -186,7 +185,7 @@ fn spin_for(ns: u64) {
 /// A request of the stage `stage` named `name`, the graph of its image `graph`.
 fn asked(name: &str, stage: impl OutputStage + 'static, graph: BoundGraph) -> StageRequest {
     StageRequest {
-        name: key(name),
+        name: name_key(name),
         stage: Box::new(stage),
         graph,
     }
@@ -238,40 +237,6 @@ fn added(lease: &mut StageLease) -> (OutputId, u32) {
     }
 }
 
-/// A waiter that parks the thread until its deadline and is woken by `handle`: two conductors
-/// made one after the other on one board wake the same handle.
-struct SharedWait {
-    clock: t3dd_base::MonotonicClock,
-    handle: WakeHandle,
-    window: LatenessWindow,
-}
-
-impl ConductorWaiter for SharedWait {
-    fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
-        let Some(deadline) = deadline else {
-            std::thread::park();
-            return WakeCause::Woken;
-        };
-        let now = self.clock.now();
-        if now < deadline {
-            std::thread::park_timeout(core::time::Duration::from_nanos(deadline.0 - now.0));
-        }
-        self.window.outcome(self.clock.now(), Some(deadline))
-    }
-
-    fn wake_handle(&self) -> WakeHandle {
-        self.handle.clone()
-    }
-
-    fn precision(&self) -> WaitPrecision {
-        self.window.precision(WaitMethod::Park)
-    }
-
-    fn lateness(&self) -> LatenessReader {
-        self.window.reader(WaitMethod::Park)
-    }
-}
-
 /// A conductor on `scheduler`, the calling thread attached as its conductor, on `board`, woken
 /// by `handle`, driven as `drive`.
 fn conductor_on(
@@ -306,11 +271,12 @@ fn try_conductor_with(
     let attached = scheduler
         .attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping)
         .unwrap_or_else(|error| panic!("the conductor was not attached: {error}"));
-    let waiter = SharedWait {
-        clock: scheduler.clock(),
-        handle: handle.clone(),
-        window: LatenessWindow::new(wakes(settings.wait_precision_window)),
-    };
+    let waiter = ParkWaiter::woken_by(
+        handle.clone(),
+        scheduler.clock(),
+        NanoDuration(0),
+        wakes(settings.wait_precision_window),
+    );
     FrameConductor::with_output_board(
         settings,
         Box::new(waiter),
@@ -790,7 +756,11 @@ fn a_full_board_gives_the_request_back() {
         let Err(back) = board.add_stage(quiet(&rig.scheduler, "second")) else {
             panic!("a second request in flight passed the bound of one");
         };
-        assert_eq!(back.name, key("second"), "the request comes back whole");
+        assert_eq!(
+            back.name,
+            name_key("second"),
+            "the request comes back whole"
+        );
         let start = rig.conductor.time();
         rig.settle(start);
         let conductor = status(&registry).conductor;
@@ -976,7 +946,7 @@ fn race_a_deposit_against(end: impl Fn(FrameConductor, &Scheduler)) {
         let _ = conductor
             .add_output_stage(
                 &scheduler,
-                key("main"),
+                name_key("main"),
                 Box::new(Quiet),
                 quiet_graph(&scheduler),
             )
@@ -1127,7 +1097,8 @@ fn a_led_image_waits_for_its_group() {
         let mut outputs = Vec::new();
         for (name, id) in [("main", 1), ("window", 2)] {
             let graph = shot_graph(&rig.scheduler, &shots, id);
-            let (output, _) = rig.add_output(key(name), Box::new(Window::new(0, Some(3))), graph);
+            let (output, _) =
+                rig.add_output(name_key(name), Box::new(Window::new(0, Some(3))), graph);
             outputs.push(output);
         }
         let (master, window) = (outputs[0], outputs[1]);
@@ -1758,9 +1729,7 @@ fn a_stage_removed_gives_its_returns_to_the_service() {
         let mut version = {
             let mut settings = locked(&script.settings);
             let _ = settings.track_born(track, "main");
-            settings
-                .write("trial.track.weight@main", 7)
-                .unwrap_or_else(|| panic!("a version"))
+            settings.written("trial.track.weight@main", 7)
         };
         let mut applied = 0;
         if let Some(input) = rig.conductor.image_input(output) {

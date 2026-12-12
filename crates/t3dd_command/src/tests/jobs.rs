@@ -4656,3 +4656,42 @@ fn a_paused_resume_cancelled_as_its_first_point_goes_to_disk_never_says_resumed(
     assert_eq!(said, [topics[0].0], "{said:?}");
     Ok(())
 }
+
+/// A resume asked from elsewhere — here the interface — of a job of a track whose end is applied
+/// at its boundary takes the generation open of the table of its track, never 0: its end is
+/// applied, never refused for a generation it never had (`Registry::job_generation_given`).
+#[test]
+fn life_resume_from_elsewhere_of_a_track_job_is_applied_by_its_track() -> Outcome {
+    let (storage, registry, runner) = life(Answers::AtRelease)?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let job = registry
+        .call(&mut interface(), CallRequest::json("ck.run", "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    until_written(&registry, &runner, &storage)?;
+    registry.cancel_job(job)?;
+    let _ = settle(&registry, &runner, &storage);
+    track.step(&registry);
+    let _ = drain(&registry);
+    let path = checkpoint_files(&storage)
+        .into_iter()
+        .next()
+        .ok_or("a checkpoint left")?;
+    let asked = ask_resume(&registry, &mut interface(), &path)?;
+    assert_eq!(asked.status, Status::Pending, "{asked:?}");
+    assert_eq!(
+        asked.generation,
+        track.commands.generation(),
+        "the generation open, never 0"
+    );
+    let mut ends = settle(&registry, &runner, &storage);
+    track.step(&registry);
+    ends.extend(drain(&registry));
+    assert!(
+        ends.iter().any(|end| end.status == Status::Done
+            && end.result_as::<ValueResult>().map(|result| result.value) == Some(5)),
+        "{ends:?}"
+    );
+    Ok(())
+}

@@ -1832,9 +1832,9 @@ pub struct WorkerList {
     /// of `task.*` from a thread at `task.waited_class` or above (`waiting_for_a_higher_creator`,
     /// said even while one runs).
     pub waited_growth_waits: bool,
-    /// The waited workers that came into their turns since the start, each counted once in its
-    /// life, never taken back: what the start waits for, within `task.service.start_wait_ms`
-    /// (`ordonnanceur.md` amendment 56 point 6 (b)).
+    /// The waited workers that came into their turns since the start — once their first take
+    /// ended —, each counted once in its life, never taken back: what the start waits for, within
+    /// `task.service.start_wait_ms` (`ordonnanceur.md` amendment 56 point 6 (b), amendment 62).
     pub waited_entered: u32,
 }
 
@@ -2043,8 +2043,8 @@ pub struct NodeEntry {
     /// The batches it ran in the last run ended.
     pub last_batches: u32,
     /// Its time in the last run ended, in nanoseconds: its batches, or its exclusive run,
-    /// summed; 0 when it did not run in it (suspended, absent, its plan empty); none when
-    /// `task.node_timing` was off at the start of that run.
+    /// summed; 0 when it did not run in it (suspended, switched off, absent, its plan
+    /// empty); none when `task.node_timing` was off at the start of that run.
     pub last_run_ns: Option<u64>,
     /// The cost learnt per row, in nanoseconds; 0: not learnt.
     pub cost_per_row_ns: f64,
@@ -2054,6 +2054,17 @@ pub struct NodeEntry {
     pub longest_ns: u64,
     /// Whether it is suspended after a panic.
     pub suspended: bool,
+    /// Whether it is switched off: it plans nothing until it is switched on.
+    pub switched_off: bool,
+    /// The steps it ran in, over the runs of the graph ended since it was compiled.
+    pub runs: u64,
+    /// The steps of those runs it did not run in (held, its module absent, its plan nothing,
+    /// its bound thread gone, its task refused or its input taken before it ran, its run
+    /// failed or ended before it).
+    pub skips: u64,
+    /// Its time summed over the runs ended it ran in timed, in nanoseconds; none until the
+    /// first of them.
+    pub total_ns: Option<u64>,
 }
 
 /// What `task.graph.get` answers.
@@ -2111,6 +2122,10 @@ impl NodeEntry {
             overruns: node.overruns,
             longest_ns: node.longest_ns,
             suspended: node.suspended,
+            switched_off: node.switched_off,
+            runs: node.runs,
+            skips: node.skips,
+            total_ns: node.total_ns,
         }
     }
 }

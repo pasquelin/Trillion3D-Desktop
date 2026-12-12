@@ -9,7 +9,6 @@
 use super::number::in_a_number;
 use super::{Intent, Key, Mods, Rect, clipboard};
 use crate::canvas::{Canvas, Pixel};
-use crate::numbers::HALVES_USIZE;
 use crate::text::{Style, Text};
 
 /// A line of text being edited.
@@ -401,7 +400,7 @@ fn floor_boundary(text: &str, at: usize) -> usize {
 fn first_fitting(line: &str, (from, to): (usize, usize), fits: impl Fn(usize) -> bool) -> usize {
     let (mut low, mut high) = (from, to);
     while low < high {
-        let middle = floor_boundary(line, low + (high - low) / HALVES_USIZE);
+        let middle = floor_boundary(line, low.midpoint(high));
         if fits(middle) {
             high = middle;
         } else {

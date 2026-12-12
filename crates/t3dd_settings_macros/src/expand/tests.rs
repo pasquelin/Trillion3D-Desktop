@@ -84,7 +84,8 @@ fn accepted_declaration_writes_its_parts() -> Result<(), String> {
         "path : & [0u32]",
         "machine : :: t3dd_settings :: MachineRule :: None",
         "origin : :: t3dd_settings :: DefaultOrigin :: Reasoning (\"a visual choice, not a capacity\")",
-        "sources : :: t3dd_settings :: SourceSet :: of (& [:: t3dd_settings :: Source :: Project , \
+        "sources : :: t3dd_settings :: SourceSet :: of (& [:: t3dd_settings :: Source :: \
+         AllProjects , :: t3dd_settings :: Source :: Project , \
          :: t3dd_settings :: Source :: Platform , :: t3dd_settings :: Source :: Scene , \
          :: t3dd_settings :: Source :: User , :: t3dd_settings :: Source :: Session])",
         "writer : :: t3dd_settings :: Writer :: Player",
@@ -659,6 +660,119 @@ fn editor_settings_refuse_project_source() -> Result<(), String> {
     .map(drop)
 }
 
+/// The file for all the projects written on a setting of the simulation, of the registry or of
+/// the tooling: refused, each with its reason (`docs/design/reglages.md`, amendment 26,
+/// point 7). Elsewhere, written by hand: accepted.
+#[test]
+fn all_projects_refused_on_simulation_registry_and_tooling() -> Result<(), String> {
+    let simulation = refused(&in_domain(
+        "world",
+        quote::quote! {
+            default = false, machine = none, origin = "reasoning: off by default",
+            scope = track, sources = "all_projects, session", writer = author, simulation
+        },
+    ))?;
+    holds(
+        &simulation,
+        "the setting `world.enabled` takes the source `all_projects`: a simulation setting \
+         never comes from the all-projects file: two people in one game would see two worlds",
+    )?;
+    let registry = refused(&in_domain(
+        "setting",
+        quote::quote! {
+            default = false, machine = none, origin = "reasoning: off by default",
+            sources = "all_projects, project", writer = author
+        },
+    ))?;
+    holds(
+        &registry,
+        "the setting `setting.enabled` takes the source `all_projects`: a setting of the \
+         registry itself never comes from the all-projects file: it says how the files are read",
+    )?;
+    let tooling = refused(&in_domain(
+        "dev",
+        quote::quote! {
+            default = false, machine = none, origin = "reasoning: off by default",
+            sources = "all_projects, project", writer = author
+        },
+    ))?;
+    holds(
+        &tooling,
+        "the setting `dev.enabled` takes the source `all_projects`: a setting of the tooling \
+         never comes from the all-projects file: the hosts of the tooling never read it",
+    )?;
+    // The file for all the projects alone: a shipped game, the CI and a server would never read
+    // a value of it.
+    let alone = refused(&in_domain(
+        "world",
+        quote::quote! {
+            default = false, machine = none, origin = "reasoning: off by default",
+            sources = "all_projects", writer = author
+        },
+    ))?;
+    holds(
+        &alone,
+        "the setting `world.enabled` takes the source `all_projects` alone",
+    )?;
+    written(&in_domain(
+        "world",
+        quote::quote! {
+            default = false, machine = none, origin = "reasoning: off by default",
+            sources = "all_projects, session", writer = author
+        },
+    ))
+    .map(drop)
+}
+
+/// The rule of the derivation, by the whole name: the file for all the projects is added to a
+/// setting that admits `project`, and to the preferences of the editor (`editor.*`,
+/// `controls.look.*`) without it; never to a setting of the simulation, of the registry or of
+/// the tooling, nor to one that admits neither (`docs/design/reglages.md`, amendment 26,
+/// point 7).
+#[test]
+fn the_rule_adds_all_projects_by_the_whole_name() -> Result<(), String> {
+    const ADDED: &str = ":: t3dd_settings :: Source :: AllProjects";
+    let declared = |domain: &str, setting: proc_macro2::TokenStream| {
+        written(&in_domain(domain, setting)).map(|code| count(&code, ADDED))
+    };
+    let plain = quote::quote! {
+        default = false, machine = none, origin = "reasoning: off by default",
+        sources = "project, session", writer = author
+    };
+    let user_only = quote::quote! {
+        default = false, machine = none, origin = "reasoning: off by default",
+        sources = "user, session", writer = player
+    };
+    assert_eq!(declared("world", plain.clone())?, 1, "admits project");
+    assert_eq!(declared("editor", user_only.clone())?, 1, "editor.*");
+    for looks in [
+        "controls.look",
+        "controls.look_light",
+        "controls.look_compact",
+    ] {
+        assert_eq!(declared(looks, user_only.clone())?, 1, "{looks}.*");
+    }
+    assert_eq!(declared("world", user_only.clone())?, 0, "neither");
+    assert_eq!(
+        declared("controls", user_only)?,
+        0,
+        "controls.* outside look"
+    );
+    assert_eq!(declared("setting", plain.clone())?, 0, "setting.*");
+    assert_eq!(declared("dev", plain)?, 0, "dev.*");
+    let simulation = quote::quote! {
+        default = false, machine = none, origin = "reasoning: off by default",
+        scope = track, sources = "project, session", writer = author, simulation
+    };
+    assert_eq!(declared("world", simulation)?, 0, "simulation");
+    let built = quote::quote! {
+        default = false, machine = none, origin = "reasoning: a build", writer = author,
+        takes_effect = build(reason = "compiled in")
+    };
+    assert_eq!(declared("world", built)?, 0, "fixed by the build");
+    Ok(())
+}
+
 #[test]
 fn development_settings_absent_from_production() -> Result<(), String> {
     // The macro's part: the mark reaches the declaration, which the registry reads to leave
@@ -1087,7 +1201,14 @@ fn set_shapes_refused() -> Result<(), String> {
                 #[settings(domain = "kit", group = none, owner = "me")]
                 struct KitSettings {}
             },
-            "a set takes `domain`, `group` and `check`",
+            "a set takes `domain`, `group`, `check` and `outweighs`",
+        ),
+        (
+            parse_quote! {
+                #[settings(domain = "kit", group = none, outweighs = kit_floor, outweighs = kit_floor)]
+                struct KitSettings {}
+            },
+            "this key is given twice",
         ),
         (
             parse_quote! {
@@ -1171,6 +1292,7 @@ fn a_set_checks_its_combinations_and_selects() -> Result<(), String> {
     let code = written(&input)?;
     for part in [
         "check : :: core :: option :: Option :: Some (levels_valid as :: t3dd_settings :: SetCheck)",
+        "outweighs : :: core :: option :: Option :: None",
         "group : :: t3dd_settings :: GroupName :: Named (\"render_level\")",
         "selects : :: core :: option :: Option :: Some (:: t3dd_settings :: Selects :: Group \
          (\"render_level\"))",
@@ -1181,6 +1303,26 @@ fn a_set_checks_its_combinations_and_selects() -> Result<(), String> {
         holds(&code, part)?;
     }
     Ok(())
+}
+
+/// A set that says which of its settings outweighs another gives the rule to its declaration
+/// (`docs/design/reglages.md`, amendment 45).
+#[test]
+fn a_set_gives_its_rule_of_outweighing() -> Result<(), String> {
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none, outweighs = kit_floor)]
+        struct KitSettings {
+            /// The value asked.
+            #[setting(default = 4, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            wanted: u32,
+        }
+    };
+    holds(
+        &written(&input)?,
+        "outweighs : :: core :: option :: Option :: Some (kit_floor as :: t3dd_settings :: \
+         SetOutweighs)",
+    )
 }
 
 #[test]
@@ -1195,8 +1337,11 @@ fn choice_values_are_ranks_of_variants() -> Result<(), String> {
     for part in [
         "impl :: t3dd_settings :: SettingType for Policy",
         "Self :: Clamp => 0u16 , Self :: Refuse => 1u16 , Self :: HdrPq => 2u16 ,",
-        "0u16 => :: core :: result :: Result :: Ok (Self :: Clamp)",
-        "2u16 => :: core :: result :: Result :: Ok (Self :: HdrPq)",
+        "pub const fn from_rank (rank : usize) -> :: core :: option :: Option < Self >",
+        "0 => :: core :: option :: Option :: Some (Self :: Clamp) , 1 => :: core :: option :: \
+         Option :: Some (Self :: Refuse) , 2 => :: core :: option :: Option :: Some (Self :: \
+         HdrPq) , _ => :: core :: option :: Option :: None",
+        "Self :: from_rank (usize :: from (* rank)) . ok_or (:: t3dd_settings :: KindMismatch)",
         "_ => :: core :: result :: Result :: Err (:: t3dd_settings :: KindMismatch)",
     ] {
         holds(&code, part)?;

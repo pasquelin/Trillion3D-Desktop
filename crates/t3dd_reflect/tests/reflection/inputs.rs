@@ -154,12 +154,7 @@ fn walk_value(
 
 /// Pushes one event; a refusal goes to `errors`, and the reading goes on.
 fn feed(reader: &mut ReflectReader<'_>, event: E<'_>, span: TextSpan, errors: &mut Vec<ReadError>) {
-    if let Err(error) = reader.push(event, span) {
-        errors.push(error);
-        while let Some(further) = reader.next_error() {
-            errors.push(further);
-        }
-    }
+    reader.push_keeping_errors(event, span, &mut |error| errors.push(error));
 }
 
 /// Reads a TOML document through the tree of `toml_edit`, positions kept.

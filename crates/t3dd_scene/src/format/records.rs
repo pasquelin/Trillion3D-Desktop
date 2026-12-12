@@ -954,12 +954,7 @@ fn push_event(
     event: ValueEvent<'_>,
     span: TextSpan,
 ) {
-    if let Err(error) = reader.push(event, span) {
-        errors.push(error);
-        while let Some(more) = reader.next_error() {
-            errors.push(more);
-        }
-    }
+    reader.push_keeping_errors(event, span, &mut |error| errors.push(error));
 }
 
 /// The text of `text` from `start` to `end`, the blanks and line breaks at its end removed.

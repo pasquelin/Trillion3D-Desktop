@@ -41,29 +41,10 @@ pub enum GrantedScope {
 }
 
 impl GrantedScope {
-    /// The scope of the class `effect`.
-    pub const fn of(effect: Effect) -> Self {
-        match effect {
-            Effect::Observe => Self::Observe,
-            Effect::Control => Self::Control,
-            Effect::Edit => Self::Edit,
-            Effect::Persist => Self::Persist,
-            Effect::Destroy => Self::Destroy,
-            Effect::External => Self::External,
-        }
-    }
-
-    /// The class of effect of the scope; `None` for `admin`.
+    /// The class of effect of the scope, by its rank, [`Effect::ALL`] being the one list of the
+    /// classes (checked at compile time below); `None` for `admin`.
     pub const fn effect(self) -> Option<Effect> {
-        match self {
-            Self::Observe => Some(Effect::Observe),
-            Self::Control => Some(Effect::Control),
-            Self::Edit => Some(Effect::Edit),
-            Self::Persist => Some(Effect::Persist),
-            Self::Destroy => Some(Effect::Destroy),
-            Self::External => Some(Effect::External),
-            Self::Admin => None,
-        }
+        Effect::of_rank(self as usize)
     }
 }
 
@@ -86,30 +67,37 @@ pub enum ConfirmedClass {
 }
 
 impl ConfirmedClass {
-    /// The class `effect`.
-    pub const fn of(effect: Effect) -> Self {
-        match effect {
-            Effect::Observe => Self::Observe,
-            Effect::Control => Self::Control,
-            Effect::Edit => Self::Edit,
-            Effect::Persist => Self::Persist,
-            Effect::Destroy => Self::Destroy,
-            Effect::External => Self::External,
-        }
-    }
-
-    /// The class of effect.
+    /// The class of effect: the class of its rank, [`Effect::ALL`] being the one list of the
+    /// classes (checked at compile time below).
     pub const fn effect(self) -> Effect {
-        match self {
-            Self::Observe => Effect::Observe,
-            Self::Control => Effect::Control,
-            Self::Edit => Effect::Edit,
-            Self::Persist => Effect::Persist,
-            Self::Destroy => Effect::Destroy,
-            Self::External => Effect::External,
-        }
+        let Some(effect) = Effect::of_rank(self as usize) else {
+            panic!("each confirmed class is a class of effect, checked below")
+        };
+        effect
     }
 }
+
+// The choices of the two lists are the classes of effect, rank by rank, then `admin`: the class
+// of a choice is read by its rank in `Effect::ALL`, the one list of them.
+const _: () = assert!(
+    Effect::choices_are(GrantedScope::TYPE_DESC.variants, &["admin"])
+        && Effect::choices_are(ConfirmedClass::TYPE_DESC.variants, &[])
+);
+
+// A choice is read by its rank (`from_rank`, the order its variants are written) and gives its
+// class by its discriminant (`effect`): the two are the same for every variant.
+const _: () = {
+    let mut rank = 0;
+    while let Some(scope) = GrantedScope::from_rank(rank) {
+        assert!(scope as usize == rank);
+        rank += 1;
+    }
+    let mut rank = 0;
+    while let Some(class) = ConfirmedClass::from_rank(rank) {
+        assert!(class as usize == rank);
+        rank += 1;
+    }
+};
 
 /// Which tools `tools/list` gives (`mcp.exposure`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SettingChoice, Reflect)]
@@ -227,12 +215,13 @@ impl std::fmt::Display for OutOfBounds {
 impl std::error::Error for OutOfBounds {}
 
 /// Fixed (structure): the threads of blocking the executor that serves MCP on `rmcp` holds
-/// besides one per call served at once, one for each of the four tasks of the server that
+/// besides one per call served at once, one for each of the five tasks of the server that
 /// block: the reading of the standard input, the writing on the standard output, the reading of
 /// the catalogue with the `job.cancel` and the calls whose wait is set to zero (amendment 30,
-/// point 10), and the read that watches the topics of the open subscriptions (amendment 32
-/// point 18).
-const FIXED_BLOCKING_THREADS: usize = 4;
+/// point 10), the read that watches the topics of the open subscriptions (amendment 32
+/// point 18), and the giving back of the subscriptions of the engine the clients let go, which
+/// may run beside a `job.cancel` (amendment 81 point 10).
+const FIXED_BLOCKING_THREADS: usize = 5;
 
 /// Fixed (structure): the threads of the group of calls of the plan B besides one per call
 /// served at once: one, for what holds no place (a call whose waits were made waits of 0, a
@@ -242,6 +231,11 @@ const PLACELESS_THREADS: usize = 1;
 /// Fixed (structure): the threads that watch the events of the subscriptions of a connection:
 /// one, which makes their one read at a time (amendment 32 point 18, amendment 37 point 4 (b)).
 const WATCH_THREADS: usize = 1;
+
+/// Fixed (structure): the threads that give back the subscriptions of the engine of a
+/// connection of the plan B: one, of its own, so that a giving back never waits behind a call
+/// that waits (amendment 81).
+const GIVE_THREADS: usize = 1;
 
 /// The count of `variants`, in 32 bits, counted one by one so that no conversion cuts it: a list
 /// past what 32 bits count stops the build.
@@ -595,10 +589,14 @@ impl McpSettings {
         let scopes = each_once(
             granted
                 .iter()
-                .map(|effect| GrantedScope::of(*effect))
+                .filter_map(|effect| GrantedScope::from_rank(*effect as usize))
                 .chain(admin.then_some(GrantedScope::Admin)),
         );
-        let classes = each_once(confirmed.iter().map(|effect| ConfirmedClass::of(*effect)));
+        let classes = each_once(
+            confirmed
+                .iter()
+                .filter_map(|effect| ConfirmedClass::from_rank(*effect as usize)),
+        );
         self.grants = SettingList::of(&scopes);
         self.confirm_classes = SettingList::of(&classes);
         self
@@ -662,8 +660,9 @@ impl McpSettings {
     /// 10): one per call served at once (`mcp.concurrent_calls`), one for the reading of the
     /// standard input, one for its writing on the standard output, one for the reading of the
     /// catalogue and the `job.cancel`, one for the read that watches the events of the
-    /// subscriptions. The tool builds its executor `current_thread` with this many
-    /// (`max_blocking_threads`), as the tests do.
+    /// subscriptions, one for the giving back of the subscriptions of the engine (beside a
+    /// `job.cancel`, amendment 81 point 10). The tool builds its executor `current_thread` with
+    /// this many (`max_blocking_threads`), as the tests do.
     pub fn blocking_threads(&self) -> usize {
         usize::try_from(self.concurrent_calls)
             .unwrap_or(usize::MAX)
@@ -683,9 +682,13 @@ impl McpSettings {
     /// The threads that call the host at once: those of the group of calls of the plan B
     /// (`McpSettings::group_threads`), and the one that watches the events of the
     /// subscriptions (amendment 32 point 18), which may wait in the host as long as
-    /// `mcp.event_watch_ms`. Named once: the places of the table of the answers of `GateHost`.
+    /// `mcp.event_watch_ms`, and the one that gives back the subscriptions of the engine the
+    /// clients let go (amendment 81 point 10). Named once: the places of the table of the
+    /// answers of `GateHost`.
     pub fn call_threads(&self) -> usize {
-        self.group_threads().saturating_add(WATCH_THREADS)
+        self.group_threads()
+            .saturating_add(WATCH_THREADS)
+            .saturating_add(GIVE_THREADS)
     }
 
     /// `mcp.max_message_bytes`, refused out of the bounds of its declaration.
@@ -990,13 +993,17 @@ mod tests {
             _ => None,
         };
         for effect in Effect::ALL {
-            let scope = GrantedScope::of(effect);
+            let Some(scope) = GrantedScope::from_rank(effect as usize) else {
+                panic!("no scope of {effect:?}");
+            };
             assert_eq!(scope.effect(), Some(effect));
             assert_eq!(
                 choice_name(scope.to_value(), GrantedScope::TYPE_DESC.variants),
                 Some(effect.as_str())
             );
-            let class = ConfirmedClass::of(effect);
+            let Some(class) = ConfirmedClass::from_rank(effect as usize) else {
+                panic!("no class of {effect:?}");
+            };
             assert_eq!(class.effect(), effect);
             assert_eq!(
                 choice_name(class.to_value(), ConfirmedClass::TYPE_DESC.variants),
@@ -1011,12 +1018,6 @@ mod tests {
             ),
             Some("admin")
         );
-        // Every choice is a class of effect, `admin` the one more.
-        assert_eq!(
-            GrantedScope::TYPE_DESC.variants.len(),
-            Effect::ALL.len() + 1
-        );
-        assert_eq!(ConfirmedClass::TYPE_DESC.variants.len(), Effect::ALL.len());
     }
 
     #[test]
@@ -1135,7 +1136,7 @@ mod tests {
                 refusal.code(),
                 Some(t3dd_settings::codes::INVALID_COMBINATION)
             );
-            let [(path, error)] = refused.as_slice() else {
+            let [(path, _, error)] = refused.as_slice() else {
                 panic!("{name}: the line written alone is refused: {refused:?}");
             };
             assert!(path.is_empty(), "{name}: a line of no file: {path}");

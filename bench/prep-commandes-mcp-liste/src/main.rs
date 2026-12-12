@@ -7,7 +7,7 @@
 //! From the root of the repository:
 //!
 //! ```text
-//! cargo run --manifest-path bench/prep-commandes-mcp-liste/Cargo.toml --target-dir target/bench/prep-commandes-mcp-liste -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/prep-commandes-mcp-liste/Cargo.toml --target-dir target/bench/prep-commandes-mcp-liste -- [--trial] [--output <file>]
 //! ```
 //!
 //! The machine side is `bench-runner`'s. This command builds the measured program twice (timed;
@@ -220,7 +220,7 @@ impl Bench for PrepCommandesMcpListe {
     }
 
     fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/prep-commandes-mcp-liste/Cargo.toml --target-dir target/bench/prep-commandes-mcp-liste --"
+        "cargo run --locked --manifest-path bench/prep-commandes-mcp-liste/Cargo.toml --target-dir target/bench/prep-commandes-mcp-liste --"
     }
 
     fn manifest_dir(&self) -> &'static str {

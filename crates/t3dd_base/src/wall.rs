@@ -708,23 +708,23 @@ mod tests {
     #[test]
     fn wall_lists_are_whole() -> Outcome {
         check_keyword_list(
+            TimeScale::Utc,
             &TimeScale::ALL,
-            2,
             |scale| match scale {
-                TimeScale::Utc => 0,
-                TimeScale::Tai => 1,
+                TimeScale::Utc => Some(TimeScale::Tai),
+                TimeScale::Tai => None,
             },
             TimeScale::as_str,
             TimeScale::parse("gps"),
         )?;
         check_keyword_list(
+            WallSource::System,
             &WallSource::ALL,
-            4,
             |source| match source {
-                WallSource::System => 0,
-                WallSource::Ptp => 1,
-                WallSource::Timecode => 2,
-                WallSource::Given => 3,
+                WallSource::System => Some(WallSource::Ptp),
+                WallSource::Ptp => Some(WallSource::Timecode),
+                WallSource::Timecode => Some(WallSource::Given),
+                WallSource::Given => None,
             },
             WallSource::as_str,
             WallSource::parse("ntp"),

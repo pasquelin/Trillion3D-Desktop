@@ -1058,11 +1058,11 @@ fn description_of(described: Described) -> DescriptionResult {
     }
     match described {
         Described::Buffer(usage) => DescriptionResult {
-            usage: owned(usage.names()),
+            usage: owned(usage.words()),
             ..DescriptionResult::default()
         },
         Described::Texture(shape) => DescriptionResult {
-            usage: owned(shape.usage.names()),
+            usage: owned(shape.usage.words()),
             format: Some(shape.format.as_str().to_owned()),
             width: Some(shape.width),
             height: Some(shape.height),
@@ -1103,8 +1103,10 @@ impl MemoryGroup {
     }
 }
 
-// The commands that read or act on the device of the module. They refuse while the module is
-// off (`when_module_off = refuse`, the default), and need a device (`requires(gpu)`).
+// The commands that read or act on the device of the module. They are refused while the module
+// is off, and answer the block themselves while it waits blocked (`when_module_off =
+// answers_blocked`): where the verdict of each adapter is read. They need a device
+// (`requires(gpu)`).
 #[t3dd_command::command_set(module = "gpu")]
 mod set {
     use t3dd_command::{
@@ -1131,6 +1133,7 @@ mod set {
     /// memory, by account or by heap. Read at the call, off the frame.
     #[command(
         name = "gpu.memory.status",
+        when_module_off = answers_blocked,
         effect = observe,
         scope = global,
         idempotent,
@@ -1152,6 +1155,7 @@ mod set {
     /// GPU reached on it, and the highest value submitted on its native queue.
     #[command(
         name = "gpu.queue.list",
+        when_module_off = answers_blocked,
         effect = observe,
         scope = global,
         idempotent,
@@ -1175,6 +1179,7 @@ mod set {
     /// between two pages, may be missing or appear; no entry is said twice in a page.
     #[command(
         name = "gpu.resource.list",
+        when_module_off = answers_blocked,
         effect = observe,
         scope = global,
         idempotent,
@@ -1200,6 +1205,7 @@ mod set {
     /// samples and the uses of a texture.
     #[command(
         name = "gpu.resource.get",
+        when_module_off = answers_blocked,
         effect = observe,
         scope = global,
         idempotent,
@@ -1298,6 +1304,7 @@ mod set {
     /// changing nothing; a refusal is known only at the call.
     #[command(
         name = "gpu.memory.trim",
+        when_module_off = answers_blocked,
         effect = control,
         scope = global,
         requires(gpu),

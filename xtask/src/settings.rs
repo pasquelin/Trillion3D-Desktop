@@ -415,6 +415,51 @@ pub fn machine_value(
     Ok(value)
 }
 
+/// The settings `settings` of the machine side as their variables would hold them, by the
+/// variable of each, from the settings resolved in `resolved` ([`machine_value`]).
+pub fn machine_values<'s>(
+    resolved: &Resolved,
+    settings: impl IntoIterator<Item = &'s bench_runner::SettingName>,
+) -> crate::error::Result<Vec<(&'static str, String)>> {
+    let bench: BenchSettings = resolved.set();
+    settings
+        .into_iter()
+        .map(|setting| {
+            machine_value(resolved, &bench, setting).map(|value| (setting.variable, value))
+        })
+        .collect()
+}
+
+/// Refuses (2) a variable of the machine side among `settings` set in the environment
+/// (`is_set` says whether one is): the command `command` gives the settings of the machine from
+/// its arguments and the project file, and the variable would be taken for one, or have no
+/// effect, said by no one. The message names the argument that replaces each.
+pub fn refuse_machine_variables<'s>(
+    settings: impl IntoIterator<Item = &'s bench_runner::SettingName>,
+    command: &str,
+    is_set: &dyn Fn(&str) -> bool,
+) -> crate::error::Result<()> {
+    let set: Vec<String> = settings
+        .into_iter()
+        .filter(|setting| is_set(setting.variable))
+        .map(|setting| format!("{} (give the argument {})", setting.variable, setting.key))
+        .collect();
+    if set.is_empty() {
+        return Ok(());
+    }
+    Err(crate::error::Error::Usage(format!(
+        "{command} reads the settings of the machine from its arguments and the project file, \
+         not from the environment; unset {}",
+        set.join(", ")
+    )))
+}
+
+/// Whether the variable `name` is set in the environment of the process: what a command and its
+/// dry run refuse alike ([`refuse_machine_variables`]).
+pub fn set_in_environment(name: &str) -> bool {
+    std::env::var_os(name).is_some()
+}
+
 /// The names the machine side of the benches writes as the default of `setting`.
 fn machine_names(setting: &bench_runner::SettingName) -> SettingList<String> {
     SettingList::of(&listed_names(machine_text(setting)))
@@ -460,14 +505,13 @@ pub struct BenchSettings {
     pub poll_seconds: u32,
 
     /// The pause for the chip to cool after the builds of a bench, before the wait. A bench
-    /// run by hand reads only its variable of the machine side, `T3DD_BENCH_COOLDOWN_SECONDS`:
-    /// no command of the tool runs a bench with the settings resolved yet, so the value the
-    /// project file gives here does not reach it. Never read by a series, which builds nothing
-    /// before its wait.
+    /// run by `dev.bench.run` is given it by its variable of the machine side,
+    /// `T3DD_BENCH_COOLDOWN_SECONDS`; a bench run by hand reads only that variable. Never read
+    /// by a series, which builds nothing before its wait.
     #[reflect(range(0..=u32::MAX), unit = "s")]
     #[setting(default = COOLDOWN_DEFAULT, machine = none,
               origin = "reasoning: the pause of the benches of bench-runner (bench/shared/README.md, « Réglages »)",
-              sources = "project", writer = author)]
+              sources = "project, session", writer = author)]
     pub cooldown_seconds: u32,
 
     /// Whether a compiler running is allowed beside a measure; the result says so (DEC-103).
@@ -526,28 +570,69 @@ pub struct BenchSettings {
     /// run: read by `prep-ecs`, by the measured programs of `prep-memoire`, `prep-pistes` and
     /// `prep-temps-rationnel`, by the probe of the benches of the commands, and as the default of
     /// their own count by `prep-frame-attente` and `prep-reglages-lecture`; the probe of
-    /// `prep-ordonnanceur` keeps its own count. A bench run by hand reads only its variable of the
-    /// machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`: no command of the tool runs a bench with the
-    /// settings resolved yet, so the value the project file gives here does not reach it. Never
-    /// read by a series, which reads no step.
+    /// `prep-ordonnanceur` keeps its own count. A bench run by `dev.bench.run` is given it by its
+    /// variable of the machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`; a bench run by hand reads
+    /// only that variable. Never read by a series, which reads no step.
     #[reflect(range(CLOCK_STEP_CHANGES_LEAST..=CLOCK_STEP_CHANGES_MOST), unit = "count(changes)")]
     #[setting(default = CLOCK_STEP_CHANGES_DEFAULT, machine = none,
               origin = "reasoning: enough changes to see both readings of a step that is not a whole number of nanoseconds many times over, read once, out of what is measured (bench/shared/src/clock.rs)",
-              sources = "project", writer = author)]
+              sources = "project, session", writer = author)]
     pub clock_step_changes: u32,
 
     /// The factor of the noise rule of every verdict a bench gives, in thousandths of the
     /// larger interquartile range of the two values: a gap is read only past it. Read once by
-    /// each process of a bench, and written in the rule of each result. A bench run by hand
-    /// reads only its variable of the machine side, `T3DD_BENCH_NOISE_IQR_PERMILLE`: no command
-    /// of the tool runs a bench with the settings resolved yet, so the value the project file
-    /// gives here does not reach it. Never read by a series, which gives no verdict of the rule.
+    /// each process of a bench, and written in the rule of each result. A bench run by
+    /// `dev.bench.run` is given it by its variable of the machine side,
+    /// `T3DD_BENCH_NOISE_IQR_PERMILLE`; a bench run by hand reads only that variable. Never read
+    /// by a series, which gives no verdict of the rule.
     #[reflect(range(NOISE_IQR_LEAST..=NOISE_IQR_MOST), unit = "count(thousandths)")]
     #[setting(default = NOISE_IQR_DEFAULT, machine = none,
               origin = "reasoning: the common rule of the reports, two interquartile ranges, so that every report reads verdicts of one rule (DEC-103)",
-              sources = "project", writer = author)]
+              sources = "project, session", writer = author)]
     pub noise_iqr_permille: u32,
+
+    /// How long `dev.bench.run` still reads the error stream of a bench once everything the
+    /// bench wrote before its end was read, whatever this grace: what a program the bench left
+    /// running writes then, until it lets the stream go; such a program never holds the run
+    /// longer. 0: the run answers as soon as what the bench wrote is read. Read by the tool
+    /// alone, never by a bench nor a series.
+    #[reflect(range(0..=u32::MAX), unit = "ms")]
+    #[setting(default = 1_000, machine = none,
+              origin = "reasoning: what a bench writes before its end is always read, up to the mark the tool writes once it saw it ended; what comes later is a program it left running, which a second is enough to hear out and which the run does not wait for longer",
+              sources = "project", writer = author)]
+    pub read_after_end_ms: u32,
+
+    /// How often `dev.bench.run` looks whether the bench ended while its error stream says
+    /// nothing: how late the end of a bench whose stream a program it left running still holds
+    /// is seen, before the grace of `dev.bench.read_after_end_ms`. Never 0, which would look
+    /// without a pause. Read by the tool alone, never by a bench nor a series.
+    #[reflect(range(END_LOOK_LEAST..=u32::MAX), unit = "ms")]
+    #[setting(default = 100, machine = none,
+              origin = "reasoning: a look is one call to the system, nothing beside a bench that runs for minutes, and a tenth of a second is soon enough for a person waiting for the answer",
+              sources = "project", writer = author)]
+    pub end_look_ms: u32,
+
+    /// The longest `dev.bench.run` waits, once the bench was seen ended, for the mark it then
+    /// writes on the error stream of the bench, behind everything the bench wrote: only the
+    /// bound of a defect, a system that did not keep the mark whole among the writes of a
+    /// program the bench left running. Past it, the run goes on to the grace of
+    /// `dev.bench.read_after_end_ms` and warns that the last lines of the bench may be missing.
+    /// Never 0, which would give up the mark before the thread that reads the stream can read
+    /// it. Read by the tool alone, never by a bench nor a series.
+    #[reflect(range(END_MARK_WAIT_LEAST..=u32::MAX), unit = "ms")]
+    #[setting(default = 60_000, machine = none,
+              origin = "reasoning: the mark comes as soon as the thread that reads the stream reads what is before it, a fraction of a second even on a loaded machine; a minute is only reached by a mark a system cut, and a run that waits a minute for it is still short beside a bench",
+              sources = "project", writer = author)]
+    pub end_mark_wait_ms: u32,
 }
+
+/// Setting bound (dev.bench.end_look_ms): the least step between two looks at a bench, a
+/// millisecond: a step of nothing would look without a pause.
+pub const END_LOOK_LEAST: u32 = 1;
+
+/// Setting bound (dev.bench.end_mark_wait_ms): the least wait for the mark of the end of a
+/// bench, a millisecond: a wait of nothing would give the mark up before it is read.
+pub const END_MARK_WAIT_LEAST: u32 = 1;
 
 /// The settings of `dev.conformity.check`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -665,6 +750,80 @@ impl Session {
     }
 }
 
+/// The values a call gives the settings of the machine side, `dev.bench.*`, each argument
+/// named by the key of its setting (`bench_runner::SETTINGS`); `None` where the call gives none.
+/// The one reading of these arguments, for a series and for a bench run alike.
+#[derive(Debug, Default)]
+pub struct MachineGiven<'a> {
+    /// `dev.bench.load_limit_percent`, as a text: a whole number, or `auto` for its rule.
+    pub load_limit_percent: Option<&'a str>,
+    /// `dev.bench.wait_limit_seconds`.
+    pub wait_limit_seconds: Option<u32>,
+    /// `dev.bench.poll_seconds`.
+    pub poll_seconds: Option<u32>,
+    /// `dev.bench.cooldown_seconds`.
+    pub cooldown_seconds: Option<u32>,
+    /// `dev.bench.allow_compilers`.
+    pub allow_compilers: Option<bool>,
+    /// `dev.bench.compilers`.
+    pub compilers: Option<&'a [String]>,
+    /// `dev.bench.tools`.
+    pub tools: Option<&'a [String]>,
+    /// `dev.bench.listed_processes`.
+    pub listed_processes: Option<u32>,
+    /// `dev.bench.thermal_pressure_limit`.
+    pub thermal_pressure_limit: Option<u32>,
+    /// `dev.bench.same_level_percent`.
+    pub same_level_percent: Option<u32>,
+    /// `dev.bench.clock_step_changes`.
+    pub clock_step_changes: Option<u32>,
+    /// `dev.bench.noise_iqr_permille`.
+    pub noise_iqr_permille: Option<u32>,
+}
+
+impl MachineGiven<'_> {
+    /// Gives `session` the values of these arguments; refused (2) a load limit that is neither
+    /// `auto` nor a whole number.
+    pub fn give(&self, session: &mut Session) -> crate::error::Result<()> {
+        match self.load_limit_percent {
+            None => {}
+            Some(bench_runner::DERIVED) => session.rule(BenchSettings::LOAD_LIMIT_PERCENT),
+            Some(text) => session.give(
+                BenchSettings::LOAD_LIMIT_PERCENT,
+                Some(text.parse::<u32>().map_err(|_| {
+                    crate::error::Error::Usage(format!(
+                        "`{}` is `{}` or a whole number of percent that holds in 32 bits: `{text}` \
+                         is not (the setting {} then holds a number to its bounds)",
+                        bench_runner::LOAD_LIMIT.key,
+                        bench_runner::DERIVED,
+                        BenchSettings::LOAD_LIMIT_PERCENT
+                            .decl()
+                            .map_or(bench_runner::LOAD_LIMIT.key, |decl| decl.name)
+                    ))
+                })?),
+            ),
+        }
+        session.give(BenchSettings::WAIT_LIMIT_SECONDS, self.wait_limit_seconds);
+        session.give(BenchSettings::POLL_SECONDS, self.poll_seconds);
+        session.give(BenchSettings::COOLDOWN_SECONDS, self.cooldown_seconds);
+        session.give(BenchSettings::ALLOW_COMPILERS, self.allow_compilers);
+        session.give(
+            BenchSettings::COMPILERS,
+            self.compilers.map(SettingList::of),
+        );
+        session.give(BenchSettings::TOOLS, self.tools.map(SettingList::of));
+        session.give(BenchSettings::LISTED_PROCESSES, self.listed_processes);
+        session.give(
+            BenchSettings::THERMAL_PRESSURE_LIMIT,
+            self.thermal_pressure_limit,
+        );
+        session.give(BenchSettings::SAME_LEVEL_PERCENT, self.same_level_percent);
+        session.give(BenchSettings::CLOCK_STEP_CHANGES, self.clock_step_changes);
+        session.give(BenchSettings::NOISE_IQR_PERMILLE, self.noise_iqr_permille);
+        Ok(())
+    }
+}
+
 /// The settings of the tooling, resolved for one call.
 pub struct Resolved {
     registry: SettingsRegistry,
@@ -744,7 +903,7 @@ pub fn resolve(root: &Path, session: &Session) -> Result<Resolved, CommandError>
             Vec::new(),
         )
     })?;
-    if let Some((path, error)) = report.file_errors.first() {
+    if let Some((path, _, error)) = report.file_errors.first() {
         return Err(project_error(format!(
             "{path}, line {}: {} ({})",
             error.at.line, error.message, error.code

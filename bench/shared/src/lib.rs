@@ -125,10 +125,11 @@ use serde_json::{Map, Value, json};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
@@ -320,11 +321,12 @@ pub fn machine_lock() -> PathBuf {
 pub const RESULT_FORMAT: &str = "t3dd.bench-run.v1";
 
 /// The results of the benches, relative to the root of the repository.
-const RESULTS: &str = "bench/resultats";
-/// Their raw outputs, under [`RESULTS`], ignored by git.
-const RAW: &str = "brut";
+pub const RESULTS: &str = "bench/resultats";
+/// Their raw outputs, under [`RESULTS`], ignored by git: the raw folder of a run is
+/// `<RESULTS>/<RAW>/<name of the bench>/<date of the run>`.
+pub const RAW: &str = "brut";
 /// The result of a trial given no `--output`, in the raw folder of its run.
-const TRIAL_OUTPUT: &str = "trial.json";
+pub const TRIAL_OUTPUT: &str = "trial.json";
 /// Where a result set aside goes, in the raw folder of its run.
 const FAILED_OUTPUT: &str = "failed.json";
 /// Where a result that could not be written is kept, in the raw folder of its run.
@@ -591,15 +593,69 @@ pub const ALLOWED: &str = "1";
 /// The value of [`ALLOW_COMPILERS`] that does not allow them, its default.
 pub const NOT_ALLOWED: &str = "0";
 
+/// What follows the name of a bench at the head of the line [`main`] says of it,
+/// `<name>: <message>`: how a tool that runs the bench finds that line among the others.
+pub const AFTER_THE_NAME: &str = ": ";
+
+/// The option of a bench that makes its run a trial.
+pub const TRIAL_OPTION: &str = "--trial";
+
+/// The option of a bench that names the file of its result.
+pub const OUTPUT_OPTION: &str = "--output";
+
 /// Runs `bench` with the machine side around it; the exit status of the process.
 pub fn main(bench: &mut dyn Bench) -> ExitCode {
-    match drive(bench) {
-        Ok(()) => ExitCode::SUCCESS,
+    let named = env::current_exe()
+        .map_err(|e| Stop::Failed(format!("the program of the bench is not found: {e}")))
+        .and_then(|program| named_as_its_program(bench.name(), &program));
+    match named.and_then(|()| drive(bench)) {
+        Ok(last_line) => {
+            // The last line, for a tool that runs the bench and gives where it wrote.
+            eprintln!("{last_line}");
+            ExitCode::SUCCESS
+        }
         Err(stop) => {
-            eprintln!("{}: {}", bench.name(), hide_personal(stop.message()));
+            eprintln!(
+                "{}{AFTER_THE_NAME}{}",
+                bench.name(),
+                hide_personal(stop.message())
+            );
             ExitCode::from(stop.code())
         }
     }
+}
+
+/// What follows the name of a bench ([`AFTER_THE_NAME`]) at the head of the last line [`main`]
+/// says of a run that ended well: `<name>: result <file>`, the file of its result as a shell
+/// word, written as a replayed command writes it ([`output_word`]): from the root of the
+/// repository when it lies under it, from `"$HOME"` under the home directory, from the
+/// temporary folder through its variable; an absolute path out of them, with its personal paths
+/// hidden ([`hide_personal`]), then quoted.
+pub const RESULT_HEAD: &str = "result ";
+
+/// The last line of a run of the bench `name` that wrote `written`, in the repository whose root
+/// is `root`, the home directory being `home` ([`RESULT_HEAD`]).
+fn result_line(name: &str, written: &Path, root: &Path, home: Option<&Path>) -> String {
+    let word = place_word(written, root, home, |absolute| {
+        quote(&hide_personal(absolute))
+    });
+    format!("{name}{AFTER_THE_NAME}{RESULT_HEAD}{word}")
+}
+
+/// Refuses (2) a bench whose name `name` is not that of its program `program` (its file name,
+/// without its extension): the name of its package, which the check of the benches holds to be
+/// that of its folder. A tool that runs a bench finds the lines it says of itself
+/// (`<name>: …`, [`AFTER_THE_NAME`]) and its folder of build by the name of its folder.
+fn named_as_its_program(name: &str, program: &Path) -> Result<(), Stop> {
+    let stem = program.file_stem().map(|stem| stem.to_string_lossy());
+    if stem.as_deref() == Some(name) {
+        return Ok(());
+    }
+    Err(Stop::Usage(format!(
+        "the bench calls itself `{name}`, its program is `{}`: give it the name of its package, \
+         which is that of its folder",
+        program.display()
+    )))
 }
 
 /// The settings of the machine side, as read.
@@ -1065,17 +1121,21 @@ impl MachineSettings {
 
 /// The command line: `--trial`, `--output <file>`.
 fn arguments(args: &[String]) -> Result<(bool, Option<String>), Stop> {
-    let usage = "usage: [--trial] [--output <file>]";
+    let usage = format!("usage: [{TRIAL_OPTION}] [{OUTPUT_OPTION} <file>]");
     let (mut trial, mut output) = (false, None);
     let mut words = args.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
-            "--trial" => trial = true,
-            "--output" => match words.next() {
+            TRIAL_OPTION => trial = true,
+            OUTPUT_OPTION => match words.next() {
                 Some(file) if !file.is_empty() && !file.starts_with("--") => {
                     output = Some(file.clone());
                 }
-                _ => return Err(Stop::Usage(format!("--output needs a file; {usage}"))),
+                _ => {
+                    return Err(Stop::Usage(format!(
+                        "{OUTPUT_OPTION} needs a file; {usage}"
+                    )));
+                }
             },
             other => return Err(Stop::Usage(format!("unknown argument '{other}'; {usage}"))),
         }
@@ -1083,7 +1143,8 @@ fn arguments(args: &[String]) -> Result<(bool, Option<String>), Stop> {
     Ok((trial, output))
 }
 
-fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
+/// Runs `bench`; the last line of its run, which names the file of its result ([`result_line`]).
+fn drive(bench: &mut dyn Bench) -> Result<String, Stop> {
     let args: Vec<String> = env::args().skip(1).collect();
     let (trial, given_output) = arguments(&args)?;
     check_maskable()?;
@@ -1144,7 +1205,7 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
             unwritten: &context.raw.join(UNWRITTEN_OUTPUT),
             who: bench.name(),
         })
-        .map(|_| ())
+        .map(|written| result_line(bench.name(), &written, &root, home.as_deref()))
 }
 
 /// The machine side of one run, from the lock to the result: taken by [`main`] around a bench,
@@ -1584,30 +1645,52 @@ fn replay_command(
 ) -> String {
     let mut line = launch.to_owned();
     if trial {
-        line.push_str(" --trial");
+        line.push(' ');
+        line.push_str(TRIAL_OPTION);
     }
     if let Some(path) = output {
-        let shown = if let Ok(inside) = path.strip_prefix(root) {
-            quote(&inside.to_string_lossy())
-        } else if let Some(home) = home.filter(|h| h.parent().is_some())
-            && let Ok(inside) = path.strip_prefix(home)
-        {
-            format!("\"$HOME\"/{}", quote(&inside.to_string_lossy()))
-        } else if let Some(inside) = temp_names()
-            .iter()
-            .find_map(|temp| path.strip_prefix(temp).ok())
-        {
-            // Under the temporary folder: written through its variable, so that the line
-            // replays where `hide_personal` would write `<temp>`, which a shell reads as a
-            // redirection.
-            format!("\"{TEMP_IN_A_SHELL}\"/{}", quote(&inside.to_string_lossy()))
-        } else {
-            quote(&path.to_string_lossy())
-        };
-        line.push_str(" --output ");
-        line.push_str(&shown);
+        line.push(' ');
+        line.push_str(OUTPUT_OPTION);
+        line.push(' ');
+        line.push_str(&output_word(path, root, home));
     }
     line
+}
+
+/// The file of a result `path` as a replayed command writes it, a shell word that runs where it
+/// is replayed: relative to the root `root` when it is under it, from `"$HOME"` when it is under
+/// the home directory `home`, from `"${TMPDIR:-…}"` (`TEMP_IN_A_SHELL`) when it is under the
+/// system's temporary folder, absolute otherwise, quoted whole when it holds the home directory
+/// or the user's name, so that a result that hides them later never makes a redirection of it.
+/// The one writing of it, for a bench and for a tool that runs one.
+pub fn output_word(path: &Path, root: &Path, home: Option<&Path>) -> String {
+    place_word(path, root, home, quote_personal)
+}
+
+/// The word of the file `path`, as [`output_word`] writes it, an absolute path out of the home
+/// directory and of the temporary folder given to `absolute`.
+fn place_word(
+    path: &Path,
+    root: &Path,
+    home: Option<&Path>,
+    absolute: impl FnOnce(&str) -> String,
+) -> String {
+    if let Ok(inside) = path.strip_prefix(root) {
+        quote(&inside.to_string_lossy())
+    } else if let Some(home) = home.filter(|h| h.parent().is_some())
+        && let Ok(inside) = path.strip_prefix(home)
+    {
+        format!("\"$HOME\"/{}", quote(&inside.to_string_lossy()))
+    } else if let Some(inside) = temp_names()
+        .iter()
+        .find_map(|temp| path.strip_prefix(temp).ok())
+    {
+        // Under the temporary folder: written through its variable, so that the line replays
+        // where `hide_personal` would write `<temp>`, which a shell reads as a redirection.
+        format!("\"{TEMP_IN_A_SHELL}\"/{}", quote(&inside.to_string_lossy()))
+    } else {
+        absolute(&path.to_string_lossy())
+    }
 }
 
 /// The system's temporary folder as a shell writes it in a replayed command: `TMPDIR`, or,
@@ -1621,7 +1704,7 @@ const TEMP_IN_A_SHELL: &str = "${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR)}";
 const TEMP_IN_A_SHELL: &str = "${TMPDIR:-/tmp}";
 
 /// The prefix of the variables of the engine and its tools, which a result records.
-const OWN_VARIABLE_PREFIX: &str = "T3DD_";
+pub const OWN_VARIABLE_PREFIX: &str = "T3DD_";
 
 /// The variables of `variables` whose name starts with `prefix`, sorted by name: a result
 /// writes them in one order, whatever the order the shell gave them in.
@@ -1723,34 +1806,8 @@ impl MachineLock {
     /// The lock at `file`, or a refusal when another run holds it; the refusal names the
     /// process that holds it, read in its [`holder_file`].
     fn take(file: &Path) -> Result<MachineLock, Stop> {
-        let handle = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(file)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", file.display())))?;
+        let handle = locked_or_refused(file)?;
         let holder = holder_file(file);
-        match handle.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                let process = fs::read_to_string(&holder).unwrap_or_default();
-                let process = match process.trim() {
-                    "" => "not written yet".to_owned(),
-                    number => format!("process {number}"),
-                };
-                return Err(refused(
-                    Reason::MachineLocked,
-                    format!(
-                        "another bench holds the lock of the machine ({}), {process}",
-                        file.display()
-                    ),
-                ));
-            }
-            Err(TryLockError::Error(e)) => {
-                return Err(Stop::Failed(format!("{}: {e}", file.display())));
-            }
-        }
         // Written while the lock is held: no other run writes it meanwhile.
         fs::write(&holder, std::process::id().to_string())
             .map_err(|e| Stop::Failed(format!("{}: {e}", holder.display())))?;
@@ -1758,6 +1815,49 @@ impl MachineLock {
             file: handle,
             holder,
         })
+    }
+}
+
+/// Whether the machine is free: refused, as `MachineLock` refuses, when another run holds the
+/// lock at `lock`, the process that holds it named; when it is free, the lock is released at
+/// once, and the process that names its holder left as it is. For a tool that must not build
+/// beside a measure, before it starts a bench that takes the lock itself: the bench refuses
+/// then if another run took it meanwhile.
+pub fn machine_free(lock: &Path) -> Result<(), Stop> {
+    let handle = locked_or_refused(lock)?;
+    // Released before the file is closed, as a [`MachineLock`] is.
+    handle
+        .unlock()
+        .map_err(|e| Stop::Failed(format!("{}: {e}", lock.display())))
+}
+
+/// The file `file`, opened and locked; refused when another run holds the lock, with the process
+/// that holds it, read in its [`holder_file`]: the one taking of the lock of the machine.
+fn locked_or_refused(file: &Path) -> Result<File, Stop> {
+    let handle = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(file)
+        .map_err(|e| Stop::Failed(format!("{}: {e}", file.display())))?;
+    match handle.try_lock() {
+        Ok(()) => Ok(handle),
+        Err(TryLockError::WouldBlock) => {
+            let process = fs::read_to_string(holder_file(file)).unwrap_or_default();
+            let process = match process.trim() {
+                "" => "not written yet".to_owned(),
+                number => format!("process {number}"),
+            };
+            Err(refused(
+                Reason::MachineLocked,
+                format!(
+                    "another bench holds the lock of the machine ({}), {process}",
+                    file.display()
+                ),
+            ))
+        }
+        Err(TryLockError::Error(e)) => Err(Stop::Failed(format!("{}: {e}", file.display()))),
     }
 }
 
@@ -1791,9 +1891,135 @@ struct Process {
     program: String,
 }
 
-/// Every process, from one `ps` read in the C locale.
+/// Numbers the files [`OutputFile`] takes in the temporary folder, so that two threads of one
+/// process never share one.
+static NEXT_OUTPUT_FILE: AtomicUsize = AtomicUsize::new(0);
+
+/// The start of the name of a file [`OutputFile`] takes in the temporary folder.
+const OUTPUT_FILE_PREFIX: &str = "bench-runner-output";
+
+/// Fixed (structure): how many names [`OutputFile::create`] tries before it gives up, each with
+/// the next number. A name already taken is one an earlier process of the same number left
+/// behind, so the next one is all but always free; past them, the reading goes through pipes.
+/// Any finite bound does: it only keeps a folder full of such names from being tried without
+/// end, and its value changes no result, the reading being the same through files or pipes; 8
+/// is far above the one or two names a leftover file ever costs.
+const OUTPUT_FILE_ATTEMPTS: usize = 8;
+
+/// A new file of the temporary folder that receives a stream of a program. It is removed as
+/// soon as it is open where the system allows it (Unix; Windows too, whose files the standard
+/// library opens with the sharing that allows it), so that nothing is left even when this
+/// process is stopped; a file that could not be removed then is removed when this is dropped.
+struct OutputFile {
+    file: File,
+    left: Option<PathBuf>,
+}
+
+impl OutputFile {
+    /// A new file of `folder` whose name ends with `stream`, never one that exists: a name taken
+    /// makes it try the next number, at most [`OUTPUT_FILE_ATTEMPTS`] times; the first other
+    /// error is given.
+    fn create(folder: &Path, stream: &str) -> std::io::Result<Self> {
+        let mut taken = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+        for _ in 0..OUTPUT_FILE_ATTEMPTS {
+            let number = NEXT_OUTPUT_FILE.fetch_add(1, Ordering::Relaxed);
+            let path = folder.join(format!(
+                "{OUTPUT_FILE_PREFIX}-{}-{number}-{stream}",
+                std::process::id()
+            ));
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => {
+                    let left = fs::remove_file(&path).is_err().then_some(path);
+                    return Ok(Self { file, left });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => taken = error,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(taken)
+    }
+
+    /// A second handle on the file, given to the program.
+    fn given(&self, program: &str) -> Result<File, String> {
+        self.file.try_clone().map_err(|e| format!("{program}: {e}"))
+    }
+
+    /// What the file holds, from its start, trimmed, a byte that is not text read as a
+    /// replacement character, as [`collect`] reads a stream.
+    fn text(&mut self, program: &str) -> Result<String, String> {
+        let mut bytes = Vec::new();
+        self.file
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| self.file.read_to_end(&mut bytes))
+            .map_err(|e| format!("{program}: {e}"))?;
+        Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
+    }
+}
+
+impl Drop for OutputFile {
+    fn drop(&mut self) {
+        if let Some(path) = &self.left {
+            // A file that cannot be removed is left to the system's own cleaning of its
+            // temporary folder: what was read does not depend on it.
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// What `command` printed, trimmed, read once it ended; its error, when it cannot run or fails,
+/// with what it wrote on its error stream, as [`output_of`] says it.
+///
+/// The output and the error stream go through two files of the temporary folder
+/// (`OutputFile`), never through pipes: the reading then waits for the end of `command` only.
+/// A pipe is read to its end, which comes when every process that holds its writing side closed
+/// it; on a system without an atomic close-on-exec pipe (macOS), a program another thread starts
+/// in the same instant inherits that side and keeps the reading waiting for as long as it runs
+/// (rust-lang/rust#95584). When the temporary folder takes no file (missing, read-only, full),
+/// the reading goes through pipes ([`output_of`]): it never depends on that folder.
+pub fn output_through_file(program: &str, command: &mut Command) -> Result<String, String> {
+    output_through_file_in(&env::temp_dir(), program, command)
+}
+
+/// [`output_through_file`], its files in `folder`: a test gives a folder that takes no file.
+fn output_through_file_in(
+    folder: &Path,
+    program: &str,
+    command: &mut Command,
+) -> Result<String, String> {
+    let (Ok(mut output), Ok(mut errors)) = (
+        OutputFile::create(folder, "out"),
+        OutputFile::create(folder, "err"),
+    ) else {
+        return output_of(program, command);
+    };
+    let status = command
+        .stdin(Stdio::null())
+        .stdout(output.given(program)?)
+        .stderr(errors.given(program)?)
+        .status()
+        .map_err(|e| format!("{program}: {e}"))?;
+    if !status.success() {
+        return Err(failed(program, status, &errors.text(program)?));
+    }
+    output.text(program)
+}
+
+/// The error of `program` that ended with `status`, having written `errors` on its error stream:
+/// the one form of [`collect`] and [`output_through_file`].
+fn failed(program: &str, status: ExitStatus, errors: &str) -> String {
+    format!("{program}: {status}: {errors}")
+}
+
+/// Every process, from one `ps` read in the C locale, through a file
+/// ([`output_through_file`]): a stop that reads the processes of a build is never held by a
+/// program that inherited its reading.
 fn processes() -> Result<Vec<Process>, String> {
-    let listing = output_of(
+    let listing = output_through_file(
         "ps",
         Command::new("ps")
             .args(["-Ao", "pid=,ppid=,%cpu=,comm="])
@@ -2266,10 +2492,10 @@ fn collect(program: &str, child: Result<Child, String>) -> Result<String, String
         .wait_with_output()
         .map_err(|e| format!("{program}: {e}"))?;
     if !output.status.success() {
-        return Err(format!(
-            "{program}: {}: {}",
+        return Err(failed(
+            program,
             output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            String::from_utf8_lossy(&output.stderr).trim(),
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
@@ -4107,6 +4333,84 @@ mod tests {
         let _cleaned = fs::remove_dir_all(&folder);
     }
 
+    /// The last line of a run that ended well names the bench, then the file of its result.
+    #[test]
+    fn the_last_line_of_a_run_names_its_result() {
+        let root = Path::new("/repository");
+        let home = Path::new("/somewhere/ann");
+        let head = format!("prep-ecs{AFTER_THE_NAME}{RESULT_HEAD}");
+        let line = |written: &Path| result_line("prep-ecs", written, root, Some(home));
+        // Under the root: from it.
+        let relative = Path::new("bench")
+            .join("resultats")
+            .join("P1")
+            .join("prep-ecs.json");
+        assert_eq!(
+            line(&root.join(&relative))
+                .strip_prefix(&head)
+                .map(PathBuf::from),
+            Some(relative)
+        );
+        // Under the home directory: from `"$HOME"`, never the home itself.
+        let mine = line(&home.join("results").join("x.json"));
+        assert!(mine.starts_with(&format!("{head}\"$HOME\"/")), "{mine}");
+        assert!(!mine.contains("/somewhere/ann"), "{mine}");
+        // Absolute, out of them: its personal paths hidden, quoted as one word.
+        if let Ok(real) = env::var("HOME")
+            && Path::new(&real).parent().is_some()
+        {
+            let elsewhere = line(&Path::new(&real).join("elsewhere.json"));
+            assert!(!elsewhere.contains(&real), "{elsewhere}");
+            assert!(
+                elsewhere.ends_with("'<home>/elsewhere.json'"),
+                "{elsewhere}"
+            );
+        }
+    }
+
+    /// A bench named as its program runs; one named otherwise is refused (2), by both names.
+    #[test]
+    fn a_bench_is_named_as_its_program() {
+        let program = Path::new("target").join("debug").join("prep-ecs");
+        assert!(named_as_its_program("prep-ecs", &program).is_ok());
+        assert!(named_as_its_program("prep-ecs", &program.with_extension("exe")).is_ok());
+        match named_as_its_program("prep-ecs-2", &program) {
+            Err(Stop::Usage(message)) => {
+                assert!(message.contains("`prep-ecs-2`"), "{message}");
+            }
+            _ => panic!("a bench named otherwise than its program is refused (2)"),
+        }
+    }
+
+    /// The machine seen free is left free, and its holder file untouched; held, it is refused as
+    /// a second take is, the holder named.
+    #[test]
+    fn the_machine_is_seen_free_or_held() {
+        let folder = scratch("lock-free");
+        let file = folder.join("bench.flock");
+        let holder = folder.join("bench.flock.pid");
+        assert!(machine_free(&file).is_ok());
+        assert!(!holder.exists());
+        assert!(
+            machine_free(&file).is_ok(),
+            "the lock seen free is not kept"
+        );
+        {
+            let held = MachineLock::take(&file);
+            assert!(held.is_ok());
+            match machine_free(&file) {
+                Err(Stop::Refused(message)) => {
+                    assert!(message.ends_with("(machine_locked)"), "{message}");
+                    let me = std::process::id();
+                    assert!(message.contains(&format!("process {me}")), "{message}");
+                }
+                _ => panic!("a held machine is refused"),
+            }
+        }
+        assert!(machine_free(&file).is_ok());
+        let _cleaned = fs::remove_dir_all(&folder);
+    }
+
     /// A lock dropped is released, even while another process shares its open file: what a
     /// process started by another thread at that moment does, until it runs its program.
     #[cfg(unix)]
@@ -4487,6 +4791,115 @@ mod tests {
         assert_eq!(tree_below(&listing, 60), BTreeSet::from([60]));
         // Ended: nothing to stop.
         assert!(tree_below(&listing, 99).is_empty());
+    }
+
+    /// Fixed (test): how long the program a test leaves holding an output sleeps, in seconds: far
+    /// past any reading that does not wait for it, so that still running it proves the reading
+    /// did not wait. Stopped by the test once it looked. Written here, not taken from the
+    /// `LEFT_RUNNING_SECONDS` of the tests of `xtask`: `xtask` depends on this crate, never the
+    /// other way, so this crate cannot reach it.
+    #[cfg(unix)]
+    const HOLDER_SLEEP_SECONDS: u64 = 120;
+
+    /// Fixed (test): the longest the test waits for the reading: only the bound of a defect, far
+    /// above a reading that does not wait for the holder and far below its sleep, so that a
+    /// reading that waits for it fails at once, not when the holder ends.
+    #[cfg(unix)]
+    const READING_DEFECT_WAIT: Duration = Duration::from_secs(30);
+
+    /// The output of a program is read once the program ended, even while a program it left
+    /// running holds that output, as a program started by another thread holds a pipe it
+    /// inherited: proved by a condition, the holder still running when the reading answers, not
+    /// by a duration; a reading that waits for the holder fails at the bound of a defect.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_holding_the_output_does_not_hold_its_reading() {
+        let folder = scratch("holder");
+        let number = folder.join("holder");
+        let (done, ended) = std::sync::mpsc::channel();
+        let given = number.clone();
+        let reading = thread::spawn(move || {
+            let _sent = done.send(output_through_file(
+                "sh",
+                Command::new("sh")
+                    .arg("-c")
+                    .arg(format!(
+                        "echo listed; sleep {HOLDER_SLEEP_SECONDS} & echo $! > \"$1\""
+                    ))
+                    .arg("sh")
+                    .arg(&given),
+            ));
+        });
+        let read = ended.recv_timeout(READING_DEFECT_WAIT);
+        let holder = fs::read_to_string(&number).unwrap_or_default();
+        let holder = holder.trim();
+        let signalled = |signal: &str| {
+            !holder.is_empty()
+                && Command::new("kill")
+                    .args([signal, "--", holder])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+        };
+        let still_running = signalled("-0");
+        let _stopped = signalled("-KILL");
+        // The holder stopped, a reading that waited for it ends: the thread is not left behind.
+        let _joined = reading.join();
+        let _ = fs::remove_dir_all(&folder);
+        assert!(
+            !holder.is_empty(),
+            "the program wrote no number of its holder"
+        );
+        assert_eq!(
+            read.ok(),
+            Some(Ok("listed".to_owned())),
+            "the reading did not answer within {READING_DEFECT_WAIT:?}"
+        );
+        assert!(
+            still_running,
+            "the reading waited for the program that held the output"
+        );
+    }
+
+    /// A program that fails through files is said with its status and its error stream, in the
+    /// form of a reading through pipes.
+    #[cfg(unix)]
+    #[test]
+    fn a_failure_read_through_files_says_the_error_stream() {
+        let failing = output_through_file(
+            "sh",
+            Command::new("sh").args(["-c", "echo refused >&2; exit 3"]),
+        );
+        assert!(
+            failing.as_ref().is_err_and(|e| e.ends_with(": refused")),
+            "{failing:?}"
+        );
+    }
+
+    /// A temporary folder that takes no file sends the reading back to pipes: the output and
+    /// the error stream of the program are read all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_takes_no_file_reads_through_pipes() {
+        let folder = scratch("no-file");
+        let missing = folder.join("missing");
+        let printed = output_through_file_in(
+            &missing,
+            "sh",
+            Command::new("sh").args(["-c", "echo listed"]),
+        );
+        let failing = output_through_file_in(
+            &missing,
+            "sh",
+            Command::new("sh").args(["-c", "echo refused >&2; exit 3"]),
+        );
+        let _ = fs::remove_dir_all(&folder);
+        assert_eq!(printed, Ok("listed".to_owned()));
+        assert!(
+            failing.as_ref().is_err_and(|e| e.ends_with(": refused")),
+            "{failing:?}"
+        );
     }
 
     #[test]

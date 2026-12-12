@@ -165,7 +165,7 @@ fn registry(profile: HostProfile, probe: bool) -> SettingsRegistry {
 static ABSENT_FRAME: &[t3dd_base::KnownModule] = &[t3dd_base::KnownModule {
     name: ModuleName("frame"),
     extra_domains: &[],
-    hosts: t3dd_base::HostSet::of(&HostKind::ALL),
+    hosts: t3dd_base::HostSet::ALL,
 }];
 
 /// The same registry, knowing the modules of `directory`, present or not.
@@ -1047,7 +1047,17 @@ fn schema_file_writes_the_catalogue() {
         panic!("a path of the project is taken");
     };
     assert_eq!(elsewhere.path.relative, "tools/settings.schema.json");
-    assert!(schema_file(&catalog, "../outside.json").is_err());
+    // A path out of the project is an argument refused, as by every command that takes one.
+    let Err(outside) = schema_file(&catalog, "../outside.json") else {
+        panic!("a path out of the project is refused");
+    };
+    assert_eq!(
+        (outside.code().to_string(), outside.to_string()),
+        (
+            t3dd_command::codes::INVALID_ARGUMENTS.to_string(),
+            String::from("../outside.json: not a path in the project")
+        )
+    );
 }
 
 #[test]

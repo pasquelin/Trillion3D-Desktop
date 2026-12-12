@@ -611,14 +611,14 @@ fn settings_applied_without_allocation() -> Outcome {
     let registry = registry()?;
     let mut values = settings();
     values.suggestions = 1;
-    let changed = crate::settings::CommandSettingsChanged::default()
+    let changed = crate::settings::CommandSettingsChanged::NONE
         .with(crate::settings::SettingField::Suggestions);
     let mut refused = crate::settings::CommandSettingsChanged::ALL;
     let allocations =
         allocation_counter::measure(|| refused = registry.apply_settings(&values, &changed))
             .count_total;
     assert_eq!(allocations, 0);
-    assert_eq!(refused, crate::settings::CommandSettingsChanged::default());
+    assert_eq!(refused, crate::settings::CommandSettingsChanged::NONE);
     // A path that is not text is refused with its code, at its write and in the checks of
     // the construction: `apply` receives a copy without it.
     #[cfg(unix)]
@@ -1537,5 +1537,24 @@ fn capabilities_follow_the_installed_modules() -> Outcome {
     registry.set_capabilities(Capabilities::NONE);
     let refused = ready(registry.call(&mut source, CallRequest::json("demo.export", "{}")))?;
     assert_eq!(refused.error_code(), Some(codes::UNSUPPORTED_IN_MODE));
+    Ok(())
+}
+
+/// Every registry ranks the general codes any command may answer — those the gate writes for
+/// the modules among them —, a registry of no module included: the record of a call refused
+/// `module.blocked` or `module.starting` keeps its code.
+#[test]
+fn every_registry_ranks_the_codes_the_gate_writes_for_the_modules() -> Outcome {
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    let registry = builder.freeze()?;
+    for code in codes::GENERAL {
+        assert_ne!(
+            registry.code_rank(**code),
+            crate::record::NO_CODE,
+            "{}",
+            code.as_str()
+        );
+    }
     Ok(())
 }

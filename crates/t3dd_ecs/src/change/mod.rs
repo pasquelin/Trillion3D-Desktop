@@ -39,6 +39,15 @@ pub use step::NodeSet;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
 pub struct WorldVersion(pub u64);
 
+impl WorldVersion {
+    /// The version after it; the last version stays the last (never reached, see above).
+    #[inline]
+    #[must_use]
+    pub const fn next(self) -> Self {
+        WorldVersion(self.0.saturating_add(1))
+    }
+}
+
 /// The versions of a step, from its base, included, to the base of the next step, excluded:
 /// the base plus the count of nodes of its graph.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -50,6 +59,25 @@ pub struct VersionRange {
 }
 
 impl VersionRange {
+    /// The `nodes` versions from `start`, included: the one writing of a range of versions (the
+    /// last version stays the last). No nodes: an empty range at `start`.
+    #[inline]
+    #[must_use]
+    pub const fn starting(start: WorldVersion, nodes: u64) -> Self {
+        Self {
+            start,
+            end: WorldVersion(start.0.saturating_add(nodes)),
+        }
+    }
+
+    /// The step of `nodes` versions just after `version`: from the version after it, included.
+    /// No nodes: an empty range there.
+    #[inline]
+    #[must_use]
+    pub const fn after(version: WorldVersion, nodes: u64) -> Self {
+        Self::starting(version.next(), nodes)
+    }
+
     /// Whether `version` is in the range.
     pub const fn contains(&self, version: WorldVersion) -> bool {
         version.0 >= self.start.0 && version.0 < self.end.0

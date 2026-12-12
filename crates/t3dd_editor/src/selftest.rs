@@ -1,4 +1,4 @@
-//! The self-test (`--self-test`): the preview changes its own window, through the window
+//! The self-test (`--self-test`): the editor changes its own window, through the window
 //! library, as a person would by hand, and checks what it shows. Several rounds of sizes (smaller,
 //! larger, odd in points, very small, back to the start), then minimized and restored, hidden and
 //! shown. Then, through the very functions the events of the mouse and of the keys call, with
@@ -17,7 +17,7 @@
 //! Cmd+Q. Every action goes through the engine's registry of commands: the log says
 //! each command and its answer, and the step checks it.
 //!
-//! It fails, and the preview ends with a code other than 0, when: an image is composed or presented
+//! It fails, and the editor ends with a code other than 0, when: an image is composed or presented
 //! at another size than the window's; a size asked is not reached in time, or the surface stays
 //! behind the images composed more than a few images; the surface gives no image more than a few
 //! times in a row; an image is presented while the window is hidden; the loop
@@ -25,7 +25,7 @@
 //! a zone spills over the image or two overlap, at any size; a click does not do what its button
 //! says, or does something when released off it; or the bridge refuses anything.
 //!
-//! It checks the images the preview composes, not what the screen shows: while another window
+//! It checks the images the editor composes, not what the screen shows: while another window
 //! covers this one, the system asks it no drawing and gives it no image to present, so the loop
 //! composes each image itself and does not present it; the test checks it all the same. Only a
 //! window minimized or hidden composes nothing.
@@ -339,6 +339,10 @@ pub(crate) enum Target {
 /// What the loop of events saw as it presented an image.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Seen {
+    /// What the essay of the calls log reads at this image ([`kept_without_command`]): only in a
+    /// build of the self-test (the feature `self-test`).
+    #[cfg(feature = "self-test")]
+    pub(crate) kept: KeptSeen,
     pub(crate) composed: PhysicalSize<u32>,
     /// The size the layer of the surface took, behind the one composed while it is lent for it.
     pub(crate) surface: PhysicalSize<u32>,
@@ -388,6 +392,9 @@ pub(crate) struct Seen {
     /// The language of the window, and the one it opened in.
     pub(crate) language: Language,
     pub(crate) opening_language: Language,
+    /// Whether the key of the boost the session holds is Option (`editor.navigation.boost_key`, as
+    /// the host of the engine gave it back).
+    pub(crate) boost_option: bool,
     /// The words of the first line of each form of the panels, by its place (empty when that
     /// line holds no words).
     pub(crate) typed: Vec<String>,
@@ -474,6 +481,9 @@ enum Expect {
     Folder(usize),
     /// Images in this language; in the language of the opening.
     Language(Language),
+    /// The key of the boost the session holds is Option, or is not: a setting of the engine
+    /// written by the host and given back to the editor.
+    Boost(bool),
     OpeningLanguage,
     /// Images of the view, the world still, all the same: the view is noted.
     ViewNoted,
@@ -526,8 +536,33 @@ enum Expect {
     PickerClosed(usize),
     /// Images after the window was given this shape of the pointer.
     Pointer(t3dd_controls::widgets::Cursor),
-    /// The preview asked to quit.
+    /// The editor asked to quit.
     Quit,
+}
+
+/// What the essay of the calls log reads at an image (docs/design/editeur.md, amendment 16,
+/// point 2): whether what the editor keeps, or the edits of the world, changed since the image
+/// before; how many calls the boundaries applied meanwhile, which the calls log of the session
+/// holds; whether a gesture given up at the start of the making of a world was put back; and
+/// whether a world asked by a command came from its thread (the end of that command: its
+/// entities carried over, the entity chosen following its new handle).
+#[cfg(feature = "self-test")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct KeptSeen {
+    pub(crate) moved: bool,
+    pub(crate) calls: u32,
+    pub(crate) given_back: bool,
+    pub(crate) world_made: bool,
+}
+
+/// What is wrong at an image the essay reads, if anything: what the editor keeps (or the world)
+/// changed with no call applied since the image before. **The one exception**: a gesture given
+/// up at the start of the making of a world, put back on the world without a command (amendment
+/// 1, point 1 (a); lifted at the step 6).
+#[cfg(feature = "self-test")]
+pub(crate) fn kept_without_command(seen: KeptSeen) -> Option<&'static str> {
+    (seen.moved && seen.calls == 0 && !seen.given_back && !seen.world_made)
+        .then_some("what the editor keeps changed with no command in the calls log")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -633,7 +668,7 @@ impl SelfTest {
             // A button of a rail: pointed at, held, released; its panel opens, then closes.
             step(pointed, Expect::Look(log_open, Look::Hovered)),
             // What its tooltip says is ready for the system (the tooltips are the system's here:
-            // the preview draws none).
+            // the editor draws none).
             step(pointed, Expect::Tip(true)),
             step(Gesture::Press, Expect::Look(log_open, Look::Pressed)),
             step(Gesture::Release, Expect::Panel(PanelId::Log, true)),
@@ -756,14 +791,14 @@ impl SelfTest {
             // orbit (which would take the flight and end it at its release): the flight goes on.
             step(
                 Gesture::Setting(BOOST_KEY_SETTING, Some(BOOST_KEY_OPTION)),
-                Expect::Played("preview.setting.set"),
+                Expect::Boost(true),
             ),
             step(Gesture::Fly(KeyCode::KeyW, true), Expect::ViewChanged),
             step(Gesture::PressInFlight, Expect::ViewChanged),
             step(Gesture::Fly(KeyCode::KeyW, false), Expect::Calm),
             step(
                 Gesture::Setting(BOOST_KEY_SETTING, None),
-                Expect::Played("preview.setting.clear"),
+                Expect::Boost(false),
             ),
             step(Gesture::Wheel(WHEEL_LINES), Expect::ViewChanged),
             // The pointer off the view, as when the view was noted: a handle of the box chosen
@@ -911,7 +946,7 @@ impl SelfTest {
             // The name of the entity typed in the properties, by its command; undone.
             step(
                 Gesture::EntityName("Lampe"),
-                Expect::Played("preview.entity_name.set"),
+                Expect::Played("editor.entity_name.set"),
             ),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
             // The line of the position: moved, its reset puts it back to the origin in one step
@@ -920,7 +955,7 @@ impl SelfTest {
             step(Gesture::Field(0, "2"), Expect::ViewChanged),
             step(
                 Gesture::PositionLine(LinePart::Reset),
-                Expect::Played("preview.entity.move"),
+                Expect::Played("editor.entity.move"),
             ),
             step(command(KeyCode::KeyZ), Expect::ViewChanged),
             step(command(KeyCode::KeyZ), Expect::ViewBack),
@@ -1001,7 +1036,7 @@ impl SelfTest {
             step(command(KeyCode::Comma), Expect::Settings(true)),
             step(
                 Gesture::Click(Action::Settings(true)),
-                Expect::Played("preview.settings.open"),
+                Expect::Played("editor.settings.open"),
             ),
             step(Gesture::CloseSettingsBySystem, Expect::Settings(false)),
             // A value waiting for Apply: closing asks first, by an alert of the system; Enter
@@ -1213,15 +1248,6 @@ impl SelfTest {
                 Gesture::Setting(LANGUAGE_SETTING, None),
                 Expect::OpeningLanguage,
             ),
-            // Where the values of the window go, written by its command.
-            step(
-                Gesture::Setting("settings.scope", Some("1")),
-                Expect::Played("preview.setting.set"),
-            ),
-            step(
-                Gesture::Setting("settings.scope", None),
-                Expect::Played("preview.setting.clear"),
-            ),
             // The panels that take a zone in turn: each opened by its rail closes the one before;
             // the panels of the opening given back.
             step(
@@ -1236,13 +1262,13 @@ impl SelfTest {
             ),
             step(
                 Gesture::ChooseInSurface(THIRD),
-                Expect::Played("preview.setting.set"),
+                Expect::Played("editor.sample.set"),
             ),
             // The list gives the keys back at Escape; then nothing chosen.
             step(key(KeyCode::Escape), Expect::Surface(None)),
             step(
                 key(KeyCode::Escape),
-                Expect::Played("preview.selection.clear"),
+                Expect::Played("editor.selection.clear"),
             ),
             // The quality took the place of the properties: they are given back.
             step(
@@ -1377,7 +1403,7 @@ impl SelfTest {
             // and a press on a handle takes it.
             step(
                 Gesture::SystemMenu(Row::Act(Action::ChooseNone)),
-                Expect::Played("preview.selection.clear"),
+                Expect::Played("editor.selection.clear"),
             ),
             step(Gesture::ChooseNearest, Expect::Chosen),
             step(Gesture::HandToView, Expect::Calm),
@@ -1400,7 +1426,7 @@ impl SelfTest {
             ),
             step(
                 Gesture::DialogButton(0),
-                Expect::Played("preview.history.clear"),
+                Expect::Played("editor.history.clear"),
             ),
             step(
                 Gesture::Click(Action::Panel(PanelId::History, false)),
@@ -1438,9 +1464,9 @@ impl SelfTest {
             // shows while nothing is chosen: the box of the history let go.
             step(
                 Gesture::SystemMenu(Row::Act(Action::ChooseNone)),
-                Expect::Played("preview.selection.clear"),
+                Expect::Played("editor.selection.clear"),
             ),
-            // The line of the sky is greyed whole: the preview cannot apply it yet. Pointed at, its
+            // The line of the sky is greyed whole: the editor cannot apply it yet. Pointed at, its
             // bubble shows once the pointer has rested its delay, and says why first; a click on
             // it opens nothing.
             step(
@@ -1457,7 +1483,7 @@ impl SelfTest {
             ),
             step(
                 Gesture::ChooseInSurface(1),
-                Expect::Played("preview.sort.set"),
+                Expect::Played("editor.sort.set"),
             ),
             step(
                 Gesture::BarMenu(BAR_FILES),
@@ -1475,9 +1501,9 @@ impl SelfTest {
             // undone.
             step(
                 Gesture::Place("Cube"),
-                Expect::Played("preview.entity.create"),
+                Expect::Played("editor.entity.create"),
             ),
-            step(command(KeyCode::KeyZ), Expect::Played("preview.edit.undo")),
+            step(command(KeyCode::KeyZ), Expect::Played("editor.edit.undo")),
             // A list open closes at a press on its own field, and does not open again; a press
             // elsewhere closes it and acts there (the drawer of the file browser). The list of
             // the family of the generation, its panel shown for it, then the things to place again.
@@ -1596,7 +1622,7 @@ impl SelfTest {
         }
     }
 
-    /// The preview is closing: the step that waits for it is done; any other fails.
+    /// The editor is closing: the step that waits for it is done; any other fails.
     pub(crate) fn done(&self) -> bool {
         self.step >= self.steps.len()
             || matches!(
@@ -1692,7 +1718,7 @@ impl SelfTest {
             Expect::Quit | Expect::Shown if !self.turned(showing, elapsed) => {
                 Next::WaitUntil(self.since + SETTLE_TIMEOUT)
             }
-            Expect::Quit => Next::Failed("Cmd+Q did not close the preview".to_owned()),
+            Expect::Quit => Next::Failed("Cmd+Q did not close the editor".to_owned()),
             Expect::Shown if self.held == 0 => {
                 Next::Failed("the images did not come back once the window showed".to_owned())
             }
@@ -1723,6 +1749,12 @@ impl SelfTest {
     /// An image composed (presented, or not presented because the window is covered), and what
     /// the loop of events saw as it was made.
     pub(crate) fn composed(&mut self, seen: &Seen) {
+        // Every gesture of the script is a command: what is kept changes in the calls log alone.
+        #[cfg(feature = "self-test")]
+        if let Some(why) = kept_without_command(seen.kept) {
+            self.fail(format!("{why}, at the step {:?}", self.progress()));
+            return;
+        }
         let (composed, surface, window) = (seen.composed, seen.surface, seen.window);
         if composed != window {
             self.fail(format!(
@@ -1862,6 +1894,7 @@ impl SelfTest {
                     .is_some_and(|(text, refused)| !refused && text.starts_with(name))
             }
             Expect::Language(language) => seen.language == language,
+            Expect::Boost(option) => seen.boost_option == option,
             Expect::OpeningLanguage => seen.language == seen.opening_language,
             Expect::ViewNoted => {
                 let Some(view) = seen.view.filter(|_| !seen.moving) else {
@@ -1929,8 +1962,58 @@ mod tests {
 
     const START: PhysicalSize<u32> = PhysicalSize::new(2560, 1600);
 
+    /// Every gesture of the self-test is a command (docs/design/editeur.md, amendment 16, point
+    /// 2): at each image the self-test composes, what the editor keeps, or the edits of the world,
+    /// changed with no call applied since the image before fails it, naming the step; a change
+    /// that came with a call, a world made by its command coming from its thread, and the one
+    /// exception (a gesture given up at the start of the making of a world, put back without a
+    /// command, amendment 1 point 1 (a)) pass. The self-test in its window reads it at each
+    /// image of its script.
+    #[cfg(feature = "self-test")]
+    #[test]
+    fn every_gesture_of_the_self_test_is_a_command_in_the_calls_log() {
+        let still = KeptSeen::default();
+        let moved = KeptSeen {
+            moved: true,
+            ..still
+        };
+        assert_eq!(kept_without_command(still), None, "nothing changed");
+        assert!(
+            kept_without_command(moved).is_some(),
+            "changed without a call"
+        );
+        let by_a_call = KeptSeen { calls: 1, ..moved };
+        assert_eq!(kept_without_command(by_a_call), None);
+        let made = KeptSeen {
+            world_made: true,
+            ..moved
+        };
+        assert_eq!(
+            kept_without_command(made),
+            None,
+            "the end of the command of a world"
+        );
+        let given_back = KeptSeen {
+            given_back: true,
+            ..moved
+        };
+        assert_eq!(kept_without_command(given_back), None, "the one exception");
+        // The self-test fails at an image that shows it, naming the step.
+        let now = Instant::now();
+        let mut test = SelfTest::new(START, 1.0, 0, now);
+        let mut seen = seen_at(START);
+        seen.kept = moved;
+        test.composed(&seen);
+        assert!(
+            matches!(test.next(now, true), Next::Failed(why) if why.contains("calls log")),
+            "failed, saying why"
+        );
+    }
+
     fn seen_at(window: PhysicalSize<u32>) -> Seen {
         Seen {
+            #[cfg(feature = "self-test")]
+            kept: KeptSeen::default(),
             composed: START,
             surface: START,
             no_image_run: 0,
@@ -1962,6 +2045,7 @@ mod tests {
             folder: None,
             language: Language::French,
             opening_language: Language::French,
+            boost_option: false,
             typed: Vec::new(),
             focus: None,
             library: (0, None),
@@ -1992,7 +2076,9 @@ mod tests {
     #[test]
     fn each_setting_the_steps_apply_is_taken_by_the_session() {
         let test = SelfTest::new(START, 2.0, 5, Instant::now());
-        let (_host, mut session) = crate::test_kit::opened(0);
+        let mut turn = crate::test_kit::host_turn();
+        let (settings, mut link) = turn.settings();
+        let (_host, mut session) = crate::test_kit::opened_on(settings, 0);
         let mut applied = 0_usize;
         for step in &test.steps {
             let Order::Gesture(Gesture::Setting(name, value)) = step.order else {
@@ -2004,8 +2090,12 @@ mod tests {
             };
             assert_eq!(taken, Ok(()), "{name} {value:?}");
             if name == BOOST_KEY_SETTING && value.is_some() {
-                let followed = session.settings.followed().navigation.now().boost_key;
-                assert_eq!(followed, crate::settings::BoostKey::Alt, "Option chosen");
+                let chosen = crate::test_kit::until(crate::test_kit::PATIENCE, || {
+                    session.serve_settings(&mut link);
+                    session.settings.followed().navigation.now().boost_key
+                        == crate::settings::BoostKey::Alt
+                });
+                assert!(chosen, "Option chosen");
             }
             applied += 1;
         }

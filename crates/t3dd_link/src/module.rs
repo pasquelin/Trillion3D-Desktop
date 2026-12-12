@@ -51,7 +51,9 @@ impl ModuleDefinition for LinkModule {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
         declared.settings(LinkSettings::DECL);
-        declared.error_codes(codes::ALL);
+        // `link.interrupted` is not among them: written by the commands with the envelope that
+        // carries it, it is in the table of every host, the module present or not.
+        declared.error_codes(&codes::LIST);
         Ok(declared)
     }
 

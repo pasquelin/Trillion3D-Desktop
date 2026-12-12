@@ -539,11 +539,6 @@ impl RuleField {
         Self::Facts,
     ];
 
-    /// Its bit in a `RuleFields`.
-    const fn bit(self) -> u32 {
-        1 << self as u32
-    }
-
     /// When a new value of the field takes effect.
     const fn moment(self) -> Moment {
         match self {
@@ -610,32 +605,10 @@ impl RuleField {
     }
 }
 
-/// One bit per field of `EcsRules` (`RuleField`): the fields a change of the rules touched.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct RuleFields(u32);
-
-impl RuleFields {
-    /// These fields and `field`.
-    #[must_use]
-    pub const fn with(self, field: RuleField) -> Self {
-        Self(self.0 | field.bit())
-    }
-
-    /// These fields but `field`.
-    #[must_use]
-    pub const fn without(self, field: RuleField) -> Self {
-        Self(self.0 & !field.bit())
-    }
-
-    /// Whether `field` is among these.
-    pub const fn contains(self, field: RuleField) -> bool {
-        self.0 & field.bit() != 0
-    }
-
-    /// Whether no field is.
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
+t3dd_base::define_flags! {
+    /// One bit per field of `EcsRules` (`RuleField`): the fields a change of the rules touched.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct RuleFields(u32) of RuleField;
 }
 
 /// What a new version of the rules of a world changes, by the moment each change takes
@@ -1396,8 +1369,7 @@ mod tests {
         })
     }
 
-    /// `RuleField::ALL` holds every field once, in the order of `EcsRules`, and each has its
-    /// bit in the mask of a `RuleFields`.
+    /// `RuleField::ALL` holds every field once, in the order of `EcsRules`.
     #[test]
     fn every_field_of_the_rules_is_listed_in_order() {
         // `EcsRules` unpacked whole, without `..`, in the order of `next_field`: a field added
@@ -1423,21 +1395,13 @@ mod tests {
             authority_check: _,
             facts: _,
         } = EcsRules::with_rules(unread_cache_facts());
-        let mut chain = vec![RuleField::ChunkTargetBytes];
-        while let Some(next) = chain.last().copied().and_then(next_field) {
-            chain.push(next);
-        }
-        assert_eq!(RuleField::ALL, &chain[..]);
-        for (rank, field) in RuleField::ALL.iter().enumerate() {
-            assert_eq!(*field as usize, rank, "{field:?}");
-        }
-        assert!(u32::try_from(RuleField::ALL.len()).is_ok_and(|count| count <= u32::BITS));
-        let mut mask = 0_u32;
-        for field in RuleField::ALL {
-            assert_eq!(mask & field.bit(), 0, "{field:?}");
-            mask |= field.bit();
-        }
-        assert_eq!(mask.count_ones() as usize, RuleField::ALL.len());
+        // The rank of each field and its bit in a `RuleFields` are checked by the compilation
+        // (`define_flags!`): the chain checks the list is whole.
+        t3dd_base::test_support::lists_every_variant(
+            RuleField::ChunkTargetBytes,
+            RuleField::ALL,
+            next_field,
+        );
     }
 
     /// The fields taken « at the reload » are those whose setting is declared `reload`: of
@@ -1482,21 +1446,21 @@ mod tests {
         new.entity_max = 1024;
         new.facts.step_nanos = 1;
         let applied = RulesApplied::between(&old, &new);
-        let now = RuleFields::default()
+        let now = RuleFields::NONE
             .with(RuleField::ChunkSparePerColumn)
             .with(RuleField::Facts);
         assert_eq!(applied.now, now);
         assert_eq!(
             applied.next_step,
-            RuleFields::default().with(RuleField::WorldBatchRowsPerStep)
+            RuleFields::NONE.with(RuleField::WorldBatchRowsPerStep)
         );
         assert_eq!(
             applied.new_archetypes,
-            RuleFields::default().with(RuleField::ChunkMinRows)
+            RuleFields::NONE.with(RuleField::ChunkMinRows)
         );
         assert_eq!(
             applied.at_reload,
-            RuleFields::default().with(RuleField::EntityMax)
+            RuleFields::NONE.with(RuleField::EntityMax)
         );
         // A real compared by its bits: the same value is no change, NaN included.
         let mut same = old;

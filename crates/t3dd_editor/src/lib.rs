@@ -41,9 +41,15 @@ mod documents;
 // The windows of the editor: the modules, a new document, the licences.
 #[cfg(target_os = "macos")]
 mod editor_windows;
+// The host of the engine the editor opens, on its thread, and the window's link to it.
+#[cfg(target_os = "macos")]
+mod engine_host;
 // The engine's settings the window of settings reads and writes.
 #[cfg(target_os = "macos")]
 mod engine_settings;
+// Where a value of the window of settings is kept: its level, the target chosen, the gesture.
+#[cfg(target_os = "macos")]
+mod settings_target;
 // The journal of the events, written when `--events-log` asks it.
 #[cfg(target_os = "macos")]
 mod events_log;

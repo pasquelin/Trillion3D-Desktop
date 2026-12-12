@@ -33,12 +33,13 @@ use t3dd_frame::publish::TransformRecord;
 use t3dd_frame::ring::FrameSlot;
 use t3dd_frame::settings::{FrameCadenceSettings, FrameInterpolationSettings};
 use t3dd_math::Quat;
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{
     PublishTarget, PublishedCopies, SettingValue, SettingsPublisher, SettingsVersion,
 };
 
-use l2_common::facts::session_write;
-use l2_common::settings::{TrialSettings, key};
+use l2_common::facts::named_session_write;
+use l2_common::settings::TrialSettings;
 use l4_common::{TRACK, account, close_step, member_record};
 
 /// The period of a display at `hz` images per second, in nanoseconds, rounded.
@@ -672,7 +673,7 @@ fn cadence_allocates_nothing_once_warm() {
 /// it, if any, is applied: whether it held one.
 fn image_start(copies: &mut PublishedCopies, version: &mut SettingsVersion, name: &str) -> bool {
     copies.clear_changed();
-    let Some(mut delta) = version.take_delta(PublishTarget::Output(key(name))) else {
+    let Some(mut delta) = version.take_delta(PublishTarget::Output(name_key(name))) else {
         return false;
     };
     copies.apply_delta(&mut delta);
@@ -788,8 +789,8 @@ fn stage_rules_read_their_output_copies() {
     }
     // A write to one stage, in the session: only its rules change.
     let latest = SettingValue::Choice(InterpolationMode::Latest as u16);
-    let written =
-        registry.apply_with(|_, _| session_write("frame.interpolation.mode@output:wall", latest));
+    let written = registry
+        .apply_with(|_, _| named_session_write("frame.interpolation.mode@output:wall", latest));
     let mut one = match written {
         Ok(version) => version,
         Err(replies) => panic!("a version for the wall: {replies}"),

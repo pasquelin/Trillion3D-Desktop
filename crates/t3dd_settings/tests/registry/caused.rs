@@ -16,7 +16,7 @@ use crate::{
     builder, entry, file, file_origin, freeze, in_world, key, noted_refusals, position, prepared,
     refusals, run, set, swap_held, under, value, write_in,
 };
-use t3dd_settings::test_support::{interned, memory_facts, name_key};
+use t3dd_settings::test_support::{ChainSettings, interned, memory_facts, name_key};
 
 /// The first set: `x` under `y`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -279,7 +279,7 @@ fn a_birth_judges_again_what_a_line_that_leaves_makes_false() {
     );
     let copies = registry.track_born(world, Some(name_key("main")), Some(*prepared(scene)));
     assert_eq!(
-        refusals(copies.refused()),
+        crate::copy_refusals(copies.refused()),
         [
             (
                 String::from("scenes/main.toml"),
@@ -375,6 +375,7 @@ fn modes(index: &t3dd_settings::DeclIndex) -> ParsedSettingsFile {
         after: Vec::new(),
         values: vec![entry(index, "bm.cap", SettingValue::Unsigned(cap), 0)],
         at: position(0),
+        inline: None,
     };
     parsed.profiles = vec![profile("fast", 20), profile("slow", 5)];
     parsed
@@ -942,7 +943,7 @@ fn a_write_whose_line_leaves_did_not_take() {
         crate::refusals(refused),
         [(String::new(), codes::INVALID_COMBINATION, 0, 0)]
     );
-    assert!(refused[0].1.message.starts_with("dx.x: "), "{refused:?}");
+    assert!(refused[0].2.message.starts_with("dx.x: "), "{refused:?}");
     assert_eq!(
         value(&registry, "dx.x"),
         SettingValue::Unsigned(u64::from(DxSettings::X_DEFAULT))
@@ -1355,7 +1356,7 @@ fn a_birth_keeps_the_values_imposed_on_another_world() {
     );
     let copies = registry.track_born(born, Some(name_key("later")), Some(*prepared(scene)));
     assert_eq!(
-        refusals(copies.refused()),
+        crate::copy_refusals(copies.refused()),
         [(
             String::from("scenes/later.toml"),
             codes::INVALID_COMBINATION,
@@ -1770,7 +1771,7 @@ fn a_birth_without_a_scene_aimed_at_by_the_command_line_is_judged() {
     let mut registry = freeze(start);
     let copies = registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
     assert_eq!(
-        refusals(copies.refused()),
+        crate::copy_refusals(copies.refused()),
         [(String::new(), codes::INVALID_COMBINATION, 0, 0)]
     );
     let read = |name: &str| in_world(&registry, name, "main").as_unsigned();
@@ -2038,7 +2039,7 @@ fn a_birth_no_line_of_its_own_mends_says_so() {
         ["lean.settings: its check refuses in the world later, and no line of its own can leave"]
     );
     assert_eq!(
-        refusals(copies.refused()),
+        crate::copy_refusals(copies.refused()),
         [(String::new(), codes::INVALID_COMBINATION, 0, 0)]
     );
     let read = |name: &str| in_world(&registry, name, "later").as_unsigned();
@@ -2397,4 +2398,63 @@ fn a_line_that_left_before_the_imposition_left_comes_back() {
     let (rate, cap) = lean_of_main(&registry);
     assert!(under(rate, cap, &[]).is_ok());
     same_state(&registry, &reaching());
+}
+
+/// A dry run of `cx.top` lowered recomputes the chain in the order of its dependencies:
+/// `cx.half` on the value tried, then `cx.low` on `cx.half` recomputed, even posed `auto` by the
+/// session (an `auto` at a position, resolved by its rule as the default is); the check sees 2
+/// under 4 and admits it, outside the task and inside a pass, as the write itself
+/// (`docs/design/reglages.md`, amendment 46). Fault posed: a rule
+/// that reads another rule given its running value → `cx.low` at 10, refused; or an `auto` of
+/// the session not recomputed → the same.
+#[test]
+fn a_dry_run_recomputes_a_chain_of_derived_defaults() {
+    let mut registry = freeze(with(&[("cx", ChainSettings::DECL)]));
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![t3dd_settings::SettingsEntry::Write(
+            t3dd_settings::WriteRequest {
+                target: t3dd_settings::SettingTarget::Name(Box::from("cx.low")),
+                value: t3dd_settings::EntryValue::Auto,
+                source: t3dd_settings::Source::Session,
+                dry_run: false,
+            },
+        )],
+        0,
+    );
+    assert!(
+        matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
+        "{replies:?}"
+    );
+    for tried in crate::dry_runs(
+        &mut registry,
+        t3dd_settings::Source::Session,
+        "cx.top",
+        SettingValue::Unsigned(4),
+    ) {
+        assert!(tried.is_ok(), "{tried:?}");
+    }
+    // Still refused where the chain breaks the check: at a top of 0, the chain is 0, not under it.
+    for tried in crate::dry_runs(
+        &mut registry,
+        t3dd_settings::Source::Session,
+        "cx.top",
+        SettingValue::Unsigned(0),
+    ) {
+        let Err(t3dd_settings::Refusal::InvalidCombination { error }) = tried else {
+            panic!("the chain at 0 is not under 0: {tried:?}");
+        };
+        assert!(error.settings.contains(&"cx.low"), "{error:?}");
+    }
+    // Written, the resolution gives what the dry run judged.
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![crate::set("cx.top", SettingValue::Unsigned(4))],
+        0,
+    );
+    assert!(
+        matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
+        "{replies:?}"
+    );
+    assert_eq!(value(&registry, "cx.low"), SettingValue::Unsigned(2));
 }

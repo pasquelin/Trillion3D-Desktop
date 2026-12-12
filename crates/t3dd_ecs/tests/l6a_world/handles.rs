@@ -281,11 +281,10 @@ struct Bound;
 impl Component for Bound {
     const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Bound>()
         .with_storage(Storage::Keyed)
-        .with_relation(RelationDecl {
-            targets: RelationTargets::Many,
-            on_target_destroyed: OnTargetDestroyed::Remove,
-            ordered: false,
-        });
+        .with_relation(RelationDecl::unordered(
+            RelationTargets::Many,
+            OnTargetDestroyed::Remove,
+        ));
 }
 
 static LINKS: ComponentSet = component_set!(links: Bound);

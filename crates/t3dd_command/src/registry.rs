@@ -16,7 +16,7 @@ use t3dd_base::{
     TrackId,
 };
 use t3dd_collections::{
-    AtomicBitSet, AtomicBits, BoundedQueue, ContentHash, FastMap, FastSet, SequencedRing,
+    AtomicBitSet, AtomicBits, BoundedQueue, ContentHash, FastMap, FastSet, NameId, SequencedRing,
     WORD_BITS, WordOnes, bit_place,
 };
 
@@ -80,10 +80,96 @@ pub(crate) enum DomainOwner {
     Module(u16),
 }
 
-/// A module present in the registry, and whether it is on.
+/// A module present in the registry, and what the gate reads of it: whether it is on, whether
+/// it starts, whether it waits blocked (`MODULE_ON`, `MODULE_STARTING`, `MODULE_BLOCKED`), with
+/// what it misses.
 pub(crate) struct ModuleState {
     pub(crate) name: &'static str,
-    pub(crate) on: AtomicBool,
+    pub(crate) flags: AtomicU8,
+    /// What it misses while it waits blocked: the raw number of the name, plus one; 0 when the
+    /// name is unknown, or the module not blocked. Written before the bit is raised.
+    blocked_on: AtomicU32,
+    /// The capabilities the module gives once on, as its declarations say them
+    /// (`Registry::set_module_capabilities`): a command of it allowed while it is not on is never
+    /// refused for one of them, the module answering for its own state.
+    gives: AtomicU16,
+}
+
+/// What the gate reads of a module present.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Standing {
+    /// On: its state is in the world.
+    On,
+    /// Asked on, it is prepared or installed: its state is not in the world yet.
+    Starting,
+    /// Asked on, it waits blocked, missing what is named when the name is known.
+    Blocked(Option<&'static str>),
+    /// Off.
+    Off,
+}
+
+/// What a module present that is not on is doing, as the host tells the gate
+/// (`Registry::set_module_waiting`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ModuleWait {
+    /// Nothing: off, or on.
+    Nothing,
+    /// Asked on, it starts: prepared, then installed.
+    Starting,
+    /// Asked on, it waits blocked, missing the name given — `None` when the table of names
+    /// refused it.
+    Blocked(Option<NameId>),
+}
+
+/// Fixed (format): the bit of `ModuleState::flags` that says the module is on, its state in the
+/// world.
+const MODULE_ON: u8 = 1;
+/// Fixed (format): the bit that says the module waits blocked, asked on and missing what it
+/// needs: the gate says so, not that it is off.
+const MODULE_BLOCKED: u8 = 1 << 1;
+/// Fixed (format): the bit that says the module starts, asked on: the gate says so, not that it
+/// is off.
+const MODULE_STARTING: u8 = 1 << 2;
+
+impl ModuleState {
+    /// What the gate reads of it: one load, and one more for what a module blocked misses.
+    pub(crate) fn standing(&self) -> Standing {
+        let flags = self.flags.load(Ordering::Acquire);
+        if flags & MODULE_ON != 0 {
+            Standing::On
+        } else if flags & MODULE_STARTING != 0 {
+            Standing::Starting
+        } else if flags & MODULE_BLOCKED != 0 {
+            let missing = self
+                .blocked_on
+                .load(Ordering::Acquire)
+                .checked_sub(1)
+                .and_then(NameId::from_raw)
+                .map(NameId::text);
+            Standing::Blocked(missing)
+        } else {
+            Standing::Off
+        }
+    }
+
+    /// The capabilities the module gives once on.
+    pub(crate) fn gives(&self) -> Capabilities {
+        Capabilities::of_bits(self.gives.load(Ordering::Acquire))
+    }
+
+    /// Whether the module is on, its state in the world.
+    fn on(&self) -> bool {
+        self.flags.load(Ordering::Acquire) & MODULE_ON != 0
+    }
+
+    /// Raises or lowers `bit`.
+    fn set(&self, bit: u8, up: bool) {
+        if up {
+            self.flags.fetch_or(bit, Ordering::AcqRel);
+        } else {
+            self.flags.fetch_and(!bit, Ordering::AcqRel);
+        }
+    }
 }
 
 /// One command of the frozen registry.
@@ -169,7 +255,25 @@ pub(crate) struct TrackInbound {
     /// The places `inbound` was made with, at the first opening of the place, written once:
     /// a track opened again keeps its queue, and the tables it sizes follow these places.
     pub(crate) places: NonZeroUsize,
-    pub(crate) open: AtomicBool,
+    /// The state of the table of the track at this place, in one word: its generation, shifted
+    /// by one, and whether it is open, the lowest bit (`generation << 1 | open`). The generation
+    /// is one more at each opening (`open_inbound`), never back; the first opening is 1, so 0 is
+    /// a generation no table ever has. One word, so that the generation and the state are read,
+    /// and changed, in one step: a closing made later in the name of a track closes only its own
+    /// generation, by one exchange (`close_in_generation`), never a track born at the same place
+    /// since — as the key of a slot map (https://docs.rs/slotmap/1.0.3). On 63 bits the
+    /// generation never wraps: a place opened a billion times a second would take nearly three
+    /// centuries to.
+    pub(crate) state: AtomicU64,
+    /// How many emptyings of the queue in the name of a closed table are under way
+    /// (`Registry::answer_left`): raised before each looks at the table, lowered after it.
+    /// While the table is open, its boundary is the one consumer of the queue (the stop of the
+    /// host, the order of the calls of a source): an emptying never pops once a later generation
+    /// opens. With `opening`, the two sides of that exclusion (`open_inbound`).
+    pub(crate) answering: AtomicU32,
+    /// Up while an opening empties the queue before it opens the next generation: an emptying
+    /// that sees it leaves the queue to the opening.
+    pub(crate) opening: AtomicBool,
     pub(crate) players: PublishedPlayers,
     pub(crate) gestures: crate::boundary::PublishedGestures,
     pub(crate) next_tick: AtomicU64,
@@ -229,6 +333,40 @@ pub(crate) struct TrackInbound {
     /// of the session, never by a frame.
     pub(crate) record:
         std::sync::Mutex<Option<t3dd_collections::RingReader<crate::record::CallRecordEntry>>>,
+}
+
+/// Fixed (format): the bit of `TrackInbound::state` that says the table open.
+pub(crate) const TABLE_OPEN: u64 = 1;
+
+/// The generation a word of `TrackInbound::state` holds.
+#[inline]
+pub(crate) const fn generation_of(state: u64) -> u64 {
+    state >> 1
+}
+
+/// Whether a word of `TrackInbound::state` says the table open.
+#[inline]
+pub(crate) const fn is_open(state: u64) -> bool {
+    state & TABLE_OPEN != 0
+}
+
+/// The word of `TrackInbound::state` of the generation `generation`, open or closed.
+#[inline]
+pub(crate) const fn state_of(generation: u64, open: bool) -> u64 {
+    generation << 1 | if open { TABLE_OPEN } else { 0 }
+}
+
+impl TrackInbound {
+    /// The state of the table, its generation and whether it is open, in one acquired read: what
+    /// was published with it is seen.
+    pub(crate) fn state(&self) -> u64 {
+        self.state.load(Ordering::Acquire)
+    }
+
+    /// The generation of the table of the track at this place.
+    pub(crate) fn generation(&self) -> u64 {
+        generation_of(self.state())
+    }
 }
 
 /// Counters of the registry, read by `command.status`.
@@ -492,6 +630,14 @@ pub trait OutboundWaker: Send + Sync {
 pub trait ServiceWaker: Send + Sync {
     /// Wakes the service.
     fn wake(&self);
+
+    /// Wakes the service for events to sort only (`Registry::events_pending`), raised from
+    /// another thread than the sorter's: a service that can sort without serving the rest of a
+    /// lot does so, then sleeps again (docs/design/core.md, amendment 65). By default, `wake`.
+    /// The same contract: lock-free, allocates nothing, never waits, never lost.
+    fn wake_for_events(&self) {
+        self.wake();
+    }
 }
 
 /// What the boundary of a track leaves when it ends (`Registry::boundary_ended`).
@@ -772,7 +918,9 @@ impl RegistryBuilder {
                         None => {
                             modules.push(ModuleState {
                                 name: module.0,
-                                on: AtomicBool::new(true),
+                                flags: AtomicU8::new(MODULE_ON),
+                                blocked_on: AtomicU32::new(0),
+                                gives: AtomicU16::new(0),
                             });
                             modules.len() - 1
                         }
@@ -884,8 +1032,16 @@ impl RegistryBuilder {
             })
             .collect();
         let search = SearchIndex::build(&documents, &self.settings.search);
+        // The codes of the crate, then the general ones any command may answer — those written
+        // here for the modules (`module.blocked`, `module.starting`) among them: every registry
+        // ranks them.
         let mut error_codes: Vec<t3dd_base::ErrorCode> =
             codes::ALL.iter().map(|code| **code).collect();
+        for code in codes::GENERAL {
+            if !error_codes.contains(code) {
+                error_codes.push(**code);
+            }
+        }
         for command in &commands {
             for code in command.decl.errors {
                 if !error_codes.contains(code) {
@@ -1379,6 +1535,12 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
     if !decl.details.is_empty() && decl.details == decl.summary {
         return Err(invalid("its details say more than its summary"));
     }
+    if decl.connection_state && decl.effect() != crate::decl::Effect::Observe {
+        return Err(invalid(
+            "only an observe command opens or ends a state of its connection; the other classes \
+             say what they change by their class",
+        ));
+    }
     if decl.destructive && decl.effect() != crate::decl::Effect::External {
         return Err(invalid(
             "only an external command is declared destructive; a destroy command always is",
@@ -1707,21 +1869,64 @@ impl Registry {
 
     /// Switches a module present on or off: only the state the gate reads changes.
     pub fn set_module_on(&self, module: &str, on: bool) -> bool {
-        match self.modules.iter().find(|state| state.name == module) {
-            Some(state) => {
-                state.on.store(on, Ordering::Release);
-                true
+        self.set_module_bit(module, MODULE_ON, on)
+    }
+
+    /// Says what a module present that is not on is doing (`wait`): starting, the gate refuses
+    /// its commands with `module.starting`; blocked, with `module.blocked` and what it misses,
+    /// but those that answer the block themselves (`WhenModuleOff::AnswersBlocked`); nothing,
+    /// with `module_off`. Only the state the gate reads changes: what it misses is written
+    /// before the bit. Whether the module is present.
+    pub fn set_module_waiting(&self, module: &str, wait: ModuleWait) -> bool {
+        let Some(state) = self.module_named(module) else {
+            return false;
+        };
+        // The bit of the state reached is raised before the other is lowered: a reader between
+        // the two sees one of the two states, never a module off.
+        match wait {
+            ModuleWait::Blocked(missing) => {
+                let word = missing.map_or(0, |name| name.raw().saturating_add(1));
+                state.blocked_on.store(word, Ordering::Release);
+                state.set(MODULE_BLOCKED, true);
+                state.set(MODULE_STARTING, false);
             }
-            None => false,
+            ModuleWait::Starting => {
+                state.set(MODULE_STARTING, true);
+                state.set(MODULE_BLOCKED, false);
+                state.blocked_on.store(0, Ordering::Release);
+            }
+            ModuleWait::Nothing => {
+                state.set(MODULE_STARTING, false);
+                state.set(MODULE_BLOCKED, false);
+                state.blocked_on.store(0, Ordering::Release);
+            }
         }
+        true
+    }
+
+    /// Says the capabilities the module present `module` gives once on, as its declarations say
+    /// them: given by the host of the modules when it takes the registry. Whether it is present.
+    pub fn set_module_capabilities(&self, module: &str, gives: Capabilities) -> bool {
+        self.module_named(module)
+            .map(|state| state.gives.store(gives.bits(), Ordering::Release))
+            .is_some()
+    }
+
+    /// Raises or lowers `bit` of the module present `module`: whether it is present.
+    fn set_module_bit(&self, module: &str, bit: u8, up: bool) -> bool {
+        self.module_named(module)
+            .map(|state| state.set(bit, up))
+            .is_some()
+    }
+
+    /// The module present named `module`.
+    fn module_named(&self, module: &str) -> Option<&ModuleState> {
+        self.modules.iter().find(|state| state.name == module)
     }
 
     /// Whether a module present is on.
     pub fn module_on(&self, module: &str) -> Option<bool> {
-        self.modules
-            .iter()
-            .find(|state| state.name == module)
-            .map(|state| state.on.load(Ordering::Acquire))
+        self.module_named(module).map(ModuleState::on)
     }
 
     /// The modules present, in the order they entered.
@@ -1785,11 +1990,42 @@ impl Registry {
         self.time_bases.iter().map(|base| base.as_ref())
     }
 
+    /// Gives the job of `envelope` the generation of the table of its track it belongs to, never
+    /// 0, by who started it (`docs/design/core.md` amendment 59 point 14). A call the track itself
+    /// admitted carries the generation it was admitted in (`deposit`): its job keeps it, and is
+    /// refused — false — when the table is no longer open in it, so that a job the track removed
+    /// started is never ended by a track born at its place. A call from elsewhere — a person, a
+    /// script, an agent, another track — carries none: its job takes the generation open now, or,
+    /// the table not open, the next one to open, so that a job may aim at a track not yet born.
+    pub(crate) fn job_generation_given(&self, envelope: &mut Envelope) -> bool {
+        let state = self
+            .tracks
+            .get(usize::from(envelope.track.to_raw()))
+            .map_or(state_of(0, false), TrackInbound::state);
+        match envelope.generation {
+            0 => {
+                envelope.generation = if is_open(state) {
+                    generation_of(state)
+                } else {
+                    generation_of(state).saturating_add(1)
+                };
+                true
+            }
+            admitted => state == state_of(admitted, true),
+        }
+    }
+
     /// The inbound side of a track, when it is open.
     pub(crate) fn track(&self, track: TrackId) -> Option<&TrackInbound> {
-        self.tracks
-            .get(usize::from(track.to_raw()))
-            .filter(|inbound| inbound.open.load(Ordering::Acquire))
+        self.track_open(track).map(|(inbound, _)| inbound)
+    }
+
+    /// The inbound side of a track, when it is open, with the state it was found open in, read
+    /// once: the generation a call admitted then belongs to (`deposit`).
+    pub(crate) fn track_open(&self, track: TrackId) -> Option<(&TrackInbound, u64)> {
+        let inbound = self.tracks.get(usize::from(track.to_raw()))?;
+        let state = inbound.state();
+        is_open(state).then_some((inbound, state))
     }
 
     /// Opens the inbound side of a track, when it is born: its queue made of `places` at the
@@ -1812,7 +2048,9 @@ impl Registry {
             .get_or_init(usize::from(track.to_raw()), || TrackInbound {
                 inbound: BoundedQueue::new(places),
                 places,
-                open: AtomicBool::new(false),
+                state: AtomicU64::new(state_of(0, false)),
+                answering: AtomicU32::new(0),
+                opening: AtomicBool::new(false),
                 players: PublishedPlayers::new(limits.max_players),
                 gestures: crate::boundary::PublishedGestures::new(),
                 next_tick: AtomicU64::new(0),
@@ -1837,8 +2075,41 @@ impl Registry {
         // owes.
         inbound.wake_asked.store(false, Ordering::Relaxed);
         self.forget_room(inbound);
-        inbound.open.store(true, Ordering::Release);
-        Some(inbound)
+        // A table still open is closed first, in its own generation.
+        let state = inbound.state();
+        if is_open(state) {
+            let _closed = self.close_state(inbound, state);
+        }
+        // The calls left by the generation before answered under its own state, closed — never
+        // under a state of the next one, so that a job started meanwhile from elsewhere belongs
+        // to the generation this opening opens (`job_generation_given`). The opening raised
+        // first: an emptying that begins after it leaves the queue to it; one under way is
+        // waited for, helped by this one, so that no emptying pops once the next generation is
+        // open, its boundary then the one consumer of the queue. Why: the opening writes
+        // `opening` then reads `answering`; an emptying writes `answering` then reads `opening`
+        // and the state; all sequentially consistent, in one total order, so one at least sees
+        // the other (https://en.cppreference.com/w/cpp/atomic/memory_order, « Sequentially-
+        // consistent ordering »). The wait lasts one answer at most, at a birth, never in a
+        // frame.
+        let closed = inbound.state();
+        inbound.opening.store(true, Ordering::SeqCst);
+        let gone = crate::gate::track_closed(track);
+        loop {
+            self.empty_left(inbound, &gone);
+            if inbound.answering.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        // Then, in one exchange, from the generation closed to the next one, open: no state of
+        // the next generation is ever closed during an opening.
+        let next = state_of(generation_of(closed).saturating_add(1), true);
+        let opened = inbound
+            .state
+            .compare_exchange(closed, next, Ordering::SeqCst, Ordering::Relaxed)
+            .is_ok();
+        inbound.opening.store(false, Ordering::SeqCst);
+        opened.then_some(inbound)
     }
 
     /// The error of an unknown name: `module_absent` when a module of the directory owns
@@ -2031,6 +2302,15 @@ impl Registry {
     fn wake_service_now(&self) {
         if let Some(waker) = self.service_waker.get() {
             waker.wake();
+        }
+    }
+
+    /// Wakes the service for events to sort, when the host set a waker: the first event emitted
+    /// out of the sorter's thread since its last pass (`raise_pending`, whose mark gathers the
+    /// others).
+    pub(crate) fn wake_service_for_events(&self) {
+        if let Some(waker) = self.service_waker.get() {
+            waker.wake_for_events();
         }
     }
 

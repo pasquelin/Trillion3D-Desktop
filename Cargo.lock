@@ -3069,6 +3069,7 @@ dependencies = [
  "loom",
  "serde",
  "serde_json",
+ "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command",
@@ -3149,6 +3150,7 @@ dependencies = [
  "raw-window-handle",
  "rfd",
  "rustix 1.1.6",
+ "serde_json",
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_command",
@@ -3165,6 +3167,7 @@ dependencies = [
  "t3dd_module",
  "t3dd_platform",
  "t3dd_present",
+ "t3dd_profiling",
  "t3dd_reflect",
  "t3dd_scene",
  "t3dd_settings",
@@ -3293,6 +3296,7 @@ dependencies = [
  "t3dd_journal",
  "t3dd_metal_bridge",
  "t3dd_module",
+ "t3dd_platform",
  "t3dd_settings",
  "t3dd_tasks",
  "t3dd_topology",
@@ -3438,7 +3442,9 @@ dependencies = [
  "raw-window-handle",
  "t3dd_alloc",
  "t3dd_collections",
+ "t3dd_math",
  "t3dd_platform",
+ "t3dd_window_buttons_plan",
  "winit",
 ]
 
@@ -3484,11 +3490,13 @@ dependencies = [
  "t3dd_ecs",
  "t3dd_input",
  "t3dd_journal",
+ "t3dd_math",
  "t3dd_module",
  "t3dd_reflect",
  "t3dd_settings",
  "t3dd_tasks",
  "t3dd_topology",
+ "t3dd_window_buttons_plan",
  "winit",
 ]
 
@@ -3713,7 +3721,6 @@ dependencies = [
  "serde_json",
  "t3dd_base",
  "t3dd_command",
- "t3dd_utcp",
 ]
 
 [[package]]
@@ -3731,6 +3738,13 @@ version = "0.0.0"
 [[package]]
 name = "t3dd_wasm_host"
 version = "0.0.0"
+
+[[package]]
+name = "t3dd_window_buttons_plan"
+version = "0.0.0"
+dependencies = [
+ "t3dd_math",
+]
 
 [[package]]
 name = "t3dd_world"

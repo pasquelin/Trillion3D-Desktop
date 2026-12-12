@@ -299,7 +299,7 @@ fn the_descriptors_say_each_kind() {
     assert!(
         focus
             .flags
-            .contains(FieldFlags::ENTITY_REF.union(FieldFlags::REPLICATED))
+            .contains(FieldFlags::ENTITY_REF.with(FieldFlags::REPLICATED))
     );
     assert!(focus.flags.contains(FieldFlags::SAVED));
     let unsaved = FieldDesc::of::<RawHandle>("transient").without_flags(FieldFlags::SAVED);

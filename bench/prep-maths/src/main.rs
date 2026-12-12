@@ -4,7 +4,7 @@
 //! From the root of the repository:
 //!
 //! ```text
-//! cargo run --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths -- [--trial] [--output <file>]
 //! ```
 //!
 //! The machine side (lock, refusals, pause, wait, conditions, result file) is `bench-runner`'s.
@@ -409,7 +409,7 @@ impl Bench for PrepMaths {
     }
 
     fn launch(&self) -> &'static str {
-        "cargo run --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --"
+        "cargo run --locked --manifest-path bench/prep-maths/Cargo.toml --target-dir target/bench/prep-maths --"
     }
 
     fn manifest_dir(&self) -> &'static str {

@@ -41,8 +41,8 @@ const NO_WAIT: NanoDuration = NanoDuration(0);
 const COPIED: FinalStep<'static> = FinalStep::Copy {
     last_write: OutputLastWrite {
         layout: Layout::Undefined,
-        stages: StageMask(0),
-        accesses: AccessMask(0),
+        stages: StageMask::NONE,
+        accesses: AccessMask::NONE,
     },
 };
 

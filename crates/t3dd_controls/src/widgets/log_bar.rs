@@ -13,7 +13,6 @@ use super::surface::Surface;
 use super::{Event, FieldKind, Intent, Look, MenuButton, MenuEntry, MenuItem, Rect, TextField};
 use crate::canvas::Canvas;
 use crate::icons::Icon;
-use crate::numbers::HALVES;
 use crate::text::Text;
 
 /// Fixed (structure): the families of filters of a journal: its levels, its subjects.
@@ -197,7 +196,7 @@ impl LogBar {
         let side = look.control;
         let gap = look.gap;
         let (wide, least) = look.header_search;
-        let y = rect.y + (rect.h - side) / HALVES;
+        let y = rect.centred_y(side);
         let room = (rect.w - FACETS as i64 * gap).max(0);
         let natural: [i64; FACETS] =
             std::array::from_fn(|index| MenuButton::labelled_width(text, look, &summaries[index]));

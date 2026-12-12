@@ -9,7 +9,7 @@ no display yet, and stops.
 ```sh
 cargo run --release -p t3dd_editor
 cargo run --release -p t3dd_editor -- --language fr --seconds 5 --snapshot /path/to/image.bmp
-cargo run --release -p t3dd_editor -- --self-test
+cargo run --release -p t3dd_editor --features self-test -- --self-test
 ```
 
 Run from the terminal, the bar of menus of macOS names the program by the name of its file (`t3dd-editor`). To
@@ -58,7 +58,7 @@ Without the option nothing is written and nothing allocated.
   nears the budget of an image shown and of a refusal past it, the units muted. By default the
   images a second are the last image's (one over the time since the image shown before it: no
   average); a click switches them to a mean over a window of time (`--readout-period`) and back,
-  by the command `preview.readout.set`, the choice kept with the layout. The time and the memory
+  by the command `editor.readout.set`, the choice kept with the layout. The time and the memory
   are means over that window either way. At rest (nothing drawn since a period) no rate at all,
   the memory alone, the loop woken once for it, never again at rest. Only an image that drew the
   view counts: one of the interface alone (a hover, a click) writes no rate. Its bubble says each
@@ -74,8 +74,9 @@ Without the option nothing is written and nothing allocated.
   system offers (full screen, minimize, close, quit) is not drawn again either: the full screen is
   the system's (the green button of the window), and the header has no button for it. On macOS the header is the bar of
   the title of the window (its three buttons at its start, its title hidden: `winit`, no `unsafe`).
-  Its band is its line (a control high, centred in the bar of the title) with as much air under
-  it as over it (`theme::header_band`): the rails and the panels start right under. The three
+  Its band is the bar of the title, as high as the head of the window (`theme::header_band`): its
+  line (a control high, one pixel higher where the room left is odd) with as much air under it as
+  over it; the rails and the panels start right under. The three
   buttons of the system are moved onto that line by the bridge (`place_system_buttons`,
   `src/system_buttons.rs`), their first one where the buttons of the rails start; asked again at
   the opening, at its first showing, and whenever the system may have put them back (a new size,
@@ -96,7 +97,7 @@ Without the option nothing is written and nothing allocated.
   windows (`crates/t3dd_controls/src/widgets/tab_walk.rs`): a field alone keeps the keys, all its text selected, Tab
   held with Command, Control or Option walks nowhere, and in the window of settings Tab with no
   field typed in goes to the search (Shift and Tab, to the last field); the search of each panel keeps what holds its words (the tree, the palette, the lines of
-  the properties, the folders), through the command `preview.filter.set`.
+  the properties, the folders), through the command `editor.filter.set`.
 - **The panels** (`src/panels.rs`), each a rounded card with its line of title (its fold and its
   close): the palette « Placer des acteurs » (by category, a tile, a title and a line of help per
   row), the tree « Organiseur » (the scene, an icon per kind, an eye per row), the properties
@@ -144,58 +145,78 @@ holds the queue of the graphics card, the longest a window sleeps waiting for th
 tries again, the window that holds it waking it sooner, and the end of the device) and
 `editor.view.bands`, `threads_most` and `bands_per_thread` (the threads of the view). Some lines
 are greyed, and say why: the lines of a set the engine declares but the editor does not apply
-yet, and those only the files of the project set; « Reduce motion », since the editor has no animation to reduce yet. The choice `system` of
+yet, those the build fixes, and those only a platform or a scene sets; « Reduce motion », since the editor has no animation to reduce yet. The choice `system` of
 `editor.tooltip.host` says that the engine has not the system's bubbles yet: with it, no bubble
-shows but the readout's. `preview.unbuilt.list` lists all of them, each with what its line says,
+shows but the readout's. `editor.unbuilt.list` lists all of them, each with what its line says,
 answered at the next image. The history goes back to a step at a
 click, and is forgotten once the person agreed.
 
 ## The actions are commands of the engine
 
-The actions below are commands of the engine's registry (`t3dd_command`, module `preview` until they take the name `editor.*`,
+The actions below are commands of the engine's registry (`t3dd_command`, module `editor`,
 `crates/t3dd_editor/src/command.rs`), declared once with the registry's macros: choose an entity, make, remove, move,
 name, colour, show or hide one, undo, redo, move the camera, take a tool, open or close a panel,
 scroll the tree, choose a folder, sort the files, the full screen, the swarm, the pause, close. A
 key, a button, a row of a menu or a gesture of the mouse calls it by its name
 (`session::Host::call`); it is applied at the boundary of the next image on the session
 (`session::Session`, which the registry reads as the world of its track); its answer is written in
-the log. Not every gesture is a command yet: what only changes the editor's own layout (fold a
-section, drag an edge, detach a panel, open or close a document, type a search before it is kept…)
-changes it directly; and a gesture left half done when a world starts to be made (a value dragged, a
-handle pulled, a colour picked) is put back on the world without a command (until a later step
-makes a gesture a transaction the engine cancels). Only the window plays the commands: no terminal, MCP nor UTCP opens the
+the log. Every gesture that changes what the editor keeps is a command: what it keeps (the documents
+open, the layout and its sizes, the sections folded, the lists, the fields of example, how far each
+panel is scrolled, what the window of settings shows…) is written by the commands alone, and the
+self-test fails when it changes with no command. A gesture shows its result at once and its command
+keeps it at the next image (a handle or a scroll bar dragged sends one call an image). The one
+exception: a gesture left half done when a world starts to be made (a value dragged, a handle
+pulled, a colour picked) is put back on the world without a command (until a later step makes a
+gesture a transaction the engine cancels). Only the window plays the commands: no terminal, MCP nor UTCP opens the
 registry yet (both come in a later step of the editor).
 
 | Command | Plays |
 |---|---|
-| `preview.selection.set`, `.clear` | a click in the view or on a row of the tree; Escape |
-| `preview.entity.create`, `.remove` | the « + » of the rail, the cube of the palette, N; Delete, « Supprimer » of the menu of a row of the tree |
-| `preview.position.set`, `preview.entity.move` | a drag on an axis of the entity chosen (its moves, then one step of undo) |
-| `preview.colour.set`, `preview.colour_shown.set` | the field of the colour in the properties: its picker, a window of its own (the colour shown as it changes, then one step of undo), or its value typed |
-| `preview.visibility.set` | the eye of a row of the tree, the switch of the properties, « Masquer l’objet » or « Afficher l’objet » of the menu of a row |
-| `preview.visibility.set_chosen` | H, the tool « Masquer » of the column, Fenêtre › « Masquer la sélection »: the entity chosen hidden |
-| `preview.entity_name.set` | F2 on a row of the tree, or « Renommer l’objet » of its menu: its name typed over, kept by Enter or a press elsewhere, left by Escape; or the field « Nom » of the properties of the entity chosen, kept by Enter, Tab or a press elsewhere |
-| `preview.edit.undo`, `.redo` | Cmd+Z, Cmd+Shift+Z, Édition › Annuler, Rétablir: on the scene while it is the document in front; refused, saying why, while another document or the welcome is (their rows greyed, as while there is nothing to undo or redo) |
-| `preview.history_step.set` | a click on a row of the history: the scene back, or forward, to it; its first row is the scene as it opened, or « Plus ancienne étape gardée » once older steps were forgotten past the room of the history |
-| `preview.history.clear` | « Effacer l’historique » in the head of the history, once the person agreed in an alert of the system that says it cannot be undone (greyed, saying why, while it is empty); of the class that loses something for good (`destroy`), so that a call by name waits for a person's agreement too, and its line of the log says it cannot be undone |
-| `preview.camera.move`, `.restore` | Option and a drag of the left button (it turns around what it looks at), Option and a drag of the right button, the wheel (closer); C |
-| `preview.camera.move_head` | a drag of the left button alone (it walks: up and down forward and back along the floor, left and right it turns its head), a drag of the right button alone (it looks around where it stands) |
-| `preview.camera.move_across` | a drag of the middle button, or of Shift, Option and the left button: the view slides |
-| `preview.camera.step` | while a button holds the drag (the left, or the right alone), the shortcuts of the flight (by default W or ↑ forward, S or ↓ back, A or ← left, D or → right, E up, Q down; others on the page of the shortcuts, each a key alone: a letter, or a key such as ↑), the key of `editor.navigation.boost_key` held faster (Shift by default, or Option; a press during a flight starts no other gesture, Option held or not), never with Cmd or Control, at the speed of the camera; out of it these letters are not the camera's |
-| `preview.camera_speed.set` | the list « vitesse » of the bar of the view: the speed of a flight and of a walk |
-| `preview.camera_target.set` | Enter on a row of the tree, or « Cadrer la sélection » of its menu: the camera frames its entity |
-| `preview.camera_target.set_chosen` | F, in the tree or in the view, Fenêtre › « Cadrer la sélection »: the camera frames the entity chosen (with none chosen, or another document in front, F does nothing, as Delete) |
-| `preview.tool.set` | the tools of the column, V and G |
-| `preview.panel.set` | the rails, the status bar, the close of a panel, the menu Fenêtre |
-| `preview.scroll.move`, `preview.folder.set`, `preview.sort.set` | the wheel over the tree, a row of the files, their order |
-| `preview.scene_root.set` | the chevron of the root « Scène » of the tree, Right and Left on it |
-| `preview.folder_branch.set` | the chevrons of the collections and of the project in the column of folders of the file browser, Right and Left on them |
-| `preview.swarm.add`, `.remove`, `preview.world.pause`, `.resume` | `+`, `-`, P |
-| `preview.fullscreen.set` | no control of the window: the full screen is the system's (the green button of the window); the command is in the registry for the terminal to come |
-| `preview.app.close` | Quit of the menu of the system; Cmd+Q |
+| `editor.selection.set`, `.clear` | a click in the view or on a row of the tree; Escape |
+| `editor.entity.create`, `.remove` | the « + » of the rail, the cube of the palette, N; Delete, « Supprimer » of the menu of a row of the tree |
+| `editor.position.set`, `editor.entity.move` | a drag on an axis of the entity chosen (its moves, then one step of undo) |
+| `editor.colour.set`, `editor.colour_shown.set` | the field of the colour in the properties: its picker, a window of its own (the colour shown as it changes, then one step of undo), or its value typed |
+| `editor.visibility.set` | the eye of a row of the tree, the switch of the properties, « Masquer l’objet » or « Afficher l’objet » of the menu of a row |
+| `editor.visibility.set_chosen` | H, the tool « Masquer » of the column, Fenêtre › « Masquer la sélection »: the entity chosen hidden |
+| `editor.entity_name.set` | F2 on a row of the tree, or « Renommer l’objet » of its menu: its name typed over, kept by Enter or a press elsewhere, left by Escape; or the field « Nom » of the properties of the entity chosen, kept by Enter, Tab or a press elsewhere |
+| `editor.edit.undo`, `.redo` | Cmd+Z, Cmd+Shift+Z, Édition › Annuler, Rétablir: on the scene while it is the document in front; refused, saying why, while another document or the welcome is (their rows greyed, as while there is nothing to undo or redo) |
+| `editor.history_step.set` | a click on a row of the history: the scene back, or forward, to it; its first row is the scene as it opened, or « Plus ancienne étape gardée » once older steps were forgotten past the room of the history |
+| `editor.history.clear` | « Effacer l’historique » in the head of the history, once the person agreed in an alert of the system that says it cannot be undone (greyed, saying why, while it is empty); of the class that loses something for good (`destroy`), so that a call by name waits for a person's agreement too, and its line of the log says it cannot be undone |
+| `editor.camera.move`, `.restore` | Option and a drag of the left button (it turns around what it looks at), Option and a drag of the right button, the wheel (closer); C |
+| `editor.camera.move_head` | a drag of the left button alone (it walks: up and down forward and back along the floor, left and right it turns its head), a drag of the right button alone (it looks around where it stands) |
+| `editor.camera.move_across` | a drag of the middle button, or of Shift, Option and the left button: the view slides |
+| `editor.camera.step` | while a button holds the drag (the left, or the right alone), the shortcuts of the flight (by default W or ↑ forward, S or ↓ back, A or ← left, D or → right, E up, Q down; others on the page of the shortcuts, read by the place of the key on the keyboard whatever the layout types there, with Option or Shift held when that is not the key of the boost), the key of `editor.navigation.boost_key` held faster (Shift by default, or Option; a press during a flight starts no other gesture, Option held or not), never with Cmd or Control, and a way is never given the key of the boost, at the speed of the camera; out of it these letters are not the camera's |
+| `editor.camera_speed.set` | the list « vitesse » of the bar of the view: the speed of a flight and of a walk |
+| `editor.camera_target.set` | Enter on a row of the tree, or « Cadrer la sélection » of its menu: the camera frames its entity |
+| `editor.camera_target.set_chosen` | F, in the tree or in the view, Fenêtre › « Cadrer la sélection »: the camera frames the entity chosen (with none chosen, or another document in front, F does nothing, as Delete) |
+| `editor.tool.set` | the tools of the column, V and G |
+| `editor.panel.set` | the rails, the status bar, the close of a panel, the menu Fenêtre |
+| `editor.scroll.move` | the wheel or the scroll bar of a panel: the tree of the scene (without `panel`), the palette, the properties, the game setup, the quality, the generation, the log (down to older lines), the history (back from its end), the list, the tiles and the column of folders of the file browser, the tiles of a library (the column and the welcome past the panels); each place stops at its end as last drawn, and a place whose end is not known yet goes no further down than `editor.scroll_unknown_most` lines |
+| `editor.folder.set`, `editor.sort.set` | a row of the files, their order |
+| `editor.document.open`, `.set_chosen`, `.close` | a recent document of the welcome (its card's button, a double click on its tile), Fichier › Documents récents; a tab chosen in the band or in the list of its overflow; the cross of a tab |
+| `editor.layout.size.set` | a handle between two zones dragged: the width of a column or the height of the low band in points, from `editor.chart.column_least` to `editor.chart.column_most` (8 192 by default, never under the least), or the share of two halves within `editor.chart.split_range`; past them, refused (`editor.bad_size`) |
+| `editor.fold.set` | the chevron of a section, the button of a head that folds or opens everything, the head of a category of the palette, the head of the recent documents of the welcome (`panel` past the panels) |
+| `editor.view_tool.set` | a line of a list of the bar over the view: the mode, the field of view, the steps of the grid, of the angle, of the scale |
+| `editor.files_view.set` | the grid or the list of the file browser, the side of its tiles: 0 for the side of the chart, else from `controls.look.tile_least` to `controls.look.tile_most` points (refused past them, `editor.bad_size`); the slider of the tiles keeps within them at any density |
+| `editor.recent_project.remove` | a recent project whose folder is gone, when the window tries to read it: it leaves File › Projets récents; refused for a folder not among them (`editor.unknown_name`) |
+| `editor.collection.create` | the « + » of the collections in the column of folders; refused (`editor.full`) once `editor.collections_most` collections are kept |
+| `editor.field.set` | a list of a panel that carries no setting, a field of a file, the model of the generation, the category of the palette, the kind and the template of a library, a field of a form validated, the lock of an axis of the position |
+| `editor.project.open` | the row « Ouvrir un projet » of the chooser of the project and File › Ouvrir un projet… (⌘O), which show the system's box of folders; a row of File › Projets récents, the projects opened, the most recent first, at most `editor.recent_projects_most` (16 by default), kept from one opening of the editor to the next: the folder of a project, read away from the images; the file browser shows it, and the host of the engine starts on it at the next opening; a folder that cannot be read is refused in the log; once read, the window alone says it with `opened` (any other folder said read is refused, `editor.not_read`): the project comes first among the recent ones, and the folder chosen and the scroll of the browser start again |
+| `editor.settings.open` | Cmd+,, the gear of the header, Fichier › Réglages; with `page`, Aide › Raccourcis and `--settings`; a page chosen in its list and a search typed keep themselves by it; with `name`, the line of a setting: its page, scrolled to it, the focus on it; asked again while open, the window comes to the front, unless `in_place` (what the window asks of itself) |
+| `editor.scene_root.set` | the chevron of the root « Scène » of the tree, Right and Left on it |
+| `editor.folder_branch.set` | the chevrons of the collections and of the project in the column of folders of the file browser, Right and Left on them |
+| `editor.swarm.add`, `.remove`, `editor.world.pause`, `.resume` | `+`, `-`, P |
+| `editor.fullscreen.set` | no control of the window: the full screen is the system's (the green button of the window); the command is in the registry for the terminal to come |
+| `editor.app.close` | Quit of the menu of the system; Cmd+Q |
 
 The keys of a command are written once, in `src/command.rs`: the menus of the system, the tooltips
-and the page of the shortcuts read them there. A row the engine cannot play yet keeps its key for
+and the page of the shortcuts read them there; each row, key and button names its command by the
+constant the registry's macro makes, never by a text, and a test resolves every one of them by the
+registry. An action a key plays has a name, that of its command, and a variant where two play the
+same (`editor.camera.step:forward`, `editor.tool.set:move`): `editor.shortcut.set {"action":
+"editor.edit.undo", "slot": 0, "keys": "⌘U"}` gives it keys, and the file of the shortcuts
+(`shortcuts.txt`, version 2) writes the name; a file of the version before, which wrote a number,
+is still read. A row the engine cannot play yet keeps its key for
 itself (R pivot, S scale, L the space of the handles, M snapping, O, H with Option, the digits of
 the bookmarks): no other command plays it. Where a key goes follows the hand (the zone pressed
 last): Delete, F, H and Escape, which act on what is chosen in the scene, play from the view and
@@ -209,7 +230,7 @@ chosen as Delete does, from the same places, and Cmd+Z gives it back.
 
 Undo keeps `editor.history.depth` edits (64 by default; `--history` writes it for the session). A world made again (the swarm) carries over the
 entities that do not move, under new handles: their edits are kept; those of the boxes of the swarm
-are forgotten, and the preview says how many.
+are forgotten, and the editor says how many.
 
 ## At rest it draws nothing
 
@@ -229,11 +250,11 @@ the web editor; the names of the code are ours.
 
 Of the engine: the window library the design chose (`winit`), the maths of the view (`t3dd_math`),
 the ECS of the scene (`t3dd_ecs`, with the reflection its components carry, `t3dd_reflect`), the
-registry of commands (`t3dd_command`), the registry of settings (`t3dd_settings`, with the sets
-the engine's crates declare: the window of settings reads and writes them,
-`src/engine_settings.rs`), and the bridge to Metal. Not of the engine: the image itself,
+registry of commands (`t3dd_command`), the host of the engine (`t3dd_engine`), which the editor
+starts on the project it opens and whose registry of settings the window of settings reads and
+writes, and the bridge to Metal. Not of the engine: the image itself,
 the 3D view included, drawn on the processor (the bridge has no shader nor render pipeline yet);
-the panels and their pieces, the text and the icons, the preview's own (the engine has no interface
+the panels and their pieces, the text and the icons, the editor's own (the engine has no interface
 nor rendering of text yet); the icons are glyphs of the web editor, the outlines of Material Design
 Icons 7.4.47, filled by their coverage (`crates/t3dd_controls/src/icons.rs`): each icon is the glyph the web draws for
 the element its documentation names, but where an icon also serves another element, that element
@@ -251,14 +272,98 @@ line is one of their sources: `--history`, `--readout-period`, `--width`, `--hei
 `--most-idle-wakes` and the options of the full screen write their setting for the session. The settings of the engine the editor does not apply
 are shown greyed, their bubble saying so.
 
-`--self-test` plays by itself what a person would do: sizes, minimized, hidden; the swarm, the pause;
+## The host of the engine in the editor
+
+The editor starts the host of the engine at its launch, on a thread of its own
+(`t3dd-editor-engine-host`), on the project `--project` names (else the sample beside the editor).
+The host reads the machine, the files of settings of the project, the file of the player of this
+project and the command line; it knows the settings of every module the editor links (the GPU, the
+input, the window, the presentation, the link), which it declares without running them. The editor
+waits for it before its first image, at most `editor.engine_host.start_wait_ms` (`--host-wait <ms>`,
+default 10 000). At its close, the editor waits for the stop of its host at most the budget the
+host keeps for the files of the person (`engine.stop.user_files_budget_ms`) and a margin
+(`editor.engine_host.stop_margin_ms`, `--host-stop-margin <ms>`, default 2 000), both as the host
+holds them when the editor waits: a value the person's file or the window gives counts, the command
+line before them. Started again on another project, the editor first says it waits for the end of
+the host before, at most `editor.engine_host.restart_wait_factor` times that bound
+(`--host-restart-factor <n>`, default 4); a host that does not stop leaves the editor without a
+host, said as a start refused. A host not ended within its bound is left to the end of the program,
+and the journal of the editor says so. The window of settings reads the events of the settings
+changed at most `editor.engine_host.events_per_read` at once (default 64). A host that
+cannot start, or that takes longer, leaves the editor open on the
+defaults of its settings: the window of settings then says, at the head of its first page, that the
+engine did not start, and why.
+
+The window of settings is a client of that host, as a terminal or an agent is: it reads the
+settings by `setting.get_schema` and `setting.list`, and follows what another writer changes by the
+topic `setting.changed`. It never waits for an answer: a line shows the value the host gives back.
+
+**Where a value is kept.** The head of the window chooses it: « Auto », « Global », « This
+project », « Trial » (the setting `editor.settings.save_target`, default `auto`). The levels go
+Default < Global < Project, the most precise winning. Auto keeps a setting of the engine or of a
+module in this project (`settings/project.toml`, for the whole team, versioned with it) and a
+preference of the editor in Global (for you, in all your projects, on this machine). This project
+keeps a preference of the editor in the file of the player of this project, out of the project: a
+preference never enters the versioned project. Trial keeps the value in the session, lost when the
+editor closes. A line the session does not hold is greyed while Trial is chosen, and says why: a trial never falls back to a file. Global is the file `<folder of configuration>/t3dd/all-projects.toml` of the person (the setting
+`setting.all_projects_file`), read by a host of development only, never by a game shipped. A tooltip
+says where a value goes when it is elsewhere than the target means (the nearest level the setting
+takes).
+The target chosen lives in the session and goes when the window closes. A target kept in a file
+(`editor.settings.save_target` in Global, or in the file of the player of this project) is the one
+the window opens on: it starts from Auto only when no file keeps another.
+
+A value is written at Apply or OK: in the session of the host first (`setting.set`); once the
+values of every line applied are answered, the session is read again, and the values of the lines
+kept at a level go to its file by one `setting.save` with all their names: one write of the file, one
+previous version kept (`backup.list`), one line of the file changed a setting, its comments and its
+order kept. A line whose value of the trial another writer changed meanwhile has the window's value
+written straight at its level, and says so. A
+setting the session does not take is written straight in its file (`setting.project.set`,
+`setting.user.set`). Before a value is kept in a file, the window asks the host by a dry run whether
+a stronger level would mask it: the line then says, under its sentence, which level sets which value
+here, with a button that takes that value back. A write refused (a file that cannot be written), or a
+file a teammate changed on the disk since the host read it (the value is written into the file as it
+is now, the teammate's lines kept), is said on the line too, and a refusal in the log, with the
+setting and why. Only a setting the build fixes, or one only a platform or a scene sets, is greyed
+and says which.
+
+The button at the end of a line takes the value back from the level that gives it, one level at a
+time (`setting.clear`, `setting.project.clear`, `setting.all_projects.clear`, `setting.user.clear`);
+its tooltip says which
+level, and, once the host answered `setting.source.list`, which value comes back. A right click on
+a line opens its menu: « Put in the project » for a value of the trial or of Global, « Put in
+Global » for a value of the trial, « Remove from the platform <name> » for a value of a platform, the platform named as
+the host gives it. The values the editor itself gives (the project it opens, a list of a panel,
+the self-test) stay in the session, whatever the target: only OK, Apply and the buttons and menu of
+a line keep a value where the target places it. The words of the host a line quotes (why a write
+was refused, a profile that gives a value) are in English until they are translated. The lines of example of the window, which wait for their setting, are written by
+`editor.sample.set` and `editor.sample.clear`. When the editor closes, the host stops in its
+order: what the file of the player waits for is written before the editor ends.
+
+`--self-test` (built with `--features self-test`, which holds the check of the calls log at each image; built without it, the self-test says so in its log and on the error stream) plays by itself what a person would do: sizes, minimized, hidden; the swarm, the pause;
 a button of a rail pointed at, held, released, released off it; a box made, undone, removed; an entity
 chosen by the tree and by the view; the camera; a move along an axis and a colour, undone; the tools;
 Cmd+Q. Every image is checked. Its mouse and keys are the ones it plays: those of a person at the
-machine are ignored meanwhile. When another window covers the preview, the system gives it no image
+machine are ignored meanwhile. When another window covers the editor, the system gives it no image
 and the test fails for that reason, which it says.
 
-The self-test and a run with `--spin` also fail, with a clear line and an exit code that is not zero,
+`--sweep hover|type` measures images of the interface alone, as `--spin` measures images of the
+view: at every image the screen allows, the pointer goes from the first row of the tree of the scene
+to the second and back (`hover`), or a letter is typed in the search of the tree and taken away
+(`type`). `--spin` and `--sweep` measure one thing each: the editor refuses them together.
+`--images-in-flight <n>` sets `editor.present.images_in_flight` for the session (1 to 4).
+`editor.present.changed_rects_most` (16 by default, 1 to 64) bounds the rectangles an image sends
+to the GPU: past it, the pair whose union adds the fewest pixels is joined; a window takes the
+value in force when it opens.
+With `--events-log`, each image handed over says the bytes it sent to the GPU and in how many
+rectangles (only what changed is sent; the whole image at the opening and after a change of size),
+and, at the end, the journal of the images writes each time the screen showed an image of the main
+window: the matter of the cadence measures (`bench/editeur-interface-locale`). The journal keeps its
+lines in rooms reserved when it opens: when the disk falls behind, a line is lost rather than waited
+for, and the next line says how many were.
+
+The self-test and a run with `--spin` or `--sweep` also fail, with a clear line and an exit code that is not zero,
 when the images they ask are not presented: fewer than a share of those composed on the screen
 (`--least-presented`, 0.5 by default), or, with `--spin`, fewer than that share of the images the
 rate of the screen allows over the run; or when the loop turns by its time again and again without

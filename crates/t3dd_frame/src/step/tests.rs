@@ -7,8 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use t3dd_base::{
-    HostKind, HostProfile, ModuleName, MonotonicClock, NameKey, NanoDuration, Rate, TickIndex,
-    TrackId,
+    HostKind, HostProfile, ModuleName, MonotonicClock, NanoDuration, Rate, TickIndex, TrackId,
 };
 use t3dd_command::{CallRequest, CallSource, CallTicket};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
@@ -17,6 +16,7 @@ use t3dd_ecs::{
     AuthorityCheck, Component, ComponentSet, EcsError, Query, ReflectedValues, TypeRegistry, World,
     WorldId, component_set, system,
 };
+use t3dd_settings::test_support::name_key;
 use t3dd_settings::{
     DeclaredKey, PublishTarget, SettingValue, SettingsBatch, SettingsBuilder, SettingsPublisher,
     SettingsRegistry, TrackDelta, VersionOut,
@@ -31,6 +31,18 @@ use t3dd_topology::CpuTopology;
 /// The facts of the tests, shared with the tests of integration.
 #[path = "../../tests/l2_common/facts.rs"]
 pub(crate) mod facts;
+
+/// The settings of the tests and their registry, shared with the tests of integration: how the
+/// commands of the boundary of the tests read a setting of a world, and the registry the tests
+/// of the publication make versions with.
+#[expect(
+    dead_code,
+    reason = "the settings of the tests of the conductor, shared whole: the tests of the crate read a setting of a world and use the registry only"
+)]
+#[path = "../../tests/l2_common/settings.rs"]
+pub(crate) mod settings;
+
+use settings::{as_u32, world_value};
 
 /// What the tests of the trim share with the tests of integration: entities of one store,
 /// chunks emptied, the account of the lanes of the slots.
@@ -57,11 +69,10 @@ use super::{
 };
 use crate::clock::{RateAnchor, SimClock, SimStep};
 use crate::conductor::{LotKind, TrackLot};
-use crate::family::{
-    Families, FamilyCadence, FamilyPasses, FamilyReads, FamilySteps, StepQuota, SystemFamily,
-};
+use crate::family::{Families, FamilyCadence, FamilyPasses, FamilyReads, FamilySteps, StepQuota};
 use crate::ring::FrameSlot;
 use crate::settings::{FrameFamilyBudgets, FrameFamilySettings};
+use crate::test_support::declare_test_family;
 use crate::track::DatedQueue;
 
 /// A value the system of the test reads.
@@ -369,15 +380,13 @@ fn families_with(solve_passes: Option<FamilyPasses>) -> Outcome<Families> {
             solve_passes,
         ),
     ] {
-        families.declare(SystemFamily {
-            name: NameKey::new(name)?,
+        declare_test_family(
+            &mut families,
+            ModuleName("frame_test"),
+            name_key(name),
             cadence,
-            default_budget: t3dd_settings::key_default!(
-                t3dd_base::ModuleName("frame_test"),
-                crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
-            ),
             passes,
-        })?;
+        )?;
     }
     Ok(families)
 }
@@ -410,9 +419,7 @@ impl Versions {
 
     /// The copies of the world of `track`.
     fn born(&mut self, world: &mut World, track: TrackId) -> Outcome {
-        let copies = self
-            .registry
-            .track_born(track, Some(NameKey::new("crowd")?), None);
+        let copies = settings::born(&mut self.registry, track, "crowd");
         world.install_settings(copies)?;
         Ok(())
     }
@@ -891,7 +898,7 @@ fn family_registry() -> Outcome<SettingsRegistry> {
     builder.declare_keys(
         "frame_families",
         &[DeclaredKey::with_default(
-            NameKey::new("frame_test_crowd")?,
+            name_key("frame_test_crowd"),
             t3dd_settings::key_default!(FRAME_MODULE, CROWD_BUDGET_PERMILLE),
         )],
     );
@@ -1095,6 +1102,51 @@ fn a_change_at_the_same_version_is_seen() -> Outcome {
     assert_eq!(
         lot.boundary.budget().map(|budget| budget.budget_permille),
         Some(77)
+    );
+    Ok(())
+}
+
+/// A boundary its world refuses to open — the deadline of its reads not declared — leaves no
+/// table open at the registry: a call to its track is refused at the gate, never left in a queue
+/// no boundary reads (`docs/design/frame.md` amendment 46).
+#[test]
+fn a_boundary_its_world_refuses_leaves_no_table_open() -> Outcome {
+    static WITHOUT_DEADLINE: t3dd_ecs::ResourceSet = t3dd_ecs::ResourceSet {
+        module: FRAME_MODULE.0,
+        resources: &[
+            <SimClock as t3dd_ecs::Resource>::DECL,
+            <crate::family::FamilySteps as t3dd_ecs::Resource>::DECL,
+            <BoundaryCommands as t3dd_ecs::Resource>::DECL,
+        ],
+        events: &[],
+    };
+    let mut types = TypeRegistry::new();
+    types.declare(&TEST_TYPES);
+    types.declare_resources(&WITHOUT_DEADLINE);
+    let types = types.freeze()?;
+    let mut lot = step_lot(World::new(&types, &facts::test_rules())?);
+    let registry = Arc::new(tally::tally_commands());
+    lot.world.insert_resource(BoundaryCommands {
+        registry: Arc::clone(&registry),
+        reader: tally::TALLY_READER,
+    })?;
+    let track = lot.track();
+    assert!(
+        lot.boundary
+            .open(track, &mut lot.world, Rate::whole(120))
+            .is_err()
+    );
+    let ticket = registry.call(
+        &mut CallSource::interface(9),
+        CallRequest::json("tally.digit.add", r#"{"digit": 1}"#).on(track),
+    );
+    let CallTicket::Ready(refused) = ticket else {
+        panic!("refused at the gate: no table open");
+    };
+    assert_eq!(
+        refused.error.as_ref().map(t3dd_command::CommandError::code),
+        Some(t3dd_command::codes::NOT_FOUND),
+        "{refused:?}"
     );
     Ok(())
 }

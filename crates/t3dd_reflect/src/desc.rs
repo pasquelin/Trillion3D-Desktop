@@ -349,57 +349,28 @@ pub struct LengthRange {
     pub max: u32,
 }
 
-/// The flags of a field.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct FieldFlags(u8);
-
-impl FieldFlags {
-    /// No flag.
-    pub const NONE: Self = Self(0);
-    /// Written to the scene and to saves.
-    pub const SAVED: Self = Self(1);
-    /// Sent over the network.
-    pub const REPLICATED: Self = Self(1 << 1);
-    /// Never written by path (`resolve_mut`): neither by a command nor by the inspector.
-    /// The value reader loads it like any other field, so that a document gives it back.
-    pub const READ_ONLY: Self = Self(1 << 2);
-    /// Refers to an entity: remapped on saving and loading.
-    pub const ENTITY_REF: Self = Self(1 << 3);
-    /// A position in the world.
-    pub const WORLD_POSITION: Self = Self(1 << 4);
-    /// A text that comes from a client: never copied into a description shown to an agent.
-    pub const UNTRUSTED: Self = Self(1 << 5);
-    /// A text written by the engine itself, safe to show.
-    pub const TRUSTED: Self = Self(1 << 6);
-    /// A file path: refused in an argument of a game action.
-    pub const PATH: Self = Self(1 << 7);
-
-    /// Every flag with its word, in the order the catalog writes them: the one place a flag
-    /// is named. Each bit of the representation is a flag, and has its word here.
-    pub const WORDS: [(Self, &'static str); u8::BITS as usize] = [
-        (Self::SAVED, "saved"),
-        (Self::REPLICATED, "replicated"),
-        (Self::READ_ONLY, "read_only"),
-        (Self::ENTITY_REF, "entity_ref"),
-        (Self::WORLD_POSITION, "world_position"),
-        (Self::UNTRUSTED, "untrusted"),
-        (Self::TRUSTED, "trusted"),
-        (Self::PATH, "path"),
-    ];
-
-    /// The flags of both.
-    pub const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    /// These flags, without those of `other`.
-    pub const fn without(self, other: Self) -> Self {
-        Self(self.0 & !other.0)
-    }
-
-    /// Whether every flag of `other` is set.
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
+t3dd_base::define_flags! {
+    /// The flags of a field. Each bit of the representation is a flag, and has its word in
+    /// `WORDS`, in the order the catalog writes them: the one place a flag is named.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct FieldFlags(u8) {
+        /// Written to the scene and to saves.
+        SAVED => "saved",
+        /// Sent over the network.
+        REPLICATED => "replicated",
+        /// Never written by path (`resolve_mut`): neither by a command nor by the inspector.
+        /// The value reader loads it like any other field, so that a document gives it back.
+        READ_ONLY => "read_only",
+        /// Refers to an entity: remapped on saving and loading.
+        ENTITY_REF => "entity_ref",
+        /// A position in the world.
+        WORLD_POSITION => "world_position",
+        /// A text that comes from a client: never copied into a description shown to an agent.
+        UNTRUSTED => "untrusted",
+        /// A text written by the engine itself, safe to show.
+        TRUSTED => "trusted",
+        /// A file path: refused in an argument of a game action.
+        PATH => "path",
     }
 }
 
@@ -453,7 +424,7 @@ impl FieldDesc {
             pattern: None,
             unit: None,
             color_space: None,
-            flags: FieldFlags::SAVED.union(kind_flags(T::ITEM_KIND)),
+            flags: FieldFlags::SAVED.with(kind_flags(T::ITEM_KIND)),
             quantize: None,
             texts: &FieldTexts::NONE,
         }
@@ -533,7 +504,7 @@ impl FieldDesc {
     /// With these flags, added to the ones given by `of`.
     pub const fn with_flags(self, flags: FieldFlags) -> Self {
         Self {
-            flags: self.flags.union(flags),
+            flags: self.flags.with(flags),
             ..self
         }
     }
@@ -1012,7 +983,7 @@ mod tests {
 
     #[test]
     fn flags_combine() {
-        let flags = FieldFlags::SAVED.union(FieldFlags::READ_ONLY);
+        let flags = FieldFlags::SAVED.with(FieldFlags::READ_ONLY);
         assert!(flags.contains(FieldFlags::SAVED) && flags.contains(FieldFlags::READ_ONLY));
         assert!(!flags.contains(FieldFlags::REPLICATED));
         assert_eq!(flags.without(FieldFlags::SAVED), FieldFlags::READ_ONLY);

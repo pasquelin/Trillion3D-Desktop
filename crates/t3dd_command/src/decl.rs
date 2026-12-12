@@ -5,8 +5,8 @@
 //! entry: it fixes the type of the context the handler receives, so a command cannot do more
 //! than its class.
 
-use t3dd_base::{ErrorCode, ModuleName};
-use t3dd_reflect::{Reflect, Reflected, TypeDesc};
+use t3dd_base::{ErrorCode, ModuleName, same_text};
+use t3dd_reflect::{Reflect, Reflected, TypeDesc, VariantDesc};
 
 use crate::context::{
     ControlCtx, DestroyCtx, EditCtx, ExternalCtx, JobCtx, ObserveCtx, PersistCtx, PlayCtx,
@@ -68,7 +68,49 @@ impl Effect {
     pub const fn bit(self) -> u16 {
         1 << (self as u16)
     }
+
+    /// The class of rank `rank` in [`Effect::ALL`]; `None` past the last.
+    pub const fn of_rank(rank: usize) -> Option<Self> {
+        if rank < Self::ALL.len() {
+            Some(Self::ALL[rank])
+        } else {
+            None
+        }
+    }
+
+    /// Whether `variants` are the classes, rank by rank, each named by its text form, then the
+    /// choices named `then`, in order, and no more. The one list of the classes is
+    /// [`Effect::ALL`]: a choice of a setting that names the classes asserts this at compile
+    /// time, and reads the class of its choice of rank `r` as `Effect::of_rank(r)`.
+    pub const fn choices_are(variants: &[VariantDesc], then: &[&str]) -> bool {
+        if variants.len() != Self::ALL.len() + then.len() {
+            return false;
+        }
+        let mut rank = 0;
+        while rank < variants.len() {
+            let name = if rank < Self::ALL.len() {
+                Self::ALL[rank].as_str()
+            } else {
+                then[rank - Self::ALL.len()]
+            };
+            if !same_text(variants[rank].name.as_bytes(), name.as_bytes()) {
+                return false;
+            }
+            rank += 1;
+        }
+        true
+    }
 }
+
+// The rank of a class in `Effect::ALL` is its discriminant: what `bit`, and each choice read by
+// rank (`effect as usize`), rely on.
+const _: () = {
+    let mut rank = 0;
+    while rank < Effect::ALL.len() {
+        assert!(Effect::ALL[rank] as usize == rank);
+        rank += 1;
+    }
+};
 
 /// When a command is applied.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -146,6 +188,10 @@ pub enum WhenModuleOff {
     /// Allowed: a command that, while its module is off, reads no state of the module and acts
     /// on nothing (a read of its configuration, or a command that answers its own refusal).
     Allow,
+    /// Refused while its module is off, as `Refuse`; while its module waits blocked, it
+    /// reaches the module, whose answer says the block better than the gate (where the verdict
+    /// of each device is read).
+    AnswersBlocked,
 }
 
 /// Whether a command is a game action (DEC-136).
@@ -204,66 +250,22 @@ impl JobPriority {
     }
 }
 
-/// The capabilities of a host a command may require (docs/design/commandes.md §3.13).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct Capabilities(u16);
-
-impl Capabilities {
-    /// None.
-    pub const NONE: Self = Self(0);
-    /// A GPU.
-    pub const GPU: Self = Self(1);
-    /// A window.
-    pub const WINDOW: Self = Self(1 << 1);
-    /// The editor.
-    pub const EDITOR: Self = Self(1 << 2);
-    /// An open document.
-    pub const DOCUMENT_OPEN: Self = Self(1 << 3);
-    /// An audio device.
-    pub const AUDIO_DEVICE: Self = Self(1 << 4);
-
-    /// Fixed (structure): the names of the capabilities, in the order of their bits.
-    pub const NAMES: [&'static str; 5] =
-        ["gpu", "window", "editor", "document_open", "audio_device"];
-
-    /// Both sets.
-    pub const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    /// Whether every capability of `other` is here.
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-
-    /// The capabilities of `self` missing from `available`.
-    pub const fn missing_from(self, available: Self) -> Self {
-        Self(self.0 & !available.0)
-    }
-
-    /// Whether there is none.
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    /// The set as one word, bit by bit in the order of `NAMES`: what the registry holds in
-    /// its atomic word of the capabilities in force (`Registry::set_capabilities`).
-    pub(crate) const fn bits(self) -> u16 {
-        self.0
-    }
-
-    /// The set of the word `bits`, as `bits` writes it.
-    pub(crate) const fn of_bits(bits: u16) -> Self {
-        Self(bits)
-    }
-
-    /// The names of the capabilities in the set.
-    pub fn names(self) -> impl Iterator<Item = &'static str> {
-        Self::NAMES
-            .into_iter()
-            .enumerate()
-            .filter(move |(bit, _)| self.0 & (1 << bit) != 0)
-            .map(|(_, name)| name)
+t3dd_base::define_flags! {
+    /// The capabilities of a host a command may require (docs/design/commandes.md §3.13). The
+    /// registry holds the capabilities in force in one atomic word, `bits` and `of_bits`
+    /// (`Registry::set_capabilities`).
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct Capabilities(u16) {
+        /// A GPU.
+        GPU => "gpu",
+        /// A window.
+        WINDOW => "window",
+        /// The editor.
+        EDITOR => "editor",
+        /// An open document.
+        DOCUMENT_OPEN => "document_open",
+        /// An audio device.
+        AUDIO_DEVICE => "audio_device",
     }
 }
 
@@ -534,8 +536,14 @@ pub struct CommandDecl {
     /// Whether it touches the piloting itself: the scope `admin` is required too.
     pub admin: bool,
     /// An `external` command that may lose data outside the engine (a delete on a service):
-    /// said to MCP (`destructiveHint`). A `destroy` command always is.
+    /// said to MCP (`destructiveHint`). A `destroy` command always is; an `observe` command
+    /// never is.
     pub destructive: bool,
+    /// An `observe` command that opens or ends a state of its own connection (a subscription):
+    /// it changes nothing of the game nor of the project, so the class stays `observe`, but it
+    /// is said to MCP as no read only (`readOnlyHint: false`), and idempotent only when
+    /// declared so.
+    pub connection_state: bool,
     /// Whether calling again with the same arguments changes nothing more.
     pub idempotent: bool,
     /// Whether its handler and result allocate nothing on the frame.
@@ -603,6 +611,7 @@ impl CommandDecl {
             when_module_off: WhenModuleOff::Refuse,
             admin: false,
             destructive: false,
+            connection_state: false,
             idempotent: false,
             alloc_free: false,
             play: PlayKind::None,
@@ -628,7 +637,7 @@ impl CommandDecl {
         self.entry.effect()
     }
 
-    /// An `external` command that may lose data outside the engine.
+    /// Said destructive to MCP: see [`CommandDecl::destructive`].
     pub const fn destructive(self) -> Self {
         Self {
             destructive: true,

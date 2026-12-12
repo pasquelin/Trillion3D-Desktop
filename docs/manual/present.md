@@ -63,8 +63,20 @@ presents only where the module `window` runs and the host has a conductor; other
   was made; when they changed, the surface is configured again in the first format of the
   standard range it still carries, the output made again in it, its mode set again, and
   `present.hdr_changed` is said. A surface that carries no such format fails
-  (`present.format_not_carried`) and starts again as any failed output. `present.status` counts
-  the reads and the changes (`capability_reads`, `capability_changes`). Under Metal the layer's
+  (`present.format_not_carried`) and starts again as any failed output.
+- **The display of a window changes** (its brightness, its range, or the window moved to another
+  display): the thread of presentation sees the version of the list of the displays move, or the
+  window given another display, at its next turn, before its next image; it reads the range of its
+  own display and compares it, by its bits, with the one it holds. The same (another display
+  changed): nothing more is read. Only the range differs: it is taken and `present.hdr_changed`
+  is said, the surface kept as it is, no image lost. The formats or the modes changed too: the
+  surface is configured again as above. A read the system refuses, or a device out of reach, is
+  tried again at most once per `present.rest_wake_ms` (sooner at the next change of the displays),
+  never a failure of the output; only `present.output.reread` fails on a refusal. A format no
+  longer carried, or a configuration refused, fails the output whatever asked the read.
+  `present.status` counts the reads and the changes (`capability_reads`, `capability_changes`),
+  of three causes together: a read `present.output.reread` asked, a read a change of the range of
+  the display of the window caused, and a change found when a surface is made again. Under Metal the layer's
   formats and modes are fixed by the system, so a read finds them unchanged; the high dynamic range
   of the display is read there too.
 - **The mode of presentation** (`present.mode`): `auto` takes, in order, the synchronisation paced
@@ -125,7 +137,7 @@ a code of another domain; `present.status` names it.
 | `present.acquire_timeout_periods` | how many periods an acquisition may wait |
 | `present.occluded_policy` | `pause` or `keep`: whether a hidden window still gets images |
 | `present.fallback_refresh_hz` | the cadence of the timer when no display says its own |
-| `present.rest_wake_ms` | the longest a thread of presentation sleeps; every cause of work wakes it sooner |
+| `present.rest_wake_ms` | the longest a thread of presentation sleeps, every cause of work waking it sooner; and the least time between two tries of a read of the capabilities a change of the displays caused and the system refused |
 | `present.output.failure_policy` | `restart` or `stay_failed` |
 | `present.output.max_restarts` | restarts allowed before an output stays failed |
 | `present.output.healthy_run_ms` | the run after which the count of restarts starts afresh |
@@ -135,10 +147,20 @@ the images asked, at a turn without an image waiting, and only once every surfac
 value run (`setting.pending.list` shows it waiting until then). A window whose output runs but
 has no surface yet — a window of size zero, for one — keeps the value waiting until its surface
 is made with it; an output whose thread is stopped makes its next surface with the new value.
-`present.thread_class` and `present.fallback_refresh_hz` wait the same way, for the threads of
-presentation and for the module: the module does not make them run yet, so a new value of
-either keeps waiting, shown by `setting.pending.list`, until a later version of the engine takes
-it.
+A new `present.thread_class` waits for the threads of presentation: each thread sets the class
+on itself at its next turn without an image waiting, keeping its surface, its output and its
+images, and the value runs once every running thread holds it; `task.thread.list` shows the class
+of each thread. A thread started meanwhile starts at the new class.
+
+A new `present.fallback_refresh_hz` waits for the module: at its next point of service it sets
+the period of every output again (the cadence of the window's display when it says one, else
+of the fastest display read, else the new fallback), taken at the next refresh of the output and its next acquisition, and the value runs
+once every output that presents has it. No output is rebuilt and no image is lost.
+
+The period of an output follows the display of its window: when the window moves to another
+display, or when a display changes its cadence while the window stays on it, the module is served
+and sets the period again. It reads the displays only then: a point of service at which nothing
+changed reads nothing but the version of the list of the displays.
 
 The references of every command and setting are generated from the registries.
 

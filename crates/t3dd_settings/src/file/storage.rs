@@ -15,7 +15,7 @@ use t3dd_command::{StorageCalls, StoragePath, StorageRoot};
 use crate::address::UserProfileId;
 use crate::codes;
 use crate::file::{BYTE_ORDER_MARK, FileLimits, LineIndex, SettingsFileError, newer_format_in};
-use crate::source::{FileError, FileLayer, FileOrigin, FilePosition};
+use crate::source::{FileError, FileLayer, FileOrigin, ParsedSettingsFile};
 
 /// The name of the file of the user: JSON (`prep-reglages-formats`, rule 2).
 pub const PLAYER_FILE_NAME: &str = "settings.json";
@@ -129,6 +129,26 @@ pub fn origin_of(layer: FileLayer, path: &StoragePath, read: &SettingsText) -> F
     }
 }
 
+/// The file of `layer` at `path` that could not be read at all, refused whole with `refused`: the
+/// one writing of it, for the start and for a reading again by command
+/// (`docs/design/reglages.md`, amendment 49). Its hash is no hash of a text read.
+pub fn unread_file(
+    layer: FileLayer,
+    path: &StoragePath,
+    refused: SettingsFileError,
+) -> ParsedSettingsFile {
+    let origin = FileOrigin {
+        layer,
+        path: path.to_text().into_boxed_str(),
+        content: ContentHash::of(&[]),
+    };
+    let error = match refused {
+        SettingsFileError::Invalid(inner) => inner,
+        other => FileError::at_start(other.code(), other.to_string()),
+    };
+    ParsedSettingsFile::refused_whole(origin, error)
+}
+
 /// Checks that the file `path` still holds what was read (`read`, `None` for a file that did
 /// not exist): a write over a file changed since would lose that change, and is refused with
 /// `command.conflict`.
@@ -179,29 +199,20 @@ pub fn set_aside_unreadable(
         .into_iter()
         .find(|part| part.contains([':', '/']))
     {
-        return Err(SettingsFileError::Invalid(FileError {
-            code: codes::FILE_INVALID,
-            at: FilePosition::default(),
-            message: format!("{part}: a suffix or a stamp of a copy holds neither `:` nor `/`")
-                .into_boxed_str(),
-            key: None,
-            element: None,
-            further: Vec::new(),
-        }));
+        return Err(SettingsFileError::Invalid(FileError::unplaced(
+            codes::FILE_INVALID,
+            format!("{part}: a suffix or a stamp of a copy holds neither `:` nor `/`"),
+        )));
     }
     let base = format!("{}{suffix}.{stamp}", path.file_name());
     let mut name = base.clone();
     let mut counter: u64 = 0;
     loop {
         let aside = path.sibling(&name).ok_or_else(|| {
-            SettingsFileError::Invalid(FileError {
-                code: codes::FILE_INVALID,
-                at: FilePosition::default(),
-                message: format!("{name}: not the name of a file").into_boxed_str(),
-                key: None,
-                element: None,
-                further: Vec::new(),
-            })
+            SettingsFileError::Invalid(FileError::unplaced(
+                codes::FILE_INVALID,
+                format!("{name}: not the name of a file"),
+            ))
         })?;
         // A copy set aside before under this name is never written over.
         if !storage.exists(&aside).map_err(SettingsFileError::Storage)? {

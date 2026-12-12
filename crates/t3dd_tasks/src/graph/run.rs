@@ -1,12 +1,13 @@
 //! A run of a graph (§3.7, §3.8, §3.20, §3.24): one task of start posted; the worker that ends
 //! a node makes its successors ready, in the order of their ranks, and plans them itself — a
-//! node of an absent module or a suspended system ends on the spot, without plan, task nor
-//! borrow, as does a plan of nothing; the first node ready with work goes to its own slot of
-//! continuation, the others to its queue, waking a sleeper only when their learnt cost is
-//! worth a wake; a parallel node is one range of blocks, cut in two on demand; an exclusive
-//! node borrows the input in `&mut`; the final node arms the next step on the same worker; the
-//! last node that ends gives the input and the report to the port of end. A node counts itself
-//! out of the run before it releases its successors. Nothing here allocates.
+//! node of an absent module or a held system (suspended, switched off) ends on the spot,
+//! without plan, task nor borrow, as does a plan of nothing; the first node ready with work
+//! goes to its own slot of continuation, the others to its queue, waking a sleeper only when
+//! their learnt cost is worth a wake; a parallel node is one range of blocks, cut in two on
+//! demand; an exclusive node borrows the input in `&mut`; the final node arms the next step on
+//! the same worker; the last node that ends gives the input and the report to the port of end.
+//! A node counts itself out of the run before it releases its successors. Nothing here
+//! allocates.
 
 use core::any::Any;
 use core::panic::AssertUnwindSafe;
@@ -19,9 +20,9 @@ use t3dd_base::{ErrorCode, HasErrorCode, ModuleName, NanoDuration};
 
 use super::GraphWork;
 use super::body::{
-    GraphBody, NO_PLAN, NOT_TIMED, NodeTask, OUTCOME_CONTINUE, OUTCOME_END, OUTCOME_FINISH,
-    OUTCOME_REPEAT, arm_past, end_then_release, mark_of_range, open_step, play_signal, rearm_count,
-    release_one,
+    GraphBody, NO_NODE, NO_PLAN, NOT_TIMED, NodeTask, OUTCOME_CONTINUE, OUTCOME_END,
+    OUTCOME_FINISH, OUTCOME_REPEAT, arm_past, end_then_release, mark_of_range, open_step,
+    play_signal, rearm_count, release_one,
 };
 use super::config::GraphTunables;
 use super::error::{GraphError, codes};
@@ -74,10 +75,11 @@ pub struct MilestoneRef {
 pub struct RunReport {
     /// The steps played again by `RepeatStep`.
     pub steps: u32,
-    /// The nodes that ran, and those ended on the spot (plan of nothing, absent module,
-    /// suspended system, run failed).
+    /// The nodes that ran: their task played, each time a step reached them.
     pub nodes_run: u32,
-    /// See `nodes_run`.
+    /// The nodes ended on the spot, without having run: a plan of nothing, an absent module,
+    /// a system suspended or switched off, its attached thread gone or its task refused before
+    /// it ran, its input taken, or the run failed before it.
     pub nodes_skipped: u32,
     /// The batches run.
     pub batches: u32,
@@ -540,7 +542,7 @@ pub(crate) fn run_task(
 }
 
 /// A task of a graph bound to an attached thread that leaves before it ran it (amendment 12
-/// point 1): the run fails, its units are counted out, and the run drains to its port.
+/// point 1): the run fails, the node ends without having run, and the run drains to its port.
 pub(crate) fn orphaned(shared: &Shared, word: TaskRef) {
     let Some(task) = word.graph_work() else {
         return;
@@ -580,12 +582,10 @@ pub(crate) fn orphaned(shared: &Shared, word: TaskRef) {
         sampler: &mut sampler,
         occupant: None,
     };
-    if let GraphWork::Node {
-        node, start, end, ..
-    } = task
-    {
-        exec.fail(node, codes::BOUND_THREAD_GONE);
-        if let Some(next) = exec.units_done(node, task_units(start, end)) {
+    if let GraphWork::Node { node, .. } = task {
+        // The whole node waited in the inbox, never played: it ends without having run, its
+        // units with it (amendment 60 point 6).
+        if let Some(next) = exec.never_ran(node, codes::BOUND_THREAD_GONE) {
             exec.post_or_spill(next, true);
         }
         exec.play_spill();
@@ -675,9 +675,6 @@ struct Exec<'a> {
     /// point 8).
     occupant: Option<Occupant>,
 }
-
-/// No node: the bottom of the stack of the nodes ended.
-const NO_NODE: u32 = u32::MAX;
 
 impl<'a> Exec<'a> {
     /// Node `node` as the context of its tasks carries it: their children counted in it.
@@ -820,15 +817,20 @@ impl<'a> Exec<'a> {
     }
 
     /// A task no queue took: the run fails, and the task's work is counted out so that the
-    /// run drains.
+    /// run drains. A task that holds every unit of its node — an exclusive node, or a parallel
+    /// node whole, never begun — ends the node without its having run (amendment 60 point 6).
     fn refused(&mut self, task: GraphWork) {
         let full = crate::participant::codes::QUEUE_FULL;
         let next = match task {
             GraphWork::Node {
                 node, start, end, ..
             } => {
-                self.fail(node, full);
-                self.units_done(node, task_units(start, end))
+                if self.holds_the_whole_node(node, start, end) {
+                    self.never_ran(node, full)
+                } else {
+                    self.fail(node, full);
+                    self.units_done(node, task_units(start, end))
+                }
             }
             GraphWork::Release {
                 node, start, end, ..
@@ -850,6 +852,23 @@ impl<'a> Exec<'a> {
         };
         if let Some(next) = next {
             self.spill(next);
+        }
+    }
+
+    /// Whether the task of node `node` over `start..end` holds every unit of the node, none
+    /// begun: an exclusive node's one task, or the whole range of a parallel node's plan — a
+    /// half never covers it. A milestone's task is a signal, never the whole node.
+    fn holds_the_whole_node(&self, node: u32, start: u32, end: u32) -> bool {
+        let (Some(spec), Some(state)) = (
+            self.body.nodes.get(node as usize),
+            self.body.state.get(node as usize),
+        ) else {
+            return false;
+        };
+        match spec.task {
+            NodeTask::Exclusive(_) => true,
+            NodeTask::Parallel(_) => start == 0 && end == state.plan().0.blocks,
+            NodeTask::Milestone => false,
         }
     }
 
@@ -956,7 +975,7 @@ impl<'a> Exec<'a> {
             arm_past(core::iter::once(&state.milestone), &run.step_mark);
         }
         if ran {
-            run.nodes_run.fetch_add(1, Ordering::Relaxed);
+            self.count_ran(node);
         } else {
             run.nodes_skipped.fetch_add(1, Ordering::Relaxed);
         }
@@ -966,7 +985,7 @@ impl<'a> Exec<'a> {
         let mut pushed = false;
         let last = end_then_release::<Hardware>(&run.remaining, || {
             if let Some(state) = body.state.get(node as usize) {
-                state.below.store(below, Ordering::Relaxed);
+                state.set_below(below);
                 pushed = true;
             }
         });
@@ -979,11 +998,21 @@ impl<'a> Exec<'a> {
         }
     }
 
+    /// Node `node` ran in this step: counted in the report of the run and in its own runs
+    /// (amendment 60 point 6). The three places that end a node that ran call it.
+    #[inline]
+    fn count_ran(&self, node: u32) {
+        self.state.run.nodes_run.fetch_add(1, Ordering::Relaxed);
+        if let Some(state) = self.body.state.get(node as usize) {
+            state.count_ran();
+        }
+    }
+
     /// The node on top of the stack of the nodes ended, taken off.
     fn pop_ended(&mut self) -> Option<u32> {
         let node = self.top;
         let state = self.body.state.get(node as usize)?;
-        self.top = state.below.load(Ordering::Relaxed);
+        self.top = state.below();
         Some(node)
     }
 
@@ -1001,14 +1030,21 @@ impl<'a> Exec<'a> {
             OUTCOME_REPEAT if !self.failed() => self.rearm(node),
             OUTCOME_END => {
                 body.reset(node);
-                let run = &self.state.run;
-                run.nodes_run.fetch_add(1, Ordering::Relaxed);
-                run.ended_by.store(node + 1, Ordering::Release);
+                self.count_ran(node);
+                self.state.run.ended_by.store(node + 1, Ordering::Release);
                 self.end_run();
                 None
             }
             _ => self.end_and_release(node, true),
         }
+    }
+
+    /// Node `node` never ran, every unit of it held by its task: the run fails with `code`, and
+    /// the node ends without having run — no `finish`, a skip, not a run (amendment 60 point
+    /// 6); the continuation.
+    fn never_ran(&mut self, node: u32, code: ErrorCode) -> Option<GraphWork> {
+        self.fail(node, code);
+        self.end_and_release(node, false)
     }
 
     /// Ends node `node` and releases what follows; the continuation.
@@ -1110,7 +1146,9 @@ impl<'a> Exec<'a> {
     }
 
     /// Node `node` is ready (§3.7, point 2): ended on the spot when its run failed, its module
-    /// is absent or it is suspended — no plan, no task, no borrow; planned otherwise.
+    /// is absent or it is held (suspended, switched off) — no plan, no task, no borrow, and
+    /// nothing counted: a skip is read off the steps (amendment 50 point 3); planned otherwise.
+    /// A step counts as one it ran only at its end, when it ran (amendment 60 point 6).
     fn ready(&mut self, node: u32, cont: &mut Option<GraphWork>, gather: &mut Gather) {
         let body = self.body;
         let (Some(spec), Some(state)) =
@@ -1122,7 +1160,7 @@ impl<'a> Exec<'a> {
             .presence
             .as_ref()
             .is_some_and(|presence| !presence.is_present());
-        if self.failed() || absent || state.suspended.load(Ordering::Relaxed) {
+        if self.failed() || absent || state.is_held() {
             // No plan in this run (the rule: `NO_PLAN`).
             state.set_plan(NO_PLAN, 0);
             self.end_node(node, false);
@@ -1178,7 +1216,7 @@ impl<'a> Exec<'a> {
                 // The plan and its batch in one word, written once: a reading never mixes a
                 // plan with another, nor with the batch of another.
                 state.set_plan(plan, self.batch_size(node, plan, participants));
-                state.unclaimed.store(plan.blocks, Ordering::Relaxed);
+                state.set_unclaimed(plan.blocks);
                 state.units_left.store(plan.blocks, Ordering::Release);
                 (
                     GraphWork::Node {
@@ -1245,12 +1283,9 @@ impl<'a> Exec<'a> {
             // The thread left: its inbox went with it (amendment 14 point 5).
             Inboxed::Gone => codes::BOUND_THREAD_GONE,
         };
-        self.fail(node, code);
-        let units = match task {
-            GraphWork::Node { start, end, .. } => task_units(start, end),
-            _ => 1,
-        };
-        if let Some(next) = self.units_done(node, units) {
+        // Never played: the node ends without having run, its units with it — it held no
+        // batch nor child (amendment 60 point 6).
+        if let Some(next) = self.never_ran(node, code) {
             self.spill(next);
         }
     }
@@ -1308,7 +1343,7 @@ impl<'a> Exec<'a> {
         if spec.band.is_frame()
             && spec.affinity.is_none()
             && self.occupant == Some(Occupant::ServiceWorker)
-            && state.unclaimed.load(Ordering::Relaxed) <= blocks
+            && state.unclaimed() <= blocks
             // Given back once in this step: whoever takes it again runs it (amendment 18
             // point 5).
             && !state.handed_back.swap(false, Ordering::AcqRel)
@@ -1341,7 +1376,7 @@ impl<'a> Exec<'a> {
         if state.handed_back.load(Ordering::Relaxed) {
             state.handed_back.store(false, Ordering::Relaxed);
         }
-        state.unclaimed.fetch_sub(blocks, Ordering::Relaxed);
+        state.claim(blocks);
         if !state.panicked.load(Ordering::Relaxed) {
             self.run_batch(node, task.as_ref(), start, end);
         }
@@ -1501,7 +1536,7 @@ impl<'a> Exec<'a> {
                 step
             });
             state.suspended_step.store(step, Ordering::Relaxed);
-            state.suspended.store(true, Ordering::Release);
+            state.suspend();
             self.shared.signals.raise(
                 crate::diagnostics::Signal::SystemSuspended,
                 self.node_word(node),
@@ -1583,8 +1618,11 @@ impl<'a> Exec<'a> {
             })))
         };
         // The time, then the window and the zone, cover the task alone, not what its outcome
-        // asks: the time counts neither the zone nor the window.
-        if let (Some(began), Some(state)) = (began, body.state.get(node as usize)) {
+        // asks: the time counts neither the zone nor the window. A node that found its input
+        // taken never ran: it keeps no time.
+        if result.is_some()
+            && let (Some(began), Some(state)) = (began, body.state.get(node as usize))
+        {
             let took = self.shared.clock.now().saturating_since(began);
             state.run_ns.fetch_add(took.0, Ordering::Relaxed);
         }
@@ -1594,8 +1632,9 @@ impl<'a> Exec<'a> {
         let is_final = body.final_node == Some(node);
         let outcome = match result {
             None => {
-                self.fail(node, codes::INPUT_BUSY);
-                OUTCOME_CONTINUE
+                // The input taken: the node never ran — it ends without having run, its unit
+                // with it, and it posted no child (amendment 60 point 6).
+                return self.never_ran(node, codes::INPUT_BUSY);
             }
             Some(Err(payload)) => {
                 self.caught_panic(node, payload.as_ref());
@@ -1629,7 +1668,7 @@ impl<'a> Exec<'a> {
         body.reset(node);
         let run = &self.state.run;
         run.step_mark.fetch_add(1, Ordering::AcqRel);
-        run.nodes_run.fetch_add(1, Ordering::Relaxed);
+        self.count_ran(node);
         run.steps.fetch_add(1, Ordering::Relaxed);
         run.version_base
             .fetch_add(u64::from(body.len()), Ordering::Relaxed);
@@ -1685,6 +1724,13 @@ impl<'a> Exec<'a> {
         // here, once per node and per run, read off the frame.
         // Timed or not as the run read `task.node_timing` at its start, for all of it.
         let timed = run.timed.load(Ordering::Relaxed);
+        // The steps this run played — its first, and those `RepeatStep` played again — counted
+        // before the runs of its nodes, behind a fence that a reading of a `runs` acquires: a
+        // reading that takes `runs`, then `steps_total`, never finds more runs than steps
+        // (amendment 50 point 3). One writer: the end of the one run of the body in flight.
+        body.steps_total
+            .fetch_add(u64::from(steps) + 1, Ordering::Relaxed);
+        core::sync::atomic::fence(Ordering::Release);
         for state in body.state.iter() {
             let ran = state.batches.swap(0, Ordering::Relaxed);
             batches = batches.saturating_add(ran);
@@ -1696,14 +1742,31 @@ impl<'a> Exec<'a> {
             }
             // Only a timed run adds to the sum, and its end takes it back to zero: a run not
             // timed finds it at zero and leaves it there.
-            state.last_ns.store(
-                if timed {
-                    state.run_ns.swap(0, Ordering::Relaxed).min(NOT_TIMED - 1)
-                } else {
-                    NOT_TIMED
-                },
-                Ordering::Relaxed,
-            );
+            let took = timed.then(|| state.run_ns.swap(0, Ordering::Relaxed).min(NOT_TIMED - 1));
+            state
+                .last_ns
+                .store(took.unwrap_or(NOT_TIMED), Ordering::Relaxed);
+            // A node that ran in no step of the run writes nothing more: its skips are read off
+            // the steps. One writer of each, this end: a read and a write.
+            let ran_steps = state.ran_in_run.load(Ordering::Relaxed);
+            if ran_steps != 0 {
+                state.ran_in_run.store(0, Ordering::Relaxed);
+                let runs = state.runs.load(Ordering::Relaxed);
+                state
+                    .runs
+                    .store(runs.saturating_add(u64::from(ran_steps)), Ordering::Relaxed);
+                if let Some(took) = took {
+                    let total = state.total_ns.load(Ordering::Relaxed);
+                    state.total_ns.store(
+                        if total == NOT_TIMED {
+                            took
+                        } else {
+                            total.saturating_add(took).min(NOT_TIMED - 1)
+                        },
+                        Ordering::Relaxed,
+                    );
+                }
+            }
         }
         let report = RunReport {
             steps,
@@ -1901,23 +1964,8 @@ mod tests {
         AttachedRole, Count, Scheduler, SchedulerConfig, TaskContext, TaskError,
     };
     use crate::queue::Band;
+    use crate::test_support::{AlwaysPanics, IdleBlocks};
     use crate::threads::{CoreOccupancy, NoThreads};
-
-    /// A node of one block that does nothing.
-    struct Nothing;
-
-    impl FrameTask for Nothing {
-        fn plan(&self, _: &PlanInput) -> WorkPlan {
-            WorkPlan {
-                blocks: 1,
-                rows: None,
-            }
-        }
-
-        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
-            Ok(())
-        }
-    }
 
     /// The fewest places of a global shelf its setting admits: the tests fill it soon.
     const FEWEST_GLOBAL: u32 = *crate::commands::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start();
@@ -1926,28 +1974,57 @@ mod tests {
     /// release, never by the virtual source (amendment 14 point 10).
     #[test]
     fn a_release_refused_names_its_first_successor() {
-        let (scheduler, mut me) =
-            attached_alone(|config| config.global_queue_slots = Count::Set(FEWEST_GLOBAL));
         let node = |name| {
             NodeSpec::new(
                 name,
                 t3dd_base::ModuleName("test"),
-                NodeKind::Parallel(Box::new(Nothing)),
+                NodeKind::Parallel(Box::new(IdleBlocks::new(1))),
             )
         };
-        let Ok(compiled) =
-            scheduler.compile_graph(GraphSpec::new("test", vec![node("first"), node("second")]))
-        else {
-            panic!("not compiled");
-        };
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("not bound");
-        };
+        on_a_full_shelf(
+            vec![node("first"), node("second")],
+            |_, me, slot, ticket, exec| {
+                let body = exec.body;
+                let roots = u32::try_from(body.successors(body.source()).len()).unwrap_or(0);
+                exec.refused(GraphWork::Release {
+                    slot: slot.index,
+                    node: body.source(),
+                    start: 0,
+                    end: roots,
+                });
+                assert_eq!(
+                    me.is_done(ticket),
+                    Some(RunOutcome::Failed {
+                        node: "first",
+                        origin: crate::graph::NodeOrigin::System,
+                        code: crate::participant::codes::QUEUE_FULL,
+                    })
+                );
+                assert!(exec.state.run.closed.load(Ordering::Acquire) > 0);
+            },
+        );
+    }
+
+    /// A run of a graph of `nodes` in flight on a scheduler without threads, its start left in
+    /// the queue of the test thread, never played, and the global shelf full: `check` is given
+    /// the scheduler, the test thread, the slot, the ticket of the run and an `Exec` of it,
+    /// played from outside.
+    fn on_a_full_shelf(
+        nodes: Vec<NodeSpec>,
+        check: impl FnOnce(
+            &Scheduler,
+            &mut crate::participant::AttachedThread,
+            crate::graph::GraphSlot,
+            super::RunTicket,
+            &mut Exec<'_>,
+        ),
+    ) {
+        let (scheduler, mut me) =
+            attached_alone(|config| config.global_queue_slots = Count::Set(FEWEST_GLOBAL));
         let Ok(slot) = scheduler.reserve_graph_slot() else {
             panic!("no slot");
         };
-        assert!(scheduler.install_graph(slot, bound).is_ok());
-        // The run in flight, its start left in the queue of the test thread.
+        crate::test_support::installed(&scheduler, slot, GraphSpec::new("test", nodes));
         let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
             panic!("refused");
         };
@@ -1991,22 +2068,7 @@ mod tests {
             sampler: &mut sampler,
             occupant: None,
         };
-        let roots = u32::try_from(body.successors(body.source()).len()).unwrap_or(0);
-        exec.refused(GraphWork::Release {
-            slot: slot.index,
-            node: body.source(),
-            start: 0,
-            end: roots,
-        });
-        assert_eq!(
-            me.is_done(ticket),
-            Some(RunOutcome::Failed {
-                node: "first",
-                origin: crate::graph::NodeOrigin::System,
-                code: crate::participant::codes::QUEUE_FULL,
-            })
-        );
-        assert!(state.run.closed.load(Ordering::Acquire) > 0);
+        check(&scheduler, &mut me, slot, ticket, &mut exec);
     }
 
     /// A scheduler without threads, with a global shelf of `FEWEST_GLOBAL` places, the calling
@@ -2375,7 +2437,7 @@ mod tests {
             vec![NodeSpec::new(
                 "after",
                 t3dd_base::ModuleName("test"),
-                NodeKind::Parallel(Box::new(Nothing)),
+                NodeKind::Parallel(Box::new(IdleBlocks::new(1))),
             )],
         )) else {
             panic!("not compiled");
@@ -2467,7 +2529,7 @@ mod tests {
                 vec![NodeSpec::new(
                     "again",
                     t3dd_base::ModuleName("test"),
-                    NodeKind::Parallel(Box::new(Nothing)),
+                    NodeKind::Parallel(Box::new(IdleBlocks::new(1))),
                 )],
             )) else {
                 panic!("not compiled");
@@ -2492,22 +2554,6 @@ mod tests {
             ),
             "a body replaced was dropped, the list of the retired ones full"
         );
-    }
-
-    /// A system that always panics.
-    struct AlwaysPanics;
-
-    impl FrameTask for AlwaysPanics {
-        fn plan(&self, _: &PlanInput) -> WorkPlan {
-            WorkPlan {
-                blocks: 1,
-                rows: None,
-            }
-        }
-
-        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
-            panic!("a system of the test panics");
-        }
     }
 
     /// An input whose mark of step panics.
@@ -2575,5 +2621,151 @@ mod tests {
             left.is_none(),
             "the stack of a mark of step that panicked outlives it"
         );
+    }
+
+    /// The runs and the skips of node `name` of the graph of `slot`.
+    fn counts(scheduler: &Scheduler, slot: crate::graph::GraphSlot, name: &str) -> (u64, u64) {
+        let Ok(nodes) = scheduler.graph_nodes(slot) else {
+            panic!("the graph is read");
+        };
+        let Some(node) = nodes.into_iter().find(|node| node.name == name) else {
+            panic!("no node `{name}`");
+        };
+        (node.runs, node.skips)
+    }
+
+    /// A node of one block that takes the input of its run away, so that the exclusive node
+    /// after it finds it taken.
+    struct TakesTheInput;
+
+    impl FrameTask for TakesTheInput {
+        fn plan(&self, _: &PlanInput) -> WorkPlan {
+            WorkPlan {
+                blocks: 1,
+                rows: None,
+            }
+        }
+
+        fn run(&self, ctx: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+            if let Some(node) = ctx.node
+                && let Some(state) = ctx.shared.graphs.slot(node.slot)
+            {
+                drop(state.input.pop());
+            }
+            Ok(())
+        }
+    }
+
+    /// An exclusive node that finds the input of its run taken never ran: the run fails with
+    /// `task.input_busy`, and the node counts a skip, not a run (amendment 60 point 6).
+    #[test]
+    fn an_exclusive_node_without_its_input_is_not_counted_as_run() {
+        // Timed: a node that never ran keeps no time.
+        let (scheduler, mut me, slot) = with_config(
+            |config| config.graph.node_timing = true,
+            vec![
+                NodeSpec::new(
+                    "takes",
+                    t3dd_base::ModuleName("test"),
+                    NodeKind::Parallel(Box::new(TakesTheInput)),
+                ),
+                crate::test_support::exclusive_node(
+                    "whole",
+                    t3dd_base::ModuleName("test"),
+                    |_, _| Ok(crate::graph::ExclusiveOutcome::Continue),
+                ),
+            ],
+        );
+        let back = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
+        let Ok(port) =
+            scheduler.register_port(std::sync::Arc::new(Counts(std::sync::Arc::clone(&back))))
+        else {
+            panic!("no port");
+        };
+        let Ok(ticket) = me.run_graph_owned(
+            slot,
+            Band::Frame,
+            VersionBase(0),
+            Box::new(crate::graph::NoInput),
+            port,
+        ) else {
+            panic!("refused");
+        };
+        assert_eq!(
+            pumped(&mut me, ticket),
+            Some(RunOutcome::Failed {
+                node: "whole",
+                origin: crate::graph::NodeOrigin::System,
+                code: super::codes::INPUT_BUSY,
+            })
+        );
+        assert_eq!(counts(&scheduler, slot, "takes"), (1, 0));
+        assert_eq!(counts(&scheduler, slot, "whole"), (0, 1));
+        let Ok(nodes) = scheduler.graph_nodes(slot) else {
+            panic!("the graph is read");
+        };
+        let Some(whole) = nodes.into_iter().find(|node| node.name == "whole") else {
+            panic!("no node `whole`");
+        };
+        assert_eq!(
+            (whole.last_run_ns, whole.total_ns),
+            (Some(0), None),
+            "a node that found its input taken keeps no time"
+        );
+    }
+
+    /// A node whose whole task no queue took never ran: the run fails with `task.queue_full`,
+    /// and the node counts a skip, not a run — an exclusive node, and a parallel node whose
+    /// `finish` is never called (amendment 60 point 6).
+    #[test]
+    fn a_node_refused_whole_is_not_counted_as_run() {
+        let finished = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
+        let parallel = NodeKind::Parallel(Box::new(CountsFinish(std::sync::Arc::clone(&finished))));
+        let exclusive = NodeKind::Exclusive(crate::test_support::exclusive_task(|_, _| {
+            Ok(crate::graph::ExclusiveOutcome::Continue)
+        }));
+        for kind in [exclusive, parallel] {
+            let node = NodeSpec::new("node", t3dd_base::ModuleName("test"), kind);
+            // Its roots released from outside, the global shelf full.
+            on_a_full_shelf(vec![node], |scheduler, me, slot, ticket, exec| {
+                let body = exec.body;
+                let roots = u32::try_from(body.successors(body.source()).len()).unwrap_or(0);
+                assert!(exec.release_range(body.source(), 0, roots).is_none());
+                assert_eq!(
+                    me.is_done(ticket),
+                    Some(RunOutcome::Failed {
+                        node: "node",
+                        origin: crate::graph::NodeOrigin::System,
+                        code: crate::participant::codes::QUEUE_FULL,
+                    })
+                );
+                assert_eq!(counts(scheduler, slot, "node"), (0, 1));
+            });
+        }
+        assert_eq!(
+            finished.load(Ordering::Acquire),
+            0,
+            "a parallel node that never ran is never finished"
+        );
+    }
+
+    /// A node of one block that counts its `finish`.
+    struct CountsFinish(std::sync::Arc<core::sync::atomic::AtomicU32>);
+
+    impl FrameTask for CountsFinish {
+        fn plan(&self, _: &PlanInput) -> WorkPlan {
+            WorkPlan {
+                blocks: 1,
+                rows: None,
+            }
+        }
+
+        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+            Ok(())
+        }
+
+        fn finish(&self) {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
     }
 }

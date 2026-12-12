@@ -28,14 +28,15 @@ use crate::sample_data::{
 };
 use crate::session::WindowKind;
 use crate::theme;
+use crate::ui::Rect;
 use t3dd_controls::canvas::{Canvas, Pixel};
 use t3dd_controls::icons::Icon;
 use t3dd_controls::text::Text;
 use t3dd_controls::widgets::{
     self, AboutCard, AboutWords, Button, ButtonKind, ButtonState, Cells, Column, Cursor,
     EmptyState, Event, FieldFace, FieldKind, FileNameField, FolderColumns, FolderTree, Intent, Key,
-    Look, NavList, Order, RadioList, Rect, Round, ScrollBar, Table, TableIntent, TextField,
-    TileIntent, TileLay, TileSpec, Tiles, Toggle, WindowHead,
+    Look, NavList, Order, RadioList, Round, ScrollBar, Table, TableIntent, TextField, TileIntent,
+    TileLay, TileSpec, Tiles, Toggle, WindowHead,
 };
 
 /// Fixed (structure): the first room of the words of a search and of a name, in bytes: it grows
@@ -1097,16 +1098,12 @@ impl EditorWindow {
     /// The places of its parts in its window, worked out.
     fn layout(&self, text: &Text, look: &Look) -> Layout {
         let language = self.language;
+        // The content of its window, from its top left corner.
         let bounds = self.pane.bounds();
-        let head = Rect::new(0, 0, bounds.w, WindowHead::WINDOW.height(look));
+        let (head, rest) = bounds.split_top(WindowHead::WINDOW.height(look));
         // The same margin on every side of what it holds, under the bar of its title.
         let pad = look.dialog_padding;
-        let body = Rect::new(
-            pad,
-            head.bottom() + pad,
-            (bounds.w - crate::numbers::TWICE * pad).max(0),
-            (bounds.h - head.h - crate::numbers::TWICE * pad).max(0),
-        );
+        let body = rest.inset(pad);
         let mut layout = Layout {
             head,
             body,
@@ -1119,9 +1116,10 @@ impl EditorWindow {
                     y +=
                         widgets::legend_height(text, look, body.w, words.text(language)) + look.gap;
                 }
-                layout.field = Rect::new(body.x, y, body.w, look.control);
-                let top = layout.field.bottom() + look.gap;
-                layout.list = Rect::new(body.x, top, body.w, (body.bottom() - top).max(0));
+                let (_, under) = body.split_top(y - body.y);
+                let (field, under) = under.split_top(look.control);
+                layout.field = field;
+                layout.list = under.split_top(look.gap).1;
             }
             WindowKind::NewDocument => {
                 let px = |points| theme::px(points, look.scale);

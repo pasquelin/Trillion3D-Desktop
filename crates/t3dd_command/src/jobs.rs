@@ -1620,6 +1620,14 @@ impl Registry {
             envelope.fail(Registry::no_runner());
             return None;
         }
+        // A job of a track belongs to a generation of its table, never 0: its end is applied
+        // only by it (`TrackInbound::state`). Refused at once when the track that admitted the
+        // call is no longer open in its generation.
+        if decl.scope == crate::decl::Scope::Track && !self.job_generation_given(envelope) {
+            self.free_reserved_place(place);
+            envelope.fail(crate::gate::unknown_track(envelope.track));
+            return None;
+        }
         let id = place.id();
         // Its command written before its state shows it running.
         if let (Some(slot), Some(command)) = (self.jobs.slot(id), envelope.command) {
@@ -1958,6 +1966,13 @@ impl Registry {
         envelope.spawned = call.spawned.take();
         if let Some(case) = envelope.spawned.as_mut() {
             case.resume = crate::envelope::ResumeStep::Kept(path);
+        }
+        // A job of a track belongs to a generation of its table, never 0: the job resumed is
+        // asked from elsewhere (its envelope carries none), so it takes the generation open
+        // now, or the next to open, and is never refused for it (`job_generation_given`).
+        if decl.scope == crate::decl::Scope::Track {
+            let given = self.job_generation_given(&mut envelope);
+            debug_assert!(given, "an envelope without a generation is never refused");
         }
         if let Some(command) = envelope.command {
             slot.command.store(command.0, Ordering::Release);
@@ -2336,26 +2351,35 @@ impl Registry {
         // The queue, and the track whose boundary reads it: node S2 reads the global queue in
         // the service lot of the main track, never its boundary.
         let global = decl.scope == crate::decl::Scope::Global;
-        let (queue, read_by) = if global {
-            (Some(&self.global_queue), crate::gate::MAIN_TRACK)
+        let (tracked, read_by) = if global {
+            (None, crate::gate::MAIN_TRACK)
         } else {
-            (
-                self.track(envelope.track).map(|inbound| &inbound.inbound),
-                envelope.track,
-            )
-        };
-        let Some(queue) = queue else {
-            envelope.fail(crate::gate::unknown_track(envelope.track));
-            let task = JobTask {
-                decl,
-                envelope,
-                control,
-                priority,
+            let Some(inbound) = self.track(envelope.track) else {
+                envelope.fail(crate::gate::unknown_track(envelope.track));
+                let task = JobTask {
+                    decl,
+                    envelope,
+                    control,
+                    priority,
+                };
+                self.finish_job(slot, task, JobState::Failed);
+                return JobPoll::Done;
             };
-            self.finish_job(slot, task, JobState::Failed);
-            return JobPoll::Done;
+            (Some(inbound), envelope.track)
         };
-        match queue.push(envelope) {
+        // The queue of a track: its one way in (`deposit`), which answers an end that comes as
+        // the track closes; the global queue, pushed.
+        let pushed = match tracked {
+            Some(inbound) => {
+                let generation = envelope.generation;
+                self.deposit(inbound, read_by, generation, envelope)
+            }
+            None => self
+                .global_queue
+                .push(envelope)
+                .map_err(crate::boundary::Deposit::Full),
+        };
+        match pushed {
             Ok(()) => {
                 self.wake();
                 // An end for a boundary or for node S2: the service runs for it, a host at
@@ -2370,7 +2394,21 @@ impl Registry {
                 }
                 JobPoll::Parked
             }
-            Err(mut envelope) => {
+            // The table of its track closed, or born again at its place, since the job started:
+            // its end is never applied to another generation; the job fails, its place given
+            // back, its end said.
+            Err(crate::boundary::Deposit::Gone(mut envelope)) => {
+                envelope.fail(crate::gate::unknown_track(envelope.track));
+                let task = JobTask {
+                    decl,
+                    envelope,
+                    control,
+                    priority,
+                };
+                self.finish_job(slot, task, JobState::Failed);
+                JobPoll::Done
+            }
+            Err(crate::boundary::Deposit::Full(mut envelope)) => {
                 // The global queue full: the end joins the list of the ends of the workers,
                 // which holds a place per job and node S2 takes at its next pass, and the
                 // service is asked for it through the mark of the global work. Sleeping until
@@ -2414,10 +2452,15 @@ impl Registry {
                     return JobPoll::Continue(task);
                 }
                 // Against the end of the boundary, which reads the queue then looks at this
-                // list: one of the two sees the other. Room made already, the job takes
-                // itself up again.
+                // list, and against the closing for good, which writes the word `state` of the
+                // track (`close_state`) then empties this list (`wake_every_end_waiting_room`): one of the two sees the other. Room
+                // made already, or the track closed, the job takes itself up again — closed, its
+                // end finds no track and ends that no track is open.
                 fence(Ordering::SeqCst);
-                if !queue.is_full() {
+                let queue = tracked.map_or(&self.global_queue, |tracked| &tracked.inbound);
+                if !queue.is_full()
+                    || !crate::registry::is_open(inbound.state.load(Ordering::Relaxed))
+                {
                     self.wake_job(job);
                 }
                 self.park(slot, task, Parking::Wait)
@@ -3768,6 +3811,13 @@ impl Registry {
         if inbound.ends_waiting_room.is_empty() || inbound.inbound.is_full() {
             return;
         }
+        self.wake_every_end_waiting_room(inbound);
+    }
+
+    /// Wakes every job listed among the ends waiting for room in the queue of `inbound`, its queue
+    /// full or not: at the closing of a track for good, where a woken end finds the track closed
+    /// and ends that no track is open, and none may sleep for ever.
+    pub(crate) fn wake_every_end_waiting_room(&self, inbound: &crate::registry::TrackInbound) {
         for _ in 0..inbound.ends_waiting_room.len() {
             let Some(job) = inbound.ends_waiting_room.pop() else {
                 break;

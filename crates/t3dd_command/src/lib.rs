@@ -125,7 +125,8 @@ pub use catalog::{
 };
 pub use commands::{
     COMMAND_DESCRIBE, COMMAND_LIST, COMMAND_SEARCH, CONFIRMATION_LIST, CORE_SET, EVENT_LIST_TOPICS,
-    EVENT_READ, JOB_CANCEL, JOB_WAIT, JobReport, NoArgs, NoResult, SESSION_INFO,
+    EVENT_READ, EVENT_SUBSCRIBE, EVENT_UNSUBSCRIBE, JOB_CANCEL, JOB_WAIT, JobReport, NoArgs,
+    NoResult, SESSION_INFO,
 };
 pub use context::{
     CallSite, ControlCtx, DestroyCtx, EditCtx, ExternalCtx, JobCtx, ObserveCtx, PersistCtx,
@@ -185,7 +186,7 @@ pub use record::{
     ScriptHeader, ScriptLine, ScriptRun,
 };
 pub use registry::{
-    HostFacts, OutboundWaker, Registry, RegistryBuilder, ServiceWaker, ShippedOutput,
+    HostFacts, ModuleWait, OutboundWaker, Registry, RegistryBuilder, ServiceWaker, ShippedOutput,
 };
 pub use schema::{
     SCHEMA_DIALECT, SchemaStyle, UNTRUSTED_MARK, envelope_schema, nested_schema, schema_of,

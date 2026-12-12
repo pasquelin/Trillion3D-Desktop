@@ -1427,11 +1427,7 @@ fn a_list_opens_chooses_by_click_and_by_keys_and_closes_outside() {
 fn a_slider_drags_and_lands_on_its_step() {
     let look = crate::widgets::test_kit::look(1.0);
     let rect = Rect::new(0, 0, 114, look.control);
-    let spec = SliderSpec {
-        min: 0.0,
-        max: 100.0,
-        step: 1.0,
-    };
+    let spec = SliderSpec::new(0.0, 100.0, 1.0);
     let mut slider = Slider::default();
     // The thumb runs from half a thumb to the end less half a thumb: 100 pixels.
     let start = (7.0, 10.0);
@@ -1451,6 +1447,34 @@ fn a_slider_drags_and_lands_on_its_step() {
         slider.event(Event::Key(Key::Left, SHIFT), rect, &look, &spec, 100.0),
         Intent::Committed(90.0)
     );
+}
+
+/// A slider no wider than its thumb has no way to travel: a press, a drag and a release keep
+/// the value it holds. Red if the travel is bounded to one pixel one way and to none the other
+/// (the value jumped to an end at the least drag).
+#[test]
+fn a_slider_no_wider_than_its_thumb_keeps_its_value() {
+    let look = crate::widgets::test_kit::look(1.0);
+    let spec = SliderSpec::new(0.0, 100.0, 0.0);
+    for width in [look.slider_thumb, look.slider_thumb - 1] {
+        let rect = Rect::new(0, 0, width, look.control);
+        let mut slider = Slider::default();
+        assert_eq!(
+            slider.event(Event::Down((0.0, 1.0), NONE), rect, &look, &spec, 40.0),
+            Intent::Changed(40.0),
+            "{width}"
+        );
+        assert_eq!(
+            slider.event(Event::Move((500.0, 1.0), NONE), rect, &look, &spec, 40.0),
+            Intent::None,
+            "{width}"
+        );
+        assert_eq!(
+            slider.event(Event::Up((-500.0, 1.0), NONE), rect, &look, &spec, 40.0),
+            Intent::Committed(40.0),
+            "{width}"
+        );
+    }
 }
 
 #[test]
@@ -1772,11 +1796,7 @@ fn sheet(
         field_width - at(190.0),
         look.control,
     );
-    let spec = SliderSpec {
-        min: 0.0,
-        max: 1.0,
-        step: 0.0,
-    };
+    let spec = SliderSpec::new(0.0, 1.0, 0.0);
     Slider::default().draw(canvas, look, slider_rect, &spec, 0.35);
     let mut button_x = left;
     for (label, kind, hover, disabled) in [

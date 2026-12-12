@@ -37,7 +37,52 @@ pub(crate) const SETTING_SETS: &[(&SettingSetDecl, &TypeDesc)] = &[
     (ChartValues::DECL, ChartValues::TYPE_DESC),
     (ChartLightValues::DECL, ChartLightValues::TYPE_DESC),
     (ChartCompactValues::DECL, ChartCompactValues::TYPE_DESC),
+    (EngineHostSettings::DECL, EngineHostSettings::TYPE_DESC),
+    (
+        SettingsWindowSettings::DECL,
+        SettingsWindowSettings::TYPE_DESC,
+    ),
 ];
+
+/// Where the window of settings keeps a value it writes, as chosen at its head
+/// (`editor.settings.save_target`, docs/design/editeur-reglages.md §3.4, §9).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "editor.save_target", version = 1, default)]
+pub(crate) enum WindowTarget {
+    /// By the setting: a setting of the engine or of a module in this project, a preference of the
+    /// editor in Global (the choice of the maintainer, 2026-12-03).
+    #[default]
+    Auto,
+    /// Global: for the person, in all their projects, on this machine; never in a project nor in a
+    /// game shipped.
+    AllProjects,
+    /// This project: in the project for a setting of the engine; in the file of the player of this
+    /// project, out of the project, for a preference of the editor (T-EDI-6).
+    Project,
+    /// A trial: the session, lost at the close of the editor.
+    Trial,
+}
+
+/// The window of settings (`editor.settings.*`).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "editor.settings_window_settings",
+    version = 1,
+    default,
+    editor(title = "Window of settings", category = "general")
+)]
+#[settings(domain = "editor.settings", group = none)]
+pub(crate) struct SettingsWindowSettings {
+    /// Where the window keeps a value it writes: `auto` (a setting of the engine in this project, a
+    /// preference of the editor in Global), `all_projects` (Global), `project` (this project),
+    /// `trial` (the session, lost at the close). A choice made in the window lives in the session
+    /// and goes when the window closes.
+    #[reflect(editor(title = "Where values are kept", category = "general"))]
+    #[setting(default = WindowTarget::Auto, machine = none,
+              origin = "reasoning: the choices of the maintainer (questionnaire of 2026-12-03): a setting of the engine or of a module in this project, a preference of the editor in Global",
+              scope = user, sources = "user, session", writer = author)]
+    pub(crate) save_target: WindowTarget,
+}
 
 /// The settings of the editor of the domain `editor`: the size of the swarm, the keys of the
 /// camera, the wheel of the tree, the log, the language of the window.
@@ -95,6 +140,28 @@ pub(crate) struct EditorSettings {
               origin = "reasoning: a screen of lines and more; the log reserves them once",
               scope = user, sources = "user, session", writer = author)]
     pub(crate) log_lines: u32,
+    /// The projects opened the editor keeps, the most recent first; past them, the oldest is
+    /// forgotten (`editor.project.open`).
+    #[reflect(range(1..=256), unit = "count(records)", editor(title = "Recent projects kept", category = "general"))]
+    #[setting(default = 16, machine = none,
+              origin = "reasoning: more than the cards of the chooser of the project show; a list the person reads at a glance",
+              scope = user, sources = "user, session", writer = author)]
+    pub(crate) recent_projects_most: u32,
+    /// The collections of the file browser the editor keeps; one past them is refused
+    /// (`editor.collection.create`).
+    #[reflect(range(1..=4096), unit = "count(records)", editor(title = "Collections kept", category = "general"))]
+    #[setting(default = 256, machine = none,
+              origin = "reasoning: far more than a column of folders shows; a bound to the memory of names a terminal may make",
+              scope = user, sources = "user, session", writer = author)]
+    pub(crate) collections_most: u32,
+    /// The lines of the wheel a place that scrolls is kept down at most while its end is not
+    /// known (its lines not all laid yet, or the place not drawn): past them, `editor.scroll.move`
+    /// stops there; once drawn, the place keeps within its end.
+    #[reflect(range(16.0..=1_000_000.0), unit = "count(lines)", editor(title = "Lines scrolled past an end not known", category = "general"))]
+    #[setting(default = 10_000.0, machine = none,
+              origin = "reasoning: far past the longest panel of lines; a bound to a count a terminal may send",
+              scope = user, sources = "user, session", writer = author)]
+    pub(crate) scroll_unknown_most: f32,
 
     /// The language of the window, by its code (`fr`, `en`…); empty, the language of the system.
     /// `--language` writes it for the session.
@@ -311,6 +378,58 @@ pub(crate) struct ProjectSettings {
     pub(crate) path: String,
 }
 
+/// The host of the engine the editor opens (`editor.engine_host.*`, docs/design/editeur-reglages.md,
+/// amendment 1 point 5).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "editor.engine_host_settings",
+    version = 1,
+    default,
+    editor(title = "Host of the engine", category = "general")
+)]
+#[settings(domain = "editor.engine_host", group = none)]
+pub(crate) struct EngineHostSettings {
+    /// How long the editor waits at most, before its first image, for the host of the engine it
+    /// starts beside its window, its fonts and its device; past it, the editor opens on the
+    /// declared defaults and the window of settings says why. Read before the host answers: from
+    /// the command line alone (`--host-wait`).
+    #[reflect(range(100..=120_000), unit = "ms", editor(title = "Wait for the host of the engine", category = "general"))]
+    #[setting(default = 10_000, machine = none,
+              origin = "to_measure: bench/editeur-reglages, scenario opening; a start reads the machine and the files of the project, ten seconds leave room for a slow disk",
+              scope = global, sources = "session", writer = author,
+              takes_effect = reload(host, reason = "read once, before the host of the engine starts"))]
+    pub(crate) start_wait_ms: u32,
+
+    /// What the stop of the host takes besides the files of the person (its modules, its
+    /// scheduler, its journal), added to its budget for them (`engine.stop.user_files_budget_ms`):
+    /// past both, the editor that closes no longer waits for its end, and says so. Read when the
+    /// editor waits (its close, a host started again), as the host holds it; `--host-stop-margin`
+    /// gives it for the session.
+    #[reflect(range(0..=60_000), unit = "ms", editor(title = "Margin of the stop of the host", category = "general"))]
+    #[setting(default = 2_000, machine = none,
+              origin = "to_measure: ten times what a stop of the tests of the facade takes on a loaded machine",
+              scope = global, sources = "user, session", writer = author)]
+    pub(crate) stop_margin_ms: u32,
+
+    /// How many times its budget of stop (budget and margin) the editor waits for the host it
+    /// stops to start another on another project: past it, the editor does not start the new
+    /// host, and says the one before does not stop. Read when the editor waits, as the host holds
+    /// it; `--host-restart-factor` gives it for the session.
+    #[reflect(range(1..=100), unit = "ratio", editor(title = "Wait for a host started again", category = "general"))]
+    #[setting(default = 4, machine = none,
+              origin = "reasoning: the decision of the conductor (review of L1, round 4): four times the stop a close waits for",
+              scope = global, sources = "user, session", writer = author)]
+    pub(crate) restart_wait_factor: u32,
+
+    /// The events of the topics the window of settings follows read at most at once: a burst
+    /// longer is read in several reads of the same wake.
+    #[reflect(range(1..=4_096), unit = "count(events)", editor(title = "Events read at once", category = "general"))]
+    #[setting(default = 64, machine = none,
+              origin = "reasoning: a page of a burst of writes, as many as a page of setting.list asks values",
+              scope = global, sources = "user, session", writer = author)]
+    pub(crate) events_per_read: u32,
+}
+
 /// The font of the text (`editor.font.*`).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(
@@ -393,6 +512,16 @@ pub(crate) struct PresentSettings {
               scope = global, sources = "user, session", writer = player,
               takes_effect = reload(host, reason = "the device of the editor takes it when it opens"))]
     pub(crate) busy_wait_most_us: u64,
+
+    /// The rectangles an image of a window sends to the GPU at most: past them, the pair whose
+    /// union adds the fewest pixels is joined (docs/design/editeur.md, amendment 11). Read when
+    /// the presenter of a window is made.
+    #[reflect(range(1..=64), unit = "count(rectangles)", editor(title = "Rectangles sent at most", category = "rendering"))]
+    #[setting(default = 16, machine = none,
+              origin = "reasoning: as a compositor's ring of damage bounds its rectangles (wlroots, WLR_DAMAGE_RING_MAX_RECTS, 20), 16 holds the parts of the layer an image of the interface changes (a panel, the two bands of the readout, the view, the handles), a copy each; to be set by bench/editeur-interface-locale",
+              scope = global, sources = "user, session", writer = player,
+              takes_effect = reload(host, reason = "each window reads it when its presenter is made"))]
+    pub(crate) changed_rects_most: u32,
 
     /// How long the end of the device waits for the GPU to finish, in milliseconds.
     #[reflect(range(100..=60_000), unit = "ms", editor(title = "Wait of the end of the device", category = "rendering"))]
@@ -779,12 +908,12 @@ pub(crate) struct ChartValues {
     pub(crate) viewport: u32,
     /// Lines of the floor.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Lines of the floor", category = "view"))]
-    #[setting(default = 0x45_48_4e, machine = none, origin = "trillion3d: the line of the floor of the web editor's view, #45484e (taken by the preview, commit 71f922f65), not --color-viewport-line",
+    #[setting(default = 0x45_48_4e, machine = none, origin = "trillion3d: the line of the floor of the web editor's view, #45484e (taken by the first editor, commit 71f922f65), not --color-viewport-line",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) viewport_line: u32,
     /// Major lines of the floor.
     #[reflect(range(0..=0xff_ff_ff), unit = "none", editor(title = "Major lines of the floor", category = "view"))]
-    #[setting(default = 0x5c_60_68, machine = none, origin = "trillion3d: every tenth line of the floor of the web editor's view, #5c6068 (taken by the preview, commit 71f922f65)",
+    #[setting(default = 0x5c_60_68, machine = none, origin = "trillion3d: every tenth line of the floor of the web editor's view, #5c6068 (taken by the first editor, commit 71f922f65)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) viewport_line_major: u32,
     /// Accent written as text.
@@ -980,37 +1109,37 @@ pub(crate) struct ChartValues {
     pub(crate) handle_size: f64,
     /// Height of the status bar.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Height of the status bar", category = "appearance"))]
-    #[setting(default = 22.5, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 22.5, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) status_bar: f64,
     /// Sides of the status bar.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Sides of the status bar", category = "appearance"))]
-    #[setting(default = 14.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 14.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) status_sides: f64,
     /// Space under the status bar.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space under the status bar", category = "appearance"))]
-    #[setting(default = 6.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 6.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) status_under: f64,
     /// Space between the parts of the status bar.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space between the parts of the status bar", category = "appearance"))]
-    #[setting(default = 12.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 12.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) status_between: f64,
     /// Space after a glyph of the status bar.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space after a glyph of the status bar", category = "appearance"))]
-    #[setting(default = 6.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 6.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) status_glyph_gap: f64,
     /// Space between the parts of the header.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space between the parts of the header", category = "appearance"))]
-    #[setting(default = 12.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 12.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) header_between: f64,
     /// Space after a glyph of the header.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space after a glyph of the header", category = "appearance"))]
-    #[setting(default = 4.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 4.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) header_glyph_gap: f64,
     /// Share of the budget of an image that warns.
@@ -1035,7 +1164,7 @@ pub(crate) struct ChartValues {
     pub(crate) inset: f64,
     /// Space above the first line of the properties.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space above the first line of the properties", category = "appearance"))]
-    #[setting(default = 4.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 4.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) lines_top: f64,
     /// Light of everywhere on a box.
@@ -1060,57 +1189,64 @@ pub(crate) struct ChartValues {
     pub(crate) system_buttons_inset: f64,
     /// Room at the bottom of a rail.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Room at the bottom of a rail", category = "appearance"))]
-    #[setting(default = 6.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 6.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) rail_bottom: f64,
     /// Space between two buttons of a rail.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space between two buttons of a rail", category = "appearance"))]
-    #[setting(default = 8.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 8.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) rail_between: f64,
     /// Room at each side of the rule of a rail.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Room at each side of the rule of a rail", category = "appearance"))]
-    #[setting(default = 4.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 4.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) rail_rule_room: f64,
     /// Share of a button the rule of a rail spans.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Share of a button the rule of a rail spans", category = "appearance"))]
-    #[setting(default = 0.8, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 0.8, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) rail_rule_share: f64,
     /// Width of the left column.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Width of the left column", category = "appearance"))]
-    #[setting(default = 320.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 320.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) left_column: f64,
     /// Width of the right column.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Width of the right column", category = "appearance"))]
-    #[setting(default = 460.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 460.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) right_column: f64,
     /// Height of the low zone.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Height of the low zone", category = "appearance"))]
-    #[setting(default = 240.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 240.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) low_zone: f64,
     /// Room under the panels.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Room under the panels", category = "appearance"))]
-    #[setting(default = 6.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 6.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) columns_padding: f64,
     /// Least width of a column.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Least width of a column", category = "appearance"))]
-    #[setting(default = 140.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 140.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) column_least: f64,
+    /// Most width of a column, and most height of the low band, that a handle between two zones
+    /// sets (`editor.layout.size.set`): past it, no screen shows the zones beside it. Read never
+    /// under `editor.chart.column_least`.
+    #[reflect(range(0.0..=65536.0), unit = "count(points)", editor(title = "Most width of a column or height of the low band", category = "appearance"))]
+    #[setting(default = 8192.0, machine = none, origin = "reasoning: twice the widest screen in points read today (4096); a column wider leaves no room for the document on any",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) column_most: f64,
     /// Share of the right column its top takes.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Share of the right column its top takes", category = "appearance"))]
-    #[setting(default = 0.5, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 0.5, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) right_split: f64,
     /// Share of the left column its top takes.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Share of the left column its top takes", category = "appearance"))]
-    #[setting(default = 0.5, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 0.5, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) left_split: f64,
     /// Drag before the icon of a rail follows.
@@ -1120,12 +1256,12 @@ pub(crate) struct ChartValues {
     pub(crate) rail_drag_start: f64,
     /// Share of the low band its start takes.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Share of the low band its start takes", category = "appearance"))]
-    #[setting(default = 0.5, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 0.5, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) low_split: f64,
     /// Share of an end of the low band its first half takes.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Share of an end of the low band its first half takes", category = "appearance"))]
-    #[setting(default = 0.5, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 0.5, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) low_half_split: f64,
     /// Band of the tabs of documents.
@@ -1135,22 +1271,22 @@ pub(crate) struct ChartValues {
     pub(crate) tab: f64,
     /// Column of the folders of the files.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Column of the folders of the files", category = "appearance"))]
-    #[setting(default = 200.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 200.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) folder_column: f64,
     /// Column of the modified of a file.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Column of the modified of a file", category = "appearance"))]
-    #[setting(default = 100.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 100.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) file_column_modified: f64,
     /// Column of the size of a file.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Column of the size of a file", category = "appearance"))]
-    #[setting(default = 60.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 60.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) file_column_size: f64,
     /// Column of the type of a file.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Column of the type of a file", category = "appearance"))]
-    #[setting(default = 300.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 300.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) file_column_type: f64,
     /// Sides of the bar of a collection.
@@ -1160,7 +1296,7 @@ pub(crate) struct ChartValues {
     pub(crate) bar_inline_sides: f64,
     /// Room above and under the bar of a collection.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Room above and under the bar of a collection", category = "appearance"))]
-    #[setting(default = 6.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 6.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) bar_inline_round: f64,
     /// Step of a position dragged, per point.
@@ -1300,32 +1436,32 @@ pub(crate) struct ChartValues {
     pub(crate) window_least_height: f64,
     /// Width of the window of settings.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Width of the window of settings", category = "general"))]
-    #[setting(default = 760.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 760.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) settings_window_width: f64,
     /// Height of the window of settings.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Height of the window of settings", category = "general"))]
-    #[setting(default = 540.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 540.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) settings_window_height: f64,
     /// Least width of the window of settings.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least width of the window of settings", category = "general"))]
-    #[setting(default = 560.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 560.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) settings_window_least_width: f64,
     /// Least height of the window of settings.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least height of the window of settings", category = "general"))]
-    #[setting(default = 420.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 420.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) settings_window_least_height: f64,
     /// Least width of a panel in a window.
     #[reflect(range(50.0..=16384.0), unit = "count(points)", editor(title = "Least width of a panel in a window", category = "general"))]
-    #[setting(default = 240.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 240.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) panel_window_least_width: f64,
     /// Least height of a panel in a window.
     #[reflect(range(50.0..=16384.0), unit = "count(points)", editor(title = "Least height of a panel in a window", category = "general"))]
-    #[setting(default = 160.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 160.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) panel_window_least_height: f64,
     /// Least of a window of a panel shown on a screen.
@@ -1345,172 +1481,172 @@ pub(crate) struct ChartValues {
     pub(crate) panel_window_offset_down: f64,
     /// Width of a window of a panel.
     #[reflect(range(50.0..=16384.0), unit = "count(points)", editor(title = "Width of a window of a panel", category = "general"))]
-    #[setting(default = 360.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 360.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) panel_window_width: f64,
     /// Height of a window of a panel.
     #[reflect(range(50.0..=16384.0), unit = "count(points)", editor(title = "Height of a window of a panel", category = "general"))]
-    #[setting(default = 520.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 520.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) panel_window_height: f64,
     /// Column of the version of a licence.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Column of the version of a licence", category = "appearance"))]
-    #[setting(default = 90.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 90.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) licence_column_version: f64,
     /// Column of a licence.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Column of a licence", category = "appearance"))]
-    #[setting(default = 200.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 200.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) licence_column_licence: f64,
     /// Tile of a template.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Tile of a template", category = "appearance"))]
-    #[setting(default = 96.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 96.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) template_tile: f64,
     /// Space above the button of a project.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space above the button of a project", category = "appearance"))]
-    #[setting(default = 16.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 16.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_above: f64,
     /// Margin under the button of a project.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Margin under the button of a project", category = "appearance"))]
-    #[setting(default = 20.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 20.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_under: f64,
     /// Space under the title of a page.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space under the title of a page", category = "appearance"))]
-    #[setting(default = 16.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 16.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_title: f64,
     /// Space between a caption and its field.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space between a caption and its field", category = "appearance"))]
-    #[setting(default = 6.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 6.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_caption: f64,
     /// Space between two fields.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Space between two fields", category = "appearance"))]
-    #[setting(default = 12.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 12.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_fields: f64,
     /// Share of the column of the kinds of the library.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Share of the column of the kinds of the library", category = "appearance"))]
-    #[setting(default = 0.22, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 0.22, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) library_kinds_share: f64,
     /// Least of the column of the kinds of the library.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Least of the column of the kinds of the library", category = "appearance"))]
-    #[setting(default = 144.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 144.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) library_kinds_least: f64,
     /// Most of the column of the kinds of the library.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Most of the column of the kinds of the library", category = "appearance"))]
-    #[setting(default = 224.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 224.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) library_kinds_most: f64,
     /// Tile of the library.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Tile of the library", category = "appearance"))]
-    #[setting(default = 80.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 80.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) library_tile: f64,
     /// Column of what is chosen in the library.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Column of what is chosen in the library", category = "appearance"))]
-    #[setting(default = 240.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 240.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
-    pub(crate) library_preview: f64,
+    pub(crate) library_chosen: f64,
     /// Least width of the document.
     #[reflect(range(0.0..=4096.0), unit = "count(points)", editor(title = "Least width of the document", category = "appearance"))]
-    #[setting(default = 320.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 320.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) document_least: f64,
     /// Least share of a half of a column.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Least share of a half of a column", category = "appearance"))]
-    #[setting(default = 0.1, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 0.1, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) split_least: f64,
     /// Most share of a half of a column.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Most share of a half of a column", category = "appearance"))]
-    #[setting(default = 0.9, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 0.9, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) split_most: f64,
     /// Width of the window of the modules.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Width of the window of the modules", category = "general"))]
-    #[setting(default = 640.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 640.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) modules_window_width: f64,
     /// Height of the window of the modules.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Height of the window of the modules", category = "general"))]
-    #[setting(default = 560.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 560.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) modules_window_height: f64,
     /// Least width of the window of the modules.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least width of the window of the modules", category = "general"))]
-    #[setting(default = 420.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 420.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) modules_window_least_width: f64,
     /// Least height of the window of the modules.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least height of the window of the modules", category = "general"))]
-    #[setting(default = 320.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 320.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) modules_window_least_height: f64,
     /// Width of the window of a new document.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Width of the window of a new document", category = "general"))]
-    #[setting(default = 860.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 860.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_window_width: f64,
     /// Height of the window of a new document.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Height of the window of a new document", category = "general"))]
-    #[setting(default = 680.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 680.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_window_height: f64,
     /// Least width of the window of a new document.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least width of the window of a new document", category = "general"))]
-    #[setting(default = 720.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 720.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_window_least_width: f64,
     /// Least height of the window of a new document.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least height of the window of a new document", category = "general"))]
-    #[setting(default = 520.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 520.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) new_document_window_least_height: f64,
     /// Width of the window of the licences.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Width of the window of the licences", category = "general"))]
-    #[setting(default = 720.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 720.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) licences_window_width: f64,
     /// Height of the window of the licences.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Height of the window of the licences", category = "general"))]
-    #[setting(default = 600.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 600.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) licences_window_height: f64,
     /// Least width of the window of the licences.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least width of the window of the licences", category = "general"))]
-    #[setting(default = 480.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 480.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) licences_window_least_width: f64,
     /// Least height of the window of the licences.
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least height of the window of the licences", category = "general"))]
-    #[setting(default = 360.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 360.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) licences_window_least_height: f64,
     /// Width of the window « About ».
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Width of the window « About »", category = "general"))]
-    #[setting(default = 420.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 420.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) about_window_width: f64,
     /// Height of the window « About ».
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Height of the window « About »", category = "general"))]
-    #[setting(default = 360.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 360.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) about_window_height: f64,
     /// Least width of the window « About ».
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least width of the window « About »", category = "general"))]
-    #[setting(default = 360.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 360.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) about_window_least_width: f64,
     /// Least height of the window « About ».
     #[reflect(range(100.0..=16384.0), unit = "count(points)", editor(title = "Least height of the window « About »", category = "general"))]
-    #[setting(default = 320.0, machine = none, origin = "reasoning: the preview's value, set on the screen of the web editor by eye; its style writes no figure for it",
+    #[setting(default = 320.0, machine = none, origin = "reasoning: the first editor's value, set on the screen of the web editor by eye; its style writes no figure for it",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) about_window_least_height: f64,
     /// Fields of view offered.

@@ -7,13 +7,14 @@
 use core::num::NonZeroU32;
 
 use t3dd_ecs::{EcsError, Query, system};
-use t3dd_frame::family::{Families, FamilyCadence, StepQuota, SystemFamily, codes as family_codes};
+use t3dd_frame::family::{Families, FamilyCadence, StepQuota, codes as family_codes};
 use t3dd_frame::step::{StepGraph, StepSystem, StepTarget, StepTemplate, codes};
+use t3dd_frame::test_support::declare_test_family;
 use t3dd_frame::track::FrameError;
+use t3dd_settings::test_support::name_key;
 use t3dd_tasks::OrderConstraint;
 
 use super::trial::{Mark, STRAY, core, trial_world};
-use crate::l2_common::settings::key;
 use crate::l2_common::within;
 
 #[system(module = "trial", family = "trial_order")]
@@ -70,15 +71,13 @@ fn w(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
 fn families() -> Families {
     let mut families = Families::new();
     for name in ["trial_order", "trial_split"] {
-        let declared = families.declare(SystemFamily {
-            name: key(name),
-            cadence: FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(1)),
-            default_budget: t3dd_settings::key_default!(
-                t3dd_base::ModuleName("trial"),
-                t3dd_frame::family::FAMILY_BUDGET_DEFAULT_PERMILLE
-            ),
-            passes: None,
-        });
+        let declared = declare_test_family(
+            &mut families,
+            t3dd_base::ModuleName("trial"),
+            name_key(name),
+            FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(1)),
+            None,
+        );
         assert!(declared.is_ok());
     }
     families
