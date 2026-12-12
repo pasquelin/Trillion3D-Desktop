@@ -10,11 +10,12 @@ use t3dd_ecs::commands::{
     EntityDestroyResult, EntityListResult, EntitySearchResult, RelationListResult, RelationResult,
     SetParentResult,
 };
-use t3dd_ecs::spatial::{PARENT_LINK_NAME, Placement};
+use t3dd_ecs::spatial::{GlobalPlacement, PARENT_LINK_NAME, Placement};
+use t3dd_ecs::test_support::reflected;
 use t3dd_ecs::{Component, Name, ReflectedValues, StableIdentity};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 
-use crate::support::{Bench, Health, Visible, global_of, placement_of, text};
+use crate::support::{Bench, Health, Visible, text};
 
 /// A placement at `x` on the first axis, turned by `turn` around the second, scaled by
 /// `scale`.
@@ -159,7 +160,7 @@ fn entity_destroy_detaches_children_keeping_their_place() -> Outcome {
     let root = bench.spawn(at(10.0, 0.5, 2.0), None)?;
     let child = bench.spawn(at(1.0, 0.25, 1.0), Some(root))?;
     let grandchild = bench.spawn(at(1.0, 0.0, 1.0), Some(child))?;
-    let place = global_of(&bench.world, child)?;
+    let place = reflected::<GlobalPlacement>(&bench.world, child)?;
     let plan = bench.plan(
         "entity.destroy",
         &format!(r#"{{"entities":["{}"]}}"#, text(root)),
@@ -176,7 +177,7 @@ fn entity_destroy_detaches_children_keeping_their_place() -> Outcome {
     assert_eq!(bench.world.parent_of(child)?, None);
     assert_eq!(bench.world.parent_of(grandchild)?, Some(child));
     // Its placement is now its place in the world.
-    let kept = placement_of(&bench.world, child)?;
+    let kept = reflected::<Placement>(&bench.world, child)?;
     assert_eq!(kept.position, place.position);
     let gone = bench.refusal(
         "entity.destroy",
@@ -259,7 +260,7 @@ fn set_parent_at_a_place_and_back() -> Outcome {
     )?;
     assert_eq!(back.position, 2);
     // Moved under another parent, keeping its place in the world.
-    let before = global_of(&bench.world, children[0])?;
+    let before = reflected::<GlobalPlacement>(&bench.world, children[0])?;
     let kept: SetParentResult = bench.call(
         "entity.set_parent",
         &format!(
@@ -269,8 +270,8 @@ fn set_parent_at_a_place_and_back() -> Outcome {
         ),
     )?;
     assert!(!kept.sheared);
-    let local = placement_of(&bench.world, children[0])?;
-    let after = global_of(&bench.world, other)?.then_local(&local);
+    let local = reflected::<Placement>(&bench.world, children[0])?;
+    let after = reflected::<GlobalPlacement>(&bench.world, other)?.then_local(&local);
     let [x, y, z] = after.position.to_array();
     let [x0, y0, z0] = before.position.to_array();
     assert!((x - x0).abs() < 1e-5 && (y - y0).abs() < 1e-5 && (z - z0).abs() < 1e-5);
@@ -452,7 +453,7 @@ fn keep_global_reads_the_chain_before_any_propagation() -> Outcome {
         &at(5.0, 0.7, 2.0),
     )]))?;
     let child = bench.spawn(at(1.0, 0.0, 1.0), None)?;
-    let before = global_of(&bench.world, child)?;
+    let before = reflected::<GlobalPlacement>(&bench.world, child)?;
     let kept: SetParentResult = bench.call(
         "entity.set_parent",
         &format!(
@@ -462,9 +463,9 @@ fn keep_global_reads_the_chain_before_any_propagation() -> Outcome {
         ),
     )?;
     assert!(kept.changed && !kept.sheared);
-    let local = placement_of(&bench.world, child)?;
+    let local = reflected::<Placement>(&bench.world, child)?;
     let parent_place =
-        t3dd_ecs::spatial::GlobalPlacement::of_root(&placement_of(&bench.world, parent)?);
+        t3dd_ecs::spatial::GlobalPlacement::of_root(&reflected::<Placement>(&bench.world, parent)?);
     let after = parent_place.then_local(&local);
     let [x, y, z] = after.position.to_array();
     let [x0, y0, z0] = before.position.to_array();

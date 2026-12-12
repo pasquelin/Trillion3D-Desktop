@@ -934,20 +934,10 @@ fn ending_wait_never_loses_an_answer() {
     }
 }
 
-/// A waker of the service that counts its wakes.
-struct CountingWaker(std::sync::Arc<AtomicU32>);
-
-impl crate::registry::ServiceWaker for CountingWaker {
-    fn wake(&self) {
-        self.0.fetch_add(1, Ordering::AcqRel);
-    }
-}
-
 #[test]
 fn a_cancelled_ending_wait_is_told_at_the_next_pass_of_the_service() -> Outcome {
     let registry = ender_registry()?;
-    let woken = std::sync::Arc::new(AtomicU32::new(0));
-    assert!(registry.set_service_waker(Box::new(CountingWaker(std::sync::Arc::clone(&woken)))));
+    let woken = super::global_service::count_service_wakes(&registry);
     let mut lot = crate::test_support::TestServiceLot::open(&registry)?;
     let mut lent = crate::test_support::ResourceList::default();
     let mut source = linked_agent(2);
@@ -955,7 +945,7 @@ fn a_cancelled_ending_wait_is_told_at_the_next_pass_of_the_service() -> Outcome 
     assert!(waiting.answer_follows);
     // The call cancelled as the gate of MCP does: the wait leaves its source, the registry not
     // at hand. The service is woken for it, as for any work of node S2.
-    let before = woken.load(Ordering::Acquire);
+    let before = super::global_service::wakes_of(&woken);
     // A wait the registry lets go itself tells its module at once and wakes nothing: one
     // answered at its registration, one whose source ends.
     write(&registry, 4, DONE)?;
@@ -964,9 +954,9 @@ fn a_cancelled_ending_wait_is_told_at_the_next_pass_of_the_service() -> Outcome 
     start(&registry, &mut ended_source, (5, 0), LONG_WAIT_MS)?;
     registry.end_source(&mut ended_source);
     assert_eq!((ended(&registry, 4)?, ended(&registry, 5)?), (1, 1));
-    assert_eq!(woken.load(Ordering::Acquire), before);
+    assert_eq!(super::global_service::wakes_of(&woken), before);
     source.drop_wait(waiting.invocation);
-    assert_eq!(woken.load(Ordering::Acquire), before + 1);
+    assert_eq!(super::global_service::wakes_of(&woken), before + 1);
     assert!(registry.global_wake_taken());
     assert_eq!(ended(&registry, 3)?, 0);
     // The pass the wake brings tells the module, with no other call nor service of the waits.

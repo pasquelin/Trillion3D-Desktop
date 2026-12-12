@@ -50,8 +50,8 @@ const PAUSE: Duration = Duration::from_millis(1);
 /// Fixed (structure): the name of the module of the nodes of the images: the module `gpu`.
 const MODULE: ModuleName = MODULE_NAME;
 
-/// Whether `done` holds before `TEST_WAIT_LIMIT`.
-fn within_limit(mut done: impl FnMut() -> bool) -> bool {
+/// Waits until `done` holds, at most `TEST_WAIT_LIMIT`: whether it came.
+fn until(mut done: impl FnMut() -> bool) -> bool {
     t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, PAUSE, &mut done)
 }
 
@@ -193,7 +193,7 @@ impl Holder {
                 *me.thread.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some(std::thread::current().id());
                 me.inside.store(true, Ordering::SeqCst);
-                let _released = within_limit(|| me.release.load(Ordering::SeqCst));
+                let _released = until(|| me.release.load(Ordering::SeqCst));
                 drop(device);
             }
             Ok(ExclusiveOutcome::Continue)
@@ -202,7 +202,7 @@ impl Holder {
 
     /// Waits until the node is inside the gate.
     fn wait_inside(&self) -> bool {
-        within_limit(|| self.inside.load(Ordering::SeqCst))
+        until(|| self.inside.load(Ordering::SeqCst))
     }
 
     /// Lets the node go.
@@ -430,7 +430,7 @@ impl End {
 /// The ends `ENDS` notes, `count` of them, read until `TEST_WAIT_LIMIT`.
 fn ends_noted_now(count: usize) -> Vec<(&'static str, ThreadId)> {
     let mut ends = Vec::new();
-    within_limit(|| {
+    until(|| {
         ends.extend(ENDS.taken_with_threads());
         ends.len() >= count
     });
@@ -479,7 +479,7 @@ fn ends_off_the_image_worker(end: End) -> Outcome {
     let rest = end.apply(hosted)?;
     // The watcher closes the gate, then waits for the task inside.
     assert!(
-        within_limit(|| access.gate().reading().closed),
+        until(|| access.gate().reading().closed),
         "the gate closes ({end:?})"
     );
     // A gate taken during the end: given, as the watcher has not written its end, but closed;
@@ -569,7 +569,7 @@ fn a_closed_gate_lets_no_image_in() -> Outcome {
     let held = images.start(images.graph(vec![holder.node(&access)])?)?;
     assert!(holder.wait_inside());
     hosted.stop();
-    assert!(within_limit(|| access.gate().reading().closed));
+    assert!(until(|| access.gate().reading().closed));
     let before = main_submitted(&*weak.upgrade().ok_or("the device waits")?);
     let outcome = images.run(image)?;
     assert!(
@@ -837,9 +837,7 @@ fn a_late_image_exit_is_said_once() -> Outcome {
     let after = t3dd_journal::newest_sequence();
     hosted.stop();
     // Said once the warning passed, then held longer still: never said again.
-    assert!(within_limit(
-        || access.gate().reading().late_image_exits >= 1
-    ));
+    assert!(until(|| access.gate().reading().late_image_exits >= 1));
     std::thread::sleep(LATE_HOLD);
     holder.let_go();
     images.finish(held)?;
@@ -1021,7 +1019,7 @@ fn gpu_status_says_the_image_gate() -> Outcome {
         scheduler,
     } = hosted;
     drop(host);
-    assert!(within_limit(|| access.gate().reading().closed));
+    assert!(until(|| access.gate().reading().closed));
     let (gate, _) = said(&world)?;
     assert_eq!((gate.closed, gate.inside), (true, 1));
     assert_eq!(

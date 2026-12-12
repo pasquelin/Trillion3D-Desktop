@@ -1794,12 +1794,17 @@ impl crate::registry::ServiceWaker for CountingWaker {
     }
 }
 
-/// Installs a counting waker of the conductor on `registry`: the count of its wakes.
+/// Installs a counting waker of the conductor on `registry`, the first it is given (a second
+/// would never be woken: the test fails): the count of its wakes. The one counting waker of the
+/// tests of the crate.
 pub(super) fn count_service_wakes(
     registry: &Registry,
 ) -> std::sync::Arc<core::sync::atomic::AtomicUsize> {
     let wakes = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
-    registry.set_service_waker(Box::new(CountingWaker(std::sync::Arc::clone(&wakes))));
+    assert!(
+        registry.set_service_waker(Box::new(CountingWaker(std::sync::Arc::clone(&wakes)))),
+        "the registry had a waker of the service already"
+    );
     wakes
 }
 

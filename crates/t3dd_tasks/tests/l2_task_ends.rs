@@ -12,10 +12,11 @@ mod released;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
 use std::time::Instant;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use attach_answer::AttachAnswer;
 use journal_lines::journal_lines;
-use l2_common::{LIMIT, one_level, quiet_config, until, within};
+use l2_common::{one_level, quiet_config, until, within};
 use released::Released;
 use t3dd_base::{ModuleName, NanoDuration};
 use t3dd_command::{JobPriority, JobStep};
@@ -599,12 +600,12 @@ fn outcome_of_a_panic_overwritten_reads_outcome_lost() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// Posts by `post` until `ran` is set, at most `LIMIT`: whether it was. No pause between two
-/// posts: each fills a place of the queues, which only the poster could empty.
+/// Posts by `post` until `ran` is set, at most `TEST_WAIT_LIMIT`: whether it was. No pause between
+/// two posts: each fills a place of the queues, which only the poster could empty.
 fn post_until(ran: &AtomicBool, mut post: impl FnMut()) -> bool {
     let started = Instant::now();
     while !ran.load(Ordering::Acquire) {
-        if started.elapsed() > LIMIT {
+        if started.elapsed() > TEST_WAIT_LIMIT {
             return false;
         }
         post();

@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 use std::time::Instant;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{NanoDuration, PlayerId, Rate, TrackId};
 use t3dd_command::{PlayerTable, Registry};
@@ -34,8 +35,7 @@ use super::trial::{
 use crate::l2_common::facts::{registry_of, session_write, test_rules};
 use crate::l2_common::settings::key;
 use crate::l2_common::{
-    INNER_LIMIT, Lift, Rig, STEP_120, cycle_with, service_lots, spec, wait_for, within,
-    within_alone,
+    Lift, Rig, STEP_120, cycle_with, service_lots, spec, wait_for, within, within_alone,
 };
 
 /// The sets of the settings the tracks of these tests read.
@@ -537,7 +537,7 @@ fn authority_switch_never_loses_the_track() {
                 facade.graphs = Some((track, *again));
             }
             assert!(
-                started.elapsed() < INNER_LIMIT,
+                started.elapsed() < TEST_WAIT_LIMIT,
                 "the track never played again"
             );
         }

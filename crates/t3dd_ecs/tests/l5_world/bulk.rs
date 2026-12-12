@@ -10,7 +10,7 @@ use crate::apply::{Shape, deferred_world, write_step};
 use crate::script::{Census, Keys, Mix};
 use crate::support::{
     Bundle, CHUNK_SIZES, Frozen, Health, Heavy, Holds, MOODY, Mood, Position, Velocity,
-    WARM_ROUNDS, layout, read, steady_allocations, type_key,
+    WARM_ROUNDS, layout, reflected, steady_allocations, type_key,
 };
 
 /// Moving, not frozen.
@@ -302,15 +302,15 @@ fn bulk_marker_relabels_columns() -> Outcome {
     for entity in census.live() {
         assert!(world.has(entity, frozen)?);
     }
-    assert_eq!(read::<Velocity>(&world, first)?, Velocity { x: 7.0 });
-    assert_eq!(read::<Position>(&world, first)?.x, 7.0);
+    assert_eq!(reflected::<Velocity>(&world, first)?, Velocity { x: 7.0 });
+    assert_eq!(reflected::<Position>(&world, first)?.x, 7.0);
     // And back.
     record_bulk(&mut world, writer, Bulk::Remove(&FROZEN, frozen))?;
     let report = world.write_queued_now()?;
     assert_eq!(report.relabeled_archetypes, 1);
     assert_eq!(report.row_moves, 0);
     assert!(!world.has(first, frozen)?);
-    assert_eq!(read::<Velocity>(&world, first)?, Velocity { x: 7.0 });
+    assert_eq!(reflected::<Velocity>(&world, first)?, Velocity { x: 7.0 });
     // An archetype of arrival that holds rows already: the rows move one by one.
     world.create_now(&mut Bundle {
         velocity: Some(Velocity { x: 1.0 }),

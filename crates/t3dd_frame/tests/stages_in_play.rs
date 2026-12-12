@@ -15,6 +15,7 @@ mod l2_common;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::test_support::{call_now, listen, local_person, result_of, test_registry};
@@ -38,9 +39,9 @@ use t3dd_tasks::{
 
 use l2_common::settings::key;
 use l2_common::{
-    INNER_LIMIT, Lift, MODULE, MS, Probe, Rig, ServiceScript, config, graph_of, hold_while,
-    idle_service, images_made, locked, main_service, start_scheduler, step_lots, wait_for, wakes,
-    within, within_alone,
+    Lift, MODULE, MS, Probe, Rig, ServiceScript, config, graph_of, hold_while, idle_service,
+    images_made, locked, main_service, start_scheduler, step_lots, wait_for, wakes, within,
+    within_alone,
 };
 
 /// The modules that hold activities on the board of the outputs of these tests.
@@ -616,7 +617,7 @@ fn a_lease_dropped_while_its_stage_is_added_never_leaks_it() {
         let mut round = 0;
         while removed_first == 0 || removed_second == 0 || cancelled == 0 {
             assert!(
-                started.elapsed() < INNER_LIMIT,
+                started.elapsed() < TEST_WAIT_LIMIT,
                 "not every path of the race seen within the bound: removed at the first cycle {removed_first}, at the second {removed_second}, cancelled {cancelled}"
             );
             let before = rig.conductor.status().stages_removed;
@@ -915,7 +916,7 @@ fn race_a_deposit_against(end: impl Fn(FrameConductor, &Scheduler)) {
     let mut round: u64 = 0;
     while given_back == 0 || leased == 0 {
         assert!(
-            started.elapsed() < INNER_LIMIT,
+            started.elapsed() < TEST_WAIT_LIMIT,
             "the race not seen both ways within the bound: {given_back} given back, {leased} leased"
         );
         let scheduler = start_scheduler(&racing_config);
@@ -1468,7 +1469,7 @@ fn an_activity_taken_as_its_stage_leaves_keeps_no_place() {
         let mut round = 0;
         while taken == 0 || refused == 0 {
             assert!(
-                started.elapsed() < INNER_LIMIT,
+                started.elapsed() < TEST_WAIT_LIMIT,
                 "both issues not seen within the bound: {taken} taken, {refused} refused"
             );
             let now = Nanos(start + 2 * round * MS);
@@ -1613,7 +1614,7 @@ fn a_track_in_lockstep_waits_without_a_stage_then_plays_with_the_next() {
             })
         };
         let watched = Arc::clone(&done);
-        rig.run_until(INNER_LIMIT / 2, move || watched.load(Ordering::Acquire));
+        rig.run_until(TEST_WAIT_LIMIT / 2, move || watched.load(Ordering::Acquire));
         let second = module
             .join()
             .unwrap_or_else(|_| panic!("the module's thread panicked"));
@@ -1655,7 +1656,7 @@ fn a_track_in_lockstep_led_by_its_host_waits_without_a_stage() {
                 break lots;
             }
             assert!(
-                started.elapsed() < INNER_LIMIT,
+                started.elapsed() < TEST_WAIT_LIMIT,
                 "the first stage never left"
             );
         };

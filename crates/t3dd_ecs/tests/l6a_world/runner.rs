@@ -2,34 +2,31 @@
 //! scheduler waited for until it settles, a graph of two phases, a graph built again between
 //! two lots, and a lot that must fail.
 
-use std::time::Instant;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, TEST_RUN_LIMIT};
 
-use t3dd_base::{ErrorCode, NanoDuration};
+use t3dd_base::ErrorCode;
 use t3dd_ecs::{EcsError, SystemDecl, World};
 use t3dd_tasks::RunOutcome;
 
-use crate::runner::{LIMIT, Machine, Runner, Shape, install, world_back};
-
-/// The budget of one pump of the test thread while it waits for the scheduler to settle.
-const SETTLE_PUMP: NanoDuration = NanoDuration(1_000_000);
-
-/// The pause of the test thread when it finds nothing to run while it waits.
-const IDLE_PAUSE: core::time::Duration = core::time::Duration::from_micros(50);
+use crate::runner::{Machine, Runner, Shape, install, world_back};
 
 impl Runner {
-    /// Takes part in the work of the scheduler, the tasks of service with it (a body of graph
-    /// given back is freed by one), until `done` says so.
+    /// Takes part in the work of the scheduler until `done` says so
+    /// (`t3dd_tasks::test_support::pumped_until`): a body of graph given back is freed by a task.
     pub fn settle(&mut self, mut done: impl FnMut() -> Result<bool, EcsError>) -> Outcome {
-        let started = Instant::now();
-        while !done()? {
-            let pumped = self.me.pump(SETTLE_PUMP)?;
-            if started.elapsed() > LIMIT {
-                return Err("the scheduler never settled".into());
-            }
-            if pumped.idle {
-                std::thread::sleep(IDLE_PAUSE);
-            }
+        let mut failed = None;
+        let came =
+            t3dd_tasks::test_support::pumped_until(&mut self.me, TEST_RUN_LIMIT, &mut |_| {
+                done().unwrap_or_else(|error| {
+                    failed = Some(error);
+                    true
+                })
+            })?;
+        if let Some(error) = failed {
+            return Err(error.into());
+        }
+        if !came {
+            return Err("the scheduler never settled".into());
         }
         Ok(())
     }

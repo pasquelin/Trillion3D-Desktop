@@ -14,7 +14,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use t3dd_base::test_support::TestFolder;
+use t3dd_base::test_support::{TEST_RUN_LIMIT, TestFolder};
 use t3dd_engine::test_support::{launch_arguments, user_config_folder, user_folders};
 use t3dd_settings::Source;
 use t3dd_settings::commands::DEV_USER_FOLDER;
@@ -22,10 +22,6 @@ use t3dd_settings::file::PLAYER_FILE_NAME;
 
 /// The version of the protocol the client asks.
 const PROTOCOL: &str = "2025-06-18";
-
-/// How long a test waits for a message before it says the program is stuck: a bound that only
-/// stops a test that would never end, far past any answer, never a wait a test needs.
-const STUCK: Duration = Duration::from_secs(120);
 
 /// The name of the folder of the project, in the folder of a test.
 const PROJECT_FOLDER: &str = "project";
@@ -187,7 +183,7 @@ impl Host {
 
     /// The next line of the standard output, as JSON; `None` at its end.
     fn read(&mut self) -> Option<Value> {
-        match self.lines_in.recv_timeout(STUCK) {
+        match self.lines_in.recv_timeout(TEST_RUN_LIMIT) {
             Ok(line) => {
                 self.lines.push(line.clone());
                 match serde_json::from_str(&line) {
@@ -270,12 +266,13 @@ impl Host {
 }
 
 impl Drop for Host {
-    /// The input closed, the program is waited for until its output ends, within `STUCK`: a
-    /// stop that blocks is seen by every test. Past the bound, it is killed, never left.
+    /// The input closed, the program is waited for until its output ends, within the bound of a
+    /// test (`TEST_RUN_LIMIT`): a stop that blocks is seen by every test. Past the bound, it is
+    /// killed, never left.
     fn drop(&mut self) {
         drop(self.input.take());
         let ended = loop {
-            match self.lines_in.recv_timeout(STUCK) {
+            match self.lines_in.recv_timeout(TEST_RUN_LIMIT) {
                 Ok(_) => {}
                 Err(RecvTimeoutError::Disconnected) => break true,
                 Err(RecvTimeoutError::Timeout) => break false,

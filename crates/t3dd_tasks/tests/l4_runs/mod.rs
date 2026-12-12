@@ -2,14 +2,13 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use t3dd_base::test_support::TEST_RUN_LIMIT;
 
 use t3dd_base::ModuleName;
 use t3dd_tasks::{
     AttachedThread, Band, Choice, ExclusiveOutcome, ExclusiveTask, GraphSpec, NodeKind, NodeSpec,
     RunInput, RunTicket, Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase,
 };
-
-use crate::l4_common::LIMIT;
 
 /// The module of the graphs of the tests.
 pub const MODULE: ModuleName = ModuleName("test");
@@ -23,7 +22,7 @@ impl ExclusiveTask for HeldOpen {
         _ctx: &TaskContext<'_>,
         _input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        let _ = crate::poll::until_within(LIMIT, || self.0.load(Ordering::Acquire));
+        let _ = crate::poll::until_within(TEST_RUN_LIMIT, || self.0.load(Ordering::Acquire));
         Ok(ExclusiveOutcome::Continue)
     }
 }

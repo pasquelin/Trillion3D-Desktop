@@ -9,7 +9,7 @@ use t3dd_ecs::{ArchetypeId, EcsError, EntityHandle, GroupKey, World};
 
 use crate::support::{
     Follows, Holds, Leash, Mood, Nothing, One, Position, Rank, Two, Velocity, Visible, Zone, at,
-    position_of, rules_with_chunk, test_types, test_world,
+    reflected, rules_with_chunk, test_types, test_world,
 };
 
 /// The size of a row of `Position`.
@@ -79,7 +79,10 @@ fn chunks_grow_by_one_and_removal_by_swap_keeps_rows_dense() -> Outcome {
     assert_eq!(ranks, expected);
     for (rank, entity) in &kept {
         let value = u16::try_from(*rank)?;
-        assert_eq!(position_of(&world, *entity)?, at(f32::from(value)));
+        assert_eq!(
+            reflected::<Position>(&world, *entity)?,
+            at(f32::from(value))
+        );
     }
     // The emptied chunks are kept in reserve: the count of chunks does not drop.
     assert_eq!(world.status()?.chunks, 4);
@@ -156,7 +159,10 @@ fn groups_order_the_rows_by_their_key() -> Outcome {
     world.insert_now(*entities.get(1).ok_or("six")?, Zone(9))?;
     assert_eq!(rank_of(&world, entities.get(1).ok_or("six")?)?, 5);
     for (zone, entity) in zones.iter().zip(&entities) {
-        assert_eq!(position_of(&world, *entity)?, at(f32::from(*zone)));
+        assert_eq!(
+            reflected::<Position>(&world, *entity)?,
+            at(f32::from(*zone))
+        );
     }
     Ok(())
 }

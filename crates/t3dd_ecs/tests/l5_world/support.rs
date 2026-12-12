@@ -4,11 +4,9 @@
 
 #[path = "../common/mix.rs"]
 mod mix;
-#[path = "../common/read_value.rs"]
-mod read_value;
 pub use crate::rows_rules::rules;
 pub use mix::mix;
-pub use read_value::read;
+pub use t3dd_ecs::test_support::reflected;
 pub use t3dd_ecs::test_support::type_key;
 
 use t3dd_ecs::test_support::give;

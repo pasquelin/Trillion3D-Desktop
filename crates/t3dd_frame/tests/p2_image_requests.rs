@@ -19,6 +19,7 @@ mod rest;
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{NameKey, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::conductor::{FrameSettings, LotKind, MAIN_OUTPUT, OutputId};
@@ -29,8 +30,8 @@ use t3dd_tasks::{BoundGraph, ExclusiveOutcome, Scheduler};
 use asleep::put_to_sleep;
 use l2_common::settings::key;
 use l2_common::{
-    INNER_LIMIT, Probe, Rig, STEP_120, TestStage, graph_of, hold_while, idle_service, image,
-    locked, within, within_alone,
+    Probe, Rig, STEP_120, TestStage, graph_of, hold_while, idle_service, image, locked, within,
+    within_alone,
 };
 use rest::{Relay, seen_rig};
 
@@ -295,7 +296,7 @@ fn an_image_request_at_rest_wakes_the_conductor_once() {
         let (watch, watched, said) = (Arc::clone(&seen), Arc::clone(&shown), Arc::clone(&step));
         let episode_said = Arc::clone(&episode);
         let base = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
-        rig.run_until(INNER_LIMIT / 2, move || {
+        rig.run_until(TEST_WAIT_LIMIT / 2, move || {
             match said.load(Ordering::Acquire) {
                 0 if watch.resting.load(Ordering::Acquire) => {
                     for (base, count) in base.iter().zip([&watch.woken, &watch.timed]) {
@@ -385,7 +386,7 @@ fn an_image_request_in_play_wakes_nothing() {
         let before = Arc::clone(&played_before);
         let steps = move || u64::try_from(playing.count_of(track)).unwrap_or(u64::MAX);
         // Until the image is drawn and the track has played a step more since the request.
-        rig.run_until(INNER_LIMIT / 2, move || {
+        rig.run_until(TEST_WAIT_LIMIT / 2, move || {
             if !asked.load(Ordering::Acquire) && steps() >= 2 {
                 before.store(steps(), Ordering::Release);
                 requests.request(window);
@@ -578,7 +579,7 @@ fn a_request_raised_before_the_rest_keeps_the_conductor_from_sleeping() {
         let said = Arc::clone(&step);
         // The wakes of the loop when the held image is let go.
         let woken_at = AtomicU64::new(0);
-        rig.run_until(INNER_LIMIT / 2, move || {
+        rig.run_until(TEST_WAIT_LIMIT / 2, move || {
             match said.load(Ordering::Acquire) {
                 // At rest: one cycle, by a wake of the test, whose relay asks for the image.
                 0 if watch.resting.load(Ordering::Acquire) => {

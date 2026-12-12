@@ -6,6 +6,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{NanoDuration, Nanos, Rate};
 use t3dd_frame::conductor::{
@@ -15,7 +16,7 @@ use t3dd_frame::conductor::{
 use t3dd_frame::test_support::OnDemandStage;
 use t3dd_settings::PublishedCopies;
 
-use crate::l2_common::{INNER_LIMIT, Probe, Rig, config, idle_service, wakes};
+use crate::l2_common::{Probe, Rig, config, idle_service, wakes};
 
 /// What the waits of the conductor's loop say, read from the test's other thread.
 ///
@@ -58,7 +59,7 @@ impl ConductorWaiter for SeenWaiter {
         // Held at most half the bound of a wait of the tests: a test whose step never comes
         // still ends with its own message.
         let held = std::time::Instant::now();
-        while self.seen.gate.load(Ordering::SeqCst) && held.elapsed() < INNER_LIMIT / 2 {
+        while self.seen.gate.load(Ordering::SeqCst) && held.elapsed() < TEST_WAIT_LIMIT / 2 {
             self.seen.held.store(true, Ordering::Release);
             std::thread::yield_now();
         }

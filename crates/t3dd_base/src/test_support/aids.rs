@@ -95,7 +95,9 @@ pub fn until_within(
     let started = std::time::Instant::now();
     while !done() {
         if started.elapsed() > limit {
-            return false;
+            // One last look: the fact may have come between the look above and the reading of
+            // the clock, after a pause the system made longer.
+            return done();
         }
         if pause.is_zero() {
             std::thread::yield_now();
@@ -170,13 +172,20 @@ pub fn write_file(path: &std::path::Path, text: &str) {
     }
 }
 
-/// Runs `body` on a thread of its own, and fails if it does not end within `limit`; failed on
-/// that thread, it fails with the same message. The bound of a whole test, past which a fault is
-/// said, never a time the test measures.
-pub fn within_limit<T: Send + 'static>(
-    limit: core::time::Duration,
-    body: impl FnOnce() -> T + Send + 'static,
-) -> T {
+/// Fixed (structure): the bound of a whole test, and of a wait as long as one (a lot of many
+/// steps, a journal loaded hard, a program of the tests that answers): above any inner wait
+/// ([`super::TEST_WAIT_LIMIT`]), so that the message of a wait that fails is the one read. Only a
+/// hang reaches it.
+pub const TEST_RUN_LIMIT: core::time::Duration = core::time::Duration::from_secs(120);
+
+// The bound of a whole test stays above the bound of a wait inside it.
+const _: () = assert!(TEST_RUN_LIMIT.as_nanos() > super::TEST_WAIT_LIMIT.as_nanos());
+
+/// Runs `body` on a thread of its own, and fails if it does not end within [`TEST_RUN_LIMIT`];
+/// failed on that thread, it fails with the same message. The bound of a whole test, past which
+/// a fault is said, never a time the test measures.
+pub fn within_limit<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
+    let limit = TEST_RUN_LIMIT;
     let (sender, receiver) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || {
         let _ = sender.send(body());

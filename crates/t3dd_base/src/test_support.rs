@@ -13,7 +13,8 @@
 //! names are drawn from, which the tests of a crate built without the debug assertions (`cargo
 //! test --release`) take too, as they wrote them before they were written once. The option is
 //! asked only by a `[dev-dependencies]`, so no shipped build holds them. Every other aid stays
-//! behind the debug assertions (`aids`).
+//! behind the debug assertions (`aids`): the tests run in an optimised build by the profile that
+//! keeps them, `cargo test --profile test-optimized` (core.md amendment 66 point 9 (a)).
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::error::Error;
@@ -45,7 +46,8 @@ pub const TEST_WAIT_LIMIT: core::time::Duration = core::time::Duration::from_sec
 static FOLDERS: AtomicU64 = AtomicU64::new(0);
 
 /// Fixed (structure): the names a new folder of a test tries before the test fails: each meets a
-/// folder already there only when another process drew the same name.
+/// folder already there only when another process, or another test of this one, drew the same
+/// name, or a folder was left by a process stopped short.
 const NAME_TRIES: u32 = 64;
 
 /// A folder of a test, its own, removed with what it holds when the test ends, failed or not. The
@@ -57,9 +59,9 @@ pub struct TestFolder(PathBuf);
 impl TestFolder {
     /// A new, empty folder of the temporary folder of the system, named after `label` and a token
     /// drawn from the instant, this process and a count of it, scattered, made only where
-    /// nothing is: a name met already (two draws may meet), a folder of another test or one left by a
-    /// process stopped short, is never taken, the next token is tried. A failure of the test,
-    /// said, when it cannot be made.
+    /// nothing is: a name met already (two draws may meet), a folder of another test or one left
+    /// by a process stopped short, is never taken, the next token is tried. A failure of the
+    /// test, said, when it cannot be made.
     pub fn new(label: &str) -> Self {
         Self::new_in(&std::env::temp_dir(), label)
     }

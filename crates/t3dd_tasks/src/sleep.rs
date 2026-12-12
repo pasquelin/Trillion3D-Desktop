@@ -1265,6 +1265,7 @@ mod calibration_tests {
     use core::sync::atomic::Ordering;
     use core::time::Duration;
     use std::sync::mpsc;
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
     use t3dd_topology::CpuTopology;
 
     use super::{
@@ -1278,8 +1279,6 @@ mod calibration_tests {
     /// Round trips asked: more than fit in the bound, so that the pinger stops at it,
     /// often in the middle of a trip.
     const ROUND_TRIPS: u32 = 1_000_000;
-    /// The bound of time of a wait of a test: past it, the test fails instead of hanging.
-    const LIMIT: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// `task.spin_calibration.max_ms` (amendment 26 point 16 (j)): a pinger that no ponger
     /// answers calibrates as long as its bound, and no shorter: the shortest bound the setting
@@ -1314,7 +1313,9 @@ mod calibration_tests {
         // under a bound: the fact is waited for, on a loaded machine too.
         let started = std::time::Instant::now();
         let mut shortest_seen = Duration::MAX;
-        while shortest_seen >= Duration::from_nanos(default.0) && started.elapsed() < LIMIT {
+        while shortest_seen >= Duration::from_nanos(default.0)
+            && started.elapsed() < TEST_WAIT_LIMIT
+        {
             let short = lasted(shortest);
             assert!(short >= Duration::from_nanos(shortest.0), "{short:?}");
             shortest_seen = shortest_seen.min(short);
@@ -1365,7 +1366,7 @@ mod calibration_tests {
                     }
                     drop(ponger);
                 });
-                let Ok(Some(ponger_place)) = place_receiver.recv_timeout(LIMIT) else {
+                let Ok(Some(ponger_place)) = place_receiver.recv_timeout(TEST_WAIT_LIMIT) else {
                     panic!("the ponger did not attach");
                 };
                 calibrate_as_pinger(
@@ -1377,7 +1378,7 @@ mod calibration_tests {
                     shared.rules.max_duration,
                 );
                 assert_eq!(shared.sleep.ball.load(Ordering::Acquire), BALL_DONE);
-                let ended = end_receiver.recv_timeout(LIMIT).is_ok();
+                let ended = end_receiver.recv_timeout(TEST_WAIT_LIMIT).is_ok();
                 if !ended {
                     // Let it go, so that the test fails instead of hanging.
                     shared.stopping.store(true, Ordering::Release);

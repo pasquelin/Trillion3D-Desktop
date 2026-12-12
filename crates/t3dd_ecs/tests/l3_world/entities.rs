@@ -11,7 +11,7 @@ use t3dd_reflect::ReflectError;
 
 use crate::support::{
     Follows, Frozen, Gauge, Holds, Leash, Mood, Nothing, One, Position, Two, Velocity, at,
-    position_of, read, rules, test_types, test_world,
+    reflected, rules, test_types, test_world,
 };
 
 #[test]
@@ -19,14 +19,14 @@ fn handle_stale_after_destroy_never_the_next_entity() -> Outcome {
     let mut world = test_world()?;
     let first = world.create_now(&mut One(Some(at(1.0))))?;
     world.destroy_now(first)?;
-    assert_eq!(position_of(&world, first), Err(EcsError::Stale));
+    assert_eq!(reflected::<Position>(&world, first), Err(EcsError::Stale));
     assert!(!world.contains(first));
     // The index comes back with the next generation: the old handle stays stale.
     let second = world.create_now(&mut One(Some(at(2.0))))?;
     assert_eq!(second.raw().index(), first.raw().index());
     assert_ne!(second, first);
-    assert_eq!(position_of(&world, first), Err(EcsError::Stale));
-    assert_eq!(position_of(&world, second)?, at(2.0));
+    assert_eq!(reflected::<Position>(&world, first), Err(EcsError::Stale));
+    assert_eq!(reflected::<Position>(&world, second)?, at(2.0));
     assert_eq!(world.destroy_now(first), Err(EcsError::Stale));
     Ok(())
 }
@@ -37,7 +37,7 @@ fn dangling_reference_is_always_stale() -> Outcome {
     assert_eq!(EntityHandle::DANGLING.raw().index(), u32::MAX);
     assert_eq!(EntityHandle::DANGLING.raw().generation().get(), 1);
     assert_eq!(
-        position_of(&world, EntityHandle::DANGLING),
+        reflected::<Position>(&world, EntityHandle::DANGLING),
         Err(EcsError::Stale)
     );
     assert_eq!(world.place(EntityHandle::DANGLING), Err(EcsError::Stale));
@@ -67,15 +67,18 @@ fn reserved_handles_same_in_two_runs_and_read_reserved() -> Outcome {
     // The free index first, then the end of the table.
     assert_eq!(first.first().map(|handle| handle.raw().index()), Some(0));
     let pending = *first.get(5).ok_or("eight handles")?;
-    assert_eq!(position_of(&world, pending), Err(EcsError::Reserved));
+    assert_eq!(
+        reflected::<Position>(&world, pending),
+        Err(EcsError::Reserved)
+    );
     assert_eq!(world.status()?.reserved, 5);
     assert_eq!(world.status()?.entities, 3);
     // Cancelled: given back with a new generation; a kept handle reads stale.
     assert_eq!(world.cancel_reserved(&first)?, 5);
-    assert_eq!(position_of(&world, pending), Err(EcsError::Stale));
+    assert_eq!(reflected::<Position>(&world, pending), Err(EcsError::Stale));
     assert_eq!(world.status()?.reserved, 0);
     let created = *first.first().ok_or("eight handles")?;
-    assert_eq!(position_of(&world, created)?, at(0.0));
+    assert_eq!(reflected::<Position>(&world, created)?, at(0.0));
     // A handle not reserved cannot be created into.
     assert_eq!(
         world.create_reserved_now(created, &mut Nothing),
@@ -103,10 +106,13 @@ fn insert_remove_move_between_archetypes_keep_values() -> Outcome {
     assert!(world.has(moved, velocity)?);
     // Every entity keeps its own position, the moved one and those that took a row.
     for (value, entity) in (0_u8..).zip(&entities) {
-        assert_eq!(position_of(&world, *entity)?, at(f32::from(value)));
+        assert_eq!(
+            reflected::<Position>(&world, *entity)?,
+            at(f32::from(value))
+        );
     }
     assert_eq!(
-        read::<Velocity>(&world, moved)?,
+        reflected::<Velocity>(&world, moved)?,
         Velocity {
             x: 1.0,
             y: 2.0,
@@ -120,7 +126,10 @@ fn insert_remove_move_between_archetypes_keep_values() -> Outcome {
         Err(EcsError::NoComponent)
     );
     for (value, entity) in (0_u8..).zip(&entities) {
-        assert_eq!(position_of(&world, *entity)?, at(f32::from(value)));
+        assert_eq!(
+            reflected::<Position>(&world, *entity)?,
+            at(f32::from(value))
+        );
     }
     // A marker without a column is only in the archetype.
     world.insert_now(moved, Frozen)?;
@@ -129,7 +138,7 @@ fn insert_remove_move_between_archetypes_keep_values() -> Outcome {
     assert!(world.read_reflected(moved, frozen).is_ok());
     // A replaced value stays in place.
     world.insert_now(moved, at(42.0))?;
-    assert_eq!(position_of(&world, moved)?, at(42.0));
+    assert_eq!(reflected::<Position>(&world, moved)?, at(42.0));
     Ok(())
 }
 
@@ -144,13 +153,13 @@ fn reflected_values_converted_and_bounds_checked() -> Outcome {
         (Mood::DECL, &mood),
         (Gauge::DECL, &40_u32),
     ]))?;
-    assert_eq!(position_of(&world, entity)?, position);
-    assert_eq!(read::<Gauge>(&world, entity)?, Gauge(40));
+    assert_eq!(reflected::<Position>(&world, entity)?, position);
+    assert_eq!(reflected::<Gauge>(&world, entity)?, Gauge(40));
     // A group of replication given as its `u32`: converted.
     let group = world.types().key_of::<ReplicationGroup>().ok_or("group")?;
     world.insert_reflected(entity, group, &7_u32)?;
     assert_eq!(
-        read::<ReplicationGroup>(&world, entity)?,
+        reflected::<ReplicationGroup>(&world, entity)?,
         ReplicationGroup(7)
     );
     // Out of the bounds of its field: refused, the value kept.
@@ -159,7 +168,7 @@ fn reflected_values_converted_and_bounds_checked() -> Outcome {
         world.insert_reflected(entity, gauge, &101_u32),
         Err(EcsError::Reflect(ReflectError::OutOfRange))
     );
-    assert_eq!(read::<Gauge>(&world, entity)?, Gauge(40));
+    assert_eq!(reflected::<Gauge>(&world, entity)?, Gauge(40));
     // A value of another type is refused, and nothing changes.
     let velocity = world.types().key_of::<Velocity>().ok_or("velocity")?;
     assert_eq!(
@@ -187,7 +196,7 @@ fn refused_creation_leaves_the_world_as_it_was() -> Outcome {
     ]))?;
     let place = world.place(entity)?;
     assert_eq!(place.rank, 0);
-    assert_eq!(position_of(&world, entity)?, at(2.0));
+    assert_eq!(reflected::<Position>(&world, entity)?, at(2.0));
     assert!(world.has(entity, gauge)?);
     let mut binding = world.storage_binding()?;
     let share = binding.share();
@@ -216,7 +225,7 @@ fn refused_creation_leaves_the_world_as_it_was() -> Outcome {
         }),
     ))?;
     assert_eq!(world.place(both)?.rank, 0);
-    assert_eq!(position_of(&world, both)?, at(4.0));
+    assert_eq!(reflected::<Position>(&world, both)?, at(4.0));
     drop(share);
     drop(binding);
     Ok(())
@@ -244,7 +253,7 @@ fn refused_insertion_makes_no_archetype() -> Outcome {
     assert_eq!(world.status()?.archetypes, archetypes + 1);
     world.insert_now(entity, Gauge(3))?;
     assert_eq!(world.status()?.archetypes, archetypes + 2);
-    assert_eq!(position_of(&world, entity)?, at(1.0));
+    assert_eq!(reflected::<Position>(&world, entity)?, at(1.0));
     Ok(())
 }
 

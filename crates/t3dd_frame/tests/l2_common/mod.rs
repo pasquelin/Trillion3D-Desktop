@@ -15,6 +15,7 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::ThreadId;
 use std::time::Instant;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_tasks::test_support::exclusive_node;
 
 use t3dd_base::{ModuleName, NameKey, Nanos, Rate, TickIndex, TrackId};
@@ -36,22 +37,15 @@ use t3dd_tasks::{
     Scheduler, SchedulerConfig, TaskContext, TaskFault,
 };
 
-/// The bound of time of a test.
-pub const LIMIT: Duration = Duration::from_secs(120);
-
-/// The bound of a wait inside a test, the bound of a wait of the tests of every crate: shorter
-/// than `LIMIT`, so that its message is the one seen.
-pub const INNER_LIMIT: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
-
 /// How often `wait_for` looks at its state: it sleeps between two looks, so that it leaves
 /// the cores to the workers of the tests that run in real time.
 const LOOK: Duration = Duration::from_micros(200);
 
-/// Waits until `done`, failing with `what` past `INNER_LIMIT`: a test waits for a state,
+/// Waits until `done`, failing with `what` past `TEST_WAIT_LIMIT`: a test waits for a state,
 /// never for a fixed time.
 pub fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     assert!(
-        t3dd_base::test_support::until_within(INNER_LIMIT, LOOK, &mut done),
+        t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, LOOK, &mut done),
         "never came: {what}"
     );
 }
@@ -86,7 +80,7 @@ impl Drop for Lift<'_> {
 /// held by a test that fails still ends, and the test with its own message.
 pub fn hold_while(flag: &AtomicBool) {
     let held = Instant::now();
-    while flag.load(Ordering::Acquire) && held.elapsed() < INNER_LIMIT / 2 {
+    while flag.load(Ordering::Acquire) && held.elapsed() < TEST_WAIT_LIMIT / 2 {
         std::thread::yield_now();
     }
 }
@@ -106,7 +100,8 @@ pub const IMAGE_60: u64 = 16_666_667;
 /// other of the program beside it, for their load on the cores not to make its lots late.
 static REAL_TIME: RwLock<()> = RwLock::new(());
 
-/// Runs `body` on a thread of its own, and fails if it does not end within `LIMIT`.
+/// Runs `body` on a thread of its own, and fails if it does not end within the bound of a test
+/// (`t3dd_base::test_support::TEST_RUN_LIMIT`).
 pub fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
     within_as(false, body)
 }
@@ -117,9 +112,10 @@ pub fn within_alone<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static
     within_as(true, body)
 }
 
-/// Runs `body` on a thread of its own, alone or beside the others, within `LIMIT`.
+/// Runs `body` on a thread of its own, alone or beside the others, within the bound of a test
+/// (`t3dd_base::test_support::TEST_RUN_LIMIT`).
 fn within_as<T: Send + 'static>(alone: bool, body: impl FnOnce() -> T + Send + 'static) -> T {
-    t3dd_base::test_support::within_limit(LIMIT, move || {
+    t3dd_base::test_support::within_limit(move || {
         if alone {
             let _alone = REAL_TIME.write().unwrap_or_else(PoisonError::into_inner);
             body()
@@ -819,7 +815,10 @@ impl Rig {
                 return;
             }
             std::thread::yield_now();
-            assert!(started.elapsed() < INNER_LIMIT, "the lots never came back");
+            assert!(
+                started.elapsed() < TEST_WAIT_LIMIT,
+                "the lots never came back"
+            );
         }
     }
 
@@ -958,7 +957,7 @@ pub fn settle_but_held(rig: &mut Rig, now: Nanos, held: OutputId, held_images: &
         if rig.conductor.in_flight() as u64 <= out {
             return;
         }
-        assert!(started.elapsed() < INNER_LIMIT, "lots never back");
+        assert!(started.elapsed() < TEST_WAIT_LIMIT, "lots never back");
         std::thread::yield_now();
         rig.cycle(now);
     }

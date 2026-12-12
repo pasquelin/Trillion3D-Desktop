@@ -53,6 +53,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, NanoDuration, Nanos, TrackId};
 use t3dd_command::test_support::HeldJobs;
@@ -80,9 +81,7 @@ use crate::commands::{commands_on, test_settings_service};
 use crate::l2_common::facts::{registry_of, session_write, test_rules};
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
-use crate::l2_common::{
-    INNER_LIMIT, Rig, config, locked, wait_for, wakes, within, within_alone, world_of,
-};
+use crate::l2_common::{Rig, config, locked, wait_for, wakes, within, within_alone, world_of};
 use crate::tally::{
     SPENT_PERMILLE, TALLY_READER, Tally, TallyBoundarySettings, TallyPlaySettings, read_spent,
     tally_registry,
@@ -239,7 +238,7 @@ struct Outside {
 
 impl Outside {
     /// The waits begun once the conductor is at rest: inside one wait without a deadline for
-    /// `QUIET`, past `after` waits begun, and `until` holds. Fails past `INNER_LIMIT` with
+    /// `QUIET`, past `after` waits begun, and `until` holds. Fails past `TEST_WAIT_LIMIT` with
     /// `what`.
     fn settled(&self, what: &str, after: u64, until: &dyn Fn(&Self) -> bool) -> u64 {
         let started = Instant::now();
@@ -254,7 +253,7 @@ impl Outside {
             } else if since.elapsed() >= QUIET && until(self) {
                 return seen;
             }
-            assert!(started.elapsed() < INNER_LIMIT, "never came: {what}");
+            assert!(started.elapsed() < TEST_WAIT_LIMIT, "never came: {what}");
         }
     }
 
@@ -529,7 +528,7 @@ impl Bench {
                 outside.settled("the rest", 0, &|_| true);
             });
             assert!(
-                started.elapsed() < INNER_LIMIT,
+                started.elapsed() < TEST_WAIT_LIMIT,
                 "the main track never slept"
             );
         }
@@ -996,7 +995,10 @@ fn a_fact_that_matured_is_not_idle() {
         let started = Instant::now();
         // The lot of the deadline, once the clock of the service reached it.
         while now(&bench) < due {
-            assert!(started.elapsed() < INNER_LIMIT, "the deadline never came");
+            assert!(
+                started.elapsed() < TEST_WAIT_LIMIT,
+                "the deadline never came"
+            );
             std::thread::yield_now();
         }
         let at = now(&bench);

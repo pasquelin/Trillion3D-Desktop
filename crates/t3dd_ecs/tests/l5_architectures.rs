@@ -12,8 +12,6 @@
 
 #[path = "common/mix.rs"]
 mod mix;
-#[path = "common/read_value.rs"]
-mod read_value;
 
 use std::fmt::Write as _;
 use std::sync::{Arc, RwLock};
@@ -32,7 +30,7 @@ use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
 use mix::mix;
-use read_value::read;
+use t3dd_ecs::test_support::reflected;
 
 use t3dd_base::test_support::Outcome;
 
@@ -233,8 +231,10 @@ fn play_step(
 ) -> Result<(), EcsError> {
     next.clear();
     for &entity in live {
-        let (orbit, place, glow) =
-            moved(read::<Orbit>(world, entity)?, read::<Glow>(world, entity)?);
+        let (orbit, place, glow) = moved(
+            reflected::<Orbit>(world, entity)?,
+            reflected::<Glow>(world, entity)?,
+        );
         next.push((entity, (glow.level >= DIM).then_some((orbit, place, glow))));
     }
     let seed = u64::from(world.random().draw(0, TickIndex(step), 0)[0]);

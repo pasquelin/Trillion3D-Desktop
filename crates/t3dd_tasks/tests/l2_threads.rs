@@ -18,9 +18,10 @@ use core::time::Duration;
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread::ThreadId;
 use std::time::Instant;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use attach_answer::AttachAnswer;
-use l2_common::{LIMIT, one_level, quiet_config, until, within};
+use l2_common::{one_level, quiet_config, until, within};
 use released::Released;
 use t3dd_base::NanoDuration;
 use t3dd_tasks::test_support::{
@@ -148,7 +149,7 @@ fn caller_that_may_not_block_never_waits() {
             match me.wait_task(handle)? {
                 WaitReport::Done => break,
                 WaitReport::NotYet => {
-                    assert!(started.elapsed() < LIMIT);
+                    assert!(started.elapsed() < TEST_WAIT_LIMIT);
                     std::thread::yield_now();
                 }
             }
@@ -476,7 +477,7 @@ fn an_attached_participant_that_waits_sees_what_another_posts() {
                         let started = Instant::now();
                         while posted.is_ok()
                             && STEP_DONE.load(Ordering::Acquire) < round
-                            && started.elapsed() < LIMIT
+                            && started.elapsed() < TEST_WAIT_LIMIT
                         {
                             std::hint::spin_loop();
                         }
@@ -567,7 +568,7 @@ fn the_main_thread_leaves_without_losing_a_task() {
                     drop(main);
                     gone.store(true, Ordering::Release);
                 });
-                let id = id_receiver.recv_timeout(LIMIT / 2).ok().flatten();
+                let id = id_receiver.recv_timeout(TEST_WAIT_LIMIT / 2).ok().flatten();
                 assert!(
                     id.is_some(),
                     "round {round}: the main thread did not attach"
@@ -693,7 +694,7 @@ fn an_attached_waiter_keeps_time_without_service_workers() {
             TaskTraits::default(),
             Box::new(|_| {
                 TIMER_STARTED.store(true, Ordering::Release);
-                let _ = poll::until_within(LIMIT, || TIMER_FIRED.load(Ordering::Acquire));
+                let _ = poll::until_within(TEST_WAIT_LIMIT, || TIMER_FIRED.load(Ordering::Acquire));
             }),
         )?;
         assert!(until(|| TIMER_STARTED.load(Ordering::Acquire)));
@@ -1018,7 +1019,9 @@ fn hold_with(
     traits: TaskTraits,
     release: &Arc<AtomicBool>,
 ) -> Result<TaskHandle, TaskError> {
-    held::hold_with(scheduler, band, traits, release, LIMIT, |done| until(done))
+    held::hold_with(scheduler, band, traits, release, TEST_WAIT_LIMIT, |done| {
+        until(done)
+    })
 }
 
 /// Waits until `count` of `scheduler` rests for a whole window: nobody turns idle.
@@ -1206,7 +1209,7 @@ fn more_blocking_places_wake_the_workers_for_the_tasks_waiting() {
                 blocking,
                 Box::new(move |_| {
                     started.fetch_add(1, Ordering::AcqRel);
-                    let _ = poll::until_within(LIMIT, || release.load(Ordering::Acquire));
+                    let _ = poll::until_within(TEST_WAIT_LIMIT, || release.load(Ordering::Acquire));
                 }),
             )?;
         }

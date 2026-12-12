@@ -14,6 +14,7 @@ use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{HostKind, ModuleName, NanoDuration};
 use t3dd_command::test_support::{TEST_LISTENER, call_now, listen, local_person as source};
@@ -33,7 +34,7 @@ use t3dd_topology::{
 };
 
 use l5_calls::result;
-use l5_common::bound::{LIMIT, within};
+use l5_common::bound::within;
 use l5_common::{one_level, registry, start};
 use l5_events::{name_head, payloads};
 use l5_graphs::{install, participant, run_once, run_to_end, slot};
@@ -59,9 +60,9 @@ fn call_admin(registry: &Registry, request: CallRequest<'_>) -> Box<Envelope> {
     call_now(registry, &mut source(true), request)
 }
 
-/// Waits until `done`, at most `LIMIT` (`poll`): whether it came.
+/// Waits until `done`, at most `TEST_WAIT_LIMIT` (`poll`): whether it came.
 fn until(done: impl FnMut() -> bool) -> bool {
-    poll::until_within(LIMIT, done)
+    poll::until_within(TEST_WAIT_LIMIT, done)
 }
 
 /// The shared nudge (`probe_nudge`), waiting under the bound of this file.
@@ -1236,7 +1237,7 @@ impl ExclusiveTask for Held {
         let hold = &self.0;
         if hold.armed.swap(false, Ordering::AcqRel) {
             hold.held.store(true, Ordering::Release);
-            // Let go by the test, or at `LIMIT`: the test then fails on its own.
+            // Let go by the test, or at `TEST_WAIT_LIMIT`: the test then fails on its own.
             until(|| hold.released.load(Ordering::Acquire));
         }
         std::thread::sleep(NODE_TAKES);

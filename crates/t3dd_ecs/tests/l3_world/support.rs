@@ -1,9 +1,7 @@
 //! The types and the worlds the tests share: components written by hand, as the derivation
 //! will write them, in two modules (`test` and `extra`).
 
-#[path = "../common/read_value.rs"]
-mod read_value;
-pub use read_value::read;
+pub use t3dd_ecs::test_support::reflected;
 use t3dd_ecs::test_support::types_of;
 pub use t3dd_ecs::test_support::{Nothing, One, Two, type_key};
 use t3dd_ecs::{
@@ -458,9 +456,4 @@ pub fn at(value: f32) -> Position {
         y: value,
         z: value,
     }
-}
-
-/// The position of `entity`, read through the reflection.
-pub fn position_of(world: &World, entity: t3dd_ecs::EntityHandle) -> Result<Position, EcsError> {
-    read(world, entity)
 }

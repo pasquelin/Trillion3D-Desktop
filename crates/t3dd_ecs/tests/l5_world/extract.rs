@@ -11,8 +11,8 @@ use t3dd_ecs::{
 };
 
 use crate::support::{
-    Aims, Bundle, ChildOf, Health, Heavy, Holds, Mood, PartOf, Position, Remembers, Velocity, read,
-    rules, type_key, types_of,
+    Aims, Bundle, ChildOf, Health, Heavy, Holds, Mood, PartOf, Position, Remembers, Velocity,
+    reflected, rules, type_key, types_of,
 };
 
 /// The module `game` without the mood and without the link `Remembers`.
@@ -111,7 +111,7 @@ fn extract_apply_roundtrip() -> Outcome {
     let mut previous = None;
     for at in (1..=6).rev() {
         let part = to.find_stable(StableId::from_parts(3, at)).ok_or("part")?;
-        let aims = read::<Aims>(&to, part)?;
+        let aims = reflected::<Aims>(&to, part)?;
         assert_eq!(aims.target, previous.unwrap_or(arrived_whole));
         previous = Some(part);
     }
@@ -142,7 +142,10 @@ fn extract_dangling_counted() -> Outcome {
     assert!(from.contains(parts[1]));
     apply(&mut to, &mut batch)?;
     let arrived = to.find_stable(StableId::from_parts(3, 2)).ok_or("part")?;
-    assert_eq!(read::<Aims>(&to, arrived)?.target, EntityHandle::DANGLING);
+    assert_eq!(
+        reflected::<Aims>(&to, arrived)?.target,
+        EntityHandle::DANGLING
+    );
     assert_eq!(to.status()?.links, 0);
     // The same identity again: refused by the world of arrival, counted.
     let mut again = CreationBatch::new(to.types());

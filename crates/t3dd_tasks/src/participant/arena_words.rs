@@ -89,11 +89,11 @@ impl ArenaPolicyWords {
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::{AtomicBool, Ordering};
-    use core::time::Duration;
     use std::time::Instant;
 
     use t3dd_alloc::settings::{ArenaPolicy, ArenaRetention};
     use t3dd_base::NanoDuration;
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     use super::ArenaPolicyWords;
 
@@ -115,9 +115,6 @@ mod tests {
         ]
     }
 
-    /// The bound of time of the test: past it, it fails instead of hanging.
-    const LIMIT: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
-
     /// A read among writes gives one of the policies written whole, never a mix of two, and a
     /// read after them the last one, at a sequence that moved. The writer writes until a read
     /// fell among its writes (after the first, before the last): the fact is waited for,
@@ -134,7 +131,7 @@ mod tests {
                 let mut next = second;
                 // A read seen among the writes is confirmed by one more write after it.
                 let mut confirmed = false;
-                while !confirmed && started.elapsed() < LIMIT {
+                while !confirmed && started.elapsed() < TEST_WAIT_LIMIT {
                     confirmed = among.load(Ordering::Acquire);
                     words.write(next);
                     next = if next == first { second } else { first };
@@ -161,7 +158,10 @@ mod tests {
             let Ok((confirmed, written)) = writer.join() else {
                 panic!("the writer failed");
             };
-            assert!(confirmed, "no read fell among the writes within {LIMIT:?}");
+            assert!(
+                confirmed,
+                "no read fell among the writes within {TEST_WAIT_LIMIT:?}"
+            );
             let (last, sequence) = words.read_whole();
             assert_eq!(last, written);
             assert_ne!(sequence, start);

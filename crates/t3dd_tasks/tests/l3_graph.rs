@@ -6,6 +6,7 @@
 //! threads, a panic caught at the frontier of a batch, and the urgent band taken first by
 //! every participant, a thread with nodes bound to it included.
 
+use t3dd_base::test_support::TEST_RUN_LIMIT;
 use t3dd_topology::CpuTopology;
 mod bound;
 mod image_period;
@@ -22,9 +23,8 @@ use std::time::Instant;
 
 use atomic_refcell::AtomicRefCell;
 use l3_common::{
-    Back, FILL, FILLED, Harness, LIMIT, MODULE, Par, Track, Versions, back_track, config,
-    counter_at, drain_fillers, excl, fill_queues, one_level, par, small_queues, step_end, track,
-    within,
+    Back, FILL, FILLED, Harness, MODULE, Par, Track, Versions, back_track, config, counter_at,
+    drain_fillers, excl, fill_queues, one_level, par, small_queues, step_end, track, within,
 };
 use released::Released;
 use t3dd_base::{HasErrorCode, NanoDuration};
@@ -81,17 +81,17 @@ fn launch_after(
     }
 }
 
-/// Waits until `sign` holds, at most `LIMIT` (`poll`): whether it held.
+/// Waits until `sign` holds, at most `TEST_RUN_LIMIT` (`poll`): whether it held.
 fn until(sign: impl FnMut() -> bool) -> bool {
-    poll::until_within(LIMIT, sign)
+    poll::until_within(TEST_RUN_LIMIT, sign)
 }
 
-/// Waits, sleeping, until `flag` is set or `LIMIT` passed: whether it was set.
+/// Waits, sleeping, until `flag` is set or `TEST_RUN_LIMIT` passed: whether it was set.
 fn comes(flag: &AtomicBool) -> bool {
     until(|| flag.load(Ordering::Acquire))
 }
 
-/// How the run of `ticket` ended, once it did: `None` past `LIMIT`. It never pumps.
+/// How the run of `ticket` ended, once it did: `None` past `TEST_RUN_LIMIT`. It never pumps.
 fn ended(me: &t3dd_tasks::AttachedThread, ticket: t3dd_tasks::RunTicket) -> Option<RunOutcome> {
     let mut outcome = None;
     let _ = until(|| {
@@ -1011,7 +1011,7 @@ fn graph_reinstall_under_load() {
             assert!(harness.me.pump(NanoDuration(10_000)).is_ok());
             std::thread::sleep(core::time::Duration::from_millis(1));
             assert!(
-                started.elapsed() < LIMIT,
+                started.elapsed() < TEST_RUN_LIMIT,
                 "replaced graphs were never freed"
             );
         }
@@ -1467,7 +1467,7 @@ static CHILD_POSTED: AtomicBool = AtomicBool::new(false);
 fn waits_for_cancel(ctx: &TaskContext<'_>, _: TaskPayload) {
     let started = Instant::now();
     while !ctx.is_cancelled() {
-        if started.elapsed() > LIMIT {
+        if started.elapsed() > TEST_RUN_LIMIT {
             return;
         }
         std::thread::yield_now();
@@ -1817,7 +1817,7 @@ fn a_participant_that_only_launches_lets_replaced_graphs_go() {
             let ticket = launch(&mut harness.me, other, Band::Frame);
             assert_eq!(ended(&harness.me, ticket), Some(RunOutcome::Done));
             assert!(
-                started.elapsed() < LIMIT,
+                started.elapsed() < TEST_RUN_LIMIT,
                 "a graph replaced was held by a participant that only launches"
             );
         }
@@ -2258,7 +2258,7 @@ fn a_panicking_binding_gives_the_graph_back() {
 }
 
 /// Whether the channel `task` of the journal holds `text`, once the records written so far are
-/// drained into its history, within `LIMIT`.
+/// drained into its history, within `TEST_RUN_LIMIT`.
 fn in_journal(text: &str) -> bool {
     until(|| {
         let _ = t3dd_journal::drain();
@@ -2738,7 +2738,7 @@ fn service_graph_replaced_between_lots() {
             assert!(harness.me.pump(NanoDuration(10_000)).is_ok());
             std::thread::sleep(Duration::from_millis(1));
             assert!(
-                started.elapsed() < LIMIT,
+                started.elapsed() < TEST_RUN_LIMIT,
                 "replaced versions were never freed"
             );
         }

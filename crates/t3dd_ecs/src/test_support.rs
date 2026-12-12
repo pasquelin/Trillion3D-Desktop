@@ -133,7 +133,8 @@ pub fn placement_from_root(
     placement_from_root_of(world, type_key::<Placement>(world)?, entity)
 }
 
-/// `placement_from_root`, the key of `Placement` looked up once for the whole chain.
+/// `placement_from_root`, the key of `Placement` looked up once for the whole chain. An entity
+/// without `Placement` (`EcsError::NoComponent`) takes its default, the neutral placement.
 fn placement_from_root_of(
     world: &World,
     key: ComponentKey,

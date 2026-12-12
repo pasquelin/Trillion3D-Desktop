@@ -14,8 +14,8 @@ use t3dd_ecs::{
 
 use crate::machine;
 use crate::support::{
-    Aims, CHUNK_SIZES, Health, Heavy, PartOf, Position, Recorder, Velocity, layout, read, type_key,
-    types,
+    Aims, CHUNK_SIZES, Health, Heavy, PartOf, Position, Recorder, Velocity, layout, reflected,
+    type_key, types,
 };
 
 /// What the observers of a world received: the origin of each application and its creations.
@@ -429,7 +429,7 @@ fn batch_rows_reference_each_other_and_link() -> Outcome {
     world.for_each_source(part_of, whole_entity, &mut |source, _| sources.push(source))?;
     assert_eq!(sources.len(), 3);
     for source in sources {
-        assert_eq!(read::<Aims>(&world, source)?.target, whole_entity);
+        assert_eq!(reflected::<Aims>(&world, source)?.target, whole_entity);
     }
     // Destroying the whole destroys its parts.
     world.destroy_now(whole_entity)?;

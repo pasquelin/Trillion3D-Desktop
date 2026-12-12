@@ -203,7 +203,7 @@ impl Bench {
         parent: Option<EntityHandle>,
     ) -> Outcome<EntityHandle> {
         let global = match parent {
-            Some(parent) => global_of(&self.world, parent)?.then_local(&local),
+            Some(parent) => reflected::<GlobalPlacement>(&self.world, parent)?.then_local(&local),
             None => GlobalPlacement::of_root(&local),
         };
         let entity = match parent {
@@ -219,16 +219,6 @@ impl Bench {
         };
         Ok(entity)
     }
-}
-
-/// The global placement of `entity`.
-pub fn global_of(world: &World, entity: EntityHandle) -> Outcome<GlobalPlacement> {
-    Ok(reflected(world, entity)?)
-}
-
-/// The placement of `entity`.
-pub fn placement_of(world: &World, entity: EntityHandle) -> Outcome<Placement> {
-    Ok(reflected(world, entity)?)
 }
 
 /// The text of `entity`, as the commands write it.

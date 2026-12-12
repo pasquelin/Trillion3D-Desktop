@@ -11,10 +11,9 @@
 //! placement.
 
 use core::num::NonZeroUsize;
-use core::time::Duration;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, TEST_RUN_LIMIT};
 
 use t3dd_base::{HasErrorCode, ModuleName};
 use t3dd_ecs::change::NodeSet;
@@ -27,9 +26,6 @@ use t3dd_tasks::{
     ExclusiveOutcome, GraphSpec, NodeRank, NodeSpec, OrderConstraint, PortId, RunInput, RunOutcome,
     Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase,
 };
-
-/// The bound of time of a lot.
-pub const LIMIT: Duration = Duration::from_secs(120);
 
 /// The module of the nodes of the tests.
 pub const MODULE: ModuleName = ModuleName("test");
@@ -169,7 +165,7 @@ impl Runner {
             (self.port, &self.keep),
             (slot, Band::Frame, VersionBase(base)),
             input,
-            LIMIT,
+            TEST_RUN_LIMIT,
         );
         let (workers, seed) = self.machine();
         Ok(played.map_err(|said| format!("{said}, on {workers} workers, mix {seed:?}"))?)

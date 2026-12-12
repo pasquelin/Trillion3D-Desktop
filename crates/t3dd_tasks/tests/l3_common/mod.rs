@@ -1,19 +1,17 @@
-//! What the tests of lot L3 share: the bound of time, machines given rather than read, a
-//! port of end that keeps what comes back, a harness that plays the conductor of a track from
-//! an attached participant, nodes made of closures, queues filled to the brim, and the versions
-//! of the exclusive nodes. Each test program of the lot uses all of it.
+//! What the tests of lot L3 share: the run under the bound of a test, machines given rather than
+//! read, a port of end that keeps what comes back, a harness that plays the conductor of a track
+//! from an attached participant, nodes made of closures, queues filled to the brim, and the
+//! versions of the exclusive nodes. Each test program of the lot uses all of it.
 
 use core::any::Any;
 use core::num::NonZeroUsize;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use core::time::Duration;
 use std::sync::Arc;
-use std::time::Instant;
 
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
-use t3dd_base::{ModuleName, NanoDuration};
-use t3dd_tasks::test_support::{exclusive_node, played_lot};
+use t3dd_base::ModuleName;
+use t3dd_base::test_support::{TEST_RUN_LIMIT, TEST_WAIT_LIMIT};
+use t3dd_tasks::test_support::{exclusive_node, played_lot, pumped_until};
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CoreOccupancy, ExclusiveOutcome, FrameTask, GraphSlot,
     GraphSpec, NodeKind, NodeSpec, PlanInput, PortId, RunInput, Scheduler, SchedulerConfig,
@@ -21,12 +19,9 @@ use t3dd_tasks::{
 };
 use t3dd_topology::CpuTopology;
 
-/// The bound of time of a test.
-pub const LIMIT: Duration = Duration::from_secs(120);
-
-/// Runs `body` on a thread of its own, and fails if it does not end within `LIMIT`.
+/// Runs `body` on a thread of its own, and fails if it does not end within `TEST_RUN_LIMIT`.
 pub fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
-    crate::bound::within_limit(LIMIT, body)
+    crate::bound::within_limit(body)
 }
 
 pub use t3dd_topology::test_support::one_level_machine as one_level;
@@ -307,17 +302,17 @@ pub fn fill_queues(harness: &mut Harness, at: u64) -> u64 {
     (local + global) as u64
 }
 
-/// Runs every task that filled the queues, at `at`: they all ran within `LIMIT`.
+/// Runs every task that filled the queues, at `at`: they all ran within `TEST_RUN_LIMIT`
+/// (`pumped_until`).
 pub fn drain_fillers(harness: &mut Harness, at: u64, count: u64) {
-    let started = Instant::now();
     let filled = counter_at(&FILLED, at);
-    while filled.load(Ordering::Acquire) < count {
-        assert!(harness.me.pump(NanoDuration(1_000_000)).is_ok());
-        assert!(
-            started.elapsed() < LIMIT,
-            "the tasks that filled the queues never ran"
-        );
-    }
+    let ran = pumped_until(&mut harness.me, TEST_RUN_LIMIT, &mut |_| {
+        filled.load(Ordering::Acquire) >= count
+    });
+    assert!(
+        ran.is_ok_and(|ran| ran),
+        "the tasks that filled the queues never ran"
+    );
 }
 
 /// The version of the last exclusive node of a test (`NONE` before the first), and whether a

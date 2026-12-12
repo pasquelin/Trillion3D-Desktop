@@ -142,6 +142,7 @@ mod tests {
     use core::sync::atomic::Ordering;
     use std::collections::HashSet;
     use std::sync::Barrier;
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     use super::{StealQueue, Stolen, TaskRef};
     use crate::atomics::{Explored, Hardware};
@@ -166,8 +167,6 @@ mod tests {
 
     /// The tasks of the test of the eight thieves.
     const TASKS: u32 = 200_000;
-    /// Its bound of time: past it, it fails instead of hanging.
-    const LIMIT: core::time::Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// Each task is run exactly once under eight thieves and an owner that pushes and
     /// takes back, through many wrap-arounds of a small ring (INV-1).
@@ -177,8 +176,8 @@ mod tests {
         std::thread::spawn(move || {
             let _ = sender.send(eight_thieves());
         });
-        let Ok((owner_taken, stolen)) = receiver.recv_timeout(LIMIT) else {
-            panic!("the thieves did not end within {LIMIT:?}");
+        let Ok((owner_taken, stolen)) = receiver.recv_timeout(TEST_WAIT_LIMIT) else {
+            panic!("the thieves did not end within {TEST_WAIT_LIMIT:?}");
         };
         let mut seen = HashSet::new();
         let mut count = 0_usize;

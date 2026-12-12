@@ -8,13 +8,13 @@ use t3dd_reflect::Reflect;
 
 use crate::apply::deferred_world;
 use crate::script::Census;
-use crate::support::{Bundle, Position, Velocity, layout, read, type_key};
+use crate::support::{Bundle, Position, Velocity, layout, reflected, type_key};
 use t3dd_ecs::test_support::Two;
 
 /// Every live entity of `census` reads its position: the layouts and the columns agree.
 fn whole(world: &World, census: &Census) -> Result<(), EcsError> {
     for entity in census.live() {
-        read::<Position>(world, entity)?;
+        reflected::<Position>(world, entity)?;
     }
     layout(world).map(drop)
 }
@@ -80,7 +80,10 @@ fn a_store_busy_at_its_replay_is_replayed_by_the_next_call() -> Outcome {
     assert_eq!((report.created, report.destroyed), (1, 1));
     assert_eq!(world.status()?.entities, 101);
     whole(&world, &census)?;
-    assert_eq!(read::<Velocity>(&world, known[1])?, Velocity { x: 1.0 });
+    assert_eq!(
+        reflected::<Velocity>(&world, known[1])?,
+        Velocity { x: 1.0 }
+    );
     world.begin_writes(writers[0], 1)?;
     world.write_deferred(writers[0], 0, 0, &mut |deferred| {
         deferred.create(&mut Bundle::at(6.0));
@@ -274,8 +277,11 @@ fn a_set_ref_whose_path_leads_to_no_reference_is_refused_and_counted() -> Outcom
         // The three paths that lead to no reference refused and counted; the fourth written.
         assert_eq!((report.created, report.refused), (1, 3), "{step:?}");
         let made = *census.live().last().ok_or("made")?;
-        assert_eq!(read::<crate::support::Aims>(&world, aimer)?.target, made);
-        assert_eq!(read::<Position>(&world, aimer)?.x, 0.0);
+        assert_eq!(
+            reflected::<crate::support::Aims>(&world, aimer)?.target,
+            made
+        );
+        assert_eq!(reflected::<Position>(&world, aimer)?.x, 0.0);
         whole(&world, &census)?;
         // The world applies again.
         let again = set_refs_then_apply(&mut world, writers[0], aimer, step.map(|base| base + 5))?;
@@ -354,7 +360,7 @@ fn a_set_ref_into_a_variant_the_value_has_not_is_refused_and_raises_nothing() ->
     let report = apply(&mut world, idle, 10)?;
     assert_eq!((report.created, report.refused), (1, 1));
     assert_eq!(world.type_version(aiming)?, before);
-    assert_eq!(read::<Aiming>(&world, idle)?, Aiming::default());
+    assert_eq!(reflected::<Aiming>(&world, idle)?, Aiming::default());
     // The value aims at an entity: the field is written, the version rises to the step's.
     let report = apply(&mut world, aimed, 15)?;
     assert_eq!((report.created, report.refused), (1, 0));
@@ -363,7 +369,7 @@ fn a_set_ref_into_a_variant_the_value_has_not_is_refused_and_raises_nothing() ->
         t3dd_ecs::change::WorldVersion(16)
     );
     assert_ne!(
-        read::<Aiming>(&world, aimed)?.target,
+        reflected::<Aiming>(&world, aimed)?.target,
         Target::At(t3dd_ecs::EntityHandle::DANGLING)
     );
     Ok(())
