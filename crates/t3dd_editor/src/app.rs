@@ -2756,6 +2756,10 @@ impl Running {
         }
         // Asked again from elsewhere while open (never by the window itself, which asks to stay
         // in place): brought to the front.
+        // A name `editor.setting.export_name` copied: on the clipboard of the system now.
+        if let Some(name) = self.session.editor.copied.take() {
+            crate::clipboard::put(&name);
+        }
         if std::mem::take(&mut self.session.editor.settings_front)
             && let Some(pane) = self.settings_pane.as_ref()
         {
@@ -5883,9 +5887,14 @@ impl Running {
             SettingsAsk::MoveTo(name, level) => settings.move_to(name, *level),
             SettingsAsk::WriteAt(name, words, level) => settings.write_at(name, words, *level),
             SettingsAsk::RemoveFromPlatform(name) => settings.remove_from_platform(name),
-            // The editor's own: its name on the clipboard of the system, asked of no host.
+            // The editor's own command, asked of no host: its name on the clipboard of the system.
             SettingsAsk::CopyName(name) => {
-                crate::clipboard::put(name);
+                let args = Box::new(command::SettingNameArgs { name: name.clone() });
+                self.send(
+                    command::commands::SettingExportNameCommand::REF.name,
+                    args,
+                    Source::Button,
+                );
                 return;
             }
             SettingsAsk::Module(name, act) => settings.switch_module(name, *act),

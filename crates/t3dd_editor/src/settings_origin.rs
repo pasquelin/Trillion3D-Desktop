@@ -442,7 +442,7 @@ impl StateNote {
                 reload: reload.clone(),
                 module: declared.module.clone(),
                 // Told by the description of its module, once read ([`Live::module_reloadable`]).
-                reloadable: live.module_reloadable,
+                reloadable: matches!(reload, Reload::Module) && live.module_reloadable,
             });
         }
         if !live.module_on {

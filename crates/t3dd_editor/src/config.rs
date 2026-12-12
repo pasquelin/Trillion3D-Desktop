@@ -2348,11 +2348,31 @@ impl Config {
     /// place as it was (`docs/specs/editeur.md`, 18.4); a field edited keeps its edit, given back
     /// with the focus (18.15). Whether one waited: the window shows it ended.
     pub(crate) fn keys_gone(&mut self, (text, look): (&Text, &Look)) -> bool {
+        // A drag under way ends with the keys gone: its release may never come.
+        let ended = self.end_gesture((text, look));
         let Some(index) = self.waiting_row else {
-            return false;
+            return ended;
         };
         let rect = self.control_of(index).unwrap_or_default();
         self.capture_event(index, Event::FocusLost, rect, (text, look));
+        true
+    }
+
+    /// The window lost the pointer and the keys: a gesture under way on a line that does not hold
+    /// the keys (a rail or a box dragged) ends, the line shown or not, putting down the last value
+    /// dragged (amendment 5, the life of a drag); a release lost never holds a line. A field that
+    /// holds the keys ends as its focus ends ([`Self::lose_focus`]). Whether one ended.
+    fn end_gesture(&mut self, (text, look): (&Text, &Look)) -> bool {
+        let focus = self.focus;
+        let Some(index) =
+            self.rows.iter().enumerate().position(|(index, row)| {
+                in_gesture(&row.control) && focus != Some(Focus::Row(index))
+            })
+        else {
+            return false;
+        };
+        let rect = self.control_of(index).unwrap_or_default();
+        self.row_event(index, Event::FocusLost, rect, (text, look));
         true
     }
 
@@ -2762,14 +2782,8 @@ impl Config {
         // An open list or a capture takes everything next.
         self.laid(text, look);
         self.place(look);
-        // The window lost the pointer and the keys: a gesture under way ends, on whatever line it
-        // is, shown or not, with the keys or not; a release lost never holds a line.
-        if event == Event::FocusLost
-            && let Some(index) = self.rows.iter().position(|row| in_gesture(&row.control))
-            && self.focus != Some(Focus::Row(index))
-        {
-            let rect = self.control_of(index).unwrap_or_default();
-            self.row_event(index, Event::FocusLost, rect, (text, look));
+        if event == Event::FocusLost {
+            self.end_gesture((text, look));
         }
         // The warning of a combination held closes, keeping nothing; a press away still acts
         // where it falls.
@@ -4265,7 +4279,7 @@ fn own_width(control: &Control, (text, look): (&Text, &Look)) -> Option<i64> {
         Control::SliderField(_, spec) => {
             widths.slider.0 + look.gap + spec.width_holding((text, look), widths.field)
         }
-        Control::Slider(..) => widths.slider.0 + look.gap + widths.slider.1,
+        Control::Slider(..) => widths.slider.0 + look.gap + widths.slider.1.min(look.readout_width),
         Control::Capture(_) => {
             let count = i64::try_from(SLOTS).unwrap_or(1);
             count * widths.shortcut + (count - 1) * look.gap
@@ -4445,7 +4459,7 @@ fn rail_step((min, max): (f64, f64), whole: bool) -> (f64, usize) {
     if whole {
         return (step.round().max(1.0), 0);
     }
-    let decimals = (-step.log10()).ceil().max(0.0) as usize;
+    let decimals = (-step.log10()).ceil().clamp(0.0, f64::from(f64::DIGITS)) as usize;
     (step, decimals.max(ENGINE_DECIMALS))
 }
 
@@ -7792,6 +7806,37 @@ mod tests {
         );
     }
 
+    /// « Copy the name » plays a command of the editor, `editor.setting.export_name`, which the
+    /// terminal, MCP and UTCP play alike: the name of a setting of the host is given to the editor
+    /// to put on the clipboard of the system; a name no setting has is refused. Fault caught: an
+    /// action of the window that is no command.
+    #[test]
+    fn copying_the_name_of_a_setting_is_a_command_of_the_editor() {
+        let (mut host, mut session, _on) = opened();
+        let name = "history.max_steps";
+        let refused = host.call(
+            "editor.setting.export_name",
+            Box::new(SettingNameArgs {
+                name: String::from("no.such.setting"),
+            }),
+        );
+        assert!(refused.is_none(), "taken, refused at its boundary");
+        let _ = host.boundary(&mut session);
+        assert_eq!(
+            session.editor.copied, None,
+            "nothing copied for a name unknown"
+        );
+        let asked = host.call(
+            "editor.setting.export_name",
+            Box::new(SettingNameArgs {
+                name: name.to_owned(),
+            }),
+        );
+        assert!(asked.is_none(), "{asked:?}");
+        assert!(host.boundary(&mut session) > 0);
+        assert_eq!(session.editor.copied.as_deref(), Some(name));
+    }
+
     /// The readout of a slider of example takes the narrower of the room the line keeps for it and
     /// the width of a readout: neither setting gives a room the other cuts. Fault caught: a value
     /// cut once the room is set wider than a readout.
@@ -7829,7 +7874,10 @@ mod tests {
         // Scrolled away: the line is no longer shown, its release lost.
         config.offset = config.content;
         config.placed = None;
-        let _ = config.event(Event::FocusLost, setup, &session);
+        // What the editor plays when the window of settings alone loses the focus
+        // (`WindowEvent::Focused(false)`, then `Running::settings_keys_gone`); a test cannot make
+        // that window of the system.
+        assert!(config.keys_gone(setup), "a gesture ended");
         assert!(!in_gesture(&config.rows[index].control), "the drag ended");
     }
 

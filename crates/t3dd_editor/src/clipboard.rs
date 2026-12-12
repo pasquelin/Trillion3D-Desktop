@@ -25,8 +25,8 @@ pub(crate) fn give() -> bool {
     })
 }
 
-/// Puts `text` on the clipboard of the system as a plain text: what a command of the editor copies
-/// (the technical name of a setting, its menu), at a gesture, never while an image is drawn.
+/// Puts `text` on the clipboard of the system as a plain text: the technical name of a setting
+/// its command copies (`editor.setting.export_name`), at a gesture, never while an image is drawn.
 pub(crate) fn put(text: &str) {
     put_on(&NSPasteboard::generalPasteboard(), text);
 }

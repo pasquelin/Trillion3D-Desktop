@@ -42,7 +42,7 @@ impl SliderSpec {
 
     /// The rail of the slider of the field of `spec`: its bounds, its step counted from where the
     /// number's are, its value shown with the decimals of the field.
-    pub fn of_number(spec: &NumberSpec) -> Self {
+    pub(super) fn of_number(spec: &NumberSpec) -> Self {
         Self {
             step_base: spec.step_base,
             shown: spec.decimals,
@@ -136,19 +136,36 @@ impl Slider {
             self.began = None;
             return None;
         }
-        // The end of a drag: final only when the value moved since it began (a click on the
-        // thumb, or a drag brought back, commits nothing: no « Apply », no step of undo).
+        // The life of a drag, one rule: it ends by putting down the last value dragged, final only
+        // when that value moved since it began (a click on the thumb, or a drag brought back,
+        // commits nothing: no « Apply », no step of undo); it never puts down a value the person
+        // did not drag to. Its release where the pointer is; a release lost (a press while it
+        // lasts, the pointer gone, the focus lost) ends it on the value it holds.
         let ended = |began: f64, last: f64| Some((last, last != began));
         match event {
+            // A press while a drag lasts, its release lost: that drag ends on what it dragged to,
+            // the next drag starts from there at the move that follows.
+            Event::Down(..) if self.began.is_some() => {
+                let began = self.began.take()?;
+                if let Event::Down(point, _) = event
+                    && rect.contains(point)
+                {
+                    self.began = Some(now);
+                }
+                ended(began, now)
+            }
             Event::Down(point, _) if rect.contains(point) => {
                 self.began = Some(now);
                 Some((Self::value_at(look, rect, spec, (point.0, now)), false))
             }
+            // The pointer gone (out of every window): no point to drag to; the drag keeps its
+            // value until its release, its end or the focus lost.
+            Event::Move(..) if event.is_pointer_gone() => None,
             Event::Move(point, _) if self.began.is_some() => {
                 let moved = Self::value_at(look, rect, spec, (point.0, now));
                 (moved != now).then_some((moved, false))
             }
-            Event::Up(point, _) | Event::Down(point, _) => {
+            Event::Up(point, _) => {
                 let began = self.began.take()?;
                 ended(began, Self::value_at(look, rect, spec, (point.0, now)))
             }

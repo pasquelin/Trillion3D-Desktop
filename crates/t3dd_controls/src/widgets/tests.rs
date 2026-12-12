@@ -1559,23 +1559,40 @@ fn a_slider_released_where_its_drag_began_commits_nothing() {
     );
 }
 
-/// A press starts a new drag from the value then held, a release of the drag before lost: let go
-/// where it began, it commits nothing. Fault caught: the start of a drag never let go kept, a
-/// click in place committed against it.
+/// A drag whose release was lost ends on what it dragged to, never on a value the person did not
+/// drag to: a press while it lasts commits it and starts the next drag from there; a move of the
+/// pointer gone from every window moves nothing; a press out of the rail ends it on its value,
+/// not on the point pressed. Faults caught: the value dragged lost at the next press; the thumb
+/// sent to the start by the pointer leaving; the value of a point pressed out of the rail put down.
 #[test]
-fn a_press_after_a_lost_release_starts_its_drag_from_the_value_then() {
+fn a_drag_whose_release_was_lost_ends_on_what_it_dragged_to() {
     let look = crate::widgets::test_kit::look(1.0);
     let spec = SliderSpec::new(0.0, 100.0, 1.0);
     let rect = Rect::new(0, 0, 100 + look.slider_thumb, look.control);
     let at = |value: f32| (look.slider_thumb as f32 / 2.0 + value, 1.0);
     let mut slider = Slider::default();
-    let _ = slider.event(Event::Down(at(40.0), NONE), rect, &look, &spec, 20.0);
-    // Its release lost; the value is 60 now, pressed again where it stands.
-    let _ = slider.event(Event::Down(at(60.0), NONE), rect, &look, &spec, 60.0);
     assert_eq!(
-        slider.event(Event::Up(at(60.0), NONE), rect, &look, &spec, 60.0),
-        Intent::Changed(60.0)
+        slider.event(Event::Down(at(40.0), NONE), rect, &look, &spec, 20.0),
+        Intent::Changed(40.0)
     );
+    // The pointer leaves every window: nothing moves.
+    assert_eq!(
+        slider.event(super::pointer_gone(NONE), rect, &look, &spec, 40.0),
+        Intent::None
+    );
+    // Its release lost, pressed again: the drag ends on 40, the next starts from there.
+    assert_eq!(
+        slider.event(Event::Down(at(60.0), NONE), rect, &look, &spec, 40.0),
+        Intent::Committed(40.0)
+    );
+    let _ = slider.event(Event::Move(at(70.0), NONE), rect, &look, &spec, 40.0);
+    // A press out of the rail, its release lost again: ended on its value, not the point's.
+    let away = (rect.right() as f32 + 300.0, 1.0);
+    assert_eq!(
+        slider.event(Event::Down(away, NONE), rect, &look, &spec, 70.0),
+        Intent::Committed(70.0)
+    );
+    assert!(!slider.is_dragging());
 }
 
 /// A slider no wider than its thumb has no way to travel: a press, a drag and a release keep

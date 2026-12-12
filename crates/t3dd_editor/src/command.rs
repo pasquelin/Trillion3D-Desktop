@@ -2905,6 +2905,39 @@ pub mod commands {
         nothing(args)
     }
 
+    /// Put the name of a setting on the clipboard of the system.
+    ///
+    /// Its technical name, as a terminal types it (docs/design/editeur-reglages.md §3.5): what
+    /// « Copy the name » of the menu of a line of the window of settings plays.
+    ///
+    /// Refused for a name no setting of the host has.
+    #[command(name = "editor.setting.export_name", effect = control, errors = codes::SETTING,
+              example(args = r#"{"name": "general.autosave"}"#))]
+    pub(crate) fn setting_export_name(
+        args: &SettingNameArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        let known = session.settings.key(&args.name).is_some()
+            || crate::sample_data::Samples::rank(&args.name).is_some();
+        if !known {
+            return Err(refuse(
+                &codes::SETTING_UNKNOWN,
+                t3dd_base::message!("no setting, of the host or of example, has this name"),
+            ));
+        }
+        // Put on the clipboard by the editor once the command is played, off the images.
+        session.editor.copied = Some(args.name.clone());
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn setting_export_name_plan(
+        args: &SettingNameArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        nothing(args)
+    }
+
     /// Give a place of the shortcut of an action a combination of keys, or empty it.
     ///
     /// The action by its name (that of its command, and `:` and a variant where two play the
