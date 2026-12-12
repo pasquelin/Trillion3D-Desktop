@@ -266,6 +266,38 @@ fn mcp_default_is_read_only() -> Outcome {
     Ok(())
 }
 
+/// An agent of the default grants (`observe` alone) subscribes to a topic by `tools/call`, as to
+/// any command, without a person: the subscription is its connection's, and the topic keeps its
+/// events for it (docs/design/commandes.md §3.7.3, amendments 36 point 1 and 79). Fault posed:
+/// `event.subscribe` of the class `control` → the call waits for a person, and the topic keeps
+/// nothing.
+#[test]
+fn an_agent_of_observe_subscribes_by_tools_call() -> Outcome {
+    for served in BOTH {
+        let (server, _host) = mcp_over(&[], McpSettings::default())?;
+        let lines = session(
+            served,
+            server,
+            &[
+                call_latest(1, "event.subscribe", json!({"topics": ["job.finished"]})),
+                call_latest(2, "event.list_topics", json!({})),
+            ],
+        )?;
+        let subscribed = answer_of(&lines[0])?;
+        assert_eq!(
+            subscribed["result"]["structuredContent"]["status"], "done",
+            "{served:?}: {subscribed}"
+        );
+        let topics = &answer_of(&lines[1])?["result"]["structuredContent"]["result"]["topics"];
+        let finished = topics
+            .as_array()
+            .and_then(|topics| topics.iter().find(|topic| topic["name"] == "job.finished"))
+            .ok_or("the topic job.finished")?;
+        assert_eq!(finished["subscribers"], 1, "{served:?}: {finished}");
+    }
+    Ok(())
+}
+
 #[test]
 fn destroy_from_mcp_needs_confirmation() -> Outcome {
     for served in BOTH {
@@ -852,7 +884,23 @@ fn parity_mcp_schemas() -> Outcome {
                 ] {
                     assert!(hints[hint].is_boolean(), "{name}: {hint}");
                 }
-                assert_eq!(hints["readOnlyHint"], effect == "observe", "{name}");
+                // Read only is an observation (one that keeps no state of its connection, which
+                // the catalogue's own hints say: `commandes.md` amendment 79 point 1); an
+                // observation is never destructive (amendment 43, points 62 and 69 (b)).
+                if hints["readOnlyHint"] == true {
+                    assert_eq!(effect, "observe", "{name}");
+                    assert_eq!(hints["idempotentHint"], true, "{name}");
+                }
+                // An observation that is not read only keeps a state of its connection, and the
+                // catalogue says so, without a list of names.
+                assert_eq!(
+                    effect == "observe" && hints["readOnlyHint"] == false,
+                    command["connection_state"] == true,
+                    "{name}"
+                );
+                if effect == "observe" {
+                    assert_eq!(hints["destructiveHint"], false, "{name}");
+                }
                 assert_eq!(hints["openWorldHint"], effect == "external", "{name}");
                 if effect == "destroy" {
                     assert_eq!(hints["destructiveHint"], true, "{name}");

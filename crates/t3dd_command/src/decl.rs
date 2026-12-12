@@ -536,8 +536,14 @@ pub struct CommandDecl {
     /// Whether it touches the piloting itself: the scope `admin` is required too.
     pub admin: bool,
     /// An `external` command that may lose data outside the engine (a delete on a service):
-    /// said to MCP (`destructiveHint`). A `destroy` command always is.
+    /// said to MCP (`destructiveHint`). A `destroy` command always is; an `observe` command
+    /// never is.
     pub destructive: bool,
+    /// An `observe` command that opens or ends a state of its own connection (a subscription):
+    /// it changes nothing of the game nor of the project, so the class stays `observe`, but it
+    /// is said to MCP as no read only (`readOnlyHint: false`), and idempotent only when
+    /// declared so.
+    pub connection_state: bool,
     /// Whether calling again with the same arguments changes nothing more.
     pub idempotent: bool,
     /// Whether its handler and result allocate nothing on the frame.
@@ -605,6 +611,7 @@ impl CommandDecl {
             when_module_off: WhenModuleOff::Refuse,
             admin: false,
             destructive: false,
+            connection_state: false,
             idempotent: false,
             alloc_free: false,
             play: PlayKind::None,
@@ -630,7 +637,7 @@ impl CommandDecl {
         self.entry.effect()
     }
 
-    /// An `external` command that may lose data outside the engine.
+    /// Said destructive to MCP: see [`CommandDecl::destructive`].
     pub const fn destructive(self) -> Self {
         Self {
             destructive: true,
