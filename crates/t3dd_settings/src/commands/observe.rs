@@ -17,10 +17,11 @@ use crate::commands::answer::{
 use crate::commands::catalog::SettingsCatalog;
 use crate::commands::forms::{
     CandidateRow, CheckResult, Description, DiffResult, Difference, FactList, FactRow, FileList,
-    FileRow, Finding, FingerprintArgs, FingerprintResult, GetArgs, GetResult, ListArgs, ListResult,
-    NameArgs, PendingResult, PendingRow, PlatformList, PlatformRow, ProfileArgs, ProfileDiffArgs,
-    ProfileList, ProfileListArgs, ProfileRow, ProfileValue, ProvenanceOut, ProvenanceResult,
-    SelectorList, SelectorRow, SettingRow, SettingState, UserList, UserRow,
+    FileRow, FileState, Finding, FingerprintArgs, FingerprintResult, GetArgs, GetResult, ListArgs,
+    ListResult, NameArgs, PendingResult, PendingRow, PlatformList, PlatformRow, ProfileArgs,
+    ProfileDiffArgs, ProfileList, ProfileListArgs, ProfileRow, ProfileValue, ProvenanceOut,
+    ProvenanceResult, SelectorList, SelectorRow, SettingRow, SettingState, UserList, UserRow,
+    WinningSource,
 };
 use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
@@ -551,24 +552,10 @@ pub(crate) fn list(
     let index = registry.decl_index();
     // The source whose values alone are listed: named, and, for the file for all the projects,
     // a source this host has (`docs/design/reglages.md`, amendment 26, point 8).
-    let winning = match args.winning_source.as_deref() {
-        None => None,
-        Some(text) => {
-            let source = Source::named(text).ok_or_else(|| {
-                failure(
-                    t3dd_command::codes::INVALID_ARGUMENTS,
-                    format!(
-                        "{text}: a source is one of {}",
-                        crate::decl::SourceSet::of(Source::ALL)
-                    ),
-                )
-            })?;
-            if source == Source::AllProjects {
-                crate::commands::edit::all_projects_place(registry)?;
-            }
-            Some(source)
-        }
-    };
+    let winning = args.winning_source.map(WinningSource::source);
+    if winning == Some(Source::AllProjects) {
+        crate::commands::edit::all_projects_place(registry)?;
+    }
     // The order of the names frozen once: the page starts after the cursor, found by halves,
     // and stops past the prefix.
     let keys = page_keys(
@@ -1404,7 +1391,7 @@ fn origin_row(source: &str, origin: &crate::source::FileOrigin, entries: usize) 
         format: String::from(format_word(&origin.path, origin.layer)),
         fingerprint: origin.content.to_string(),
         entries: t3dd_base::noise::saturated_u32(entries),
-        state: String::from(FILE_READ),
+        state: FileState::Read,
         errors: Vec::new(),
     }
 }
@@ -1417,16 +1404,6 @@ fn format_word(path: &str, layer: crate::source::FileLayer) -> &'static str {
     }
 }
 
-/// Fixed (format): the state of a file the registry read, on its row.
-const FILE_READ: &str = "read";
-
-/// Fixed (format): the state of the file for all the projects that could not be read as settings
-/// at all (too big, not text, of a newer engine, refused by the storage), on its row.
-const FILE_UNREADABLE: &str = "unreadable";
-
-/// Fixed (format): the state of the file for all the projects not written yet, on its row.
-const FILE_ABSENT: &str = "absent";
-
 /// The row of the file for all the projects, where this host has that source: read, with the
 /// faults of its reading, or absent, at the place its first write makes it
 /// (`docs/design/reglages.md`, amendment 26, point 8). None where the source does not exist.
@@ -1434,7 +1411,7 @@ fn all_projects_row(registry: &SettingsRegistry) -> Option<FileRow> {
     let source = Source::AllProjects.as_str();
     if let Some(mut row) = file_row(source, &registry.all_projects) {
         if registry.all_projects_unreadable {
-            row.state = String::from(FILE_UNREADABLE);
+            row.state = FileState::Unreadable;
         }
         // Each fault on its line: the faults of its reading, its lists past the cap, its lines a
         // check of a set took out; then each further fault of the same sort.
@@ -1459,7 +1436,7 @@ fn all_projects_row(registry: &SettingsRegistry) -> Option<FileRow> {
         path,
         fingerprint: String::new(),
         entries: 0,
-        state: String::from(FILE_ABSENT),
+        state: FileState::Absent,
         errors: Vec::new(),
     })
 }

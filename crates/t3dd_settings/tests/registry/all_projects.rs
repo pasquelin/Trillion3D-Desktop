@@ -96,9 +96,6 @@ fn the_seven_sources_keep_the_order_of_the_six() {
     );
     assert!(Source::ALL.windows(2).all(|pair| pair[0] < pair[1]));
     assert_eq!(Source::AllProjects.as_str(), "all_projects");
-    for source in Source::ALL {
-        assert_eq!(Source::named(source.as_str()), Some(*source));
-    }
 }
 
 /// A value at each level: the project wins; the project taken away, the value for all the

@@ -1,4 +1,4 @@
-//! Resolution and provenance: six sources in a fixed order, the profiles chosen in each, the
+//! Resolution and provenance: seven sources in a fixed order, the profiles chosen in each, the
 //! platforms in the order the project writes, the limits of the device.
 
 use t3dd_base::HostProfile;

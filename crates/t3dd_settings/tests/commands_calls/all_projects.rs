@@ -75,7 +75,8 @@ mod with_files {
     use t3dd_command::{AuthorKind, CallOrigin, CallSource, CallTicket, Envelope, Grants, Status};
     use t3dd_settings::codes;
     use t3dd_settings::commands::forms::{
-        CheckResult, DiffResult, ExportResult, FileList, FileWritten, ListResult, ProvenanceResult,
+        CheckResult, DiffResult, ExportResult, FileList, FileState, FileWritten, ListResult,
+        ProvenanceResult,
     };
 
     use crate::host::{Host, Outcome, Start, all_projects_path, value};
@@ -598,8 +599,8 @@ mod with_files {
             return Err(format!("one row: {rows:?}").into());
         };
         assert_eq!(
-            (row.source.as_str(), row.format.as_str(), row.state.as_str()),
-            ("all_projects", "toml", "read")
+            (row.source.as_str(), row.format.as_str(), row.state),
+            ("all_projects", "toml", FileState::Read)
         );
         assert!(
             !row.fingerprint.is_empty() && row.errors.is_empty(),
@@ -830,7 +831,7 @@ mod with_files {
             .into_iter()
             .find(|row| row.source == "all_projects")
             .ok_or("the row")?;
-        assert_eq!(row.state, "absent", "{row:?}");
+        assert_eq!(row.state, FileState::Absent, "{row:?}");
         Ok(())
     }
 
@@ -855,13 +856,13 @@ mod with_files {
         assert_eq!(value(&mut host, "calls.count")?, "6");
         assert_eq!(value(&mut host, "calls.title")?, "\"calls\"");
         let row = global_row(&mut host)?;
-        assert_eq!(row.state, "unreadable", "{row:?}");
+        assert_eq!(row.state, FileState::Unreadable, "{row:?}");
         // Unreadable, it holds no text: an empty file is no text unchanged, it is read.
         host.put(&all_projects_path(), "");
         let reloaded = host.run("setting.file.reload", "{}");
         assert_eq!(reloaded.error_code(), None, "{reloaded:?}");
         let row = global_row(&mut host)?;
-        assert_eq!(row.state, "read", "{row:?}");
+        assert_eq!(row.state, FileState::Read, "{row:?}");
         // Written again, it is read.
         host.put(&all_projects_path(), GLOBAL);
         let reloaded = host.run("setting.file.reload", "{}");

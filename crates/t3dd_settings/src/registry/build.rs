@@ -1376,7 +1376,7 @@ impl SettingsRegistry {
         }
         // The file for all the projects: its refusals are said on its row too, kept with the
         // faults of its reading (`docs/design/reglages.md`, amendment 49).
-        let global = refused.len();
+        let all_projects = refused.len();
         refuse_in_snapshot(
             index,
             (FileLayer::AllProjects, &mut self.all_projects),
@@ -1384,8 +1384,11 @@ impl SettingsRegistry {
             refused,
             leaving,
         );
-        self.all_projects_errors
-            .extend(refused[global..].iter().map(|(_, _, error)| error.clone()));
+        self.all_projects_errors.extend(
+            refused[all_projects..]
+                .iter()
+                .map(|(_, _, error)| error.clone()),
+        );
         // The profiles compiled from the files: each value names the file it is written in.
         for profile in self.book.profiles_mut() {
             let files = &profile.files;

@@ -373,7 +373,6 @@ const TEXT_MARKS: &[(&str, &str, bool)] = &[
     ("setting.file_row", "format", false),
     ("setting.file_row", "path", true),
     ("setting.file_row", "source", false),
-    ("setting.file_row", "state", false),
     ("setting.file_written", "files", true),
     ("setting.finding", "code", false),
     ("setting.finding", "file", true),

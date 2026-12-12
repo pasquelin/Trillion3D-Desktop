@@ -400,7 +400,7 @@ fn player_place(
 /// The place of the file for all the projects of the person: `setting.all_projects_file` under the
 /// root `user`, on a host that has that source (`Source::read_by`); none on any other host, or
 /// when the setting is empty (no such source: nothing read).
-fn global_file_place(written: &Written<'_>, context: DefaultContext) -> Option<StoragePath> {
+fn all_projects_place(written: &Written<'_>, context: DefaultContext) -> Option<StoragePath> {
     // A host that never reads the file says nothing of its setting.
     if !Source::AllProjects.read_by(context.profile) {
         return None;
@@ -752,7 +752,7 @@ fn freeze(
         // the session, so it is known once the files of the session are read; it is read under
         // the same limits, and the freeze ranks it under the project (docs/design/reglages.md,
         // amendment 26, point 5).
-        all_projects = global_file_place(
+        all_projects = all_projects_place(
             &Written {
                 launched: &launched,
                 files: &files.parsed,

@@ -657,7 +657,7 @@ fn run_work(
     // whole, as at the start: the other files of the call are read again all the same
     // (`docs/design/reglages.md`, amendment 49). Every other fault stops the call.
     // A call holds one file for all the projects at most: its place, when it is read again.
-    let global_reload = work.files.iter().position(|file| {
+    let all_projects_reload = work.files.iter().position(|file| {
         file.layer == FileLayer::AllProjects && matches!(file.change, FileChange::Reload)
     });
     let mut reads: Vec<Option<SettingsText>> = Vec::with_capacity(paths.len());
@@ -665,7 +665,7 @@ fn run_work(
     for (at, path) in paths.iter().enumerate() {
         match read_settings_text(&mut ctx.files(), path, &limits) {
             Ok(read) => reads.push(read),
-            Err(error) if global_reload == Some(at) && !error.is_waiting() => {
+            Err(error) if all_projects_reload == Some(at) && !error.is_waiting() => {
                 reads.push(None);
                 unread = Some(crate::file::unread_file(
                     FileLayer::AllProjects,
@@ -723,7 +723,7 @@ fn run_work(
     let mut refused = Vec::new();
     for (at, ((file, read), text)) in files.iter().zip(&reads).zip(&texts).enumerate() {
         // Not read at all: refused whole, every setting it held changed.
-        if global_reload == Some(at)
+        if all_projects_reload == Some(at)
             && let Some(parsed) = unread.take()
         {
             let mut source = prepare_source(&SourceSnapshot::default(), parsed);

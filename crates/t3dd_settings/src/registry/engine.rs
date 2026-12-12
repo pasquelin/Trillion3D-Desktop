@@ -1265,7 +1265,7 @@ impl SettingsRegistry {
         );
         // A line of the file for all the projects that leaves is said on its row too, at a place
         // kept: it goes again if the line comes back.
-        let global_said = matches!(line, Line::AllProjects).then(|| {
+        let all_projects_said = matches!(line, Line::AllProjects).then(|| {
             self.all_projects_errors.push(refusal.clone());
             self.all_projects_errors.len() - 1
         });
@@ -1280,7 +1280,7 @@ impl SettingsRegistry {
                 entry,
                 file,
                 said: self.judging.errors.len() - 1,
-                global_said,
+                all_projects_said,
             });
         } else if let EntryValue::Value(value) = entry.value {
             release_into(value, &mut self.leaving);
@@ -1416,7 +1416,7 @@ impl SettingsRegistry {
             }
             // A line of the file for all the projects that comes back is no longer refused on its
             // row: the last kept first, so its place is still its own.
-            if let Some(at) = kept.global_said
+            if let Some(at) = kept.all_projects_said
                 && at < self.all_projects_errors.len()
             {
                 let removed = self.all_projects_errors.remove(at);
@@ -5588,7 +5588,7 @@ struct Withdrawn {
     said: usize,
     /// For a line of the file for all the projects, where its refusal lies on the row of that
     /// file (`all_projects_errors`).
-    global_said: Option<usize>,
+    all_projects_said: Option<usize>,
 }
 
 impl JudgeScratch {

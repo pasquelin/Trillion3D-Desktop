@@ -69,14 +69,6 @@ impl Source {
         }
     }
 
-    /// The source named `text`, as `as_str` writes it; none for another text.
-    pub fn named(text: &str) -> Option<Self> {
-        Self::ALL
-            .iter()
-            .copied()
-            .find(|source| source.as_str() == text)
-    }
-
     /// Whether a host of `profile` has this source: the file for all the projects is read by a
     /// host of development alone (`docs/design/reglages.md`, amendment 26, point 5); every other
     /// source, by any host. The one place of that rule: the start, the freeze, the swap and the

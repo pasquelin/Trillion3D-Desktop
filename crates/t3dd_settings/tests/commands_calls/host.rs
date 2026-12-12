@@ -548,8 +548,15 @@ pub struct Start {
     pub all_projects: Option<&'static str>,
 }
 
-/// The folder of configuration the system of the tests gives.
-pub const CONFIG_FOLDER: &str = "/home/person/.config";
+/// The folder of configuration the system of the tests gives: a folder of the temporary folder
+/// of the system, made at run time, never the one of the person running the tests. The storage of
+/// the tests is in memory: nothing is written there.
+pub fn config_folder() -> String {
+    std::env::temp_dir()
+        .join("t3dd-settings-tests-config")
+        .display()
+        .to_string()
+}
 
 /// The file for all the projects in the storage of the user, where its setting puts it by
 /// default.
@@ -585,7 +592,7 @@ impl Host {
         if start.config_folder || start.all_projects.is_some() {
             builder.add_facts(t3dd_settings::FactSet::new().with(
                 t3dd_settings::fact_names::USER_CONFIG_DIR,
-                t3dd_settings::FactValue::Text(Box::from(CONFIG_FOLDER)),
+                t3dd_settings::FactValue::Text(config_folder().into_boxed_str()),
             ));
         }
         builder.add_set(CALLS_MODULE, CallSettings::DECL)?;

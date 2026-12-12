@@ -865,13 +865,15 @@ impl SettingsRegistry {
         if profile(Source::Platform, visit)
             || direct(Source::Project, false, self.project.get(key), visit)
             || profile(Source::Project, visit)
-            || direct(
-                Source::AllProjects,
-                false,
-                self.all_projects.get(key),
-                visit,
-            )
-            || (sources.contains(Source::AllProjects) && profile(Source::AllProjects, visit))
+            // The two positions of the file for all the projects, tried only for a setting that
+            // takes that source: no search in its snapshot otherwise.
+            || (sources.contains(Source::AllProjects)
+                && (direct(
+                    Source::AllProjects,
+                    false,
+                    self.all_projects.get(key),
+                    visit,
+                ) || profile(Source::AllProjects, visit)))
             || profile(Source::Declared, visit)
         {
             return;
