@@ -290,6 +290,13 @@ impl Line {
         self.note = old.note;
         self.would_return = old.would_return;
     }
+
+    /// What its dry runs were for is gone: the one asked next goes, and a dry run in flight
+    /// answers for a generation gone.
+    fn forget_foresee(&mut self) {
+        self.foresee_next = None;
+        self.foresee_generation = self.foresee_generation.wrapping_add(1);
+    }
 }
 
 /// What a call of the window in flight is for.
@@ -763,10 +770,14 @@ impl EngineSettings {
         for (_, _, waiting, _) in &mut self.outbox {
             *waiting = asked(*waiting);
         }
-        self.keeping = self.keeping.iter().filter_map(|key| to(*key)).collect();
-        self.reread = self.reread.iter().filter_map(|key| to(*key)).collect();
+        // In place: a key gone leaves, the others take their new keys.
+        let remap = |keys: &mut Vec<SettingKey>| {
+            keys.retain_mut(|key| to(*key).map(|new| *key = new).is_some());
+        };
+        remap(&mut self.keeping);
+        remap(&mut self.reread);
         for (_, keys) in &mut self.saving {
-            *keys = keys.iter().filter_map(|key| to(*key)).collect();
+            remap(keys);
         }
     }
 
@@ -1159,8 +1170,7 @@ impl EngineSettings {
         self.say(key, foreseen);
         self.restart(key);
         if let Some(line) = self.lines.get_mut(key.index()) {
-            line.foresee_generation = line.foresee_generation.wrapping_add(1);
-            line.foresee_next = None;
+            line.forget_foresee();
         }
         if level == Level::Trial || !session {
             self.give(key, Step::Write(level, value));
@@ -1434,9 +1444,7 @@ impl EngineSettings {
     /// [`Self::forget_foreseen`] of the line `key`.
     fn forget_foreseen_of(&mut self, key: SettingKey) {
         if let Some(line) = self.lines.get_mut(key.index()) {
-            line.foresee_next = None;
-            // A dry run in flight answers for a value gone.
-            line.foresee_generation = line.foresee_generation.wrapping_add(1);
+            line.forget_foresee();
         }
         if matches!(self.note(key), Some(LineNote::Masked { kept: false, .. })) {
             self.say(key, None);
@@ -1710,7 +1718,8 @@ impl EngineSettings {
         }
         line.version = event.version;
         line.answered_by = event.invocation;
-        // The target chosen in the window gives way to a newer one of the host.
+        // The target chosen in the window gives way to a newer one of the host (as
+        // [`Self::target_from_host`], the line still held).
         if Some(key) == self.target_key {
             self.chosen = None;
         }
@@ -1754,6 +1763,22 @@ impl EngineSettings {
         self.call("setting.get", args, Asked::Read);
     }
 
+    /// [`Self::written`] of the answer of one line's call: the line read again if it read nothing
+    /// back.
+    fn written_alone(&mut self, key: SettingKey, envelope: &Envelope) {
+        if self.written(key, envelope) {
+            self.read_again(&[key]);
+        }
+    }
+
+    /// The line `key` took a value of the host's, or the host refused a write of it: for the line
+    /// of the target, the host's value holds over the one the window chose.
+    fn target_from_host(&mut self, key: SettingKey) {
+        if Some(key) == self.target_key {
+            self.chosen = None;
+        }
+    }
+
     /// Reads the answer `envelope` of a call for `asked`.
     fn answer(&mut self, asked: Asked, envelope: &Envelope) {
         match asked {
@@ -1776,9 +1801,7 @@ impl EngineSettings {
                 }
             }
             Asked::Write(key) => {
-                if self.written(key, envelope) {
-                    self.read_again(&[key]);
-                }
+                self.written_alone(key, envelope);
                 self.next_step(key, envelope.error.is_some());
                 self.keep_ready();
             }
@@ -1788,11 +1811,7 @@ impl EngineSettings {
                 self.rechecked(level, envelope);
             }
             Asked::Saved(level) => self.saved(level, envelope),
-            Asked::Settled(key) => {
-                if self.written(key, envelope) {
-                    self.read_again(&[key]);
-                }
-            }
+            Asked::Settled(key) => self.written_alone(key, envelope),
             Asked::Foresee(key, level, generation) => {
                 self.foreseen(key, (level, generation), envelope);
             }
@@ -1822,9 +1841,7 @@ impl EngineSettings {
         let mut note = None;
         if let Some(error) = &envelope.error {
             // A refusal of the window's own choice of target: the host's holds.
-            if Some(key) == self.target_key {
-                self.chosen = None;
-            }
+            self.target_from_host(key);
             let name = self.line_name(key.0).into();
             let why: Box<str> = error.to_string().into();
             self.refused.push((name, why.clone()));
@@ -1892,8 +1909,11 @@ impl EngineSettings {
             .lines
             .get_mut(key.index())
             .map(|line| {
-                let slot = (line.foreseen.take(), line.foresee_next.take());
-                (slot.0, slot.1, line.foresee_generation)
+                (
+                    line.foreseen.take(),
+                    line.foresee_next.take(),
+                    line.foresee_generation,
+                )
             })
             .unwrap_or_default();
         // A dry run asked meanwhile, for other words: its answer says what this one would.
@@ -2001,9 +2021,7 @@ impl EngineSettings {
         }
         // The call that gave the value: an event of its version from another call is read again.
         line.answered_by = call;
-        if Some(key) == self.target_key {
-            self.chosen = None;
-        }
+        self.target_from_host(key);
         self.take_state(key, state);
     }
 

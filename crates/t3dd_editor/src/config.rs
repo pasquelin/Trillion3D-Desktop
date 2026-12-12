@@ -1693,7 +1693,7 @@ impl Config {
     fn keep_from(&mut self, before: Self, (text, look): (&Text, &Look)) {
         // The lines found again by their names: a new schema of the host may have moved the lines
         // of the engine and their keys; only those that hold something to carry are looked for.
-        // A line is the one at its place when it has the same name, else the first of its name.
+        // A line is the one at its place when it is the same, else the first that is.
         let same = |row: &Row, was: &Row| {
             row.name == was.name
                 && match (row.source, was.source) {
@@ -1705,23 +1705,14 @@ impl Config {
             before.rows.into_iter().enumerate().filter(|(_, was)| {
                 was.staged.is_some() || matches!(was.control, Control::Capture(_))
             });
-        let mut by_name: Option<std::collections::HashMap<String, usize>> = None;
         for (index, was) in carried {
-            let found = if self.rows.get(index).is_some_and(|row| same(row, &was)) {
-                Some(index)
-            } else {
-                by_name
-                    .get_or_insert_with(|| {
-                        let mut names = std::collections::HashMap::new();
-                        for (index, row) in self.rows.iter().enumerate() {
-                            names.entry(row.name.to_string()).or_insert(index);
-                        }
-                        names
-                    })
-                    .get(&*was.name)
-                    .copied()
-                    .filter(|index| self.rows.get(*index).is_some_and(|row| same(row, &was)))
-            };
+            // Looked for past its place only after a new schema, for the few lines that carry.
+            let found = self
+                .rows
+                .get(index)
+                .filter(|row| same(row, &was))
+                .map(|_| index)
+                .or_else(|| self.rows.iter().position(|row| same(row, &was)));
             let Some(row) = found.and_then(|index| self.rows.get_mut(index)) else {
                 continue;
             };
@@ -3040,10 +3031,10 @@ impl Config {
 
     /// The target changed: every value waiting is foreseen again where it goes now.
     fn foresee_again(&mut self) {
+        for row in &mut self.rows {
+            row.kept.foreseen = None;
+        }
         for index in 0..self.rows.len() {
-            if let Some(row) = self.rows.get_mut(index) {
-                row.kept.foreseen = None;
-            }
             self.foresee(index);
         }
     }
