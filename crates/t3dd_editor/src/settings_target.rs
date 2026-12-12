@@ -237,11 +237,13 @@ impl LineGesture {
         self.keep = Some(level);
     }
 
-    /// The call in flight was refused: nothing that followed it, nor the keeping, goes; a value
-    /// the person gave since waits still.
+    /// The call in flight was refused: nothing that followed it goes; nor the keeping, unless a
+    /// value the person gave since waits, whose gesture it is.
     pub(crate) fn refused(&mut self) {
         self.then = None;
-        self.keep = None;
+        if self.waiting.is_none() {
+            self.keep = None;
+        }
     }
 
     /// The call in flight is answered: what to send next, the step that follows it before the
@@ -279,13 +281,14 @@ impl LineGesture {
     }
 }
 
-/// Whether a value of version `incoming` is newer than the one a line holds at `line`. An event is
-/// taken only when newer: an older one is left (the events of a lot are sorted after the answers
-/// of the next one may have gone out), and one of the same version is a change the line holds
-/// already, from the answer it took, left so that it never undoes what an answer without a
-/// version moved since (a save to a file). An answer of the window is taken unless the line holds
-/// a newer one (`!newer(incoming, line)`): the answers of a line come in the order of its calls,
-/// one in flight, and two calls may go out in one pass.
+/// Whether a value of version `incoming` is newer than the one a line holds at `line`. The host
+/// gives one number to a whole pass (every change of it), not to each change: two calls of a pass
+/// share it. An event is taken only when newer: an older one is left (the events of a lot are
+/// sorted after the answers of the next one may have gone out); one of the same version is the
+/// change the line holds already when it comes from the call that gave it, and is read again
+/// (`setting.get`) when it comes from another call of the same pass. An answer of the window is
+/// taken unless the line holds a newer one (`!newer(incoming, line)`): the answers of a line come
+/// in the order of its calls, one in flight, and two calls may go out in one pass.
 pub(crate) const fn newer(line: u64, incoming: u64) -> bool {
     incoming > line
 }

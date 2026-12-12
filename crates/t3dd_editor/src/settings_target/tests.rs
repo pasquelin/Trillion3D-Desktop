@@ -337,6 +337,93 @@ fn a_refused_step_lets_nothing_that_followed_it_go() {
     gesture.refused();
     assert_eq!(gesture.answered(), None);
     assert_eq!(gesture.keeping(), None, "a value refused is not kept");
+    // A value of the trial refused while the person gave another since: the keeping is the
+    // other's, and stays.
+    let first = Step::Write(Level::Trial, SettingValue::Unsigned(4));
+    let second = Step::Write(Level::Trial, SettingValue::Unsigned(5));
+    assert_eq!(gesture.give(first.clone()), Some(first));
+    assert_eq!(gesture.give(second.clone()), None);
+    gesture.end(Level::Project);
+    gesture.refused();
+    assert_eq!(
+        gesture.keeping(),
+        Some(Level::Project),
+        "the value waiting is kept"
+    );
+    assert_eq!(gesture.answered(), Some(second));
+}
+
+/// A dry run answered after the value it was asked for was given up (Cancel, its button) says
+/// nothing: the line has a new generation of its dry runs. The order is forced: the dry run is
+/// sent, the value forgotten, then the answer read. Fault caught: the note of a value masked shown
+/// for a value no longer there.
+#[test]
+fn a_dry_run_answered_after_cancel_says_nothing() {
+    let mut host = Alone::on(&format!("\"{PAGE_SIZE}\" = 40\n"));
+    let user = host.call(
+        "setting.user.set",
+        &serde_json::json!({"name": PAGE_SIZE, "value": "12"}).to_string(),
+    );
+    assert_eq!(user.pointer("/status"), Some(&serde_json::json!("done")));
+    assert_eq!(host.settings.foresee(PAGE_SIZE, "30"), Ok(()));
+    host.settings.send_calls(&mut host.link);
+    host.settings.forget_foreseen(Some(PAGE_SIZE));
+    host.quiet();
+    assert_eq!(
+        host.settings.note(host.key(PAGE_SIZE)),
+        None,
+        "nothing said"
+    );
+}
+
+/// A schema of the host come after the window opened (the host's reading of its start, come
+/// once the window has its lines) keeps what the lines hold: a gesture in flight is kept in its
+/// file, a value waiting for Apply in the window waits still. The order is forced: the write is
+/// sent, the schema taken, then the answers read. Fault caught: the lines made anew, a gesture
+/// lost, a value waiting dropped.
+#[test]
+fn a_schema_come_late_keeps_the_gestures_and_the_values_waiting() {
+    let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n\"{PAGE_SIZE}\" = 40\n"));
+    let schema = match host.link.read_schema_now() {
+        Ok(schema) => schema,
+        Err(why) => panic!("the schema is read again: {why}"),
+    };
+    let settings = std::mem::replace(&mut host.settings, crate::test_kit::settings());
+    let (_host, mut session) = crate::test_kit::opened_on(settings, 0);
+    let text = crate::test_kit::loaded();
+    let look = crate::test_kit::look(1.0);
+    let setup = (crate::labels::Language::French, &look, &text);
+    let bounds = crate::ui::Rect::new(0, 0, 3000, 2000);
+    let mut config = crate::config::Config::open(&session, setup, bounds, None);
+    assert!(config.stage(PAGE_SIZE, "41"), "a value waits in the window");
+    assert_eq!(session.settings.write(STEPS, "91"), Ok(Level::Project));
+    session.settings.send_calls(&mut host.link);
+    session.settings.take_schema_now(schema);
+    let config = config.in_language(&session, setup, bounds);
+    assert_eq!(
+        config.staged_words(PAGE_SIZE).as_deref(),
+        Some("41"),
+        "waits still"
+    );
+    let link = &mut host.link;
+    assert!(
+        session
+            .settings
+            .serve_until(link, PATIENCE, |settings| !settings.waits()),
+        "the host answers"
+    );
+    assert!(
+        host.project_file().contains(&format!("\"{STEPS}\" = 91")),
+        "the gesture kept: {}",
+        host.project_file()
+    );
+    let Some(key) = session.settings.key(STEPS) else {
+        panic!("{STEPS} has a line");
+    };
+    assert_eq!(
+        session.settings.given(key),
+        Some(&Given::Level(Level::Project))
+    );
 }
 
 /// Applied together, two lines kept in the project are written by one save: one write of the

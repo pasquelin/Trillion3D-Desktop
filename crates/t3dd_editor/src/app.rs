@@ -5857,7 +5857,14 @@ impl Running {
         let settings = &mut self.session.settings;
         let sent = match &asked {
             SettingsAsk::Target(target) => settings.choose_target(*target),
-            SettingsAsk::Foresee(name, words) => settings.foresee(name, words),
+            // Each dry run asked, each refusal said on its own setting.
+            SettingsAsk::Foresee(values) => {
+                for (name, words) in values {
+                    let sent = self.session.settings.foresee(name, words);
+                    self.sent_settings(name, sent);
+                }
+                return;
+            }
             SettingsAsk::Origin(name) => settings.ask_origin(name),
             SettingsAsk::RemoveFrom(name, level) => settings.remove_from(name, *level),
             SettingsAsk::MoveTo(name, level) => settings.move_to(name, *level),

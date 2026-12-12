@@ -428,7 +428,9 @@ pub(crate) enum SettingsAsk {
     /// The target chosen at its head, written in the session.
     Target(SaveTarget),
     /// A value staged on a line: whether a stronger level would mask it, by a dry run.
-    Foresee(String, String),
+    /// Values staged on lines, each by its name and in words: whether a stronger level would mask
+    /// each, by a dry run.
+    Foresee(Vec<(String, String)>),
     /// What would come back if the level that gives the value of a line went.
     Origin(String),
     /// The value of a line taken back from a level.
@@ -449,8 +451,8 @@ impl SettingsAsk {
     pub(crate) fn name(&self) -> &str {
         match self {
             Self::Target(_) => crate::settings_target::SAVE_TARGET,
-            Self::Foresee(name, _)
-            | Self::Origin(name)
+            Self::Foresee(values) => values.first().map_or("", |(name, _)| name.as_str()),
+            Self::Origin(name)
             | Self::RemoveFrom(name, _)
             | Self::MoveTo(name, _)
             | Self::WriteAt(name, _, _)
@@ -1370,8 +1372,12 @@ impl Config {
             settings.absent().is_none(),
         );
         if head != (self.target, self.all_projects, self.hosted) {
+            let moved = head.0 != self.target;
             (self.target, self.all_projects, self.hosted) = head;
             self.laid_for = None;
+            if moved {
+                self.foresee_again();
+            }
         }
         for row in &mut self.rows {
             let Source::Engine(key) = row.source else {
@@ -1685,13 +1691,44 @@ impl Config {
     /// Takes from `before`, the same window in another language, what the person did in it and
     /// did not apply. Its lines are made from the same session, in the same order.
     fn keep_from(&mut self, before: Self, (text, look): (&Text, &Look)) {
-        for (row, was) in self.rows.iter_mut().zip(before.rows) {
-            if row.name != was.name || row.source != was.source {
+        // The lines found again by their names: a new schema of the host may have moved the lines
+        // of the engine and their keys; only those that hold something to carry are looked for.
+        // A line is the one at its place when it has the same name, else the first of its name.
+        let same = |row: &Row, was: &Row| {
+            row.name == was.name
+                && match (row.source, was.source) {
+                    (Source::Engine(_), Source::Engine(_)) => true,
+                    (now, then) => now == then,
+                }
+        };
+        let carried =
+            before.rows.into_iter().enumerate().filter(|(_, was)| {
+                was.staged.is_some() || matches!(was.control, Control::Capture(_))
+            });
+        let mut by_name: Option<std::collections::HashMap<String, usize>> = None;
+        for (index, was) in carried {
+            let found = if self.rows.get(index).is_some_and(|row| same(row, &was)) {
+                Some(index)
+            } else {
+                by_name
+                    .get_or_insert_with(|| {
+                        let mut names = std::collections::HashMap::new();
+                        for (index, row) in self.rows.iter().enumerate() {
+                            names.entry(row.name.to_string()).or_insert(index);
+                        }
+                        names
+                    })
+                    .get(&*was.name)
+                    .copied()
+                    .filter(|index| self.rows.get(*index).is_some_and(|row| same(row, &was)))
+            };
+            let Some(row) = found.and_then(|index| self.rows.get_mut(index)) else {
                 continue;
-            }
+            };
             if let Some(value) = was.staged {
                 show_value(&mut row.control, &value);
                 row.staged = Some(value);
+                row.kept.foreseen = was.kept.foreseen;
             }
             if let (Control::Capture(now), Control::Capture(then)) = (&mut row.control, was.control)
             {
@@ -1733,6 +1770,13 @@ impl Config {
     pub(crate) fn text_resized(&mut self, text: &Text, look: &Look) {
         self.forget_measures();
         self.show(text, look);
+    }
+
+    /// The value waiting for Apply on the line named `name`, in words, if one waits.
+    #[cfg(test)]
+    pub(crate) fn staged_words(&self, name: &str) -> Option<String> {
+        let row = self.rows.iter().find(|row| row.name == name)?;
+        value_words(row.staged.as_ref()?, row.whole)
     }
 
     /// The words of the note of the line named `name` and those of its button, if it has one.
@@ -1811,6 +1855,8 @@ impl Config {
             let would_return = session.settings.would_return(key);
             // What comes back is composed once it is read, not at each move over the button.
             if fresh || explains.is_empty() != would_return.is_none() {
+                // What it said moved away (the value changed): read again for the bubble shown.
+                let said = !explains.is_empty();
                 explains.clear();
                 match would_return {
                     Some((position, value)) => crate::labels::fill(
@@ -1818,7 +1864,7 @@ impl Config {
                         Label::TipComesBack.text(language),
                         &[&source_words(position, language), value],
                     ),
-                    None if fresh => {
+                    None if fresh || said => {
                         self.asked = Some(SettingsAsk::Origin(row.name.to_string()));
                     }
                     None => {}
@@ -2360,7 +2406,9 @@ impl Config {
         }
         self.colour_before = None;
         // A dry run asked for a value that waited goes with it.
-        self.asked = None;
+        if matches!(self.asked, Some(SettingsAsk::Foresee(_))) {
+            self.asked = None;
+        }
         for row in &mut self.rows {
             row.staged = None;
             row.kept.foreseen = None;
@@ -2471,6 +2519,9 @@ impl Config {
                     && target != self.target
                 {
                     self.target = target;
+                    // The values waiting go elsewhere now: foreseen again, once the target is
+                    // played, with the next event.
+                    self.foresee_again();
                     return ConfigIntent::Settings(SettingsAsk::Target(target));
                 }
             }
@@ -2980,7 +3031,21 @@ impl Config {
             return;
         }
         row.kept.foreseen = Some(words.clone());
-        self.asked = Some(SettingsAsk::Foresee(row.name.to_string(), words));
+        let value = (row.name.to_string(), words);
+        match &mut self.asked {
+            Some(SettingsAsk::Foresee(values)) => values.push(value),
+            asked => *asked = Some(SettingsAsk::Foresee(vec![value])),
+        }
+    }
+
+    /// The target changed: every value waiting is foreseen again where it goes now.
+    fn foresee_again(&mut self) {
+        for index in 0..self.rows.len() {
+            if let Some(row) = self.rows.get_mut(index) {
+                row.kept.foreseen = None;
+            }
+            self.foresee(index);
+        }
     }
 
     /// The button that puts the default back, at `rect` of the line `index`: what its press asks,
@@ -4748,8 +4813,8 @@ mod tests {
             }
             let _ = config.event(Event::Text(words), setup, &session);
             let intent = config.event(Event::Key(Key::Enter, mods), setup, &session);
-            if let ConfigIntent::Settings(SettingsAsk::Foresee(named, words)) = intent {
-                asked.push((named, words));
+            if let ConfigIntent::Settings(SettingsAsk::Foresee(values)) = intent {
+                asked.extend(values);
             }
         };
         type_in(&mut config, "55");
