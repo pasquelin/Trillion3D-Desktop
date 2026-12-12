@@ -2655,6 +2655,7 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let keys = args.keys.trim();
+        let boost = session(ctx)?.settings.followed().navigation.now().boost_key;
         let action = super::binding_rank(&args.action)
             .and_then(|rank| super::BOUND.get(rank).copied())
             .ok_or_else(|| {
@@ -2693,7 +2694,7 @@ pub mod commands {
                 ));
             }
             // Shift and Option held while it flies would make them another key.
-            if !super::may_hold(action, combination) {
+            if !super::may_hold(action, combination, boost) {
                 return Err(refuse(
                     &codes::BAD_KEYS,
                     t3dd_base::message!(
@@ -3781,7 +3782,10 @@ impl Shortcuts {
     /// ([`Label::ShortcutLeftOut`], or [`Label::ShortcutKeyAlone`] for the flight), for the log to
     /// say. Or what is wrong with the file: a head of another version, an action or a place
     /// unknown, keys no press makes. Nothing is half read.
-    pub(crate) fn read(text: &str) -> Result<(Self, Vec<LeftOut>), String> {
+    pub(crate) fn read(
+        text: &str,
+        boost: crate::settings::BoostKey,
+    ) -> Result<(Self, Vec<LeftOut>), String> {
         let mut lines = text.lines();
         // The version before named an action by its number, which never changed.
         let numbered = match lines.next() {
@@ -3826,7 +3830,7 @@ impl Shortcuts {
                 let why = if crate::sysmenu::kept_by_bar(combination).is_some() {
                     Some(Label::ShortcutLeftOut)
                 } else {
-                    (!may_hold(BOUND[rank], combination)).then_some(Label::ShortcutKeyAlone)
+                    (!may_hold(BOUND[rank], combination, boost)).then_some(Label::ShortcutKeyAlone)
                 };
                 if let Some(why) = why {
                     left_out.push((combination, BOUND[rank], why));
@@ -3880,33 +3884,28 @@ impl Shortcuts {
         self.action_where((logical, physical, modifiers), pressed, played)
     }
 
-    /// The way the key `logical` at `physical`, pressed with `modifiers`, flies the camera, if a
-    /// shortcut of the flight has it: Shift (faster) and Option held or not; never with Command
-    /// or Control, which make another shortcut. A shortcut of the flight holds a key alone
-    /// ([`may_hold`]): the key pressed is read without Shift and Option. A letter typed with Option
-    /// may be another sign than the key's (on a Mac), never the one given: with Option held, a
-    /// letter is heard only when the key read with no key held (`unheld`, where the system tells
-    /// it) is that letter; else only the keys by default, at their
-    /// places.
+    /// The way the key at `physical` (`logical` as it types), pressed with `modifiers`, flies the
+    /// camera, if a shortcut of the flight has it: read by the place of the key on the keyboard
+    /// ([`placed_key`]), whatever the layout, and by the keys held but the key of the boost
+    /// `boost` (the speed); never with Command or Control, which make another shortcut. A
+    /// combination given first, held as pressed; then the keys by default, the boost and Option
+    /// held or not.
     pub(crate) fn way_of(
         &self,
-        (logical, unheld): (&Key, &Key),
-        physical: PhysicalKey,
+        (physical, logical): (PhysicalKey, &Key),
         modifiers: ModifiersState,
+        boost: crate::settings::BoostKey,
     ) -> Option<Way> {
         if modifiers.super_key() || modifiers.control_key() {
             return None;
         }
-        let plain = modifiers - ModifiersState::SHIFT - ModifiersState::ALT;
-        let unheld = pressed(unheld, ModifiersState::empty());
-        let pressed = pressed(logical, plain)
-            .filter(|(key, _)| {
-                !modifiers.alt_key()
-                    || !matches!(key, t3dd_controls::widgets::Key::Letter(_))
-                    || unheld.is_some_and(|(unheld, _)| unheld == *key)
-            })
-            .map(|(key, mods)| (key, mods.with_shift(false)));
+        let held = match boost {
+            crate::settings::BoostKey::Shift => modifiers - ModifiersState::SHIFT,
+            crate::settings::BoostKey::Alt => modifiers - ModifiersState::ALT,
+        };
+        let pressed = placed_key(physical, logical).map(|key| (key, mods_of(held)));
         let flies = |action: Action| action.context() == KeyContext::Flight;
+        let plain = held - ModifiersState::SHIFT - ModifiersState::ALT;
         let action = self.action_where((logical, physical, plain), pressed, flies)?;
         FLY_WAYS
             .iter()
@@ -3962,21 +3961,86 @@ fn pressed(logical: &Key, modifiers: ModifiersState) -> Option<Combination> {
     }
 }
 
-/// Whether a shortcut of `action` may hold `combination`: any, but a shortcut of the flight a key
-/// alone, a letter that has a capital or a key of a name (an arrow, Space). Shift (faster) and
-/// Option stay held while the camera flies, and Shift makes of a sign without a capital another
-/// one no layout tells beforehand (`1` types `!` here, another sign elsewhere): the key given
-/// would no longer be the key pressed, nor tell one way from another. What the page and the log
-/// say of a key refused ([`Label::ShortcutKeyAlone`]) names that rule.
-pub(crate) fn may_hold(action: Action, (key, mods): Combination) -> bool {
-    action.context() != KeyContext::Flight
-        || (mods == t3dd_controls::widgets::Mods::NONE
-            && match key {
-                t3dd_controls::widgets::Key::Letter(letter) => {
-                    t3dd_controls::widgets::capital_letter(letter) != letter
-                }
-                _ => true,
-            })
+/// Whether a shortcut of `action` may hold `combination`: any, but a shortcut of the flight none
+/// held with Command or Control (the flight is never taken with them: a shortcut of a menu) nor
+/// with the key of the boost `boost` (`editor.navigation.boost_key`: it is the speed, not a way).
+/// A way of the flight is read by the place of its key on the keyboard (amendment 16, point 5),
+/// so that Shift or Option held, which change the sign a key types, never change the way: any
+/// other combination is one. What the page and the log say of a key refused
+/// ([`Label::ShortcutKeyAlone`]) names that rule.
+pub(crate) fn may_hold(
+    action: Action,
+    (_, mods): Combination,
+    boost: crate::settings::BoostKey,
+) -> bool {
+    use crate::settings::BoostKey;
+    let boosted = match boost {
+        BoostKey::Shift => mods.shift,
+        BoostKey::Alt => mods.alt,
+    };
+    action.context() != KeyContext::Flight || !(mods.command || mods.control || boosted)
+}
+
+/// Fixed (structure): the sign of each key at a place of the keyboard a way of the flight is read
+/// by, as the reference layout writes it: the letters, the digits, the comma.
+const PLACE_SIGNS: [(KeyCode, char); 37] = [
+    (KeyCode::KeyA, 'a'),
+    (KeyCode::KeyB, 'b'),
+    (KeyCode::KeyC, 'c'),
+    (KeyCode::KeyD, 'd'),
+    (KeyCode::KeyE, 'e'),
+    (KeyCode::KeyF, 'f'),
+    (KeyCode::KeyG, 'g'),
+    (KeyCode::KeyH, 'h'),
+    (KeyCode::KeyI, 'i'),
+    (KeyCode::KeyJ, 'j'),
+    (KeyCode::KeyK, 'k'),
+    (KeyCode::KeyL, 'l'),
+    (KeyCode::KeyM, 'm'),
+    (KeyCode::KeyN, 'n'),
+    (KeyCode::KeyO, 'o'),
+    (KeyCode::KeyP, 'p'),
+    (KeyCode::KeyQ, 'q'),
+    (KeyCode::KeyR, 'r'),
+    (KeyCode::KeyS, 's'),
+    (KeyCode::KeyT, 't'),
+    (KeyCode::KeyU, 'u'),
+    (KeyCode::KeyV, 'v'),
+    (KeyCode::KeyW, 'w'),
+    (KeyCode::KeyX, 'x'),
+    (KeyCode::KeyY, 'y'),
+    (KeyCode::KeyZ, 'z'),
+    (KeyCode::Digit0, '0'),
+    (KeyCode::Digit1, '1'),
+    (KeyCode::Digit2, '2'),
+    (KeyCode::Digit3, '3'),
+    (KeyCode::Digit4, '4'),
+    (KeyCode::Digit5, '5'),
+    (KeyCode::Digit6, '6'),
+    (KeyCode::Digit7, '7'),
+    (KeyCode::Digit8, '8'),
+    (KeyCode::Digit9, '9'),
+    (KeyCode::Comma, ','),
+];
+
+/// The key at the place `physical` of the keyboard, as a way of the flight holds it: the sign of
+/// its place ([`PLACE_SIGNS`]), whatever the layout and the keys held type; else a key of a name
+/// (`logical`: an arrow, Space). Nothing allocated.
+pub(crate) fn placed_key(
+    physical: PhysicalKey,
+    logical: &Key,
+) -> Option<t3dd_controls::widgets::Key> {
+    let placed = match physical {
+        PhysicalKey::Code(code) => PLACE_SIGNS
+            .iter()
+            .find(|(known, _)| *known == code)
+            .map(|(_, sign)| t3dd_controls::widgets::Key::Letter(*sign)),
+        PhysicalKey::Unidentified(_) => None,
+    };
+    placed.or_else(|| match logical {
+        Key::Named(NamedKey::Space) => Some(t3dd_controls::widgets::Key::Space),
+        _ => control_key(logical, t3dd_controls::widgets::Mods::NONE),
+    })
 }
 
 /// Whether a key pressed makes `combination` ([`pressed`]): a shortcut given it can play. Not a
@@ -4941,51 +5005,74 @@ mod tests {
         );
     }
 
-    /// A way of the flight takes a key alone: keys held with it (Option and ↑, Shift and I) or a
-    /// sign Shift makes another (`1`) are refused, the place unchanged, for Option or Shift held
-    /// while it flies would play another way; ↑ given to the flight back flies back, Option held,
-    /// never forward.
+    /// A way of the flight takes any combination but one with Command or Control and one that
+    /// holds the key of the boost (Shift by default: the speed), refused, the place unchanged
+    /// (amendment 16, point 5); Option and ↑ given to the flight back flies back with Option held,
+    /// the key of the boost held or not, and ↑ alone still flies forward; any letter is a way too.
     #[test]
-    fn a_way_of_the_flight_is_given_a_key_alone_and_flies_that_way_alone() {
+    fn a_way_of_the_flight_is_given_any_keys_but_command_control_and_the_boost() {
         use crate::navigation::Way;
+        use crate::settings::BoostKey;
         let (mut host, mut session) = opened();
         let back = FLY_WAYS[1].1;
         let Some(rank) = bound_rank(back) else {
             panic!("a key flies back");
         };
-        for keys in ["⌥↑", "⇧I", "⌥I", "1"] {
-            let json = format!(
+        let given = |keys: &str| {
+            format!(
                 r#"{{"action": "{}", "slot": 0, "keys": "{keys}"}}"#,
                 name_of(rank)
-            );
+            )
+        };
+        for keys in ["⌘↑", "⇧↑", "⇧I"] {
             assert_eq!(
-                code_of((&mut host, &mut session), "editor.shortcut.set", &json),
+                code_of(
+                    (&mut host, &mut session),
+                    "editor.shortcut.set",
+                    &given(keys)
+                ),
                 Some(codes::BAD_KEYS),
                 "{keys}"
             );
         }
         assert_eq!(session.shortcuts.places(back), [Held::Default; SLOTS]);
-        let json = format!(
-            r#"{{"action": "{}", "slot": 0, "keys": "↑"}}"#,
-            name_of(rank)
-        );
         assert_eq!(
-            code_of((&mut host, &mut session), "editor.shortcut.set", &json),
+            code_of(
+                (&mut host, &mut session),
+                "editor.shortcut.set",
+                &given("⌥↑")
+            ),
             None
         );
         let up = Key::Named(NamedKey::ArrowUp);
         let up_place = PhysicalKey::Code(KeyCode::ArrowUp);
+        let shift = BoostKey::Shift;
         for held in [
-            ModifiersState::empty(),
             ModifiersState::ALT,
-            ModifiersState::SHIFT,
+            ModifiersState::ALT | ModifiersState::SHIFT,
         ] {
             assert_eq!(
-                session.shortcuts.way_of((&up, &up), up_place, held),
+                session.shortcuts.way_of((up_place, &up), held, shift),
                 Some(Way::Back),
                 "{held:?}"
             );
         }
+        assert_eq!(
+            session
+                .shortcuts
+                .way_of((up_place, &up), ModifiersState::empty(), shift),
+            Some(Way::Forward),
+            "↑ alone, its default"
+        );
+        assert_eq!(
+            code_of(
+                (&mut host, &mut session),
+                "editor.shortcut.set",
+                &given("j")
+            ),
+            None,
+            "a letter"
+        );
     }
 
     /// Keys given with their default are refused, the place unchanged: the client would believe
@@ -7634,7 +7721,7 @@ mod capture_tests {
         ));
         assert!(shortcuts.set(Action::TogglePause, 0, Held::Given(None)));
         let words = shortcuts.written();
-        let (read, _) = match Shortcuts::read(&words) {
+        let (read, _) = match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
             Ok(read) => read,
             Err(why) => panic!("{why}: {words}"),
         };
@@ -7655,7 +7742,10 @@ mod capture_tests {
             ),
             format!("{words}nothing\n"),
         ] {
-            assert!(Shortcuts::read(&wrong).is_err(), "{wrong}");
+            assert!(
+                Shortcuts::read(&wrong, crate::settings::BoostKey::Shift).is_err(),
+                "{wrong}"
+            );
         }
     }
 
@@ -7670,7 +7760,7 @@ mod capture_tests {
         // Written by the version before, which named an action by its number.
         let head = super::SHORTCUTS_HEAD_NUMBERED;
         let words = format!("{head}\nplace {pause} 0 R\nplace {undo} 1 G\n");
-        let (read, left_out) = match Shortcuts::read(&words) {
+        let (read, left_out) = match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
             Ok(read) => read,
             Err(why) => panic!("{why}: {words}"),
         };
@@ -7716,7 +7806,7 @@ mod capture_tests {
             "taken from it"
         );
         let words = shortcuts.written();
-        let (read, left_out) = match Shortcuts::read(&words) {
+        let (read, left_out) = match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
             Ok(read) => read,
             Err(why) => panic!("{why}: {words}"),
         };
@@ -7726,57 +7816,72 @@ mod capture_tests {
         }
     }
 
-    /// A file that gives a way of the flight keys held with a key (Option and ↑) leaves them out,
-    /// the place keeping its keys by default, and says so: the flight takes a key alone.
+    /// A file that gives a way of the flight keys held with the key of the boost (Shift and ↑)
+    /// leaves them out, the place keeping its keys by default, and says so; Option and ↑ it
+    /// takes.
     #[test]
-    fn a_file_giving_the_flight_keys_held_with_a_key_leaves_them_out() {
-        let back = super::FLY_WAYS[1].1;
-        let Some(rank) = bound_rank(back) else {
-            panic!("a key flies back");
+    fn a_file_giving_the_flight_keys_held_with_the_boost_leaves_them_out() {
+        let (back, left) = (super::FLY_WAYS[1].1, super::FLY_WAYS[2].1);
+        let (Some(rank), Some(left_rank)) = (bound_rank(back), bound_rank(left)) else {
+            panic!("keys fly back and left");
         };
+        let name = |rank| super::binding_name(rank).unwrap_or_default();
         let words = format!(
-            "{}\nplace {} 0 ⌥↑\n",
+            "{}\nplace {} 0 ⇧↑\nplace {} 0 ⌥↑\n",
             super::SHORTCUTS_HEAD,
-            super::binding_name(rank).unwrap_or_default()
+            name(rank),
+            name(left_rank)
         );
-        let (read, left_out) = match Shortcuts::read(&words) {
+        let (read, left_out) = match Shortcuts::read(&words, crate::settings::BoostKey::Shift) {
             Ok(read) => read,
             Err(why) => panic!("{why}: {words}"),
         };
-        let option_up = (Key::Up, Mods::NONE.with_alt(true));
-        assert_eq!(left_out, [(option_up, back, Label::ShortcutKeyAlone)]);
+        let shift_up = (Key::Up, Mods::NONE.with_shift(true));
+        assert_eq!(left_out, [(shift_up, back, Label::ShortcutKeyAlone)]);
         assert_eq!(read.places(back), [Held::Default; SLOTS]);
+        let option_up = (Key::Up, Mods::NONE.with_alt(true));
+        assert_eq!(read.places(left)[0], Held::Given(Some(option_up)));
     }
 
-    /// A letter given to a way of the flight is not heard with Option held where it types another
-    /// sign with it (a Mac): never another way; the keys by default fly at their places. Where
-    /// Alt types the letter itself (Windows, Linux), it is heard; where the system does not say
-    /// the key under Alt, it is not.
+    /// A way of the flight is read by the place of its key on the keyboard, whatever the layout
+    /// types there (amendment 16, point 5): on a layout where the key at the place of Z types W,
+    /// that key flies the way given Z, and the key at the place of W flies forward by default;
+    /// with Option the key of the boost, a way given a key alone flies with Option held.
     #[test]
-    fn a_letter_given_to_the_flight_is_heard_with_option_held_only_where_it_types_that_letter() {
+    fn a_way_of_the_flight_is_read_by_the_place_of_its_key() {
         use crate::navigation::Way;
+        use crate::settings::BoostKey;
         let mut shortcuts = Shortcuts::new();
-        let (back, left) = (super::FLY_WAYS[1].1, super::FLY_WAYS[2].1);
-        let letter = |sign| (Key::Letter(sign), Mods::NONE);
-        assert!(shortcuts.set(back, 0, Held::Given(Some(letter('å')))));
-        assert!(shortcuts.set(left, 0, Held::Given(Some(letter('a')))));
-        // Option and A type å on a Mac.
-        let option_a = Logical::Character("å".into());
-        let a = Logical::Character("a".into());
-        let a_place = PhysicalKey::Code(KeyCode::KeyA);
-        let alt = ModifiersState::ALT;
-        assert_eq!(shortcuts.way_of((&option_a, &a), a_place, alt), None);
+        let back = super::FLY_WAYS[1].1;
+        let z = (Key::Letter('z'), Mods::NONE);
+        assert!(shortcuts.set(back, 0, Held::Given(Some(z))));
         let none = ModifiersState::empty();
-        assert_eq!(shortcuts.way_of((&a, &a), a_place, none), Some(Way::Left));
-        let w = Logical::Character("∑".into());
-        let w_plain = Logical::Character("w".into());
+        let typed_w = Logical::Character("w".into());
+        let typed_z = Logical::Character("z".into());
+        let z_place = PhysicalKey::Code(KeyCode::KeyZ);
         let w_place = PhysicalKey::Code(KeyCode::KeyW);
+        let shift = BoostKey::Shift;
         assert_eq!(
-            shortcuts.way_of((&w, &w_plain), w_place, alt),
+            shortcuts.way_of((z_place, &typed_w), none, shift),
+            Some(Way::Back)
+        );
+        assert_eq!(
+            shortcuts.way_of((w_place, &typed_z), none, shift),
             Some(Way::Forward)
         );
-        // Alt and A type a on Windows and Linux: the letter given flies.
-        assert_eq!(shortcuts.way_of((&a, &a), a_place, alt), Some(Way::Left));
+        let typed_omega = Logical::Character("Ω".into());
+        let alt = ModifiersState::ALT;
+        assert_eq!(
+            shortcuts.way_of((z_place, &typed_omega), alt, shift),
+            None,
+            "⌥Z: another"
+        );
+        assert_eq!(
+            shortcuts.way_of((z_place, &typed_omega), alt, BoostKey::Alt),
+            Some(Way::Back),
+            "Option the boost"
+        );
+        assert_eq!(super::placed_key(z_place, &typed_w), Some(Key::Letter('z')));
     }
 
     /// The keys of the flight are shortcuts of their own, on the page with the others: W or ↑
@@ -7786,6 +7891,7 @@ mod capture_tests {
     #[test]
     fn the_keys_of_the_flight_are_shortcuts_heard_without_command_nor_control() {
         use crate::navigation::Way;
+        use crate::settings::BoostKey;
         let mut shortcuts = Shortcuts::new();
         let w_key = Logical::Character("w".into());
         let up_key = Logical::Named(NamedKey::ArrowUp);
@@ -7802,12 +7908,26 @@ mod capture_tests {
             ]
         );
         for held in [none, ModifiersState::SHIFT, ModifiersState::ALT] {
-            assert_eq!(shortcuts.way_of(w.0, w.1, held), Some(Way::Forward));
-            assert_eq!(shortcuts.way_of(up.0, up.1, held), Some(Way::Forward));
+            assert_eq!(
+                shortcuts.way_of((w.1, w.0.0), held, BoostKey::Shift),
+                Some(Way::Forward)
+            );
+            assert_eq!(
+                shortcuts.way_of((up.1, up.0.0), held, BoostKey::Shift),
+                Some(Way::Forward)
+            );
         }
         for held in [ModifiersState::SUPER, ModifiersState::CONTROL] {
-            assert_eq!(shortcuts.way_of(w.0, w.1, held), None, "{held:?}");
-            assert_eq!(shortcuts.way_of(up.0, up.1, held), None, "{held:?}");
+            assert_eq!(
+                shortcuts.way_of((w.1, w.0.0), held, BoostKey::Shift),
+                None,
+                "{held:?}"
+            );
+            assert_eq!(
+                shortcuts.way_of((up.1, up.0.0), held, BoostKey::Shift),
+                None,
+                "{held:?}"
+            );
         }
         assert_eq!(shortcuts.action_of(&w_key, w.1, none), None, "no command");
         // I given to the flight forward: I flies, Shift held too; W no more.
@@ -7816,13 +7936,12 @@ mod capture_tests {
         };
         assert!(shortcuts.set(forward, 0, Held::Given(Some(i))));
         let capital = Logical::Character("I".into());
-        let small = Logical::Character("i".into());
         let i_place = PhysicalKey::Code(KeyCode::KeyI);
         assert_eq!(
-            shortcuts.way_of((&capital, &small), i_place, ModifiersState::SHIFT),
+            shortcuts.way_of((i_place, &capital), ModifiersState::SHIFT, BoostKey::Shift),
             Some(Way::Forward)
         );
-        assert_eq!(shortcuts.way_of(w.0, w.1, none), None);
+        assert_eq!(shortcuts.way_of((w.1, w.0.0), none, BoostKey::Shift), None);
         // S given to the tool that moves: the flight keeps it.
         let Some(s) = t3dd_controls::widgets::single_key("s") else {
             panic!("s is one key");
@@ -7833,7 +7952,7 @@ mod capture_tests {
             PhysicalKey::Code(KeyCode::KeyS),
         );
         assert_eq!(
-            shortcuts.way_of((&s_key.0, &s_key.0), s_key.1, none),
+            shortcuts.way_of((s_key.1, &s_key.0), none, BoostKey::Shift),
             Some(Way::Back)
         );
         assert_eq!(

@@ -7649,7 +7649,13 @@ impl App {
         // The shortcuts the person gave, beside it.
         if let Some(path) = self.preferences_file(command::SHORTCUTS_FILE) {
             let log = (&mut log, language);
-            restore_shortcuts(&path, &mut session.shortcuts, log, &mut self.events);
+            let boost = session.settings.followed().navigation.now().boost_key;
+            restore_shortcuts(
+                (&path, boost),
+                &mut session.shortcuts,
+                log,
+                &mut self.events,
+            );
         }
         let inputs = Inputs::new();
         let system_menu = SystemMenu::install(sysmenu::MenuState {
@@ -8236,28 +8242,20 @@ impl App {
         Ok(())
     }
 
-    /// The key of `event` pressed, given to `to` ([`Self::key`]), with the key it is read with no
-    /// key held (the letter under Option, not the sign it may type with it), as macOS tells it.
+    /// The key of `event` pressed, given to `to` ([`Self::key`]).
     fn key_event(&mut self, event: &KeyEvent, to: KeysTo) {
-        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement as _;
-        let unheld = event.key_without_modifiers();
         self.key(
-            (&event.logical_key, &unheld),
+            &event.logical_key,
             event.physical_key,
             event.text.as_deref(),
             to,
         );
     }
 
-    /// A key pressed (`logical`, and `unheld`, the key read with no key held if known): the
-    /// command that has it plays (see the keys of `command.rs`); Escape closes an open menu first.
-    fn key(
-        &mut self,
-        (logical, unheld): (&Key, &Key),
-        physical: PhysicalKey,
-        typed: Option<&str>,
-        to: KeysTo,
-    ) {
+    /// A key pressed (`logical`, at `physical` on the keyboard): the command that has it plays
+    /// (see the keys of `command.rs`); a way of the flight is read by its place; Escape closes an
+    /// open menu first.
+    fn key(&mut self, logical: &Key, physical: PhysicalKey, typed: Option<&str>, to: KeysTo) {
         let Some(running) = self.running.as_mut() else {
             return;
         };
@@ -8267,11 +8265,17 @@ impl App {
             // back, it does not scale (`navigation.rs`); with Command or Control, a shortcut.
             if let PhysicalKey::Code(code) = physical
                 && running.flight.held()
-                && let Some(way) =
+                && let Some(way) = running.session.shortcuts.way_of(
+                    (physical, logical),
+                    running.modifiers,
                     running
                         .session
-                        .shortcuts
-                        .way_of((logical, unheld), physical, running.modifiers)
+                        .settings
+                        .followed()
+                        .navigation
+                        .now()
+                        .boost_key,
+                )
                 && running.flight.key_down(way, code, Instant::now())
             {
                 running.woken = true;
@@ -8280,7 +8284,13 @@ impl App {
         }
         if to == KeysTo::Settings && running.config.is_some() {
             let mods = mods_of(running.modifiers);
-            match control_key(logical, mods) {
+            // A way of the flight captured takes the place of the key, whatever it types.
+            let placed = running
+                .config
+                .as_ref()
+                .filter(|config| config.capture_takes_places())
+                .and_then(|_| command::placed_key(physical, logical));
+            match placed.or_else(|| control_key(logical, mods)) {
                 Some(key) => {
                     running.give_settings(widgets::Event::Key(key, mods));
                 }
@@ -9791,10 +9801,7 @@ impl App {
                 self.point_at(Target::Away)?;
                 self.view_button(ViewButton::Right, ElementState::Pressed);
                 self.key(
-                    (
-                        &Key::Unidentified(NativeKey::Unidentified),
-                        &Key::Unidentified(NativeKey::Unidentified),
-                    ),
+                    &Key::Unidentified(NativeKey::Unidentified),
                     PhysicalKey::Code(code),
                     None,
                     KeysTo::Main,
@@ -9936,10 +9943,7 @@ impl App {
                 let mods = widgets::Mods::default();
                 running.give_focused(widgets::Event::Key(widgets::Key::Down, mods));
                 self.key(
-                    (
-                        &Key::Named(winit::keyboard::NamedKey::Enter),
-                        &Key::Named(winit::keyboard::NamedKey::Enter),
-                    ),
+                    &Key::Named(winit::keyboard::NamedKey::Enter),
                     PhysicalKey::Code(winit::keyboard::KeyCode::Enter),
                     None,
                     KeysTo::Main,
@@ -10283,7 +10287,7 @@ impl App {
                     Some(running) if running.settings_pane.is_some() => KeysTo::Settings,
                     _ => KeysTo::Main,
                 };
-                self.key((&logical, &logical), PhysicalKey::Code(code), None, to);
+                self.key(&logical, PhysicalKey::Code(code), None, to);
                 if let Some(running) = self.running.as_mut() {
                     running.modifiers = ModifiersState::empty();
                 }
@@ -10505,7 +10509,7 @@ impl App {
             running.give_focused(widgets::Event::Text(letter.encode_utf8(&mut sign)));
         }
         self.key(
-            (&Key::Named(leave.0), &Key::Named(leave.0)),
+            &Key::Named(leave.0),
             PhysicalKey::Code(leave.1),
             None,
             KeysTo::Main,
@@ -12575,7 +12579,7 @@ fn restore_layout(
 /// Reads the shortcuts kept at `path` into `shortcuts`. No file, or one that cannot be read, of
 /// another version or wrong: the keys by default ([`read_kept`]).
 fn restore_shortcuts(
-    path: &std::path::Path,
+    (path, boost): (&std::path::Path, crate::settings::BoostKey),
     shortcuts: &mut command::Shortcuts,
     log: (&mut Log, Language),
     events: &mut EventsLog,
@@ -12584,7 +12588,7 @@ fn restore_shortcuts(
     let (log, language) = log;
     let Some((kept, left_out)) = read_kept(
         path,
-        command::Shortcuts::read,
+        |text| command::Shortcuts::read(text, boost),
         named,
         (&mut *log, language),
         events,
@@ -13005,7 +13009,13 @@ mod tests {
         let mut log = Log::new(command::LOG_ROOM);
         let mut shortcuts = command::Shortcuts::new();
         let french = Language::French;
-        restore_shortcuts(&path, &mut shortcuts, (&mut log, french), &mut events);
+        let boost = crate::settings::BoostKey::Shift;
+        restore_shortcuts(
+            (&path, boost),
+            &mut shortcuts,
+            (&mut log, french),
+            &mut events,
+        );
         assert_eq!(shortcuts.combinations(Action::Undo)[0], Some(undo_u));
         let quiet = log.version;
         // Unreadable: the keys by default, and a line of the log.
@@ -13013,7 +13023,12 @@ mod tests {
         let written = std::fs::write(&path, later);
         assert!(written.is_ok(), "{written:?}");
         let mut shortcuts = command::Shortcuts::new();
-        restore_shortcuts(&path, &mut shortcuts, (&mut log, french), &mut events);
+        restore_shortcuts(
+            (&path, crate::settings::BoostKey::Shift),
+            &mut shortcuts,
+            (&mut log, french),
+            &mut events,
+        );
         assert_eq!(
             shortcuts.combinations(Action::Undo),
             command::defaults(Action::Undo)
@@ -13027,7 +13042,12 @@ mod tests {
         assert_eq!(kept.ok().as_deref(), Some(later), "kept aside");
         // No file: the defaults, said nowhere.
         let _ = std::fs::remove_dir_all(&folder);
-        restore_shortcuts(&path, &mut shortcuts, (&mut log, french), &mut events);
+        restore_shortcuts(
+            (&path, crate::settings::BoostKey::Shift),
+            &mut shortcuts,
+            (&mut log, french),
+            &mut events,
+        );
         assert_eq!(log.version, quiet + 1);
     }
 

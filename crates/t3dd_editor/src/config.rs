@@ -466,6 +466,9 @@ pub(crate) struct Config {
     /// capture starts or ends ([`Config::capture_event`]), read for nothing at each pass of the
     /// loop ([`Config::capture_waits`]).
     waiting_row: Option<usize>,
+    /// The key of the boost of a flight (`editor.navigation.boost_key`): a way of the flight is
+    /// never given it ([`command::may_hold`]).
+    boost: crate::settings::BoostKey,
     /// The swatch of a colour was clicked since the host last looked: its picker opens, or its
     /// window comes to the front.
     colour_clicked: bool,
@@ -604,6 +607,7 @@ impl Config {
             }
         }
         let mut config = Self {
+            boost: session.settings.followed().navigation.now().boost_key,
             room: bounds,
             language,
             search: TextField::new(FieldKind::WindowSearch, "", SEARCH_BYTES),
@@ -1099,6 +1103,7 @@ impl Config {
     /// Reads the value of every line from `session`, but those changed and waiting, and the one
     /// being edited, which is read once its edit ends ([`Config::read_skipped`]).
     pub(crate) fn sync(&mut self, session: &Session) {
+        self.boost = session.settings.followed().navigation.now().boost_key;
         let shortcuts_moved = self.synced.2 != session.shortcuts.version();
         self.synced = Self::versions(session);
         self.skipped = None;
@@ -1619,6 +1624,17 @@ impl Config {
         self.waiting_row.is_some()
     }
 
+    /// Whether the capture that waits is a way of the flight's: it takes the place of the key
+    /// pressed on the keyboard, not the sign it types (amendment 16, point 5).
+    pub(crate) fn capture_takes_places(&self) -> bool {
+        self.waiting_row
+            .and_then(|index| self.rows.get(index))
+            .is_some_and(|row| {
+                matches!(&row.control, Control::Capture(shortcut)
+                    if shortcut.context == KeyContext::Flight)
+            })
+    }
+
     /// Its window lost the keys to another window or application: a capture that waits ends, its
     /// place as it was (`docs/specs/editeur.md`, 18.4); a field edited keeps its edit, given back
     /// with the focus (18.15). Whether one waited: the window shows it ended.
@@ -1789,7 +1805,10 @@ impl Config {
             };
             let holder = crate::sysmenu::kept_by_bar(combination)
                 .map(Holder::Menu)
-                .or_else(|| (!command::may_hold(action, combination)).then_some(Holder::KeyAlone))
+                .or_else(|| {
+                    (!command::may_hold(action, combination, self.boost))
+                        .then_some(Holder::KeyAlone)
+                })
                 .or(line.map(Holder::Line))?;
             Some((slot, holder, combination))
         });
@@ -4819,11 +4838,11 @@ mod tests {
         assert_eq!(config.capture_seen(Action::Undo), before);
     }
 
-    /// A way of the flight takes a key alone: Option and ↑ captured for it is not taken, its
-    /// warning says so with no button to replace it, and nothing is told to the session; I alone
-    /// is taken.
+    /// A way of the flight never takes the key of the boost (Shift by default): Shift and ↑
+    /// captured for it is not taken, its warning says so with no button to replace it, and nothing
+    /// is told to the session; Option and I is taken (amendment 16, point 5).
     #[test]
-    fn a_way_of_the_flight_captures_a_key_alone_and_warns_of_keys_held_with_it() {
+    fn a_way_of_the_flight_captures_no_key_held_with_the_boost_and_warns_of_it() {
         let (_host, session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
@@ -4837,8 +4856,12 @@ mod tests {
         };
         let before = config.capture_seen(way);
         assert!(config.press_shortcut((way, 0), setup, &session));
-        let option_up = Event::Key(Key::Up, Mods::NONE.with_alt(true));
-        let told = config.event(option_up, setup, &session);
+        assert!(
+            config.capture_takes_places(),
+            "it takes the place of the key"
+        );
+        let shift_up = Event::Key(Key::Up, Mods::NONE.with_shift(true));
+        let told = config.event(shift_up, setup, &session);
         assert_eq!(told, ConfigIntent::None, "nothing told to the session");
         let words = config
             .conflict
@@ -4852,8 +4875,9 @@ mod tests {
         let _ = config.event(Event::Key(Key::Escape, Mods::default()), setup, &session);
         assert_eq!(config.capture_seen(way), before);
         assert!(config.press_shortcut((way, 0), setup, &session));
-        let _ = config.event(Event::Key(Key::Letter('i'), Mods::NONE), setup, &session);
-        assert!(config.conflict.is_none(), "I alone is taken");
+        let option_i = Event::Key(Key::Letter('i'), Mods::NONE.with_alt(true));
+        let _ = config.event(option_i, setup, &session);
+        assert!(config.conflict.is_none(), "Option and I is taken");
         assert_ne!(config.capture_seen(way), before);
     }
 
