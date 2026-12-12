@@ -2277,15 +2277,24 @@ impl EngineSettings {
     /// The values that wait for a reload, as `pending` says them: each line takes its common
     /// value's row, or none when nothing of it waits any more.
     fn take_pending(&mut self, pending: &PendingResult) {
+        let common = || pending.rows.iter().filter(|row| row.target.is_empty());
         let mut moved = false;
-        for line in &mut self.lines {
-            let row = pending
-                .rows
-                .iter()
-                .find(|row| row.target.is_empty() && *row.name == *line.name);
-            // A line that knew of no value waiting, and none waits: nothing to compare.
-            if row.is_some() || line.live.waiting.is_some() {
-                moved |= line.live.take_pending(row, &line.declared);
+        // The lines that wait, found by their names.
+        for row in common() {
+            if let Some(key) = self.key(&row.name)
+                && let Some(line) = self.lines.get_mut(key.index())
+            {
+                moved |= line.live.take_pending(Some(row), &line.declared);
+            }
+        }
+        // A line that waited and is no longer listed waits no more.
+        for line in self
+            .lines
+            .iter_mut()
+            .filter(|line| line.live.waiting.is_some())
+        {
+            if !common().any(|row| *row.name == *line.name) {
+                moved |= line.live.take_pending(None, &line.declared);
             }
         }
         if moved {
