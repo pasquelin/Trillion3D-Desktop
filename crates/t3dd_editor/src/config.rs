@@ -1708,6 +1708,8 @@ impl Config {
             before.rows.into_iter().enumerate().filter(|(_, was)| {
                 was.staged.is_some() || matches!(was.control, Control::Capture(_))
             });
+        // The names whose value waiting was carried: their dry runs go on.
+        let mut values_carried: Vec<String> = Vec::new();
         for (index, was) in carried {
             // Looked for past its place only after a new schema, for the few lines that carry.
             let found = self
@@ -1723,6 +1725,7 @@ impl Config {
                 show_value(&mut row.control, &value);
                 row.staged = Some(value);
                 row.kept.foreseen = was.kept.foreseen;
+                values_carried.push(row.name.to_string());
             }
             if let (Control::Capture(now), Control::Capture(then)) = (&mut row.control, was.control)
             {
@@ -1744,7 +1747,7 @@ impl Config {
         let carried: Vec<(String, String)> = before
             .dry_runs
             .into_iter()
-            .filter(|(name, _)| still(name, &self.rows))
+            .filter(|(name, _)| values_carried.contains(name))
             .collect();
         self.dry_runs.extend(carried);
         self.origin_asked = before.origin_asked.filter(|name| still(name, &self.rows));
@@ -3016,27 +3019,43 @@ impl Config {
     /// whether a stronger level would mask it is asked of the host before it is written (§3.4),
     /// again each time the words change.
     fn foresee(&mut self, index: usize) {
+        // One dry run waiting a line: the newer words replace the older.
+        if let Some(row) = self.rows.get(index) {
+            self.dry_runs
+                .retain(|(waiting, _)| waiting.as_str() != &*row.name);
+        }
+        if let Some(asked) = self.foreseen_words(index) {
+            self.dry_runs.push(asked);
+        }
+    }
+
+    /// The line `index` holds a value waiting for Apply whose words a dry run was not asked for:
+    /// its name and those words, now asked; none otherwise.
+    fn foreseen_words(&mut self, index: usize) -> Option<(String, String)> {
+        let row = self.rows.get_mut(index)?;
+        if !matches!(row.source, Source::Engine(_)) {
+            return None;
+        }
+        let words = row
+            .staged
+            .as_ref()
+            .and_then(|staged| value_words(staged, row.whole))?;
+        if row.kept.foreseen.as_deref() == Some(words.as_str()) {
+            return None;
+        }
+        row.kept.foreseen = Some(words.clone());
+        Some((row.name.to_string(), words))
+    }
+
+    /// The value waiting on the line `index` is given up: the dry run waiting for it goes, and
+    /// what was foreseen of it.
+    fn forget_dry_run(&mut self, index: usize) {
         let Some(row) = self.rows.get_mut(index) else {
             return;
         };
-        if !matches!(row.source, Source::Engine(_)) {
-            return;
-        }
-        let Some(words) = row
-            .staged
-            .as_ref()
-            .and_then(|staged| value_words(staged, row.whole))
-        else {
-            return;
-        };
-        if row.kept.foreseen.as_deref() == Some(words.as_str()) {
-            return;
-        }
-        row.kept.foreseen = Some(words.clone());
-        // One dry run waiting a line: the newer words replace the older.
-        let name = row.name.to_string();
-        self.dry_runs.retain(|(waiting, _)| *waiting != name);
-        self.dry_runs.push((name, words));
+        row.kept.foreseen = None;
+        self.dry_runs
+            .retain(|(waiting, _)| waiting.as_str() != &*row.name);
     }
 
     /// The next question to the host the window keeps for an event: the dry runs waiting, all in
@@ -3055,8 +3074,11 @@ impl Config {
         for row in &mut self.rows {
             row.kept.foreseen = None;
         }
+        // The list is empty: each line asked once, no walk of it a line.
         for index in 0..self.rows.len() {
-            self.foresee(index);
+            if let Some(asked) = self.foreseen_words(index) {
+                self.dry_runs.push(asked);
+            }
         }
     }
 
@@ -3079,10 +3101,8 @@ impl Config {
             return Some(ConfigIntent::None);
         }
         row.staged = None;
-        row.kept.foreseen = None;
         // The dry run waiting for its value goes with it.
-        let name = row.name.to_string();
-        self.dry_runs.retain(|(waiting, _)| *waiting != name);
+        self.forget_dry_run(index);
         let row = self.rows.get_mut(index)?;
         // A line of the engine with only a value waiting: forgotten, with what a dry run foresaw
         // of it, the line shows the host's value again; no level gives it anything to take back.
@@ -3232,7 +3252,12 @@ impl Config {
         // A value given here, by the pointer, the keys or an open list: foreseen; nothing asked
         // of the host, nor written, at an event that gave none (a move, a key while typing).
         if given {
-            self.foresee(index);
+            if self.rows.get(index).is_some_and(|row| row.staged.is_none()) {
+                // A typing given up, its value waiting gone: the dry run asked for it goes too.
+                self.forget_dry_run(index);
+            } else {
+                self.foresee(index);
+            }
         }
     }
 
@@ -3530,6 +3555,8 @@ impl Config {
         }
         if row.staged.is_none() {
             read_row(row, session);
+            // Nothing waits on the line any more: no dry run for it.
+            self.forget_dry_run(index);
         }
     }
 

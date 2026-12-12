@@ -251,6 +251,9 @@ struct Line {
     /// kept, is another writer's.
     trial_version: Option<u64>,
     sent_at: u64,
+    /// Another call changed the line in the pass of the window's write of the trial (one number
+    /// a pass): another writer's, said at the keeping.
+    other_wrote: bool,
     /// The generation of its dry runs, moved by a new gesture and by what forgets the value that
     /// waited: the answer of a dry run of a generation gone is left.
     foresee_generation: u32,
@@ -282,6 +285,7 @@ impl Line {
         self.answered_by = old.answered_by;
         self.trial_version = old.trial_version;
         self.sent_at = old.sent_at;
+        self.other_wrote = old.other_wrote;
         self.kept = old.kept;
         self.foreseen = old.foreseen;
         self.foresee_next = old.foresee_next;
@@ -1039,6 +1043,7 @@ impl EngineSettings {
             line.gesture.restart();
             line.kept = None;
             line.trial_version = None;
+            line.other_wrote = false;
         });
     }
 
@@ -1254,10 +1259,11 @@ impl EngineSettings {
         if envelope.error.is_some() {
             let (_, keys) = self.saving.remove(at);
             for key in keys {
-                // Applied again meanwhile: its new gesture goes on, the refusal is not its.
+                // Applied again meanwhile, or a step of it waiting: its gesture goes on, the refusal
+                // is not its.
                 if self
                     .line(key)
-                    .is_some_and(|line| line.gesture.keeping().is_some())
+                    .is_some_and(|line| line.gesture.keeping().is_some() || line.gesture.waits())
                 {
                     self.next_step(key, false);
                     continue;
@@ -1279,14 +1285,15 @@ impl EngineSettings {
             let Some(line) = self.lines.get(key.index()) else {
                 continue;
             };
-            // Applied again meanwhile: its new value is kept by the next save.
-            if line.gesture.keeping().is_some() {
+            // Applied again meanwhile, or a step of it waiting: kept by the next save.
+            if line.gesture.keeping().is_some() || line.gesture.waits() {
                 self.next_step(key, false);
                 continue;
             }
-            let other_wrote = line
-                .trial_version
-                .is_some_and(|trial| newer(trial, line.version));
+            let other_wrote = line.other_wrote
+                || line
+                    .trial_version
+                    .is_some_and(|trial| newer(trial, line.version));
             let Some(value) = line.kept.clone().filter(|_| other_wrote) else {
                 kept.push(key);
                 continue;
@@ -1322,11 +1329,15 @@ impl EngineSettings {
         let (_, keys) = self.saving.remove(at);
         let mut reread = Vec::new();
         for key in keys {
-            // Applied again meanwhile: its new gesture goes on, this save is not its.
+            // Applied again meanwhile: its new gesture goes on, this save is not its; what the save
+            // read back of it is taken all the same.
             if self
                 .line(key)
                 .is_some_and(|line| line.gesture.keeping().is_some())
             {
+                if self.written(key, envelope, false) {
+                    reread.push(key);
+                }
                 self.next_step(key, false);
                 continue;
             }
@@ -1599,12 +1610,7 @@ impl EngineSettings {
             Step::Write(level, value) => (level.set_command(), write_args(line, value)),
             Step::Clear(level) => (level.clear_command(), names()),
         };
-        // A write of the trial: the version the line holds as it goes, which its answer, without
-        // a version of its own, stands for.
         let trial = matches!(step, Step::Write(Level::Trial, _));
-        if trial && let Some(line) = self.lines.get_mut(key.index()) {
-            line.sent_at = line.version;
-        }
         self.call(command, args, Asked::Write(key, trial));
     }
 
@@ -1631,6 +1637,13 @@ impl EngineSettings {
     /// turn), else when it comes.
     fn flush(&mut self, link: &mut EngineHostLink) {
         while let Some((name, args, asked, dry)) = self.outbox.pop_front() {
+            // A write of the trial: the version the line holds as it goes, which its answer,
+            // without a version of its own, stands for.
+            if let Asked::Write(key, true) = asked
+                && let Some(line) = self.lines.get_mut(key.index())
+            {
+                line.sent_at = line.version;
+            }
             let ticket = if dry {
                 link.call_dry(name, &args)
             } else {
@@ -1665,6 +1678,9 @@ impl EngineSettings {
         link.lower();
         self.take_schema(link);
         self.flush(link);
+        // The readings of the session before a save, taken after the events read with them: a
+        // change of another writer they hold is seen before the keeping is judged.
+        let mut rechecks = Vec::new();
         while let Some(envelope) = link.next_answer() {
             let at = self
                 .asked
@@ -1675,11 +1691,18 @@ impl EngineSettings {
                 && envelope.status != Status::Pending
             {
                 let (_, asked) = self.asked.swap_remove(at);
-                self.answer(asked, &envelope);
+                if matches!(asked, Asked::Recheck(_)) {
+                    rechecks.push((asked, envelope));
+                } else {
+                    self.answer(asked, &envelope);
+                }
             }
         }
         self.take_follows();
         self.read_events(link);
+        for (asked, envelope) in rechecks {
+            self.answer(asked, &envelope);
+        }
         self.flush(link);
         // The end of the host, whatever drops its link, waited for as long as its close.
         link.bound_stop(self.stop_bound_now());
@@ -1747,6 +1770,10 @@ impl EngineSettings {
         // A change of the version the line holds, from another call than the one that gave it:
         // the pass made both (one number a pass), its value is read again.
         if event.version == line.version && event.invocation != line.answered_by {
+            // The pass of the window's write of the trial: another writer's change in it.
+            if line.trial_version == Some(event.version) {
+                line.other_wrote = true;
+            }
             if !self.reread.contains(&key) {
                 self.reread.push(key);
             }
@@ -1782,7 +1809,7 @@ impl EngineSettings {
                     self.version += 1;
                 }
                 // The target chosen in the window gives way to a newer one of the host, once read.
-                self.target_from_host(key);
+                self.target_from_host(key, false);
             }
             None => {
                 if !self.reread.contains(&key) {
@@ -1811,8 +1838,13 @@ impl EngineSettings {
 
     /// The line `key` took a value of the host's, or the host refused a write of it: for the line
     /// of the target, the host's value holds over the one the window chose.
-    fn target_from_host(&mut self, key: SettingKey) {
+    fn target_from_host(&mut self, key: SettingKey, answered: bool) {
         if Some(key) != self.target_key {
+            return;
+        }
+        // A reading or an event while a choice of the window is in flight: the choice holds; only
+        // the answer of its own call gives it back.
+        if !answered && self.line(key).is_some_and(|line| line.gesture.busy()) {
             return;
         }
         // A newer choice of the window waits behind the call answered: it stays, unless the host
@@ -1872,7 +1904,7 @@ impl EngineSettings {
             for state in read.states.iter().filter(|state| state.target.is_empty()) {
                 if let Some(key) = self.key(&state.name) {
                     self.take_state(key, state);
-                    self.target_from_host(key);
+                    self.target_from_host(key, false);
                 }
             }
         }
@@ -1886,7 +1918,7 @@ impl EngineSettings {
         let mut note = None;
         if let Some(error) = &envelope.error {
             // A refusal of the window's own choice of target: the host's holds.
-            self.target_from_host(key);
+            self.target_from_host(key, true);
             let name = self.line_name(key.0).into();
             let why: Box<str> = error.to_string().into();
             self.refused.push((name, why.clone()));
@@ -2066,13 +2098,18 @@ impl EngineSettings {
             if newer(version, line.version) {
                 return;
             }
+            // The line holds a change of this very pass from another call, read before this answer
+            // of the window's write of the trial: another writer's.
+            if trial && version == line.version && line.answered_by != call {
+                line.other_wrote = true;
+            }
             line.version = version;
             // The call that gave the value: an event of its version from another call is read
             // again.
             line.answered_by = call;
         }
         self.take_state(key, state);
-        self.target_from_host(key);
+        self.target_from_host(key, true);
     }
 
     /// The line of `key` shows `state`, the value the host gives it now: in place, a scalar with
@@ -2256,6 +2293,7 @@ fn line_of(name: &str, entry: &serde_json::Value, table: ChoiceTable) -> Line {
         answered_by: 0,
         trial_version: None,
         sent_at: 0,
+        other_wrote: false,
         foresee_generation: 0,
         gesture: LineGesture::default(),
         note: None,
@@ -2990,11 +3028,19 @@ mod tests {
         assert_eq!(settings.line(key).and_then(|line| line.kept.clone()), None);
     }
 
-    /// The window's write of the trial of `key` sent, a teammate's newer change read before its
-    /// answer, then its answer of version `answered` (none: it changed nothing), and the session
-    /// read again before the save: what the line says. The order is forced: sent, the teammate's
-    /// event, the answer, the reading.
-    fn teammate_before_the_answer(answered: Option<u64>) -> Option<LineNote> {
+    /// What comes to the line after the window's write of the trial is sent, in its order: a
+    /// teammate's change of a version, or the answer of the write of a version (none: it changed
+    /// nothing); both as offsets from the version the line held.
+    #[derive(Clone, Copy)]
+    enum Arrival {
+        Teammate(u64),
+        Answer(Option<u64>),
+    }
+
+    /// The window's write of the trial of [`VERSIONED`] sent, then `arrivals` in their order, then
+    /// the session read again before the save: what the line says. The order is forced: nothing
+    /// is read from the host but the reading.
+    fn judged(arrivals: &[Arrival]) -> Option<LineNote> {
         let (_turn, _folder, mut settings, mut link, key) = keeping_line();
         let names = serde_json::json!({ "names": [VERSIONED] }).to_string();
         let read = answered_read(&mut link, &names);
@@ -3004,15 +3050,50 @@ mod tests {
             line.gesture.end(Level::Project);
         });
         settings.send(key, &Step::Write(Level::Trial, SettingValue::Unsigned(60)));
-        let teammate = event_of(&settings, VERSIONED, (base + 2, OTHER_CALL), 65);
-        settings.changed_by(&teammate);
-        let answer = answered.map(|offset| base + offset);
-        settings.take_answered(key, &state_of(VERSIONED, "60"), (answer, WINDOW_CALL), true);
+        settings.flush(&mut link);
+        for arrival in arrivals {
+            match *arrival {
+                Arrival::Teammate(offset) => {
+                    let teammate = event_of(&settings, VERSIONED, (base + offset, OTHER_CALL), 65);
+                    settings.changed_by(&teammate);
+                }
+                Arrival::Answer(offset) => {
+                    let answer = offset.map(|offset| base + offset);
+                    let state = state_of(VERSIONED, "60");
+                    settings.take_answered(key, &state, (answer, WINDOW_CALL), true);
+                }
+            }
+        }
         settings.gesture(key, |line| line.gesture.saving());
         settings.saving.push((Level::Project, vec![key]));
         settings.outbox.clear();
         settings.rechecked(Level::Project, &read);
         settings.note(key).cloned()
+    }
+
+    /// [`judged`] of a teammate's newer change read before the answer.
+    fn teammate_before_the_answer(answered: Option<u64>) -> Option<LineNote> {
+        judged(&[Arrival::Teammate(2), Arrival::Answer(answered)])
+    }
+
+    /// The window's answer, then a teammate's change of the same pass (the host numbers a pass):
+    /// another writer's. Fault caught: a change of the same version taken for the window's own.
+    #[test]
+    fn a_teammate_of_the_same_pass_after_the_answer_is_another_writer() {
+        assert_eq!(
+            judged(&[Arrival::Answer(Some(1)), Arrival::Teammate(1)]),
+            Some(LineNote::SessionChanged(Level::Project))
+        );
+    }
+
+    /// A teammate's change of a pass, then the window's answer of the same pass: another writer's.
+    /// Fault caught: the answer of the same version taken for the only change of the pass.
+    #[test]
+    fn a_teammate_of_the_same_pass_before_the_answer_is_another_writer() {
+        assert_eq!(
+            judged(&[Arrival::Teammate(1), Arrival::Answer(Some(1))]),
+            Some(LineNote::SessionChanged(Level::Project))
+        );
     }
 
     /// The reading `names` asks of the host on `link`.
