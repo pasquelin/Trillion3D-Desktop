@@ -24,23 +24,14 @@ use crate::conductor::TrackLot;
 use crate::publish::{CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, TransformRecord, flags};
 use crate::ring::FrameSlot;
 use crate::settings::FramePublishSettings;
+use crate::step::tests::settings::TrialSettings;
 use crate::step::tests::{
-    Outcome, TestScheduler, arm, commands, counted_rounds, facts, lot_in, one_step, play,
-    scheduler, step_lot,
+    Outcome, TestScheduler, arm, commands, counted_rounds, lot_in, one_step, play, scheduler,
+    step_lot,
 };
 use crate::step::{
     PublishPolicy, STEP_RESOURCES, StepSystem, StepTarget, StepTemplate, StepVariant,
 };
-
-/// The settings of the tests and their registry, shared with the tests of integration.
-#[expect(
-    dead_code,
-    reason = "the settings of the tests of the conductor, shared whole: these tests use their registry only"
-)]
-#[path = "../../../tests/l2_common/settings.rs"]
-mod settings;
-
-use settings::TrialSettings;
 
 /// The motion of the tests, shared with the tests of integration.
 #[path = "drift.rs"]
@@ -353,7 +344,7 @@ fn registry() -> TrialSettings {
 fn write_threads(registry: &mut TrialSettings, threads: u64) -> Outcome<SettingsVersion> {
     registry
         .write("frame.publish.threads", threads)
-        .ok_or_else(|| "a version of the threads".into())
+        .map_err(|replies| format!("a version of the threads: {replies}").into())
 }
 
 /// Writes the tolerance of the shear, in the file of the project.

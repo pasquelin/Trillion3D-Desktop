@@ -2,21 +2,27 @@
 //! bench). The bench's command builds it and runs it; launched alone:
 //!
 //! ```text
-//! prep-reglages-formats-work describe
-//! prep-reglages-formats-work loads <settings> <folder>
-//! prep-reglages-formats-work measure <settings> <output>
-//! prep-reglages-formats-work faults <output>
+//! prep-reglages-formats-work --describe
+//! prep-reglages-formats-work --part loads --params <settings> --folder <folder> --output <output>
+//! prep-reglages-formats-work --part measure --params <settings> --output <output>
+//! prep-reglages-formats-work --part faults --output <output>
 //! ```
 //!
-//! - `describe` prints what the build was compiled for (the `span` option of kdl, the `simd`
+//! The command line of every measured program (`bench_runner::TimedLaunch`): a word given twice
+//! or unknown is refused.
+//!
+//! - `--describe` prints what the build was compiled for (the `span` option of kdl, the `simd`
 //!   option of the parser of TOML, debug assertions, the extensions of the processor);
 //! - `loads` writes the user file (C3) in each format into `<folder>`, for the minimal programs
-//!   of F5 and F6;
-//! - `measure` times F1 to F4, with the checks of F3 and F4, and writes them as JSON;
-//! - `faults` writes the record of F7 as JSON.
+//!   of F5 and F6, and what it wrote as the result;
+//! - `measure` times F1 to F4, with the checks of F3 and F4;
+//! - `faults` writes the record of F7 as JSON, with what the build was compiled for.
 //!
-//! `<settings>` is a JSON object: `seed`, `order_seed`, `samples`, `warmup_samples`,
-//! `sample_ms`, `flat_sizes` (a list), `profiles`, `profile_keys`, `user_keys`, `edit_keys`.
+//! `loads` and `measure` write the result of every measured program
+//! (`bench_runner::TimedLaunch::answer`: `compiled`, `params`, `result`) into `<output>` (`-`: the
+//! standard output). `<settings>` is a JSON object: `seed`, `order_seed`, `samples`,
+//! `warmup_samples`, `sample_ms`, `flat_sizes` (a list), `profiles`, `profile_keys`,
+//! `user_keys`, `edit_keys`.
 
 mod data;
 mod edit;
@@ -26,12 +32,12 @@ mod tally;
 mod timing;
 mod write;
 
+use bench_runner::{ParamsReader, TimedLaunch};
 use data::{Format, Load, Written, edit_file, flat, profiles, user, write as write_text};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
 use tally::{Sink, Tally};
 use timing::{Case, Protocol};
 
@@ -46,52 +52,39 @@ struct Settings {
     edit_keys: usize,
 }
 
-fn whole(settings: &Value, key: &str) -> Result<u64, String> {
-    settings[key]
-        .as_u64()
-        .ok_or_else(|| format!("settings: {key} is not a whole number"))
-}
+/// The words of the launch: the part, its settings, the folder of the loads, the output.
+const PART: &str = "--part";
+const PARAMS: &str = "--params";
+const FOLDER: &str = "--folder";
+const OUTPUT: &str = "--output";
 
-fn count(settings: &Value, key: &str) -> Result<usize, String> {
-    usize::try_from(whole(settings, key)?).map_err(|e| format!("settings: {key}: {e}"))
-}
+/// The parts of a launch.
+const LOADS: &str = "loads";
+const MEASURE: &str = "measure";
+const FAULTS: &str = "faults";
 
-fn read_settings(text: &str) -> Result<Settings, String> {
-    let s: Value = serde_json::from_str(text).map_err(|e| format!("settings: {e}"))?;
-    let flat_sizes = s["flat_sizes"]
-        .as_array()
-        .ok_or("settings: flat_sizes is not a list")?
-        .iter()
-        .map(|n| n.as_u64().and_then(|n| usize::try_from(n).ok()))
-        .collect::<Option<Vec<usize>>>()
-        .ok_or("settings: flat_sizes holds something else than whole numbers")?;
+fn read_settings(s: &ParamsReader) -> Result<Settings, String> {
     Ok(Settings {
-        seed: whole(&s, "seed")?,
+        seed: s.whole("seed")?,
         protocol: Protocol {
-            samples: count(&s, "samples")?,
-            warmup_samples: count(&s, "warmup_samples")?,
-            sample: Duration::from_millis(whole(&s, "sample_ms")?),
-            order_seed: whole(&s, "order_seed")?,
+            samples: s.count("samples")?,
+            warmup_samples: s.count("warmup_samples")?,
+            sample: s.millis("sample_ms")?,
+            order_seed: s.whole("order_seed")?,
         },
-        flat_sizes,
-        profiles: count(&s, "profiles")?,
-        profile_keys: count(&s, "profile_keys")?,
-        user_keys: count(&s, "user_keys")?,
-        edit_keys: count(&s, "edit_keys")?,
+        flat_sizes: s.counts("flat_sizes")?,
+        profiles: s.count("profiles")?,
+        profile_keys: s.count("profile_keys")?,
+        user_keys: s.count("user_keys")?,
+        edit_keys: s.count("edit_keys")?,
     })
 }
 
 fn describe() -> Value {
-    json!({
-        "kdl_span": cfg!(feature = "kdl-span"),
-        "toml_parser_simd": cfg!(feature = "simd"),
-        "debug_assertions": cfg!(debug_assertions),
-        "target_features": {
-            "neon": cfg!(target_feature = "neon"),
-            "bf16": cfg!(target_feature = "bf16"),
-            "i8mm": cfg!(target_feature = "i8mm"),
-        },
-    })
+    let mut described = bench_runner::build_description();
+    described["kdl_span"] = json!(cfg!(feature = "kdl-span"));
+    described["toml_parser_simd"] = json!(cfg!(feature = "simd"));
+    described
 }
 
 /// The first lines of a text, to show its layout in the result.
@@ -376,37 +369,39 @@ fn loads(s: &Settings, folder: &Path) -> Result<Value, String> {
     Ok(json!({ "load": load.name, "values": load.values(), "bytes": files }))
 }
 
-fn run(args: &[String]) -> Result<(), String> {
-    let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    match words.as_slice() {
-        ["describe"] => {
-            println!("{}", describe());
-            Ok(())
-        }
-        ["loads", settings, folder] => {
-            println!("{}", loads(&read_settings(settings)?, Path::new(folder))?);
-            Ok(())
-        }
-        ["measure", settings, output] => bench_runner::write_json(Path::new(output), &measure(&read_settings(settings)?)?),
-        ["faults", output] => bench_runner::write_json(Path::new(output), &json!({ "build": describe(), "faults": faults::record() })),
-        _ => Err("usage: describe | loads <settings> <folder> | measure <settings> <output> | faults <output>".into()),
+fn run() -> Result<(), String> {
+    let launch = TimedLaunch::read(&[PART, PARAMS, FOLDER, OUTPUT])?;
+    let part = if launch.describes() {
+        ""
+    } else {
+        launch.text(PART)?
+    };
+    if part == FAULTS {
+        return launch.write(
+            OUTPUT,
+            &json!({ "build": describe(), "faults": faults::record() }),
+        );
     }
+    launch.answer(&describe, Some(OUTPUT), &|reader| {
+        let settings = read_settings(reader)?;
+        match part {
+            LOADS => loads(&settings, Path::new(launch.text(FOLDER)?)),
+            MEASURE => measure(&settings),
+            other => Err(format!(
+                "{PART}: unknown part '{other}'; known: {LOADS}, {MEASURE}, {FAULTS}"
+            )),
+        }
+    })
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("prep-reglages-formats-work: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    bench_runner::program_exit("prep-reglages-formats-work", run())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn settings() -> Settings {
         Settings {
@@ -439,8 +434,12 @@ mod tests {
     fn settings_are_read_or_refused() {
         let text = r#"{"seed":1,"order_seed":2,"samples":3,"warmup_samples":0,"sample_ms":1,
             "flat_sizes":[10,20],"profiles":2,"profile_keys":3,"user_keys":4,"edit_keys":5}"#;
-        assert!(read_settings(text).is_ok());
-        assert!(read_settings(&text.replace("[10,20]", "[10,-2]")).is_err());
-        assert!(read_settings(&text.replace("\"samples\":3,", "")).is_err());
+        let read = |text: &str| {
+            let params: Value = serde_json::from_str(text).unwrap_or_default();
+            read_settings(&ParamsReader::new(&params)).is_ok()
+        };
+        assert!(read(text));
+        assert!(!read(&text.replace("[10,20]", "[10,-2]")));
+        assert!(!read(&text.replace("\"samples\":3,", "")));
     }
 }

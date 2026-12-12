@@ -904,6 +904,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-io-surface",
+ "objc2-metal 0.3.2",
 ]
 
 [[package]]
@@ -1511,7 +1512,15 @@ dependencies = [
  "raw-cpuid",
  "sysctl",
  "sysinfo",
+ "t3dd_apple_pressure_signal",
  "t3dd_base",
+]
+
+[[package]]
+name = "t3dd_apple_pressure_signal"
+version = "0.0.0"
+dependencies = [
+ "dispatch2",
 ]
 
 [[package]]
@@ -1593,6 +1602,7 @@ dependencies = [
 name = "t3dd_frame"
 version = "0.0.0"
 dependencies = [
+ "arc-swap",
  "atomic_refcell",
  "rustix 1.1.6",
  "t3dd_alloc",

@@ -98,11 +98,11 @@ pub use backend::{
     EncodeReport, FinalPath, FinalStep, Footprint, FrameRateRange, GpuBackend, HdrMetadata,
     HeadCuts, KeptBatch, KeptEntry, KeptStale, LinkUpdate, MemoryReading, NativeBatch,
     NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, OutputLastWrite,
-    PresentMode, PresentedKind, PresentedTime, ReadRingId, Realization, RegionOutcome, Released,
-    ResourceDesc, RuntimeConstraints, RuntimeImages, SkipReason, SlotRead, SubmitBackend,
-    SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking,
-    SurfaceTarget, SurfaceWindow, TargetTime, WaitOutcome, WindowKind, presented_history,
-    presented_window, push_presented_time,
+    PresentMode, PresentModes, PresentedKind, PresentedTime, ReadRingId, Realization,
+    RegionOutcome, Released, ResourceDesc, RuntimeConstraints, RuntimeImages, SkipReason, SlotRead,
+    SubmitBackend, SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat,
+    SurfaceMaking, SurfaceTarget, SurfaceWindow, TargetTime, WaitOutcome, WindowKind,
+    presented_history, presented_window, push_presented_time,
 };
 pub use binding::{
     SamplerAddress, SamplerDesc, SamplerFilter, SamplerId, ViewDesc, ViewId, ViewResource,

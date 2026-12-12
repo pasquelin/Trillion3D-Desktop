@@ -188,7 +188,7 @@ pub fn index_with_choices() -> DeclIndex {
 pub static DIRECTORY: &[KnownModule] = &[KnownModule {
     name: ModuleName("water"),
     extra_domains: &[],
-    hosts: HostSet::of(&HostKind::ALL),
+    hosts: HostSet::ALL,
 }];
 
 /// Where `setting.schema.generate` writes the schema by default, relative to the project.

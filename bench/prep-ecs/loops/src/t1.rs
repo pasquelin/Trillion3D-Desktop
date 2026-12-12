@@ -1322,6 +1322,7 @@ fn copy_marked<T: Copy>(rows: &[T], marks: &[u32], after: u64, out: &mut Vec<T>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worlds::t1_world;
 
     fn rule(target: Option<usize>) -> ChunkRule {
         ChunkRule {
@@ -1334,16 +1335,7 @@ mod tests {
     }
 
     fn world(target: Option<usize>) -> World {
-        world_of(rule(target))
-    }
-
-    fn world_of(rule: ChunkRule) -> World {
-        let mut w = World::new(rule);
-        w.register::<Position>(true);
-        w.register::<Velocity>(false);
-        w.register::<Health>(true);
-        w.register::<Mass>(true);
-        w
+        t1_world(rule(target))
     }
 
     fn p(x: f32) -> Position {
@@ -1575,7 +1567,7 @@ mod tests {
     #[test]
     fn emptied_chunks_are_kept_without_a_ceiling_and_taken_again() {
         let spare = |w: &World| w.store::<Health>().map(|s| s.columns[0].spare.len());
-        let mut w = world_of(ChunkRule {
+        let mut w = t1_world(ChunkRule {
             spare_per_column: usize::MAX,
             ..rule(Some(64))
         });

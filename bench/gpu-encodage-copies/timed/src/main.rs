@@ -24,8 +24,8 @@ mod setup;
 #[cfg(target_os = "macos")]
 mod surface;
 
-use bench_runner::{ParamsReader, build_description};
-use serde_json::{Value, json};
+use bench_runner::ParamsReader;
+use serde_json::Value;
 use std::process::ExitCode;
 
 /// Plays every shape `params` names, the encoding shapes first, then the surface, which keeps the
@@ -33,6 +33,7 @@ use std::process::ExitCode;
 /// resolution (`resolution_ns`), the finest one reading of its time is read to.
 #[cfg(target_os = "macos")]
 fn measure(params: &ParamsReader) -> Result<Value, String> {
+    use serde_json::json;
     use setup::{Setup, Shape};
 
     let setup = &Setup::read(params)?;
@@ -62,32 +63,9 @@ fn measure(_: &ParamsReader) -> Result<Value, String> {
     )
 }
 
-fn run() -> Result<(), String> {
-    let given = bench_runner::timed_arguments(std::env::args(), &["--params"])?;
-    if given.iter().any(|(k, _)| k == "--describe") {
-        println!("{}", build_description());
-        return Ok(());
-    }
-    let text = given
-        .iter()
-        .find(|(k, _)| k == "--params")
-        .map(|(_, v)| v.as_str())
-        .ok_or("--params is required")?;
-    let params: Value = serde_json::from_str(text).map_err(|e| format!("--params: {e}"))?;
-    let result = measure(&ParamsReader(&params))?;
-    println!(
-        "{}",
-        json!({ "compiled": build_description(), "params": params, "result": result })
-    );
-    Ok(())
-}
-
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("gpu-encodage-copies-timed: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    bench_runner::program_exit(
+        "gpu-encodage-copies-timed",
+        bench_runner::printed_launch(&["--params"], &|_, params| measure(params)),
+    )
 }

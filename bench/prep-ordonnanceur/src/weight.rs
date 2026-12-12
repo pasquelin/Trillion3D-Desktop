@@ -113,7 +113,7 @@ pub fn run(context: &Context, p: &Params) -> Result<Value, Stop> {
         .map_or_else(|| "run".to_owned(), |n| n.to_string_lossy().into_owned());
     let copies = Copies(context.root.join(BUILDS).join(stamp));
     let base = &copies.0;
-    let repeats = usize::try_from(p.whole("F_REPEATS")).unwrap_or(1);
+    let repeats = usize::try_from(p.whole("F_REPEATS")?).unwrap_or(1);
     let mut cold: Vec<Vec<f64>> = vec![Vec::new(); VARIANTS.len()];
     let mut incremental: Vec<Vec<f64>> = vec![Vec::new(); VARIANTS.len()];
     for repeat in 0..repeats {

@@ -619,11 +619,7 @@ fn annotate(
             MachineRule::Unstated => "derived",
         }),
     );
-    let sources: Vec<&str> = Source::ALL
-        .iter()
-        .filter(|source| decl.sources.contains(**source))
-        .map(|source| source.as_str())
-        .collect();
+    let sources: Vec<&str> = decl.sources.members().map(Source::as_str).collect();
     map.insert("x-t3dd-sources".to_owned(), json!(sources));
     map.insert(
         "x-t3dd-writer".to_owned(),

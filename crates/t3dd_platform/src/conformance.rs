@@ -783,7 +783,7 @@ mod tests {
                 (
                     record.code,
                     record.pressed().unwrap_or(false),
-                    record.flags.0 & RecordFlags::SYNTHETIC.0 != 0,
+                    record.flags.contains(RecordFlags::SYNTHETIC),
                     record.window,
                 )
             })

@@ -35,9 +35,9 @@ use t3dd_frame::conductor::{
 };
 use t3dd_frame::service::{CompiledTrackGraphs, TrackBirth};
 use t3dd_frame::track::{SimTrack, TrackGroup, TrackState, codes as track_codes};
+use t3dd_settings::test_support::name_key;
 
 use l2_common::facts::test_rules;
-use l2_common::settings::key;
 use l2_common::{
     INNER_LIMIT, ImageProbe, MS, Probe, Rig, STEP_120, TestStage, config, idle_service,
     image_graph, spec, wakes, within, within_alone,
@@ -847,7 +847,7 @@ fn says_the_counts_of_the_rest() {
     let relay = Relay::new(rig.conductor.image_requests(), None, Arc::clone(&armed));
     if let Err(error) = rig.conductor.add_output_stage(
         &rig.scheduler,
-        key("relay"),
+        name_key("relay"),
         Box::new(relay),
         image_graph(&rig.scheduler, &images),
     ) {

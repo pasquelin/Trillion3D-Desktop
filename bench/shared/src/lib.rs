@@ -60,12 +60,15 @@
 pub mod arguments;
 mod busy_round;
 mod cache_line;
+mod checked_build;
 mod clock;
 mod cpu;
 mod date;
 mod fnv;
+mod launch;
 mod load_limit;
 mod noise;
+mod params_reader;
 // The frame of a bench that measures one crate on a head against its reference: two copies, two
 // builds, the launches in turn, the control « A against A », the noise rule and the issues.
 pub mod pair;
@@ -86,13 +89,17 @@ pub use cache_line::{
     CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, PAGE_READ_WITH, bytes_from, cache_line_by_sysctl,
     page_by_getconf,
 };
+pub use checked_build::{Built, CheckedBuild, Replays, printed_json};
 pub use clock::{
     DEFAULT_CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES, MOST_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR,
     clock_step_ns,
 };
-pub use cpu::{AtLevel, CpuLevel, at_level, check_no_debug_assertions, machine_cpu};
+pub use cpu::{CpuLevel, check_no_debug_assertions, machine_cpu, named_level};
 pub use date::{rfc3339_utc, utc_now, utc_stamp};
 pub use fnv::{FNV_OFFSET_BASIS, fnv1a};
+pub use launch::{
+    TimedLaunch, checked_program_exit, printed_launch, program_exit, program_exit_with,
+};
 pub use load_limit::{
     CoreLevels, DEFAULT_SAME_LEVEL_PERCENT, DERIVED, LEAST_LOAD_LIMIT_PERCENT, LoadLimit,
     MOST_SAME_LEVEL_PERCENT, ONE_CORE_PERCENT, load_limit_rule, machine_core_levels,
@@ -102,10 +109,14 @@ pub use noise::{
     LEAST_NOISE_IQR_PERMILLE, MOST_NOISE_IQR_PERMILLE, noise_gap, noise_gap_of_means, noise_iqrs,
     noise_rule_text, noise_rule_text_with_the_clock, noise_threshold,
 };
+pub use params_reader::{
+    MILLIS_PER_SECOND, NANOS_PER_MICRO, NANOS_PER_MILLI, NANOS_PER_SECOND, ParamsReader,
+    millis_to_nanos,
+};
 pub use profile::{
     PINNED_GAME_RELEASE, PINNED_RELEASE, PINNED_RELEASE_STRIP, back_to_root, cargo_line,
-    config_args, named_level_config, pinned_release_stripped, release_build_args,
-    release_build_args_with, released_program, replay_in,
+    config_args, pinned_release_stripped, release_build_args, release_build_args_with,
+    released_program, replay_in,
 };
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
@@ -125,10 +136,11 @@ use serde_json::{Map, Value, json};
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
@@ -170,8 +182,12 @@ pub trait Bench {
     /// Result file of a measure, relative to the root of the repository.
     fn default_output(&self) -> &'static str;
     /// The command that launches the bench from the root of the repository, before its
-    /// arguments: written in the result.
-    fn launch(&self) -> &'static str;
+    /// arguments: written in the result, to be replayed. The line of the tool, [`launch_line`]:
+    /// a bench gives its own only to put words before it (variables, a command that bridles it),
+    /// its line still built on [`launch_line`], which `dev.bench.check` holds it to.
+    fn launch(&self) -> String {
+        launch_line(self.name())
+    }
     /// The folder of the bench's manifest (`env!("CARGO_MANIFEST_DIR")`): the root of the
     /// repository is the one that holds it.
     fn manifest_dir(&self) -> &'static str;
@@ -188,7 +204,41 @@ pub trait Bench {
     fn run(&mut self, context: &Context) -> Result<Value, Stop>;
 }
 
+/// The words that follow Cargo when `dev.bench.run` launches the bench `name` from the root of
+/// the repository, before the words of the bench: its project (`bench/<name>`), the versions of
+/// its lock file and never others (`--locked`), into its own build folder
+/// ([`BENCH_TARGET`]`/<name>`). The one writing of that launch: the tool runs these words, and
+/// [`launch_line`] writes them for the bench's result.
+pub fn launch_words(name: &str) -> Vec<String> {
+    vec![
+        "run".to_owned(),
+        "--locked".to_owned(),
+        "--manifest-path".to_owned(),
+        format!("{BENCH_FOLDER}/{name}/Cargo.toml"),
+        "--target-dir".to_owned(),
+        format!("{BENCH_TARGET}/{name}"),
+        "--".to_owned(),
+    ]
+}
+
+/// The launch of the bench `name` as a line ([`launch_words`] after Cargo), as its result writes
+/// it ([`Bench::launch`]).
+pub fn launch_line(name: &str) -> String {
+    format!("{CARGO} {}", launch_words(name).join(" "))
+}
+
+/// Fixed (structure): the folder of the benches, under the root of the repository.
+const BENCH_FOLDER: &str = "bench";
+
+/// Fixed (structure): the folder where each bench builds, under the root of the repository
+/// (`target/bench/<name>`).
+pub const BENCH_TARGET: &str = "target/bench";
+
+/// Fixed (structure): the program that builds and runs a bench.
+const CARGO: &str = "cargo";
+
 /// Why a run stopped, and its exit status.
+#[derive(Debug)]
 pub enum Stop {
     /// 2: a command line or a setting not understood.
     Usage(String),
@@ -613,14 +663,7 @@ pub fn main(bench: &mut dyn Bench) -> ExitCode {
             eprintln!("{last_line}");
             ExitCode::SUCCESS
         }
-        Err(stop) => {
-            eprintln!(
-                "{}{AFTER_THE_NAME}{}",
-                bench.name(),
-                hide_personal(stop.message())
-            );
-            ExitCode::from(stop.code())
-        }
+        Err(stop) => launch::ended(bench.name(), &hide_personal(stop.message()), stop.code()),
     }
 }
 
@@ -701,6 +744,8 @@ pub struct TimedBuild {
     pub cpu: Option<CpuLevel>,
     /// What the program says it was compiled for.
     pub compiled: Value,
+    /// The build, as a line that runs again from the root (`Built::replay`).
+    pub replay: String,
 }
 
 /// The timed program of a bench, as [`TimedBuild::build_at_machine_level`] builds it: built for
@@ -725,14 +770,34 @@ impl TimedProgram<'_> {
         release_build_args(cpu, &back_to_root(self.folder, self.build_folder))
     }
 
-    /// The build at the level of `cpu`, as a line that runs again from the root.
-    pub fn replay(&self, cpu: &CpuLevel) -> String {
-        replay_in(self.folder, self.build_args(cpu))
-    }
-
     /// The program built, under the root `root`.
     pub fn program_path(&self, root: &Path) -> PathBuf {
         released_program(&root.join(self.build_folder), self.program)
+    }
+
+    /// The arguments of `cargo`, run in the folder of the program, that build its variant
+    /// `variant` for the host and at the level of `cpu`, into a folder of its own under the build
+    /// folder, with the pinned profile `pinned` and the features `features` (none when empty).
+    /// The one writing of the build of a variant of a timed program.
+    pub fn variant_build_args(
+        &self,
+        cpu: &CpuLevel,
+        variant: &str,
+        pinned: &[&str],
+        features: &str,
+    ) -> Vec<String> {
+        release_build_args_with(
+            &back_to_root(self.folder, &format!("{}/{variant}", self.build_folder)),
+            cpu.rustflags_config(),
+            pinned,
+            features,
+        )
+    }
+
+    /// The variant `variant` of the program built ([`variant_build_args`](Self::variant_build_args)),
+    /// under the root `root`.
+    pub fn variant_path(&self, root: &Path, variant: &str) -> PathBuf {
+        released_program(&root.join(self.build_folder).join(variant), self.program)
     }
 }
 
@@ -748,33 +813,22 @@ impl TimedBuild {
         let folder = &context.root.join(timed.folder);
         self.versions = json!(recorded_versions(folder, timed.recorded_packages)?);
         let cpu = machine_cpu(folder).map_err(Stop::Failed)?;
-        self.toolchain = json!({
-            "rustc": cpu.version,
-            "cargo": text_in(folder, "cargo", &["-V"]).map_err(Stop::Failed)?,
-        });
+        self.toolchain = cpu.toolchain()?;
         eprintln!(
             "{}: building the timed program for {} at the CPU level of the machine, {}",
             timed.bench, cpu.host, cpu.level
         );
-        let _seconds = logged_cargo(
+        let built = CheckedBuild {
             folder,
-            &timed.build_args(&cpu),
-            &context.raw.join("build.log"),
-            "the build",
-        )?;
-        let described = output_of(
-            timed.program,
-            Command::new(timed.program_path(&context.root)).arg("--describe"),
-        )
-        .map_err(Stop::Failed)?;
-        let compiled = json_of("--describe", &described)?;
-        if let Err(why) = cpu.check_release_described(&compiled) {
-            return Err(Stop::Failed(format!(
-                "the build is not the one asked for (host {}, level {}): {why}; it was compiled \
-                 for {compiled}",
-                cpu.host, cpu.level
-            )));
+            from_root: Some(timed.folder),
+            args: &timed.build_args(&cpu),
+            log: &context.raw.join("build.log"),
+            what: &cpu.build_named("the build"),
+            program: &timed.program_path(&context.root),
+            describe: &["--describe"],
         }
+        .run(&|compiled| cpu.check_release_described(compiled))?;
+        let compiled = built.compiled;
         // Said, not refused: on a machine whose level is the default, the build is right.
         if cpu.described_differing_from_default(&compiled).is_empty() {
             eprintln!(
@@ -784,6 +838,7 @@ impl TimedBuild {
             );
         }
         self.compiled = compiled;
+        self.replay = built.replay;
         self.cpu = Some(cpu);
         Ok(())
     }
@@ -850,7 +905,7 @@ pub fn mode_setting(
 }
 
 /// The whole numbers of the list setting `name` read from `lookup` (`default` when unset),
-/// comma-separated, each at least `least`, none twice, in the order given.
+/// comma-separated, each at least `least`, none twice, in the order given (`wholes_from`).
 pub fn wholes_setting_in(
     lookup: Lookup,
     name: &str,
@@ -858,14 +913,29 @@ pub fn wholes_setting_in(
     least: u64,
 ) -> Result<Vec<u64>, Stop> {
     let text = lookup(name)?.unwrap_or_else(|| default.to_owned());
+    wholes_from(name, &text, least)
+}
+
+/// [`wholes_setting_in`], read from the environment, sorted: a list whose order means nothing.
+pub fn sorted_wholes_setting(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
+    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
+    sorted_wholes_from(name, &text, least)
+}
+
+/// `wholes_from`, sorted: the reading of a list of whole numbers whose order means nothing, for
+/// a bench that reads its text elsewhere than in the environment.
+pub fn sorted_wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>, Stop> {
+    let mut values = wholes_from(name, text, least)?;
+    values.sort_unstable();
+    Ok(values)
+}
+
+/// The whole numbers of `text`, the list setting `name`, comma-separated, each at least `least`,
+/// none twice, in the order given: the one reading of a list of whole numbers of the benches,
+/// to which a bench adds its own rule (an empty list allowed, an order) before or after it.
+pub(crate) fn wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>, Stop> {
     let mut out: Vec<u64> = Vec::new();
-    for item in text.split(',').map(str::trim) {
-        let value: u64 = item
-            .parse()
-            .map_err(|_| Stop::Usage(format!("{name}: cannot read '{item}' in '{text}'")))?;
-        if value < least {
-            return Err(Stop::Usage(format!("{name}: {value} is below {least}")));
-        }
+    for value in listed_wholes_from(name, text, least)? {
         if !out.contains(&value) {
             out.push(value);
         }
@@ -873,22 +943,120 @@ pub fn wholes_setting_in(
     Ok(out)
 }
 
-/// The names of the list setting `name` read from `lookup` (every name of `known` when unset),
-/// comma-separated, each one of `known`: kept in the order of `known`, none twice.
-pub fn known_names_in(lookup: Lookup, name: &str, known: &[&str]) -> Result<Vec<String>, Stop> {
-    let text = lookup(name)?.unwrap_or_else(|| known.join(LIST_SEPARATOR));
-    let given: Vec<&str> = text.split(LIST_SEPARATOR).map(str::trim).collect();
-    if let Some(unknown) = given.iter().find(|g| !known.contains(g)) {
+/// The whole numbers of `text`, the list setting `name`, comma-separated, each at least `least`,
+/// in the order given, a number given twice kept twice: for a list whose items are cases in
+/// turn, not a set (`wholes_from` for a set).
+pub fn listed_wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>, Stop> {
+    items_from::<u64>(name, text)
+        .map(|value| {
+            let value = value?;
+            if value < least {
+                return Err(Stop::Usage(format!("{name}: {value} is below {least}")));
+            }
+            Ok(value)
+        })
+        .collect()
+}
+
+/// The numbers of the list setting `name` read from the environment (`default` when unset),
+/// comma-separated, whole or not, in the order given.
+pub(crate) fn reals_setting(name: &str, default: &str) -> Result<Vec<f64>, Stop> {
+    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
+    items_from(name, &text).collect()
+}
+
+/// `reals_setting`, each value from `lowest` to `highest`: the one reading of a list of numbers
+/// bounded on both sides, for every bench.
+pub fn bounded_reals_setting(
+    name: &str,
+    default: &str,
+    lowest: f64,
+    highest: f64,
+) -> Result<Vec<f64>, Stop> {
+    let list = reals_setting(name, default)?;
+    if let Some(past) = list.iter().find(|x| !(lowest..=highest).contains(*x)) {
         return Err(Stop::Usage(format!(
-            "{name}: unknown '{unknown}'; known: {}",
-            known.join(", ")
+            "{name} must hold numbers between {lowest} and {highest}, not {past}"
         )));
     }
+    Ok(list)
+}
+
+/// A setting of one number, whole or not, its default when unset, from `lowest` to `highest`
+/// (a number past them, or none, refused): the one reading of such a setting, for every bench.
+pub fn bounded_real_setting(
+    name: &str,
+    default: f64,
+    lowest: f64,
+    highest: f64,
+) -> Result<f64, Stop> {
+    let value = match setting_text(name)? {
+        None => default,
+        Some(text) => text
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| Stop::Usage(format!("{name} must be a number, not '{text}'")))?,
+    };
+    if !(lowest..=highest).contains(&value) {
+        return Err(Stop::Usage(format!(
+            "{name} must be between {lowest} and {highest}, not {value}"
+        )));
+    }
+    Ok(value)
+}
+
+/// The items of `text`, the list setting `name`, [`LIST_SEPARATOR`]-separated, each read as a `T`,
+/// in turn.
+fn items_from<'a, T: std::str::FromStr>(
+    name: &'a str,
+    text: &'a str,
+) -> impl Iterator<Item = Result<T, Stop>> + 'a {
+    list_items(text).map(move |item| {
+        item.parse()
+            .map_err(|_| Stop::Usage(format!("{name}: cannot read '{item}' in '{text}'")))
+    })
+}
+
+/// The names of the list setting `name` read from `lookup` (every name of `known` when unset),
+/// comma-separated, each one of `known`: kept in the order of `known`, none twice.
+pub fn known_names_in<'a>(
+    lookup: Lookup,
+    name: &str,
+    known: &[&'a str],
+) -> Result<Vec<&'a str>, Stop> {
+    let given = names_given_in(lookup, name, known, known)?;
     Ok(known
         .iter()
+        .copied()
         .filter(|k| given.contains(k))
-        .map(|k| (*k).to_owned())
         .collect())
+}
+
+/// The names of the list setting `name` read from `lookup` (those of `default` when unset),
+/// comma-separated, each one of `known` (an unknown name refused, the known ones said): kept in
+/// the order given, none twice, each the one of `known`. The one check of a list of names of the
+/// benches, for a bench whose order is the one given ([`known_names_in`] for the order of
+/// `known`).
+pub fn names_given_in<'a>(
+    lookup: Lookup,
+    name: &str,
+    default: &[&str],
+    known: &[&'a str],
+) -> Result<Vec<&'a str>, Stop> {
+    let text = lookup(name)?.unwrap_or_else(|| default.join(LIST_SEPARATOR));
+    let mut given: Vec<&'a str> = Vec::new();
+    for item in list_items(&text) {
+        let Some(&found) = known.iter().find(|k| **k == item) else {
+            return Err(Stop::Usage(format!(
+                "{name}: unknown '{item}'; known: {}",
+                known.join(", ")
+            )));
+        };
+        if !given.contains(&found) {
+            given.push(found);
+        }
+    }
+    Ok(given)
 }
 
 /// [`whole_setting`], read from `lookup`.
@@ -948,13 +1116,18 @@ fn text_of(lookup: Lookup, setting: SettingName) -> Result<String, Stop> {
 /// writes and reads its lists with it too.
 pub const LIST_SEPARATOR: &str = ",";
 
+/// The items of a list written `text`, separated by [`LIST_SEPARATOR`], each trimmed: the one
+/// cutting of a list of the benches, a setting's or a word's of a command line: the empty text
+/// is one empty item, which its reader refuses (`arguments::word_list` for a command line, which
+/// admits an empty list).
+pub fn list_items(text: &str) -> impl Iterator<Item = &str> {
+    text.split(LIST_SEPARATOR).map(str::trim)
+}
+
 /// A list setting: names separated by commas, none empty.
 fn list_setting(lookup: Lookup, setting: SettingName) -> Result<Vec<String>, Stop> {
     let text = text_of(lookup, setting)?;
-    let names: Vec<String> = text
-        .split(LIST_SEPARATOR)
-        .map(|n| n.trim().to_owned())
-        .collect();
+    let names: Vec<String> = list_items(&text).map(str::to_owned).collect();
     if names.iter().any(String::is_empty) {
         return Err(Stop::Usage(format!(
             "{} must be names separated by commas, not '{text}'",
@@ -1192,7 +1365,13 @@ fn drive(bench: &mut dyn Bench) -> Result<String, Stop> {
     let replay_output = given_output.is_some().then_some(output.as_path());
     let about = About {
         bench: bench.name(),
-        command: replay_command(bench.launch(), trial, replay_output, &root, home.as_deref()),
+        command: replay_command(
+            &bench.launch(),
+            trial,
+            replay_output,
+            &root,
+            home.as_deref(),
+        ),
         measured_programs: bench.programs(),
         bench_settings,
     };
@@ -1424,10 +1603,7 @@ impl Finished {
     /// `places.unwritten` when it cannot be written there. Gives the file written; the error of
     /// the run, or a failure naming what makes it unsound, when there is one.
     pub fn write(self, places: &Written) -> Result<PathBuf, Stop> {
-        let written = hide_personal(
-            &serde_json::to_string_pretty(&self.envelope)
-                .map_err(|e| Stop::Failed(e.to_string()))?,
-        ) + "\n";
+        let written = hidden_json(&self.envelope).map_err(Stop::Failed)?;
         let set_aside = self.error.is_some() || !self.integrity.is_empty();
         let target = if set_aside {
             places.failed
@@ -1738,10 +1914,40 @@ pub fn write_new(target: &Path, text: &str) -> Result<(), String> {
 }
 
 /// Writes `value` to `path`, one field per line, ending with a line break, in place of what was
-/// there: the output of a timed program, a raw result.
+/// there: the output of a timed program, a raw result. Streamed through a buffer, never built
+/// whole as a text first (a raw result is large).
 pub fn write_json(path: &Path, value: &Value) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    fs::write(path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))
+    File::create(path)
+        .and_then(|mut file| stream_json(&mut file, value, true))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The JSON of `file`, or why it is not read, the file named: the one reading of a JSON file of
+/// the benches (`TimedLaunch::params_file`, the control of `pair`, the output a measured program
+/// writes, a result read back).
+pub fn read_json(file: &Path) -> Result<Value, String> {
+    std::fs::read_to_string(file)
+        .map_err(|e| e.to_string())
+        .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
+        .map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// Writes `value` to `out`, one field per line when `pretty`, ending with a line break: streamed
+/// through a buffer, never built whole as a text first (a raw result is large), the buffer
+/// emptied and its error returned. The one streamed writing of a JSON of the benches.
+pub(crate) fn stream_json(
+    out: &mut dyn std::io::Write,
+    value: &Value,
+    pretty: bool,
+) -> std::io::Result<()> {
+    let mut out = std::io::BufWriter::new(out);
+    if pretty {
+        serde_json::to_writer_pretty(&mut out, value)?;
+    } else {
+        serde_json::to_writer(&mut out, value)?;
+    }
+    writeln!(out)?;
+    out.flush()
 }
 
 /// `path` without its `.` and `..`, read as written (an absolute path).
@@ -1890,9 +2096,135 @@ struct Process {
     program: String,
 }
 
-/// Every process, from one `ps` read in the C locale.
+/// Numbers the files [`OutputFile`] takes in the temporary folder, so that two threads of one
+/// process never share one.
+static NEXT_OUTPUT_FILE: AtomicUsize = AtomicUsize::new(0);
+
+/// The start of the name of a file [`OutputFile`] takes in the temporary folder.
+const OUTPUT_FILE_PREFIX: &str = "bench-runner-output";
+
+/// Fixed (structure): how many names [`OutputFile::create`] tries before it gives up, each with
+/// the next number. A name already taken is one an earlier process of the same number left
+/// behind, so the next one is all but always free; past them, the reading goes through pipes.
+/// Any finite bound does: it only keeps a folder full of such names from being tried without
+/// end, and its value changes no result, the reading being the same through files or pipes; 8
+/// is far above the one or two names a leftover file ever costs.
+const OUTPUT_FILE_ATTEMPTS: usize = 8;
+
+/// A new file of the temporary folder that receives a stream of a program. It is removed as
+/// soon as it is open where the system allows it (Unix; Windows too, whose files the standard
+/// library opens with the sharing that allows it), so that nothing is left even when this
+/// process is stopped; a file that could not be removed then is removed when this is dropped.
+struct OutputFile {
+    file: File,
+    left: Option<PathBuf>,
+}
+
+impl OutputFile {
+    /// A new file of `folder` whose name ends with `stream`, never one that exists: a name taken
+    /// makes it try the next number, at most [`OUTPUT_FILE_ATTEMPTS`] times; the first other
+    /// error is given.
+    fn create(folder: &Path, stream: &str) -> std::io::Result<Self> {
+        let mut taken = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+        for _ in 0..OUTPUT_FILE_ATTEMPTS {
+            let number = NEXT_OUTPUT_FILE.fetch_add(1, Ordering::Relaxed);
+            let path = folder.join(format!(
+                "{OUTPUT_FILE_PREFIX}-{}-{number}-{stream}",
+                std::process::id()
+            ));
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => {
+                    let left = fs::remove_file(&path).is_err().then_some(path);
+                    return Ok(Self { file, left });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => taken = error,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(taken)
+    }
+
+    /// A second handle on the file, given to the program.
+    fn given(&self, program: &str) -> Result<File, String> {
+        self.file.try_clone().map_err(|e| format!("{program}: {e}"))
+    }
+
+    /// What the file holds, from its start, trimmed, a byte that is not text read as a
+    /// replacement character, as [`collect`] reads a stream.
+    fn text(&mut self, program: &str) -> Result<String, String> {
+        let mut bytes = Vec::new();
+        self.file
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| self.file.read_to_end(&mut bytes))
+            .map_err(|e| format!("{program}: {e}"))?;
+        Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
+    }
+}
+
+impl Drop for OutputFile {
+    fn drop(&mut self) {
+        if let Some(path) = &self.left {
+            // A file that cannot be removed is left to the system's own cleaning of its
+            // temporary folder: what was read does not depend on it.
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// What `command` printed, trimmed, read once it ended; its error, when it cannot run or fails,
+/// with what it wrote on its error stream, as [`output_of`] says it.
+///
+/// The output and the error stream go through two files of the temporary folder
+/// (`OutputFile`), never through pipes: the reading then waits for the end of `command` only.
+/// A pipe is read to its end, which comes when every process that holds its writing side closed
+/// it; on a system without an atomic close-on-exec pipe (macOS), a program another thread starts
+/// in the same instant inherits that side and keeps the reading waiting for as long as it runs
+/// (rust-lang/rust#95584). When the temporary folder takes no file (missing, read-only, full),
+/// the reading goes through pipes ([`output_of`]): it never depends on that folder.
+pub fn output_through_file(program: &str, command: &mut Command) -> Result<String, String> {
+    output_through_file_in(&env::temp_dir(), program, command)
+}
+
+/// [`output_through_file`], its files in `folder`: a test gives a folder that takes no file.
+fn output_through_file_in(
+    folder: &Path,
+    program: &str,
+    command: &mut Command,
+) -> Result<String, String> {
+    let (Ok(mut output), Ok(mut errors)) = (
+        OutputFile::create(folder, "out"),
+        OutputFile::create(folder, "err"),
+    ) else {
+        return output_of(program, command);
+    };
+    let status = command
+        .stdin(Stdio::null())
+        .stdout(output.given(program)?)
+        .stderr(errors.given(program)?)
+        .status()
+        .map_err(|e| format!("{program}: {e}"))?;
+    if !status.success() {
+        return Err(failed(program, status, &errors.text(program)?));
+    }
+    output.text(program)
+}
+
+/// The error of `program` that ended with `status`, having written `errors` on its error stream:
+/// the one form of [`collect`] and [`output_through_file`].
+fn failed(program: &str, status: ExitStatus, errors: &str) -> String {
+    format!("{program}: {status}: {errors}")
+}
+
+/// Every process, from one `ps` read in the C locale, through a file
+/// ([`output_through_file`]): a stop that reads the processes of a build is never held by a
+/// program that inherited its reading.
 fn processes() -> Result<Vec<Process>, String> {
-    let listing = output_of(
+    let listing = output_through_file(
         "ps",
         Command::new("ps")
             .args(["-Ao", "pid=,ppid=,%cpu=,comm="])
@@ -2361,24 +2693,40 @@ fn start(program: &str, command: &mut Command) -> Result<Child, String> {
 
 /// What a started `program` prints, trimmed; its error, when it cannot run or fails.
 fn collect(program: &str, child: Result<Child, String>) -> Result<String, String> {
+    collect_with_errors(program, child).map(|(printed, _)| printed)
+}
+
+/// What a started `program` prints, then what it writes on its error output though it succeeds
+/// (a warning), both trimmed; its error, when it cannot run or fails.
+fn collect_with_errors(
+    program: &str,
+    child: Result<Child, String>,
+) -> Result<(String, String), String> {
     let output = child?
         .wait_with_output()
         .map_err(|e| format!("{program}: {e}"))?;
+    let errors = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     if !output.status.success() {
-        return Err(format!(
-            "{program}: {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(failed(program, output.status, &errors));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    Ok((
+        String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        errors,
+    ))
 }
 
-/// What a step of a bench reads that an earlier step wrote (its settings, its parameters):
-/// refused when the earlier step did not run, which only a fault of the bench's order does.
-pub fn read_before<T>(slot: &Option<T>) -> Result<&T, Stop> {
-    slot.as_ref()
-        .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+/// What a step of a bench reads that an earlier step wrote (`what`: the settings, the CPU level,
+/// a build): refused, `what` named, when that step did not run, which only a fault of the bench's
+/// order does (`not_read_before`).
+pub fn read_before<'a, T>(slot: &'a Option<T>, what: &str) -> Result<&'a T, Stop> {
+    slot.as_ref().ok_or_else(|| not_read_before(what))
+}
+
+/// The refusal of a step that reads `what` (the settings, the CPU level, a build) before the
+/// step that writes it ran: only a fault of the bench's order; `what` named, so that the fault
+/// is found.
+pub(crate) fn not_read_before(what: &str) -> Stop {
+    Stop::Failed(format!("{what}: read before the step that writes it ran"))
 }
 
 /// The JSON a program printed, read; refused with `what` it is when it is no JSON.
@@ -2454,30 +2802,6 @@ pub fn whole_nanos(duration: Duration) -> u64 {
     u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
 }
 
-/// The arguments of a timed program in `args`, its command line with the program's name first
-/// (`std::env::args()`), each with its value: `--describe` has none, each of `valued` takes the
-/// word that follows it; any other word is refused.
-pub fn timed_arguments(
-    args: impl IntoIterator<Item = String>,
-    valued: &[&str],
-) -> Result<Vec<(String, String)>, String> {
-    let mut args = args.into_iter().skip(1);
-    let mut given = Vec::new();
-    while let Some(arg) = args.next() {
-        if arg == "--describe" {
-            given.push((arg, String::new()));
-        } else if valued.contains(&arg.as_str()) {
-            let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
-            given.push((arg, value));
-        } else {
-            return Err(format!(
-                "unknown argument '{arg}'; see the head of src/main.rs"
-            ));
-        }
-    }
-    Ok(given)
-}
-
 /// The part `run` of `total` split over `runs`: the first runs take one more when it does not
 /// divide; `runs` of zero counts as one.
 pub fn share_of_run(total: u64, runs: u64, run: u64) -> u64 {
@@ -2535,6 +2859,20 @@ pub fn check_maskable() -> Result<(), Stop> {
         }
     }
     Ok(())
+}
+
+/// `value` as a result writes it: one field per line, the personal paths hidden
+/// ([`hide_personal`]), ending with a line break. The one writing of a JSON the benches keep.
+pub(crate) fn hidden_json(value: &Value) -> Result<String, String> {
+    serde_json::to_string_pretty(value)
+        .map(|text| hide_personal(&text) + "\n")
+        .map_err(|e| e.to_string())
+}
+
+/// Writes `value` to `path` as a result writes it (`hidden_json`), in place of what was there.
+pub fn write_hidden_json(path: &Path, value: &Value) -> Result<(), String> {
+    hidden_json(value)
+        .and_then(|text| std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display())))
 }
 
 /// `text` with the system's temporary folder written `<temp>` (under both of its names: as the
@@ -3067,77 +3405,41 @@ pub fn build_description() -> Value {
     })
 }
 
-/// The settings of one launch of a measured program, as its bench's command gives them (one
-/// JSON object, `--params`): the command owns every setting and its default; the program only
-/// reads what it is given, and a missing or malformed field is an error, never a default of its
-/// own.
-pub struct ParamsReader<'a>(pub &'a Value);
-
-impl<'a> ParamsReader<'a> {
-    /// The field `key`, read by `read`; `kind` names what it must be, for the error. A reading
-    /// of a type of the program's own goes through it.
-    pub fn field<T>(
-        &self,
-        key: &str,
-        kind: &str,
-        read: impl FnOnce(&'a Value) -> Option<T>,
-    ) -> Result<T, String> {
-        let field = self
-            .0
-            .get(key)
-            .ok_or_else(|| format!("--params lacks '{key}'"))?;
-        read(field).ok_or_else(|| format!("--params: '{key}' is not {kind}"))
-    }
-
-    /// The list `key`, each value read by `read`; `kind` names what each must be, for the error.
-    pub fn list<T>(
-        &self,
-        key: &str,
-        kind: &str,
-        read: impl Fn(&'a Value) -> Option<T>,
-    ) -> Result<Vec<T>, String> {
-        self.field(key, "a list", Value::as_array)?
+/// Whether `described`, what a measured program says of its build (`--describe`), holds every
+/// field of `expected`, at any depth: each field there, whatever `expected` gives it (an
+/// expected `null` or `{}` does not pass for a field missing); a field of `expected` that is an
+/// object held when each of its own fields is; any other, when `described` has the same value
+/// there. The check of a
+/// build as its bench asked it, each bench giving its own fields as data (its options, the
+/// extensions of its level, no debug assertions).
+pub(crate) fn describes(described: &Value, expected: &Value) -> bool {
+    match expected.as_object() {
+        Some(fields) => fields
             .iter()
-            .map(|v| {
-                read(v).ok_or_else(|| format!("--params: '{key}' holds a value that is not {kind}"))
-            })
-            .collect()
+            .all(|(key, value)| described.get(key).is_some_and(|d| describes(d, value))),
+        None => described == expected,
     }
-
-    /// A whole number.
-    pub fn whole(&self, key: &str) -> Result<u64, String> {
-        self.field(key, "a whole number", Value::as_u64)
-    }
-
-    /// A whole number within 32 bits.
-    pub fn whole_u32(&self, key: &str) -> Result<u32, String> {
-        u32::try_from(self.whole(key)?).map_err(|_| format!("--params: '{key}' is past 32 bits"))
-    }
-
-    /// A list of whole numbers.
-    pub fn wholes(&self, key: &str) -> Result<Vec<u64>, String> {
-        self.list(key, "whole", Value::as_u64)
-    }
-
-    /// A text.
-    pub fn text(&self, key: &str) -> Result<String, String> {
-        self.field(key, "text", owned_text)
-    }
-
-    /// A list of texts.
-    pub fn texts(&self, key: &str) -> Result<Vec<String>, String> {
-        self.list(key, "text", owned_text)
-    }
-}
-
-/// The text of a value that is one.
-fn owned_text(value: &Value) -> Option<String> {
-    value.as_str().map(str::to_owned)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestFolder;
+
+    /// A list of whole numbers is read in the order given: as a set (each once), or as cases in
+    /// turn (each as often as given); a number under the least, or not a number, refused.
+    #[test]
+    fn a_list_of_whole_numbers_is_read_as_a_set_or_in_turn() {
+        assert_eq!(wholes_from("X", "4, 1,4", 1).ok(), Some(vec![4, 1]));
+        assert_eq!(
+            listed_wholes_from("X", "4, 1,4", 1).ok(),
+            Some(vec![4, 1, 4])
+        );
+        assert!(
+            matches!(listed_wholes_from("X", "4,0", 1), Err(Stop::Usage(m)) if m.contains("below"))
+        );
+        assert!(listed_wholes_from("X", "4,a", 1).is_err());
+    }
     use crate::test_support::owned;
 
     #[test]
@@ -3152,6 +3454,15 @@ mod tests {
             Err(Stop::Usage(_))
         ));
         assert!(matches!(known_names_in(&|_| Ok(None), "X", &known), Ok(n) if n == known));
+        // In the order given, the default when unset.
+        assert!(matches!(
+            names_given_in(&given("R4,R0,R4"), "X", &known, &known),
+            Ok(n) if n == ["R4", "R0"]
+        ));
+        assert!(matches!(
+            names_given_in(&|_| Ok(None), "X", &["R1"], &known),
+            Ok(n) if n == ["R1"]
+        ));
     }
 
     #[test]
@@ -3163,32 +3474,6 @@ mod tests {
         assert_eq!((0..4).map(|r| share_of_run(21, 4, r)).sum::<u64>(), 21);
         // No run counts as one: the whole total.
         assert_eq!(share_of_run(7, 0, 0), 7);
-    }
-
-    #[test]
-    fn a_timed_program_takes_its_arguments_and_refuses_the_rest() {
-        let valued = ["--params", "--part"];
-        assert_eq!(
-            timed_arguments(
-                owned(&["timed", "--describe", "--params", "a b", "--part", "x"]),
-                &valued
-            ),
-            Ok(vec![
-                ("--describe".to_owned(), String::new()),
-                ("--params".to_owned(), "a b".to_owned()),
-                ("--part".to_owned(), "x".to_owned()),
-            ])
-        );
-        assert_eq!(timed_arguments(owned(&["timed"]), &valued), Ok(Vec::new()));
-        // A word nobody declared, and a valued word with no value after it.
-        assert_eq!(
-            timed_arguments(owned(&["timed", "--describe", "--speed"]), &valued),
-            Err("unknown argument '--speed'; see the head of src/main.rs".to_owned())
-        );
-        assert_eq!(
-            timed_arguments(owned(&["timed", "--part", "x", "--params"]), &valued),
-            Err("--params needs a value".to_owned())
-        );
     }
 
     /// The list kept is the one the git of the machine names: a git that adds a variable local
@@ -3223,34 +3508,6 @@ mod tests {
         let arguments: Vec<&OsStr> = command.get_args().collect();
         assert_eq!(arguments, ["--no-optional-locks", "-C", "/w"]);
         assert_eq!(command.get_current_dir(), None);
-    }
-
-    #[test]
-    fn a_missing_or_malformed_param_is_an_error() {
-        let v = json!({ "n": 3, "list": [1, 2], "name": "x", "names": ["a"], "bad": [-1] });
-        let r = ParamsReader(&v);
-        assert_eq!(r.whole("n"), Ok(3));
-        assert_eq!(r.wholes("list"), Ok(vec![1, 2]));
-        assert_eq!(r.text("name"), Ok("x".to_owned()));
-        assert_eq!(r.texts("names"), Ok(vec!["a".to_owned()]));
-        assert_eq!(
-            r.whole("missing"),
-            Err("--params lacks 'missing'".to_owned())
-        );
-        assert_eq!(
-            r.whole("name"),
-            Err("--params: 'name' is not a whole number".to_owned())
-        );
-        assert_eq!(
-            r.wholes("bad"),
-            Err("--params: 'bad' holds a value that is not whole".to_owned())
-        );
-        assert_eq!(
-            r.texts("list"),
-            Err("--params: 'list' holds a value that is not text".to_owned())
-        );
-        assert_eq!(r.texts("n"), Err("--params: 'n' is not a list".to_owned()));
-        assert_eq!(r.text("n"), Err("--params: 'n' is not text".to_owned()));
     }
 
     #[test]
@@ -3329,6 +3586,36 @@ mod tests {
         );
     }
 
+    /// A build is as asked when its description holds every field asked, at any depth.
+    #[test]
+    fn a_description_holds_the_fields_asked() {
+        let described = json!({
+            "target_features": { "bf16": true, "i8mm": false },
+            "simd": true,
+            "debug_assertions": false,
+        });
+        let asked = |expected: Value| describes(&described, &expected);
+        assert!(asked(json!({})));
+        assert!(asked(
+            json!({ "target_features": { "bf16": true }, "debug_assertions": false })
+        ));
+        assert!(!asked(json!({ "target_features": { "i8mm": true } })));
+        assert!(!asked(json!({ "simd": false })));
+        assert!(!asked(json!({ "glam": false })));
+        assert!(!describes(
+            &json!({}),
+            &json!({ "target_features": { "bf16": true } })
+        ));
+        // A field missing is never held, even where null or an empty object is expected.
+        assert!(!asked(json!({ "glam": null })));
+        assert!(!asked(json!({ "options": {} })));
+        assert!(asked(json!({ "target_features": {} })));
+        assert!(describes(
+            &json!({ "glam": null }),
+            &json!({ "glam": null })
+        ));
+    }
+
     /// The description names the build this test is: its debug assertions, its architecture,
     /// and the extensions the common check reads.
     #[test]
@@ -3402,7 +3689,7 @@ mod tests {
     /// only them, and holds its own mark.
     #[test]
     fn a_marked_run_folder_removes_only_the_marked_runs_left() {
-        let base = env::temp_dir().join(format!("bench-runner-test-marked-{}", std::process::id()));
+        let base = TestFolder::new("test-marked");
         let own = base.join("own");
         let made = ["run-7", "run-8", "other-9"]
             .iter()
@@ -3422,7 +3709,6 @@ mod tests {
         drop(run);
         let kept = (own.join("run-8").is_dir(), own.join("other-9").is_dir());
         let gone = !own.join("run-7").exists();
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert_eq!(removed, Some(vec!["run-7".to_owned()]));
         assert!(marked && named && gone);
@@ -3439,8 +3725,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_scratch_folder_is_compared_with_the_repository_as_the_system_resolves_it() {
-        let base =
-            env::temp_dir().join(format!("bench-runner-test-resolve-{}", std::process::id()));
+        let base = TestFolder::new("test-resolve");
         let (repo, outside) = (base.join("repo"), base.join("outside"));
         let link = base.join("link");
         let made = fs::create_dir_all(&repo)
@@ -3473,7 +3758,6 @@ mod tests {
         // Folders not made yet are appended, as they are, to the canonical form.
         let deep = resolved(&outside.join("not-made/yet"));
         let canonical_outside = outside.canonicalize();
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert_eq!(found, cases);
         assert_eq!(back.map(|r| r.folder).ok(), canonical_base.ok());
@@ -3489,14 +3773,13 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn what_is_there_but_does_not_resolve_is_refused_with_its_own_error() {
-        let base = env::temp_dir().join(format!("bench-runner-test-broken-{}", std::process::id()));
+        let base = TestFolder::new("test-broken");
         let made = fs::create_dir_all(&base)
             .and_then(|()| std::os::unix::fs::symlink(base.join("nowhere"), base.join("dangling")))
             .and_then(|()| fs::write(base.join("file"), ""));
         let dangling = resolved(&base.join("dangling/x"));
         let through_a_file = resolved(&base.join("file/x"));
         let missing = resolved(&base.join("nowhere/x"));
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert!(
             dangling
@@ -3517,7 +3800,7 @@ mod tests {
 
     #[test]
     fn the_folders_made_are_removed_when_empty_and_never_one_that_existed() {
-        let base = env::temp_dir().join(format!("bench-runner-test-made-{}", std::process::id()));
+        let base = TestFolder::new("test-made");
         let made = fs::create_dir_all(base.join("kept"));
         let given = resolved(&base.join("kept/new/deeper/bench"));
         let folder = given.as_ref().map(|r| r.folder.clone()).unwrap_or_default();
@@ -3542,7 +3825,6 @@ mod tests {
         // A folder that existed: nothing is made, nothing removed.
         let existing =
             resolved(&base.join("kept")).map(|r| (r.first_missing.is_none(), r.remove_made()));
-        let _ = fs::remove_dir_all(&base);
         assert!(
             made.is_ok() && made_too.is_ok() && held.is_ok(),
             "{made:?} {made_too:?} {held:?}"
@@ -3562,7 +3844,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn the_folder_of_the_bench_is_the_one_compared_with_the_repository() {
-        let base = env::temp_dir().join(format!("bench-runner-test-own-{}", std::process::id()));
+        let base = TestFolder::new("test-own");
         let (repo, given) = (base.join("repo"), base.join("given"));
         let made = fs::create_dir_all(&repo)
             .and_then(|()| fs::create_dir_all(&given))
@@ -3575,7 +3857,6 @@ mod tests {
         let canonical_repo = repo.canonicalize();
         let elsewhere = bench_folder(&repo, "SETTING", &base.join("other"), "own");
         let canonical_base = base.canonicalize();
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         // The message says why, and names the folder compared, where the link leads, not the
         // folder given.
@@ -3596,7 +3877,7 @@ mod tests {
 
     #[test]
     fn a_run_folder_leaves_nothing_it_made() {
-        let base = env::temp_dir().join(format!("bench-runner-test-run-{}", std::process::id()));
+        let base = TestFolder::new("test-run");
         let made = fs::create_dir_all(&base);
         let bench = resolved(&base.join("new/own"));
         let run = bench
@@ -3614,7 +3895,6 @@ mod tests {
             .and_then(|b| RunFolder::make_with(b, "run-1", "test", failing))
             .is_err();
         let gone_again = !base.join("new").exists();
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert!(inside && gone);
         assert!(failed && gone_again);
@@ -3623,7 +3903,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_bench_folder_that_was_there_stays() {
-        let base = env::temp_dir().join(format!("bench-runner-test-there-{}", std::process::id()));
+        let base = TestFolder::new("test-there");
         let (plain, target, link) = (base.join("plain"), base.join("target"), base.join("link"));
         let made = fs::create_dir_all(&plain)
             .and_then(|()| fs::create_dir_all(&target))
@@ -3639,7 +3919,6 @@ mod tests {
         }
         // The link still leads to its folder, which a later run resolves.
         let resolves = resolved(&link).is_ok();
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert_eq!(stayed, [true, true]);
         assert!(resolves);
@@ -3647,7 +3926,7 @@ mod tests {
 
     #[test]
     fn a_run_folder_never_made_is_not_reported() {
-        let base = env::temp_dir().join(format!("bench-runner-test-file-{}", std::process::id()));
+        let base = TestFolder::new("test-file");
         let made = fs::create_dir_all(&base).and_then(|()| fs::write(base.join("own"), ""));
         // The bench's folder is a file: the run folder in it is never made.
         let bench = resolved(&base.join("own"));
@@ -3672,7 +3951,6 @@ mod tests {
         // Said once: not again when it is dropped.
         made_once.run_made = false;
         let file_stays = base.join("own").is_file();
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert!(failed && file_stays);
         assert_eq!(silent, None);
@@ -3877,11 +4155,10 @@ mod tests {
             Err(Stop::Refused(m)) if m.ends_with("(trial_in_results)")
         ));
         // A result that exists is refused for its own reason.
-        let folder = scratch("output");
+        let folder = TestFolder::new("output");
         let existing = folder.join("x.json");
         assert!(fs::write(&existing, "").is_ok());
         let exists = check_output(root, &existing, false);
-        let _cleaned = fs::remove_dir_all(&folder);
         assert!(
             matches!(&exists, Err(Stop::Refused(m)) if m.ends_with("(result_exists)")),
             "{:?}",
@@ -3920,28 +4197,6 @@ mod tests {
             load_averages("{ 6.47 11.14 22.88 }"),
             json!([6.47, 11.14, 22.88])
         );
-    }
-
-    /// A folder of its own under the temporary folder, empty, for one test.
-    pub(crate) fn scratch(test: &str) -> PathBuf {
-        let folder = env::temp_dir().join(format!("bench-runner-{}-{test}", std::process::id()));
-        let _absent = fs::remove_dir_all(&folder);
-        assert!(fs::create_dir_all(&folder).is_ok());
-        folder
-    }
-
-    /// A folder of its own for one test, holding `files`: each a path under it and its text.
-    pub(crate) fn scratch_with(test: &str, files: &[(&str, &str)]) -> PathBuf {
-        let root = scratch(test);
-        for (path, text) in files {
-            let file = root.join(path);
-            let written = file
-                .parent()
-                .map_or(Ok(()), fs::create_dir_all)
-                .and_then(|()| fs::write(&file, text));
-            assert!(written.is_ok(), "{written:?}");
-        }
-        root
     }
 
     fn process(pid: u32, cpu: f64, program: &str) -> Process {
@@ -4170,17 +4425,16 @@ mod tests {
 
     #[test]
     fn a_result_never_replaces_a_file() {
-        let folder = scratch("write-new");
+        let folder = TestFolder::new("write-new");
         let file = folder.join("deeper/result.json");
         assert!(write_new(&file, "one").is_ok());
         assert!(write_new(&file, "two").is_err());
         assert_eq!(fs::read_to_string(&file).ok().as_deref(), Some("one"));
-        let _cleaned = fs::remove_dir_all(&folder);
     }
 
     #[test]
     fn the_lock_is_taken_once_and_released() {
-        let folder = scratch("lock");
+        let folder = TestFolder::new("lock");
         let file = folder.join("bench.flock");
         let me = std::process::id().to_string();
         let holder = folder.join("bench.flock.pid");
@@ -4203,7 +4457,6 @@ mod tests {
         assert!(!holder.exists());
         assert!(MachineLock::take(&file).is_ok());
         assert!(!holder.exists());
-        let _cleaned = fs::remove_dir_all(&folder);
     }
 
     /// The last line of a run that ended well names the bench, then the file of its result.
@@ -4259,7 +4512,7 @@ mod tests {
     /// a second take is, the holder named.
     #[test]
     fn the_machine_is_seen_free_or_held() {
-        let folder = scratch("lock-free");
+        let folder = TestFolder::new("lock-free");
         let file = folder.join("bench.flock");
         let holder = folder.join("bench.flock.pid");
         assert!(machine_free(&file).is_ok());
@@ -4281,7 +4534,6 @@ mod tests {
             }
         }
         assert!(machine_free(&file).is_ok());
-        let _cleaned = fs::remove_dir_all(&folder);
     }
 
     /// A lock dropped is released, even while another process shares its open file: what a
@@ -4291,7 +4543,7 @@ mod tests {
     fn a_lock_dropped_is_released_while_another_process_shares_its_file() {
         use std::process::Stdio;
 
-        let folder = scratch("lock-shared");
+        let folder = TestFolder::new("lock-shared");
         let file = folder.join("bench.flock");
         let Ok(held) = MachineLock::take(&file) else {
             panic!("the lock is taken");
@@ -4314,7 +4566,6 @@ mod tests {
         assert!(sharer.wait().is_ok());
         assert!(again.is_ok(), "the lock dropped is taken again");
         drop(again);
-        let _cleaned = fs::remove_dir_all(&folder);
     }
 
     /// The lock of the machine is in the temporary folder the system gives, whatever the
@@ -4664,6 +4915,113 @@ mod tests {
         assert_eq!(tree_below(&listing, 60), BTreeSet::from([60]));
         // Ended: nothing to stop.
         assert!(tree_below(&listing, 99).is_empty());
+    }
+
+    /// Fixed (test): how long the program a test leaves holding an output sleeps, in seconds: far
+    /// past any reading that does not wait for it, so that still running it proves the reading
+    /// did not wait. Stopped by the test once it looked. Written here, not taken from the
+    /// `LEFT_RUNNING_SECONDS` of the tests of `xtask`: `xtask` depends on this crate, never the
+    /// other way, so this crate cannot reach it.
+    #[cfg(unix)]
+    const HOLDER_SLEEP_SECONDS: u64 = 120;
+
+    /// Fixed (test): the longest the test waits for the reading: only the bound of a defect, far
+    /// above a reading that does not wait for the holder and far below its sleep, so that a
+    /// reading that waits for it fails at once, not when the holder ends.
+    #[cfg(unix)]
+    const READING_DEFECT_WAIT: Duration = Duration::from_secs(30);
+
+    /// The output of a program is read once the program ended, even while a program it left
+    /// running holds that output, as a program started by another thread holds a pipe it
+    /// inherited: proved by a condition, the holder still running when the reading answers, not
+    /// by a duration; a reading that waits for the holder fails at the bound of a defect.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_holding_the_output_does_not_hold_its_reading() {
+        let folder = TestFolder::new("holder");
+        let number = folder.join("holder");
+        let (done, ended) = std::sync::mpsc::channel();
+        let given = number.clone();
+        let reading = thread::spawn(move || {
+            let _sent = done.send(output_through_file(
+                "sh",
+                Command::new("sh")
+                    .arg("-c")
+                    .arg(format!(
+                        "echo listed; sleep {HOLDER_SLEEP_SECONDS} & echo $! > \"$1\""
+                    ))
+                    .arg("sh")
+                    .arg(&given),
+            ));
+        });
+        let read = ended.recv_timeout(READING_DEFECT_WAIT);
+        let holder = fs::read_to_string(&number).unwrap_or_default();
+        let holder = holder.trim();
+        let signalled = |signal: &str| {
+            !holder.is_empty()
+                && Command::new("kill")
+                    .args([signal, "--", holder])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+        };
+        let still_running = signalled("-0");
+        let _stopped = signalled("-KILL");
+        // The holder stopped, a reading that waited for it ends: the thread is not left behind.
+        let _joined = reading.join();
+        assert!(
+            !holder.is_empty(),
+            "the program wrote no number of its holder"
+        );
+        assert_eq!(
+            read.ok(),
+            Some(Ok("listed".to_owned())),
+            "the reading did not answer within {READING_DEFECT_WAIT:?}"
+        );
+        assert!(
+            still_running,
+            "the reading waited for the program that held the output"
+        );
+    }
+
+    /// A program that fails through files is said with its status and its error stream, in the
+    /// form of a reading through pipes.
+    #[cfg(unix)]
+    #[test]
+    fn a_failure_read_through_files_says_the_error_stream() {
+        let failing = output_through_file(
+            "sh",
+            Command::new("sh").args(["-c", "echo refused >&2; exit 3"]),
+        );
+        assert!(
+            failing.as_ref().is_err_and(|e| e.ends_with(": refused")),
+            "{failing:?}"
+        );
+    }
+
+    /// A temporary folder that takes no file sends the reading back to pipes: the output and
+    /// the error stream of the program are read all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_takes_no_file_reads_through_pipes() {
+        let folder = TestFolder::new("no-file");
+        let missing = folder.join("missing");
+        let printed = output_through_file_in(
+            &missing,
+            "sh",
+            Command::new("sh").args(["-c", "echo listed"]),
+        );
+        let failing = output_through_file_in(
+            &missing,
+            "sh",
+            Command::new("sh").args(["-c", "echo refused >&2; exit 3"]),
+        );
+        assert_eq!(printed, Ok("listed".to_owned()));
+        assert!(
+            failing.as_ref().is_err_and(|e| e.ends_with(": refused")),
+            "{failing:?}"
+        );
     }
 
     #[test]

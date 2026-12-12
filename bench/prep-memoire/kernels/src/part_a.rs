@@ -1,11 +1,10 @@
 //! Part A: the global allocator of this build, under the loads A1 to A5 (A6 is read at the
 //! start of `main`).
 
-use crate::harness::{
-    Job, Params, Record, difference_mib, low_byte, mib, on_threads, sample, split, warm,
-};
+use crate::harness::{Job, Record, difference_mib, low_byte, mib, on_threads, sample, split, warm};
 use crate::platform::{Kinds, Memory, footprint, kinds, memory};
 use crate::{Timing, global};
+use bench_runner::ParamsReader;
 use crossbeam_queue::ArrayQueue;
 use serde_json::{Value, json};
 use std::hint::{black_box, spin_loop};
@@ -15,7 +14,7 @@ use std::time::{Duration, Instant};
 /// The candidate of part A in this launch: the allocator of the build. In a launch of the mode
 /// `purge-zero` (mimalloc told to purge at once), the same allocator is another candidate: its
 /// cases pair with those of the default delay, same parameters.
-fn candidate(p: &Params) -> Result<String, String> {
+fn candidate(p: &ParamsReader) -> Result<String, String> {
     Ok(if p.flag("purge_delay_zero")? {
         format!("{}{}", global::ALLOCATOR, global::PURGE_ZERO_SUFFIX)
     } else {
@@ -25,7 +24,7 @@ fn candidate(p: &Params) -> Result<String, String> {
 
 /// The cases of A1 to A4 that `parts` names, as one group.
 pub fn cases<'a>(
-    p: &Params,
+    p: &ParamsReader,
     parts: &[String],
     timing: &'a Timing,
 ) -> Result<Vec<(Record, Job<'a>)>, String> {
@@ -33,13 +32,13 @@ pub fn cases<'a>(
     let candidate = candidate(p)?;
     let candidate = candidate.as_str();
     let mut out: Vec<(Record, Job<'a>)> = Vec::new();
-    let threads = p.sizes("a_threads")?;
+    let threads = p.counts("a_threads")?;
     // Which launch: the loads of every allocator (`allocators`), or A1 at the threads of the
     // counting builds (`counting`), the same launch in each build Q-E compares.
     let set = p.text("a_set")?.to_owned();
     if has("A1") {
-        for &batch in &p.sizes("a1_batches")? {
-            for &size in &p.sizes("a1_sizes")? {
+        for &batch in &p.counts("a1_batches")? {
+            for &size in &p.counts("a1_sizes")? {
                 for order in [FreeOrder::Lifo, FreeOrder::Fifo] {
                     for &n in &threads {
                         let params = json!({
@@ -57,12 +56,12 @@ pub fn cases<'a>(
     }
     if has("A2") {
         let load = CrossLoad {
-            capacity: p.size("a2_queue_capacity")?,
-            per_sample: p.size("a2_objects_per_sample")?,
-            warmup_samples: p.size("a2_warmup_samples")?,
+            capacity: p.count("a2_queue_capacity")?,
+            per_sample: p.count("a2_objects_per_sample")?,
+            warmup_samples: p.count("a2_warmup_samples")?,
         };
-        for &size in &p.sizes("a1_sizes")? {
-            for &pairs in &p.sizes("a2_pairs")? {
+        for &size in &p.counts("a1_sizes")? {
+            for &pairs in &p.counts("a2_pairs")? {
                 let params =
                     json!({ "bytes": size, "pairs": pairs, "set": set, "threads": 2 * pairs });
                 out.push((
@@ -73,20 +72,20 @@ pub fn cases<'a>(
         }
     }
     let cycles = Cycles {
-        per_run: p.size("a3_cycles")?,
-        warmup: p.size("a3_warmup_cycles")?,
-        push_bytes: p.size("a3_push_bytes")?.max(1),
+        per_run: p.count("a3_cycles")?,
+        warmup: p.count("a3_warmup_cycles")?,
+        push_bytes: p.count("a3_push_bytes")?.max(1),
     };
     for (part, keep) in [("A3", false), ("A4", true)] {
         if !has(part) {
             continue;
         }
         let mut targets: Vec<Target> = p
-            .sizes("a3_targets")?
+            .counts("a3_targets")?
             .into_iter()
             .map(Target::Grow)
             .collect();
-        let alternate = p.sizes("a3_alternate")?;
+        let alternate = p.counts("a3_alternate")?;
         if let [a, b] = alternate[..] {
             targets.push(Target::Alternate(a, b));
         } else if !alternate.is_empty() {
@@ -409,14 +408,14 @@ pub struct Release {
 }
 
 impl Release {
-    pub fn read(p: &Params, output: &Path, clock_step_ns: f64) -> Result<Self, String> {
+    pub fn read(p: &ParamsReader, output: &Path, clock_step_ns: f64) -> Result<Self, String> {
         let name = p.text("a5_mode")?;
         let mode = match name {
             IDLE => Mode::Idle,
             ACTIVE => Mode::Active,
             PURGE_ZERO => Mode::PurgeZero,
             NUDGE => Mode::Nudge {
-                bytes: p.size("a5_nudge_bytes")?.max(1),
+                bytes: p.count("a5_nudge_bytes")?.max(1),
                 after_ms: p.whole("a5_nudge_delay_ms")?,
             },
             other => return Err(format!("a5_mode: unknown '{other}'")),
@@ -429,7 +428,7 @@ impl Release {
                  alone, runs with the purge delay at zero"
             ));
         }
-        let (bytes, block) = (p.size("a5_bytes")?, p.size("a5_block_bytes")?.max(1));
+        let (bytes, block) = (p.count("a5_bytes")?, p.count("a5_block_bytes")?.max(1));
         if bytes < block {
             return Err(format!(
                 "a5_bytes {bytes} is below a5_block_bytes {block}: A5 allocates whole blocks, \
@@ -439,10 +438,10 @@ impl Release {
         Ok(Self {
             bytes,
             block,
-            times_ms: p.sizes("a5_times_ms")?,
+            times_ms: p.counts("a5_times_ms")?,
             mode,
             activity: p.millis("a5_activity_ms")?,
-            activity_bytes: p.size("a5_activity_bytes")?,
+            activity_bytes: p.count("a5_activity_bytes")?,
             moot_share: p.number("q_a4_moot_share")?,
             output: output.to_owned(),
             clock_step_ns,
@@ -722,10 +721,7 @@ mod tests {
             "a5_times_ms": [0, 10], "a5_activity_ms": 1, "a5_activity_bytes": 64,
             "a5_nudge_bytes": 4096, "a5_nudge_delay_ms": 5, "q_a4_moot_share": moot,
         });
-        let Value::Object(map) = values else {
-            return Err("not an object".into());
-        };
-        Release::read(&Params::new(map), Path::new("out.json"), 41.0)
+        Release::read(&ParamsReader::new(&values), Path::new("out.json"), 41.0)
     }
 
     #[test]

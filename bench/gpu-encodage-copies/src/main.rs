@@ -35,9 +35,6 @@ use settings::{ENCODING_SHAPES, SHAPE_PATHS};
 use std::path::Path;
 use std::process::ExitCode;
 
-/// The command that launches the bench from the root of the repository, before its arguments,
-/// as the result writes it to be played again: the versions of the lock file, never others.
-const LAUNCH: &str = "cargo run --locked --manifest-path bench/gpu-encodage-copies/Cargo.toml --target-dir target/bench/gpu-encodage-copies --";
 /// The programs the bench runs and measures, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &[TIMED_PROGRAM];
 
@@ -115,10 +112,6 @@ impl Bench for GpuCopies {
         OUTPUT.get()
     }
 
-    fn launch(&self) -> &'static str {
-        LAUNCH
-    }
-
     fn manifest_dir(&self) -> &'static str {
         env!("CARGO_MANIFEST_DIR")
     }
@@ -171,18 +164,6 @@ impl Bench for GpuCopies {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The command the result writes to be played again is the one the card plays, the
-    /// versions of the lock file pinned (`--locked`), with every launch of the card.
-    #[test]
-    fn the_command_played_again_is_the_card_s_locked_one() {
-        assert_eq!(Bench::launch(&GpuCopies::default()), LAUNCH);
-        assert!(LAUNCH.starts_with("cargo run --locked "), "{LAUNCH}");
-        let card = include_str!("../README.md");
-        let played = card.matches("cargo run").count();
-        assert!(played > 0);
-        assert_eq!(card.matches(LAUNCH).count(), played, "{LAUNCH}");
-    }
 
     /// The shapes and paths the command reads are those the measured program plays.
     #[test]

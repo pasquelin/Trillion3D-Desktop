@@ -60,8 +60,6 @@ const NO_MARGIN: f64 = 1.0;
 const Q_ECS4_READER_NS: f64 = 1e3;
 /// … for 1 000 000 entities (the threshold scaled to the size measured).
 const Q_ECS4_ENTITIES: f64 = 1e6;
-/// Nanoseconds in a microsecond: the unit the rule of Q-ECS4 writes its threshold in.
-const NS_PER_MICROSECOND: f64 = 1e3;
 /// Q-ECS5: the smallest least batch that reaches 90 % of the efficiency of the largest.
 const Q_ECS5_SHARE_OF_THE_LARGEST: f64 = 0.9;
 /// Q-ECS6: interleaving chosen only if faster by 5 % (a factor of the contiguous time).
@@ -954,7 +952,7 @@ fn q_ecs4(c: &Cases) -> Value {
         })
         .collect();
     json!({
-        "rule": format!("at 0 % of rows changed, the reader of T1 costs less than {} µs for {} entities (the threshold scaled to the size measured; an absolute budget, kept by DEC-130); at 1 %, at least as fast as bevy_ecs with its summary tick, without a margin; if that summary wins beyond the noise, its idea is taken into our marks (DEC-130)", shown(Q_ECS4_READER_NS / NS_PER_MICROSECOND), spaced(Q_ECS4_ENTITIES)),
+        "rule": format!("at 0 % of rows changed, the reader of T1 costs less than {} µs for {} entities (the threshold scaled to the size measured; an absolute budget, kept by DEC-130); at 1 %, at least as fast as bevy_ecs with its summary tick, without a margin; if that summary wins beyond the noise, its idea is taken into our marks (DEC-130)", shown(Q_ECS4_READER_NS / bench_runner::NANOS_PER_MICRO as f64), spaced(Q_ECS4_ENTITIES)),
         "at_0_percent": at_zero,
         "at_each_fraction_written": against_bevy,
         "rows": rows,

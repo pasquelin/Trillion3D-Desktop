@@ -3,7 +3,7 @@
 //! the lock and the build; one not understood stops the run (exit status 2).
 
 use crate::rules;
-use bench_runner::{Stop, setting_text};
+use bench_runner::{Stop, list_items, setting_text};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -482,22 +482,31 @@ impl Params {
         self.values.get(name).map_or("", String::as_str)
     }
 
-    /// The whole number `name` (checked when read).
-    pub fn whole(&self, name: &str) -> u64 {
-        self.text(name).parse().unwrap_or(0)
+    /// The whole number `name` (checked when read): refused, named, when it is not one, which
+    /// only a setting read as another kind than it was checked as does.
+    pub fn whole(&self, name: &str) -> Result<u64, Stop> {
+        Self::number(name, self.text(name))
     }
 
-    /// The whole numbers of `name`.
-    pub fn wholes(&self, name: &str) -> Vec<u64> {
-        self.text(name)
-            .split(',')
-            .filter_map(|w| w.trim().parse().ok())
+    /// The whole numbers of `name`, in the order given, each refused as [`Params::whole`].
+    pub fn wholes(&self, name: &str) -> Result<Vec<u64>, Stop> {
+        list_items(self.text(name))
+            .map(|item| Self::number(name, item))
             .collect()
     }
 
-    /// The real number `name`.
-    pub fn real(&self, name: &str) -> f64 {
-        self.text(name).parse().unwrap_or(f64::NAN)
+    /// The real number `name`, refused as [`Params::whole`].
+    pub fn real(&self, name: &str) -> Result<f64, Stop> {
+        Self::number(name, self.text(name))
+    }
+
+    /// `text`, a number of the setting `name`, or the refusal that names both.
+    fn number<T: std::str::FromStr>(name: &str, text: &str) -> Result<T, Stop> {
+        text.trim().parse().map_err(|_| {
+            Stop::Failed(format!(
+                "{PREFIX}{name}: '{text}' is not the number the bench reads there"
+            ))
+        })
     }
 
     /// The names of `name`.
@@ -511,8 +520,8 @@ impl Params {
 
     /// The period of an image at `FRAME_RATE`, in whole µs: the one handed to the probe, whose
     /// computing part (× `A_IMAGING_SHARE`) bounds a slice of Aservice.
-    pub fn image_period_us(&self) -> f64 {
-        (1e6 / self.real("FRAME_RATE")).round()
+    pub fn image_period_us(&self) -> Result<f64, Stop> {
+        Ok((1e6 / self.real("FRAME_RATE")?).round())
     }
 
     /// The run: the one named by `RUN`; `auto`, the one the parts say (E2 alone, the low power
@@ -549,7 +558,7 @@ pub fn read(trial: bool) -> Result<Params, Stop> {
 
 /// The names of a list separated by commas, trimmed, the empty ones left out.
 fn split_names(text: &str) -> impl Iterator<Item = &str> {
-    text.split(',').map(str::trim).filter(|n| !n.is_empty())
+    list_items(text).filter(|n| !n.is_empty())
 }
 
 /// [`read`], from `lookup`.
@@ -671,13 +680,11 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
             }
             Ok(value.to_string())
         }
-        Kind::Wholes(least) => {
-            let list = text
-                .split(',')
-                .map(|item| whole(item, least).map(|v| v.to_string()))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(list.join(","))
-        }
+        // In the order given, a number given twice kept twice (`B_WARMUP_WAKES`).
+        Kind::Wholes(least) => Ok(bench_runner::joined(
+            &bench_runner::listed_wholes_from(variable, text, least)?,
+            ",",
+        )),
         Kind::Real(least, most) => {
             let value: f64 = text
                 .parse()
@@ -719,10 +726,8 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
             Ok(text.to_owned())
         }
         Kind::Counts => {
-            let list = text
-                .split(',')
+            let list = list_items(text)
                 .map(|item| {
-                    let item = item.trim();
                     if COUNT_WORDS.contains(&item) {
                         return Ok(item.to_owned());
                     }
@@ -782,14 +787,14 @@ fn coherent(p: &Params) -> Result<(), Stop> {
         )));
     }
     // An image's computing part holds at least LEAST_SERVICE_SLICES_PER_IMAGE slices of Aservice.
-    let most_slice_us =
-        p.image_period_us() * p.real("A_IMAGING_SHARE") / f64::from(LEAST_SERVICE_SLICES_PER_IMAGE);
-    if p.has_part("Aservice") && p.whole("A_SERVICE_SLICE_US") as f64 > most_slice_us {
+    let most_slice_us = p.image_period_us()? * p.real("A_IMAGING_SHARE")?
+        / f64::from(LEAST_SERVICE_SLICES_PER_IMAGE);
+    if p.has_part("Aservice") && p.whole("A_SERVICE_SLICE_US")? as f64 > most_slice_us {
         return Err(Stop::Usage(format!(
             "{PREFIX}A_SERVICE_SLICE_US must be at most the part of an image that computes in Aservice divided by {LEAST_SERVICE_SLICES_PER_IMAGE} ({most_slice_us:.0} µs: {PREFIX}FRAME_RATE and {PREFIX}A_IMAGING_SHARE); longer, a little lateness and no slice is ever begun"
         )));
     }
-    if p.whole("PROBE_MOST_ITERATIONS") < p.whole("PROBE_ITERATIONS") {
+    if p.whole("PROBE_MOST_ITERATIONS")? < p.whole("PROBE_ITERATIONS")? {
         return Err(Stop::Usage(format!(
             "{PREFIX}PROBE_MOST_ITERATIONS must be at least {PREFIX}PROBE_ITERATIONS: the calibration starts at the length declared"
         )));
@@ -797,18 +802,18 @@ fn coherent(p: &Params) -> Result<(), Stop> {
     // The comparison is played by Aprobe of the calm run only: only there is it checked.
     if p.run() == Run::Calm
         && p.has_part("Aprobe")
-        && p.whole("PROBE_LEVEL_LONG_CALIBRATION_MS") <= p.whole("PROBE_LEVEL_CALIBRATION_MS")
+        && p.whole("PROBE_LEVEL_LONG_CALIBRATION_MS")? <= p.whole("PROBE_LEVEL_CALIBRATION_MS")?
     {
         return Err(Stop::Usage(format!(
             "{PREFIX}PROBE_LEVEL_LONG_CALIBRATION_MS must be longer than {PREFIX}PROBE_LEVEL_CALIBRATION_MS: the long measure is what the short ones are compared to"
         )));
     }
-    if p.real("A_INTERRUPT_FACTOR") <= 1.0 {
+    if p.real("A_INTERRUPT_FACTOR")? <= 1.0 {
         return Err(Stop::Usage(format!(
             "{PREFIX}A_INTERRUPT_FACTOR must be above 1: at 1, a slice of the asked duration is interrupted"
         )));
     }
-    if p.whole("B4_LOAD_LIMIT_S").saturating_mul(1_000) <= p.whole("B4_LOAD_SETTLE_MS") {
+    if p.whole("B4_LOAD_LIMIT_S")?.saturating_mul(1_000) <= p.whole("B4_LOAD_SETTLE_MS")? {
         return Err(Stop::Usage(format!(
             "{PREFIX}B4_LOAD_LIMIT_S must outlast {PREFIX}B4_LOAD_SETTLE_MS: the load would end before the starts it loads"
         )));
@@ -818,13 +823,13 @@ fn coherent(p: &Params) -> Result<(), Stop> {
             "{PREFIX}A_KERNEL: one name is expected"
         )));
     }
-    let sleeps = p.wholes("B_SLEEPS_US").len();
-    if p.wholes("B_WAKES").len() != sleeps || p.wholes("B_WARMUP_WAKES").len() != sleeps {
+    let sleeps = p.wholes("B_SLEEPS_US")?.len();
+    if p.wholes("B_WAKES")?.len() != sleeps || p.wholes("B_WARMUP_WAKES")?.len() != sleeps {
         return Err(Stop::Usage(format!(
             "{PREFIX}B_SLEEPS_US, {PREFIX}B_WAKES and {PREFIX}B_WARMUP_WAKES must have as many items"
         )));
     }
-    if p.wholes("D_SHAPE").len() != 5 {
+    if p.wholes("D_SHAPE")?.len() != 5 {
         return Err(Stop::Usage(format!(
             "{PREFIX}D_SHAPE: five numbers are expected (elements per chunk, multiply-adds per element, chunks per leaf, chains, tasks per chain)"
         )));
@@ -832,11 +837,11 @@ fn coherent(p: &Params) -> Result<(), Stop> {
     // When C runs, every size of C1 keeps at least one full packet of frames: the smallest size
     // has the longest packet.
     if p.has_part("C")
-        && let Some(least) = p.wholes("C_SIZES").into_iter().min()
+        && let Some(least) = p.wholes("C_SIZES")?.into_iter().min()
     {
-        let packet_items = p.whole("C_PACKET_ITEMS");
+        let packet_items = p.whole("C_PACKET_ITEMS")?;
         let packet_frames = packet_items.div_ceil(least);
-        if p.whole("C_FRAMES") < packet_frames {
+        if p.whole("C_FRAMES")? < packet_frames {
             return Err(Stop::Usage(format!(
                 "{PREFIX}C_FRAMES must hold at least one packet of frames at every size: {packet_frames} frames at {least} items and {PREFIX}C_PACKET_ITEMS = {packet_items}"
             )));
@@ -846,9 +851,9 @@ fn coherent(p: &Params) -> Result<(), Stop> {
     // producers have the smallest share), and every consumer one of pops, on its share of the
     // items taken (they take them as they come: the share is what each takes on average).
     if p.has_part("C") {
-        let (items, packet_ops) = (p.whole("C_ITEMS"), p.whole("C_PACKET_OPS"));
-        let most_producers = p.wholes("C_PRODUCERS").into_iter().max();
-        let consumers = Some(p.whole("C_CONSUMERS"));
+        let (items, packet_ops) = (p.whole("C_ITEMS")?, p.whole("C_PACKET_OPS")?);
+        let most_producers = p.wholes("C_PRODUCERS")?.into_iter().max();
+        let consumers = Some(p.whole("C_CONSUMERS")?);
         for (count, role) in [(most_producers, "producer"), (consumers, "consumer")] {
             if let Some(count) = count
                 && packet_ops > items / count
@@ -860,7 +865,7 @@ fn coherent(p: &Params) -> Result<(), Stop> {
             }
         }
     }
-    if p.wholes("E_READS").len() != 2 {
+    if p.wholes("E_READS")?.len() != 2 {
         return Err(Stop::Usage(format!(
             "{PREFIX}E_READS: two numbers are expected (reads kept, reads of warm-up)"
         )));
@@ -986,6 +991,20 @@ mod tests {
         })
     }
 
+    /// A setting read as another kind than it was checked as is refused, named, never read as
+    /// 0 or as nothing: only a fault of the bench does it.
+    #[test]
+    fn a_setting_read_as_another_kind_is_refused() {
+        let read = with(&[], true);
+        assert!(read.is_ok());
+        let Ok(p) = read else { return };
+        let refused = |stop: Stop| stop.message().contains(&format!("{PREFIX}PARTS"));
+        assert!(p.whole("PARTS").is_err_and(refused));
+        assert!(p.wholes("PARTS").is_err_and(refused));
+        assert!(p.real("PARTS").is_err_and(refused));
+        assert!(p.whole("ORDER_SEED").is_ok());
+    }
+
     #[test]
     fn defaults_are_valid_for_a_measure_and_a_trial() {
         for trial in [false, true] {
@@ -993,7 +1012,7 @@ mod tests {
             assert!(read.is_ok(), "trial {trial}");
         }
         let measure = with(&[], false);
-        assert!(measure.is_ok_and(|p| p.wholes("A_THREADS") == vec![1, 4, 8, 12, 16]));
+        assert!(measure.is_ok_and(|p| p.wholes("A_THREADS").ok() == Some(vec![1, 4, 8, 12, 16])));
     }
 
     #[test]
@@ -1080,10 +1099,14 @@ mod tests {
         assert!(usage(with(&[("D2ND_THREADS", "many")], false)));
         assert!(usage(with(&[("C45_QUEUES", "bwos")], false)));
         assert!(usage(with(&[("C4_FRAMES", "1")], false)));
-        assert!(with(&[("ORDER_SEED", "42")], false).is_ok_and(|p| p.whole("ORDER_SEED") == 42));
+        assert!(
+            with(&[("ORDER_SEED", "42")], false)
+                .is_ok_and(|p| p.whole("ORDER_SEED").ok() == Some(42))
+        );
         assert!(usage(with(&[("ORDER_SEED", "x")], false)));
         assert!(
-            with(&[("B4_LOAD_THREADS", "3")], false).is_ok_and(|p| p.whole("B4_LOAD_THREADS") == 3)
+            with(&[("B4_LOAD_THREADS", "3")], false)
+                .is_ok_and(|p| p.whole("B4_LOAD_THREADS").ok() == Some(3))
         );
     }
 
@@ -1217,8 +1240,9 @@ mod tests {
             .is_ok()
         );
         // One setting read from the settings given, none when they are refused.
-        let whole =
-            |name: &str, pairs: &[(&str, &str)]| with(pairs, true).ok().map(|p| p.whole(name));
+        let whole = |name: &str, pairs: &[(&str, &str)]| {
+            with(pairs, true).ok().and_then(|p| p.whole(name).ok())
+        };
         // The calm remeasure's slice of A, ten times longer, unless given; no longer bound by an
         // image, part A having none.
         let slice = |pairs: &[(&str, &str)]| whole("A_SLICE_US", pairs);

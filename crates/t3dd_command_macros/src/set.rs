@@ -1488,7 +1488,7 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
             .iter()
             .fold(quote!(#c::Capabilities::NONE), |all, word| {
                 let constant = Ident::new(&word.unraw().to_string().to_uppercase(), word.span());
-                quote!(#all.union(#c::Capabilities::#constant))
+                quote!(#all.with(#c::Capabilities::#constant))
             });
         fields.extend(quote!(requires: #requires,));
     }
