@@ -2580,7 +2580,9 @@ const LAUNCH_ONE_SERVICE_ONE_WAITED: &str = concat!(
 /// noting one: `drive` runs once that one worker of service is held; the main track goes on
 /// playing its steps. A switch of a module answers without a boundary of the track (`core.md`
 /// amendment 62 point 11): the drive may end within one step, so the track is seen playing a step
-/// past the count read before it, within the patience of the driver, never stuck.
+/// past the count read before it, within the patience of the driver, never stuck. The driver
+/// starts beside the run: the count is read once the loop ran its first cycle, as `frame.status`
+/// answers `command.unavailable` before it (`core.md`, the board given to the conductor).
 fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Send + 'static) {
     let _alone = alone();
     let project = Project::new(Some(ONE_SERVICE_ONE_WAITED));
@@ -2589,6 +2591,9 @@ fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Se
         &NOTING_LIST,
     );
     driven(engine, lent, move |lent| {
+        wait_until(lent, "the loop runs its first cycle", |lent| {
+            loop_counts(lent).is_some()
+        })?;
         let _held = service_held(lent)?;
         let before = steps_played(lent)?;
         drive(lent)?;
