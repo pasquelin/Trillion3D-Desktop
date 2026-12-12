@@ -206,7 +206,7 @@ fn visit_unclassified(
     out: &mut Vec<String>,
     depth: usize,
 ) {
-    let trust = trust_of(field.flags.union(carried));
+    let trust = trust_of(field.flags.with(carried));
     if is_text_kind(field.item_kind) {
         if trust == FieldFlags::NONE {
             out.push(path);
@@ -222,7 +222,7 @@ fn trust_of(flags: FieldFlags) -> FieldFlags {
     let mut trust = FieldFlags::NONE;
     for flag in [FieldFlags::UNTRUSTED, FieldFlags::TRUSTED] {
         if flags.contains(flag) {
-            trust = trust.union(flag);
+            trust = trust.with(flag);
         }
     }
     trust
@@ -278,7 +278,7 @@ impl Writer {
         let kind = within
             .holder
             .map_or(own_kind, |holder| own_kind.refined_by(holder.item_kind));
-        let trust = trust_of(field.map_or(carried, |field| field.flags.union(carried)));
+        let trust = trust_of(field.map_or(carried, |field| field.flags.with(carried)));
         // The field whose range and pattern apply: the holder of an item, else its own.
         let bounding = within.holder.or(field);
         let items = Within {

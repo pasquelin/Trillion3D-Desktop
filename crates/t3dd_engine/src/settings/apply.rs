@@ -194,7 +194,7 @@ impl FoundationInForce {
     pub fn apply_commands(&mut self, registry: &SettingsRegistry, commands: &Registry) {
         let values = command_sets(registry).values();
         let changed = t3dd_command::CommandSettingsChanged::between(&self.commands, &values);
-        if changed != t3dd_command::CommandSettingsChanged::default() {
+        if changed != t3dd_command::CommandSettingsChanged::NONE {
             let _kept = commands.apply_settings(&values, &changed);
             self.commands = values;
         }

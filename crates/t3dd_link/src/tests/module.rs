@@ -643,7 +643,7 @@ fn the_keys_kept_follow_their_count_set_live() -> Outcome {
         &none_kept,
         &t3dd_command::CommandSettingsChanged::between(&before, &none_kept),
     );
-    assert_eq!(refused, t3dd_command::CommandSettingsChanged::default());
+    assert_eq!(refused, t3dd_command::CommandSettingsChanged::NONE);
     // The source gone follows at the next turn, its client away.
     stepped.turn_now(start)?;
     assert_eq!(stepped.endpoint.kept_bytes_of_the_sources_gone(), [None]);

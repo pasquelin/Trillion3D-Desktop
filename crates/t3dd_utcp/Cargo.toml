@@ -17,12 +17,6 @@ kind = "tool"
 # t3dd_command is public: every refusal is its error of a command, with a stable code.
 public-deps = ["t3dd_command"]
 
-[features]
-# The aids the tests share (`test_support`). Asked only by a `[dev-dependencies]`; what it
-# opens is under `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no
-# shipped build holds it (docs/regles/07-conventions-rust.md).
-test-support = []
-
 # The manual UTCP 1.1 (docs/design/commandes.md §3.12.3), written by a pure function from the
 # catalogue `t3dd.catalog.v1` of the registry: its names, its schemas (the one writer of
 # schemas of t3dd_command, envelope included) and its texts. No UTCP crate (DEC-061). The
@@ -37,12 +31,10 @@ serde_json = { workspace = true }
 # takes the modules of the tests of the surfaces, their registry and their compositions of
 # parity (`t3dd_command::test_support::surface_modules`).
 [dev-dependencies]
-# The outcome of a test (`test_support::Outcome`), written once.
+# The outcome of a test (`test_support::Outcome`), written once, and the check that the `ALL`
+# of an enumeration lists every variant (`test_support::lists_every_variant`).
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
-# The crate's own integration tests reach its test aids (`test_support`) by this dependency
-# on itself, never renamed.
-t3dd_utcp = { path = ".", features = ["test-support"] }
 jsonschema = { workspace = true }
 
 [lints]

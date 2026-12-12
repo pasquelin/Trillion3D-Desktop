@@ -11,7 +11,7 @@
 //! module.
 
 use crate::{CORE_SET, CommandSet, Registry, command_args, command_result, command_set};
-use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName};
+use t3dd_base::{HostSet, KnownModule, ModuleName};
 
 /// The arguments of a move.
 #[command_args]
@@ -183,7 +183,7 @@ const fn known(name: &'static str) -> KnownModule {
     KnownModule {
         name: ModuleName(name),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     }
 }
 

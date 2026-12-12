@@ -612,14 +612,14 @@ fn settings_applied_without_allocation() -> Outcome {
     let registry = registry()?;
     let mut values = settings();
     values.suggestions = 1;
-    let changed = crate::settings::CommandSettingsChanged::default()
+    let changed = crate::settings::CommandSettingsChanged::NONE
         .with(crate::settings::SettingField::Suggestions);
     let mut refused = crate::settings::CommandSettingsChanged::ALL;
     let allocations =
         allocation_counter::measure(|| refused = registry.apply_settings(&values, &changed))
             .count_total;
     assert_eq!(allocations, 0);
-    assert_eq!(refused, crate::settings::CommandSettingsChanged::default());
+    assert_eq!(refused, crate::settings::CommandSettingsChanged::NONE);
     // A path that is not text is refused with its code, at its write and in the checks of
     // the construction: `apply` receives a copy without it.
     #[cfg(unix)]

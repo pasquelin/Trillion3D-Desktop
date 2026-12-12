@@ -2,7 +2,8 @@
 //! lock and the build (README.md, « Réglages »). The machine side's own settings are
 //! `bench-runner`'s.
 
-use crate::span::{FAMILIES, LARGEST_NOMINAL, NS_PER_SECOND, rate_text, span};
+use crate::span::{FAMILIES, LARGEST_NOMINAL, rate_text, span};
+use bench_runner::NANOS_PER_SECOND;
 use bench_runner::{Stop, setting_text, whole_setting};
 use serde_json::{Value, json};
 
@@ -117,7 +118,7 @@ fn items_of<T: PartialEq>(
     read: impl Fn(&str) -> Result<T, String>,
 ) -> Result<Vec<T>, Stop> {
     let mut out = Vec::new();
-    for item in text.split(',').map(str::trim) {
+    for item in bench_runner::list_items(text) {
         let value = read(item).map_err(|why| Stop::Usage(format!("{name}: {why}")))?;
         if !out.contains(&value) {
             out.push(value);
@@ -189,7 +190,7 @@ pub fn rate(text: &str) -> Result<Fraction, String> {
     let (num, den) = (whole(num)?, whole(den)?);
     let common = gcd(num, den);
     let (num, den) = (num / common, den / common);
-    if u64::from(num) >= NS_PER_SECOND * u64::from(den) {
+    if u64::from(num) >= NANOS_PER_SECOND * u64::from(den) {
         return Err(format!(
             "'{text}': a period under one nanosecond cannot be told in whole nanoseconds"
         ));
@@ -582,8 +583,7 @@ mod tests {
             let families: Vec<String> = families.iter().map(|f| (*f).to_owned()).collect();
             place_t1(rates, &families, start, 86_400, 1_000_000)
         };
-        let defaults: Vec<Fraction> = DEFAULT_T1_RATES
-            .split(',')
+        let defaults: Vec<Fraction> = bench_runner::list_items(DEFAULT_T1_RATES)
             .filter_map(|r| rate(r).ok())
             .collect();
         let placed = place(&defaults, &FAMILIES, DEFAULT_T1_START_INDEX);
@@ -602,9 +602,12 @@ mod tests {
 
     #[test]
     fn the_default_formats_and_rates_are_read() {
-        assert!(DEFAULT_T3_FORMATS.split(',').all(|f| format(f).is_ok()));
+        assert!(bench_runner::list_items(DEFAULT_T3_FORMATS).all(|f| format(f).is_ok()));
         for list in [DEFAULT_T1_RATES, DEFAULT_T2_RATES] {
-            assert!(list.split(',').all(|r| rate(r).is_ok()), "{list}");
+            assert!(
+                bench_runner::list_items(list).all(|r| rate(r).is_ok()),
+                "{list}"
+            );
         }
         assert_eq!(
             played_against(DEFAULT_T2_PLAYED_AGAINST),

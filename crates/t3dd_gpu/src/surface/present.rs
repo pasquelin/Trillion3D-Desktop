@@ -363,8 +363,8 @@ pub(crate) mod tests {
                 CopyStep::Stages {
                     before: StageMask::COPY,
                     after: StageMask::COPY,
-                    before_access: AccessMask(0),
-                    after_access: AccessMask(0),
+                    before_access: AccessMask::NONE,
+                    after_access: AccessMask::NONE,
                 },
                 CopyStep::Layout {
                     range: whole,

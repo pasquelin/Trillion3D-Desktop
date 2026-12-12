@@ -21,8 +21,8 @@ use crate::model::error::GpuError;
 
 use crate::backend::submit::BatchList;
 use crate::backend::surface::{
-    ChainImage, FinalPath, HdrMetadata, PresentMode, SurfaceBackend, SurfaceDesc, SurfaceFormat,
-    SurfaceMaking, SurfaceTarget,
+    ChainImage, FinalPath, HdrMetadata, PresentMode, PresentModes, SurfaceBackend, SurfaceDesc,
+    SurfaceFormat, SurfaceMaking, SurfaceTarget,
 };
 use crate::device::GpuDevice;
 use crate::retire::widen;
@@ -269,10 +269,7 @@ fn record_shape(
         path,
         cases: backend.case_bound(),
         images: backend.images(),
-        modes: backend
-            .present_modes()
-            .iter()
-            .fold(0, |mask, mode| mask | mode.bit()),
+        modes: PresentModes::of(backend.present_modes()),
         mode: backend.present_mode(),
     }
 }

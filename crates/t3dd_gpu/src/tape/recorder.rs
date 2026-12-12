@@ -1962,7 +1962,7 @@ mod tests {
             .create_texture(&desc, None)
             .unwrap_or_else(|error| panic!("a transient target: {error}"));
         assert_eq!(
-            transient.names().collect::<Vec<_>>(),
+            transient.words().collect::<Vec<_>>(),
             ["render_target", "transient"]
         );
         // A pass that stores it: skipped and counted at its encoding, nothing recorded.
@@ -2227,7 +2227,7 @@ mod tests {
             },
             DeclaredAccess {
                 resource: DeviceObject::Buffer(buffer),
-                stages: StageMask(StageMask::COMPUTE.0 | StageMask::FRAGMENT.0),
+                stages: StageMask::COMPUTE.with(StageMask::FRAGMENT),
                 accesses: AccessMask::SHADER_READ,
                 writes: false,
             },

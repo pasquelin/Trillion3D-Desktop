@@ -17,7 +17,7 @@
 //!    (`bench_runner::machine_free`): the bench takes the lock itself when it starts, and refuses
 //!    then when another took it meanwhile, so that one bench at a time runs on the machine;
 //! 3. builds and runs the bench as its own record of how it is launched writes it
-//!    ([`launch_text`]), from the root of the repository, with `--trial` and `--output` when
+//!    (`bench_runner::launch_line`), from the root of the repository, with `--trial` and `--output` when
 //!    asked, and its variables. What it writes on either stream goes to the progress of the
 //!    call, never to the standard output of the tool, which is its answer;
 //! 4. answers with the exit status of the bench, the one set of the tooling: 0 measured, or the
@@ -64,10 +64,6 @@ const MACHINE_VARIABLE_PREFIX: &str = "T3DD_BENCH_";
 /// the value back as one word.
 const REFUSED_IN_A_VALUE: &[char] = &['\'', '"', '\\'];
 
-/// Where each bench builds, under the root of the repository: `target/bench/<name>`, the folder
-/// each bench writes in its own record of how it is launched.
-const BENCH_TARGET: &str = "target/bench";
-
 /// The program of a bench, relative to its folder: a folder of `bench/` without it is a library
 /// the benches share.
 const PROGRAM_SOURCE: &str = "src/main.rs";
@@ -75,19 +71,6 @@ const PROGRAM_SOURCE: &str = "src/main.rs";
 /// The package of the machine side of the benches: a program that does not depend on it does
 /// not read the settings this command gives.
 const MACHINE_SIDE: &str = "bench-runner";
-
-/// The words of Cargo that build and run a bench, the lock file of its project kept as it is: a
-/// run that changed it would change the tree the bench measures on.
-const RUN_WORDS: &[&str] = &["run", "--locked"];
-
-/// The option of Cargo that names the manifest of the bench.
-const MANIFEST_OPTION: &str = "--manifest-path";
-
-/// The option of Cargo that names the folder of the build.
-const TARGET_OPTION: &str = "--target-dir";
-
-/// What ends the words of Cargo and starts those of the bench.
-const BENCH_WORDS: &str = "--";
 
 /// What the standard library writes after the name of a thread that panics, before where it
 /// panicked, at the head of a panic: its default hook writes `thread '<name>' panicked at
@@ -194,34 +177,6 @@ pub fn given_variables(words: &[String]) -> Result<Vec<(String, String)>> {
         .collect()
 }
 
-/// The words of Cargo, from the root of the repository, that build and run the bench `bench`,
-/// before the words of the bench.
-/// Written with `/` on every system, as the benches write their launch: Cargo takes it on
-/// Windows too.
-fn base_words(bench: &str) -> Vec<String> {
-    let mut words: Vec<String> = RUN_WORDS.iter().map(|word| (*word).to_owned()).collect();
-    words.extend([
-        MANIFEST_OPTION.to_owned(),
-        format!("{BENCH_FOLDER}/{bench}/{MANIFEST}"),
-        TARGET_OPTION.to_owned(),
-        format!("{BENCH_TARGET}/{bench}"),
-        BENCH_WORDS.to_owned(),
-    ]);
-    words
-}
-
-/// How the tool launches the bench `bench`, from the root of the repository, before the words of
-/// the bench: the line each bench writes as its own record of how it is launched (the
-/// `launch()` of its program), which `dev.bench.check` holds it to.
-pub fn launch_text(bench: &str) -> String {
-    let mut line = process::CARGO_PROGRAM.to_owned();
-    for word in base_words(bench) {
-        line.push(' ');
-        line.push_str(&word);
-    }
-    line
-}
-
 /// The launch of a bench: the words that follow Cargo, from the root of the repository, and the
 /// variables it is given.
 pub struct Launch<'a> {
@@ -293,7 +248,9 @@ impl Launch<'_> {
 /// refuse alike.
 pub fn launch<'a>(asked: &'a Asked, start: &Path, root: &Path) -> Result<Launch<'a>> {
     check_bench(root, &asked.bench)?;
-    let mut words = base_words(&asked.bench);
+    // Written with `/` on every system, as the benches write their launch: Cargo takes it on
+    // Windows too.
+    let mut words = bench_runner::launch_words(&asked.bench);
     if asked.trial {
         words.push(bench_runner::TRIAL_OPTION.to_owned());
     }
@@ -781,7 +738,7 @@ mod tests {
         );
         // The file of the result as its line writes it, the shell word of the bench, but the
         // line break: a space at the end of the name is its own.
-        let root = Path::new(BENCH_TARGET);
+        let root = Path::new(bench_runner::BENCH_TARGET);
         let word = bench_runner::output_word(&root.join("x .json "), root, None);
         let ended = kept(
             &format!(
@@ -843,11 +800,20 @@ mod tests {
         Ok(())
     }
 
-    /// The launch the tool writes for a bench is the one the benches write for themselves.
+    /// The launch a bench writes in its result (`bench_runner::launch_line`, `Bench::launch`) is
+    /// the one the tool runs: Cargo and the words `dev.bench.run` gives it.
     #[test]
     fn the_launch_of_a_bench_is_the_tool_s() {
+        for bench in ["prep-ecs", "tiny"] {
+            let mut ran = process::CARGO_PROGRAM.to_owned();
+            for word in bench_runner::launch_words(bench) {
+                ran.push(' ');
+                ran.push_str(&word);
+            }
+            assert_eq!(bench_runner::launch_line(bench), ran);
+        }
         assert_eq!(
-            launch_text("prep-ecs"),
+            bench_runner::launch_line("prep-ecs"),
             "cargo run --locked --manifest-path bench/prep-ecs/Cargo.toml --target-dir \
              target/bench/prep-ecs --"
         );

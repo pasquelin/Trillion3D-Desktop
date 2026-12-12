@@ -601,7 +601,7 @@ impl ProducerRing {
     /// them. One atomic load.
     #[inline]
     pub fn served_natively(&self, kind: InputKind) -> bool {
-        self.shared.board.native_kinds() & kind.bit() != 0
+        self.shared.board.native_kinds().contains(kind)
     }
 
     /// Takes a slot for a device seen arriving, readies its slot, and writes its attach

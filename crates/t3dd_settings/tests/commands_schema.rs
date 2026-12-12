@@ -166,7 +166,7 @@ fn registry(profile: HostProfile, probe: bool) -> SettingsRegistry {
 static ABSENT_FRAME: &[t3dd_base::KnownModule] = &[t3dd_base::KnownModule {
     name: ModuleName("frame"),
     extra_domains: &[],
-    hosts: t3dd_base::HostSet::of(&HostKind::ALL),
+    hosts: t3dd_base::HostSet::ALL,
 }];
 
 /// The same registry, knowing the modules of `directory`, present or not.

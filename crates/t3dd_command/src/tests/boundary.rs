@@ -404,10 +404,9 @@ fn settings_applied_next_boundary() -> Outcome {
     // from the value applied, nothing given by hand.
     let mut values = settings();
     values.history_max_steps = 1;
-    let changed =
-        CommandSettingsChanged::default().with(crate::settings::SettingField::HistoryMaxSteps);
+    let changed = CommandSettingsChanged::NONE.with(crate::settings::SettingField::HistoryMaxSteps);
     let refused = registry.apply_settings(&values, &changed);
-    assert_eq!(refused, CommandSettingsChanged::default());
+    assert_eq!(refused, CommandSettingsChanged::NONE);
     assert_eq!(
         steps(&mut track),
         Some(3),

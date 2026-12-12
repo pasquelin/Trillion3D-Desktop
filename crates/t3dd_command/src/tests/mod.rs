@@ -28,8 +28,8 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use t3dd_base::{
-    HostKind, HostSet, KnownModule, ModuleName, Nanos, PlayerId, Rate, RationalTime, Rounding,
-    TickIndex, TrackId,
+    HostSet, KnownModule, ModuleName, Nanos, PlayerId, Rate, RationalTime, Rounding, TickIndex,
+    TrackId,
 };
 use t3dd_reflect::{Reflect, Reflected, value_as, value_as_mut};
 
@@ -575,27 +575,27 @@ pub(crate) static DIRECTORY: &[KnownModule] = &[
     KnownModule {
         name: ModuleName("demo"),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
     KnownModule {
         name: ModuleName("gi"),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
     KnownModule {
         name: ModuleName("debug"),
         extra_domains: &["inspect", "trace", "replay"],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
     KnownModule {
         name: ModuleName("probe"),
         extra_domains: &["trace"],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
     KnownModule {
         name: ModuleName("world"),
         extra_domains: &[],
-        hosts: HostSet::of(&HostKind::ALL),
+        hosts: HostSet::ALL,
     },
 ];
 

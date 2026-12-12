@@ -36,9 +36,6 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::process::ExitCode;
 
-/// The command that launches the bench from the root of the repository, before its arguments,
-/// as the result writes it to be played again: the versions of the lock file, never others.
-const LAUNCH: &str = "cargo run --locked --manifest-path bench/ordonnanceur/Cargo.toml --target-dir target/bench/ordonnanceur --";
 /// The programs the bench runs and measures, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &[TIMED_PROGRAM];
 
@@ -118,10 +115,6 @@ impl Bench for Ordonnanceur {
         result_file_of(self.part.unwrap_or(Part::DEFAULT)).get()
     }
 
-    fn launch(&self) -> &'static str {
-        LAUNCH
-    }
-
     fn manifest_dir(&self) -> &'static str {
         env!("CARGO_MANIFEST_DIR")
     }
@@ -142,7 +135,7 @@ impl Bench for Ordonnanceur {
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let part = bench_runner::read_before(&self.part)?.to_owned();
+        let part = bench_runner::read_before(&self.part, "the settings")?.to_owned();
         let paths: &[String] = self.command.read().map_or(&[], |s| s.paths.as_slice());
         let rules = Rules {
             rule: rules::RULE,
@@ -166,17 +159,6 @@ impl Bench for Ordonnanceur {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The command the result writes to be played again is the one the card plays, the
-    /// versions of the lock file pinned (`--locked`), with every launch of the card.
-    #[test]
-    fn the_command_played_again_is_the_card_s_locked_one() {
-        assert_eq!(Bench::launch(&Ordonnanceur::default()), LAUNCH);
-        assert!(LAUNCH.starts_with("cargo run --locked "), "{LAUNCH}");
-        let card = include_str!("../README.md");
-        let played = card.matches("cargo run").count();
-        assert_eq!(card.matches(LAUNCH).count(), played, "{LAUNCH}");
-    }
 
     /// Each part has its result file, the published one of the part with the defaults.
     #[test]

@@ -274,7 +274,7 @@ static ENDER_SET: CommandSet = CommandSet {
 static ENDER_DIRECTORY: &[KnownModule] = &[KnownModule {
     name: ModuleName("ender"),
     extra_domains: &[],
-    hosts: HostSet::of(&HostKind::ALL),
+    hosts: HostSet::ALL,
 }];
 
 /// A registry of the foundation and the module of test, its ring published, of `values`, for a

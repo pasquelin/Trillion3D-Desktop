@@ -16,8 +16,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use serde_json::{Value, json};
 use t3dd_command::test_support::surface_modules::{MODULES, compositions, every, registry};
 use t3dd_command::{CORE_MODULE_LABEL, Registry, envelope_schema, nested_schema};
-use t3dd_utcp::test_support::asked;
-use t3dd_utcp::{ClientSystem, HttpEndpoint, Template, UtcpEndpoints, utcp_manual};
+use t3dd_utcp::{ClientSystem, HttpEndpoint, Template, TemplateSet, UtcpEndpoints, utcp_manual};
 
 use t3dd_base::test_support::Outcome;
 
@@ -39,13 +38,13 @@ fn http(ip: IpAddr) -> Outcome<HttpEndpoint> {
 fn every_endpoint() -> Outcome<Vec<UtcpEndpoints>> {
     let v4 = http(IpAddr::V4(Ipv4Addr::LOCALHOST))?;
     Ok(vec![
-        UtcpEndpoints::new(asked(&[Template::Cli])).with_system(ClientSystem::Unix),
-        UtcpEndpoints::new(asked(&[Template::Cli])).with_system(ClientSystem::Windows),
-        UtcpEndpoints::new(asked(&Template::ALL)),
-        UtcpEndpoints::new(asked(&[Template::Http])).with_http(v4),
-        UtcpEndpoints::new(asked(&[Template::Cli, Template::Http])).with_http(v4),
-        UtcpEndpoints::new(asked(&[Template::Cli, Template::Sse])).with_http(v4),
-        UtcpEndpoints::new(asked(&Template::ALL)).with_http(v4),
+        UtcpEndpoints::new(TemplateSet::of(&[Template::Cli])).with_system(ClientSystem::Unix),
+        UtcpEndpoints::new(TemplateSet::of(&[Template::Cli])).with_system(ClientSystem::Windows),
+        UtcpEndpoints::new(TemplateSet::ALL),
+        UtcpEndpoints::new(TemplateSet::of(&[Template::Http])).with_http(v4),
+        UtcpEndpoints::new(TemplateSet::of(&[Template::Cli, Template::Http])).with_http(v4),
+        UtcpEndpoints::new(TemplateSet::of(&[Template::Cli, Template::Sse])).with_http(v4),
+        UtcpEndpoints::new(TemplateSet::ALL).with_http(v4),
     ])
 }
 
@@ -198,8 +197,8 @@ fn parity_utcp() -> Outcome {
         let catalogue = catalogue(&registry)?;
         let commands = list(&catalogue, "commands");
         for endpoints in [
-            UtcpEndpoints::new(asked(&[Template::Cli])),
-            UtcpEndpoints::new(asked(&Template::ALL)).with_http(v4),
+            UtcpEndpoints::new(TemplateSet::of(&[Template::Cli])),
+            UtcpEndpoints::new(TemplateSet::ALL).with_http(v4),
         ] {
             let manual: Value = serde_json::from_slice(
                 utcp_manual(&registry.catalog().full, &endpoints)?.as_bytes(),

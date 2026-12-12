@@ -4,8 +4,9 @@
 //! of scattered numbers, the same on every machine ([`Draws`]), the one wait for a fact, the list
 //! of the Rust files of a folder, which the tests that read a crate's source walk, the check of a
 //! crate's list of error codes, what a program of the system prints, a file written with its
-//! folders, a folder of a test removed at its end ([`TestFolder`]), and the run of a test body on
-//! a thread of its own under a bound.
+//! folders, a folder of a test removed at its end ([`TestFolder`]), the run of a test body on a
+//! thread of its own under a bound, and the check that the `ALL` of an enumeration lists every
+//! variant.
 //!
 //! The module is opened by the option `test-support`; one aid alone is opened by the option
 //! without the debug assertions, an exception of the rule of the two barriers (core.md amendment

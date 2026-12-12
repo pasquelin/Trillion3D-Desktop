@@ -2,7 +2,8 @@
 //! library's table (SipHash 1-3, random keys), and `hashbrown` with `rustc-hash`'s hasher.
 
 use crate::Timing;
-use crate::harness::{Job, Params, Record, laid_out, split};
+use crate::harness::{Job, Record, laid_out, split};
+use bench_runner::ParamsReader;
 use bench_runner::SplitMix64;
 use serde_json::json;
 use std::collections::HashSet;
@@ -86,10 +87,10 @@ fn key32(rng: &mut SplitMix64) -> [u8; 32] {
 }
 
 /// The cases of part F, as one group.
-pub fn cases<'a>(p: &Params, timing: &'a Timing) -> Result<Vec<(Record, Job<'a>)>, String> {
+pub fn cases<'a>(p: &ParamsReader, timing: &'a Timing) -> Result<Vec<(Record, Job<'a>)>, String> {
     let seed = p.whole("seed")?;
     let mut out: Vec<(Record, Job<'a>)> = Vec::new();
-    for &n in &p.sizes("f_counts")? {
+    for &n in &p.counts("f_counts")? {
         let mut rng = SplitMix64::labelled(seed, &format!("part F u64 {n}"));
         let small = Rc::new(draw_keys(n, &mut rng, SplitMix64::next_u64));
         let mut rng = SplitMix64::labelled(seed, &format!("part F 32 bytes {n}"));

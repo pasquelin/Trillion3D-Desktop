@@ -909,7 +909,7 @@ fn a_well_named_setting_with_a_bad_address_names_the_address() {
 static FOG: [t3dd_base::KnownModule; 1] = [t3dd_base::KnownModule {
     name: ModuleName("fog"),
     extra_domains: &[],
-    hosts: t3dd_base::HostSet::EMPTY,
+    hosts: t3dd_base::HostSet::NONE,
 }];
 
 #[test]

@@ -3722,7 +3722,6 @@ dependencies = [
  "serde_json",
  "t3dd_base",
  "t3dd_command",
- "t3dd_utcp",
 ]
 
 [[package]]

@@ -304,7 +304,7 @@ affines de glam.
   l'exactitude : glam sans SIMD a ainsi la sienne. `T3DD_PREP_MATHS_VARIANTS` choisit les
   variantes (toutes par défaut ; un nom inconnu est refusé).
 - **Niveau de CPU.** Choisi comme `.cargo/config.toml` le dit : `--config
-  'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=…"]'` et un dossier de build par
+  'target."<hôte>".rustflags=["-C","target-cpu=…"]'` (l'hôte lu sur la machine par le compilateur, `aarch64-apple-darwin` sur celle de la mesure, jamais écrit dans le banc ; un niveau que le compilateur ne connaît pas est refusé, `CpuLevel::named`) et un dossier de build par
   niveau, jamais `RUSTFLAGS`. `.cargo/config.toml` et `rust-toolchain.toml` de la racine
   s'appliquent : Cargo et rustup les lisent depuis le dossier courant en remontant, et la
   commande lance chaque build depuis `kernels/`. **Vérifié par un essai** (`cargo build -v`
@@ -323,10 +323,11 @@ affines de glam.
   `bench-runner` (`bench_runner::changes_a_build`, `bench_runner::situates_a_build`, lues
   par `bench_runner::build_environment_or_stop`), les seules : `xtask` les prend aussi, aucune copie
   n'est tenue à côté. Après chaque build, elle
-  demande au programme pour quoi il a été compilé (`--describe`) : `bf16` et `i8mm`,
-  propres au M2, présentes à `apple-m2` et absentes à `apple-m1`, `glam` sans SIMD
-  seulement dans sa variante, et aucune assertion de débogage ; sinon le lancement
-  s'arrête (sortie 1).
+  demande au programme pour quoi il a été compilé (`--describe`) et le vérifie par le
+  contrôle commun par niveau de processeur (`CpuLevel::check_release_described`, voir
+  `bench/shared/README.md`), au niveau de chaque variante (`apple-m2` ou `apple-m1`), chaque
+  niveau lu une fois sur la machine avant tout build (DEC-148) ; `glam` sans SIMD seulement
+  dans sa variante ; sinon le lancement s'arrête (sortie 1), avec la raison.
 - **Lancements alternés.** Chaque variante est lancée `T3DD_PREP_MATHS_RUNS` fois (3 par
   défaut), les variantes à tour de rôle et dans un ordre décalé à chaque tour (A, B, C,
   puis B, C, A, puis C, A, B) ; les échantillons d'un cas sont répartis entre ses

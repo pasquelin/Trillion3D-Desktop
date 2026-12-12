@@ -207,7 +207,7 @@ fn relay_error_output(from: impl Read) -> Vec<String> {
 
 impl PrepReading {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        bench_runner::read_before(&self.settings)
+        bench_runner::read_before(&self.settings, "the settings")
     }
 
     /// Runs one launch of the timed program, for `readers` readers; its summary. What the program
@@ -239,10 +239,7 @@ impl PrepReading {
                 tail.join("\n")
             )));
         }
-        let text = std::fs::read_to_string(&output)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
-        let mut read: Value = serde_json::from_str(&text)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
+        let mut read = bench_runner::read_json(&output).map_err(Stop::Failed)?;
         Ok(json!({
             "launch": name,
             "readers": readers,
@@ -259,10 +256,6 @@ impl Bench for PrepReading {
 
     fn default_output(&self) -> &'static str {
         OUTPUT.get()
-    }
-
-    fn launch(&self) -> &'static str {
-        "cargo run --locked --manifest-path bench/prep-reglages-lecture/Cargo.toml --target-dir target/bench/prep-reglages-lecture --"
     }
 
     fn manifest_dir(&self) -> &'static str {
@@ -301,11 +294,7 @@ impl Bench for PrepReading {
             .iter()
             .map(|&readers| self.run_readers(context, s, readers))
             .collect::<Result<Vec<_>, _>>()?;
-        let cpu = self
-            .built
-            .cpu
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
+        let cpu = bench_runner::read_before(&self.built.cpu, "the CPU level")?;
         // The counts are sorted (`settings.rs`, `auto_readers` and `readers_in`): the last is the
         // most.
         let most_readers = *s
@@ -316,7 +305,7 @@ impl Bench for PrepReading {
             "toolchain": self.built.toolchain,
             "resolved_versions": self.built.versions,
             "cpu_level": cpu.written_with_default_check(&self.built.compiled, CPU_READ_IN),
-            "build": TIMED_BUILD.replay(cpu),
+            "build": self.built.replay,
             "compiled": self.built.compiled,
             "noise_rule": rules::noise_rule(),
             "readings": rules::read(&launches),
@@ -330,7 +319,7 @@ impl Bench for PrepReading {
 mod tests {
     use super::*;
     use bench_runner::PINNED_RELEASE;
-    use bench_runner::test_support::{cpu_level, pinned_profile_mismatch};
+    use bench_runner::test_support::{aarch64_level, pinned_profile_mismatch};
 
     #[test]
     fn the_pinned_profile_is_the_one_of_the_timed_program() {
@@ -345,10 +334,9 @@ mod tests {
     /// (the level of the line, `bench_runner::release_build_args`).
     #[test]
     fn the_build_line_is_made_in_the_folder_of_the_timed_program() {
-        let m2 = cpu_level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
+        let m2 = aarch64_level("apple-m2", &["neon"]);
         assert!(
-            TIMED_BUILD
-                .replay(&m2)
+            bench_runner::replay_in(TIMED, TIMED_BUILD.build_args(&m2))
                 .starts_with("(cd bench/prep-reglages-lecture/timed && cargo build")
         );
     }

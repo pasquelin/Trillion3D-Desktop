@@ -5,7 +5,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use t3dd_base::test_support::Outcome;
 
-use t3dd_base::{HostKind, HostSet, IdSource, KnownModule, ModuleName, SessionSeed};
+use t3dd_base::{HostSet, IdSource, KnownModule, ModuleName, SessionSeed};
 use t3dd_command::test_support::CountingSink;
 use t3dd_command::{Registry, command_args};
 use t3dd_ecs::{EcsError, SystemId, World, WriterId};
@@ -91,7 +91,7 @@ pub mod game {
 static DIRECTORY: &[KnownModule] = &[KnownModule {
     name: ModuleName("game"),
     extra_domains: &[],
-    hosts: HostSet::of(&HostKind::ALL),
+    hosts: HostSet::ALL,
 }];
 
 /// A registry of the foundation and of the module `game`.
