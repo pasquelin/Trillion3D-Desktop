@@ -2,7 +2,8 @@
 //! and nothing the crate ships (docs/regles/07-conventions-rust.md, the section on the test aids
 //! shared between crates): the values of a host of the tests, the entry of the generated list of
 //! a module, the types the modules of a host declare, and the preparation of its modules, each
-//! written once.
+//! written once; and the threads of their own of the modules of a host of the tests (core.md amendment
+//! 69).
 
 use core::num::NonZeroUsize;
 use std::sync::Arc;
@@ -24,6 +25,10 @@ const HISTORY_RECORDS: usize = 256;
 const INSTALL_BUDGET_FRACTION: f64 = 0.25;
 /// Fixed (structure): past this, the preparation of a module of the tests is said slow.
 const PREPARE_WARN: NanoDuration = NanoDuration(100_000_000);
+
+/// Fixed (structure): the threads of their own the modules of a host of the tests may take, far
+/// more than a test starts.
+pub const TEST_DEDICATED_THREADS: usize = 8;
 
 /// The values of a host of the tests, its switches, outcomes and reasons kept at the defaults the
 /// host declares (a count past what `usize` holds saturates); at most `max_dedicated_threads`

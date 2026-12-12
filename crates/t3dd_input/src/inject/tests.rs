@@ -5,6 +5,7 @@
 use core::num::{NonZeroU16, NonZeroUsize};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use t3dd_base::test_support::Outcome;
 
 use t3dd_base::{HasErrorCode, Nanos, RawHandle};
 use t3dd_collections::intern;
@@ -17,7 +18,7 @@ use crate::producer::ProducerKind;
 use crate::record::{InputKind, NO_WINDOW, RecordFlags, TouchPhase};
 use crate::ring::{EventTime, FocusRules, InputRings, InputShared, RingSizes, StampRules};
 use crate::settings::Background;
-use crate::test_support::{LOOKS, Outcome, drained};
+use crate::test_support::{LOOKS, drained};
 
 /// Rings of `records` records over a board of four slots, two places of fingers, and a door
 /// of `injected` injected devices.

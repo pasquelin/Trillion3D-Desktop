@@ -612,6 +612,7 @@ pub(crate) mod tests {
     use core::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, mpsc};
     use std::thread;
+    use t3dd_base::test_support::Outcome;
 
     use raw_window_handle::{
         DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
@@ -636,7 +637,7 @@ pub(crate) mod tests {
     use crate::submit::tests::service_point;
     use crate::surface::present::tests::BOUND;
     use crate::tape::cut::{AccessMask, Layout, StageMask};
-    use crate::watch::tests::{Outcome, scheduler};
+    use crate::watch::tests::scheduler;
 
     /// Fixed (test): the side of the surfaces and outputs of the tests, in pixels.
     pub(crate) const SIDE: u32 = 4;

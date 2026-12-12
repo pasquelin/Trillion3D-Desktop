@@ -521,6 +521,7 @@ fn same_compact_generation(generation: NonZeroU32, compact: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use core::num::NonZeroU16;
+    use t3dd_base::test_support::Outcome;
 
     use t3dd_collections::intern;
 
@@ -531,7 +532,6 @@ mod tests {
         next_generation, slot_word, view_of,
     };
     use crate::producer::ProducerKind;
-    use crate::test_support::Outcome;
 
     fn pad() -> Outcome<DeviceDescription> {
         Ok(DeviceDescription {

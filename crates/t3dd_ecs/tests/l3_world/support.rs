@@ -1,9 +1,7 @@
 //! The types and the worlds the tests share, in two modules (`test` and `extra`): their
 //! reflection derived, as a game derives it, the tuples of one value reflected by hand.
 
-#[path = "../common/read_value.rs"]
-mod read_value;
-pub use read_value::read;
+pub use t3dd_ecs::test_support::reflected;
 use t3dd_ecs::test_support::types_of;
 pub use t3dd_ecs::test_support::{Nothing, One, Two, type_key};
 use t3dd_ecs::{
@@ -15,9 +13,6 @@ use t3dd_reflect::{
     FieldDesc, NumericRange, Reflect, ReflectError, Reflected, TypeDesc, ValueKind, ValueVisitor,
     boxed_default, value_as, visit_composite,
 };
-
-/// The result of a test that may fail on an error of the world.
-pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 /// A tuple of one `u32`, reflected by hand: made from itself or from a `u32` (the carrier of
 /// its kind), its field within `$field` (a `FieldDesc` of `u32`).
@@ -403,7 +398,7 @@ pub static ALIAS_ON_A_NAME_TYPES: ComponentSet = ComponentSet {
     components: &[Lantern::DECL, Candle::DECL],
 };
 
-pub use crate::machine::{facts, rules, rules_with_chunk};
+pub use crate::machine::{rules, rules_with_chunk};
 
 /// The frozen types of the module `test`.
 pub fn test_types() -> Result<FrozenTypes, EcsError> {
@@ -427,12 +422,4 @@ pub fn at(value: f32) -> Position {
         y: value,
         z: value,
     }
-}
-
-/// The position of `entity`, read through the reflection.
-pub fn position_of(world: &World, entity: t3dd_ecs::EntityHandle) -> Result<Position, EcsError> {
-    let value = world.read_reflected(entity, type_key::<Position>(world)?)?;
-    value_as::<Position>(&*value)
-        .copied()
-        .ok_or(EcsError::WrongType)
 }

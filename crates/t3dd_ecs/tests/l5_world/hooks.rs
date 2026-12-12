@@ -4,6 +4,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+use t3dd_base::test_support::Outcome;
 
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::deferred::{DeferredRecord, IndexFate, RecordCheck, RecordKind, RecordVerdict};
@@ -16,7 +17,7 @@ use t3dd_reflect::Reflect;
 use crate::apply::deferred_world;
 use crate::script::Keys;
 use crate::support::{
-    Aims, Bundle, CHUNK_SIZES, Holds, Outcome, PartOf, Position, Velocity, layout, type_key,
+    Aims, Bundle, CHUNK_SIZES, Holds, PartOf, Position, Velocity, layout, type_key,
 };
 
 /// An entity of the machine `owner`, predicted here or not, with aims.
@@ -201,7 +202,7 @@ fn plan_node_without_check_costs_the_same() -> Outcome {
         lanes: 2,
         backwards: true,
     };
-    let play = |check: Option<Counting>| -> Result<_, Box<dyn std::error::Error>> {
+    let play = |check: Option<Counting>| -> Outcome<_> {
         let (mut world, census, writers) = deferred_world(CHUNK_SIZES[0], 2, 2)?;
         let keys = Keys::of(&world)?;
         world.set_record_check(check.map(|check| Box::new(check) as Box<dyn RecordCheck>));

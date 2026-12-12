@@ -3,12 +3,13 @@
 //! step wrote nothing; zeros of opposite signs mark; the comparison a derivation writes is the
 //! one a person would write.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::query::{QueryState, RowsChanged};
 use t3dd_ecs::{Component, EcsError, ReflectedValues, SameBits, TestWorld, World, component_set};
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
-use crate::support::{Outcome, close_step, open_step, page_rules};
+use crate::support::{close_step, open_step, page_rules};
 
 /// A level marked row by row: what a reader of the changes follows.
 #[derive(Clone, Copy, Debug, Default, Reflect, Component)]

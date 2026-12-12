@@ -1,12 +1,14 @@
 //! The background jobs: band, pause and resume, checkpoints, waits.
 
+use t3dd_base::test_support::Outcome;
+
 use super::*;
 use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::jobs::JobState;
 use crate::persist::StorageCalls;
 
-fn start(registry: &Registry) -> Result<crate::ids::JobId, Box<dyn std::error::Error>> {
+fn start(registry: &Registry) -> Outcome<crate::ids::JobId> {
     let mut source = interface();
     let envelope = registry
         .call(&mut source, CallRequest::json("demo.run", "{}"))
@@ -20,7 +22,7 @@ fn start(registry: &Registry) -> Result<crate::ids::JobId, Box<dyn std::error::E
 fn background_job_never_takes_frame_time() -> Outcome {
     let registry = registry()?;
     let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let _job = start(&registry)?;
     let report = track.step(&registry);
     assert_eq!(report.applied, 0, "a job is never applied by a boundary");
@@ -87,7 +89,7 @@ struct PauseEvents {
 }
 
 impl PauseEvents {
-    fn of(registry: &Registry) -> Result<Self, Box<dyn std::error::Error>> {
+    fn of(registry: &Registry) -> Outcome<Self> {
         let topics = [
             registry.topic("job.paused").ok_or("job.paused")?,
             registry.topic("job.resumed").ok_or("job.resumed")?,
@@ -624,9 +626,7 @@ fn job_wait_answers_pending_then_once() -> Outcome {
 }
 
 /// The checkpoints of `demo.run` in the folder of `registry`, running jobs' included.
-fn own_checkpoints(
-    registry: &Registry,
-) -> Result<Vec<crate::persist::StoragePath>, Box<dyn std::error::Error>> {
+fn own_checkpoints(registry: &Registry) -> Outcome<Vec<crate::persist::StoragePath>> {
     let folder = crate::persist::StoragePath::new(
         crate::persist::StorageRoot::Checkpoint,
         &format!("{}/demo.run", registry.checkpoint_token),
@@ -875,7 +875,7 @@ const BOTH: [Answers; 2] = [Answers::AtOnce, Answers::AtRelease];
 fn registry_in_memory(
     storage: &std::sync::Arc<crate::persist::MemoryStorage>,
     values: &crate::settings::CommandSettingsValues,
-) -> Result<Registry, Box<dyn std::error::Error>> {
+) -> Outcome<Registry> {
     registry_on_storage(
         Box::new(std::sync::Arc::clone(storage)),
         values,
@@ -892,16 +892,13 @@ type Life = (
 
 /// A storage answering as `answers`, its locks exclusive, a registry over it and its
 /// runner.
-fn life(answers: Answers) -> Result<Life, Box<dyn std::error::Error>> {
+fn life(answers: Answers) -> Outcome<Life> {
     life_with(answers, &settings())
 }
 
 /// A storage answering as `answers`, its locks exclusive, a registry of `values` over it and
 /// its runner.
-fn life_with(
-    answers: Answers,
-    values: &crate::settings::CommandSettingsValues,
-) -> Result<Life, Box<dyn std::error::Error>> {
+fn life_with(answers: Answers, values: &crate::settings::CommandSettingsValues) -> Outcome<Life> {
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     storage.exclusive_locks(true);
     let registry = registry_in_memory(&storage, values)?;
@@ -1018,7 +1015,7 @@ fn left_checkpoint(
     registry: &Registry,
     runner: &HeldJobs,
     storage: &crate::persist::MemoryStorage,
-) -> Result<crate::persist::StoragePath, Box<dyn std::error::Error>> {
+) -> Outcome<crate::persist::StoragePath> {
     let job = start(registry)?;
     until_written(registry, runner, storage)?;
     registry.cancel_job(job)?;
@@ -1034,7 +1031,7 @@ fn ask_resume(
     registry: &Registry,
     source: &mut crate::endpoint::CallSource,
     path: &crate::persist::StoragePath,
-) -> Result<Box<crate::envelope::Envelope>, Box<dyn std::error::Error>> {
+) -> Outcome<Box<crate::envelope::Envelope>> {
     registry
         .call(
             source,
@@ -1292,7 +1289,7 @@ static CLOSING_SET: CommandSet = CommandSet {
 fn life_end_applied_at_a_boundary_erases_the_point_before_it_is_posted() -> Outcome {
     for answers in BOTH {
         let (storage, registry, runner) = life(answers)?;
-        let mut track = Track::open(&registry, MAIN)?;
+        let mut track = Track::open(&registry, MAIN_TRACK)?;
         let asked = registry
             .call(&mut interface(), CallRequest::json("ck.run", "{}"))
             .ready()
@@ -1421,7 +1418,7 @@ fn cancelled_job_waiting_on_its_storage_waits_for_its_answer() -> Outcome {
 fn reserved_place_is_hidden_until_its_start() -> Outcome {
     let registry = registry()?;
     let _runner = held_jobs(&registry);
-    let place = registry.reserve_job(MAIN)?;
+    let place = registry.reserve_job(MAIN_TRACK)?;
     let id = place.id();
     // Neither listed nor known: a job that never started is not shown.
     assert!(registry.job_info(id).is_none());
@@ -1472,15 +1469,11 @@ fn disk(
     Vec<(crate::persist::StorageRoot, std::path::PathBuf)>,
 ) {
     use crate::persist::StorageRoot;
-    let folder = TestFolder(std::env::temp_dir().join(format!(
-        "t3dd-{name}-{}-{:x}",
-        std::process::id(),
-        crate::persist::fresh_token() % 0x1_0000_0000
-    )));
+    let folder = TestFolder::new(&format!("t3dd-{name}"));
     let roots = vec![
-        (StorageRoot::Project, folder.0.join("project")),
-        (StorageRoot::Backup, folder.0.join("backup")),
-        (StorageRoot::Checkpoint, folder.0.join("jobs")),
+        (StorageRoot::Project, folder.path().join("project")),
+        (StorageRoot::Backup, folder.path().join("backup")),
+        (StorageRoot::Checkpoint, folder.path().join("jobs")),
     ];
     (folder, roots)
 }
@@ -1489,7 +1482,7 @@ fn disk(
 fn on_disk(
     roots: &[(crate::persist::StorageRoot, std::path::PathBuf)],
     sets: &[&'static CommandSet],
-) -> Result<Registry, Box<dyn std::error::Error>> {
+) -> Outcome<Registry> {
     on_disk_with(roots, sets, &settings())
 }
 
@@ -1499,7 +1492,7 @@ fn on_disk_with(
     roots: &[(crate::persist::StorageRoot, std::path::PathBuf)],
     sets: &[&'static CommandSet],
     values: &CommandSettingsValues,
-) -> Result<Registry, Box<dyn std::error::Error>> {
+) -> Outcome<Registry> {
     registry_on_storage(
         Box::new(crate::persist::NativeFiles::new(roots.to_vec())),
         values,
@@ -1508,9 +1501,7 @@ fn on_disk_with(
 }
 
 /// The names of the files at the root of the checkpoints.
-fn root_files(
-    roots: &[(crate::persist::StorageRoot, std::path::PathBuf)],
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+fn root_files(roots: &[(crate::persist::StorageRoot, std::path::PathBuf)]) -> Outcome<Vec<String>> {
     let root = roots
         .iter()
         .find(|(root, _)| *root == crate::persist::StorageRoot::Checkpoint)
@@ -1532,7 +1523,7 @@ fn left_on_disk(
     registry: &Registry,
     runner: &HeldJobs,
     command: &str,
-) -> Result<crate::persist::StoragePath, Box<dyn std::error::Error>> {
+) -> Outcome<crate::persist::StoragePath> {
     let job = registry
         .call(&mut interface(), CallRequest::json(command, "{}"))
         .ready()
@@ -1879,7 +1870,7 @@ fn resume_of_a_path_not_a_checkpoint_is_refused_before_any_file() -> Outcome {
 fn dead_folder(
     storage: &std::sync::Arc<crate::persist::MemoryStorage>,
     points: usize,
-) -> Result<Vec<crate::persist::StoragePath>, Box<dyn std::error::Error>> {
+) -> Outcome<Vec<crate::persist::StoragePath>> {
     let owner = registry_in_memory(storage, &settings())?;
     let owner_runner = held_jobs(&owner);
     let jobs = (0..points)
@@ -1901,7 +1892,7 @@ fn dead_folder(
 }
 
 /// The lock file of the folder `token`.
-fn lock_of(token: &str) -> Result<crate::persist::StoragePath, Box<dyn std::error::Error>> {
+fn lock_of(token: &str) -> Outcome<crate::persist::StoragePath> {
     crate::persist::StoragePath::new(
         crate::persist::StorageRoot::Checkpoint,
         &format!("{token}.lock"),
@@ -1947,7 +1938,7 @@ fn adoption_and_mark_in_one_hold_resume_each_point_once() -> Outcome {
     }));
     let _ = ask_resume(&heir, &mut interface(), &paths[0])?;
     let tasks = runner.take_all();
-    let freed = std::thread::scope(|scope| -> Result<bool, Box<dyn std::error::Error>> {
+    let freed = std::thread::scope(|scope| -> Outcome<bool> {
         let claim = scope.spawn(|| {
             for task in tasks {
                 let _ = heir.step_job(task);
@@ -2283,11 +2274,7 @@ fn disk_an_owner_frozen_while_others_list_and_resume_is_never_adopted() -> Outco
 // --- The seventh pass: runs again read again, harvests read first, no copies ----------
 
 /// Asks `command` with `args`: its job.
-fn ask_job(
-    registry: &Registry,
-    command: &str,
-    args: &str,
-) -> Result<crate::ids::JobId, Box<dyn std::error::Error>> {
+fn ask_job(registry: &Registry, command: &str, args: &str) -> Outcome<crate::ids::JobId> {
     registry
         .call(&mut interface(), CallRequest::json(command, args))
         .ready()
@@ -2344,7 +2331,7 @@ fn point_costs(
     runner: &HeldJobs,
     storage: &crate::persist::MemoryStorage,
     points: u32,
-) -> Result<Vec<u64>, Box<dyn std::error::Error>> {
+) -> Outcome<Vec<u64>> {
     let job = ask_job(
         registry,
         "ck.points.generate",
@@ -2539,9 +2526,7 @@ impl crate::persist::StorageBackend for Watching {
 }
 
 /// A registry over a watching storage.
-fn watched_registry(
-    watching: &std::sync::Arc<Watching>,
-) -> Result<Registry, Box<dyn std::error::Error>> {
+fn watched_registry(watching: &std::sync::Arc<Watching>) -> Outcome<Registry> {
     registry_on_storage(
         Box::new(std::sync::Arc::clone(watching)),
         &settings(),
@@ -2886,7 +2871,7 @@ fn until_giving_back(
     storage: &crate::persist::MemoryStorage,
     path: &crate::persist::StoragePath,
     answers: &mut Vec<Box<crate::envelope::Envelope>>,
-) -> Result<crate::ids::JobId, Box<dyn std::error::Error>> {
+) -> Outcome<crate::ids::JobId> {
     let call = ask_resume(heir, &mut interface(), path)?
         .job
         .ok_or("the call goes on as a job")?;
@@ -3017,7 +3002,7 @@ fn assert_resumed_not_found(
 }
 
 /// The command of rank `name` of `registry`.
-fn rank_of(registry: &Registry, name: &str) -> Result<u32, Box<dyn std::error::Error>> {
+fn rank_of(registry: &Registry, name: &str) -> Outcome<u32> {
     registry
         .find(name)
         .map(|id| id.0)
@@ -3055,7 +3040,7 @@ fn left_closing_run(
     registry: &Registry,
     runner: &HeldJobs,
     storage: &crate::persist::MemoryStorage,
-) -> Result<crate::persist::StoragePath, Box<dyn std::error::Error>> {
+) -> Outcome<crate::persist::StoragePath> {
     // Each operation applied at once, answered later.
     storage.answer_later(true);
     let job = registry
@@ -3112,7 +3097,11 @@ fn a_resume_answers_busy_while_the_one_place_is_taken() -> Outcome {
     let refused = ask_resume(&registry, &mut interface(), &path)?;
     // `busy`, with the delay of its track, as any command that opens a job; the point neither
     // marked nor read.
-    assert_eq!(refused.error, Some(registry.busy(MAIN)), "{refused:?}");
+    assert_eq!(
+        refused.error,
+        Some(registry.busy(MAIN_TRACK)),
+        "{refused:?}"
+    );
     assert_eq!(storage.begun(), begun);
     assert!(!registry.holds_point(&path));
     // The other job over, the same resume starts and ends.
@@ -3509,7 +3498,7 @@ fn a_panicking_resumed_command_gives_its_one_place_back() -> Outcome {
 #[test]
 fn a_resumed_command_applied_at_a_boundary_ends_once() -> Outcome {
     let (storage, registry, runner) = life_with(Answers::AtOnce, &one_place())?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let path = left_closing_run(&registry, &runner, &storage)?;
     let mut heard = crate::test_support::listen(
         &registry,
@@ -3647,16 +3636,13 @@ fn own_point(
     clippy::type_complexity,
     reason = "the storage, the point, the heir, its runner and the job: what each test reads"
 )]
-fn taken_up() -> Result<
-    (
-        std::sync::Arc<crate::persist::MemoryStorage>,
-        crate::persist::StoragePath,
-        Registry,
-        std::sync::Arc<HeldJobs>,
-        crate::ids::JobId,
-    ),
-    Box<dyn std::error::Error>,
-> {
+fn taken_up() -> Outcome<(
+    std::sync::Arc<crate::persist::MemoryStorage>,
+    crate::persist::StoragePath,
+    Registry,
+    std::sync::Arc<HeldJobs>,
+    crate::ids::JobId,
+)> {
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     storage.exclusive_locks(true);
     let dead = dead_folder(&storage, 1)?;
@@ -3888,7 +3874,7 @@ struct LeftPoint {
 
 /// A storage, a registry with the commands of the second round over it, its runner, and the
 /// point left by a job of `command` cancelled after its first step.
-fn left_of(command: &str) -> Result<LeftPoint, Box<dyn std::error::Error>> {
+fn left_of(command: &str) -> Outcome<LeftPoint> {
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     storage.exclusive_locks(true);
     let registry = registry_on_storage(
@@ -4176,8 +4162,7 @@ static DROWSY_RESUMED: CommandDecl = CommandDecl::new(
 
 /// A job of `ck.rest.run` resumed, the step of its call and the step of the command run: its
 /// first point written, asleep, its old point to erase at the next pass.
-fn asleep_after_first_point() -> Result<(LeftPoint, crate::ids::JobId), Box<dyn std::error::Error>>
-{
+fn asleep_after_first_point() -> Outcome<(LeftPoint, crate::ids::JobId)> {
     let left = left_of("ck.rest.run")?;
     let job = ask_resume(&left.registry, &mut interface(), &left.old)?
         .job
@@ -4350,9 +4335,7 @@ fn a_cancel_as_a_step_keeps_aside_for_its_sleep_ends_it() -> Outcome {
 
 /// A storage, a registry over it with the commands of the second round and a runner that
 /// stops on demand, and the point left by a job of `command` cancelled after its first step.
-fn left_with_stopping(
-    command: &str,
-) -> Result<(LeftPoint, std::sync::Arc<StoppingRunner>), Box<dyn std::error::Error>> {
+fn left_with_stopping(command: &str) -> Outcome<(LeftPoint, std::sync::Arc<StoppingRunner>)> {
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     storage.exclusive_locks(true);
     let registry = registry_on_storage(
@@ -4663,7 +4646,7 @@ fn a_paused_resume_cancelled_as_its_first_point_goes_to_disk_never_says_resumed(
 #[test]
 fn life_resume_from_elsewhere_of_a_track_job_is_applied_by_its_track() -> Outcome {
     let (storage, registry, runner) = life(Answers::AtRelease)?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, MAIN_TRACK)?;
     let job = registry
         .call(&mut interface(), CallRequest::json("ck.run", "{}"))
         .ready()

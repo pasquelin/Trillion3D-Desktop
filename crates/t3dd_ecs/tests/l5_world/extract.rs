@@ -4,14 +4,15 @@
 //! the outside made dangling and counted, the types the world of arrival lacks named.
 
 use t3dd_base::StableId;
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::{
     BatchOrigin, Component, ComponentSet, CreationBatch, EcsError, EntityHandle, ExtractMode,
     ExtractSelection, FingerprintForm, StableIdentity, World,
 };
 
 use crate::support::{
-    Aims, Bundle, ChildOf, Health, Heavy, Holds, Mood, Outcome, PartOf, Position, Remembers,
-    Velocity, read, rules, type_key, types_of,
+    Aims, Bundle, ChildOf, Health, Heavy, Holds, Mood, PartOf, Position, Remembers, Velocity,
+    reflected, rules, type_key, types_of,
 };
 
 /// The module `game` without the mood and without the link `Remembers`.
@@ -38,10 +39,7 @@ fn world_of(sets: &[&'static ComponentSet]) -> Result<World, EcsError> {
 
 /// A tree of `parts` parts of a whole, each aiming at the next, identities given; and an
 /// entity outside it, which the first part aims at.
-fn tree(
-    world: &mut World,
-    parts: u16,
-) -> Result<(EntityHandle, Vec<EntityHandle>, EntityHandle), Box<dyn std::error::Error>> {
+fn tree(world: &mut World, parts: u16) -> Outcome<(EntityHandle, Vec<EntityHandle>, EntityHandle)> {
     let outside = world.create_now(&mut Bundle::at(-1.0))?;
     let whole = world.create_now(&mut Bundle {
         identity: Some(StableIdentity(StableId::from_parts(3, 0))),
@@ -113,7 +111,7 @@ fn extract_apply_roundtrip() -> Outcome {
     let mut previous = None;
     for at in (1..=6).rev() {
         let part = to.find_stable(StableId::from_parts(3, at)).ok_or("part")?;
-        let aims = read::<Aims>(&to, part)?;
+        let aims = reflected::<Aims>(&to, part)?;
         assert_eq!(aims.target, previous.unwrap_or(arrived_whole));
         previous = Some(part);
     }
@@ -144,7 +142,10 @@ fn extract_dangling_counted() -> Outcome {
     assert!(from.contains(parts[1]));
     apply(&mut to, &mut batch)?;
     let arrived = to.find_stable(StableId::from_parts(3, 2)).ok_or("part")?;
-    assert_eq!(read::<Aims>(&to, arrived)?.target, EntityHandle::DANGLING);
+    assert_eq!(
+        reflected::<Aims>(&to, arrived)?.target,
+        EntityHandle::DANGLING
+    );
     assert_eq!(to.status()?.links, 0);
     // The same identity again: refused by the world of arrival, counted.
     let mut again = CreationBatch::new(to.types());

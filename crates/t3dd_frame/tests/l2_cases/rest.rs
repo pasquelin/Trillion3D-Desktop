@@ -10,6 +10,7 @@ mod asleep;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::{TEST_TRACK, TEST_WAIT_LIMIT};
 
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TickIndex, TrackId};
@@ -31,8 +32,8 @@ use t3dd_tasks::{AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, Sche
 
 use crate::l2_common::settings::TrialSettings;
 use crate::l2_common::{
-    INNER_LIMIT, MS, Rig, config, graph_of, idle_service, image, images_made, locked, lot,
-    main_graph, spec, wakes, within, within_alone, world,
+    MS, Rig, config, graph_of, idle_service, image, images_made, locked, lot, main_graph, spec,
+    wakes, within, within_alone, world,
 };
 use asleep::put_to_sleep;
 
@@ -1130,7 +1131,7 @@ fn dated_request_wakes_a_resting_conductor() {
         let posed = Arc::new(AtomicBool::new(false));
         let watched = Arc::clone(&told);
         let pose = Arc::clone(&posed);
-        rig.run_until(INNER_LIMIT / 2, move || {
+        rig.run_until(TEST_WAIT_LIMIT / 2, move || {
             if !pose.swap(true, Ordering::AcqRel) {
                 // Posed from the watching thread while the loop rests.
                 std::thread::sleep(core::time::Duration::from_millis(20));
@@ -1368,7 +1369,7 @@ fn a_module_installed_before_the_conductor_gets_its_handles() {
         let board = OutputBoard::new(wait.wake_handle(), scheduler.clock(), 4, &board_settings);
         let mut installed_world = world();
         let installed = install(&mut ServiceContext {
-            track: TrackId::from_raw(0),
+            track: TEST_TRACK,
             world: &mut installed_world,
             output: Some(&board),
         });
@@ -1416,7 +1417,7 @@ fn install_without_conductor_gets_no_board() {
     within(|| {
         let mut world = world();
         let installed = install(&mut ServiceContext {
-            track: TrackId::from_raw(0),
+            track: TEST_TRACK,
             world: &mut world,
             output: None,
         });

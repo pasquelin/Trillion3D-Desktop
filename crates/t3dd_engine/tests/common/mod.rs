@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use t3dd_base::test_support::TestFolder;
 use t3dd_base::{HostKind, HostProfile, RawHandle, TickIndex};
+use t3dd_engine::test_support::{launch_arguments, user_folders};
 use t3dd_engine::{HostLaunch, HostState, LoopWaker, RunningHost, start};
 use t3dd_journal::{JournalFilter, SubjectFilter};
 use t3dd_settings::SettingSetDecl;
@@ -59,13 +61,10 @@ pub fn wait_for_line(file: &Path, line: &str, mut step: impl FnMut()) {
     });
 }
 
-/// Numbers the folders of the tests of a process apart.
-static FOLDERS: AtomicU64 = AtomicU64::new(0);
-
 /// A project of a test, in a folder of its own, removed at the end, failed or not.
 pub struct Project {
     /// The folder of the test.
-    pub root: PathBuf,
+    folder: TestFolder,
     /// The name of the folder of the project, under the folder of the test.
     name: &'static str,
 }
@@ -81,14 +80,9 @@ impl Project {
     pub fn named(name: &'static str, project_toml: Option<&str>) -> Self {
         let project = Self {
             name,
-            root: std::env::temp_dir().join(format!(
-                "t3dd-engine-{}-{}",
-                std::process::id(),
-                FOLDERS.fetch_add(1, Ordering::Relaxed)
-            )),
+            folder: TestFolder::new("t3dd-engine"),
         };
-        let made = project
-            .user_folders()
+        let made = user_folders(project.root())
             .map(|(_, folder)| folder)
             .into_iter()
             .chain([project.folder().join("settings")]);
@@ -105,38 +99,19 @@ impl Project {
         project
     }
 
+    /// The folder of the test.
+    pub fn root(&self) -> &Path {
+        self.folder.path()
+    }
+
     /// The folder of the project.
     pub fn folder(&self) -> PathBuf {
-        self.root.join(self.name)
-    }
-
-    /// The folder of configuration of the user, given as a fact: the root `user`.
-    pub fn user(&self) -> PathBuf {
-        self.root.join("user")
-    }
-
-    /// The three folders of the user, by the name of their fact, under the folder of the test.
-    fn user_folders(&self) -> [(&'static str, PathBuf); 3] {
-        [
-            ("os.user_config_dir", self.user()),
-            ("os.user_data_dir", self.root.join("data")),
-            ("os.user_cache_dir", self.root.join("cache")),
-        ]
+        self.root().join(self.name)
     }
 
     /// The arguments of a launch on this project, then `more`.
     pub fn arguments(&self, more: &[&str]) -> Vec<String> {
-        let mut arguments = vec![
-            String::from("--project"),
-            self.folder().display().to_string(),
-        ];
-        arguments.extend(
-            self.user_folders()
-                .iter()
-                .map(|(fact, folder)| format!("--fact={fact}={}", text(folder))),
-        );
-        arguments.extend(more.iter().map(|argument| (*argument).to_owned()));
-        arguments
+        launch_arguments(self.root(), &self.folder(), more)
     }
 
     /// What launches a host of the kind `tool` on this project with `more`, passing `sets`.
@@ -152,12 +127,6 @@ impl Project {
     /// A host started on this project with `more`, passing `sets`.
     pub fn launch(&self, more: &[&str], sets: &'static [&'static SettingSetDecl]) -> RunningHost {
         started(start(self.launching(more, sets)))
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.root);
     }
 }
 

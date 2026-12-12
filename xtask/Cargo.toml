@@ -50,7 +50,19 @@ proc-macro2 = { workspace = true, features = ["span-locations"] }
 # manifests share (docs/design/workspace.md, §15.7, §15.12).
 conformity-check = { path = "../tools/conformity" }
 
+# The wait for the end of a timed build that leaves it to be taken back (`waitid` with `WNOWAIT`),
+# through the safe interface of `rustix`, a key of the workspace: the number of the build stays
+# its own while the stop of a build past its limit signals it (docs/design/workspace.md,
+# amendment 43).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
 [dev-dependencies]
+# The aids of the tests of the machine side: a list of the processes written by a test
+# (`test_support::process_list`), for the tests of the stop of a timed build.
+bench-runner = { path = "../bench/shared", features = ["test-support"] }
+# The folder of a test, removed at its end (`t3dd_base::test_support::TestFolder`).
+t3dd_base = { path = "../crates/t3dd_base", features = ["test-support"] }
 # The examples of each command validated against the schema of its arguments in the
 # catalogue, by a validator that is not ours.
 jsonschema = { workspace = true }

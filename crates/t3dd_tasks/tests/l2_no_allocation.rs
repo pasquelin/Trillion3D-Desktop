@@ -7,8 +7,8 @@
 mod machine;
 
 use core::sync::atomic::{AtomicU64, Ordering};
-use core::time::Duration;
 use std::time::Instant;
+use t3dd_base::test_support::TEST_RUN_LIMIT;
 
 use machine::{one_level, quiet_config};
 use t3dd_alloc::counting::AllocationWindow;
@@ -18,9 +18,6 @@ use t3dd_tasks::{
 };
 
 t3dd_alloc::install_counting_allocator!();
-
-/// The bound of time of the test.
-const LIMIT: Duration = Duration::from_secs(120);
 
 /// The tasks run.
 static RAN: AtomicU64 = AtomicU64::new(0);
@@ -48,7 +45,7 @@ const COUNTED_ROUNDS: u64 = 1_000;
 
 #[test]
 fn a_warm_scheduler_allocates_nothing() {
-    match t3dd_base::test_support::within_limit(LIMIT, run) {
+    match t3dd_base::test_support::within_limit(run) {
         Ok(allocated) => assert_eq!(allocated, 0, "bytes allocated in steady state"),
         Err(error) => panic!("{error}"),
     }
@@ -74,7 +71,7 @@ fn run() -> Result<usize, TaskError> {
         let wanted = (rounds_done + 1) * (FRAME_TASKS + SERVICE_TASKS);
         while RAN.load(Ordering::Acquire) < wanted {
             assert!(me.pump(NanoDuration(100_000)).is_ok());
-            if started.elapsed() > LIMIT {
+            if started.elapsed() > TEST_RUN_LIMIT {
                 return Err(TaskError::Stopping);
             }
         }

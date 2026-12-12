@@ -5,14 +5,15 @@
 //! and never loses a record in silence.
 
 use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::change::{LogReaderId, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{EcsError, EntityHandle, World};
 use t3dd_tasks::NodeRank;
 
 use crate::support::{
-    Bundle, Holds, Outcome, Position, STRIDE, changed, executed, in_node, nodes, share_of,
-    step_versions, world,
+    Bundle, Holds, Position, STRIDE, changed, executed, in_node, nodes, share_of, step_versions,
+    world,
 };
 
 #[test]

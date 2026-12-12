@@ -4,13 +4,14 @@
 //! without losing a change; every change of structure raises the versions of its types; a
 //! chunk emptied then taken again starts without marks.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::{Enabled, QueryState, Without};
 use t3dd_ecs::{EcsError, EntityHandle, World};
 
 use crate::support::{
-    Bundle, Heading, Holds, Mood, Moving, Outcome, Position, Velocity, changed, executed, in_node,
-    nodes, step_versions, world,
+    Bundle, Heading, Holds, Mood, Moving, Position, Velocity, changed, executed, in_node, nodes,
+    step_versions, world,
 };
 
 /// A world of `count` entities with a position and a velocity, those of an even rank moving

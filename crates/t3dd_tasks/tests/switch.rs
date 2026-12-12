@@ -7,8 +7,8 @@
 
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use t3dd_base::test_support::TEST_RUN_LIMIT;
 
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::{HasErrorCode, ModuleName};
@@ -27,9 +27,6 @@ t3dd_alloc::install_counting_allocator!();
 
 /// One test at a time in this program.
 static TURN: Mutex<()> = Mutex::new(());
-
-/// The bound of time of a test.
-const LIMIT: Duration = Duration::from_secs(120);
 
 /// The module of the nodes of the tests.
 const MODULE: ModuleName = ModuleName("test");
@@ -159,10 +156,10 @@ fn steps(runs: u32) -> u64 {
 }
 
 /// Runs `body` on a thread of its own, its turn taken, and fails if it does not end within
-/// `LIMIT`.
+/// `TEST_RUN_LIMIT`.
 fn in_turn<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    t3dd_base::test_support::within_limit(LIMIT, body)
+    t3dd_base::test_support::within_limit(body)
 }
 
 /// Switched off, a system plans nothing from its next step, and each step it misses reads as a
@@ -388,7 +385,7 @@ fn a_node_left_in_the_inbox_of_a_thread_gone_is_not_counted_as_run() {
             let started = std::time::Instant::now();
             while scheduler.status().inbox_waiting == 0 {
                 assert!(
-                    started.elapsed() < LIMIT,
+                    started.elapsed() < TEST_RUN_LIMIT,
                     "the bound task never came to the inbox"
                 );
                 std::thread::yield_now();
@@ -405,7 +402,10 @@ fn a_node_left_in_the_inbox_of_a_thread_gone_is_not_counted_as_run() {
                 if let Some(back) = kept.take() {
                     break back;
                 }
-                assert!(started.elapsed() < LIMIT, "the port never received the run");
+                assert!(
+                    started.elapsed() < TEST_RUN_LIMIT,
+                    "the port never received the run"
+                );
                 std::thread::yield_now();
             };
             assert_eq!(

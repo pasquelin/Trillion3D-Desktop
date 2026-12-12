@@ -12,6 +12,7 @@ mod poll;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{ErrorCode, ModuleName, NanoDuration};
 use t3dd_command::test_support::{TEST_LISTENER, listen};
@@ -23,7 +24,7 @@ use t3dd_tasks::{
 };
 
 use l5_calls::result;
-use l5_common::bound::{LIMIT, within};
+use l5_common::bound::within;
 use l5_common::{one_level, registry, start};
 use l5_events::{name_head, payloads};
 use t3dd_tasks::test_support::{growing, test_config};
@@ -36,10 +37,10 @@ t3dd_base::error_code!(
 /// The module of the enlistments of the tests.
 const MODULE: ModuleName = ModuleName("test.priming");
 
-/// Waits until `done`, at most half of `LIMIT` (`poll`), so that a fact that never comes fails
-/// with the message of its own assertion: whether it came.
+/// Waits until `done`, at most half of `TEST_WAIT_LIMIT` (`poll`), so that a fact that never comes
+/// fails with the message of its own assertion: whether it came.
 fn until(done: impl FnMut() -> bool) -> bool {
-    poll::until_within(LIMIT / 2, done)
+    poll::until_within(TEST_WAIT_LIMIT / 2, done)
 }
 
 /// Takes `mutex`, a panic of another test left aside.
@@ -1069,7 +1070,7 @@ static AWAITED_INSIDE: AtomicU32 = AtomicU32::new(u32::MAX);
 fn lasting(payload: TaskPayload) -> Result<(), ErrorCode> {
     INSIDE.fetch_add(1, Ordering::AcqRel);
     // Every worker inside at once, as far as the machine gives them cores: the plays meet.
-    let _ = poll::until_within(LIMIT / 4, || {
+    let _ = poll::until_within(TEST_WAIT_LIMIT / 4, || {
         INSIDE.load(Ordering::Acquire) >= AWAITED_INSIDE.load(Ordering::Acquire)
     });
     note_play(payload);

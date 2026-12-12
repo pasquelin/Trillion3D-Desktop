@@ -12,6 +12,7 @@
 mod l2_common;
 
 use l2_common::settings::{TrialSettings, value_of};
+use t3dd_base::test_support::TEST_TRACK;
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_frame::track::{DatedItem, DatedQueue};
 use t3dd_reflect::Reflect;
@@ -19,7 +20,7 @@ use t3dd_settings::{
     PublishTarget, PublishedCopies, SettingValue, Settings, SettingsPublisher, SettingsVersion,
 };
 
-const FIRST: TrackId = TrackId::from_raw(0);
+const FIRST: TrackId = TEST_TRACK;
 const SECOND: TrackId = TrackId::from_raw(1);
 
 /// The settings of the trial: one weight per world, which changes the simulation.

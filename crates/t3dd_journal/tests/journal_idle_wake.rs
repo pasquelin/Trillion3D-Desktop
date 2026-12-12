@@ -6,8 +6,9 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::task::{Wake, Waker};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_journal::{
     JournalError, any_ring_pending, arm_idle_wake, disarm_idle_wake, drain, hold_idle_waker,
     journal,
@@ -89,7 +90,7 @@ fn the_idle_loop_is_woken_once_by_a_record() {
     let mut released = 0;
     while released == 0 {
         assert!(
-            started.elapsed() < DEADLINE,
+            started.elapsed() < TEST_WAIT_LIMIT,
             "the ended thread's ring was never given back"
         );
         released += drain().rings_released;
@@ -117,6 +118,3 @@ fn the_idle_loop_is_woken_once_by_a_record() {
 
 /// The holder of the waker in this test.
 const HOLDER: &str = "the test of the idle wake";
-
-/// The longest the test waits for a ring to be given back.
-const DEADLINE: Duration = Duration::from_secs(60);

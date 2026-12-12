@@ -314,16 +314,14 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn dependency_paths_follow_links() -> Result<(), Box<dyn std::error::Error>> {
-        let directory =
-            std::env::temp_dir().join(format!("t3dd-project-links-{}", std::process::id()));
+    fn dependency_paths_follow_links() -> t3dd_base::test_support::Outcome {
+        // Removed whatever ends the test.
+        let folder = t3dd_base::test_support::TestFolder::new("t3dd-project-links");
+        let directory = folder.path();
         let real = directory.join("real");
         std::fs::create_dir_all(real.join("games"))?;
         std::fs::create_dir_all(real.join("engine"))?;
         let games = directory.join("games-link");
-        if games.exists() {
-            std::fs::remove_file(&games)?;
-        }
         std::os::unix::fs::symlink(real.join("games"), &games)?;
         // The game is reached through a link, and is not made yet: its `..` is the real
         // parent of the link's target, not the directory of the link.
@@ -333,7 +331,6 @@ mod tests {
             &games.join("new").join("..").join("rally"),
             &real.join("engine"),
         );
-        std::fs::remove_dir_all(&directory)?;
         assert_eq!(found, "../../engine");
         assert_eq!(through, "../../engine");
         Ok(())

@@ -16,10 +16,12 @@ design = "docs/design/core.md"
 web-target = true
 
 [features]
-# The aids the tests of other crates share (`test_support::scattered`: a generator of scattered
-# numbers). Asked only by a `[dev-dependencies]`; what it opens is under
-# `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds
-# it (docs/regles/07-conventions-rust.md).
+# The aids the tests of other crates share (`test_support`). Asked only by a
+# `[dev-dependencies]`, so no shipped build holds them: the module opens by the option alone, and
+# with it the bound of a wait of the tests (`TEST_WAIT_LIMIT`), as the profile `bridge-alloc`
+# builds tests without the debug assertions (the tests of `t3dd_gpu_metal` take that bound there);
+# every other aid stays under `cfg(any(test, all(feature = "test-support", debug_assertions)))`
+# (docs/regles/07-conventions-rust.md; docs/design/core.md amendment 69 point 7).
 test-support = []
 
 # No dependency of the engine, and one third-party dependency: `quanta`, the source of

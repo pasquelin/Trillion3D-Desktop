@@ -11,6 +11,7 @@ use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+use t3dd_base::test_support::TEST_TRACK;
 use t3dd_base::test_support::until_within;
 use t3dd_base::{
     HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, NanoDuration, Nanos,
@@ -38,6 +39,7 @@ use t3dd_platform::conformance::{
 };
 use t3dd_platform::{NativeWindowId, WindowClient, WindowId};
 use t3dd_settings::commands::SettingsService;
+use t3dd_settings::test_support::{TEST_SAVES_SOURCE, test_settings_service};
 use t3dd_settings::{FactSet, SettingSetValue, SettingValue, SettingsBuilder};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 use t3dd_topology::test_support::one_level_machine;
@@ -152,10 +154,6 @@ const EVENT_WORDS: usize = t3dd_command::EVENT_PAYLOAD_WORDS;
 /// What the module says of an output: its stage (number, generation), and its shared state.
 type OutputSeen = (Option<(u16, u32)>, Arc<OutputShared>);
 
-/// Fixed (test): the source of calls the settings service of the tests keeps for its saves,
-/// which no test makes.
-const SAVES_SOURCE: u32 = 7;
-
 /// The settings service of the game, its registry holding the sets of the module `present`.
 fn present_settings() -> SettingsService {
     let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Headless);
@@ -167,12 +165,7 @@ fn present_settings() -> SettingsService {
     let (registry, _) = builder
         .freeze()
         .unwrap_or_else(|error| panic!("the settings: {error}"));
-    let compiler = registry.profile_compiler();
-    SettingsService::new(
-        registry,
-        compiler,
-        t3dd_command::CallSource::interface(SAVES_SOURCE).id(),
-    )
+    test_settings_service(registry, TEST_SAVES_SOURCE)
 }
 
 /// The host, the conductor, the world and the loop of the windows of one test.
@@ -370,7 +363,7 @@ impl Bench {
         self.host.graphs_in_force(wanted);
         self.host.serve(
             &mut ServiceContext {
-                track: t3dd_base::TrackId::from_raw(0),
+                track: TEST_TRACK,
                 world: &mut self.world,
                 output: Some(&self.board),
             },
@@ -794,7 +787,7 @@ impl Drop for Bench {
         }
         self.host.stop_all(
             &mut ServiceContext {
-                track: t3dd_base::TrackId::from_raw(0),
+                track: TEST_TRACK,
                 world: &mut self.world,
                 output: Some(&self.board),
             },

@@ -3,6 +3,7 @@
 //! set and set back, the types frozen again and the world given their keys; the trees of the
 //! world and what the propagation did, read as the table counts them.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::commands::{
     ArchetypeListResult, ChangeListResult, EntityListResult, FingerprintResult, RandomSetResult,
     ResourceListResult, TypesReloadResult,
@@ -14,7 +15,7 @@ use t3dd_ecs::commands::ChangeRow;
 use t3dd_ecs::component_set;
 use t3dd_reflect::Reflect;
 
-use crate::support::{Bench, Health, Outcome, Visible, declared, text};
+use crate::support::{Bench, Health, Visible, declared, text};
 
 /// A type a reload of the code of the game adds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]

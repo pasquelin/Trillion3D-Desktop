@@ -18,7 +18,7 @@ use t3dd_command::test_support::surface_modules::{MODULES, compositions, every, 
 use t3dd_command::{CORE_MODULE_LABEL, Registry, envelope_schema, nested_schema};
 use t3dd_utcp::{ClientSystem, HttpEndpoint, Template, TemplateSet, UtcpEndpoints, utcp_manual};
 
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// Our schema of the manual UTCP 1.1, written from the pages of the specification.
 const MANUAL_SCHEMA: &str = include_str!("../schema/manual-1.1.schema.json");
@@ -30,12 +30,12 @@ const PORT: u16 = 7412;
 const COMPOSITION_SEED: u64 = 0x7d3d_0005;
 
 /// The HTTP server of the tests, on `ip`.
-fn http(ip: IpAddr) -> Result<HttpEndpoint, Box<dyn std::error::Error>> {
+fn http(ip: IpAddr) -> Outcome<HttpEndpoint> {
     Ok(HttpEndpoint::loopback(SocketAddr::new(ip, PORT))?)
 }
 
 /// Every way of asking for a manual the tests try: HTTP off, then on, for both client systems.
-fn every_endpoint() -> Result<Vec<UtcpEndpoints>, Box<dyn std::error::Error>> {
+fn every_endpoint() -> Outcome<Vec<UtcpEndpoints>> {
     let v4 = http(IpAddr::V4(Ipv4Addr::LOCALHOST))?;
     Ok(vec![
         UtcpEndpoints::new(TemplateSet::of(&[Template::Cli])).with_system(ClientSystem::Unix),

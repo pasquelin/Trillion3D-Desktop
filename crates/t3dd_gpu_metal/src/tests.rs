@@ -52,9 +52,9 @@ const READ_SLOT_BYTES: u64 = 4096;
 const FIRST: ([f32; 4], [u8; 4]) = ([1.0, 0.0, 1.0, 1.0], [255, 0, 255, 255]);
 /// The colour of a second clear.
 const SECOND: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
-/// The deadline of a wait a cut or a wake from another thread ends: a minute, far past what
-/// the test allows the end to take.
-const CUT_DEADLINE: Duration = Duration::from_secs(60);
+/// The deadline of a wait a cut or a wake from another thread ends: the bound of a wait of a
+/// test (`TEST_WAIT_LIMIT`), far past what the test allows the end to take.
+const CUT_DEADLINE: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 /// The deadline of a wait for a value never submitted.
 const SHORT_DEADLINE: Duration = Duration::from_millis(20);
 /// How soon a notification ends a wait, its scheduling included: far before its deadline.

@@ -294,7 +294,8 @@ fn a_family_that_holds_a_setting_still_follows_its_facts() {
 /// What reads the table of the synthetic machines, a check of the author built with its files.
 #[cfg(feature = "author-files")]
 mod on_the_table {
-    use t3dd_base::{HostProfile, TrackId};
+    use t3dd_base::HostProfile;
+    use t3dd_base::test_support::TEST_TRACK;
     use t3dd_reflect::{Reflect, check_bounds, resolve};
     use t3dd_settings::{
         Address, FactSet, FactValue, ReplyOutcome, SettingValue, SettingsEntry, SettingsRegistry,
@@ -394,13 +395,13 @@ mod on_the_table {
         // A world, an output and a user profile, born before the change in the one and after
         // the start in the other: their values must match too.
         let born = |registry: &mut SettingsRegistry| {
-            registry.track_born(TrackId::from_raw(0), None, None);
+            registry.track_born(TEST_TRACK, None, None);
             registry.output_born(name_key("main"));
             registry.user_born(user_profile("player"), None);
         };
         let addresses = [
             Address::Common,
-            Address::Track(TrackName::Id(TrackId::from_raw(0))),
+            Address::Track(TrackName::Id(TEST_TRACK)),
             Address::Output(name_key("main")),
             Address::User(user_profile("player")),
         ];

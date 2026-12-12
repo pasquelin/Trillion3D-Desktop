@@ -13,8 +13,9 @@
 //! no value of the session: its sources say so.
 
 use std::fs;
-use std::num::{NonZeroU64, NonZeroUsize};
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::Path;
+use std::time::Duration;
 
 use t3dd_base::{HostKind, HostProfile, ModuleName};
 use t3dd_collections::ContentHash;
@@ -180,6 +181,30 @@ impl BuildTimeSettings {
         usize::try_from(self.failed_log_lines).unwrap_or(usize::MAX)
     }
 
+    /// How many times the stop of a timed build tries each reading of the processes, never none.
+    pub fn stop_tries(&self) -> crate::error::Result<NonZeroU32> {
+        NonZeroU32::new(self.stop_reads).ok_or_else(|| out_of_bounds(Self::STOP_READS))
+    }
+
+    /// How many rounds the stop of a timed build makes at most on Windows, never none.
+    pub fn stop_round_count(&self) -> crate::error::Result<NonZeroU32> {
+        NonZeroU32::new(self.stop_rounds).ok_or_else(|| out_of_bounds(Self::STOP_ROUNDS))
+    }
+
+    /// The pause between two looks at a timed build answered for as frozen, never none; read
+    /// under Unix, where the tool waits so.
+    #[cfg(any(unix, test))]
+    pub fn frozen_poll(&self) -> crate::error::Result<Duration> {
+        NonZeroU32::new(self.frozen_poll_ms)
+            .map(|ms| Duration::from_millis(u64::from(ms.get())))
+            .ok_or_else(|| out_of_bounds(Self::FROZEN_POLL_MS))
+    }
+
+    /// The pause between two tries of a reading of the processes by the stop of a timed build.
+    pub fn stop_read_pause(&self) -> Duration {
+        Duration::from_millis(u64::from(self.stop_read_pause_ms))
+    }
+
     /// The pieces in which the end of a log is read, never empty.
     pub fn log_chunk(&self) -> crate::error::Result<NonZeroU64> {
         NonZeroU64::new(u64::from(self.log_read_chunk_bytes))
@@ -248,6 +273,49 @@ pub struct BuildTimeSettings {
               origin = "reasoning: a few pages of memory read once for the lines a failed build shows",
               sources = "project", writer = author)]
     pub log_read_chunk_bytes: u32,
+
+    /// How many times the stop of a timed build past its longest time
+    /// (`dev.build_time.trial_timeout_seconds`) tries each reading of the list of the processes
+    /// before it gives that reading up, a pause of `dev.build_time.stop_read_pause_ms` between two
+    /// tries: a reading that fails is tried again; when every try fails, the processes the freeze
+    /// reached are ended as they are, their numbers held. On Windows, it also bounds the launches
+    /// of `taskkill` that could not be made, with the same pause. Never 0, which would read
+    /// nothing. Read by the tool alone, never by a bench nor a series.
+    #[reflect(range(STOP_READS_LEAST..=u32::MAX), unit = "count(readings)")]
+    #[setting(default = 3, machine = none,
+              origin = "reasoning: a reading of the processes fails when the system refuses for a moment to start a program or to make a file (EAGAIN, a table of processes or of files full); bash tries a fork refused so again, after a pause; three tries, two pauses, outlast such a moment without holding a stop long",
+              sources = "project", writer = author)]
+    pub stop_reads: u32,
+
+    /// The pause, in milliseconds, between two tries of a reading of the processes by the stop of
+    /// a timed build (`dev.build_time.stop_reads`): the time for a refusal of the system to pass.
+    /// 0: tried again at once. Read by the tool alone, never by a bench nor a series.
+    #[reflect(range(0..=u32::MAX), unit = "ms")]
+    #[setting(default = 1_000, machine = none,
+              origin = "reasoning: bash pauses a second before it tries again a fork the system refused for a moment (EAGAIN), the time for programs to end and give back their places; a stop that already passed its limit waits that once more at most twice",
+              sources = "project", writer = author)]
+    pub stop_read_pause_ms: u32,
+
+    /// How many rounds the stop of a timed build makes at most on Windows, which cannot freeze a
+    /// process: each round reads the processes and ends what descends from the build that was
+    /// not ended yet, until a reading shows nothing new. Never 0, which would end nothing. Read
+    /// by the tool alone, never by a bench nor a series.
+    #[reflect(range(STOP_ROUNDS_LEAST..=u32::MAX), unit = "count(rounds)")]
+    #[setting(default = 5, machine = none,
+              origin = "reasoning: a build starts at most four generations of processes below Cargo (a build script or the compiler, the driver of the linker, the linker); a round ends at least the generation started since the reading before, so four rounds end the deepest tree, and a fifth sees nothing new",
+              sources = "project", writer = author)]
+    pub stop_rounds: u32,
+
+    /// The pause, in milliseconds, between two looks at a timed build the system answers for as
+    /// frozen rather than ended, while the tool waits for its end without taking it back (macOS
+    /// answers so for a build the stop of a build past its limit froze): how late the end of that
+    /// build is seen. Never 0, which would look without a pause. Read by the tool alone, never by
+    /// a bench nor a series.
+    #[reflect(range(FROZEN_POLL_LEAST..=u32::MAX), unit = "ms")]
+    #[setting(default = 50, machine = none,
+              origin = "reasoning: the wait of CPython for a child with a time limit (subprocess, Popen._wait) looks at it with a pause that doubles from half a millisecond up to 50 ms; 50 ms is a look that costs nothing, and a delay nobody sees beside a stop that already passed its limit",
+              sources = "project", writer = author)]
+    pub frozen_poll_ms: u32,
 }
 
 /// The rule of the load the other programs may take while a bench or a series runs: one core
@@ -634,6 +702,18 @@ pub const END_LOOK_LEAST: u32 = 1;
 /// bench, a millisecond: a wait of nothing would give the mark up before it is read.
 pub const END_MARK_WAIT_LEAST: u32 = 1;
 
+/// Setting bound (dev.build_time.frozen_poll_ms): the shortest pause between two looks at a
+/// frozen build, a millisecond: a pause of nothing would look without a pause.
+pub const FROZEN_POLL_LEAST: u32 = 1;
+
+/// Setting bound (dev.build_time.stop_rounds): the fewest rounds of the stop of a timed build on
+/// Windows, one: no round would end nothing, the build included.
+pub const STOP_ROUNDS_LEAST: u32 = 1;
+
+/// Setting bound (dev.build_time.stop_reads): the fewest tries of a reading of the processes by the
+/// stop of a timed build, one: no try would read nothing.
+pub const STOP_READS_LEAST: u32 = 1;
+
 /// The settings of `dev.conformity.check`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "dev.conformity_settings", version = 1, default)]
@@ -1008,7 +1088,7 @@ mod tests {
     use crate::test_support::TemporaryDirectory;
 
     /// The root of a repository with no project file.
-    fn bare() -> crate::error::Result<TemporaryDirectory> {
+    fn bare() -> TemporaryDirectory {
         TemporaryDirectory::create("settings")
     }
 
@@ -1019,11 +1099,20 @@ mod tests {
         let settings = super::BuildTimeSettings {
             trials: 0,
             log_read_chunk_bytes: 0,
+            stop_reads: 0,
+            stop_rounds: 0,
+            frozen_poll_ms: 0,
             ..super::BuildTimeSettings::default()
         };
         for refused in [
             settings.timed_builds().err().map(|error| error.to_string()),
             settings.log_chunk().err().map(|error| error.to_string()),
+            settings.stop_tries().err().map(|error| error.to_string()),
+            settings
+                .stop_round_count()
+                .err()
+                .map(|error| error.to_string()),
+            settings.frozen_poll().err().map(|error| error.to_string()),
         ] {
             assert!(
                 refused
@@ -1033,7 +1122,13 @@ mod tests {
             );
         }
         let defaults = super::BuildTimeSettings::default();
-        assert!(defaults.timed_builds().is_ok() && defaults.log_chunk().is_ok());
+        assert!(
+            defaults.timed_builds().is_ok()
+                && defaults.log_chunk().is_ok()
+                && defaults.stop_tries().is_ok()
+                && defaults.stop_round_count().is_ok()
+                && defaults.frozen_poll().is_ok()
+        );
     }
 
     /// An empty list of the machine side gives no name, never one empty name.
@@ -1046,7 +1141,7 @@ mod tests {
 
     #[test]
     fn the_defaults_are_the_declared_ones() -> crate::error::Result<()> {
-        let root = bare()?;
+        let root = bare();
         let resolved = resolve(root.path(), &Session::new()).map_err(failed)?;
         let hardcoded: HardcodedSettings = resolved.set();
         assert_eq!(
@@ -1094,9 +1189,13 @@ mod tests {
                 build_time.trials,
                 build_time.failed_log_lines,
                 build_time.log_read_chunk_bytes,
-                build_time.trial_timeout_seconds
+                build_time.trial_timeout_seconds,
+                build_time.stop_reads,
+                build_time.stop_read_pause_ms,
+                build_time.stop_rounds,
+                build_time.frozen_poll_ms
             ),
-            (5, 20, 8_192, 0)
+            (5, 20, 8_192, 0, 3, 1_000, 5, 50)
         );
         let graph: CrateGraphSettings = resolved.set();
         assert_eq!(
@@ -1114,11 +1213,11 @@ mod tests {
 
     #[test]
     fn the_project_then_the_session_give_their_values() -> crate::error::Result<()> {
-        let root = bare()?;
+        let root = bare();
         root.write(
             PROJECT_FILE,
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.hardcoded.allowed_literals\" = [0, 1, 2]\n\"dev.check.shell\" = \"bash\"\n\"dev.bench.load_limit_percent\" = 300\n",
-        )?;
+        );
         let resolved = resolve(root.path(), &Session::new()).map_err(failed)?;
         let hardcoded: HardcodedSettings = resolved.set();
         assert_eq!(
@@ -1140,7 +1239,7 @@ mod tests {
 
     #[test]
     fn a_refused_value_is_said() -> crate::error::Result<()> {
-        let root = bare()?;
+        let root = bare();
         // Out of its bounds, from the session: invalid arguments, the setting named.
         let mut session = Session::new();
         session.give(BenchSettings::THERMAL_PRESSURE_LIMIT, Some(9_u32));
@@ -1164,7 +1263,7 @@ mod tests {
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.conformity.header_stem_chars\" = 4\n",
             "this is not toml",
         ] {
-            root.write(PROJECT_FILE, text)?;
+            root.write(PROJECT_FILE, text);
             let refused = resolve(root.path(), &Session::new()).err();
             assert!(
                 refused
@@ -1203,7 +1302,7 @@ mod tests {
     #[test]
     fn the_table_of_the_manual_says_what_the_declarations_give() -> crate::error::Result<()> {
         use bench_runner::serde_json::{self, Value};
-        let root = bare()?;
+        let root = bare();
         let resolved = resolve(root.path(), &Session::new()).map_err(failed)?;
         let catalog = t3dd_settings::commands::SettingsCatalog::freeze(resolved.registry());
         let schema: Value =
@@ -1303,7 +1402,7 @@ mod tests {
     #[test]
     fn the_bounds_of_the_counts_of_the_machine_side_are_those_of_the_benches()
     -> crate::error::Result<()> {
-        let root = bare()?;
+        let root = bare();
         let greatest = u64::from(u32::MAX);
         for (setting, key, least, most) in [
             (
@@ -1367,7 +1466,7 @@ mod tests {
                 root.write(
                     PROJECT_FILE,
                     &format!("format = \"t3dd.settings.v1\"\n\n[values]\n\"{name}\" = {value}\n"),
-                )?;
+                );
                 let tool_takes = resolve(root.path(), &Session::new()).is_ok();
                 assert_eq!(tool_takes, bench_takes, "{} = {value}", setting.variable);
                 assert_eq!(
@@ -1386,7 +1485,7 @@ mod tests {
     /// synthetic machine.
     #[test]
     fn every_setting_of_the_tooling_is_covered() -> crate::error::Result<()> {
-        let root = bare()?;
+        let root = bare();
         let resolved = resolve(root.path(), &Session::new()).map_err(failed)?;
         let registry = resolved.registry();
         let index = registry.decl_index();

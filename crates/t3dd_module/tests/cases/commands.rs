@@ -6,11 +6,12 @@ use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use super::common::{
-    Gate, Log, Outcome, TRACK, Witness, ask, board_registry, call, closed, command_settings,
-    host_facts, prepare_and_attach, prepared_host, present, result, said_host, scheduler, serve,
-    serve_until, switch_and_serve, values, witness, world,
+    Gate, Log, TRACK, Witness, ask, board_registry, call, closed, command_settings, host_facts,
+    prepare_and_attach, prepared_host, present, result, said_host, scheduler, serve, serve_until,
+    switch_and_serve, values, witness, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::test_support::Outcome;
 use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId};
 use t3dd_command::test_support::{ResourceList, TestServiceLot};
 use t3dd_command::{

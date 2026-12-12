@@ -2,6 +2,7 @@
 //! (docs/design/ecs.md §3.7, amendment 20 point 19): by handle as `&T`, row by row as
 //! `Option<&T>`; never written by a query, never walked by runs.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::{QueryState, RowsChanged, Without};
 use t3dd_ecs::{
@@ -11,7 +12,7 @@ use t3dd_ecs::{
 use t3dd_reflect::Reflect;
 
 use crate::support::{
-    Health, Mark, Outcome, Position, Speed, close_step, flock, open_step, page_rules, populate,
+    Health, Mark, Position, Speed, close_step, flock, open_step, page_rules, populate,
 };
 
 /// The entities the flock holds, in the order of the walk.

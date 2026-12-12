@@ -7,6 +7,7 @@
 //! refused never takes back the one before it.
 
 use core::sync::atomic::Ordering;
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::{EcsError, codes};
 use t3dd_tasks::NodeRank;
 
@@ -15,8 +16,7 @@ use crate::support::{
     ADVANCE, CRUMBLE, FALTER, FALTER_ALONE_FAILS, FALTER_IN_GRAPH, FALTER_IN_GRAPH_FAILS, HEAR,
     HEAR_ALONE_FAILS, HEAR_BEHIND, HEAR_BEHIND_FAILS, HEAR_IN_GRAPH, HEAR_IN_GRAPH_FAILS,
     HEAR_LATE, HEAR_LATE_FAILS, HEAR_RELOADED, HEAR_RELOADED_FAILS, HERALD, Health, LISTEN, MIRROR,
-    Outcome, SPAWN, STEER, WRAP, Wrapped, flock, heard, lose_one_then_fail, populate, rows_of,
-    wrapped,
+    SPAWN, STEER, WRAP, Wrapped, flock, heard, lose_one_then_fail, populate, rows_of, wrapped,
 };
 
 #[test]

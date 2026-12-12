@@ -9,8 +9,8 @@
 mod machine;
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use core::time::Duration;
 use std::time::Instant;
+use t3dd_base::test_support::TEST_RUN_LIMIT;
 
 use machine::{one_level, quiet_config};
 use t3dd_alloc::counting::AllocationWindow;
@@ -21,9 +21,6 @@ use t3dd_tasks::{
 };
 
 t3dd_alloc::install_counting_allocator!();
-
-/// The bound of time of the test.
-const LIMIT: Duration = Duration::from_secs(120);
 
 /// The readings counted, per thread.
 const READINGS: u64 = 10_000;
@@ -111,7 +108,7 @@ fn last_run(at: usize) -> Readings {
 
 #[test]
 fn calling_thread_allocates_nothing() {
-    match t3dd_base::test_support::within_limit(LIMIT, run) {
+    match t3dd_base::test_support::within_limit(run) {
         Ok(readings) => {
             for (on, readings) in readings {
                 assert_eq!(readings.told, READINGS, "readings {on}");
@@ -197,7 +194,7 @@ fn read_on_a_worker(scheduler: &Scheduler, at: usize, started: Instant) -> Resul
 /// the test.
 fn wait_for(started: Instant, mut done: impl FnMut() -> bool) -> Result<(), TaskError> {
     while !done() {
-        if started.elapsed() > LIMIT {
+        if started.elapsed() > TEST_RUN_LIMIT {
             return Err(TaskError::Stopping);
         }
         std::thread::yield_now();

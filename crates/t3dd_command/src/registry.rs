@@ -2826,7 +2826,8 @@ fn lower_mark(mark: &AtomicBool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{Outcome, registry};
+    use crate::tests::registry;
+    use t3dd_base::test_support::Outcome;
 
     /// An observation that does nothing: the commands of the test of the near names.
     fn observe_nothing(
@@ -2906,7 +2907,7 @@ mod tests {
     const LEFT_AT_THE_END: u32 = 64;
 
     /// What the threads took, racing on one registry.
-    fn race(registry: &Registry) -> Result<Vec<u32>, Box<dyn std::error::Error>> {
+    fn race(registry: &Registry) -> Outcome<Vec<u32>> {
         let taken = std::thread::scope(|scope| {
             let takers: Vec<_> = (0..TAKERS)
                 .map(|_| {

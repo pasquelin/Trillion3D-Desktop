@@ -1078,6 +1078,7 @@ fn token_asked(envelope: &Envelope) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3dd_base::test_support::Outcome;
 
     #[test]
     fn call_records_round_trip() {
@@ -1105,9 +1106,9 @@ mod tests {
     }
 
     #[test]
-    fn a_replay_without_a_game_action_owes_no_mark() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_replay_without_a_game_action_owes_no_mark() -> Outcome {
         let registry = crate::tests::registry()?;
-        let mut track = crate::tests::Track::open(&registry, crate::tests::MAIN)?;
+        let mut track = crate::tests::Track::open(&registry, crate::MAIN_TRACK)?;
         let text = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
                     {\"call\":\"demo.set\",\"args\":{\"value\":3},\"track\":0}\n";
         let mut run = ScriptRun::new(Script::parse(text)?, 7, Grants::interface(), true);
@@ -1122,7 +1123,7 @@ mod tests {
         assert_eq!(run.played_on.capacity(), 0);
         run.end(&registry);
         assert_eq!(registry.scripts.owed_count(), 0);
-        let inbound = registry.track(crate::tests::MAIN).ok_or("the track")?;
+        let inbound = registry.track(crate::MAIN_TRACK).ok_or("the track")?;
         assert!(inbound.inbound.is_empty());
         Ok(())
     }

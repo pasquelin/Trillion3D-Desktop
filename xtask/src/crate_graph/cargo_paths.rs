@@ -75,10 +75,10 @@ mod tests {
 
     #[test]
     fn refuses_a_configuration_file_that_replaces_crates() -> Result<()> {
-        let directory = TemporaryDirectory::create("cargo-paths")?;
-        directory.write("w/.cargo/config.toml", "[alias]\nx = \"run\"\n")?;
-        directory.write(".cargo/config", "paths = [\"vendor/serde\"]\n")?;
-        directory.write("home/config.toml", "paths = [\"vendor/glam\"]\n")?;
+        let directory = TemporaryDirectory::create("cargo-paths");
+        directory.write("w/.cargo/config.toml", "[alias]\nx = \"run\"\n");
+        directory.write(".cargo/config", "paths = [\"vendor/serde\"]\n");
+        directory.write("home/config.toml", "paths = [\"vendor/glam\"]\n");
         let root = directory.path().join("w");
         let home = directory.path().join("home");
         let mut violations = Vec::new();
