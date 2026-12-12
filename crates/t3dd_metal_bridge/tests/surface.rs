@@ -25,12 +25,6 @@ mod common;
 #[macro_use]
 mod main_thread_aids;
 
-/// What a test of a device says without an adapter at the floor, written once with the suite of
-/// `t3dd_gpu`, included by path: the bridge does not depend on that crate.
-#[cfg(target_os = "macos")]
-#[path = "../../t3dd_gpu/src/conformance/no_adapter.rs"]
-mod no_adapter;
-
 /// The runner of the test programs without the harness, shared by them, included by path.
 #[cfg(target_os = "macos")]
 #[path = "../../t3dd_platform/tests/common/main_thread_runner.rs"]
@@ -63,11 +57,12 @@ mod apple {
         kept_at_close, main_thread, open, prime_this_thread,
     };
 
-    use super::common::{FAULT_DELAY, allocations, floor_adapter, options, paths};
-    use super::main_thread_aids::{NO_SCREEN, sees_no_screen};
+    use super::common::{
+        FAULT_DELAY, NO_ADAPTER_AT_THE_FLOOR, allocations, floor_adapter, options, paths,
+    };
+    use super::main_thread_aids::{NO_SCREEN, refused, sees_no_screen};
     use super::main_thread_runner::outcome::Ran;
     use super::main_thread_runner::{self, Test};
-    use super::no_adapter::NO_ADAPTER_AT_THE_FLOOR;
 
     /// The slice of time the main run loop runs for, between two looks at a condition.
     const RUN_SLICE: f64 = 0.01;
@@ -182,7 +177,12 @@ mod apple {
     type Body = fn(MainThreadMarker) -> Ran;
 
     /// Every test of the binary.
-    const TESTS: [Test<Body>; 53] = [
+    const TESTS: [Test<Body>; 54] = [
+        Test {
+            name: "a_default_of_the_system_is_refused_without_own_flags",
+            allocation: false,
+            body: a_default_of_the_system_is_refused_without_own_flags,
+        },
         Test {
             name: "a_submission_that_presents_reaches_its_value",
             allocation: false,
@@ -522,20 +522,22 @@ mod apple {
         must(open(adapter, options), "the device opens").map(Some)
     }
 
-    /// Runs `body` on each path of Metal: a path the adapter does not take says "skipped", by its
-    /// name, on a line of its own; a failure on one fails the test, with the path's name.
+    /// Runs `body` on each path of Metal: each path says how it ended, by its name, on a line of its
+    /// own of the error output, as the runner says a test (`ok`, or `ignored` with the reason, a
+    /// path the adapter does not take included); a failure on one fails the test, with the path's
+    /// name.
     fn each_path(main: MainThreadMarker, body: fn(MainThreadMarker, ApiPath) -> Ran) -> Ran {
         let Some(adapter) = floor_adapter() else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         for api in [ApiPath::Metal4, ApiPath::Metal3] {
             if api == ApiPath::Metal4 && !adapter.metal4 {
-                println!("    {api:?}: skipped: the adapter does not take this path");
+                eprintln!("    {api:?}: ignored, the adapter does not take this path");
                 continue;
             }
             match body(main, api) {
-                Ok(None) => println!("    {api:?}: ok"),
-                Ok(Some(reason)) => println!("    {api:?}: skipped: {reason}"),
+                Ok(None) => eprintln!("    {api:?}: ok"),
+                Ok(Some(reason)) => eprintln!("    {api:?}: ignored, {reason}"),
                 Err(message) => return Err(format!("{api:?}: {message}")),
             }
         }
@@ -804,6 +806,16 @@ mod apple {
     /// `gpu.watch.hang_ms`, the delay of the watcher of the layer, which this crate does not
     /// depend on (`docs/design/gpu.md` amendment 28 line 5 (b)).
     const RETURN_BOUND: core::time::Duration = core::time::Duration::from_secs(2);
+
+    /// A program that declares no own flag, as this one and every program of one test of a window,
+    /// refuses a default of the system (`-AppleTextDirection YES`): the reading of the arguments
+    /// hands it to `libtest-mimic`, which refuses it by its name and ends the process, run here as
+    /// a child, under `--list`, so that no test runs. Fails if the child takes it, or ends any
+    /// other way.
+    fn a_default_of_the_system_is_refused_without_own_flags(_: MainThreadMarker) -> Ran {
+        refused(&["-AppleTextDirection", "YES"], &[])?;
+        Ok(None)
+    }
 
     /// `docs/design/gpu.md` amendment 28 line 5 (b), the half of
     /// `metal4_completion_waits_for_the_commit_feedback` the surface plays, under Metal 4: a

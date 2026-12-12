@@ -4,4 +4,4 @@
 //! builds without the debug assertions, where these aids do not exist.
 
 /// What a test of a window says, skipped, where the system sees no screen.
-pub const NO_SCREEN: &str = "the system sees no screen";
+pub(crate) const NO_SCREEN: &str = "the system sees no screen";

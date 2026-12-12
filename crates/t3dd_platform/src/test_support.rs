@@ -15,7 +15,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::WindowId;
 
-pub mod no_screen;
+mod no_screen;
 pub mod outcome;
 
 use no_screen::NO_SCREEN;

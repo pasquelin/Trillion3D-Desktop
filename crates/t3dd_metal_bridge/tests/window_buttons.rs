@@ -22,8 +22,8 @@
 //! from the arguments of the process (`docs/design/presentation.md` 15.9): the tests then read the
 //! buttons from the side the system started them from, the right edge. The context of a test
 //! is the session (the loop of events of winit and the marker of the main thread); without a
-//! screen, there is none, and every test of a window is said ignored (the test of the arguments,
-//! which opens no window, runs all the same).
+//! screen, there is none, and every test of a window is said ignored (the two tests of the
+//! arguments, which open no window, run all the same).
 //!
 //! **The windows are hidden by default**: never shown, made by an application of the background
 //! (no icon in the dock, no menu bar, never brought to the front), so that a run of the tests puts
@@ -47,10 +47,6 @@
 #[macro_use]
 mod main_thread_aids;
 
-/// The own flags of the program (`tests/own_flags.rs`).
-#[cfg(target_os = "macos")]
-mod own_flags;
-
 /// The runner of the test programs without the harness, shared by them, included by path.
 #[cfg(target_os = "macos")]
 #[path = "../../t3dd_platform/tests/common/main_thread_runner.rs"]
@@ -65,9 +61,8 @@ mod apple {
     use core::ffi::c_void;
     use core::time::Duration;
     use std::cell::RefCell;
-    use std::ffi::OsString;
     use std::os::unix::process::ExitStatusExt;
-    use std::process::{ExitCode, ExitStatus, Stdio};
+    use std::process::ExitCode;
     use std::time::Instant;
 
     use objc2::MainThreadOnly;
@@ -105,10 +100,17 @@ mod apple {
     use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 
     use super::fault_delay::FAULT_DELAY;
-    use super::main_thread_aids::{NO_SCREEN, sees_no_screen};
+    use super::main_thread_aids::{NO_SCREEN, refused, rerun, sees_no_screen};
     use super::main_thread_runner::outcome::Ran;
     use super::main_thread_runner::{self, Test};
-    use super::own_flags::OWN_FLAGS;
+
+    /// The own flags of the program: `--shown`, then the two defaults of the system that simulate
+    /// a language written from right to left, each followed by its value, left to AppKit.
+    const OWN_FLAGS: [&str; 3] = [
+        "--shown",
+        "-AppleTextDirection",
+        "-NSForceRightToLeftWritingDirection",
+    ];
 
     /// The row of the header of the editor, comfortable density: 40 points under a gutter of 6,
     /// the first button 6 points from the side ((48 - 36) / 2), the reading of the web editor; a
@@ -186,11 +188,16 @@ mod apple {
 
     /// Every test of the binary; the two tests of allocation are those of the head held in full
     /// screen (run under `--ignored`, by the step `bridge-alloc`, without debug assertions).
-    const TESTS: [Test<Body>; 39] = [
+    const TESTS: [Test<Body>; 40] = [
         Test {
             name: "an_undeclared_default_of_the_system_is_refused",
             allocation: false,
             body: Body::Alone(an_undeclared_default_of_the_system_is_refused),
+        },
+        Test {
+            name: "skip_without_its_filter_is_refused",
+            allocation: false,
+            body: Body::Alone(skip_without_its_filter_is_refused),
         },
         Test {
             name: "system_buttons_follow_the_row",
@@ -4141,23 +4148,19 @@ mod apple {
         Ok(None)
     }
 
-    /// Fixed (format): the code `libtest-mimic` ends the process with on an argument it refuses
-    /// (that of `clap`).
-    const REFUSED_ARGUMENTS: i32 = 2;
-
     /// A default of the system the binary does not declare (`-AppleLanguages (he)`) is not taken
     /// as its own flag: `libtest-mimic` refuses it by its name and ends the process, run here as a
     /// child, under `--list`, so that no test runs. Fails if the child ends any other way.
     fn an_undeclared_default_of_the_system_is_refused() -> Ran {
-        let status = rerun(
-            ["--list", "-AppleLanguages", "(he)"].map(OsString::from),
-            &TRACE_EXCEPTIONS,
-            true,
-        )?;
-        check!(
-            status.code() == Some(REFUSED_ARGUMENTS),
-            "the child ended with {status}, not with the code of a refused argument"
-        )?;
+        refused(&["-AppleLanguages", "(he)"], &TRACE_EXCEPTIONS)?;
+        Ok(None)
+    }
+
+    /// `--skip` without its filter is refused: `libtest-mimic` ends the process, run here as a
+    /// child, under `--list`, so that no test runs. Fails if the child takes it, or ends any other
+    /// way.
+    fn skip_without_its_filter_is_refused() -> Ran {
+        refused(&["--skip"], &TRACE_EXCEPTIONS)?;
         Ok(None)
     }
 
@@ -4297,32 +4300,6 @@ mod apple {
                 ExitCode::FAILURE
             }
         }
-    }
-
-    /// This program run again, as a child, with `arguments` and the variables of the environment
-    /// `variables` added, its output on that of this process, or thrown away when `quiet`: how it
-    /// ended, or why it could not run.
-    fn rerun(
-        arguments: impl IntoIterator<Item = OsString>,
-        variables: &[(&str, &str)],
-        quiet: bool,
-    ) -> Result<ExitStatus, String> {
-        let binary = std::env::current_exe()
-            .map_err(|error| format!("the binary is not found to run it again: {error}"))?;
-        let output = || {
-            if quiet {
-                Stdio::null()
-            } else {
-                Stdio::inherit()
-            }
-        };
-        std::process::Command::new(binary)
-            .args(arguments)
-            .envs(variables.iter().copied())
-            .stdout(output())
-            .stderr(output())
-            .status()
-            .map_err(|error| format!("the binary is not run again: {error}"))
     }
 
     thread_local! {

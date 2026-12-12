@@ -1,7 +1,8 @@
 //! The reading of the arguments of the test programs without the standard harness, before
 //! `libtest-mimic` (`tests/common/main_thread_arguments.rs`, `docs/design/gpu.md` amendment 55),
 //! under the standard harness, on every system: the reading holds no call that wants the main
-//! thread.
+//! thread. The own flags a program declares are an argument of the reading: these tests give
+//! flags of their own, of the two forms, and include nothing of a crate above this one.
 
 #[path = "common/main_thread_arguments.rs"]
 mod main_thread_arguments;
@@ -9,13 +10,9 @@ mod main_thread_arguments;
 use libtest_mimic::Trial;
 use main_thread_arguments::{RunArguments, arguments};
 
-/// The flags of the program of the tests of the buttons of a window, written once with that
-/// program: one of two dashes, and two defaults of the system written with one dash, each followed
-/// by its value.
-#[path = "../../t3dd_metal_bridge/tests/own_flags.rs"]
-mod own_flags;
-
-use own_flags::OWN_FLAGS;
+/// The own flags of a program of these tests: one of two dashes, and two defaults of the system
+/// written with one dash, each followed by its value.
+const OWN_FLAGS: [&str; 3] = ["--own", "-FirstDefault", "-SecondDefault"];
 
 /// The arguments `given`, after the name of a program, with [`OWN_FLAGS`].
 fn given(given: &[&str]) -> (RunArguments, [bool; 3]) {
@@ -35,9 +32,9 @@ fn given(given: &[&str]) -> (RunArguments, [bool; 3]) {
 #[test]
 fn own_flags_are_taken_out_with_their_values() {
     let (arguments, own) = given(&[
-        "-AppleTextDirection",
+        "-FirstDefault",
         "YES",
-        "-NSForceRightToLeftWritingDirection",
+        "-SecondDefault",
         "YES",
         "system_buttons_follow",
     ]);
@@ -46,7 +43,7 @@ fn own_flags_are_taken_out_with_their_values() {
         Some("system_buttons_follow")
     );
     assert_eq!(own, [false, true, true]);
-    let (arguments, own) = given(&["--ignored", "--shown", "--test-threads", "8"]);
+    let (arguments, own) = given(&["--ignored", "--own", "--test-threads", "8"]);
     assert_eq!(own, [true, false, false]);
     assert!(arguments.harness.ignored);
     assert_eq!(arguments.harness.filter, None);
@@ -95,7 +92,11 @@ fn options_of_the_standard_harness_are_taken() {
 
 /// `--skip` leaves out the tests whose name holds its filter, in its two forms and given more than
 /// once, as the step `bridge-alloc` of `tools/check.sh` gives it, and keeps the others. Fails if a
-/// test named by a `--skip` is taken, or one named by none left out.
+/// test named by a `--skip` is taken, or one named by none left out. `--skip` without its filter
+/// ends the process, so it is tested by a program run again
+/// (`t3dd_metal_bridge/tests/window_buttons.rs`, `skip_without_its_filter_is_refused`), as a
+/// default of the system given to a program that declares none
+/// (`t3dd_metal_bridge/tests/surface.rs`).
 #[test]
 fn skip_leaves_out_the_names_it_filters() {
     let (arguments, _) = given(&["--ignored", "--skip", "by_hand::", "--skip=slow_"]);
