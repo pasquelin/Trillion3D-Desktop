@@ -1,6 +1,7 @@
 //! What the tests share, and nothing the crate ships (docs/regles/07-conventions-rust.md, the
 //! section on the test aids shared between crates; docs/design/core.md amendment 39 point 5 and
-//! amendment 69): for the tests of every crate, the outcome of a test ([`Outcome`]), a generator
+//! amendment 69): for the tests of every crate, the outcome of a test ([`Outcome`]), the key of a
+//! text ([`name_key`]), a generator
 //! of scattered numbers, the same on every machine ([`Draws`]), the one wait for a fact, the list
 //! of the Rust files of a folder, which the tests that read a crate's source walk, the check of a
 //! crate's list of error codes, what a program of the system prints, a file written with its
