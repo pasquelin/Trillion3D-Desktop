@@ -837,6 +837,13 @@ by a feature, of the crate itself (`default = ["test-support"]`) or of a depende
 `test-support` that turns on a dependency or a feature (`test-support-turns-on`). A declaration
 of `[target.'cfg(…)'.dev-dependencies]` is of tests.
 
+One exception: five aids of `t3dd_base::test_support` — the outcome of a test (`Outcome`), the
+generator of scattered numbers (`scattered`), the track and the bound of a wait of the tests
+(`TEST_TRACK`, `TEST_WAIT_LIMIT`) and the folder of a test (`TestFolder`) — are opened by the
+option alone, without the debug assertions, as the profile `bridge-alloc` builds tests without
+them. They never enter a build shipped either: the option is turned on only by a declaration of
+`[dev-dependencies]`, which the check holds.
+
 The layer of an engine crate is declared in three places that must agree:
 
 - the table `tools/crates.tsv`, which is the authority;
@@ -1871,7 +1878,7 @@ runs on a push to `main` and on a pull request.
 
 | Steps | Where |
 |-------|-------|
-| `clippy`, `clippy-all-features`, `test`, `command-parity`, `settings-coverage`, `test-all-features`, `settings-no-default`, `doc`, `bridge-alloc`, `profiling-full`, `release`, `build-time-tool` | macOS, Linux and Windows |
+| `clippy`, `clippy-all-features`, `test`, `command-parity`, `settings-coverage`, `test-all-features`, `settings-no-default`, `doc`, `bridge-alloc`, `profiling-full`, `release`, `test-optimized`, `build-time-tool` | macOS, Linux and Windows |
 | `fmt`, `conformity`, `deny`, `crate-graph`, `math-api`, `hardcoded`, `advisories`, `web-target` | Linux |
 | `mobile-targets` | macOS |
 | `build-settings` | macOS, Linux and Windows, in a job of its own |

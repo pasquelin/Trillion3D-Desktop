@@ -10,11 +10,12 @@
 //! The module is opened by the option `test-support` alone, an exception of the rule of the two
 //! barriers (core.md amendment 66 point 7): the outcome of a test (an alias, no code), the track
 //! and the bound of a wait of the tests (constants), the folder of a test and the generator its
-//! names are drawn from, which the tests of a crate built without the debug assertions (`cargo
-//! test --release`) take too, as they wrote them before they were written once. The option is
-//! asked only by a `[dev-dependencies]`, so no shipped build holds them. Every other aid stays
-//! behind the debug assertions (`aids`): the tests run in an optimised build by the profile that
-//! keeps them, `cargo test --profile test-optimized` (core.md amendment 66 point 9 (a)).
+//! names are drawn from. The build of tests without the debug assertions is the profile
+//! `bridge-alloc`, which turns them off to count the allocations: the tests of `t3dd_gpu_metal`
+//! it builds take the bound of a wait ([`TEST_WAIT_LIMIT`]) outside them. The option is asked
+//! only by a `[dev-dependencies]`, so no shipped build holds them. Every other aid stays behind
+//! the debug assertions (`aids`): the tests run in an optimised build by the profile that keeps
+//! them, `cargo test --profile test-optimized` (core.md amendment 66 point 9 (a)).
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::error::Error;
