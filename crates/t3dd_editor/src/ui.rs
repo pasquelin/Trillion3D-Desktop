@@ -484,6 +484,10 @@ pub(crate) struct Inputs {
     /// How far the tiles of the file browser are scrolled down, in pixels, as kept, within their
     /// end once drawn.
     pub(crate) files_tiles_offset: i64,
+    /// The most lines each place that scrolls scrolls down to, as its content was last laid
+    /// (no end while none is known): given to the session after each drawing
+    /// ([`crate::session::Editor::scroll_ends`]).
+    pub(crate) scroll_ends: [f32; crate::session::SCROLL_PLACES],
     /// The bar of the log: its menus of filters, its search.
     pub(crate) log_bar: widgets::LogBar,
     /// The menu of the chooser of the project.
@@ -643,6 +647,7 @@ impl Inputs {
             files_tile: None,
             files_tiles: widgets::Tiles::default(),
             files_tiles_offset: 0,
+            scroll_ends: [f32::INFINITY; crate::session::SCROLL_PLACES],
             log_bar: widgets::LogBar::new(SEARCH_BYTES),
             project_menu: widgets::MenuButton::default(),
             folders: widgets::ScrolledTree::default(),

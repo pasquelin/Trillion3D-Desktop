@@ -344,6 +344,11 @@ pub(crate) struct Editor {
     /// The log is asked to be cleared: the window clears it once the answers of the boundary are
     /// written.
     pub(crate) log_cleared: bool,
+    /// The most lines each place that scrolls ([`SCROLL_PLACES`]) scrolls down to, as its content
+    /// was last laid (its last line at the foot of its view); no end while none is known. What
+    /// the window follows, never a choice of the person: `editor.scroll.move` keeps a place
+    /// within it ([`scrolled`]).
+    pub(crate) scroll_ends: [f32; SCROLL_PLACES],
     /// Whether a command wrote what is kept: from then on, nothing is given back from a file
     /// ([`Self::restore_kept`]).
     written: bool,
@@ -443,6 +448,13 @@ pub(crate) struct SettingsView {
 /// the file browser, then the library of the welcome.
 pub(crate) const SCROLL_PLACES: usize = PANEL_COUNT + 2;
 
+/// A place scrolled down `at` lines, then by `lines` lines of the wheel (up for a positive count),
+/// kept within its top and `end` ([`Editor::scroll_ends`]): **the one rule** the command and the
+/// window that shows it at once read.
+pub(crate) fn scrolled(at: f32, lines: f32, end: f32) -> f32 {
+    (at - lines).clamp(0.0, end.max(0.0))
+}
+
 /// Fixed (structure): the place of the column of the folders of the file browser among the places
 /// that scroll.
 pub(crate) const FOLDERS_SCROLL: usize = PANEL_COUNT;
@@ -522,6 +534,7 @@ impl Editor {
             settings_front: false,
             windows_front: [false; WINDOW_KINDS],
             log_cleared: false,
+            scroll_ends: [f32::INFINITY; SCROLL_PLACES],
             written: false,
         }
     }

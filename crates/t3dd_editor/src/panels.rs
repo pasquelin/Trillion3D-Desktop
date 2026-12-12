@@ -921,6 +921,7 @@ pub(crate) fn quality(
         }
     }
     scroll.end_seen = lines.ended();
+    paint.inputs.scroll_ends[lines.panel.index()] = lines.end_lines(scroll.offset);
 }
 
 /// Writes in `out` what the field of the mode of the resolution reads: the mode chosen and its
@@ -1035,9 +1036,9 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
     // Scrolled back from its end by the lines kept (`editor.scroll.move`), no further than its
     // first row.
     let back = editor.kept().scrolls[PanelId::History.index()].round() as usize;
-    let skip = (done + undone + 1)
-        .saturating_sub(shown)
-        .saturating_sub(back);
+    let most = (done + undone + 1).saturating_sub(shown);
+    paint.inputs.scroll_ends[PanelId::History.index()] = most as f32;
+    let skip = most.saturating_sub(back);
     let look = paint.inputs.look;
     for (rank, (label, is_done)) in (0..).zip(rows.skip(skip)) {
         // The row of the edits done that many: the scene stands on the row of all of them.
@@ -2227,6 +2228,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scrol
         }
     }
     scroll.end_seen = lines.ended();
+    paint.inputs.scroll_ends[lines.panel.index()] = lines.end_lines(scroll.offset);
     // The button that generates fills the foot, as the web editor's.
     let words = paint.word(Label::Generate);
     let button = Rect {
@@ -2246,21 +2248,40 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scrol
 }
 
 /// `offset`, the pixels `count` tiles `side` large laid in `rect` are scrolled down, kept within
-/// their end: no further than the last line of tiles shows at the foot of `rect`.
-fn tiles_within(paint: &Paint<'_>, (rect, side): (Rect, i64), count: usize, offset: i64) -> i64 {
-    let Some(last) = count.checked_sub(1) else {
-        return 0;
-    };
+/// `offset`, the pixels `count` tiles `side` large laid in `rect` are scrolled down, kept within
+/// their end (`scroll::bounded`: no further than the last line of tiles shows at the foot of
+/// `rect`), and that end, in lines of the wheel for `place` among the places that scroll.
+fn tiles_within(
+    paint: &mut Paint<'_>,
+    (rect, side): (Rect, i64),
+    (count, place): (usize, usize),
+    offset: i64,
+) -> i64 {
     let look = paint.inputs.look;
-    let end = t3dd_controls::widgets::Tiles::place(
-        paint.text,
-        &look,
-        (rect, 0),
-        TileLay::Grid(side),
-        last,
-    )
-    .bottom();
-    offset.clamp(0, (end - rect.bottom()).max(0))
+    let content = count.checked_sub(1).map_or(0, |last| {
+        t3dd_controls::widgets::Tiles::place(
+            paint.text,
+            &look,
+            (rect, 0),
+            TileLay::Grid(side),
+            last,
+        )
+        .bottom()
+            - rect.y
+    });
+    let most = content.saturating_sub(rect.h).max(0);
+    if let Some(end) = paint.inputs.scroll_ends.get_mut(place) {
+        *end = most as f32 / look.control.max(1) as f32;
+    }
+    t3dd_controls::widgets::scroll_bounded(offset, content, rect.h)
+}
+
+/// The place among the places that scroll of the library shown at `place`.
+fn library_scroll(place: LibraryPlace) -> usize {
+    match place {
+        LibraryPlace::Band => PanelId::Library.index(),
+        LibraryPlace::Start => crate::session::WELCOME_SCROLL,
+    }
 }
 
 /// The state of a button the engine cannot play yet: greyed, its bubble saying why.
@@ -2396,6 +2417,7 @@ pub(crate) fn game_setup(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scrol
         lines.asset(paint, Label::SetupControls, ASSET_SCENE_CONTROLS);
     }
     scroll.end_seen = lines.ended();
+    paint.inputs.scroll_ends[lines.panel.index()] = lines.end_lines(scroll.offset);
 }
 
 /// The section of the panel of the game setup that names the sequence the game starts with: after
@@ -2828,7 +2850,8 @@ pub(crate) fn library_browser(
                 .picked
                 .and_then(|document| recent.iter().position(|one| *one == document));
             let wanted = paint.inputs.library_at(place).offset;
-            let offset = tiles_within(paint, (tiles, side), shown, wanted);
+            let at = library_scroll(place);
+            let offset = tiles_within(paint, (tiles, side), (shown, at), wanted);
             paint.inputs.library_at_mut(place).offset = offset;
             paint.inputs.library_at(place).tiles.draw(
                 paint.canvas,
@@ -2845,7 +2868,8 @@ pub(crate) fn library_browser(
         let view = paint.inputs.library_at_mut(place);
         view.tiles.chosen = library_tile(view, searched, language);
         let wanted = paint.inputs.library_at(place).offset;
-        let offset = tiles_within(paint, (tiles, side), count, wanted);
+        let at = library_scroll(place);
+        let offset = tiles_within(paint, (tiles, side), (count, at), wanted);
         paint.inputs.library_at_mut(place).offset = offset;
         paint.inputs.library_at(place).tiles.draw(
             paint.canvas,
@@ -3591,6 +3615,8 @@ pub(crate) fn properties(
             }
         }
         texts.scroll.end_seen = lines.ended();
+        paint.inputs.scroll_ends[lines.panel.index()] = lines.end_lines(texts.scroll.offset);
+        paint.inputs.scroll_ends[lines.panel.index()] = lines.end_lines(texts.scroll.offset);
         return;
     };
     let [name, hex] = &mut texts.values;
@@ -3658,6 +3684,7 @@ pub(crate) fn properties(
         }
     }
     texts.scroll.end_seen = lines.ended();
+    paint.inputs.scroll_ends[lines.panel.index()] = lines.end_lines(texts.scroll.offset);
 }
 
 /// Fixed (structure): the places of the vectors of the entity chosen in
@@ -3817,6 +3844,16 @@ impl Lines<'_> {
     /// Whether every line shown so far fitted: the end of the lines laid is in view.
     fn ended(&self) -> bool {
         !self.cut
+    }
+
+    /// The most lines of the wheel its panel scrolls down to, scrolled `offset` pixels now: its
+    /// last line at the foot of its area, when it was laid whole; else no end known.
+    fn end_lines(&self, offset: i64) -> f32 {
+        if self.cut {
+            return f32::INFINITY;
+        }
+        let past = (self.y - self.area.bottom()).max(0);
+        (offset + past).max(0) as f32 / self.control.max(1) as f32
     }
 
     /// The width of a line of property: the room of a section.
@@ -4608,7 +4645,8 @@ fn files_as_tiles(
     paint.note(list, Hit::FileTiles);
     let look = paint.inputs.look;
     let side = paint.inputs.files_tile.unwrap_or(look.tile.0);
-    let offset = tiles_within(paint, (list, side), count, paint.inputs.files_tiles_offset);
+    let wanted = paint.inputs.files_tiles_offset;
+    let offset = tiles_within(paint, (list, side), (count, PanelId::Files.index()), wanted);
     paint.inputs.files_tiles_offset = offset;
     paint.inputs.files_tiles.draw(
         paint.canvas,
@@ -5171,12 +5209,9 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
     let newest = log.lines().rev().filter(|line| line.shown(filter, search));
     // Scrolled down to older lines by the lines kept (`editor.scroll.move`), the oldest last;
     // the lines are counted only when it is scrolled.
-    let down = editor.kept().scrolls[PanelId::Log.index()].round() as usize;
-    let down = if down == 0 {
-        0
-    } else {
-        down.min(kept().count().saturating_sub(shown))
-    };
+    let most = kept().count().saturating_sub(shown);
+    paint.inputs.scroll_ends[PanelId::Log.index()] = most as f32;
+    let down = (editor.kept().scrolls[PanelId::Log.index()].round() as usize).min(most);
     for (rank, line) in (0..).zip(newest.skip(down).take(shown)) {
         let y = area.y + rank * row;
         let x = area.x + inset;

@@ -2210,8 +2210,9 @@ pub mod commands {
                     .min(rows.saturating_sub(1));
             }
             Some(place) => {
+                let end = session.editor.scroll_ends[place];
                 let at = &mut session.editor.kept_mut(writ()).scrolls[place];
-                *at = (*at - args.lines).max(0.0);
+                *at = crate::session::scrolled(*at, args.lines, end);
             }
         }
         Ok(NoResult::default())
@@ -6475,6 +6476,27 @@ mod tests {
             code_of((&mut host, &mut session), "editor.files_view.set", &json),
             None
         );
+    }
+
+    /// A place scrolled past its end stops there (the end its content was last laid with,
+    /// `Editor::scroll_ends`): fifty notches down a log of five lines more than it shows keep it
+    /// at five, and one notch up brings it to four at once; a count as large as a float holds
+    /// keeps it within its end too.
+    #[test]
+    fn a_place_scrolled_past_its_end_stops_there_and_comes_back_at_once() {
+        let (mut host, mut session) = opened();
+        let log = PanelId::Log.index();
+        session.editor.scroll_ends[log] = 5.0;
+        let name = "editor.scroll.move";
+        let mut scroll = |session: &mut crate::session::Session, lines: f32| {
+            let json = format!(r#"{{"lines": {lines}, "panel": {log}}}"#);
+            assert_eq!(code_of((&mut host, session), name, &json), None, "{lines}");
+            session.editor.kept().scrolls[log]
+        };
+        assert_eq!(scroll(&mut session, -50.0), 5.0, "stopped at its end");
+        assert_eq!(scroll(&mut session, 1.0), 4.0, "back at once");
+        assert_eq!(scroll(&mut session, -1e30), 5.0);
+        assert_eq!(scroll(&mut session, 1e30), 0.0, "its top");
     }
 
     /// The declaration of the command `name`.

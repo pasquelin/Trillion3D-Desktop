@@ -1625,6 +1625,9 @@ impl Running {
     /// there), never one call per move (docs/design/editeur.md §6). At each image, before its
     /// boundary, and before the gesture ends.
     fn play_gesture_moves(&mut self) {
+        // How far each place scrolls, as last drawn: what the scrolls below and the commands of
+        // the boundary keep a place within.
+        self.session.editor.scroll_ends = self.inputs.scroll_ends;
         // The size a handle between the zones was dragged to: one call an image, the last.
         if let Some((edge, size)) = self.sash_to.take() {
             self.call_step(Action::LayoutSize(edge, size), Source::Mouse);
@@ -1634,7 +1637,9 @@ impl Running {
         for place in 0..crate::session::SCROLL_PLACES {
             let lines = std::mem::take(&mut self.scroll_to[place]);
             if lines != 0.0 {
-                self.scroll_seen[place] = (self.scroll_seen[place] - lines).max(0.0);
+                let end = self.session.editor.scroll_ends[place];
+                self.scroll_seen[place] =
+                    crate::session::scrolled(self.scroll_seen[place], lines, end);
                 self.show_scroll(place, self.scroll_seen[place]);
                 let number = t3dd_base::noise::saturated_u32(place);
                 self.call_step(Action::ScrollPanel(number, lines), Source::Mouse);
@@ -2250,6 +2255,7 @@ impl Running {
     /// The boundary of the image: the calls waiting are applied on the session; their answers
     /// are written in the log; what the commands asked of the window is done.
     fn boundary(&mut self, event_loop: &ActiveEventLoop) {
+        self.session.editor.scroll_ends = self.inputs.scroll_ends;
         let before = self.shown_by_panels();
         self.fly();
         // Another document came in front, or a world was made, since: the rows of the menus
