@@ -1130,7 +1130,7 @@ l'écriture, et le retour se fait un niveau à la fois.
 
 ### Amendement 6 — la page « Développement » : les réglages de l'outillage du dépôt dans la fenêtre (2026-12-12, repris quatre fois le même jour après ses conformités)
 
-**Brouillon, à valider.** Écrit par l'architecte (branche `design/reglages-page-developpement`, partie de
+**Validé par l'agent qui conduit le 2026-12-12 (DEC-233), après cinq lectures de conformité et leurs reprises ; met en œuvre la décision du mainteneur DEC-315, point 7.** Écrit par l'architecte (branche `design/reglages-page-developpement`, partie de
 `develop` à `0d939dd8c`), à la décision du mainteneur du 2026-12-12 (**DEC-315**, point 7 : « Page
 Développement » — une page à part de la fenêtre Réglages, sous les autres ; règle : tout réglage du moteur
 apparaît dans l'éditeur). **Repris** sur les décisions de l'agent qui conduit (DEC-090) après cinq
