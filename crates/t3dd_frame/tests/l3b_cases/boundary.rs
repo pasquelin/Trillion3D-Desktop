@@ -86,6 +86,9 @@ struct Bench {
     registry: Arc<Registry>,
     source: CallSource,
     now: u64,
+    /// The answers taken from the outbound queue while looking for another one: node 2 plays
+    /// its reads in parallel, so their answers come out in any order, and none is lost.
+    answers: Vec<Envelope>,
 }
 
 impl Bench {
@@ -107,6 +110,7 @@ impl Bench {
             registry,
             source: calls_source(),
             now,
+            answers: Vec::new(),
         }
     }
 
@@ -207,17 +211,27 @@ impl Bench {
     }
 
     /// The answer to `invocation`, among those the boundary gave back.
-    fn answer(&self, invocation: InvocationId) -> Box<Envelope> {
+    fn answer(&mut self, invocation: InvocationId) -> Box<Envelope> {
         self.answer_if_any(invocation)
             .unwrap_or_else(|| panic!("no answer to {invocation}"))
     }
 
-    /// The answer to `invocation`, among those the boundary gave back, if it gave one.
-    fn answer_if_any(&self, invocation: InvocationId) -> Option<Box<Envelope>> {
+    /// The answer to `invocation`, among those the boundary gave back, if it gave one: those
+    /// taken before for another call first, then the outbound queue, the answers to other
+    /// calls kept for their turn, whatever order the workers of node 2 put them out in.
+    fn answer_if_any(&mut self, invocation: InvocationId) -> Option<Box<Envelope>> {
+        if let Some(at) = self
+            .answers
+            .iter()
+            .position(|envelope| envelope.invocation == invocation)
+        {
+            return Some(Box::new(self.answers.swap_remove(at)));
+        }
         while let Some(envelope) = self.registry.take_outbound() {
             if envelope.invocation == invocation {
                 return Some(envelope);
             }
+            self.answers.push(*envelope);
         }
         None
     }
@@ -742,6 +756,7 @@ fn reads_over_budget_wait_next_step() {
         assert_eq!(bench.answer(reads[2]).status, Status::Done);
         assert!(bench.answer_if_any(reads[3]).is_none());
         bench.step();
+        // The workers of node 2 play them at once: their answers come out in any order.
         for read in &reads[3..] {
             assert_eq!(bench.answer(*read).status, Status::Done);
         }
