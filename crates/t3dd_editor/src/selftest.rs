@@ -339,6 +339,8 @@ pub(crate) enum Target {
 /// What the loop of events saw as it presented an image.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Seen {
+    /// What the essay of the calls log reads at this image ([`kept_without_command`]).
+    pub(crate) kept: KeptSeen,
     pub(crate) composed: PhysicalSize<u32>,
     /// The size the layer of the surface took, behind the one composed while it is lent for it.
     pub(crate) surface: PhysicalSize<u32>,
@@ -534,6 +536,29 @@ enum Expect {
     Pointer(t3dd_controls::widgets::Cursor),
     /// The editor asked to quit.
     Quit,
+}
+
+/// What the essay of the calls log reads at an image (docs/design/editeur.md, amendment 16,
+/// point 2): whether what the editor keeps, or the edits of the world, changed since the image
+/// before; how many calls the boundaries applied meanwhile, which the calls log of the session
+/// holds; whether a gesture given up at the start of the making of a world was put back; and
+/// whether a world asked by a command came from its thread (the end of that command: its
+/// entities carried over, the entity chosen following its new handle).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct KeptSeen {
+    pub(crate) moved: bool,
+    pub(crate) calls: u32,
+    pub(crate) given_back: bool,
+    pub(crate) world_made: bool,
+}
+
+/// What is wrong at an image the essay reads, if anything: what the editor keeps (or the world)
+/// changed with no call applied since the image before. **The one exception**: a gesture given
+/// up at the start of the making of a world, put back on the world without a command (amendment
+/// 1, point 1 (a); lifted at the step 6).
+pub(crate) fn kept_without_command(seen: KeptSeen) -> Option<&'static str> {
+    (seen.moved && seen.calls == 0 && !seen.given_back && !seen.world_made)
+        .then_some("what the editor keeps changed with no command in the calls log")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1729,6 +1754,11 @@ impl SelfTest {
     /// An image composed (presented, or not presented because the window is covered), and what
     /// the loop of events saw as it was made.
     pub(crate) fn composed(&mut self, seen: &Seen) {
+        // Every gesture of the script is a command: what is kept changes in the calls log alone.
+        if let Some(why) = kept_without_command(seen.kept) {
+            self.fail(format!("{why}, at the step {:?}", self.progress()));
+            return;
+        }
         let (composed, surface, window) = (seen.composed, seen.surface, seen.window);
         if composed != window {
             self.fail(format!(
@@ -1936,8 +1966,56 @@ mod tests {
 
     const START: PhysicalSize<u32> = PhysicalSize::new(2560, 1600);
 
+    /// Every gesture of the self-test is a command (docs/design/editeur.md, amendment 16, point
+    /// 2): at each image the self-test composes, what the editor keeps, or the edits of the world,
+    /// changed with no call applied since the image before fails it, naming the step; a change
+    /// that came with a call, a world made by its command coming from its thread, and the one
+    /// exception (a gesture given up at the start of the making of a world, put back without a
+    /// command, amendment 1 point 1 (a)) pass. The self-test in its window reads it at each
+    /// image of its script.
+    #[test]
+    fn every_gesture_of_the_self_test_is_a_command_in_the_calls_log() {
+        let still = KeptSeen::default();
+        let moved = KeptSeen {
+            moved: true,
+            ..still
+        };
+        assert_eq!(kept_without_command(still), None, "nothing changed");
+        assert!(
+            kept_without_command(moved).is_some(),
+            "changed without a call"
+        );
+        let by_a_call = KeptSeen { calls: 1, ..moved };
+        assert_eq!(kept_without_command(by_a_call), None);
+        let made = KeptSeen {
+            world_made: true,
+            ..moved
+        };
+        assert_eq!(
+            kept_without_command(made),
+            None,
+            "the end of the command of a world"
+        );
+        let given_back = KeptSeen {
+            given_back: true,
+            ..moved
+        };
+        assert_eq!(kept_without_command(given_back), None, "the one exception");
+        // The self-test fails at an image that shows it, naming the step.
+        let now = Instant::now();
+        let mut test = SelfTest::new(START, 1.0, 0, now);
+        let mut seen = seen_at(START);
+        seen.kept = moved;
+        test.composed(&seen);
+        assert!(
+            matches!(test.next(now, true), Next::Failed(why) if why.contains("calls log")),
+            "failed, saying why"
+        );
+    }
+
     fn seen_at(window: PhysicalSize<u32>) -> Seen {
         Seen {
+            kept: KeptSeen::default(),
             composed: START,
             surface: START,
             no_image_run: 0,

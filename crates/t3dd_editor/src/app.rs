@@ -999,6 +999,14 @@ struct Running {
     /// applies it, and the one not sent yet (one call an image, the last, as the camera's).
     sash_echo: Option<(Edge, f64)>,
     sash_to: Option<(Edge, f64)>,
+    /// What the essay of the calls log compares at each image of the self-test: what was kept and
+    /// the count of the edits of the world at the image before; the calls applied since; whether
+    /// a gesture given up was put back since (the one exception). The copy is made only while the
+    /// self-test runs.
+    kept_before: Option<(crate::session::Kept, u64)>,
+    calls_since: u32,
+    given_back: bool,
+    world_made: bool,
     /// The lines each place that scrolls ([`crate::session::SCROLL_PLACES`]) was scrolled by a
     /// gesture since the last image, sent as one call an image; and how far each is scrolled as
     /// the panels show it, which what is kept is compared to after a boundary.
@@ -2316,6 +2324,7 @@ impl Running {
     /// which is to be painted).
     fn apply_calls(&mut self) -> u32 {
         let applied = self.host.boundary(&mut self.session);
+        self.calls_since = self.calls_since.saturating_add(applied);
         if self.host.reads_left() {
             self.woken = true;
         }
@@ -2390,6 +2399,7 @@ impl Running {
             self.pressed_at = None;
         }
         let put_back = given_up.put_back(&mut self.session.swarm);
+        self.given_back |= put_back.iter().any(Option::is_some);
         if self.focus.is_some_and(given_up_with_edits) {
             self.focus = None;
         }
@@ -3047,6 +3057,28 @@ impl Running {
             self.layer_stale = true;
             self.woken = true;
         }
+    }
+
+    /// What the essay of the calls log reads at this image of the self-test ([`KeptSeen`]): what
+    /// is kept and the edits of the world compared to the image before, the calls applied and the
+    /// gestures put back since; counted afresh from here.
+    fn kept_seen(&mut self) -> crate::selftest::KeptSeen {
+        let now = (
+            self.session.editor.kept().clone(),
+            self.session.swarm.changes(),
+        );
+        let moved = self
+            .kept_before
+            .as_ref()
+            .is_some_and(|before| *before != now);
+        let seen = crate::selftest::KeptSeen {
+            moved,
+            calls: std::mem::take(&mut self.calls_since),
+            given_back: std::mem::take(&mut self.given_back),
+            world_made: std::mem::take(&mut self.world_made),
+        };
+        self.kept_before = Some(now);
+        seen
     }
 
     /// The band of the tabs and the welcome show the documents kept, after the commands of the
@@ -5415,6 +5447,7 @@ impl Running {
                 .position(|known| *known == entity)
                 .and_then(|place| new.get(place).copied())
         };
+        self.world_made = true;
         let editor = &mut self.session.editor;
         let forgotten = editor.history.carry_over(renamed);
         editor.carry_chosen(renamed);
@@ -7621,6 +7654,10 @@ impl App {
             gesture_to: GestureMoves::default(),
             sash_echo: None,
             sash_to: None,
+            kept_before: None,
+            calls_since: 0,
+            given_back: false,
+            world_made: false,
             scroll_to: [0.0; crate::session::SCROLL_PLACES],
             scroll_seen: [0.0; crate::session::SCROLL_PLACES],
             changed: Changed::none(),
@@ -8025,7 +8062,9 @@ impl App {
                     let speed = running
                         .tools
                         .speed_line(running.session.editor.camera.speed(), running.language);
+                    let kept = running.kept_seen();
                     test.composed(&Seen {
+                        kept,
                         composed: PhysicalSize::new(running.frame.width(), running.frame.height()),
                         surface: PhysicalSize::new(surface.width, surface.height),
                         no_image_run,
