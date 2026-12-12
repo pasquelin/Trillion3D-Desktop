@@ -38,12 +38,13 @@ use super::costs::PropagationMeasure;
 use super::pressure::PressureTimer;
 use super::role::{self, RoleMeans};
 use super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
-use super::source::{FacadeServices, RecipeCompiler};
+use super::source::{ConductorRest, FacadeServices, FacadeSorter, RecipeCompiler};
 use super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
 use super::{ExitCause, LocalEngine, Running};
 use crate::boot::{StartParts, apply_facts, error};
 use crate::engine_commands::StopAsk;
 use crate::engine_commands::tracks::TrackAsks;
+use crate::events::HostSorter;
 use crate::settings::foundation::EngineSettings;
 use crate::settings::resolved;
 use crate::tasks::upkeep::PumpParts;
@@ -76,12 +77,28 @@ fn conductor_sets(registry: &SettingsRegistry) -> FrameConductorSettings {
     }
 }
 
-/// The registry of commands wakes the conductor: a call waits for its service.
-struct ConductorWaker(WakeHandle);
+/// The registry of commands wakes the conductor: a call waits for its service. An emitter of
+/// events on another thread wakes it only when it waits past an interval from now
+/// (`ConductorRest`): a conductor that does not wait sorts at the end of its cycle, or at its
+/// look before its next wait; one that wakes within the interval sorts then. The wake raises no
+/// mark: the cycle it brings launches no lot for the events (`docs/design/core.md` amendment
+/// 66).
+struct ConductorWaker {
+    /// The wake of the conductor.
+    handle: WakeHandle,
+    /// The wait of the conductor, as the emitters read it.
+    rest: Arc<ConductorRest>,
+}
 
 impl ServiceWaker for ConductorWaker {
     fn wake(&self) {
-        self.0.wake();
+        self.handle.wake();
+    }
+
+    fn wake_for_events(&self) {
+        if self.rest.wake_needed() {
+            self.handle.wake();
+        }
     }
 }
 
@@ -281,6 +298,8 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         role,
         &RoleMeans::of(&commands, host.declarations().map(|(module, _)| module)),
     )?;
+    // The one sorter of the events of the host, taken by its service at its birth.
+    let sorter = HostSorter::taken(&commands)?;
     let sets = conductor_sets(registry);
     let settings = FrameSettings::read(&sets)?;
     let helpers = resolved::<FrameWaitHelperSettings>(registry, FrameWaitHelperSettings::DECL);
@@ -305,7 +324,11 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     // Before any preparation is posted: a module that publishes or asks wakes the conductor.
     let board = host.board();
     board.set_wake(conductor.wake_handle());
-    let _first = commands.set_service_waker(Box::new(ConductorWaker(conductor.wake_handle())));
+    let rest = Arc::new(ConductorRest::new(commands.clock()));
+    let _first = commands.set_service_waker(Box::new(ConductorWaker {
+        handle: conductor.wake_handle(),
+        rest: Arc::clone(&rest),
+    }));
     host.attach_commands(Arc::clone(&commands));
     prepare_modules(
         &mut host,
@@ -478,6 +501,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     services.upkeep = Some(upkeep);
     services.wait = Some(wait_out);
     services.measure = Some(measure);
+    services.events = Some(FacadeSorter { sorter, rest });
     // Every world born on a track of its own is made with the rules of the main world, on a
     // track of the step mode of the main track, at its rate unless the birth asks another
     // (`core.md` amendment 59).

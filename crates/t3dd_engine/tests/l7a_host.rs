@@ -935,6 +935,7 @@ fn no_deposit_is_missed_by_the_loop_asleep() {
     let commands = Arc::clone(host.commands());
     let served = Served::start(host);
     let mut source = interface_person();
+    let mut answers = t3dd_command::test_support::KeptAnswers::default();
     for _ in 0..DEPOSITS {
         // Asleep before each deposit, or about to be: the deposit races the sleep.
         // A global read is queued.
@@ -943,11 +944,7 @@ fn no_deposit_is_missed_by_the_loop_asleep() {
             CallRequest::json("setting.get", r#"{"names":["name.max_bytes"]}"#),
         ));
         wait_for("the answer of a deposit that wakes the loop asleep", || {
-            let mut found = false;
-            while let Some(envelope) = commands.take_outbound() {
-                found |= envelope.invocation == invocation && envelope.status != Status::Pending;
-            }
-            found
+            answers.take_final(&commands, invocation).is_some()
         });
     }
     assert!(

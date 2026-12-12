@@ -581,18 +581,16 @@ impl ActionLine {
     }
 }
 
-/// Draws a readout ending at `right` in the middle of `row`: muted, digits of one width, within the
-/// width of a readout and the room `row` leaves before `right`.
-pub fn draw_readout(
+/// Draws `value` ending at `right` in the middle of `row`, within `room`: muted, digits of one
+/// width, cut at its end. What a readout draws ([`super::Slider::draw_readout`]).
+pub(super) fn draw_figures(
     canvas: &mut Canvas,
-    text: &Text,
-    look: &Look,
+    (text, look): (&Text, &Look),
     row: Rect,
-    right: i64,
+    (right, room): (i64, i64),
     value: &str,
 ) {
     let style = Style::Figures;
-    let room = look.readout_width.min(right - row.x).max(0);
     let fitted = text.fit_cut(style, value, room, Cut::End);
     let top = text.centred(style, row.y, row.h);
     text.draw_fitted(

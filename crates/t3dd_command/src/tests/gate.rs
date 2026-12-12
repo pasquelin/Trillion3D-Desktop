@@ -256,12 +256,10 @@ fn destroy_needs_confirmation_then_applies() -> Outcome {
     assert!(agent.approved.contains(&"demo.remove"));
     track.step(&registry);
     assert_eq!(track.world.value, 0);
-    let delivered = drain(&registry);
     assert!(
-        delivered
-            .iter()
-            .any(|envelope| envelope.invocation == asked.invocation
-                && envelope.status == Status::Done)
+        KeptAnswers::default()
+            .take(&registry, asked.invocation)
+            .is_some_and(|envelope| envelope.status == Status::Done)
     );
     // A class neither granted nor under confirmation.
     let denied = ready(registry.call(&mut agent, CallRequest::json("demo.set", "{\"value\":1}")))?;
