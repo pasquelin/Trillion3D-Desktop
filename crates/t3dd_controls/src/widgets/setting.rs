@@ -54,11 +54,12 @@ pub struct SettingLine {
     pub label: Rect,
     /// The name, after the place of the mark, no wider than the room its glyph and its tag leave.
     pub name: Rect,
-    /// The glyph after the name.
+    /// The glyph after the name; empty when it does not fit whole in the column of the name.
     pub glyph: Rect,
     /// The tag of the level, after the name and its glyph.
     pub level: Rect,
-    /// The words that explain, under the name (as wide as the room before the control).
+    /// The words that explain, under the name (as wide as the room before the control; no height
+    /// without words).
     pub help: Rect,
     /// The technical name, right under the words that explain.
     pub technical: Rect,
@@ -98,7 +99,12 @@ impl SettingLine {
         let (name, glyph, level) = Self::lay_head(text, look, (label, inner.y, head), words);
         let first = inner.y + head + look.gap;
         let across = inner.w.min(look.legend_width);
-        let help = Rect::new(inner.x, first, across, text.line_height(look.caption.1));
+        // No sentence, no height: an empty part where the sentence would start.
+        let help = if words.help.is_empty() {
+            Rect::new(inner.x, first, across, 0)
+        } else {
+            Rect::new(inner.x, first, across, text.line_height(look.caption.1))
+        };
         let mut bottom = if words.help.is_empty() {
             inner.y + head
         } else {
@@ -199,10 +205,11 @@ impl SettingLine {
                 .max(0)
         };
         let name = Rect::new(start, label.y, name_width, label.h);
-        let glyph = if words.glyph.is_some() {
-            let side = look.glyph_small;
-            let x = name.right() + look.label_glyph_gap;
-            Rect::new(x, centred_in(top, head, side), side, side)
+        // The glyph whole in the column, or not placed: never drawn over the control.
+        let side = look.glyph_small;
+        let glyph_x = name.right() + look.label_glyph_gap;
+        let glyph = if words.glyph.is_some() && glyph_x + side <= label.right() {
+            Rect::new(glyph_x, centred_in(top, head, side), side, side)
         } else {
             Rect::new(name.right(), label.y, 0, 0)
         };
@@ -241,7 +248,9 @@ impl SettingLine {
             words.name,
             (self.name.w, Cut::End),
         );
-        if let Some(icon) = words.glyph {
+        if let Some(icon) = words.glyph
+            && self.glyph.w > 0
+        {
             let at = (self.glyph.x, self.glyph.y);
             Glyph::put(canvas, text, icon, (at, self.glyph.w), look.muted);
         }
@@ -368,6 +377,15 @@ mod tests {
         assert_eq!(cut.level.w, line.level.w);
         assert!(cut.level.right() <= cut.label.right(), "{cut:?}");
         assert!(cut.name.w < text.width(look.setting_style, long.name));
+        // A line too narrow for its glyph does not place it; a line without words that explain
+        // keeps no height for them.
+        let narrow = SettingLine::lay(&text, &look, look.modified_mark * 2, &words);
+        assert_eq!(narrow.glyph.w, 0, "{narrow:?}");
+        let unexplained = SettingWords { help: "", ..words };
+        assert_eq!(
+            SettingLine::lay(&text, &look, WIDTH, &unexplained).help.h,
+            0
+        );
 
         // Drawn, the line writes each part where it lies: what the glyph, the tag and the
         // technical name add is in their rectangles.
@@ -490,5 +508,71 @@ mod tests {
             acting.draw(&mut sheet, (&text, &look), line.note, &note);
         });
         assert_eq!(counted.count_total, 0, "{counted:?}");
+    }
+
+    #[test]
+    fn a_note_drawn_or_played_lays_no_word_but_what_it_writes() {
+        use super::super::empty::{Align, draw_lines};
+        use super::super::test_kit::NONE;
+        use super::super::{ButtonKind, ButtonState, Event};
+        let (look, text) = (look(1.0), text(1.0));
+        let note = ActionWords {
+            words: "The windows of the system stay in the language the system gives the program. \
+                    To change them, open the settings of the system, then open the editor again.",
+            action: "Open the settings",
+            ink: look.text,
+            wrap: true,
+        };
+        let words = SettingWords {
+            name: "Language",
+            note: Some(note),
+            ..SettingWords::default()
+        };
+        let row = SettingLine::lay(&text, &look, WIDTH, &words).note;
+        let mut sheet = canvas(WIDTH as u32, row.bottom() as u32);
+        let mut acting = ActionLine::default();
+        // Seen once, so that what follows counts the same texts in the caches.
+        acting.draw(&mut sheet, (&text, &look), row, &note);
+        let counted = |work: &mut dyn FnMut()| {
+            let before = text.laid();
+            work();
+            text.laid() - before
+        };
+        // The pointer over it measures the words of its button only, never its sentence.
+        let moved = counted(&mut || {
+            acting.event(Event::Move((5.0, 5.0), NONE), (&text, &look), row, &note);
+        });
+        let button_words = counted(&mut || {
+            Button::width(&text, &look, note.action);
+        });
+        assert_eq!(moved, button_words, "the sentence laid out by an event");
+        // Drawn, it lays out what it writes, once: its sentence wrapped as it is written, its
+        // button.
+        let drawn = counted(&mut || acting.draw(&mut sheet, (&text, &look), row, &note));
+        let width = Button::width(&text, &look, note.action);
+        let button = Rect::new(row.right() - width, row.y, width, look.control);
+        let written = counted(&mut || {
+            Button::width(&text, &look, note.action);
+            let top = text.centred(look.menu_style, row.y, look.control);
+            let room = button.x - look.gap - row.x;
+            draw_lines(
+                &mut sheet,
+                &text,
+                ((row.x, top), room),
+                (look.menu_style, note.ink, Align::Start),
+                note.words,
+            );
+            let state = ButtonState::default();
+            let kind = ButtonKind::Neutral;
+            Button::draw(
+                &mut sheet,
+                &text,
+                &look,
+                button,
+                (note.action, kind),
+                &state,
+            );
+        });
+        assert_eq!(drawn, written, "the sentence laid out again to be drawn");
     }
 }

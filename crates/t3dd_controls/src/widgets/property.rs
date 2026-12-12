@@ -480,18 +480,25 @@ pub struct ActionLine {
 impl ActionLine {
     /// The words and the button of the line at `row` saying `line`: the room of its words (from
     /// the top of the row, as high as they run), the button at its end (empty at the end of the
-    /// row when it has none).
+    /// row when it has none). For laying only: it measures the words, wrapped; drawing and events
+    /// never call it.
     pub fn parts(text: &Text, look: &Look, row: Rect, line: &ActionWords<'_>) -> (Rect, Rect) {
-        let (button, end) = if line.action.is_empty() {
-            (Rect::new(row.right(), row.y, 0, 0), row.right())
-        } else {
-            let width = super::Button::width(text, look, line.action).min(row.w);
-            let button = Rect::new(row.right() - width, row.y, width, look.control);
-            (button, button.x - look.gap)
-        };
+        let (button, end) = Self::button_at(text, look, row, line.action);
         let width = (end - row.x).max(0);
         let height = Self::words_height(text, look, width, line);
         (Rect::new(row.x, row.y, width, height), button)
+    }
+
+    /// The button of `action` at the end of `row`, as wide as its words (empty at the end of the
+    /// row when there is none), and where the words of the line end before it: no word of the
+    /// line measured, only the words of the button, as the button draws them.
+    fn button_at(text: &Text, look: &Look, row: Rect, action: &str) -> (Rect, i64) {
+        if action.is_empty() {
+            return (Rect::new(row.right(), row.y, 0, 0), row.right());
+        }
+        let width = super::Button::width(text, look, action).min(row.w);
+        let button = Rect::new(row.right() - width, row.y, width, look.control);
+        (button, button.x - look.gap)
     }
 
     /// The height of the line `width` pixels wide saying `line`: a control, or its words when they
@@ -525,12 +532,13 @@ impl ActionLine {
         if line.action.is_empty() {
             return Intent::None;
         }
-        let (_, button) = Self::parts(text, look, row, line);
+        let (button, _) = Self::button_at(text, look, row, line.action);
         self.button.event(event, button)
     }
 
-    /// Draws the line at `row` saying `line`: its words in their ink, wrapped or cut, and its
-    /// button if it has one.
+    /// Draws the line at `row` saying `line`: its words in their ink, wrapped or cut from the start
+    /// of the row to a gap before the button, and its button if it has one. Nothing is laid but
+    /// what is drawn: the words are wrapped once, as they are written.
     pub fn draw(
         &self,
         canvas: &mut Canvas,
@@ -538,14 +546,15 @@ impl ActionLine {
         row: Rect,
         line: &ActionWords<'_>,
     ) {
-        let (room, button) = Self::parts(text, look, row, line);
+        let (button, end) = Self::button_at(text, look, row, line.action);
+        let width = (end - row.x).max(0);
         let style = look.menu_style;
         let top = text.centred(style, row.y, look.control);
         if line.wrap {
             draw_lines(
                 canvas,
                 text,
-                ((room.x, top), room.w),
+                ((row.x, top), width),
                 (style, line.ink, Align::Start),
                 line.words,
             );
@@ -554,7 +563,7 @@ impl ActionLine {
                 canvas,
                 text,
                 look,
-                ((room.x, top), room.w),
+                ((row.x, top), width),
                 (line.words, line.ink),
             );
         }

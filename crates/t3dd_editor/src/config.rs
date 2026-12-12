@@ -334,6 +334,10 @@ struct Row {
     /// Its parts, laid when the page shows it ([`SettingLine::lay`]), at the top left of the line:
     /// kept until the width of the lines or its words change, moved to its place when placed.
     line: SettingLine,
+    /// The width its line was laid at; none until it is laid, and once what measures it changed
+    /// (the look, the text: [`Config::forget_measures`]) or its words did (whoever changes them
+    /// forgets it).
+    laid_width: Option<i64>,
 }
 
 impl Row {
@@ -843,6 +847,7 @@ impl Config {
                 fixed: false,
                 width: None,
                 line: SettingLine::default(),
+                laid_width: None,
             });
         }
     }
@@ -869,6 +874,7 @@ impl Config {
                 fixed: false,
                 width: None,
                 line: SettingLine::default(),
+                laid_width: None,
             });
         };
         for account in sample_data::ACCOUNTS {
@@ -965,6 +971,7 @@ impl Config {
                 fixed: false,
                 width: None,
                 line: SettingLine::default(),
+                laid_width: None,
             });
         }
         // The lines of each section, counted as they come.
@@ -1094,6 +1101,7 @@ impl Config {
                 fixed,
                 width: None,
                 line: SettingLine::default(),
+                laid_width: None,
             });
         }
         for (section, count) in self.sections.iter_mut().zip(counts) {
@@ -1229,7 +1237,7 @@ impl Config {
         }
         // The width of a control holds for one look and one text: measured once for them.
         if self.laid_for.as_ref() != Some(look) {
-            self.forget_widths();
+            self.forget_measures();
         }
         // The lines are laid at the width of the view, laid out first.
         self.layout = self.lay_out(text, look);
@@ -1243,7 +1251,10 @@ impl Config {
                     if row.width.is_none() {
                         row.width = own_width(&row.control, (text, look));
                     }
-                    row.line = SettingLine::lay(text, look, width, &row.setting_words());
+                    if row.laid_width != Some(width) {
+                        row.line = SettingLine::lay(text, look, width, &row.setting_words());
+                        row.laid_width = Some(width);
+                    }
                     row.line.row.h
                 }),
                 Item::Conflict => look.control + look.setting_padding,
@@ -1258,10 +1269,12 @@ impl Config {
         self.offset = self.offset.min((self.content - room).max(0.0));
     }
 
-    /// Forgets the width of the control of every line: measured again when shown.
-    fn forget_widths(&mut self) {
+    /// Forgets what was measured of every line, the width of its control and its parts: measured
+    /// and laid again when shown.
+    fn forget_measures(&mut self) {
         for row in &mut self.rows {
             row.width = None;
+            row.laid_width = None;
         }
     }
 
@@ -1469,7 +1482,7 @@ impl Config {
     /// The text changed its size: the page is laid out again, where it is, its controls measured
     /// again.
     pub(crate) fn text_resized(&mut self, text: &Text, look: &Look) {
-        self.forget_widths();
+        self.forget_measures();
         self.show(text, look);
     }
 

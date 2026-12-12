@@ -215,8 +215,8 @@ impl Slider {
         spec: &SliderSpec,
         words: &str,
     ) {
-        let right = write_unit(canvas, text, row, (look.value_style, look.muted), spec.unit);
-        draw_readout(canvas, text, look, row, right, words);
+        let value = write_unit(canvas, text, row, (look.value_style, look.muted), spec.unit);
+        draw_readout(canvas, text, look, row, value.right(), words);
     }
 }
 

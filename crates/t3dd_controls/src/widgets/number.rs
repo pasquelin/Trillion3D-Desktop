@@ -662,19 +662,14 @@ impl NumberField {
     ) {
         let disabled = self.disabled;
         let style = look.value_style;
-        // The unit written, the room it leaves before it: the one of `inner`, measured once.
-        let padded = padded(rect, spec, look);
-        let end = write_unit(
+        // The unit written, the room it leaves before it: that of `inner`, by the one split.
+        let room = write_unit(
             canvas,
             text,
-            padded,
+            padded(rect, spec, look),
             (style, look.faded(look.muted, disabled)),
             spec.unit,
         );
-        let room = Rect {
-            w: end - padded.x,
-            ..padded
-        };
         if self.is_editing() {
             self.field.draw_text(canvas, text, look, room, "");
         } else {
@@ -722,16 +717,8 @@ fn box_step((key, shift): (Key, bool), spec: &NumberSpec, look: &Look, value: f6
 /// The room of the text of the field framed at `rect`: inside its padding and the band of its axis,
 /// short of the room its unit keeps at its end.
 fn inner(rect: Rect, spec: &NumberSpec, (text, look): (&Text, &Look)) -> Rect {
-    let padded = padded(rect, spec, look);
-    let unit = if spec.unit.is_empty() {
-        0
-    } else {
-        unit_space(text, look.value_style) + text.width(look.value_style, spec.unit)
-    };
-    Rect {
-        w: padded.w - unit,
-        ..padded
-    }
+    let room = padded(rect, spec, look);
+    unit_split(text, look.value_style, room, spec.unit).0
 }
 
 /// Inside the padding and the band of the axis of the field framed at `rect`: where its value and
@@ -759,32 +746,52 @@ fn unit_space(text: &Text, style: Style) -> i64 {
     text.width(style, UNIT_SPACE)
 }
 
-/// Writes `unit` in `style` and `ink` at the end of `room`, in the middle of its height, within it
-/// (cut with an ellipsis when it is narrower); where the room of the number before it ends, a space
-/// short of it and never before the start of `room` (its end when there is no unit): the one
-/// writing of the unit of the field of a number and of the readout of a slider.
+/// The room of a number and that of its `unit` in `style` within `room`: the unit at its end, as
+/// wide as its words and never wider than `room`; the number from its start to a space before the
+/// unit, never less than nothing wide (all of `room` when there is no unit). The one split of the
+/// field of a number and of the readout of a slider.
+fn unit_split(text: &Text, style: Style, room: Rect, unit: &str) -> (Rect, Rect) {
+    let whole = room.w.max(0);
+    if unit.is_empty() {
+        return (
+            Rect { w: whole, ..room },
+            Rect::new(room.x + whole, room.y, 0, room.h),
+        );
+    }
+    let width = text.width(style, unit).min(whole);
+    let unit_room = Rect::new(room.x + whole - width, room.y, width, room.h);
+    let end = (unit_room.x - unit_space(text, style)).max(room.x);
+    (
+        Rect {
+            w: end - room.x,
+            ..room
+        },
+        unit_room,
+    )
+}
+
+/// Writes `unit` in `style` and `ink` at the end of `room`, in the middle of its height, cut with
+/// an ellipsis when `room` is narrower ([`unit_split`]); the room of the number before it.
 pub(super) fn write_unit(
     canvas: &mut Canvas,
     text: &Text,
     room: Rect,
     (style, ink): (Style, Pixel),
     unit: &str,
-) -> i64 {
-    if unit.is_empty() {
-        return room.right();
+) -> Rect {
+    let (number, unit_room) = unit_split(text, style, room, unit);
+    if !unit.is_empty() {
+        let top = text.centred(style, unit_room.y, unit_room.h);
+        Words::write_at(
+            canvas,
+            text,
+            (unit_room.x, top),
+            (style, ink),
+            unit,
+            (unit_room.w, Cut::End),
+        );
     }
-    let width = text.width(style, unit).min(room.w.max(0));
-    let x = room.right() - width;
-    let top = text.centred(style, room.y, room.h);
-    Words::write_at(
-        canvas,
-        text,
-        (x, top),
-        (style, ink),
-        unit,
-        (width, Cut::End),
-    );
-    (x - unit_space(text, style)).max(room.x)
+    number
 }
 
 /// The band of an axis of `color` on the start edge of the field at `rect`, following its rounded
