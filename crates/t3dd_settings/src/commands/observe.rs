@@ -17,23 +17,24 @@ use crate::commands::answer::{
 use crate::commands::catalog::SettingsCatalog;
 use crate::commands::forms::{
     CandidateRow, CheckResult, Description, DiffResult, Difference, FactList, FactRow, FileList,
-    FileRow, Finding, FingerprintArgs, FingerprintResult, GetArgs, GetResult, ListArgs, ListResult,
-    NameArgs, PendingResult, PendingRow, PlatformList, PlatformRow, ProfileArgs, ProfileDiffArgs,
-    ProfileList, ProfileListArgs, ProfileRow, ProfileValue, ProvenanceOut, ProvenanceResult,
-    SelectorList, SelectorRow, SettingRow, SettingState, UserList, UserRow,
+    FileRow, FileState, Finding, FingerprintArgs, FingerprintResult, GetArgs, GetResult, ListArgs,
+    ListResult, NameArgs, PendingResult, PendingRow, PlatformList, PlatformRow, ProfileArgs,
+    ProfileDiffArgs, ProfileList, ProfileListArgs, ProfileRow, ProfileValue, ProvenanceOut,
+    ProvenanceResult, SelectorList, SelectorRow, SettingRow, SettingState, UserList, UserRow,
+    WinningSource,
 };
 use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
 use crate::decl::{GroupName, Selects, Source, TakesEffect, Writer};
 use crate::index::{Lookup, SettingKey};
 use crate::registry::ProfileCompiler;
-use crate::registry::profiles::CompiledProfile;
+use crate::registry::profiles::{CompiledProfile, file_path, profile_sources, written_rank};
 use crate::registry::types::{
     Candidate, Outweighing, Position, Provenance, ProvenanceRow, Refusal,
 };
 use crate::registry::{ContextName, Ctx, SettingsRegistry};
 use crate::source::{
-    ConditionTest, EntryValue, FileLayer, FilePosition, ProfileDef, SourceSnapshot, ValueOrigin,
+    ConditionTest, EntryValue, FileLayer, ProfileDef, SourceSnapshot, ValueOrigin,
 };
 use crate::value::SettingValue;
 
@@ -546,9 +547,15 @@ pub(crate) fn list(
     service: &SettingsService,
     by_name: &[SettingKey],
     args: &ListArgs,
-) -> ListResult {
+) -> Result<ListResult, CommandError> {
     let registry = service.registry();
     let index = registry.decl_index();
+    // The source whose values alone are listed: named, and, for the file for all the projects,
+    // a source this host has (`docs/design/reglages.md`, amendment 26, point 8).
+    let winning = args.winning_source.map(WinningSource::source);
+    if winning == Some(Source::AllProjects) {
+        crate::commands::edit::all_projects_place(registry)?;
+    }
     // The order of the names frozen once: the page starts after the cursor, found by halves,
     // and stops past the prefix.
     let keys = page_keys(
@@ -581,6 +588,9 @@ pub(crate) fn list(
         let Some(resolved) = registry.resolved_at(key, Ctx::Common) else {
             continue;
         };
+        if winning.is_some_and(|source| resolved.position.source() != source) {
+            continue;
+        }
         // A value at the position of its default is its default: nothing to compute.
         if args.changed_only
             && (matches!(resolved.position, Position::Default { .. })
@@ -603,7 +613,7 @@ pub(crate) fn list(
             pending: registry.pending.iter().any(|held| held.key == key),
         });
     }
-    ListResult { rows, next }
+    Ok(ListResult { rows, next })
 }
 
 /// The keys of `by_name` (every key, in the order of the names) after `cursor` and under
@@ -900,27 +910,27 @@ pub(crate) fn pending_list(service: &SettingsService) -> PendingResult {
     PendingResult { rows }
 }
 
-/// Every profile definition of the files of the author, with its file: the project's first.
-/// The files are borrowed: only the rows answered copy theirs.
-fn profile_defs(registry: &SettingsRegistry) -> Vec<(&ProfileDef, &str)> {
-    fn file_of(snapshot: &SourceSnapshot) -> &str {
-        snapshot.origin.as_ref().map_or("", |origin| &origin.path)
-    }
-    let mut defs: Vec<(&ProfileDef, &str)> = registry
-        .project
-        .profiles
-        .iter()
-        .map(|def| (def, file_of(&registry.project)))
+/// A writing of a profile: its definition, its file, its layer.
+type ProfileWriting<'r> = (&'r ProfileDef, &'r str, FileLayer);
+
+/// Every profile definition of the files of the author, with its file, in the order of the
+/// rule the compiler keeps them by (`written_rank`, `docs/design/reglages.md`, amendment 48):
+/// for one selector and name, the writing kept comes first, so that a search finds it. The
+/// files are borrowed: only the rows answered copy theirs.
+fn profile_defs(registry: &SettingsRegistry) -> Vec<ProfileWriting<'_>> {
+    let mut defs: Vec<ProfileWriting<'_>> = profile_sources(registry)
+        .flat_map(|(layer, snapshot)| {
+            let file = file_path(snapshot);
+            snapshot.profiles.iter().map(move |def| (def, file, layer))
+        })
         .collect();
-    // The files of the project before those of the engine: a profile of the project replaces
-    // one of the engine.
-    for wanted in [FileLayer::ProjectProfiles, FileLayer::EngineProfiles] {
-        for (layer, snapshot) in &registry.profile_files {
-            if *layer == wanted {
-                defs.extend(snapshot.profiles.iter().map(|def| (def, file_of(snapshot))));
-            }
-        }
-    }
+    defs.sort_by_key(|&(def, file, layer)| {
+        (
+            def.selector,
+            def.name.as_str(),
+            written_rank(layer, file, def.at),
+        )
+    });
     defs
 }
 
@@ -936,7 +946,9 @@ fn compiled(
         Selects::Group(_) => registry
             .book
             .find(selector, t3dd_collections::find_name(name.as_str())?),
-        Selects::Free(_) => registry.book.free(selector),
+        // A free selector has one profile, of its own name: any other name is none.
+        Selects::Free(free) if free == name.as_str() => registry.book.free(selector),
+        Selects::Free(_) => None,
     }
 }
 
@@ -970,8 +982,8 @@ pub(crate) fn profile_list(
         .transpose()?;
     let mut profiles: Vec<ProfileRow> = profile_defs(registry)
         .into_iter()
-        .filter(|(def, _)| only.is_none_or(|selector| def.selector == selector))
-        .map(|(def, file)| profile_row(registry, def, file))
+        .filter(|(def, _, _)| only.is_none_or(|selector| def.selector == selector))
+        .map(|(def, file, _)| profile_row(registry, def, file))
         .collect();
     profiles.sort_by(|a, b| (&a.selector, &a.profile).cmp(&(&b.selector, &b.profile)));
     Ok(ProfileList { profiles })
@@ -982,7 +994,6 @@ pub(crate) fn profile_list(
 /// included.
 fn profile_values(
     registry: &SettingsRegistry,
-    defs: &[(&ProfileDef, &str)],
     texts: &mut ValueTexts<'_>,
     selector: SettingKey,
     name: NameKey,
@@ -992,13 +1003,13 @@ fn profile_values(
             .values
             .iter()
             .map(|(key, entry)| {
-                let origin = match entry.origin {
-                    ValueOrigin::File(at) => written_in(defs, (selector, name), *key, at)
-                        .map_or_else(
-                            || origin_text(entry.origin),
-                            |file| format!("{file}, line {}, column {}", at.line, at.column),
-                        ),
-                    other => origin_text(other),
+                // The file the compiler took the value from, its parents' and the files of the
+                // project and of the engine told apart: never found again by its line alone.
+                let origin = match (entry.origin, profile.files.get(entry.file)) {
+                    (ValueOrigin::File(at), Some((file, _))) if !file.is_empty() => {
+                        format!("{file}, line {}, column {}", at.line, at.column)
+                    }
+                    (other, _) => origin_text(other),
                 };
                 ProfileValue {
                     name: String::from(registry.name(*key)),
@@ -1030,43 +1041,6 @@ fn profile_pairs(
             })
             .collect()
     })
-}
-
-/// The file whose line `at` poses `key` in the profile `name` of `selector`: looked for in the
-/// profile, then in its parents by `extends`, in the order the compiler resolves them (a
-/// profile of the project before one of the engine of the same name). A value of none of them
-/// (a free selector merges all its profiles) is looked for among the profiles of the selector.
-fn written_in<'a>(
-    defs: &[(&ProfileDef, &'a str)],
-    (selector, name): (SettingKey, NameKey),
-    key: SettingKey,
-    at: FilePosition,
-) -> Option<&'a str> {
-    let poses = |def: &ProfileDef| {
-        def.values
-            .iter()
-            .any(|value| value.key == key && value.at == at)
-    };
-    let mut next = Some(name);
-    // A chain holds each profile once at most: a cycle, which the compiler refuses, ends there.
-    for _ in 0..defs.len() {
-        let Some(wanted) = next else {
-            break;
-        };
-        let Some((def, file)) = defs
-            .iter()
-            .find(|(def, _)| def.selector == selector && def.name == wanted)
-        else {
-            break;
-        };
-        if poses(def) {
-            return Some(file);
-        }
-        next = def.extends;
-    }
-    defs.iter()
-        .find(|(def, _)| def.selector == selector && poses(def))
-        .map(|(_, file)| *file)
 }
 
 /// The refusal of a profile no file declares for `selector`.
@@ -1114,13 +1088,13 @@ pub(crate) fn profile_describe(
     let registry = service.registry();
     let (selector, name) = profile_named(registry, &args.selector, &args.profile)?;
     let defs = profile_defs(registry);
-    let (def, file) = defs
+    let (def, file, _) = defs
         .iter()
-        .find(|(def, _)| def.selector == selector && def.name == name)
+        .find(|(def, _, _)| def.selector == selector && def.name == name)
         .ok_or_else(|| unknown_profile(&args.selector, &args.profile))?;
     let mut row = profile_row(registry, def, file);
     let mut texts = ValueTexts::new(registry.decl_index());
-    row.values = profile_values(registry, &defs, &mut texts, selector, name);
+    row.values = profile_values(registry, &mut texts, selector, name);
     Ok(row)
 }
 
@@ -1138,7 +1112,7 @@ pub(crate) fn profile_diff(
     for (name, text) in [(a, &args.a), (b, &args.b)] {
         if !defs
             .iter()
-            .any(|(def, _)| def.selector == selector && def.name == name)
+            .any(|(def, _, _)| def.selector == selector && def.name == name)
         {
             return Err(unknown_profile(&args.selector, text));
         }
@@ -1263,8 +1237,8 @@ pub(crate) fn selector_list(service: &SettingsService) -> SelectorList {
             let common = registry.resolved_at(key, Ctx::Common)?;
             let mut profiles: Vec<String> = defs
                 .iter()
-                .filter(|(def, _)| def.selector == key)
-                .map(|(def, _)| String::from(def.name.as_str()))
+                .filter(|(def, _, _)| def.selector == key)
+                .map(|(def, _, _)| String::from(def.name.as_str()))
                 .collect();
             profiles.sort();
             profiles.dedup();
@@ -1411,17 +1385,60 @@ fn file_row(source: &str, snapshot: &SourceSnapshot) -> Option<FileRow> {
 
 /// The row of a file read from `origin`, which gave `entries` entries.
 fn origin_row(source: &str, origin: &crate::source::FileOrigin, entries: usize) -> FileRow {
-    let format = match crate::commands::files::file_format(&origin.path, origin.layer) {
-        Ok(crate::file::SettingsFileFormat::Json) => "json",
-        _ => "toml",
-    };
     FileRow {
         source: String::from(source),
         path: String::from(&*origin.path),
-        format: String::from(format),
+        format: String::from(format_word(&origin.path, origin.layer)),
         fingerprint: origin.content.to_string(),
         entries: t3dd_base::noise::saturated_u32(entries),
+        state: FileState::Read,
+        errors: Vec::new(),
     }
+}
+
+/// The word of the format of the file at `path` that feeds `layer`, on its row.
+fn format_word(path: &str, layer: crate::source::FileLayer) -> &'static str {
+    match crate::commands::files::file_format(path, layer) {
+        Ok(crate::file::SettingsFileFormat::Json) => "json",
+        _ => "toml",
+    }
+}
+
+/// The row of the file for all the projects, where this host has that source: read, with the
+/// faults of its reading, or absent, at the place its first write makes it
+/// (`docs/design/reglages.md`, amendment 26, point 8). None where the source does not exist.
+fn all_projects_row(registry: &SettingsRegistry) -> Option<FileRow> {
+    let source = Source::AllProjects.as_str();
+    if let Some(mut row) = file_row(source, &registry.all_projects) {
+        if registry.all_projects_unreadable {
+            row.state = FileState::Unreadable;
+        }
+        // Each fault on its line: the faults of its reading, its lists past the cap, its lines a
+        // check of a set took out; then each further fault of the same sort.
+        for error in &registry.all_projects_errors {
+            let mut said = |at: crate::source::FilePosition, message: &str| {
+                row.errors.push(format!(
+                    "line {}, column {}: {}: {message}",
+                    at.line, at.column, error.code
+                ));
+            };
+            said(error.at, &error.message);
+            error.write_further(&mut said);
+        }
+        return Some(row);
+    }
+    let path = crate::commands::edit::all_projects_place(registry)
+        .ok()?
+        .to_text();
+    Some(FileRow {
+        source: String::from(source),
+        format: String::from(format_word(&path, crate::source::FileLayer::AllProjects)),
+        path,
+        fingerprint: String::new(),
+        entries: 0,
+        state: FileState::Absent,
+        errors: Vec::new(),
+    })
 }
 
 /// `setting.file.list`: the files the registry read, each with its source, its path and the
@@ -1430,6 +1447,7 @@ fn origin_row(source: &str, origin: &crate::source::FileOrigin, entries: usize) 
 pub(crate) fn file_list(service: &SettingsService) -> FileList {
     let registry = service.registry();
     let mut files = Vec::new();
+    files.extend(all_projects_row(registry));
     files.extend(file_row(Source::Project.as_str(), &registry.project));
     for platform in &registry.platforms {
         files.extend(file_row(Source::Platform.as_str(), &platform.snapshot));

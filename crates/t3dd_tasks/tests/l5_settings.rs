@@ -772,7 +772,7 @@ fn frame_workers_written_past_the_places_left_are_refused() {
         machine_of(units),
         &[("task.frame_workers", SettingValue::Unsigned(written))],
     );
-    let Some((_, refused)) = report.file_errors.first() else {
+    let Some((_, _, refused)) = report.file_errors.first() else {
         panic!("frame workers past the places left were taken");
     };
     for key in [

@@ -307,6 +307,11 @@ impl Rows {
         self.top(self.count)
     }
 
+    /// The most pixels the view scrolls down ([`most`]).
+    pub fn most(&self) -> i64 {
+        most(self.content(), self.view.h)
+    }
+
     /// The offset brought within the content.
     pub fn within(&self) -> i64 {
         bounded(self.offset, self.content(), self.view.h)
@@ -536,9 +541,16 @@ mod tests {
     }
 }
 
+/// The most pixels `content` pixels shown in a view `height` high scroll down: the end of the
+/// content at the foot of the view, naught when it fits. **The one writing** of the end of what
+/// scrolls.
+pub fn most(content: i64, height: i64) -> i64 {
+    content.saturating_sub(height).max(0)
+}
+
 /// `offset` brought within `content` pixels shown in a view `height` high.
 pub fn bounded(offset: i64, content: i64, height: i64) -> i64 {
-    offset.clamp(0, content.saturating_sub(height).max(0))
+    offset.clamp(0, most(content, height))
 }
 
 /// A view that keeps its own place: the pixels it is scrolled down and its bar, written once for

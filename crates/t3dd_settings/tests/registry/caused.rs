@@ -279,7 +279,7 @@ fn a_birth_judges_again_what_a_line_that_leaves_makes_false() {
     );
     let copies = registry.track_born(world, Some(name_key("main")), Some(*prepared(scene)));
     assert_eq!(
-        refusals(copies.refused()),
+        crate::copy_refusals(copies.refused()),
         [
             (
                 String::from("scenes/main.toml"),
@@ -375,6 +375,7 @@ fn modes(index: &t3dd_settings::DeclIndex) -> ParsedSettingsFile {
         after: Vec::new(),
         values: vec![entry(index, "bm.cap", SettingValue::Unsigned(cap), 0)],
         at: position(0),
+        inline: None,
     };
     parsed.profiles = vec![profile("fast", 20), profile("slow", 5)];
     parsed
@@ -942,7 +943,7 @@ fn a_write_whose_line_leaves_did_not_take() {
         crate::refusals(refused),
         [(String::new(), codes::INVALID_COMBINATION, 0, 0)]
     );
-    assert!(refused[0].1.message.starts_with("dx.x: "), "{refused:?}");
+    assert!(refused[0].2.message.starts_with("dx.x: "), "{refused:?}");
     assert_eq!(
         value(&registry, "dx.x"),
         SettingValue::Unsigned(u64::from(DxSettings::X_DEFAULT))
@@ -1355,7 +1356,7 @@ fn a_birth_keeps_the_values_imposed_on_another_world() {
     );
     let copies = registry.track_born(born, Some(name_key("later")), Some(*prepared(scene)));
     assert_eq!(
-        refusals(copies.refused()),
+        crate::copy_refusals(copies.refused()),
         [(
             String::from("scenes/later.toml"),
             codes::INVALID_COMBINATION,
@@ -1770,7 +1771,7 @@ fn a_birth_without_a_scene_aimed_at_by_the_command_line_is_judged() {
     let mut registry = freeze(start);
     let copies = registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
     assert_eq!(
-        refusals(copies.refused()),
+        crate::copy_refusals(copies.refused()),
         [(String::new(), codes::INVALID_COMBINATION, 0, 0)]
     );
     let read = |name: &str| in_world(&registry, name, "main").as_unsigned();
@@ -2038,7 +2039,7 @@ fn a_birth_no_line_of_its_own_mends_says_so() {
         ["lean.settings: its check refuses in the world later, and no line of its own can leave"]
     );
     assert_eq!(
-        refusals(copies.refused()),
+        crate::copy_refusals(copies.refused()),
         [(String::new(), codes::INVALID_COMBINATION, 0, 0)]
     );
     let read = |name: &str| in_world(&registry, name, "later").as_unsigned();

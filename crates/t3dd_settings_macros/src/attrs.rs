@@ -75,6 +75,7 @@ impl OriginKind {
 /// A source a setting admits a value from, besides its default.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SourceWord {
+    AllProjects,
     Project,
     Platform,
     Scene,
@@ -85,6 +86,7 @@ pub(crate) enum SourceWord {
 impl SourceWord {
     /// Every source that may be written in `sources`, with its name.
     pub(crate) const WORDS: Words<Self> = &[
+        ("all_projects", Self::AllProjects),
         ("project", Self::Project),
         ("platform", Self::Platform),
         ("scene", Self::Scene),

@@ -40,6 +40,12 @@ pub(crate) enum Row {
     /// opened last, the most recent first, which no table lists (`crate::sysmenu`); a click on
     /// one opens it again.
     Recent,
+    /// Asks the system's box for the folder of a project, opened by `editor.project.open`.
+    OpenProject,
+    /// File › Recent projects: a row whose rows hang to its right, the projects opened, the most
+    /// recent first (`editor.recent_projects_most` of them, kept from one opening to the next); a
+    /// click on one opens it again by `editor.project.open`.
+    RecentProjects,
 }
 
 /// A row of a menu: what it does, its words and its keys, as the editor of the style has them.
@@ -199,7 +205,8 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             inert(Label::ProjectNew, "Alt+Meta+KeyN"),
             sub(Label::MenuNewFile, NEW_FILE),
             RULE,
-            inert(Label::OpenProject, "Meta+KeyO"),
+            does(Row::OpenProject, Label::OpenProject, "Meta+KeyO"),
+            does(Row::RecentProjects, Label::RecentProjects, ""),
             inert(Label::ProjectOpenFolder, ""),
             // After the rows that open, as the web editor sets it.
             does(Row::Recent, Label::HomeRecent, ""),
@@ -360,21 +367,23 @@ impl Row {
             Self::Act(action) => Some(action),
             // A panel is never lost: its row puts its icon back on its rail and opens it.
             Self::Panel(panel) => Some(Action::PanelShow(panel)),
-            // The window of settings, whose page the menu chooses first.
-            Self::Shortcuts => Some(Action::Settings(true)),
+            // The window of settings, on the page of the shortcuts.
+            Self::Shortcuts => Some(Action::SettingsPage(crate::sample_data::PageId::Shortcuts)),
             Self::Inert
             | Self::Switch(_)
             | Self::Heading
             | Self::Separator
             | Self::Sub(_)
-            | Self::Recent => None,
+            | Self::Recent
+            | Self::OpenProject
+            | Self::RecentProjects => None,
         }
     }
 
     /// Whether it is ticked, if it can be.
     pub(crate) fn ticked(self, editor: &Editor) -> Option<bool> {
         match self {
-            Self::Panel(panel) => Some(editor.layout.railed(panel)),
+            Self::Panel(panel) => Some(editor.kept().layout.railed(panel)),
             Self::Act(Action::ToggleMaximize) => Some(editor.maximized()),
             _ => None,
         }
@@ -397,7 +406,7 @@ impl Line {
     /// says so, the menu of the system having no other mark than its tick.
     pub(crate) fn text_now(&self, language: Language, editor: &Editor) -> String {
         match self.row {
-            Row::Panel(panel) if editor.layout.window(panel).is_some() => {
+            Row::Panel(panel) if editor.kept().layout.window(panel).is_some() => {
                 let mut out = String::new();
                 let title = self.words.text(language);
                 crate::labels::fill(&mut out, Label::PanelInWindow.text(language), &[title]);
@@ -424,10 +433,14 @@ const PROJECT_LINES: usize = 7;
 /// Fixed (structure): the line of the menu of the chooser of the project that makes one.
 const PROJECT_CREATE_LINE: usize = 4;
 
+/// Fixed (structure): the line of the menu of the chooser of the project that opens one, by the
+/// system's box of folders.
+pub(crate) const PROJECT_OPEN_LINE: usize = 5;
+
 /// The lines of the menu of the chooser of the project, as the web editor's: the project open
-/// (`project`, ticked); closing it, between two rules; making one, opening one, the list of them
-/// all. What the engine does not do yet is greyed: it opens no other project, so no recent one is
-/// listed either.
+/// (`project`, ticked); closing it, between two rules; making one, opening one (the system's box
+/// of folders, then `editor.project.open`), the list of them all. What the engine does not do yet
+/// is greyed. The projects opened before are listed in File › Recent projects.
 pub(crate) fn project_lines(language: Language, project: &str) -> [MenuEntry<'_>; PROJECT_LINES] {
     let item = |label: Label, icon: Icon, disabled: bool| {
         MenuEntry::Item(MenuItem {
@@ -447,8 +460,7 @@ pub(crate) fn project_lines(language: Language, project: &str) -> [MenuEntry<'_>
         item(Label::ProjectCloseOpen, Icon::FolderRemove, true),
         MenuEntry::Separator,
         item(Label::ProjectCreate, Icon::FolderPlus, false),
-        // The engine opens no other project yet.
-        item(Label::ProjectOpen, Icon::FolderOpen, true),
+        item(Label::ProjectOpen, Icon::FolderOpen, false),
         // No window lists the projects yet.
         item(Label::ProjectManage, Icon::FolderStack, true),
     ]
@@ -966,7 +978,7 @@ pub(crate) fn rails(
     let lay = RailLay::new(paint.scale);
     let look = paint.inputs.look;
     for (rail, on_right) in [(left, false), (right, true)] {
-        for (item, rect) in rail_places(lay, (rail, on_right), &editor.layout, carried) {
+        for (item, rect) in rail_places(lay, (rail, on_right), &editor.kept().layout, carried) {
             match item {
                 // It opens what File › New… opens, the one window that makes a project or a
                 // document: the same gesture as that row of the menu.
@@ -1400,7 +1412,7 @@ mod tests {
         let editor = crate::session::Editor::new(crate::history::DEPTH);
         for scale in [1.0, 2.0] {
             let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
-            let zones = crate::editor::arrange(size, scale, &editor, editor.layout.sizes);
+            let zones = crate::editor::arrange(size, scale, &editor, editor.kept().layout.sizes);
             let (Some(palette), Some(tree), Some(files)) =
                 (zones.left, zones.right_top, zones.low_start)
             else {
@@ -1409,7 +1421,7 @@ mod tests {
             let lay = RailLay::new(scale);
             for (rail, right) in [(zones.left_rail, false), (zones.right_rail, true)] {
                 let places: Vec<(RailItem, Rect)> =
-                    rail_places(lay, (rail, right), &editor.layout, None).collect();
+                    rail_places(lay, (rail, right), &editor.kept().layout, None).collect();
                 let (first, last) = (places[0].1, places[places.len() - 1].1);
                 assert_eq!(first.y, palette.y.min(tree.y), "first, at {scale}");
                 assert_eq!(last.bottom(), files.bottom(), "last, at {scale}");
@@ -1751,8 +1763,8 @@ mod tests {
     #[test]
     fn the_menu_of_the_project_lists_the_projects_then_closing_then_making_opening_and_managing() {
         // As the web editor's: the projects (the one open ticked), a rule, close the project, a
-        // rule, make one, open one, manage them; each line with its glyph, no heading. The engine
-        // opens no other project yet: opening one is greyed, and no recent one is listed.
+        // rule, make one, open one (the system's box of folders), manage them; each line with its
+        // glyph, no heading. The projects opened before are in File › Recent projects.
         let lines = project_lines(Language::French, "sample-project");
         // A line: its words, its glyph, its tick, whether it is greyed; none for a rule.
         type Seen<'a> = Option<(&'a str, Option<Icon>, Option<bool>, bool)>;
@@ -1776,13 +1788,14 @@ mod tests {
                 Some(("Fermer le projet", Some(Icon::FolderRemove), None, true)),
                 None,
                 Some(("Créer un projet", Some(Icon::FolderPlus), None, false)),
-                Some(("Ouvrir un projet", Some(Icon::FolderOpen), None, true)),
+                Some(("Ouvrir un projet", Some(Icon::FolderOpen), None, false)),
                 Some(("Gérer les projets…", Some(Icon::FolderStack), None, true)),
             ]
         );
         let new = Some(Action::Window(WindowKind::NewDocument, true));
         assert_eq!(project_action(4), new);
-        for line in [0, 2, 5, 6] {
+        // Opening one asks the system's box, no command yet: the window plays it.
+        for line in [0, 2, PROJECT_OPEN_LINE, 6] {
             assert_eq!(project_action(line), None, "the line {line}");
         }
     }
@@ -1882,6 +1895,8 @@ mod tests {
                             | Row::Separator
                             | Row::Sub(_)
                             | Row::Recent
+                            | Row::OpenProject
+                            | Row::RecentProjects
                     ),
                     "the row {place} of the menu {menu} plays nothing"
                 );
@@ -1893,8 +1908,14 @@ mod tests {
             }
             // A row of a panel shows it: taken off its rail and closed first, it is found again.
             if let Row::Panel(panel) = row {
-                session.editor.layout.set_railed(*panel, false);
-                session.editor.set_open(*panel, false);
+                session
+                    .editor
+                    .kept_mut(crate::command::Writ::for_tests())
+                    .layout
+                    .set_railed(*panel, false);
+                session
+                    .editor
+                    .set_open(crate::command::Writ::for_tests(), *panel, false);
             }
             let (name, args) = action.request(session.swarm.paused());
             if let Some(refused) = host.call(name, args) {
@@ -1905,7 +1926,7 @@ mod tests {
             assert_eq!(host.name_of(&answer), name);
             if let Row::Panel(panel) = row {
                 assert!(
-                    session.editor.open(*panel) && session.editor.layout.railed(*panel),
+                    session.editor.open(*panel) && session.editor.kept().layout.railed(*panel),
                     "{name} shows its panel on its rail"
                 );
                 assert_eq!(row.ticked(&session.editor), Some(true));

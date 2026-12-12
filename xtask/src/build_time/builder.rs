@@ -642,7 +642,7 @@ impl<'a> Watch<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::TemporaryDirectory;
+    use crate::test_support::{self, TemporaryDirectory};
 
     const MESSAGES_TEXT: &str = concat!(
         r#"{"reason":"compiler-artifact","package_id":"path+file:///w/crates/alpha#0.1.0","#,
@@ -673,26 +673,6 @@ mod tests {
         Some(text.trim().to_owned()).filter(|group| !group.is_empty())
     }
 
-    /// Whether the process `pid` still exists, waited a little for: a process stopped is
-    /// gone once its new parent has collected it.
-    #[cfg(unix)]
-    fn still_alive(pid: &str) -> bool {
-        let alive = || {
-            Command::new("kill")
-                .args(["-0", pid])
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-        };
-        for _ in 0..50 {
-            if !alive() {
-                return false;
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
-        alive()
-    }
-
     /// What `run` gives with a builder of the workspace of the tests, its directory of logs
     /// made, for a test that runs commands through it.
     fn builder_in<T>(
@@ -714,45 +694,59 @@ mod tests {
     /// A build that starts a process of its own and outlives its limit, run as the measure
     /// runs a timed build: it stays in the group of the tool (Ctrl-C reaches it), and stopping
     /// it at the limit stops what it started.
+    ///
+    /// Robust under load, by conditions rather than durations (M. Fowler, « Eradicating
+    /// Non-Determinism in Tests », martinfowler.com/articles/nonDeterminism.html): the child is
+    /// waited for until it is gone, with a bound far above any passing wait; and a stand-in
+    /// stopped before it said its group and its child proves nothing: it is run again with a
+    /// limit twice as long (`test_support::with_doubling_limit`).
     #[test]
     #[cfg(unix)]
     fn a_build_past_its_limit_is_stopped_with_what_it_started() -> Result<()> {
-        let directory = TemporaryDirectory::create("stop-tree")?;
-        let group_file = directory.path().join("group");
-        let child_file = directory.path().join("child");
-        let options = crate::build_time::fixture::options(crate::build_time::Measure::Cold)?;
-        let outcome = builder_in(&directory, &options, |builder| {
-            // A stand-in for Cargo: says its group, starts a child far longer than the limit,
-            // says its number, and waits for it. Not left behind for long if a defect leaves it
-            // running.
-            let mut command = Command::new("sh");
-            command
-                .arg("-c")
-                .arg(
-                    "ps -o pgid= -p $$ > \"$1\"; sleep 30 & echo $! > \"$2.part\"; \
-                     mv \"$2.part\" \"$2\"; wait",
-                )
-                .arg("stand-in")
-                .arg(&group_file)
-                .arg(&child_file)
-                .stdin(Stdio::null());
-            builder.run("trial-1", command, Some(Duration::from_secs(2)))
-        })?;
-        assert!(
-            matches!(outcome, Err(Error::TrialTimedOut { .. })),
-            "{outcome:?}"
-        );
-        // In the group of the tool: Ctrl-C, sent to the group, reaches it.
-        let group = fs::read_to_string(&group_file).map_err(Error::io("read", &group_file))?;
-        assert_eq!(Some(group.trim().to_owned()), group_of(std::process::id()));
-        let grandchild = fs::read_to_string(&child_file).map_err(Error::io("read", &child_file))?;
-        let grandchild = grandchild.trim();
-        assert!(!grandchild.is_empty(), "the stand-in said its child");
-        assert!(
-            !still_alive(grandchild),
-            "the child of the stand-in ({grandchild}) still runs"
-        );
-        Ok(())
+        test_support::with_doubling_limit(|limit| {
+            let directory = TemporaryDirectory::create("stop-tree")?;
+            let group_file = directory.path().join("group");
+            let child_file = directory.path().join("child");
+            let child_part = directory.path().join("child.part");
+            let mut child = test_support::StopsWhenDropped(vec![child_file.clone(), child_part]);
+            let options = crate::build_time::fixture::options(crate::build_time::Measure::Cold)?;
+            let outcome = builder_in(&directory, &options, |builder| {
+                // A stand-in for Cargo: says its group, starts a child far longer than the limit,
+                // says its number, and waits for it. Each file is written whole, then renamed:
+                // one there is one said entirely.
+                let mut command = Command::new("sh");
+                command
+                    .arg("-c")
+                    .arg(format!(
+                        "ps -o pgid= -p $$ > \"$1.part\"; mv \"$1.part\" \"$1\"; \
+                         sleep {} & echo $! > \"$2.part\"; mv \"$2.part\" \"$2\"; wait",
+                        test_support::LEFT_RUNNING_SECONDS
+                    ))
+                    .arg("stand-in")
+                    .arg(&group_file)
+                    .arg(&child_file)
+                    .stdin(Stdio::null());
+                builder.run("trial-1", command, Some(Duration::from_secs(limit)))
+            })?;
+            assert!(
+                matches!(outcome, Err(Error::TrialTimedOut { .. })),
+                "{outcome:?}"
+            );
+            let said = child_file.exists();
+            // A child it started, stopped with it, is gone; then its number, maybe another's
+            // already, is not stopped.
+            if let Err(still) = child.waits_gone(test_support::LEFT_RUNNING_END_WAIT) {
+                panic!("the child of the stand-in ({still}) still runs");
+            }
+            if !said {
+                // Stopped before it said its child: too slow a machine for this limit.
+                return Ok(None);
+            }
+            // In the group of the tool: Ctrl-C, sent to the group, reaches it.
+            let group = fs::read_to_string(&group_file).map_err(Error::io("read", &group_file))?;
+            assert_eq!(Some(group.trim().to_owned()), group_of(std::process::id()));
+            Ok(Some(()))
+        })
     }
 
     /// The measured command, written to be run again: a path under the system's temporary

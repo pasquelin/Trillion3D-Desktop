@@ -100,7 +100,7 @@ pub(crate) enum Hit {
     /// A control the engine has not yet: it does nothing; its tooltip says so. Its number tells
     /// it from the others.
     Inert(u32),
-    /// A whole line of property the preview cannot apply yet (`unbuilt`): greyed, played by
+    /// A whole line of property the editor cannot apply yet (`unbuilt`): greyed, played by
     /// nothing; its tooltip says so first, then what the setting does, when the line has words for
     /// it. Its number tells it from the others.
     Unbuilt(u32, Option<Label>),
@@ -401,6 +401,9 @@ pub(crate) struct LibraryView {
     pub(crate) recent: bool,
     pub(crate) recent_folded: bool,
     pub(crate) picked: Option<usize>,
+    /// How far its tiles are scrolled down, in pixels, as kept (`editor.scroll.move`), within
+    /// their end once drawn.
+    pub(crate) offset: i64,
 }
 
 impl LibraryView {
@@ -478,6 +481,13 @@ pub(crate) struct Inputs {
     pub(crate) files_grid: bool,
     pub(crate) files_tile: Option<i64>,
     pub(crate) files_tiles: widgets::Tiles,
+    /// How far the tiles of the file browser are scrolled down, in pixels, as kept, within their
+    /// end once drawn.
+    pub(crate) files_tiles_offset: i64,
+    /// The most lines each place that scrolls scrolls down to, as its content was last laid
+    /// (no end while none is known): given to the session after each drawing
+    /// ([`crate::session::Editor::scroll_ends`]).
+    pub(crate) scroll_ends: [f32; crate::session::SCROLL_PLACES],
     /// The bar of the log: its menus of filters, its search.
     pub(crate) log_bar: widgets::LogBar,
     /// The menu of the chooser of the project.
@@ -636,6 +646,8 @@ impl Inputs {
             files_grid: false,
             files_tile: None,
             files_tiles: widgets::Tiles::default(),
+            files_tiles_offset: 0,
+            scroll_ends: [f32::INFINITY; crate::session::SCROLL_PLACES],
             log_bar: widgets::LogBar::new(SEARCH_BYTES),
             project_menu: widgets::MenuButton::default(),
             folders: widgets::ScrolledTree::default(),
@@ -718,7 +730,7 @@ impl Paint<'_> {
         self.note(rect, Hit::Inert(number));
     }
 
-    /// Notes the whole line at `rect` as one the preview cannot apply yet (`unbuilt`), `help` what
+    /// Notes the whole line at `rect` as one the editor cannot apply yet (`unbuilt`), `help` what
     /// the setting does: greyed by its caller, it still takes the pointer for its tooltip.
     pub(crate) fn note_unbuilt(&mut self, rect: Rect, help: Option<Label>) {
         let number = u32::try_from((rect.x << 16) ^ rect.y).unwrap_or_default();
@@ -1016,7 +1028,7 @@ impl Paint<'_> {
         );
     }
 
-    /// The head of a group of lines the preview has none of yet (`unbuilt`) at `rect`, titled
+    /// The head of a group of lines the editor has none of yet (`unbuilt`) at `rect`, titled
     /// `title`: folded, greyed whole and played by nothing, its tooltip saying so, then `help`,
     /// what the group holds.
     pub(crate) fn section_unbuilt(&mut self, rect: Rect, title: Label, help: Label) {
