@@ -285,6 +285,22 @@ pub struct LayoutSizeArgs {
     pub size: f64,
 }
 
+/// A document of the project, by its place among them.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.document_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DocumentArgs {
+    pub document: u32,
+}
+
+/// A tab of the band of the documents, by its rank.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.tab_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TabArgs {
+    pub tab: u32,
+}
+
 /// A row of a list.
 #[t3dd_command::command_args]
 #[reflect(name = "editor.row_args", default)]
@@ -521,11 +537,11 @@ pub mod commands {
     use t3dd_math::Vec3;
 
     use super::{
-        BranchArgs, CameraArgs, ColourArgs, EntityArgs, FilterArgs, FlyArgs, LayoutSizeArgs,
-        LogFilterArgs, LookArgs, ModuleArgs, MoveArgs, NameArgs, PanelArgs, PanelMoveArgs,
-        PartArgs, PlaceArgs, RowArgs, ScrollArgs, SettingArgs, SettingNameArgs, ShortcutArgs,
-        ShowArgs, SlideArgs, SpeedArgs, SwitchArgs, UnbuiltField, UnbuiltList, WindowArgs, Writ,
-        codes,
+        BranchArgs, CameraArgs, ColourArgs, DocumentArgs, EntityArgs, FilterArgs, FlyArgs,
+        LayoutSizeArgs, LogFilterArgs, LookArgs, ModuleArgs, MoveArgs, NameArgs, PanelArgs,
+        PanelMoveArgs, PartArgs, PlaceArgs, RowArgs, ScrollArgs, SettingArgs, SettingNameArgs,
+        ShortcutArgs, ShowArgs, SlideArgs, SpeedArgs, SwitchArgs, TabArgs, UnbuiltField,
+        UnbuiltList, WindowArgs, Writ, codes,
     };
     use crate::engine_settings::Refusal;
     use crate::history::Edit;
@@ -1536,6 +1552,102 @@ pub mod commands {
         )))
     }
 
+    /// The session in the world of a plan, when the plan is made where the world is lent.
+    fn observed<'a>(ctx: &'a ObserveCtx<'_>) -> Option<&'a Session> {
+        ctx.world()
+            .and_then(|world| world.as_any().downcast_ref::<Session>())
+    }
+
+    /// The refusal of a number that names nothing: `what` of `number`.
+    fn unknown(what: &'static str, number: u32) -> CommandError {
+        refuse(
+            &codes::UNKNOWN,
+            t3dd_base::message!(
+                "no {what} has the number {number}",
+                what = what,
+                number = number
+            ),
+        )
+    }
+
+    /// The tab `tab` of the documents kept, refused when there is none.
+    fn tab_of(
+        documents: &crate::documents::DocumentsKept,
+        tab: u32,
+    ) -> Result<usize, CommandError> {
+        usize::try_from(tab)
+            .ok()
+            .filter(|tab| *tab < documents.count())
+            .ok_or_else(|| unknown("tab", tab))
+    }
+
+    /// Open a document of the project, or choose its tab if it is open.
+    ///
+    /// `document` is its place among the documents of the project; it becomes the most recent
+    /// of them (`File › Recent documents`, the welcome). The document in front changes at the
+    /// image: the scene shows the view, another kind its editor.
+    #[command(name = "editor.document.open", effect = control,
+              example(args = r#"{"document": 2}"#))]
+    fn document_open(
+        args: &DocumentArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let documents = &mut session(ctx)?.editor.kept_mut(writ()).documents;
+        let document = usize::try_from(args.document).unwrap_or(usize::MAX);
+        if !documents.open_document(document) {
+            return Err(unknown("document", args.document));
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn document_open_plan(
+        args: &DocumentArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let (_, name) = usize::try_from(args.document)
+            .ok()
+            .and_then(|place| crate::sample_data::DOCUMENTS.get(place))
+            .ok_or_else(|| unknown("document", args.document))?;
+        Ok(plan_of(format!("the document {name} opens in front")))
+    }
+
+    /// Choose the tab of a document open: it comes in front.
+    #[command(name = "editor.document.set_chosen", effect = control,
+              example(args = r#"{"tab": 0}"#))]
+    fn document_choose(args: &TabArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let documents = &mut session(ctx)?.editor.kept_mut(writ()).documents;
+        let tab = tab_of(documents, args.tab)?;
+        documents.choose(tab);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn document_choose_plan(args: &TabArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        if let Some(session) = observed(ctx) {
+            tab_of(&session.editor.kept().documents, args.tab)?;
+        }
+        Ok(plan_of(format!("the tab {} comes in front", args.tab)))
+    }
+
+    /// Close the tab of a document open.
+    ///
+    /// The tab after it comes in front in its place, else the one before; with none left, the
+    /// welcome. Nothing is lost: no document is saved yet, so none has work to lose.
+    #[command(name = "editor.document.close", effect = control,
+              example(args = r#"{"tab": 0}"#))]
+    fn document_close(args: &TabArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let documents = &mut session(ctx)?.editor.kept_mut(writ()).documents;
+        let tab = tab_of(documents, args.tab)?;
+        documents.close(tab);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn document_close_plan(args: &TabArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        if let Some(session) = observed(ctx) {
+            tab_of(&session.editor.kept().documents, args.tab)?;
+        }
+        Ok(plan_of(format!("the tab {} closes", args.tab)))
+    }
+
     /// Put every panel back where it lay at the opening, at its size, open or closed as it was.
     #[command(name = "editor.layout.restore", effect = control, example(args = "{}"))]
     fn layout_reset(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -2198,6 +2310,10 @@ pub(crate) enum Action {
     PanelDetach(PanelId, t3dd_math::Rect),
     /// The size a handle between two zones sets ([`crate::editor::Sizes::with`]).
     LayoutSize(crate::ui::Edge, f64),
+    /// A document of the project opened, by its place; a tab chosen, a tab closed, by its rank.
+    DocumentOpen(u32),
+    DocumentChoose(u32),
+    DocumentClose(u32),
     /// Every panel back where it lay at the opening.
     ResetLayout,
     /// Every panel of the main window hidden for the view, or given back.
@@ -2381,6 +2497,11 @@ impl Action {
             Self::PanelRail(panel, open) => ("editor.panel_rail.set", panel_args(panel, open)),
             Self::PanelShow(panel) => ("editor.panel.open", panel_args(panel, true)),
             Self::ResetLayout => ("editor.layout.restore", none()),
+            Self::DocumentOpen(document) => {
+                ("editor.document.open", Box::new(DocumentArgs { document }))
+            }
+            Self::DocumentChoose(tab) => ("editor.document.set_chosen", Box::new(TabArgs { tab })),
+            Self::DocumentClose(tab) => ("editor.document.close", Box::new(TabArgs { tab })),
             Self::LayoutSize(edge, size) => (
                 "editor.layout.size.set",
                 Box::new(LayoutSizeArgs {
@@ -2477,6 +2598,9 @@ impl Action {
             | Self::PanelShow(panel)
             | Self::PanelDetach(panel, _) => panel_title(panel),
             Self::ResetLayout | Self::LayoutSize(..) => Label::MenuResetLayout,
+            Self::DocumentOpen(_) | Self::DocumentChoose(_) | Self::DocumentClose(_) => {
+                Label::TopicDocument
+            }
             Self::Maximize(_) | Self::ToggleMaximize => Label::MenuMaximize,
             Self::Scroll(_) | Self::SceneOpen(_) => Label::PanelOutline,
             Self::Folder(_) | Self::FolderBranch(..) => Label::ChooseFolder,
@@ -3593,9 +3717,8 @@ impl LogTopic {
         match what {
             "world" | "swarm" | "camera" | "camera_target" | "camera_speed" | "entity"
             | "entity_name" | "colour" | "colour_shown" | "tool" | "selection" | "position"
-            | "visibility" | "edit" | "history" | "history_step" | "scene_part" | "scene_root" => {
-                Self::Document
-            }
+            | "visibility" | "edit" | "history" | "history_step" | "scene_part" | "scene_root"
+            | "document" => Self::Document,
             "folder" | "folder_branch" | "sort" => Self::Library,
             "module" => Self::Project,
             _ => Self::Shell,
@@ -4347,11 +4470,14 @@ mod tests {
             Action::HideChosen => 48,
             Action::HistoryGo(_) => 49,
             Action::LayoutSize(..) => 50,
+            Action::DocumentOpen(_) => 51,
+            Action::DocumentChoose(_) => 52,
+            Action::DocumentClose(_) => 53,
         }
     }
 
     /// How many kinds of actions [`kind_rank`] ranks.
-    const ACTION_KINDS: usize = 51;
+    const ACTION_KINDS: usize = 54;
 
     /// One action of each kind [`kind_rank`] ranks, on an entity that is not there.
     fn one_of_each_action() -> Vec<Action> {
@@ -4415,6 +4541,9 @@ mod tests {
             Action::HideChosen,
             Action::HistoryGo(0),
             Action::LayoutSize(crate::ui::Edge::Left, 300.0),
+            Action::DocumentOpen(2),
+            Action::DocumentChoose(0),
+            Action::DocumentClose(0),
         ]
     }
 
@@ -4819,6 +4948,112 @@ mod tests {
             host.call_json(name, &past).is_some(),
             "no handle of that rank"
         );
+    }
+
+    /// The documents open, come in front and close by their commands (`editor.document.open`,
+    /// `.set_chosen`, `.close`), as a terminal plays them: one opened again chooses its tab, not a
+    /// second; closed, its neighbour comes in front, the last leaves the welcome; a document or a
+    /// tab that is not there is refused (`editor.unknown`), by the plan of a dry run too, and
+    /// nothing moves.
+    #[test]
+    fn the_documents_open_come_in_front_and_close_by_their_commands() {
+        let (mut host, mut session) = opened();
+        let shown = |session: &crate::session::Session| {
+            let documents = &session.editor.kept().documents;
+            (documents.count(), documents.shown())
+        };
+        assert_eq!(shown(&session), (1, Some(0)), "the scene, at the opening");
+        assert_eq!(
+            code_of(
+                (&mut host, &mut session),
+                "editor.document.open",
+                r#"{"document": 2}"#
+            ),
+            None
+        );
+        assert_eq!(
+            code_of(
+                (&mut host, &mut session),
+                "editor.document.open",
+                r#"{"document": 4}"#
+            ),
+            None
+        );
+        assert_eq!(shown(&session), (3, Some(4)));
+        assert_eq!(
+            code_of(
+                (&mut host, &mut session),
+                "editor.document.open",
+                r#"{"document": 2}"#
+            ),
+            None
+        );
+        assert_eq!(
+            shown(&session),
+            (3, Some(2)),
+            "its tab chosen, not a second"
+        );
+        assert_eq!(
+            code_of(
+                (&mut host, &mut session),
+                "editor.document.set_chosen",
+                r#"{"tab": 0}"#
+            ),
+            None
+        );
+        assert_eq!(shown(&session), (3, Some(0)));
+        assert_eq!(
+            code_of(
+                (&mut host, &mut session),
+                "editor.document.close",
+                r#"{"tab": 0}"#
+            ),
+            None
+        );
+        assert_eq!(
+            shown(&session),
+            (2, Some(2)),
+            "the one after it in its place"
+        );
+        let missing = crate::sample_data::DOCUMENT_COUNT.to_string();
+        let refused = [
+            (
+                "editor.document.open",
+                format!(r#"{{"document": {missing}}}"#),
+            ),
+            ("editor.document.set_chosen", r#"{"tab": 2}"#.to_owned()),
+            ("editor.document.close", r#"{"tab": 2}"#.to_owned()),
+        ];
+        for (name, json) in &refused {
+            assert_eq!(
+                dry_code_of((&mut host, &mut session), name, json),
+                Some(codes::UNKNOWN),
+                "{name}, planned"
+            );
+            assert_eq!(
+                code_of((&mut host, &mut session), name, json),
+                Some(codes::UNKNOWN),
+                "{name}"
+            );
+            assert_eq!(shown(&session), (2, Some(2)), "{name}: nothing moved");
+        }
+        assert_eq!(
+            code_of(
+                (&mut host, &mut session),
+                "editor.document.close",
+                r#"{"tab": 1}"#
+            ),
+            None
+        );
+        assert_eq!(
+            code_of(
+                (&mut host, &mut session),
+                "editor.document.close",
+                r#"{"tab": 0}"#
+            ),
+            None
+        );
+        assert_eq!(shown(&session), (0, None), "the welcome");
     }
 
     /// The declaration of the command `name`.

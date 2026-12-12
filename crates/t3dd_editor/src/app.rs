@@ -2211,6 +2211,7 @@ impl Running {
         // follow it.
         let moved_outside = std::mem::take(&mut self.moved_outside);
         let applied = self.apply_calls();
+        self.follow_documents();
         // The last size of a handle let go applied: what the layout keeps is shown again.
         if self.sash_to.is_none() && !matches!(self.drag, Some(Drag::Edge(_))) {
             self.sash_echo = None;
@@ -2897,9 +2898,40 @@ impl Running {
         self.woken = true;
     }
 
-    /// What the documents asked: drawn again when what they show changed.
+    /// What the documents asked: drawn again when what they show changed; a document opened, a
+    /// tab chosen or closed, by its command (what the band shows follows at the boundary,
+    /// [`Self::follow_documents`]).
     fn take_documents(&mut self, ask: crate::documents::DocumentAsk) {
-        if ask == crate::documents::DocumentAsk::Changed {
+        use crate::documents::DocumentAsk;
+        let source = Source::Mouse;
+        match ask {
+            DocumentAsk::None => return,
+            DocumentAsk::Changed => {}
+            DocumentAsk::Open(document) => {
+                let document = t3dd_base::noise::saturated_u32(document);
+                self.call(Action::DocumentOpen(document), source);
+            }
+            DocumentAsk::Choose(tab) => {
+                let tab = t3dd_base::noise::saturated_u32(tab);
+                self.call(Action::DocumentChoose(tab), source);
+            }
+            DocumentAsk::Close(tab) => {
+                let tab = t3dd_base::noise::saturated_u32(tab);
+                self.call(Action::DocumentClose(tab), source);
+            }
+        }
+        self.layer_stale = true;
+        self.woken = true;
+    }
+
+    /// The band of the tabs and the welcome show the documents kept, after the commands of the
+    /// boundary: the session told which document is in front, drawn again when they changed.
+    fn follow_documents(&mut self) {
+        if self
+            .inputs
+            .documents
+            .follow(&self.session.editor.kept().documents)
+        {
             self.layer_stale = true;
             self.woken = true;
             self.sync_front();
@@ -4734,12 +4766,10 @@ impl Running {
     /// A row of a menu of the system was clicked: its command plays.
     fn menu_event(&mut self, event: &muda::MenuEvent) {
         self.system_menu.clicked(event);
-        // File › Recent documents: the document of the row opens again.
+        // File › Recent documents: the document of the row opens again, by its command.
         if let Some(document) = sysmenu::recent_of(event) {
-            self.inputs.documents.open_document(document);
-            self.sync_front();
-            self.layer_stale = true;
-            self.woken = true;
+            let document = t3dd_base::noise::saturated_u32(document);
+            self.call(Action::DocumentOpen(document), Source::Menu);
             return;
         }
         let row = sysmenu::line_of(event).map(|line| line.row);
@@ -10815,9 +10845,8 @@ fn play(running: &mut Running, hit: Hit) {
         // The button of the card of the recent document picked opens it again.
         Hit::RecentOpen => {
             if let Some(document) = running.inputs.documents.start.picked {
-                running.inputs.documents.open_document(document);
-                running.sync_front();
-                running.layer_stale = true;
+                let document = t3dd_base::noise::saturated_u32(document);
+                running.call(Action::DocumentOpen(document), Source::Button);
             }
         }
         Hit::Fold(fold) => {

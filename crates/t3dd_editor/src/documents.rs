@@ -29,21 +29,106 @@ pub(crate) enum DocumentAsk {
     None,
     /// What they show changed: drawn again.
     Changed,
+    /// The tab of this rank chosen: by its command (`editor.document.choose`).
+    Choose(usize),
+    /// The tab of this rank closed: by its command (`editor.document.close`).
+    Close(usize),
+    /// The document of this place in [`DOCUMENTS`] opened: by its command
+    /// (`editor.document.open`).
+    Open(usize),
 }
 
-/// The documents open, the one chosen, the band of their tabs, the documents opened last and the
-/// welcome.
+/// The documents the editor keeps (docs/design/editeur.md, amendment 16, point 2): those open, by
+/// their places in [`DOCUMENTS`] in the order of their tabs, the tab chosen, and those of the
+/// project opened last, the most recent first. Written by the commands `editor.document.*` alone;
+/// the band of the tabs shows a copy of them ([`Documents::follow`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DocumentsKept {
+    open: Vec<usize>,
+    chosen: usize,
+    recent: Vec<usize>,
+}
+
+impl DocumentsKept {
+    /// The scene open and chosen, as at the start; the documents of example opened last in their
+    /// order, the scene first. Its room made once: nothing is allocated after.
+    pub(crate) fn new() -> Self {
+        let mut open = Vec::with_capacity(DOCUMENT_COUNT);
+        open.push(SCENE);
+        Self {
+            open,
+            chosen: 0,
+            recent: (0..DOCUMENT_COUNT).collect(),
+        }
+    }
+
+    /// The count of the documents open.
+    pub(crate) fn count(&self) -> usize {
+        self.open.len()
+    }
+
+    /// The document shown, by its place in [`DOCUMENTS`]; none: the welcome.
+    #[cfg(test)]
+    pub(crate) fn shown(&self) -> Option<usize> {
+        self.open.get(self.chosen).copied()
+    }
+
+    /// Opens the document of place `document` in [`DOCUMENTS`], or chooses its tab if it is open:
+    /// it becomes the most recent. Whether it is a document of the project.
+    pub(crate) fn open_document(&mut self, document: usize) -> bool {
+        if document >= DOCUMENT_COUNT {
+            return false;
+        }
+        match self.open.iter().position(|open| *open == document) {
+            Some(tab) => self.chosen = tab,
+            None => {
+                self.open.push(document);
+                self.chosen = self.open.len() - 1;
+            }
+        }
+        match self.recent.iter().position(|one| *one == document) {
+            Some(rank) => self.recent[..=rank].rotate_right(1),
+            None => self.recent.insert(0, document),
+        }
+        true
+    }
+
+    /// Chooses the tab `tab`; whether there is one.
+    pub(crate) fn choose(&mut self, tab: usize) -> bool {
+        let there = tab < self.open.len();
+        if there {
+            self.chosen = tab;
+        }
+        there
+    }
+
+    /// Closes the tab `tab`: the one after it is chosen in its place, else the one before; whether
+    /// there is one.
+    pub(crate) fn close(&mut self, tab: usize) -> bool {
+        if tab >= self.open.len() {
+            return false;
+        }
+        self.open.remove(tab);
+        if self.chosen > tab {
+            self.chosen -= 1;
+        }
+        self.chosen = self.chosen.min(self.open.len().saturating_sub(1));
+        true
+    }
+}
+
+/// What the band of the tabs and the welcome show of the documents the editor keeps (a copy of
+/// [`DocumentsKept`], taken after each boundary by [`Self::follow`]), the band of their tabs and
+/// the welcome.
 #[derive(Debug)]
 pub(crate) struct Documents {
-    /// The documents open, by their places in [`DOCUMENTS`], in the order of their tabs.
+    /// The documents open, by their places in [`DOCUMENTS`], in the order of their tabs; the tab
+    /// chosen; those of the project opened last, the most recent first: as kept.
     open: Vec<usize>,
-    /// The tab chosen.
     chosen: usize,
+    recent: Vec<usize>,
     /// The band of the tabs.
     strip: TabStrip,
-    /// The documents of the project opened last, the most recent first, by their places in
-    /// [`DOCUMENTS`]: those of example, the scene open first.
-    recent: Vec<usize>,
     /// What each document says of itself under its name, by its place in [`DOCUMENTS`] (its kind
     /// in its folder), and the language it is written in: written again only when it changes.
     hints: ([String; DOCUMENT_COUNT], Option<Language>),
@@ -55,15 +140,14 @@ pub(crate) struct Documents {
 }
 
 impl Documents {
-    /// The scene open and chosen, as at the start.
+    /// What shows the documents kept at the start: the scene open and chosen.
     pub(crate) fn new() -> Self {
-        let mut open = Vec::with_capacity(DOCUMENT_COUNT);
-        open.push(SCENE);
+        let kept = DocumentsKept::new();
         Self {
-            open,
-            chosen: 0,
+            open: kept.open,
+            chosen: kept.chosen,
+            recent: kept.recent,
             strip: TabStrip::default(),
-            recent: (0..DOCUMENT_COUNT).collect(),
             hints: (std::array::from_fn(|_| String::new()), None),
             start: LibraryView::scenes(),
             scene_unsaved: false,
@@ -145,38 +229,21 @@ impl Documents {
         self.open.len()
     }
 
-    /// Opens the document of place `document` in [`DOCUMENTS`], or chooses its tab if it is open:
-    /// it becomes the most recent.
-    pub(crate) fn open_document(&mut self, document: usize) {
-        if document >= DOCUMENT_COUNT {
-            return;
+    /// Shows the documents `kept` (after a boundary): copied into the room made at the start,
+    /// nothing allocated; the welcome back on the scenes when the last document closed. Whether
+    /// what is shown changed.
+    pub(crate) fn follow(&mut self, kept: &DocumentsKept) -> bool {
+        if (self.chosen, &self.open, &self.recent) == (kept.chosen, &kept.open, &kept.recent) {
+            return false;
         }
-        match self.open.iter().position(|open| *open == document) {
-            Some(tab) => self.chosen = tab,
-            None => {
-                self.open.push(document);
-                self.chosen = self.open.len() - 1;
-            }
-        }
-        match self.recent.iter().position(|one| *one == document) {
-            Some(rank) => self.recent[..=rank].rotate_right(1),
-            None => self.recent.insert(0, document),
-        }
-    }
-
-    /// Closes the tab `tab`: the one after it is chosen in its place, else the one before.
-    fn close(&mut self, tab: usize) {
-        if tab >= self.open.len() {
-            return;
-        }
-        self.open.remove(tab);
-        if self.chosen > tab {
-            self.chosen -= 1;
-        }
-        self.chosen = self.chosen.min(self.open.len().saturating_sub(1));
-        if self.open.is_empty() {
+        let emptied = !self.open.is_empty() && kept.open.is_empty();
+        self.open.clone_from(&kept.open);
+        self.recent.clone_from(&kept.recent);
+        self.chosen = kept.chosen;
+        if emptied {
             self.start = LibraryView::scenes();
         }
+        true
     }
 
     /// The tabs of the documents open, the first `count` of them. No allocation.
@@ -196,7 +263,8 @@ impl Documents {
         (tabs, self.open.len())
     }
 
-    /// Takes `event` for the band of the tabs at `band`: a tab chosen, a tab closed.
+    /// Takes `event` for the band of the tabs at `band`: a tab chosen, a tab closed, asked of
+    /// their commands; the band drawn again when it changed.
     pub(crate) fn event_band(
         &mut self,
         event: Event<'_>,
@@ -204,20 +272,16 @@ impl Documents {
         band: Rect,
     ) -> DocumentAsk {
         let (tabs, count) = self.tabs();
-        let before = (self.strip, self.chosen);
+        let before = self.strip;
         match self
             .strip
             .event(event, setup, band, (&tabs[..count], self.chosen))
         {
-            TabIntent::Choose(tab) if tab < count => self.chosen = tab,
-            TabIntent::Close(tab) => self.close(tab),
+            TabIntent::Choose(tab) if tab < count && tab != self.chosen => DocumentAsk::Choose(tab),
+            TabIntent::Close(tab) if tab < count => DocumentAsk::Close(tab),
             // The menu of a tab is the system's, which the editor has not yet.
-            _ => {}
-        }
-        if (self.strip, self.chosen) == before && self.open.len() == count {
-            DocumentAsk::None
-        } else {
-            DocumentAsk::Changed
+            _ if self.strip == before => DocumentAsk::None,
+            _ => DocumentAsk::Changed,
         }
     }
 
@@ -251,10 +315,7 @@ impl Documents {
             .strip
             .event_surface(event, look, (&tabs[..count], self.chosen), size)
         {
-            TabIntent::Choose(tab) if tab < count => {
-                self.chosen = tab;
-                DocumentAsk::Changed
-            }
+            TabIntent::Choose(tab) if tab < count => DocumentAsk::Choose(tab),
             _ => DocumentAsk::None,
         }
     }
@@ -280,6 +341,32 @@ impl Documents {
         let (tabs, count) = self.tabs();
         self.strip
             .draw_surface(canvas, setup, (&tabs[..count], self.chosen), size);
+    }
+}
+
+#[cfg(test)]
+impl Documents {
+    /// What the commands `editor.document.*` keep, as this copy shows it.
+    fn as_kept(&self) -> DocumentsKept {
+        DocumentsKept {
+            open: self.open.clone(),
+            chosen: self.chosen,
+            recent: self.recent.clone(),
+        }
+    }
+
+    /// The document of place `document` opened by its command, and shown.
+    pub(crate) fn open_document(&mut self, document: usize) {
+        let mut kept = self.as_kept();
+        kept.open_document(document);
+        self.follow(&kept);
+    }
+
+    /// The tab `tab` closed by its command, and shown.
+    pub(crate) fn close(&mut self, tab: usize) {
+        let mut kept = self.as_kept();
+        kept.close(tab);
+        self.follow(&kept);
     }
 }
 
@@ -709,9 +796,10 @@ mod tests {
         let double = widgets::Event::Down(point, mods.with_double(true));
         assert_eq!(
             crate::panels::library_tiles_event(&mut inputs, tiles_at, (double, &text), found),
-            DocumentAsk::Changed,
-            "opened: the caller tells the session which document is in front"
+            DocumentAsk::Open(1),
+            "asked of its command, which the band shows at the boundary"
         );
+        inputs.documents.open_document(1);
         assert_eq!(inputs.documents.shown(), Some(1));
         assert_eq!(inputs.documents.recent()[..2], [1, 0]);
     }
@@ -906,12 +994,16 @@ mod tests {
         };
         let down = Event::Down(tab.middle(), widgets::Mods::default());
         let press = |documents: &mut Documents| documents.event_band(down, setup, band);
-        assert_eq!(press(&mut documents), DocumentAsk::Changed);
+        // The tab asked of its command, which the band shows at the boundary.
+        assert_eq!(press(&mut documents), DocumentAsk::Choose(0));
+        let mut kept = documents.as_kept();
+        assert!(kept.choose(0));
+        assert!(documents.follow(&kept));
         assert!(documents.scene_shown());
-        // The menu of the overflow chooses the other tab, as `event_surface` does.
-        documents.chosen = 1;
-        assert_eq!(press(&mut documents), DocumentAsk::Changed);
-        assert!(documents.scene_shown());
+        // The menu of the overflow chooses the other tab, as `event_surface` asks it.
+        assert!(kept.choose(1));
+        assert!(documents.follow(&kept));
+        assert_eq!(press(&mut documents), DocumentAsk::Choose(0));
     }
 
     #[test]

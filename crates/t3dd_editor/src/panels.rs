@@ -2239,8 +2239,7 @@ pub(crate) fn library_tiles_event(
         if let TileIntent::Open(rank) = intent
             && let Some(document) = recent.get(rank)
         {
-            inputs.documents.open_document(*document);
-            return DocumentAsk::Changed;
+            return DocumentAsk::Open(*document);
         }
     } else {
         view.tiles.chosen = library_tile(view, found.0, found.1);

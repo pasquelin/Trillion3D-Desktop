@@ -401,6 +401,8 @@ pub(crate) struct Kept {
     /// `command::LogTopic::ALL`); none set shows them all.
     pub(crate) log_levels: u32,
     pub(crate) log_topics: u32,
+    /// The documents open, the one in front, those opened last.
+    pub(crate) documents: crate::documents::DocumentsKept,
 }
 
 /// The panels open at the opening, by [`PanelId::index`]: the palette, the tree, the properties
@@ -451,6 +453,7 @@ impl Editor {
                 parts: crate::panels::PARTS_ON,
                 log_levels: 0,
                 log_topics: 0,
+                documents: crate::documents::DocumentsKept::new(),
             },
             camera: Camera::start(),
             history: History::new(depth),
