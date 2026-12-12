@@ -130,10 +130,15 @@ impl ResumableWord {
 pub(crate) enum ModuleOffWord {
     Refuse,
     Allow,
+    AnswersBlocked,
 }
 
 impl ModuleOffWord {
-    const WORDS: Words<Self> = &[("refuse", Self::Refuse), ("allow", Self::Allow)];
+    const WORDS: Words<Self> = &[
+        ("refuse", Self::Refuse),
+        ("allow", Self::Allow),
+        ("answers_blocked", Self::AnswersBlocked),
+    ];
 }
 
 /// A value of an attribute, and where it is written.
@@ -173,6 +178,7 @@ pub(crate) struct CommandAttrs {
     pub(crate) when_module_off: Option<ModuleOffWord>,
     pub(crate) admin: Option<Span>,
     pub(crate) destructive: Option<Span>,
+    pub(crate) connection_state: Option<Span>,
     pub(crate) idempotent: Option<Span>,
     pub(crate) alloc_free: Option<Span>,
     pub(crate) gesture: Option<LitStr>,
@@ -508,12 +514,18 @@ impl CommandAttrs {
         } else if path.is_ident("requires") {
             set_once(&mut self.requires, words_list(meta)?, meta)
         } else if path.is_ident("when_module_off") {
-            let rule = word_value(meta, ModuleOffWord::WORDS, "`refuse` or `allow`")?;
+            let rule = word_value(
+                meta,
+                ModuleOffWord::WORDS,
+                "`refuse`, `allow` or `answers_blocked`",
+            )?;
             set_once(&mut self.when_module_off, rule.value, meta)
         } else if path.is_ident("admin") {
             set_flag(&mut self.admin, meta)
         } else if path.is_ident("destructive") {
             set_flag(&mut self.destructive, meta)
+        } else if path.is_ident("connection_state") {
+            set_flag(&mut self.connection_state, meta)
         } else if path.is_ident("idempotent") {
             set_flag(&mut self.idempotent, meta)
         } else if path.is_ident("alloc_free") {
@@ -555,7 +567,8 @@ impl CommandAttrs {
             Err(meta.error(
                 "a command takes `name`, `title`, `effect`, `phase`, `scope`, `undo`, `play`, \
                  `rate`, `errors`, `example`, `requires`, `when_module_off`, `admin`, \
-                 `destructive`, `idempotent`, `alloc_free`, `gesture`, `priority`, `resumable`, \
+                 `destructive`, `connection_state`, `idempotent`, `alloc_free`, `gesture`, \
+                 `priority`, `resumable`, \
                  `since`, `deprecated`, `available`, `checked_by`, `applied_at_boundary`, \
                  `prepared_at_boundary`, `switches_module` and `ending`",
             ))

@@ -450,68 +450,139 @@ pub fn draw_alert(
     draw_under(canvas, text, look, (at, width), (words, look.danger));
 }
 
-/// A line of alert with a button at its end that acts on what it says (a combination another
-/// command holds, and the button that takes it all the same): its words from the start of its row
-/// in the color of danger, cut with an ellipsis before the button; the button, as wide as its
-/// words, ends with the row.
+/// What a line that acts says ([`ActionLine`]): its words, the words of its button (no button when
+/// empty), the ink of its words, and whether they wrap on as many lines as they need or are cut
+/// with an ellipsis on one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActionWords<'a> {
+    /// What the line says.
+    pub words: &'a str,
+    /// The words of its button; none when empty.
+    pub action: &'a str,
+    /// The ink of its words: the danger's for an alert, the text's for a note.
+    pub ink: Pixel,
+    /// Whether its words wrap on their lines (a note) or are cut on one (an alert).
+    pub wrap: bool,
+}
+
+/// A line that acts on what it says: its words from the start of its row, the first line of them
+/// in the middle of the height of a control, wrapped or cut with an ellipsis before its button; the
+/// button, as wide as its words and a control high, ends with the row. An alert under a setting (a
+/// combination another command holds, and the button that takes it all the same) and the note of a
+/// line of setting (a sentence of a state, and the button that acts on it) are both one. It holds
+/// the press of its button and takes its events.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AlertLine {
+pub struct ActionLine {
     /// The press of its button.
     button: ButtonState,
 }
 
-impl AlertLine {
-    /// The words and the button of the line at `row`, `action` the words of its button.
-    pub fn parts(text: &Text, look: &Look, row: Rect, action: &str) -> (Rect, Rect) {
-        let width = super::Button::width(text, look, action).min(row.w);
-        let button = Rect::new(row.right() - width, row.y, width, row.h);
-        let words = Rect::new(row.x, row.y, (button.x - look.gap - row.x).max(0), row.h);
-        (words, button)
+impl ActionLine {
+    /// The words and the button of the line at `row` saying `line`: the room of its words (from
+    /// the top of the row, as high as they run), the button at its end (empty at the end of the
+    /// row when it has none). For laying only: it measures the words, wrapped; drawing, events and
+    /// whoever needs only the button take [`Self::button_at`].
+    pub fn parts(text: &Text, look: &Look, row: Rect, line: &ActionWords<'_>) -> (Rect, Rect) {
+        let (button, width) = Self::button_at(text, look, row, line.action);
+        let height = Self::words_height(text, look, width, line);
+        (Rect::new(row.x, row.y, width, height), button)
     }
 
-    /// Takes `event` for the line at `row`: [`Intent::Pressed`] when its button (of `action`) is
-    /// pressed.
+    /// The button of `action` at the end of `row`, as wide as its words (empty at the end of the
+    /// row when there is none), and the width of the words of the line, from the start of `row` to
+    /// a gap before it (never less than nothing): no word of the line measured, only the words of
+    /// the button, as the button draws them.
+    pub fn button_at(text: &Text, look: &Look, row: Rect, action: &str) -> (Rect, i64) {
+        let (button, end) = if action.is_empty() {
+            (Rect::new(row.right(), row.y, 0, 0), row.right())
+        } else {
+            let width = super::Button::width(text, look, action).min(row.w);
+            let button = Rect::new(row.right() - width, row.y, width, look.control);
+            (button, button.x - look.gap)
+        };
+        (button, (end - row.x).max(0))
+    }
+
+    /// The height of the line `width` pixels wide saying `line`: a control, or its words when they
+    /// run lower.
+    pub fn height(text: &Text, look: &Look, width: i64, line: &ActionWords<'_>) -> i64 {
+        let row = Rect::new(0, 0, width, look.control);
+        Self::parts(text, look, row, line).0.h.max(look.control)
+    }
+
+    /// How low the words of `line` run in `width` from the top of the line: their first line in
+    /// the middle of a control, the others under it.
+    fn words_height(text: &Text, look: &Look, width: i64, line: &ActionWords<'_>) -> i64 {
+        let style = look.menu_style;
+        let lines = if line.wrap {
+            lines_height(text, style, line.words, width)
+        } else {
+            text.line_height(style)
+        };
+        text.centred(style, 0, look.control) + lines
+    }
+
+    /// Takes `event` for the line at `row` saying `line`: [`Intent::Pressed`] when its button is
+    /// pressed; nothing when it has none.
     pub fn event(
         &mut self,
         event: Event<'_>,
         (text, look): (&Text, &Look),
         row: Rect,
-        action: &str,
+        line: &ActionWords<'_>,
     ) -> Intent {
-        let (_, button) = Self::parts(text, look, row, action);
+        if line.action.is_empty() {
+            return Intent::None;
+        }
+        let (button, _) = Self::button_at(text, look, row, line.action);
         self.button.event(event, button)
     }
 
-    /// Draws the line at `row`: `words` in the color of danger, the button of `action`.
+    /// Draws the line at `row` saying `line`: its words in their ink, wrapped or cut from the start
+    /// of the row to a gap before the button, and its button if it has one. Nothing is laid but
+    /// what is drawn: the words are wrapped once, as they are written.
     pub fn draw(
         &self,
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         row: Rect,
-        (words, action): (&str, &str),
+        line: &ActionWords<'_>,
     ) {
-        let (room, button) = Self::parts(text, look, row, action);
-        Self::draw_alone(canvas, (text, look), room, words);
-        super::Button::draw(
-            canvas,
-            text,
-            look,
-            button,
-            (action, super::ButtonKind::Neutral),
-            &self.button,
-        );
-    }
-
-    /// Draws the line at `row` when nothing can act on what it says: `words` in the color of
-    /// danger, across it, cut with an ellipsis at its end; no button.
-    pub fn draw_alone(canvas: &mut Canvas, (text, look): (&Text, &Look), row: Rect, words: &str) {
-        let top = text.centred(look.menu_style, row.y, row.h);
-        draw_alert(canvas, text, look, (row.x, top), row.w, words);
+        let (button, width) = Self::button_at(text, look, row, line.action);
+        let style = look.menu_style;
+        let top = text.centred(style, row.y, look.control);
+        if line.wrap {
+            draw_lines(
+                canvas,
+                text,
+                ((row.x, top), width),
+                (style, line.ink, Align::Start),
+                line.words,
+            );
+        } else {
+            draw_under(
+                canvas,
+                text,
+                look,
+                ((row.x, top), width),
+                (line.words, line.ink),
+            );
+        }
+        if !line.action.is_empty() {
+            super::Button::draw(
+                canvas,
+                text,
+                look,
+                button,
+                (line.action, super::ButtonKind::Neutral),
+                &self.button,
+            );
+        }
     }
 }
 
 /// Draws a readout ending at `right` in the middle of `row`: muted, digits of one width, within the
-/// width of a readout.
+/// width of a readout and the room `row` leaves before `right`.
 pub fn draw_readout(
     canvas: &mut Canvas,
     text: &Text,
@@ -521,7 +592,8 @@ pub fn draw_readout(
     value: &str,
 ) {
     let style = Style::Figures;
-    let fitted = text.fit_cut(style, value, look.readout_width, Cut::End);
+    let room = look.readout_width.min(right - row.x).max(0);
+    let fitted = text.fit_cut(style, value, room, Cut::End);
     let top = text.centred(style, row.y, row.h);
     text.draw_fitted(
         canvas,

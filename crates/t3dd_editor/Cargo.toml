@@ -28,6 +28,13 @@ requires = []
 active-by-default = true
 initial-state = { development = "on", shipped = "on" }
 
+# The essay of the calls log of the self-test (docs/design/editeur.md, amendment 16, point 2): what
+# it compares at each image (a copy of what is kept, the calls and the gestures put back since)
+# lives only in a build that turns it on, never in the editor shipped. The rest of the self-test
+# leaves the editor shipped with the lot `editeur-auto-essai-hors-livre` (§14.2).
+[features]
+self-test = []
+
 # The program the editor is launched by: `cargo run -p t3dd_editor`.
 [[bin]]
 name = "t3dd-editor"
@@ -44,7 +51,7 @@ raw-window-handle = { workspace = true }
 # bridge (presentation.md 16.16 (c)).
 t3dd_platform = { path = "../t3dd_platform" }
 
-# The bridge exists only on the Apple systems that have Metal; the preview runs on macOS alone.
+# The bridge exists only on the Apple systems that have Metal; the editor runs on macOS alone.
 [target.'cfg(target_os = "macos")'.dependencies]
 t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }
 # The menus in the bar of menus of the system (Apache-2.0 or MIT; on macOS through `objc2`, which
@@ -95,6 +102,10 @@ t3dd_link = { path = "../t3dd_link" }
 # The settings of the presentation (`present.*`), shown on the page of the rendering.
 t3dd_present = { path = "../t3dd_present" }
 t3dd_mcp = { path = "../t3dd_mcp", default-features = false }
+# The reader of the schema of the settings the host gives (`setting.get_schema`, JSON Schema
+# 2020-12), read once at the opening of the window (docs/design/editeur-reglages.md, amendment 1
+# point 3); already in the tree of the editor through `t3dd_command` and `t3dd_reflect`.
+serde_json = { workspace = true }
 # The controls of the interface, each written once (DEC-265): its fields, lists, menus, tabs, their
 # drawing, their text and icons (docs/design/editeur.md §3.2, lot E1b).
 t3dd_controls = { path = "../t3dd_controls" }

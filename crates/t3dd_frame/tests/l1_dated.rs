@@ -64,6 +64,7 @@ static TRIAL_SET: SettingSetDecl = SettingSetDecl {
     }],
     new_default: |_| Box::new(TrialSettings::default()),
     check: None,
+    outweighs: None,
 };
 
 impl Reflected for TrialSettings {

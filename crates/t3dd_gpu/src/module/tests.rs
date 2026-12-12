@@ -1532,12 +1532,14 @@ fn refusal_of(envelope: &Envelope) -> Option<(t3dd_base::ErrorCode, String, Opti
 #[test]
 fn the_commands_say_why_they_cannot_answer() -> Outcome {
     let scheduler = scheduler()?;
-    // Blocked: the status says it and what the module misses.
+    // Blocked: the status says it and what the module misses. The kind of host gives no `gpu`:
+    // the module gives it once on, and a command it allows while it is not on is never refused
+    // for it.
     let (mut host, registry) = host_with_commands(
         &P_WAITS,
         &Start::on(Vec::new()),
         &scheduler,
-        Capabilities::GPU,
+        Capabilities::NONE,
     )?;
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
@@ -3392,22 +3394,25 @@ mod objects_served {
             Ok(said)
         };
         let every = |answer| vec![answer; DEVICE_COMMANDS.len()];
-        // Off: no state.
+        // Off: no state. The gate says it off, as the host lowered its flag at the launch
+        // (`core.md` amendment 25 point 282), and advises to switch it on.
         let off = Start {
             on: false,
             ..Start::on(Vec::new())
         };
-        let (host, registry) = host_with_commands(&P_OPENS, &off, &scheduler, Capabilities::GPU)?;
+        // The kind of host gives no `gpu`: only the module would, once on.
+        let (host, registry) = host_with_commands(&P_OPENS, &off, &scheduler, Capabilities::NONE)?;
         assert_eq!(
             refused(host, &registry)?,
             every(Some((
                 t3dd_command::codes::MODULE_OFF,
-                Some(READ_THE_JOURNAL)
+                Some("module.enable")
             )))
         );
-        // Blocked: no state either.
+        // Blocked: no state either, and no `gpu` given while the module does not run; the gate
+        // lets its commands reach it, and they say where the verdict of each adapter is.
         let on = Start::on(Vec::new());
-        let (host, registry) = host_with_commands(&P_WAITS, &on, &scheduler, Capabilities::GPU)?;
+        let (host, registry) = host_with_commands(&P_WAITS, &on, &scheduler, Capabilities::NONE)?;
         assert_eq!(
             refused(host, &registry)?,
             every(Some((

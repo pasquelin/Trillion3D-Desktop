@@ -1,58 +1,56 @@
-//! The engine's settings, as the window of settings shows them: the registry of settings
-//! (`t3dd_settings`) with every set the engine's crates declare ([`inscribed`], the one list; a
-//! set left out is said with its reason in `LEFT_OUT`), inscribed as the engine inscribes them
-//! at its start (the registry's own, the scheduler's, the engine's, the world's, the conductor's,
-//! those of the modules of the engine, then the program's as a host passes them), frozen once at
-//! the opening, with the settings of the text of the controls (`controls.text.*`, which the
-//! editor's text follows, `t3dd_controls::text::Text::apply`). A line of the window reads a
-//! setting here by its name, and the commands
-//! `preview.setting.set` and `preview.setting.clear` write it here, in the source of the
-//! session, through one batch of the registry.
+//! The engine's settings, as the editor reads them from the host of the engine it opens
+//! (`engine_host.rs`; docs/design/editeur-reglages.md §3.2, §3.3, §6, amendment 1): the window of
+//! settings is a client of the host's commands, never of the memory of its registry.
+//!
+//! - **The lines of the window** are made at the opening from two readings: the schema
+//!   (`setting.get_schema`, read once, JSON Schema 2020-12, by `serde_json`, amendment 1 point 3)
+//!   gives each setting its kind, its bounds, its choices and its sentence; the pages of
+//!   `setting.list` give the values and their sources, as they come. A value moves by the
+//!   answer of a write of the window, or by `setting.changed` for every other writer (an agent, a
+//!   terminal, a file read again): a line is updated in place, a scalar with no allocation.
+//! - **A write** of the window is kept at the level its target places it at
+//!   (`settings_target.rs`, §3.4, lot L2): the session at once (`setting.set`), then one
+//!   `setting.save` to its file at the end of the gesture; its return takes the value back from the
+//!   level that gives it. Never a command of the editor's own. One value in flight per line: the
+//!   last value waits for the answer and replaces the one that waited (§3.3). An event of the
+//!   window's own call is left to its answer, which holds the state.
+//! - **The sets of the editor and of the controls** (`editor.*`, `controls.*`) the editor reads
+//!   while it runs are passed to the host and followed by the facade (`ServedBy::follow`): their
+//!   copies come by a box of the latest values ([`FollowBox`]), lock-free, read at a wake
+//!   (amendment 1 point 4).
+//! - **Without a host** (its start refused or past `editor.engine_host.start_wait_ms`), the editor
+//!   runs on the declared defaults of its sets; the window says why and has no line of the engine
+//!   (D11, amendment 1 point 5).
 
-use t3dd_base::{HostKind, HostProfile, ModuleName};
+use std::any::Any;
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use arc_swap::ArcSwapOption;
+use t3dd_command::{CallTicket, Envelope, InvocationId, Plan, Status};
 use t3dd_controls::settings::{LookValues, TextValues};
-use t3dd_engine::settings::foundation;
-use t3dd_module::ModuleDefinition;
-use t3dd_reflect::{NumericRange, VariantDesc};
-use t3dd_settings::commands::SETTING_MODULE;
-use t3dd_settings::{
-    Address, ClearRequest, ClearWhat, DeclaredKey, EntryValue, FieldIndex, Lookup, Position,
-    ReplyOutcome, ScalarKind, SettingKey, SettingKind, SettingSetDecl, SettingSetValue,
-    SettingTarget, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry,
-    Source, VersionOut, WriteRequest,
+use t3dd_reflect::{Reflect, Reflected, TypeDesc, value_as};
+// The start of the line of the plan of a dry run that says a stronger position masks the value
+// written: the registry's own, never written again here (demand K of editeur-reglages.md).
+use t3dd_settings::commands::forms::{
+    FileWritten, GetResult, ListResult, ProvenanceResult, SchemaResult, SettingState, Written,
+};
+use t3dd_settings::commands::{MASKED_PLAN, SettingChangedEvent, invocation_word};
+use t3dd_settings::{SettingKey, SettingSetDecl, SettingSetValue, SettingValue};
+
+use crate::engine_host::{Copier, EngineHostLink};
+use crate::settings::WindowTarget;
+use crate::settings_target::{
+    Admits, Level, LineGesture, Placed, SAVE_TARGET, Step, TARGETS, newer, target_words,
 };
 
-/// The modules the sets are inscribed for, as the engine inscribes them; the editor's own.
-const ENGINE_MODULE: ModuleName = ModuleName("engine");
-const ECS_MODULE: ModuleName = ModuleName("ecs");
-const FRAME_MODULE: ModuleName = ModuleName("frame");
-const CONTROLS_MODULE: ModuleName = ModuleName("controls");
-
-/// The profile the editor opens its registry for, as a host of development: the defaults it
-/// shows, and the levels of the channels of the journal.
-const PROFILE: HostProfile = HostProfile::Development;
-
-/// The module `gpu`, for its declarations alone: no realization, the editor opens no device
-/// through it.
-static GPU_MODULE: t3dd_gpu::GpuModule = t3dd_gpu::GpuModule::new(&[], None);
-
-/// Fixed (structure): the modules of the engine whose declarations the editor inscribes, in the
-/// order the editor inscribes them, each by the name its crate exports (`MODULE_NAME`, the name
-/// its manifest gives, which the test `the_name_of_each_module_is_the_one_its_manifest_gives`
-/// holds to).
-static MODULES: [(ModuleName, &dyn ModuleDefinition); 5] = [
-    (t3dd_gpu::MODULE_NAME, &GPU_MODULE),
-    (t3dd_input::MODULE_NAME, &t3dd_input::MODULE),
-    (t3dd_platform::MODULE_NAME, &t3dd_platform::MODULE),
-    (t3dd_link::MODULE_NAME, &t3dd_link::MODULE),
-    (t3dd_present::MODULE_NAME, &t3dd_present::MODULE),
-];
-
-/// The sets of settings the crates of the engine declare that the editor does not inscribe, each
-/// by its stable name, with its reason: every other set is in [`inscribed`], which the guard
-/// `every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out` holds to, the one reader.
+/// The sets of settings the crates of the engine declare that the host of the editor does not
+/// carry, each by its stable name, with its reason: every other set is carried (`linked_sets`),
+/// which the guard `every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out` holds to.
 #[cfg(test)]
-pub(crate) const LEFT_OUT: [(&str, &str); 6] = [
+pub(crate) const LEFT_OUT: [(&str, &str); 7] = [
+    ("cx.settings", TEST_SET_LEFT_OUT),
     ("project.build_mark_settings", PROJECT_LEFT_OUT),
     ("project.presence_settings", PROJECT_LEFT_OUT),
     ("project.create_settings", PROJECT_LEFT_OUT),
@@ -68,143 +66,64 @@ pub(crate) const LEFT_OUT: [(&str, &str); 6] = [
 const PROJECT_LEFT_OUT: &str = "declared by the tool t3dd_project, which no host links: they wait \
                                 for a crate a host links (docs/design/editeur.md §3.14)";
 
-/// The settings with keys whose keys the editor names none of, each by its declared name, with
-/// its reason: they have no line in the window. Every other setting of a set inscribed has one
-/// line per key, which the test
-/// `every_setting_of_every_set_inscribed_is_in_the_registry_or_said_without_keys` holds to.
+/// Why a set of the tests is left out: an aid of the tests of `t3dd_settings`, behind its option
+/// `test-support`, which no host carries.
 #[cfg(test)]
-const WITHOUT_KEYS: [(&str, &str); 2] = [
-    (
-        "module.*.initial_state",
-        "one key per module the project takes, its default from the manifest of the module: the \
-         editor reads no manifest of modules yet (its pages of the modules, docs/design/\
-         editeur-reglages.md §3.6, lot L4)",
-    ),
-    (
-        "frame.family.*.budget_permille",
-        "one key per family of systems a module declares: none of the modules the editor \
-         inscribes declares one yet; the first that does gives this setting its line",
-    ),
+const TEST_SET_LEFT_OUT: &str = "a set of the tests of t3dd_settings, behind test-support";
+
+/// Every set the editor links and its host carries, as its facade inscribes them: the registry's
+/// own, the scheduler's, the engine's, the world's, the conductor's (`start`), those of the modules
+/// the editor declares and of their host (`start_declaring`), then the sets the editor passes. What
+/// the names of the choices of the window are read from ([`static_choices`]) and what the guard of
+/// the sets reads; the values and the lines themselves are the host's schema.
+pub(crate) fn linked_sets() -> Result<Vec<&'static SettingSetDecl>, String> {
+    let mut sets: Vec<&'static SettingSetDecl> = [t3dd_settings::RegistrySettings::DECL]
+        .into_iter()
+        .chain(t3dd_settings::SETTING_SETS.iter().copied())
+        .chain(t3dd_tasks::TASK_SETS.iter().copied())
+        .chain(t3dd_engine::settings::memory::MEMORY_SETS.iter().copied())
+        .chain(
+            t3dd_engine::settings::foundation::FOUNDATION_SETS
+                .iter()
+                .copied(),
+        )
+        .chain(t3dd_engine::settings::build::BUILD_SETS.iter().copied())
+        .chain(t3dd_engine::settings::command::COMMAND_SETS.iter().copied())
+        .chain(t3dd_ecs::settings::inscribed_sets())
+        .chain(t3dd_frame::SETTING_SETS.iter().copied())
+        .chain([t3dd_module::ModuleStateSettings::DECL])
+        .collect();
+    for module in crate::engine_host::MODULES {
+        let declared = module.module.declare().map_err(|error| error.to_string())?;
+        sets.extend(declared.setting_sets().iter().copied());
+    }
+    sets.extend(crate::engine_host::passed_sets().iter().copied());
+    Ok(sets)
+}
+
+/// Fixed (structure): the modules whose settings the host of the editor puts in force: the registry's own, the
+/// scheduler's, the engine's (its foundation, its memory, its commands), the editor's and the
+/// controls', and the editor's full screen (`system_ui.full_screen.*`, a set the editor passes and
+/// follows, which the host files under the first word of its domain). The settings of every other module are carried for their declarations alone (the
+/// world, the conductor, the scene, the modules declared and never run): a value written changes
+/// nothing yet, and their lines say so (the decision of the conductor of 2026-12-06, lot E2).
+const APPLIED_MODULES: &[&str] = &[
+    "setting",
+    "task",
+    "engine",
+    "editor",
+    "controls",
+    "system_ui",
 ];
 
-/// What the editor inscribes in its registry: the sets of keys of the settings per key, declared
-/// first, and every set with the module it is inscribed for.
-pub(crate) struct Inscribed {
-    keys: Vec<(&'static str, Vec<DeclaredKey>)>,
-    pub(crate) sets: Vec<(ModuleName, &'static SettingSetDecl)>,
-    /// The sets whose values the editor reads: the registry's own (which applies them itself),
-    /// the editor's and the controls'. Every other set is inscribed for its declarations alone:
-    /// nothing in the editor reads its values (it runs no scheduler of the engine, no world of
-    /// the engine's, no conductor, no history of the engine, no device of the GPU, no reading of
-    /// the devices of input, no link, no server of MCP), so the window shows its lines greyed,
-    /// said (the decision of the conductor of 2026-12-06 for the lot E2).
-    read: Vec<&'static SettingSetDecl>,
-}
+/// The source of a value at its default, as the host writes it in a list or a state.
+const DEFAULT_SOURCE: &str = "default";
 
-/// The one list of what the editor inscribes, as the engine inscribes it at its start: the
-/// sets of the crate of the registry (the registry's own settings, `setting.*`, the builder of
-/// the registry declares itself, never here) and the scheduler's, the engine's, the world's, the
-/// conductor's, as their crates declare them; the sets of the modules of the engine (`gpu`,
-/// `input`, `window`, `link`, the host of the modules), as their declarations give them; those
-/// of the program (the scene's — its documents', its loading's and its play's —, the server of
-/// MCP's; not the project's, `LEFT_OUT`), each for the module its domain names; the editor's
-/// own, and the text of the controls. Each list is read from its crate, never copied. At the
-/// opening: it allocates.
-pub(crate) fn inscribed() -> Result<Inscribed, String> {
-    let each = |sets: &'static [&'static SettingSetDecl], module: ModuleName| {
-        sets.iter().map(move |set| (module, *set))
-    };
-    // The keys of `journal.level.*` and of `frame.family.*.budget_permille`, from the
-    // declarations of the modules, as the engine freezes them at its start (`journal_channels`,
-    // `journal_level_keys`, `ModuleDeclarations::family_budget_keys`): the editor freezes no
-    // journal of its own.
-    let mut module_channels = Vec::new();
-    let mut families = Vec::new();
-    let mut keys = Vec::new();
-    let mut sets: Vec<(ModuleName, &'static SettingSetDecl)> = each(t3dd_settings::SETTING_SETS, SETTING_MODULE)
-            // The editor's own first: on the page General, its section comes first, open.
-            .chain(
-                crate::settings::SETTING_SETS
-                    .iter()
-                    .map(|(set, _)| (module_of(set), *set)),
-            )
-            .chain(each(t3dd_tasks::TASK_SETS, t3dd_tasks::TASK_MODULE))
-            .chain(each(
-                t3dd_engine::settings::memory::MEMORY_SETS,
-                ENGINE_MODULE,
-            ))
-            .chain(each(
-                foundation::FOUNDATION_SETS,
-                ENGINE_MODULE,
-            ))
-            .chain(each(
-                t3dd_engine::settings::build::BUILD_SETS,
-                ENGINE_MODULE,
-            ))
-            .chain(each(
-                t3dd_engine::settings::command::COMMAND_SETS,
-                ENGINE_MODULE,
-            ))
-            .chain(t3dd_ecs::settings::inscribed_sets().map(|set| (ECS_MODULE, set)))
-            .chain(each(t3dd_frame::SETTING_SETS, FRAME_MODULE))
-            .collect();
-    for (name, module) in MODULES {
-        let declared = module.declare().map_err(|error| error.to_string())?;
-        declared.journal_channels_of(name, &mut module_channels);
-        declared.family_budget_keys(&mut families);
-        keys.extend(
-            declared
-                .keyed_sets()
-                .iter()
-                .map(|set| (set.name, set.keys.clone())),
-        );
-        sets.extend(
-            declared
-                .setting_sets()
-                .iter()
-                .map(|set| (module_of(set), *set)),
-        );
-    }
-    keys.push((
-        foundation::JOURNAL_CHANNELS,
-        foundation::journal_level_keys(
-            PROFILE,
-            &foundation::journal_channels(PROFILE, &module_channels),
-        ),
-    ));
-    keys.push((t3dd_frame::FAMILY_KEYS, families));
-    // The host of the modules: one value per module the project takes (`modules`), none named
-    // here (`WITHOUT_KEYS`).
-    let host = t3dd_module::ModuleStateSettings::DECL;
-    keys.extend(
-        host.settings
-            .iter()
-            .filter_map(|setting| setting.keys)
-            .map(|name| (name, Vec::new())),
-    );
-    let program = t3dd_scene::settings::SceneDocumentSettings::SETS
-        .iter()
-        .chain(t3dd_scene::settings::SceneLoadSettingSets::SETS)
-        .copied()
-        .chain([host, t3dd_mcp::McpSettings::DECL]);
-    sets.extend(program.map(|set| (module_of(set), set)));
-    sets.extend(each(t3dd_controls::settings::SETTING_SETS, CONTROLS_MODULE));
-    let read = t3dd_settings::SETTING_SETS
-        .iter()
-        .copied()
-        .chain(crate::settings::SETTING_SETS.iter().map(|(set, _)| *set))
-        .chain(t3dd_controls::settings::SETTING_SETS.iter().copied())
-        .collect();
-    Ok(Inscribed { keys, sets, read })
-}
+/// The budget of the stop of the host for the files of the person: what the editor waits for at
+/// its close, with its margin.
+const STOP_BUDGET: &str = "engine.stop.user_files_budget_ms";
 
-/// The module a set is inscribed for when its crate names none: the first segment of its
-/// domain, as the engine inscribes the sets a host passes.
-fn module_of(set: &SettingSetDecl) -> ModuleName {
-    ModuleName(set.domain.split('.').next().unwrap_or(set.domain))
-}
-
-/// Why a setting refused a value: what the command that wrote it answers.
+/// Why a setting refused a value: what the command that writes it answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
     /// No setting has this name.
@@ -216,75 +135,671 @@ pub(crate) enum Refusal {
     /// The name is a line of the window that shows this setting: the setting is written by its
     /// own name, never by two.
     Shown(&'static str),
+    /// No host of the engine: nothing is written.
+    NoHost,
 }
 
-/// The engine's settings and what a write answered last.
-pub(crate) struct EngineSettings {
-    registry: SettingsRegistry,
-    /// For each setting, by its key, the source the window writes it in: the session where the
-    /// setting takes it, else the file of the user; none for a setting only the files of the
-    /// project set, or only the build: the window shows it and does not set it.
-    sources: Vec<Option<Source>>,
-    /// For each setting, by its key, whether the editor reads its value: false for those of a
-    /// set inscribed for its declarations alone ([`Inscribed`]).
-    applied: Vec<bool>,
-    batch: SettingsBatch,
-    out: VersionOut,
-    /// The number of the next write, for its answer.
-    invocation: u64,
-    /// The sets the editor reads, each as it stands, read again after each write of one of its
-    /// settings: a key pressed, a line of the wheel or a command reads them without a search of
-    /// the registry.
-    followed: FollowedSets,
+/// What a line of the engine holds, read from its schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LineKind {
+    /// A switch.
+    Bool,
+    /// One of its choices, by rank.
+    Choice,
+    /// A whole number, signed or not.
+    Whole {
+        /// Whether it may be below zero.
+        signed: bool,
+    },
+    /// A decimal number.
+    Decimal,
+    /// A text.
+    Text,
+    /// Read, not set by the window: a list, a rate, a value that may be absent.
+    Other,
 }
+
+/// What gives the value of a line, as its position says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Given {
+    /// Its default, in the code.
+    Default,
+    /// A level the window writes at.
+    Level(Level),
+    /// The file of the platform of this name.
+    Platform(Box<str>),
+    /// Another position: a scene, a profile chosen, a value imposed.
+    Other,
+}
+
+impl Given {
+    /// What `position` names; allocates only for a platform.
+    pub(crate) fn of(position: &str) -> Self {
+        match crate::settings_target::first_word(position) {
+            DEFAULT_SOURCE => Self::Default,
+            "platform" => Self::Platform(Box::from(
+                position
+                    .split(',')
+                    .next()
+                    .unwrap_or_default()
+                    .trim_start_matches("platform")
+                    .trim(),
+            )),
+            _ => Level::of_position(position).map_or(Self::Other, Self::Level),
+        }
+    }
+}
+
+/// What a line says under its sentence after a write of the window: a value a stronger level
+/// masks, a write refused, a file changed on the disk (REG-14: never without effect in silence).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LineNote {
+    /// The value written at `written` does not apply here: the position `by` gives `value`.
+    Masked {
+        /// The level the value is written at.
+        written: Level,
+        /// The value written, in words: what « Write for this project » writes there.
+        words: Box<str>,
+        /// Whether the value was kept (applied); a value foreseen and never kept is forgotten
+        /// with what waited for Apply.
+        kept: bool,
+        /// The position that wins over it, as the host says it.
+        by: Box<str>,
+        /// Its value.
+        value: Box<str>,
+    },
+    /// The write was refused: why, as the host says it.
+    Refused(Box<str>),
+    /// The file had changed on the disk since the host read it: the value is written over it, its
+    /// changes kept.
+    ChangedOnDisk,
+    /// Another writer changed the value of the session before the window kept it: the window's
+    /// value is written straight at this level, the other's left in the session.
+    SessionChanged(Level),
+}
+
+/// A line of the engine, made at the opening from the schema.
+#[derive(Debug)]
+struct Line {
+    name: Box<str>,
+    kind: LineKind,
+    range: Option<(f64, f64)>,
+    /// The bounds of a whole number, read whole from the schema: what a value written is checked
+    /// against, exactly.
+    whole_range: Option<(i128, i128)>,
+    choices: Box<[&'static str]>,
+    help: Arc<str>,
+    category: Option<&'static str>,
+    /// The levels the window writes it at (`x-t3dd-sources`).
+    admits: Admits,
+    /// Whether the build fixes it: the window writes it at no level.
+    build: bool,
+    /// Whether the editor's host puts it in force ([`APPLIED_MODULES`]).
+    applied: bool,
+    value: Option<SettingValue>,
+    /// Whether a source other than its default gives its value.
+    changed: bool,
+    /// What gives its value.
+    given: Given,
+    /// The version of the value it holds: an older event or answer is left
+    /// ([`crate::settings_target::newer`]); and the call that gave it (`invocation_word`), whose
+    /// own events of that version say what the line holds.
+    version: u64,
+    answered_by: u64,
+    /// The version of the window's last write of the trial (its answer's, else the one the line held
+    /// when it was sent, kept in `sent_at`): a change of the line newer than it, before the value is
+    /// kept, is another writer's.
+    trial_version: Option<u64>,
+    sent_at: u64,
+    /// Another call changed the line in the pass of the window's write of the trial (one number
+    /// a pass): another writer's, said at the keeping.
+    other_wrote: bool,
+    /// The generation of its dry runs, moved by a new gesture and by what forgets the value that
+    /// waited: the answer of a dry run of a generation gone is left.
+    foresee_generation: u32,
+    /// The value the window gave the session to keep at the end of its gesture: what the session
+    /// must still hold when the window keeps it.
+    kept: Option<SettingValue>,
+    /// The words of the value a dry run is in flight for, and the dry run asked meanwhile: one in
+    /// flight a line, the last asked next.
+    foreseen: Option<Box<str>>,
+    foresee_next: Option<(Box<str>, Level)>,
+    /// Its gesture: the call in flight, the value waiting, the keeping at its end.
+    gesture: LineGesture,
+    /// What it says after a write of the window.
+    note: Option<LineNote>,
+    /// What would give its value if the level that gives it went, and that value, once read
+    /// (`setting.source.list`): what its button that takes a value back says.
+    would_return: Option<(Box<str>, Box<str>)>,
+}
+
+impl Line {
+    /// What the line `old`, of the schema before, holds and does carried over to this line of
+    /// the same setting in a new schema: its value, its version, its gesture, its note, what
+    /// waited; the declaration is the new one's.
+    fn carry_from(&mut self, old: Line) {
+        self.value = old.value;
+        self.changed = old.changed;
+        self.given = old.given;
+        self.version = old.version;
+        self.answered_by = old.answered_by;
+        self.trial_version = old.trial_version;
+        self.sent_at = old.sent_at;
+        self.other_wrote = old.other_wrote;
+        self.kept = old.kept;
+        self.foreseen = old.foreseen;
+        self.foresee_next = old.foresee_next;
+        self.foresee_generation = old.foresee_generation;
+        self.gesture = old.gesture;
+        self.note = old.note;
+        self.would_return = old.would_return;
+    }
+
+    /// What its dry runs were for is gone: the one asked next goes, and a dry run in flight
+    /// answers for a generation gone.
+    fn forget_foresee(&mut self) {
+        self.foresee_next = None;
+        self.foresee_generation = self.foresee_generation.wrapping_add(1);
+    }
+}
+
+/// What a call of the window in flight is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// A page of `setting.list`.
+    Page,
+    /// A write or a return of the line, and whether it is a write of the trial.
+    Write(SettingKey, bool),
+    /// The session read again before the values of the lines to keep at a level go to its file.
+    Recheck(Level),
+    /// The `setting.save` of the lines kept at a level.
+    Saved(Level),
+    /// The dry run of a write at a level of a file, of a generation of the dry runs of the line:
+    /// whether a stronger level masks it.
+    Foresee(SettingKey, Level, u32),
+    /// The provenance of a line: what masks the value foreseen at a level (in a generation), or
+    /// what would come back.
+    Origin(SettingKey, Option<(Level, u32)>),
+    /// A call for a line a new schema no longer has: its answer is left.
+    Dropped,
+    /// `setting.get` of the lines named, after events that carried no value.
+    Read,
+    /// A write of the line out of its gesture (the file of a platform): its answer read, the
+    /// gesture left as it is.
+    Settled(SettingKey),
+    /// A reading a test waits on, its answer dropped ([`EngineSettings::fence`]).
+    #[cfg(test)]
+    Fence,
+}
+
+/// The latest copy of each set the editor follows, posted by the followers of the facade on the
+/// thread of the host and read by the editor at a wake: lock-free, the latest only (a copy
+/// replaced before it is read was never needed), several readers alike.
+pub(crate) struct FollowBox {
+    slots: Box<[ArcSwapOption<Box<dyn Any + Send + Sync>>]>,
+    generation: AtomicU64,
+}
+
+impl FollowBox {
+    /// A box for every set of `FOLLOWED`, empty: the followers post the resolved values.
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            slots: FOLLOWED.iter().map(|_| ArcSwapOption::empty()).collect(),
+            generation: AtomicU64::new(0),
+        })
+    }
+
+    /// The slot of the set `set`, none for a set not followed.
+    fn slot(
+        &self,
+        set: &'static SettingSetDecl,
+    ) -> Option<&ArcSwapOption<Box<dyn Any + Send + Sync>>> {
+        FOLLOWED
+            .iter()
+            .position(|(held, ..)| core::ptr::eq(*held, set))
+            .and_then(|rank| self.slots.get(rank))
+    }
+
+    /// Posts `values`, the copy of the set `set`.
+    pub(crate) fn post(&self, set: &'static SettingSetDecl, values: Box<dyn Any + Send + Sync>) {
+        if let Some(slot) = self.slot(set) {
+            slot.store(Some(Arc::new(values)));
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Posts `values`, the copy of the set `set` the start resolved, only while no copy is posted:
+    /// a newer copy a follower posted meanwhile is kept (one compare-and-swap on an empty slot).
+    pub(crate) fn post_first(
+        &self,
+        set: &'static SettingSetDecl,
+        values: Box<dyn Any + Send + Sync>,
+    ) {
+        let Some(slot) = self.slot(set) else {
+            return;
+        };
+        let first = Arc::new(values);
+        let mut posted = false;
+        slot.rcu(|now| {
+            posted = now.is_none();
+            match now {
+                Some(newer) => Some(Arc::clone(newer)),
+                None => Some(Arc::clone(&first)),
+            }
+        });
+        if posted {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// How many copies were posted.
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+}
+
+/// How long the follower of a set waits before it copies, in milliseconds: a host that answers
+/// slowly, for the tests that prove the window never waits for it (0: none).
+#[cfg(test)]
+pub(crate) static FOLLOW_DELAY_MS: AtomicU64 = AtomicU64::new(0);
+
+/// The copy of the values of a set of type `T`, as the follower of the facade gives them.
+fn copy<T: Reflect + Clone + Send + Sync + 'static>(
+    values: &dyn Reflect,
+) -> Option<Box<dyn Any + Send + Sync>> {
+    #[cfg(test)]
+    {
+        let delay = FOLLOW_DELAY_MS.load(Ordering::Relaxed);
+        if delay > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+        }
+    }
+    value_as::<T>(values)
+        .cloned()
+        .map(|values| Box::new(values) as Box<dyn Any + Send + Sync>)
+}
+
+/// The entry of a followed set: its declaration, its type (for the categories of its fields), its
+/// copier.
+macro_rules! followed {
+    ($ty:ty) => {
+        (
+            <$ty>::DECL,
+            <$ty as Reflected>::TYPE_DESC,
+            copy::<$ty> as Copier,
+        )
+    };
+}
+
+/// Fixed (structure): the count of the sets the editor follows, the editor's own and the controls'.
+const FOLLOWED_SETS: usize = 26;
+
+/// Fixed (structure): every set the editor follows, the editor's own and the controls', in the order
+/// of [`FollowedSets`]: what it passes to the host and what the host follows for it.
+pub(crate) static FOLLOWED: [(&SettingSetDecl, &TypeDesc, Copier); FOLLOWED_SETS] = {
+    use crate::settings as own;
+    [
+        followed!(own::EditorSettings),
+        followed!(own::HistorySettings),
+        followed!(own::ReadoutSettings),
+        followed!(own::TooltipSettings),
+        followed!(own::ClickSettings),
+        followed!(own::WheelSettings),
+        followed!(own::WindowSettings),
+        followed!(own::WindowSizeSettings),
+        followed!(own::ProjectSettings),
+        followed!(own::FontSettings),
+        followed!(own::PresentSettings),
+        followed!(own::ViewSettings),
+        followed!(own::MeasureSettings),
+        followed!(own::NavigationSettings),
+        followed!(own::CameraSettings),
+        followed!(own::FullScreenSettings),
+        followed!(own::SystemButtonsSettings),
+        followed!(own::ChartValues),
+        followed!(own::ChartLightValues),
+        followed!(own::ChartCompactValues),
+        followed!(own::LookSettings),
+        followed!(LookValues),
+        followed!(t3dd_controls::variants::LightValues),
+        followed!(t3dd_controls::variants::CompactValues),
+        followed!(TextValues),
+        followed!(own::EngineHostSettings),
+    ]
+};
+
+/// The engine's settings as the editor reads them: the sets it follows, the lines of the window,
+/// the link to the host, and what moved.
+pub(crate) struct EngineSettings {
+    followed: FollowedSets,
+    follows: Arc<FollowBox>,
+    /// The generation of the box last read.
+    seen: u64,
+    lines: Vec<Line>,
+    /// The ranks of the lines, sorted by their names.
+    by_name: Vec<u32>,
+    /// The calls of the window not sent yet, each a dry run or not: sent at the next look of the
+    /// link ([`Self::serve`]), in the same turn of the loop.
+    outbox: VecDeque<(&'static str, String, Asked, bool)>,
+    /// The calls of the window in flight, by their invocation.
+    asked: Vec<(InvocationId, Asked)>,
+    /// Why there is no host, when there is none: none when a host serves the editor (its link is
+    /// the window's, `EngineHostLink`, kept beside these settings by the loop of the editor, never
+    /// in the session, which threads read).
+    absent: Option<String>,
+    /// How many times a value of a line moved: what reads the lines reads them again only then.
+    version: u64,
+    /// The lines whose events carried no value, read again by one `setting.get` once the events
+    /// are read: one call for a burst, each line once.
+    reread: Vec<SettingKey>,
+    /// Why the lines of the engine could not be made from the schema, when they could not.
+    unreadable: Option<String>,
+    /// The writes the host refused since they were last taken, each with its setting and why:
+    /// said in the log of the window ([`Self::take_refused`]).
+    refused: Vec<(Box<str>, Box<str>)>,
+    /// How many times the schema came ([`Self::schema_version`]).
+    schema_version: u64,
+    /// Whether a line admits Global (`all_projects`): the host has its source, and the window
+    /// offers it.
+    all_projects: bool,
+    /// The target the window chose, as soon as it chose it: what it writes by, before the host
+    /// answers, until a newer value of the host's comes; and whether the window chose one, which
+    /// its close takes back from the session.
+    chosen: Option<WindowTarget>,
+    chose_here: bool,
+    /// The lines whose values go to the file of a level, in one save a level at a time.
+    saving: Vec<(Level, Vec<SettingKey>)>,
+    /// The lines whose gesture is to be kept at a level: what [`Self::keep_ready`] walks, never
+    /// every line (DEC-080).
+    keeping: Vec<SettingKey>,
+    /// The line of `editor.settings.save_target`.
+    target_key: Option<SettingKey>,
+}
+
+/// The lines of the window made from the schema of the host, sorted by their names: made on the
+/// thread of the host, off the way to the first image.
+pub(crate) struct Schema {
+    lines: Vec<Line>,
+    by_name: Vec<u32>,
+}
+
+/// The lines of the schema `text` (`setting.get_schema`, JSON Schema 2020-12, its full form), in the
+/// order of the registry of the host: the rank of a line is the key of its setting there.
+pub(crate) fn schema_of(text: &str) -> Result<Schema, String> {
+    let document: serde_json::Value = serde_json::from_str(text)
+        .map_err(|error| format!("the schema of the settings: {error}"))?;
+    let defs = document
+        .get("$defs")
+        .and_then(serde_json::Value::as_object)
+        .ok_or("the schema of the settings defines no setting")?;
+    let choices = choice_table()?;
+    let lines: Vec<Line> = defs
+        .iter()
+        .map(|(name, entry)| line_of(name, entry, choices))
+        .collect();
+    let mut by_name: Vec<u32> = (0..lines.len())
+        .filter_map(|rank| u32::try_from(rank).ok())
+        .collect();
+    by_name.sort_by(|a, b| {
+        let name = |rank: &u32| lines.get(*rank as usize).map_or("", |line| &*line.name);
+        name(a).cmp(name(b))
+    });
+    Ok(Schema { lines, by_name })
+}
+
+/// Reads the schema of the host `commands` serves by a source of calls of its own, on the thread
+/// of the host, and makes its lines.
+pub(crate) fn read_schema(
+    commands: &t3dd_command::Registry,
+    source: &mut t3dd_command::CallSource,
+) -> Result<Schema, String> {
+    let envelope = commands
+        .call(
+            source,
+            t3dd_command::CallRequest::json(SCHEMA_CALL.0, SCHEMA_CALL.1),
+        )
+        .ready()
+        .ok_or("the schema of the settings did not come at once")?;
+    let schema = envelope.result_as::<SchemaResult>().ok_or_else(|| {
+        let why = envelope.error.as_ref().map(ToString::to_string);
+        format!(
+            "the schema of the settings has no text: {}",
+            why.as_deref().unwrap_or("no error said")
+        )
+    })?;
+    schema_of(&schema.schema)
+}
+
+/// The call that reads the schema, and its arguments: every sentence of every setting.
+const SCHEMA_CALL: (&str, &str) = ("setting.get_schema", r#"{"format":"full"}"#);
 
 impl std::fmt::Debug for EngineSettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EngineSettings")
-            .field("settings", &self.registry.len())
+            .field("lines", &self.lines.len())
+            .field("absent", &self.absent)
             .finish_non_exhaustive()
     }
 }
 
 impl EngineSettings {
-    /// The registry with every set of the engine, frozen. At the opening: it allocates.
-    pub(crate) fn open() -> Result<Self, String> {
-        let failed = |what: &str, error: &dyn std::fmt::Display| format!("{what}: {error}");
-        let mut builder = SettingsBuilder::new(&[], HostKind::Editor, PROFILE);
-        let inscribed = inscribed()?;
-        let read = inscribed.read;
-        for (name, keys) in &inscribed.keys {
-            builder.declare_keys(name, keys);
+    /// The settings of an editor with no host, the values the command line gives (`given`) written
+    /// in the sets it follows: what it runs on (D11).
+    pub(crate) fn without_host_given(absent: String, given: &[(&str, String)]) -> Self {
+        let mut settings = Self::without_host(absent);
+        for (name, words) in given {
+            settings.followed.give(name, words);
         }
-        for (module, set) in inscribed.sets {
-            builder
-                .add_set(module, set)
-                .map_err(|error| failed(set.type_name, &error))?;
+        settings
+    }
+
+    /// The settings of an editor with no host: its sets at their declared defaults, no line of the
+    /// engine, and why (`absent`), which the window says.
+    pub(crate) fn without_host(absent: String) -> Self {
+        Self {
+            followed: FollowedSets::default(),
+            follows: FollowBox::new(),
+            seen: 0,
+            lines: Vec::new(),
+            by_name: Vec::new(),
+            outbox: VecDeque::new(),
+            asked: Vec::new(),
+            absent: Some(absent),
+            version: 0,
+            reread: Vec::new(),
+            unreadable: None,
+            refused: Vec::new(),
+            schema_version: 0,
+            all_projects: false,
+            chosen: None,
+            chose_here: false,
+            saving: Vec::new(),
+            keeping: Vec::new(),
+            target_key: None,
         }
-        let (registry, _) = builder
-            .freeze()
-            .map_err(|error| failed("the registry of settings", &error))?;
-        let sources = every_key(&registry)
-            .map(|key| writable(&registry, key))
-            .collect();
-        let applied = every_key(&registry)
-            .map(|key| {
-                registry
-                    .decl_index()
-                    .location(key)
-                    .is_none_or(|(set, _)| read.iter().any(|one| std::ptr::eq(*one, set)))
-            })
-            .collect();
-        let followed = FollowedSets::of(&registry)?;
-        Ok(Self {
-            registry,
-            sources,
-            applied,
-            batch: SettingsBatch::new(),
-            out: VersionOut::new(),
-            invocation: 0,
-            followed,
-        })
+    }
+
+    /// The settings read from the host `link` serves: the sets the editor follows as the start
+    /// resolved them, the lines of the window from the schema, the first page of the values asked.
+    /// At the opening: it allocates.
+    pub(crate) fn of_host(follows: Arc<FollowBox>) -> Self {
+        let mut settings = Self::without_host(String::new());
+        settings.follows = follows;
+        settings.take_follows();
+        settings.absent = None;
+        settings
+    }
+
+    /// Why the window has no line of the engine because the editor has no host, if it has none.
+    pub(crate) fn absent(&self) -> Option<&str> {
+        self.absent.as_deref()
+    }
+
+    /// Why the lines of the engine could not be made from the schema of the host, if they could
+    /// not: the host runs, the window says it cannot show its settings.
+    pub(crate) fn unreadable(&self) -> Option<&str> {
+        self.unreadable.as_deref()
+    }
+
+    /// Takes the schema the thread of the host read, once it came: the lines made, the values
+    /// asked.
+    fn take_schema(&mut self, link: &mut EngineHostLink) {
+        if let Some(read) = link.take_schema() {
+            self.took_schema(read);
+        }
+    }
+
+    /// The lines of the schema read installed, or why they could not be made.
+    fn took_schema(&mut self, read: Result<Schema, String>) {
+        self.schema_version += 1;
+        match read {
+            Ok(schema) => self.install(schema),
+            Err(why) => {
+                self.unreadable = Some(why);
+                self.version += 1;
+            }
+        }
+    }
+
+    /// How long the editor waits for the end of its host: the budget the host holds for the files
+    /// of the person (`engine.stop.user_files_budget_ms`, a budget the project or the session sets
+    /// comprised) and the margin of the editor (`editor.engine_host.stop_margin_ms`, the command
+    /// line before the person's file), both as the host resolves them now. The margin is read from
+    /// the set the editor follows; the budget, from its line as the window keeps it (its page, its
+    /// events). When the window has not read it yet (a host started again at once, a close before
+    /// the first page), its schema and its page are waited for through `link`, asleep, at most
+    /// `wait`; past it, or without a host, the declared defaults.
+    pub(crate) fn stop_wait(
+        &mut self,
+        link: Option<&mut EngineHostLink>,
+        wait: std::time::Duration,
+    ) -> std::time::Duration {
+        self.take_follows();
+        if let Some(link) = link
+            && self.stop_budget().is_none()
+        {
+            let until = std::time::Instant::now() + wait;
+            if self.schema_pending()
+                && let Some(read) = link.wait_schema(wait)
+            {
+                self.took_schema(read);
+            }
+            // Its line known, its value asked with the first page: the answer waited for.
+            while self.key(STOP_BUDGET).is_some() && self.stop_budget().is_none() {
+                if std::time::Instant::now() >= until {
+                    break;
+                }
+                self.serve(link);
+                if self.stop_budget().is_some() || !link.wait_wake(until) {
+                    break;
+                }
+            }
+        }
+        self.stop_bound_now()
+    }
+
+    /// The budget of the stop of the host for the files of the person, as the window read it.
+    fn stop_budget(&self) -> Option<u32> {
+        match self.value(self.key(STOP_BUDGET)?)? {
+            SettingValue::Unsigned(budget) => u32::try_from(*budget).ok(),
+            _ => None,
+        }
+    }
+
+    /// [`Self::stop_wait`] from the values as the window holds them.
+    fn stop_bound_now(&self) -> std::time::Duration {
+        crate::engine_host::stop_bound((
+            self.stop_budget(),
+            Some(self.followed.engine_host.now().stop_margin_ms),
+        ))
+    }
+
+    /// Whether a host serves the editor and its schema has not come yet: the lines of the engine
+    /// are still to come.
+    pub(crate) fn schema_pending(&self) -> bool {
+        self.absent.is_none() && self.schema_version == 0
+    }
+
+    /// How many times the schema came (its lines, or why it could not be read): a window opened
+    /// before it makes its lines again when it moved.
+    pub(crate) fn schema_version(&self) -> u64 {
+        self.schema_version
+    }
+
+    /// The lines of `schema` installed, the first page of their values asked.
+    fn install(&mut self, schema: Schema) {
+        self.all_projects = schema
+            .lines
+            .iter()
+            .any(|line| line.admits.level(Level::AllProjects));
+        let old = std::mem::replace(&mut self.lines, schema.lines);
+        self.by_name = schema.by_name;
+        self.target_key = self.key(SAVE_TARGET);
+        // A schema come after the window opened: what each line still declared held and did goes
+        // on, under its new key.
+        if !old.is_empty() {
+            let mut moved: Vec<Option<SettingKey>> = Vec::with_capacity(old.len());
+            for line in old {
+                let key = self.key(&line.name);
+                if let Some(new) = key.and_then(|key| self.lines.get_mut(key.index())) {
+                    new.carry_from(line);
+                }
+                moved.push(key);
+            }
+            self.rekey(&moved);
+        }
+        self.version += 1;
+        self.ask_page(None);
+    }
+
+    /// The keys the window holds, of the schema before, given their keys in the new one
+    /// (`moved`, by the rank before): a line gone leaves its keeping, its reading, its save, and
+    /// the answers of its calls.
+    fn rekey(&mut self, moved: &[Option<SettingKey>]) {
+        let to = |key: SettingKey| moved.get(key.index()).copied().flatten();
+        let asked = |asked: Asked| match asked {
+            Asked::Write(key, trial) => {
+                to(key).map_or(Asked::Dropped, |key| Asked::Write(key, trial))
+            }
+            Asked::Settled(key) => to(key).map_or(Asked::Dropped, Asked::Settled),
+            Asked::Foresee(key, level, generation) => {
+                to(key).map_or(Asked::Dropped, |key| Asked::Foresee(key, level, generation))
+            }
+            Asked::Origin(key, masked) => {
+                to(key).map_or(Asked::Dropped, |key| Asked::Origin(key, masked))
+            }
+            other => other,
+        };
+        for (_, waiting) in &mut self.asked {
+            *waiting = asked(*waiting);
+        }
+        for (_, _, waiting, _) in &mut self.outbox {
+            *waiting = asked(*waiting);
+        }
+        // In place: a key gone leaves, the others take their new keys.
+        let remap = |keys: &mut Vec<SettingKey>| {
+            keys.retain_mut(|key| to(*key).map(|new| *key = new).is_some());
+        };
+        remap(&mut self.keeping);
+        remap(&mut self.reread);
+        for (_, keys) in &mut self.saving {
+            remap(keys);
+        }
+    }
+
+    /// Takes `schema` as the host's, at once: what a test does of a schema come after the window
+    /// opened.
+    #[cfg(test)]
+    pub(crate) fn take_schema_now(&mut self, schema: Schema) {
+        self.took_schema(Ok(schema));
+    }
+
+    /// Reads the schema now, on the calling thread: what a test does, on the host of its program.
+    #[cfg(test)]
+    pub(crate) fn read_schema_now(&mut self, link: &mut EngineHostLink) {
+        let read = link.read_schema_now();
+        self.took_schema(read);
+        self.flush(link);
     }
 
     /// The settings of the editor of the domain `editor` as they stand: what the commands and the
@@ -309,91 +824,79 @@ impl EngineSettings {
         self.followed.text.version()
     }
 
-    /// How many writes were asked (each written or refused): what reads the settings reads them
-    /// again only when it moved.
+    /// How many times a value of a line of the engine moved: what reads them reads them again only
+    /// when it moved.
     pub(crate) fn version(&self) -> u64 {
-        self.invocation
+        self.version
     }
 
-    /// The count of settings.
+    /// The count of the lines of the engine.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.registry.len()
+        self.lines.len()
     }
 
-    /// The names of every setting, in the order of the registry.
+    /// The names of every setting, in the order of the host's registry.
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> + '_ {
-        every_key(&self.registry).map(|key| self.registry.name(key))
+        self.lines.iter().map(|line| &*line.name)
     }
 
-    /// The key of `name`, if the registry declares it.
+    /// The key of `name`, if the host declares it: the rank of its line.
     pub(crate) fn key(&self, name: &str) -> Option<SettingKey> {
-        match self.registry.decl_index().lookup(name) {
-            Lookup::Found { key, .. } => Some(key),
-            Lookup::ModuleAbsent(_) | Lookup::Unknown => None,
-        }
+        let found = self
+            .by_name
+            .binary_search_by(|rank| self.line_name(*rank).cmp(name))
+            .ok()?;
+        self.by_name.get(found).copied().map(SettingKey)
+    }
+
+    /// The name of the line of rank `rank`.
+    fn line_name(&self, rank: u32) -> &str {
+        self.lines.get(rank as usize).map_or("", |line| &*line.name)
+    }
+
+    /// The key of every line, in the order of their ranks.
+    fn keys(&self) -> impl Iterator<Item = SettingKey> + use<> {
+        (0..self.lines.len()).filter_map(|rank| u32::try_from(rank).ok().map(SettingKey))
+    }
+
+    /// The names of the lines `keys`, as the arguments of a command list them (`names`).
+    fn names_json(&self, keys: &[SettingKey]) -> serde_json::Value {
+        keys.iter().map(|key| self.line_name(key.0)).collect()
+    }
+
+    fn line(&self, key: SettingKey) -> Option<&Line> {
+        self.lines.get(key.index())
     }
 
     /// What `key` holds.
-    pub(crate) fn kind(&self, key: SettingKey) -> Option<SettingKind> {
-        self.registry.kind(key)
+    pub(crate) fn kind(&self, key: SettingKey) -> Option<LineKind> {
+        self.line(key).map(|line| line.kind)
     }
 
     /// The bounds of the number `key` holds, if it has some.
     pub(crate) fn range(&self, key: SettingKey) -> Option<(f64, f64)> {
-        Some(match self.registry.field_desc(key)?.range? {
-            NumericRange::Signed { min, max } => (min as f64, max as f64),
-            NumericRange::Unsigned { min, max } => (min as f64, max as f64),
-            NumericRange::Float { min, max } => (min, max),
-        })
+        self.line(key)?.range
     }
 
-    /// The value of `key` now, common to every world.
+    /// The value of `key` now, common to every world, once the host gave it.
     pub(crate) fn value(&self, key: SettingKey) -> Option<&SettingValue> {
-        self.registry.effective(key, Address::Common)
+        self.line(key)?.value.as_ref()
     }
 
     /// Whether a source other than its default gives `key` its value: the line is « modified ».
     pub(crate) fn changed(&self, key: SettingKey) -> bool {
-        !matches!(
-            self.registry.position(key, Address::Common),
-            Some(Position::Default { .. }) | None
-        )
+        self.line(key).is_some_and(|line| line.changed)
     }
 
-    /// The value the words `words` give the setting `key`, read as its kind holds it (`true`,
-    /// a number, the rank of a choice, a text); refused if they do not fit.
-    fn parse(&self, key: SettingKey, words: &str) -> Result<SettingValue, Refusal> {
-        /// Words that do not read as the kind of the setting.
-        fn unfit<E>(_: E) -> Refusal {
-            Refusal::Unfit
-        }
-        let kind = self.kind(key).ok_or(Refusal::Unknown)?;
-        Ok(match kind.scalar {
-            ScalarKind::Bool => SettingValue::Bool(words.parse().map_err(unfit)?),
-            ScalarKind::Int { signed: false, .. } => {
-                SettingValue::Unsigned(words.parse().map_err(unfit)?)
-            }
-            ScalarKind::Int { signed: true, .. } => {
-                SettingValue::Signed(words.parse().map_err(unfit)?)
-            }
-            ScalarKind::Float { .. } => SettingValue::Float(words.parse().map_err(unfit)?),
-            ScalarKind::Choice { .. } => SettingValue::Choice(words.parse().map_err(unfit)?),
-            ScalarKind::Text => SettingValue::Text(Box::from(words)),
-            _ => return Err(Refusal::Unfit),
-        })
-    }
-
-    /// The words its declaration gives `key` (in English: the engine's own), or none.
-    pub(crate) fn help(&self, key: SettingKey) -> &'static str {
-        self.registry
-            .field_desc(key)
-            .and_then(|field| field.texts.doc())
-            .unwrap_or_default()
+    /// The sentence of its declaration (in English: the engine's own), or none.
+    pub(crate) fn help(&self, key: SettingKey) -> Arc<str> {
+        self.line(key)
+            .map_or_else(|| Arc::from(""), |line| Arc::clone(&line.help))
     }
 
     /// The title the editor's set of the domain `domain` declares (`editor(title = …)`), or none
-    /// for a domain of no set of the editor.
+    /// for a domain of no set of the editor: the editor's own declarations, never the registry.
     pub(crate) fn set_title(domain: &str) -> Option<&'static str> {
         crate::settings::SETTING_SETS
             .iter()
@@ -401,141 +904,1561 @@ impl EngineSettings {
             .and_then(|(_, desc)| desc.texts.title())
     }
 
-    /// The category its declaration gives `key` (`appearance`, `text_memory`…), or none.
+    /// The category the declaration of `key` gives (`appearance`, `text_memory`…), for a setting
+    /// of the editor or of the controls; none otherwise (demand B of §13.5 brings them to the
+    /// schema).
     pub(crate) fn category(&self, key: SettingKey) -> Option<&'static str> {
-        self.registry
-            .field_desc(key)
-            .and_then(|field| field.texts.category())
+        self.line(key)?.category
     }
 
-    /// Whether the editor reads the value of `key`: false for a setting of a set inscribed for
-    /// its declarations alone, which a value written changes nothing in the editor.
-    pub(crate) fn applied(&self, key: SettingKey) -> bool {
-        self.applied.get(key.index()).copied().unwrap_or(true)
-    }
-
-    /// Why the window of settings greys the line of `key`, if it does: only the files of the
-    /// project set it; else the editor does not read it, and a value written would change nothing
-    /// there. Said on the line and by `preview.unbuilt.list`, never in silence.
+    /// Why the window greys the line of `key`, if it does: the build fixes it, or no level the
+    /// window writes takes it (a platform or a scene alone); else the host does not put it in
+    /// force, and a value written would change nothing yet. Said on the line and by
+    /// `editor.unbuilt.list`, never in silence.
     pub(crate) fn greyed(&self, key: SettingKey) -> Option<crate::labels::Label> {
-        if self.source(key).is_none() {
-            return Some(crate::labels::Label::SetFixedByProject);
+        let line = self.line(key)?;
+        if line.build {
+            Some(crate::labels::Label::SetFixedByBuild)
+        } else if !line.admits.any() {
+            Some(crate::labels::Label::SetByPlatformOrScene)
+        } else {
+            (!line.applied).then_some(crate::labels::Label::SetNotAppliedYet)
         }
-        (!self.applied(key)).then_some(crate::labels::Label::SetNotAppliedYet)
     }
 
-    /// Every setting the window of settings greys, by its name, and why ([`Self::greyed`]).
+    /// Every setting the window greys, by its name, and why ([`Self::greyed`]).
     pub(crate) fn all_greyed(&self) -> impl Iterator<Item = (&str, crate::labels::Label)> + '_ {
-        every_key(&self.registry)
-            .filter_map(|key| Some((self.registry.name(key), self.greyed(key)?)))
+        self.keys()
+            .filter_map(|key| Some((self.line_name(key.0), self.greyed(key)?)))
     }
 
-    /// The names of the variants of the choice `key` holds, in the order of their ranks.
-    pub(crate) fn choices(&self, key: SettingKey) -> &'static [VariantDesc] {
-        self.registry
-            .field_desc(key)
-            .map_or(&[], |field| field.type_desc().variants)
+    /// The names of the choices `key` holds, in the order of their ranks.
+    pub(crate) fn choices(&self, key: SettingKey) -> &[&'static str] {
+        self.line(key).map_or(&[], |line| &line.choices)
     }
 
-    /// The source the window writes `key` in, if it sets it.
-    pub(crate) fn source(&self, key: SettingKey) -> Option<Source> {
-        self.sources.get(key.index()).copied().flatten()
+    /// The writes the host refused since the last take, each with its setting and why.
+    pub(crate) fn take_refused(&mut self) -> std::vec::Drain<'_, (Box<str>, Box<str>)> {
+        self.refused.drain(..)
     }
 
-    /// The source the window writes `name` in; refused for a name no setting has, or for a
-    /// setting the window does not set.
-    fn source_of(&self, name: &str) -> Result<(SettingKey, Source), Refusal> {
+    /// Whether the window writes `key`: at some level, the build not fixing it.
+    pub(crate) fn settable(&self, key: SettingKey) -> bool {
+        self.line(key)
+            .is_some_and(|line| !line.build && line.admits.any())
+    }
+
+    /// The level a command, a terminal or a test writes `key` at by [`Self::set`]: the session,
+    /// else the file of the player of this project; none for a setting neither admits.
+    fn direct_level(line: &Line) -> Option<Level> {
+        if line.build {
+            return None;
+        }
+        [Level::Trial, Level::Player]
+            .into_iter()
+            .find(|level| line.admits.level(*level))
+    }
+
+    /// The line of `name` and the level [`Self::set`] writes it at; refused for a name no setting
+    /// has, or one written at neither.
+    fn direct_line(&self, name: &str) -> Result<(SettingKey, Level), Refusal> {
+        if self.absent.is_some() {
+            return Err(Refusal::NoHost);
+        }
         let key = self.key(name).ok_or(Refusal::Unknown)?;
-        Ok((key, self.source(key).ok_or(Refusal::Fixed)?))
+        let level = self
+            .line(key)
+            .and_then(Self::direct_level)
+            .ok_or(Refusal::Fixed)?;
+        Ok((key, level))
     }
 
-    /// Writes the value the words `words` give `name` ([`Self::parse`]) in its source; its
-    /// refusal, if any: a setting the window does not set is refused as such, whatever the words.
-    pub(crate) fn set(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
-        let (key, source) = self.source_of(name)?;
-        let value = self.parse(key, words)?;
-        self.apply(
-            key,
-            SettingsEntry::Write(WriteRequest {
-                target: SettingTarget::Name(Box::from(name)),
-                value: EntryValue::Value(value),
-                source,
-                dry_run: false,
-            }),
-        )
-    }
-
-    /// Clears what was written to `name` in its source: what is under shows again.
-    pub(crate) fn reset(&mut self, name: &str) -> Result<(), Refusal> {
-        let (key, source) = self.source_of(name)?;
-        self.apply(
-            key,
-            SettingsEntry::Clear(ClearRequest {
-                what: ClearWhat::One(SettingTarget::Name(Box::from(name))),
-                source,
-            }),
-        )
-    }
-
-    /// Applies one entry for `key` in one batch of the registry; refused if the registry refused
-    /// it. What the batch before released (the values and the sources it replaced, its answers)
-    /// is freed first: the registry keeps it until then, and a session of writes would grow
-    /// without end. The settings of the text are read again only for a key of their own.
-    fn apply(&mut self, key: SettingKey, entry: SettingsEntry) -> Result<(), Refusal> {
-        self.out.free_released();
-        self.invocation += 1;
-        self.batch.push(self.invocation, entry);
-        if let Some(version) = self.registry.apply_batch(&mut self.batch, &mut self.out) {
-            self.batch.give_back_version(version);
+    /// The value the words `words` give `key` (`true`, a number, the rank of a choice, a text), as
+    /// its line holds it; refused if they do not fit its kind or its bounds. A whole number is
+    /// checked against bounds read whole from the schema, never through a decimal. Allocates
+    /// nothing but for a text.
+    fn value_of_words(&self, key: SettingKey, words: &str) -> Result<SettingValue, Refusal> {
+        /// Words that do not read as the kind of the setting.
+        fn unfit<E>(_: E) -> Refusal {
+            Refusal::Unfit
         }
-        self.followed.take(&self.registry, key);
-        match self.out.replies.first().map(|reply| &reply.outcome) {
-            Some(ReplyOutcome::Written(Err(_)) | ReplyOutcome::Cleared(Err(_))) => {
-                Err(Refusal::Unfit)
+        let line = self.line(key).ok_or(Refusal::Unknown)?;
+        let within_whole = |number: i128| {
+            line.whole_range
+                .is_none_or(|(least, most)| (least..=most).contains(&number))
+        };
+        let value = match line.kind {
+            LineKind::Bool => SettingValue::Bool(words.parse().map_err(unfit)?),
+            LineKind::Choice => {
+                let rank: usize = words.parse().map_err(unfit)?;
+                if rank >= line.choices.len() {
+                    return Err(Refusal::Unfit);
+                }
+                SettingValue::Choice(u16::try_from(rank).map_err(unfit)?)
             }
-            _ => Ok(()),
+            LineKind::Whole { signed: true } => {
+                let number: i64 = words.parse().map_err(unfit)?;
+                within_whole(i128::from(number))
+                    .then_some(SettingValue::Signed(number))
+                    .ok_or(Refusal::Unfit)?
+            }
+            LineKind::Whole { signed: false } => {
+                let number: u64 = words.parse().map_err(unfit)?;
+                within_whole(i128::from(number))
+                    .then_some(SettingValue::Unsigned(number))
+                    .ok_or(Refusal::Unfit)?
+            }
+            LineKind::Decimal => {
+                let number: f64 = words.parse().map_err(unfit)?;
+                let within = line
+                    .range
+                    .is_none_or(|(least, most)| (least..=most).contains(&number));
+                (number.is_finite() && within)
+                    .then_some(SettingValue::Float(number))
+                    .ok_or(Refusal::Unfit)?
+            }
+            LineKind::Text => SettingValue::Text(Box::from(words)),
+            LineKind::Other => return Err(Refusal::Unfit),
+        };
+        Ok(value)
+    }
+
+    /// Gives `name` the value the words `words` say, in the session of the host, at once (in the
+    /// file of the player of this project for a setting the session does not admit): what a
+    /// command, a terminal or a test writes. The answer comes later and updates its line. Refused
+    /// now when the name, the line or the words do not fit; never waits. A value given while
+    /// another of its line is in flight waits in the place of its line, the last one replacing the
+    /// one before, with no allocation (a scalar): the call is written only when it is sent.
+    pub(crate) fn set(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
+        let (key, level) = self.direct_line(name)?;
+        let value = self.value_of_words(key, words)?;
+        self.restart(key);
+        self.give(key, Step::Write(level, value));
+        Ok(())
+    }
+
+    /// A new gesture on the line `key`: what the one before was to keep is forgotten.
+    fn restart(&mut self, key: SettingKey) {
+        self.gesture(key, |line| {
+            line.gesture.restart();
+            line.kept = None;
+            line.trial_version = None;
+            line.other_wrote = false;
+        });
+    }
+
+    /// Does `act` to the line `key` and its gesture; the lines to keep ([`Self::keeping`]) follow
+    /// what its keeping became.
+    fn gesture<R>(&mut self, key: SettingKey, act: impl FnOnce(&mut Line) -> R) -> Option<R> {
+        let line = self.lines.get_mut(key.index())?;
+        let before = line.gesture.keeping().is_some();
+        let done = act(line);
+        let after = line.gesture.keeping().is_some();
+        if before != after {
+            if after {
+                self.keeping.push(key);
+            } else {
+                self.keeping.retain(|kept| *kept != key);
+            }
         }
+        Some(done)
+    }
+
+    /// A value the program gives `name` (the project opened, a list of a panel, the self-test), or
+    /// takes back (`None`): in the session ([`Self::set`], [`Self::reset`]), never in a file, whatever
+    /// the target of the window.
+    pub(crate) fn give_from_program(
+        &mut self,
+        name: &str,
+        words: Option<&str>,
+    ) -> Result<(), Refusal> {
+        match words {
+            Some(words) => self.set(name, words),
+            None => self.reset(name),
+        }
+    }
+
+    /// Clears the value [`Self::set`] gives `name`: what is under shows again, once the host
+    /// answers.
+    pub(crate) fn reset(&mut self, name: &str) -> Result<(), Refusal> {
+        let (key, level) = self.direct_line(name)?;
+        self.give(key, Step::Clear(level));
+        Ok(())
+    }
+
+    /// The target chosen at the head of the window: the one the window chose, at once; else
+    /// `editor.settings.save_target` as the host holds it; « auto » until its line is read.
+    pub(crate) fn target(&self) -> WindowTarget {
+        self.chosen
+            .or_else(|| self.host_target())
+            .unwrap_or_default()
+    }
+
+    /// The target `editor.settings.save_target` gives as the host holds it, once its line is read.
+    fn host_target(&self) -> Option<WindowTarget> {
+        let chosen = self.key(SAVE_TARGET).and_then(|key| {
+            let line = self.line(key)?;
+            match line.value.as_ref()? {
+                SettingValue::Choice(rank) => line.choices.get(usize::from(*rank)).copied(),
+                _ => None,
+            }
+        })?;
+        TARGETS
+            .into_iter()
+            .find(|target| target_words(*target) == chosen)
+    }
+
+    /// Whether the host has the source Global: a line admits it, and the window offers it.
+    pub(crate) fn has_all_projects(&self) -> bool {
+        self.all_projects
+    }
+
+    /// Where a value of `key` given in the window goes for the target chosen: its level, and
+    /// whether it is the one the target means (else the line says where); none for a setting the
+    /// window writes at no level.
+    pub(crate) fn placed(&self, key: SettingKey) -> Option<Placed> {
+        self.placed_for(key, self.target())
+    }
+
+    /// What gives the value of `key`.
+    pub(crate) fn given(&self, key: SettingKey) -> Option<&Given> {
+        Some(&self.line(key)?.given)
+    }
+
+    /// What the line of `key` says after a write of the window, if anything.
+    pub(crate) fn note(&self, key: SettingKey) -> Option<&LineNote> {
+        self.line(key)?.note.as_ref()
+    }
+
+    /// What would give the value of `key` if the level that gives it went, and that value, once
+    /// read ([`Self::ask_origin`]).
+    pub(crate) fn would_return(&self, key: SettingKey) -> Option<(&str, &str)> {
+        let (position, value) = self.line(key)?.would_return.as_ref()?;
+        Some((position, value))
+    }
+
+    /// The line of `name` the window writes, with its value of the words `words`.
+    fn written_line(&self, name: &str, words: &str) -> Result<(SettingKey, SettingValue), Refusal> {
+        if self.absent.is_some() {
+            return Err(Refusal::NoHost);
+        }
+        let key = self.key(name).ok_or(Refusal::Unknown)?;
+        if !self.settable(key) {
+            return Err(Refusal::Fixed);
+        }
+        Ok((key, self.value_of_words(key, words)?))
+    }
+
+    /// The window gives `name` the value the words `words` say, at the end of a gesture, kept at
+    /// the level the target chosen places it at ([`Self::apply`] of one line). The level written;
+    /// refused now as [`Self::set`].
+    #[cfg(test)]
+    pub(crate) fn write(&mut self, name: &str, words: &str) -> Result<Level, Refusal> {
+        self.apply(&[(name, words)])
+            .pop()
+            .unwrap_or(Err(Refusal::Unknown))
+    }
+
+    /// The window gives each line of `values` its value in words, at the end of a gesture (Apply,
+    /// OK), each kept at the level the target chosen places it at (§3.3, §3.4): the session at
+    /// once (`setting.set`), then, once the writes of the session of every line to keep at a level
+    /// are answered, one `setting.save` of all their names to the file of that level: one write,
+    /// one previous version, however many lines. A setting the session does not admit is written
+    /// straight in its file; a trial stays in the session. The level of each, or why it is
+    /// refused now, in the order of `values`.
+    pub(crate) fn apply(&mut self, values: &[(&str, &str)]) -> Vec<Result<Level, Refusal>> {
+        let mut done = Vec::with_capacity(values.len());
+        for (name, words) in values {
+            done.push(self.apply_one(name, words));
+        }
+        self.keep_ready();
+        done
+    }
+
+    /// [`Self::apply`] of one line, its keeping left to the save of its level.
+    fn apply_one(&mut self, name: &str, words: &str) -> Result<Level, Refusal> {
+        let (key, value) = self.written_line(name, words)?;
+        let placed = self.placed(key).ok_or(Refusal::Fixed)?;
+        let level = placed.level;
+        let session = self
+            .line(key)
+            .is_some_and(|line| line.admits.level(Level::Trial));
+        // A new gesture: what the line said of the one before goes, but what a dry run foresaw
+        // of this one, now kept.
+        let mut foreseen = self
+            .note(key)
+            .filter(|note| {
+                matches!(note, LineNote::Masked { written, words: foreseen, .. }
+                    if *written == level && **foreseen == *words)
+            })
+            .cloned();
+        if let Some(LineNote::Masked { kept, .. }) = &mut foreseen {
+            *kept = true;
+        }
+        // A note of a value masked carried on keeps its dry run's generation: the value of what
+        // masks it, read meanwhile, still comes to it; another dry run asked is forgotten.
+        let carried = foreseen.is_some();
+        self.forget_said(key);
+        self.say(key, foreseen);
+        self.restart(key);
+        if let Some(line) = self.lines.get_mut(key.index()) {
+            if carried {
+                line.foresee_next = None;
+            } else {
+                line.forget_foresee();
+            }
+        }
+        if level == Level::Trial || !session {
+            self.give(key, Step::Write(level, value));
+        } else {
+            let kept = value.clone();
+            self.gesture(key, |line| {
+                line.kept = Some(kept);
+                line.gesture.end(level);
+            });
+            self.give(key, Step::Write(Level::Trial, value));
+        }
+        Ok(level)
+    }
+
+    /// Sends, for each level, the keeping of the lines to keep there once none of them has a call
+    /// in flight, and no save of that level is in flight: the session read again first
+    /// (`setting.get`), then one `setting.save` of all their names ([`Self::rechecked`]).
+    fn keep_ready(&mut self) {
+        // Nothing to keep (the answers of a gesture before its end): nothing walked.
+        if self.keeping.is_empty() {
+            return;
+        }
+        for level in [Level::AllProjects, Level::Project, Level::Player] {
+            if self.saving.iter().any(|(saving, _)| *saving == level) {
+                continue;
+            }
+            // The lines to keep at the level; none while one of them is busy.
+            let mut keys = Vec::new();
+            let mut busy = false;
+            for key in &self.keeping {
+                let Some(line) = self.lines.get(key.index()) else {
+                    continue;
+                };
+                if line.gesture.keeping() == Some(level) {
+                    busy = line.gesture.busy();
+                    if busy {
+                        break;
+                    }
+                    keys.push(*key);
+                }
+            }
+            if busy || keys.is_empty() {
+                continue;
+            }
+            keys.sort_unstable();
+            for key in &keys {
+                self.gesture(*key, |line| line.gesture.saving());
+            }
+            let args = serde_json::json!({ "names": self.names_json(&keys) }).to_string();
+            self.saving.push((level, keys));
+            self.call("setting.get", args, Asked::Recheck(level));
+        }
+    }
+
+    /// The session read again before the keeping at `level` (`envelope`): a line no newer change
+    /// reached since the answer of the window's write of the trial goes into the one save of the
+    /// level; one another writer changed meanwhile has the window's value written straight at the
+    /// level, and says so (the other's stays in the session, the stronger). A line given a new
+    /// gesture meanwhile leaves this save for the next one. A reading refused is said on each line,
+    /// and nothing is kept.
+    fn rechecked(&mut self, level: Level, envelope: &Envelope) {
+        let Some(at) = self.saving.iter().position(|(saving, _)| *saving == level) else {
+            return;
+        };
+        if envelope.error.is_some() {
+            let (_, keys) = self.saving.remove(at);
+            for key in keys {
+                // Applied again meanwhile, or a step of it waiting: its gesture goes on, the refusal
+                // is not its.
+                if self
+                    .line(key)
+                    .is_some_and(|line| line.gesture.keeping().is_some() || line.gesture.waits())
+                {
+                    self.next_step(key, false);
+                    continue;
+                }
+                // A refusal reads nothing back.
+                let _ = self.written(key, envelope, false);
+                self.next_step(key, true);
+            }
+            self.keep_ready();
+            return;
+        }
+        let keys = self
+            .saving
+            .get_mut(at)
+            .map(|(_, keys)| std::mem::take(keys))
+            .unwrap_or_default();
+        let mut kept = Vec::new();
+        for key in keys {
+            let Some(line) = self.lines.get(key.index()) else {
+                continue;
+            };
+            // Applied again meanwhile, or a step of it waiting: kept by the next save.
+            if line.gesture.keeping().is_some() || line.gesture.waits() {
+                self.next_step(key, false);
+                continue;
+            }
+            let other_wrote = line.other_wrote
+                || line
+                    .trial_version
+                    .is_some_and(|trial| newer(trial, line.version));
+            let Some(value) = line.kept.clone().filter(|_| other_wrote) else {
+                kept.push(key);
+                continue;
+            };
+            self.gesture(key, |line| line.kept = None);
+            self.say(key, Some(LineNote::SessionChanged(level)));
+            // In flight already, by the save it leaves: this write takes its place.
+            self.send(key, &Step::Write(level, value));
+        }
+        if kept.is_empty() {
+            self.saving.remove(at);
+            self.keep_ready();
+            return;
+        }
+        let args = serde_json::json!({
+            "names": self.names_json(&kept),
+            "to": level.source(),
+            "keep_in_session": false,
+        })
+        .to_string();
+        if let Some((_, keys)) = self.saving.get_mut(at) {
+            *keys = kept;
+        }
+        self.call("setting.save", args, Asked::Saved(level));
+    }
+
+    /// The save of the lines kept at `level` answered: each line reads its state back (or is read
+    /// again), a refusal is said on each, and each sends what waited.
+    fn saved(&mut self, level: Level, envelope: &Envelope) {
+        let Some(at) = self.saving.iter().position(|(saving, _)| *saving == level) else {
+            return;
+        };
+        let (_, keys) = self.saving.remove(at);
+        let mut reread = Vec::new();
+        for key in keys {
+            // Applied again meanwhile: its new gesture goes on, this save is not its; what the save
+            // read back of it is taken all the same.
+            if self
+                .line(key)
+                .is_some_and(|line| line.gesture.keeping().is_some())
+            {
+                if self.written(key, envelope, false) {
+                    reread.push(key);
+                }
+                self.next_step(key, false);
+                continue;
+            }
+            if let Some(line) = self.lines.get_mut(key.index()) {
+                line.kept = None;
+            }
+            if self.written(key, envelope, false) {
+                reread.push(key);
+            }
+            self.next_step(key, envelope.error.is_some());
+        }
+        self.read_again(&reread);
+        self.keep_ready();
+    }
+
+    /// The call in flight of the line `key` answered (`refused` when the host refused it): what
+    /// followed it goes only on a success; the value waiting goes.
+    fn next_step(&mut self, key: SettingKey, refused: bool) {
+        let next = self
+            .gesture(key, |line| {
+                if refused {
+                    line.gesture.refused();
+                    // Kept only while a value of the person waits to be kept still.
+                    if line.gesture.keeping().is_none() {
+                        line.kept = None;
+                    }
+                }
+                line.gesture.answered()
+            })
+            .flatten();
+        if let Some(next) = next {
+            self.send(key, &next);
+        }
+    }
+
+    /// Foresees, by a dry run of the command of its level, whether a stronger level would mask a
+    /// value of `name` the window is given (§3.4): the line says it before the value is kept. Only
+    /// for a level of a file of the author (Global, the project); nothing is written.
+    pub(crate) fn foresee(&mut self, name: &str, words: &str) -> Result<(), Refusal> {
+        let (key, _) = self.written_line(name, words)?;
+        let placed = self.placed(key).ok_or(Refusal::Fixed)?;
+        self.say(key, None);
+        if matches!(placed.level, Level::AllProjects | Level::Project) {
+            self.ask_foresee(key, Box::from(words), placed.level);
+        }
+        Ok(())
+    }
+
+    /// Asks the dry run of `words` at `level` for the line `key`, or keeps it for when the one in
+    /// flight answers: one in flight a line, the last asked next, its words kept with it.
+    fn ask_foresee(&mut self, key: SettingKey, words: Box<str>, level: Level) {
+        let Some(line) = self.lines.get_mut(key.index()) else {
+            return;
+        };
+        if line.foreseen.is_some() {
+            line.foresee_next = Some((words, level));
+            return;
+        }
+        let args = serde_json::json!({"name": &*line.name, "value": &*words}).to_string();
+        line.foreseen = Some(words);
+        let generation = line.foresee_generation;
+        self.call_dry(
+            level.set_command(),
+            args,
+            Asked::Foresee(key, level, generation),
+        );
+    }
+
+    /// Writes the words `words` as the value of `name` straight at `level`, one write of its file:
+    /// « Write for this project » under a value of the project that masks a value of Global.
+    pub(crate) fn write_at(
+        &mut self,
+        name: &str,
+        words: &str,
+        level: Level,
+    ) -> Result<(), Refusal> {
+        let (key, value) = self.written_line(name, words)?;
+        if !self.line(key).is_some_and(|line| line.admits.level(level)) {
+            return Err(Refusal::Fixed);
+        }
+        self.say(key, None);
+        self.give(key, Step::Write(level, value));
+        Ok(())
+    }
+
+    /// Where a value of `key` goes for the target `chosen`, whatever the target chosen now: what
+    /// the menu of a line offers.
+    pub(crate) fn placed_for(&self, key: SettingKey, chosen: WindowTarget) -> Option<Placed> {
+        let line = self.line(key)?;
+        if line.build {
+            return None;
+        }
+        crate::settings_target::place(chosen, line.admits)
+    }
+
+    /// Takes the value of `name` back from the level that gives it, in one click (§3.4): the value
+    /// of the level under it shows again. Refused for a value no level the window writes gives.
+    pub(crate) fn put_back(&mut self, name: &str) -> Result<Level, Refusal> {
+        let key = self.key(name).ok_or(Refusal::Unknown)?;
+        match self.given(key) {
+            Some(Given::Level(level)) => {
+                let level = *level;
+                self.take_from(key, level);
+                Ok(level)
+            }
+            _ => Err(Refusal::Fixed),
+        }
+    }
+
+    /// Takes the value of `key` back from `level`.
+    fn take_from(&mut self, key: SettingKey, level: Level) {
+        self.forget_said(key);
+        self.give(key, Step::Clear(level));
+    }
+
+    /// What the line of `key` said of a write before, and what its button that takes a value back
+    /// would show again, forgotten: a new move of its value.
+    fn forget_said(&mut self, key: SettingKey) {
+        self.say(key, None);
+        if let Some(line) = self.lines.get_mut(key.index())
+            && line.would_return.take().is_some()
+        {
+            self.version += 1;
+        }
+    }
+
+    /// The note of a value foreseen masked and never kept goes with the value that waited for
+    /// Apply: of the line `name`, or of every line (Cancel, the window closed).
+    pub(crate) fn forget_foreseen(&mut self, name: Option<&str>) {
+        match name {
+            Some(name) => {
+                if let Some(key) = self.key(name) {
+                    self.forget_foreseen_of(key);
+                }
+            }
+            None => {
+                for key in self.keys() {
+                    self.forget_foreseen_of(key);
+                }
+            }
+        }
+    }
+
+    /// [`Self::forget_foreseen`] of the line `key`.
+    fn forget_foreseen_of(&mut self, key: SettingKey) {
+        // A note of a value kept (Apply, OK) stays, and its dry run's generation with it: the
+        // value of what masks it still comes; only a dry run asked since is forgotten.
+        let kept = matches!(self.note(key), Some(LineNote::Masked { kept: true, .. }));
+        if let Some(line) = self.lines.get_mut(key.index()) {
+            if kept {
+                line.foresee_next = None;
+            } else {
+                line.forget_foresee();
+            }
+        }
+        if matches!(self.note(key), Some(LineNote::Masked { kept: false, .. })) {
+            self.say(key, None);
+        }
+    }
+
+    /// Takes the value of `name` back from `level`: the button of the note of a value masked by
+    /// it.
+    pub(crate) fn remove_from(&mut self, name: &str, level: Level) -> Result<(), Refusal> {
+        let key = self.key(name).ok_or(Refusal::Unknown)?;
+        self.take_from(key, level);
+        Ok(())
+    }
+
+    /// Takes the value of `name` back from the file of the platform that gives it (« Remove
+    /// from… » of the menu of its line, §3.4): `setting.platform.clear`, its file named.
+    pub(crate) fn remove_from_platform(&mut self, name: &str) -> Result<(), Refusal> {
+        let key = self.key(name).ok_or(Refusal::Unknown)?;
+        let Some(Given::Platform(platform)) = self.given(key) else {
+            return Err(Refusal::Fixed);
+        };
+        let args = serde_json::json!({"platform": &**platform, "names": [name]}).to_string();
+        self.forget_said(key);
+        self.call("setting.platform.clear", args, Asked::Settled(key));
+        Ok(())
+    }
+
+    /// Moves the value of `name` from the level that gives it to `to` (« Put in the project », « Put
+    /// in Global », §3.4): a value of the trial by one `setting.save`, one file written; a value of
+    /// a file by a write in the other file, then its removal from the first, each file with its
+    /// previous version. Refused for a value no level gives, or a level the line does not admit.
+    pub(crate) fn move_to(&mut self, name: &str, to: Level) -> Result<(), Refusal> {
+        let key = self.key(name).ok_or(Refusal::Unknown)?;
+        let line = self.line(key).ok_or(Refusal::Unknown)?;
+        let Given::Level(from) = line.given else {
+            return Err(Refusal::Fixed);
+        };
+        if from == to || !line.admits.level(to) || line.build {
+            return Err(Refusal::Fixed);
+        }
+        let value = line.value.clone().ok_or(Refusal::Unfit)?;
+        self.forget_said(key);
+        if from == Level::Trial {
+            // The value moved is the one the line shows now, of its version: a change since is
+            // another writer's.
+            self.gesture(key, |line| {
+                line.kept = Some(value);
+                line.trial_version = Some(line.version);
+                line.gesture.end(to);
+            });
+            self.keep_ready();
+        } else {
+            // The removal from the first level follows only a write the host took.
+            let now = self
+                .gesture(key, |line| {
+                    line.gesture
+                        .give_then(Step::Write(to, value), Some(Step::Clear(from)))
+                })
+                .flatten();
+            if let Some(now) = now {
+                self.send(key, &now);
+            }
+        }
+        Ok(())
+    }
+
+    /// Asks what would give the value of `name` if the level that gives it went
+    /// (`setting.source.list`): what its button that takes a value back says, once answered.
+    pub(crate) fn ask_origin(&mut self, name: &str) -> Result<(), Refusal> {
+        let key = self.key(name).ok_or(Refusal::Unknown)?;
+        let args = serde_json::json!({ "name": name }).to_string();
+        self.call("setting.source.list", args, Asked::Origin(key, None));
+        Ok(())
+    }
+
+    /// Chooses the target of the window: written in the session, which the window clears at its
+    /// close ([`Self::forget_target`]).
+    pub(crate) fn choose_target(&mut self, target: WindowTarget) -> Result<(), Refusal> {
+        let key = self.key(SAVE_TARGET).ok_or(Refusal::Unknown)?;
+        let rank = self
+            .choices(key)
+            .iter()
+            .position(|choice| *choice == target_words(target))
+            .ok_or(Refusal::Unfit)?;
+        self.set(SAVE_TARGET, &rank.to_string())?;
+        self.chosen = Some(target);
+        self.chose_here = true;
+        Ok(())
+    }
+
+    /// The window closes: the target it chose in the session goes; reopened, it starts from what
+    /// the files say (« auto » by default).
+    pub(crate) fn forget_target(&mut self) {
+        self.chosen = None;
+        if std::mem::take(&mut self.chose_here) {
+            // Refused only without a host, which then holds no choice.
+            let _taken_back = self.reset(SAVE_TARGET);
+        }
+    }
+
+    /// Gives `step` to the gesture of the line `key`: sent now, or waiting behind the call in
+    /// flight (one in flight per line, §3.3).
+    fn give(&mut self, key: SettingKey, step: Step) {
+        if let Some(now) = self.gesture(key, |line| line.gesture.give(step)).flatten() {
+            self.send(key, &now);
+        }
+    }
+
+    /// Sends `step` for the line `key`: its arguments written in JSON now.
+    fn send(&mut self, key: SettingKey, step: &Step) {
+        let Some(line) = self.line(key) else {
+            return;
+        };
+        let names = || serde_json::json!({"names": [&*line.name]}).to_string();
+        let (command, args) = match step {
+            Step::Write(level, value) => (level.set_command(), write_args(line, value)),
+            Step::Clear(level) => (level.clear_command(), names()),
+        };
+        let trial = matches!(step, Step::Write(Level::Trial, _));
+        self.call(command, args, Asked::Write(key, trial));
+    }
+
+    /// Calls `name` with `args` for `asked`, at the next look of the link ([`Self::serve`]).
+    fn call(&mut self, name: &'static str, args: String, asked: Asked) {
+        self.outbox.push_back((name, args, asked, false));
+    }
+
+    /// Calls `name` with `args` for `asked` as a dry run, at the next look of the link.
+    fn call_dry(&mut self, name: &'static str, args: String, asked: Asked) {
+        self.outbox.push_back((name, args, asked, true));
+    }
+
+    /// Sends the calls the window asked since the last look, and nothing else: what a gesture does
+    /// in its turn, the answers read at the wake that follows. Whether an answer ready at once
+    /// moved the window.
+    pub(crate) fn send_calls(&mut self, link: &mut EngineHostLink) -> bool {
+        let before = self.version;
+        self.flush(link);
+        before != self.version
+    }
+
+    /// Sends the calls waiting: an answer ready now is read at once (and what it asks is sent in
+    /// turn), else when it comes.
+    fn flush(&mut self, link: &mut EngineHostLink) {
+        while let Some((name, args, asked, dry)) = self.outbox.pop_front() {
+            // A write of the trial: the version the line holds as it goes, which its answer,
+            // without a version of its own, stands for.
+            if let Asked::Write(key, true) = asked
+                && let Some(line) = self.lines.get_mut(key.index())
+            {
+                line.sent_at = line.version;
+            }
+            let ticket = if dry {
+                link.call_dry(name, &args)
+            } else {
+                link.call(name, &args)
+            };
+            match ticket {
+                // A job started: its end comes later, as another answer of the same call.
+                CallTicket::Ready(envelope) if envelope.status == Status::Pending => {
+                    self.asked.push((envelope.invocation, asked));
+                }
+                CallTicket::Ready(envelope) => self.answer(asked, &envelope),
+                CallTicket::Queued(invocation) => self.asked.push((invocation, asked)),
+            }
+        }
+    }
+
+    /// Asks the page of `setting.list` after `cursor`, of the size `setting.list_page_size` says.
+    fn ask_page(&mut self, cursor: Option<&str>) {
+        let args = match cursor {
+            Some(cursor) => serde_json::json!({"cursor": cursor}).to_string(),
+            None => String::from("{}"),
+        };
+        self.call("setting.list", args, Asked::Page);
+    }
+
+    /// Reads what came from the host since the last wake: the answers of the window, the copies of
+    /// the sets it follows, the events of the topics it follows. Whether anything moved. Lowers the
+    /// permit of the wake first: what comes while it reads wakes the loop again. Off the images:
+    /// it runs at a wake, never at an image, and allocates nothing for a scalar answered.
+    pub(crate) fn serve(&mut self, link: &mut EngineHostLink) -> bool {
+        let before = (self.version, self.seen);
+        link.lower();
+        self.take_schema(link);
+        self.flush(link);
+        // The readings of the session before a save, taken after the events read with them: a
+        // change of another writer they hold is seen before the keeping is judged.
+        let mut rechecks = Vec::new();
+        while let Some(envelope) = link.next_answer() {
+            let at = self
+                .asked
+                .iter()
+                .position(|(invocation, _)| *invocation == envelope.invocation);
+            // A job started: the call waits for the answer of its end.
+            if let Some(at) = at
+                && envelope.status != Status::Pending
+            {
+                let (_, asked) = self.asked.swap_remove(at);
+                if matches!(asked, Asked::Recheck(_)) {
+                    rechecks.push((asked, envelope));
+                } else {
+                    self.answer(asked, &envelope);
+                }
+            }
+        }
+        self.take_follows();
+        self.read_events(link);
+        for (asked, envelope) in rechecks {
+            self.answer(asked, &envelope);
+        }
+        self.flush(link);
+        // The end of the host, whatever drops its link, waited for as long as its close.
+        link.bound_stop(self.stop_bound_now());
+        before != (self.version, self.seen)
+    }
+
+    /// Takes the copies of the sets the editor follows posted since the last look: nothing when
+    /// none came (one atomic read).
+    fn take_follows(&mut self) {
+        let generation = self.follows.generation();
+        if generation == self.seen {
+            return;
+        }
+        self.seen = generation;
+        for (rank, slot) in self.follows.slots.iter().enumerate() {
+            if let Some(values) = &*slot.load() {
+                self.followed.put(rank, &***values);
+            }
+        }
+    }
+
+    /// Reads the events of the topics the window follows: a value moved by another writer updates
+    /// its line, from the value the event carries, else by one `setting.get` for every such line;
+    /// events lost before they were read ask every value again (`setting.list`), never a line left
+    /// stale. Reads until a read comes back empty: a read stops at its limit with marks of losses
+    /// counted, fewer events than the limit does not say none wait.
+    fn read_events(&mut self, link: &EngineHostLink) {
+        let mut lost = false;
+        // Only `setting.changed` carries a value: the other topics' words read as none.
+        let changed = link.changed_topic();
+        let limit =
+            usize::try_from(self.followed.engine_host.now().events_per_read).unwrap_or(usize::MAX);
+        while let Some(read) = link.read_events(limit) {
+            lost |= !read.gaps.is_empty();
+            // Read until a page holds neither an event nor a loss.
+            if read.events.is_empty() && read.gaps.is_empty() {
+                break;
+            }
+            for record in &read.events {
+                if Some(t3dd_command::TopicId(record.topic)) == changed
+                    && let Some(event) = SettingChangedEvent::from_words(&record.payload)
+                    && event.target.is_none()
+                {
+                    self.changed_by(&event);
+                }
+            }
+        }
+        if lost {
+            self.ask_page(None);
+        }
+        if !self.reread.is_empty() {
+            let args = serde_json::json!({ "names": self.names_json(&self.reread) }).to_string();
+            self.reread.clear();
+            self.call("setting.get", args, Asked::Read);
+        }
+    }
+
+    /// The line of `event` changed: its value when the event carries one of its kind, else read
+    /// again ([`Self::read_events`]).
+    fn changed_by(&mut self, event: &SettingChangedEvent) {
+        let key = event.key;
+        let Some(line) = self.lines.get_mut(key.index()) else {
+            return;
+        };
+        // A change of the version the line holds, from another call than the one that gave it:
+        // the pass made both (one number a pass), its value is read again.
+        if event.version == line.version && event.invocation != line.answered_by {
+            // The pass of the window's write of the trial: another writer's change in it.
+            if line.trial_version == Some(event.version) {
+                line.other_wrote = true;
+            }
+            if !self.reread.contains(&key) {
+                self.reread.push(key);
+            }
+            return;
+        }
+        // An event older than the value the line holds (an answer read before it), or the change
+        // it holds already, is left.
+        if !newer(line.version, event.version) {
+            return;
+        }
+        line.version = event.version;
+        line.answered_by = event.invocation;
+        let changed = event.source != t3dd_settings::Source::Declared;
+        let given = Given::of(event.source.as_str());
+        // A platform is named by the position a reading gives, not by the event.
+        let value = event
+            .new
+            .as_ref()
+            .and_then(|value| fitted(line.kind, value))
+            .filter(|_| !matches!(given, Given::Platform(_)));
+        match value {
+            Some(value) => {
+                // The window's own write comes back as an event too: no new reading for it.
+                if line.value.as_ref() != Some(&value)
+                    || line.changed != changed
+                    || line.given != given
+                {
+                    line.value = Some(value);
+                    line.changed = changed;
+                    line.given = given;
+                    // What would come back was read for the value before.
+                    line.would_return = None;
+                    self.version += 1;
+                }
+                // The target chosen in the window gives way to a newer one of the host, once read.
+                self.target_from_host(key, false);
+            }
+            None => {
+                if !self.reread.contains(&key) {
+                    self.reread.push(key);
+                }
+            }
+        }
+    }
+
+    /// Reads the lines `keys` again, by one `setting.get`; nothing for none.
+    fn read_again(&mut self, keys: &[SettingKey]) {
+        if keys.is_empty() {
+            return;
+        }
+        let args = serde_json::json!({ "names": self.names_json(keys) }).to_string();
+        self.call("setting.get", args, Asked::Read);
+    }
+
+    /// [`Self::written`] of the answer of one line's call: the line read again if it read nothing
+    /// back.
+    fn written_alone(&mut self, key: SettingKey, envelope: &Envelope, trial: bool) {
+        if self.written(key, envelope, trial) {
+            self.read_again(&[key]);
+        }
+    }
+
+    /// The line `key` took a value of the host's, or the host refused a write of it: for the line
+    /// of the target, the host's value holds over the one the window chose.
+    fn target_from_host(&mut self, key: SettingKey, answered: bool) {
+        if Some(key) != self.target_key {
+            return;
+        }
+        // A reading or an event while a choice of the window is in flight: the choice holds; only
+        // the answer of its own call gives it back.
+        if !answered && self.line(key).is_some_and(|line| line.gesture.busy()) {
+            return;
+        }
+        // A newer choice of the window waits behind the call answered: it stays, unless the host
+        // holds it already.
+        let waits = self.line(key).is_some_and(|line| line.gesture.waits());
+        if !waits || self.host_target() == self.chosen {
+            self.chosen = None;
+        }
+    }
+
+    /// Reads the answer `envelope` of a call for `asked`.
+    fn answer(&mut self, asked: Asked, envelope: &Envelope) {
+        match asked {
+            Asked::Page => {
+                if let Some(page) = envelope.result_as::<ListResult>() {
+                    let mut moved = false;
+                    for row in &page.rows {
+                        if let Some(key) = self.key(&row.name)
+                            && let Some(line) = self.lines.get_mut(key.index())
+                        {
+                            moved |= show(line, &row.value, &row.source);
+                        }
+                    }
+                    if moved {
+                        self.version += 1;
+                    }
+                    if let Some(next) = &page.next {
+                        self.ask_page(Some(next));
+                    }
+                }
+            }
+            Asked::Write(key, trial) => {
+                self.written_alone(key, envelope, trial);
+                self.next_step(key, envelope.error.is_some());
+                self.keep_ready();
+            }
+            Asked::Dropped => {}
+            Asked::Recheck(level) => {
+                self.read_states(envelope);
+                self.rechecked(level, envelope);
+            }
+            Asked::Saved(level) => self.saved(level, envelope),
+            Asked::Settled(key) => self.written_alone(key, envelope, false),
+            Asked::Foresee(key, level, generation) => {
+                self.foreseen(key, (level, generation), envelope);
+            }
+            Asked::Origin(key, masked) => self.originated(key, masked, envelope),
+            #[cfg(test)]
+            Asked::Fence => {}
+            Asked::Read => self.read_states(envelope),
+        }
+    }
+
+    /// The lines of the states a reading `envelope` gives (`setting.get`) show them.
+    fn read_states(&mut self, envelope: &Envelope) {
+        if let Some(read) = envelope.result_as::<GetResult>() {
+            for state in read.states.iter().filter(|state| state.target.is_empty()) {
+                if let Some(key) = self.key(&state.name) {
+                    self.take_state(key, state);
+                    self.target_from_host(key, false);
+                }
+            }
+        }
+    }
+
+    /// The line of `key` takes the answer `envelope` of a write, a return or a keeping of the
+    /// window: the states it reads back, and what it says on the line, a refusal (said in the log
+    /// of the window too, and the line read again), a file changed on the disk. It moves only when
+    /// its value, its mark or its note moved ([`Self::take_state`]).
+    fn written(&mut self, key: SettingKey, envelope: &Envelope, trial: bool) -> bool {
+        let mut note = None;
+        if let Some(error) = &envelope.error {
+            // A refusal of the window's own choice of target: the host's holds.
+            self.target_from_host(key, true);
+            let name = self.line_name(key.0).into();
+            let why: Box<str> = error.to_string().into();
+            self.refused.push((name, why.clone()));
+            note = Some(LineNote::Refused(why));
+            self.version += 1;
+        } else if envelope
+            .warnings
+            .codes()
+            .contains(&t3dd_settings::codes::warnings::FILE_CHANGED_ON_DISK)
+        {
+            note = Some(LineNote::ChangedOnDisk);
+        }
+        // The states read back of this line, its common value, with the version they go out in: no
+        // copy of its name. A return (`Cleared`) has no version: its line is read again.
+        let (states, version): (&[SettingState], Option<u64>) =
+            if let Some(written) = envelope.result_as::<Written>() {
+                (std::slice::from_ref(&written.state), written.version)
+            } else if let Some(files) = envelope.result_as::<FileWritten>() {
+                (&files.states, files.version)
+            } else {
+                (&[], None)
+            };
+        let call = invocation_word(envelope.invocation);
+        let mut read_back = false;
+        for state in states {
+            if state.target.is_empty() && state.name == self.line_name(key.0) {
+                self.take_answered(key, state, (version, call), trial);
+                read_back = true;
+            }
+        }
+        if let Some(note) = note {
+            self.say(key, Some(note));
+        }
+        // A write that reads nothing back (a value moved to the player's file): its line is to be
+        // read again.
+        !read_back && envelope.error.is_none()
+    }
+
+    /// The line of `key` says `note` (or nothing): the window shows it again only when it moved.
+    fn say(&mut self, key: SettingKey, note: Option<LineNote>) {
+        if let Some(line) = self.lines.get_mut(key.index())
+            && line.note != note
+        {
+            line.note = note;
+            self.version += 1;
+        }
+    }
+
+    /// The dry run of a write of `key` at `level` answered: when its plan says a stronger position
+    /// masks the value (not the session, which the end of the gesture leaves), the line says it at
+    /// once, and the value of that position is read (`setting.source.list`) for it to say too.
+    fn foreseen(
+        &mut self,
+        key: SettingKey,
+        (level, generation): (Level, u32),
+        envelope: &Envelope,
+    ) {
+        let masker = envelope.result_as::<Plan>().and_then(|plan| {
+            plan.changes
+                .iter()
+                .find_map(|change| change.strip_prefix(MASKED_PLAN))
+                .filter(|position| Level::of_position(position) != Some(Level::Trial))
+        });
+        let (words, next, now) = self
+            .lines
+            .get_mut(key.index())
+            .map(|line| {
+                (
+                    line.foreseen.take(),
+                    line.foresee_next.take(),
+                    line.foresee_generation,
+                )
+            })
+            .unwrap_or_default();
+        // A dry run asked meanwhile, for other words: its answer says what this one would.
+        if let Some((words, level)) = next {
+            self.ask_foresee(key, words, level);
+            return;
+        }
+        // The value it was asked for is gone (Cancel, a new gesture): nothing to say.
+        if generation != now {
+            return;
+        }
+        let Some(by) = masker else {
+            return;
+        };
+        let note = LineNote::Masked {
+            written: level,
+            words: words.unwrap_or_default(),
+            kept: false,
+            by: by.into(),
+            value: Box::default(),
+        };
+        self.say(key, Some(note));
+        let args = serde_json::json!({ "name": self.line_name(key.0) }).to_string();
+        self.call(
+            "setting.source.list",
+            args,
+            Asked::Origin(key, Some((level, generation))),
+        );
+    }
+
+    /// The provenance of `key` answered: for a value foreseen masked at `masked`, the value of the
+    /// position that masks it, said on the line; else what would come back if the level that gives
+    /// the value went, for its button.
+    fn originated(&mut self, key: SettingKey, masked: Option<(Level, u32)>, envelope: &Envelope) {
+        let Some(row) = envelope
+            .result_as::<ProvenanceResult>()
+            .and_then(|origin| origin.rows.first())
+        else {
+            return;
+        };
+        match masked {
+            Some((written, generation)) => {
+                if self.line(key).map(|line| line.foresee_generation) != Some(generation) {
+                    return;
+                }
+                let Some(LineNote::Masked {
+                    by, words, kept, ..
+                }) = self.note(key)
+                else {
+                    return;
+                };
+                let kept = *kept;
+                let value = row
+                    .candidates
+                    .iter()
+                    .find(|candidate| *candidate.position == **by)
+                    .map(|candidate| candidate.value.as_str().into());
+                if let Some(value) = value {
+                    let (by, words) = (by.clone(), words.clone());
+                    let note = LineNote::Masked {
+                        written,
+                        words,
+                        kept,
+                        by,
+                        value,
+                    };
+                    self.say(key, Some(note));
+                }
+            }
+            None => {
+                let back = row
+                    .would_return
+                    .as_ref()
+                    .map(|back| (back.position.as_str().into(), back.value.as_str().into()));
+                if let Some(line) = self.lines.get_mut(key.index())
+                    && line.would_return != back
+                {
+                    line.would_return = back;
+                    self.version += 1;
+                }
+            }
+        }
+    }
+
+    /// The line of `key` shows `state`, the answer of a write of the window going out in `version`:
+    /// left when the line holds a newer value (an event read before the answer); taken, and its
+    /// version kept, otherwise. An answer that changed nothing has no version, and is taken.
+    fn take_answered(
+        &mut self,
+        key: SettingKey,
+        state: &SettingState,
+        (version, call): (Option<u64>, u64),
+        trial: bool,
+    ) {
+        let Some(line) = self.lines.get_mut(key.index()) else {
+            return;
+        };
+        // The version of the window's write of the trial, whatever the line read before its answer
+        // (an event of a teammate's newer change): its answer's; for a write that changed nothing,
+        // the version the line held when it was sent.
+        if trial {
+            line.trial_version = Some(version.unwrap_or(line.sent_at));
+        }
+        if let Some(version) = version {
+            if newer(version, line.version) {
+                return;
+            }
+            // The line holds a change of this very pass from another call, read before this answer
+            // of the window's write of the trial: another writer's.
+            if trial && version == line.version && line.answered_by != call {
+                line.other_wrote = true;
+            }
+            line.version = version;
+            // The call that gave the value: an event of its version from another call is read
+            // again.
+            line.answered_by = call;
+        }
+        self.take_state(key, state);
+        self.target_from_host(key, true);
+    }
+
+    /// The line of `key` shows `state`, the value the host gives it now: in place, a scalar with
+    /// no allocation.
+    fn take_state(&mut self, key: SettingKey, state: &SettingState) {
+        if let Some(line) = self.lines.get_mut(key.index())
+            && show(line, &state.value, &state.position)
+        {
+            self.version += 1;
+        }
+    }
+
+    /// Whether the window has a call in flight or waiting to be sent: what a test waits on.
+    #[cfg(test)]
+    pub(crate) fn waits(&self) -> bool {
+        !self.asked.is_empty() || !self.outbox.is_empty()
+    }
+
+    /// Asks a reading answered after the lot of the calls sent before it: the copies of the sets
+    /// followed that lot posted are there once it answers. What a test waits on.
+    #[cfg(test)]
+    pub(crate) fn fence(&mut self) {
+        self.call("setting.list", String::from(r#"{"limit":1}"#), Asked::Fence);
+    }
+
+    /// Reads what came until `done` holds, within `limit`: what a test waits on (the host answers
+    /// on its own thread).
+    #[cfg(test)]
+    pub(crate) fn serve_until(
+        &mut self,
+        link: &mut EngineHostLink,
+        limit: std::time::Duration,
+        done: impl Fn(&Self) -> bool,
+    ) -> bool {
+        crate::test_kit::until(limit, || {
+            self.serve(link);
+            done(self)
+        })
     }
 }
 
-/// A set of settings the editor follows: where its settings lie in the registry, each with the
-/// field of the set it fills, its values as they stand, and how many times they changed.
-#[derive(Debug)]
+/// The arguments of `setting.set` (or `setting.user.set`) that give `line` the value `value`, in
+/// JSON, written when the call is sent: a choice by the name of its variant, a text quoted.
+fn write_args(line: &Line, value: &SettingValue) -> String {
+    let words = match value {
+        SettingValue::Bool(on) => on.to_string(),
+        SettingValue::Signed(number) => number.to_string(),
+        SettingValue::Unsigned(number) => number.to_string(),
+        SettingValue::Float(number) => number.to_string(),
+        SettingValue::Choice(rank) => line
+            .choices
+            .get(usize::from(*rank))
+            .and_then(|choice| serde_json::to_string(choice).ok())
+            .unwrap_or_default(),
+        SettingValue::Text(text) => serde_json::to_string(&**text).unwrap_or_default(),
+        _ => String::new(),
+    };
+    serde_json::json!({"name": &*line.name, "value": words}).to_string()
+}
+
+/// The line of the setting `name`, from `entry`, its schema: kind, bounds, choices, sentence, and
+/// whether the window writes it.
+fn line_of(name: &str, entry: &serde_json::Value, table: ChoiceTable) -> Line {
+    use serde_json::Value;
+    // A default the machine derives admits `"auto"`: the value is the first form.
+    let shape = entry
+        .get("anyOf")
+        .and_then(Value::as_array)
+        .and_then(|forms| forms.first())
+        .unwrap_or(entry);
+    let text = |key: &str| {
+        shape
+            .get(key)
+            .or_else(|| entry.get(key))
+            .and_then(Value::as_str)
+    };
+    let number = |key: &str| shape.get(key).and_then(Value::as_f64);
+    let named: Vec<&str> = shape
+        .get("enum")
+        .and_then(Value::as_array)
+        .map(|names| names.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    // The names of its choices from the declaration of its set, in the order of their ranks, when
+    // they are the schema's: words that live as long as the program, never a copy kept for ever.
+    let choices: Box<[&'static str]> = static_choices(table, name)
+        .filter(|variants| {
+            variants.len() == named.len()
+                && variants
+                    .iter()
+                    .zip(&named)
+                    .all(|(variant, named)| variant.name == *named)
+        })
+        .map(|variants| variants.iter().map(|variant| variant.name).collect())
+        .unwrap_or_default();
+    let kind = if !named.is_empty() {
+        // A choice the editor links no declaration of is read, not set.
+        if choices.is_empty() {
+            LineKind::Other
+        } else {
+            LineKind::Choice
+        }
+    } else {
+        // A rate (`x-t3dd-kind: rate`, a whole number or a fraction) is read, not set: its first
+        // form is not its value.
+        match (text("type"), text("x-t3dd-kind")) {
+            (_, Some("rate")) => LineKind::Other,
+            (Some("boolean"), _) => LineKind::Bool,
+            (Some("integer"), _) => LineKind::Whole {
+                signed: number("minimum").is_none_or(|least| least < 0.0),
+            },
+            (Some("number"), _) => LineKind::Decimal,
+            (Some("string"), None | Some("text")) => LineKind::Text,
+            _ => LineKind::Other,
+        }
+    };
+    let range = match (number("minimum"), number("maximum")) {
+        (Some(least), Some(most)) => Some((least, most)),
+        _ => None,
+    };
+    // A bound the schema gives as a decimal falls back on the whole number within it (the least
+    // above a minimum, the greatest under a maximum), read exactly from its words: at the reading of
+    // the schema, never at a write.
+    let whole = |key: &str, inward: fn(f64) -> f64| {
+        let bound = shape.get(key)?;
+        bound
+            .as_i64()
+            .map(i128::from)
+            .or_else(|| bound.as_u64().map(i128::from))
+            .or_else(|| {
+                let decimal = inward(bound.as_f64()?);
+                decimal
+                    .is_finite()
+                    .then(|| format!("{decimal:.0}").parse().ok())
+                    .flatten()
+            })
+    };
+    let whole_range = match (whole("minimum", f64::ceil), whole("maximum", f64::floor)) {
+        (Some(least), Some(most)) => Some((least, most)),
+        _ => None,
+    };
+    let admits = Admits::of(
+        entry
+            .get("x-t3dd-sources")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    );
+    // A setting the build fixes: its effect is `{"build": reason}`.
+    let build = entry
+        .get("x-t3dd-takes-effect")
+        .and_then(|effect| effect.get("build"))
+        .is_some();
+    let module = entry
+        .get("x-t3dd-module")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    Line {
+        name: Box::from(name),
+        kind,
+        range,
+        whole_range,
+        choices,
+        help: Arc::from(
+            entry
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        ),
+        category: own_category(name),
+        admits,
+        build,
+        applied: APPLIED_MODULES.contains(&module),
+        value: None,
+        changed: false,
+        given: Given::Default,
+        version: 0,
+        kept: None,
+        foreseen: None,
+        foresee_next: None,
+        answered_by: 0,
+        trial_version: None,
+        sent_at: 0,
+        other_wrote: false,
+        foresee_generation: 0,
+        gesture: LineGesture::default(),
+        note: None,
+        would_return: None,
+    }
+}
+
+/// The variants of the choice the setting `name` holds, from the static declaration of its set
+/// among the sets the editor links ([`linked_sets`]): names that live as long as the program,
+/// which the lists of the window take (`Select`), never a copy kept for ever. A setting per key
+/// (`name.*.field`) is found by its template. None for a setting whose field the editor does not
+/// read as a choice. The table is made once, at the first schema read, from the declarations.
+fn static_choices(table: ChoiceTable, name: &str) -> Option<&'static [t3dd_reflect::VariantDesc]> {
+    // A template per key (`head.*tail`) takes a name whose key, between both, is one word.
+    table.iter().find_map(|(template, variants)| {
+        let found = match template.split_once(".*") {
+            Some((head, tail)) => name
+                .strip_prefix(head)
+                .and_then(|rest| rest.strip_prefix('.'))
+                .and_then(|rest| rest.strip_suffix(tail))
+                .is_some_and(|key| !key.is_empty() && !key.contains('.')),
+            None => *template == name,
+        };
+        found.then_some(*variants)
+    })
+}
+
+/// Every setting holding a choice, by its name (a template for a setting per key), with the
+/// variants of its declaration.
+type ChoiceTable = &'static [ChoiceEntry];
+
+/// A setting holding a choice, and the variants of its declaration.
+type ChoiceEntry = (&'static str, &'static [t3dd_reflect::VariantDesc]);
+
+/// The table of the choices ([`static_choices`]), made once from the sets the editor links; why
+/// it cannot be made, when the editor cannot list them (what makes the schema unreadable).
+fn choice_table() -> Result<ChoiceTable, String> {
+    static TABLE: std::sync::OnceLock<Result<Vec<ChoiceEntry>, String>> =
+        std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let context = t3dd_settings::DefaultContext {
+            host: t3dd_base::HostKind::Editor,
+            profile: t3dd_base::HostProfile::Development,
+        };
+        let mut table = Vec::new();
+        for set in linked_sets()? {
+            let values = (set.new_default)(&context);
+            for setting in set.settings {
+                let [rank] = setting.path else {
+                    continue;
+                };
+                // A setting per key holds its choice as the item of its container.
+                let variants = values.field(*rank as usize).map_or(&[][..], |field| {
+                    let desc = field.type_desc();
+                    match (desc.variants, desc.fields) {
+                        ([], [item]) => item.type_desc().variants,
+                        (variants, _) => variants,
+                    }
+                });
+                if !variants.is_empty() {
+                    table.push((setting.name, variants));
+                }
+            }
+        }
+        Ok(table)
+    });
+    match table {
+        Ok(table) => Ok(table),
+        Err(why) => Err(format!("the sets of settings the editor links: {why}")),
+    }
+}
+
+/// The category the editor's or the controls' own declaration gives the setting `name`, read from
+/// their types: the categories are not in the schema yet (demand B). The sets the editor follows,
+/// then those it declares and reads only through the window (`editor.settings.*`).
+fn own_category(name: &str) -> Option<&'static str> {
+    let followed = FOLLOWED.iter().map(|(set, desc, _)| (*set, *desc));
+    let declared = crate::settings::SETTING_SETS.iter().copied();
+    followed.chain(declared).find_map(|(set, desc)| {
+        let setting = set.settings.iter().find(|setting| setting.name == name)?;
+        let field = desc.fields.get(*setting.path.first()? as usize)?;
+        field.texts.category()
+    })
+}
+
+/// `value`, as an event carries it, in the form a line of `kind` holds: a whole number the
+/// schema bounds at zero or above is held unsigned whatever its type, so a signed one is turned
+/// over; none for a kind the window reads by `setting.get` (a text, what it only reads).
+fn fitted(kind: LineKind, value: &SettingValue) -> Option<SettingValue> {
+    match (kind, value) {
+        (LineKind::Whole { signed: false }, SettingValue::Signed(number)) => {
+            u64::try_from(*number).ok().map(SettingValue::Unsigned)
+        }
+        (LineKind::Whole { signed: true }, SettingValue::Unsigned(number)) => {
+            i64::try_from(*number).ok().map(SettingValue::Signed)
+        }
+        (LineKind::Bool | LineKind::Choice | LineKind::Whole { .. } | LineKind::Decimal, _) => {
+            Some(value.clone())
+        }
+        (LineKind::Text | LineKind::Other, _) => None,
+    }
+}
+
+/// `line` shows the value the JSON `text` gives it, from the source `source`: whether it moved.
+/// A default is `default`, or `default, by its rule` when a rule derives it: never « modified ».
+fn show(line: &mut Line, text: &str, source: &str) -> bool {
+    let value = value_of(line, text);
+    let changed = source.split(',').next() != Some(DEFAULT_SOURCE);
+    let given = Given::of(source);
+    let other = line.value != value || line.given != given;
+    // What would come back was read for the value before.
+    if other {
+        line.would_return = None;
+    }
+    let moved = other || line.changed != changed;
+    line.value = value;
+    line.changed = changed;
+    line.given = given;
+    moved
+}
+
+/// The value the JSON `text` gives `line`, as its kind holds it: a scalar read with no allocation;
+/// a text, or what the window only reads (its words as the host wrote them), allocated once.
+fn value_of(line: &Line, text: &str) -> Option<SettingValue> {
+    Some(match line.kind {
+        LineKind::Bool => SettingValue::Bool(serde_json::from_str(text).ok()?),
+        LineKind::Whole { signed: true } => SettingValue::Signed(serde_json::from_str(text).ok()?),
+        LineKind::Whole { signed: false } => {
+            SettingValue::Unsigned(serde_json::from_str(text).ok()?)
+        }
+        LineKind::Decimal => SettingValue::Float(serde_json::from_str(text).ok()?),
+        LineKind::Choice => {
+            let name: &str = serde_json::from_str(text).ok()?;
+            let rank = line.choices.iter().position(|choice| *choice == name)?;
+            SettingValue::Choice(u16::try_from(rank).ok()?)
+        }
+        LineKind::Text => SettingValue::Text(serde_json::from_str::<String>(text).ok()?.into()),
+        LineKind::Other => SettingValue::Text(Box::from(text)),
+    })
+}
+
+/// A set of settings the editor follows: its values as they stand, and how many times they
+/// changed.
+#[derive(Debug, Default)]
 pub(crate) struct Followed<T> {
-    keys: Box<[(SettingKey, FieldIndex)]>,
     now: T,
     version: u64,
 }
 
-impl<T: SettingSetValue + Default + PartialEq> Followed<T> {
-    /// The set `decl` found in `registry`, its values read from it. At the opening: it allocates.
-    fn of(registry: &SettingsRegistry, decl: &SettingSetDecl) -> Result<Self, String> {
-        let keys = decl
-            .settings
-            .iter()
-            .map(|setting| {
-                let field = match setting.path {
-                    [rank] => u16::try_from(*rank).ok().map(FieldIndex),
-                    _ => None,
-                };
-                let field = field.ok_or_else(|| format!("{} names no field", setting.name))?;
-                match registry.decl_index().lookup(setting.name) {
-                    Lookup::Found { key, .. } => Ok((key, field)),
-                    Lookup::ModuleAbsent(_) | Lookup::Unknown => {
-                        Err(format!("{} is not declared", setting.name))
-                    }
-                }
-            })
-            .collect::<Result<_, String>>()?;
-        let mut followed = Self {
-            keys,
-            now: T::default(),
-            version: 0,
-        };
-        followed.now = followed.read(registry);
-        Ok(followed)
-    }
-
+impl<T> Followed<T> {
     /// The values as they stand.
     pub(crate) fn now(&self) -> &T {
         &self.now
@@ -546,45 +2469,118 @@ impl<T: SettingSetValue + Default + PartialEq> Followed<T> {
     pub(crate) fn version(&self) -> u64 {
         self.version
     }
-
-    /// The values read from `registry`, each into the field of the set its path names. A value the
-    /// registry would not hold (none: never) leaves its default.
-    fn read(&self, registry: &SettingsRegistry) -> T {
-        let mut values = T::default();
-        for (key, field) in &self.keys {
-            if let Some(value) = registry.effective(*key, Address::Common) {
-                // A kind that does not fit (none: the registry holds the kind declared) leaves
-                // the default.
-                let written = values.write(*field, value);
-                debug_assert!(written.is_ok(), "the registry holds the kind declared");
-            }
-        }
-        values
-    }
 }
 
-/// What every followed set does after a write, whatever its type.
+/// What every followed set does with a copy posted, whatever its type.
 trait Follow {
-    /// Reads the values again if `key` is one of the set's, and counts a change.
-    fn take(&mut self, registry: &SettingsRegistry, key: SettingKey);
+    /// Takes `values` if they are of the set's type and differ, and counts a change.
+    fn put(&mut self, values: &(dyn Any + Send + Sync));
+
+    /// What the field `field` holds now.
+    fn read(&self, field: t3dd_settings::FieldIndex) -> SettingValue;
+
+    /// Writes `value` in the field `field`; whether it was of its kind.
+    fn write(&mut self, field: t3dd_settings::FieldIndex, value: &SettingValue) -> bool;
 }
 
-impl<T: SettingSetValue + Default + PartialEq> Follow for Followed<T> {
-    fn take(&mut self, registry: &SettingsRegistry, key: SettingKey) {
-        if !self.keys.iter().any(|(own, _)| *own == key) {
-            return;
-        }
-        let values = self.read(registry);
-        if values != self.now {
-            self.now = values;
+impl<T: Clone + PartialEq + SettingSetValue + 'static> Follow for Followed<T> {
+    fn put(&mut self, values: &(dyn Any + Send + Sync)) {
+        if let Some(values) = values.downcast_ref::<T>()
+            && *values != self.now
+        {
+            self.now = values.clone();
             self.version += 1;
         }
     }
+
+    fn read(&self, field: t3dd_settings::FieldIndex) -> SettingValue {
+        self.now.read(field)
+    }
+
+    fn write(&mut self, field: t3dd_settings::FieldIndex, value: &SettingValue) -> bool {
+        let written = self.now.write(field, value).is_ok();
+        self.version += u64::from(written);
+        written
+    }
+}
+
+/// Where the setting `name` of a set the editor follows lies: the rank of its set in [`FOLLOWED`],
+/// its field, and the names of its choices when it holds one.
+fn followed_field(
+    name: &str,
+) -> Option<(
+    usize,
+    t3dd_settings::FieldIndex,
+    &'static [t3dd_reflect::VariantDesc],
+)> {
+    FOLLOWED
+        .iter()
+        .enumerate()
+        .find_map(|(rank, (set, desc, _))| {
+            let setting = set.settings.iter().find(|setting| setting.name == name)?;
+            let [field] = setting.path else {
+                return None;
+            };
+            let variants = desc
+                .fields
+                .get(*field as usize)
+                .map_or(&[][..], |field| field.type_desc().variants);
+            Some((
+                rank,
+                t3dd_settings::FieldIndex(u16::try_from(*field).ok()?),
+                variants,
+            ))
+        })
+}
+
+/// The value the command line words `words` give a field that holds `now`: of its kind, a choice by
+/// the name of its variant; none when they do not read as it.
+fn given_value(
+    now: &SettingValue,
+    words: &str,
+    variants: &[t3dd_reflect::VariantDesc],
+) -> Option<SettingValue> {
+    Some(match now {
+        SettingValue::Bool(_) => SettingValue::Bool(words.parse().ok()?),
+        SettingValue::Unsigned(_) => SettingValue::Unsigned(words.parse().ok()?),
+        SettingValue::Signed(_) => SettingValue::Signed(words.parse().ok()?),
+        SettingValue::Float(_) => SettingValue::Float(words.parse().ok()?),
+        SettingValue::Choice(_) => SettingValue::Choice(
+            u16::try_from(variants.iter().position(|variant| variant.name == words)?).ok()?,
+        ),
+        SettingValue::Text(_) => SettingValue::Text(Box::from(words)),
+        _ => return None,
+    })
+}
+
+/// The words of `given` (a setting, its words) as the host reads them on its command line: a text
+/// of a set the editor follows is written in JSON (`"2024"`, a path with quotes), never read as a
+/// number or a switch; every other value as given. The sets at their defaults made once for all.
+pub(crate) fn host_words(given: &[(&'static str, String)]) -> Vec<(&'static str, String)> {
+    let mut defaults = FollowedSets::default();
+    given
+        .iter()
+        .map(|(name, words)| {
+            let text = followed_field(name).is_some_and(|(rank, field, _)| {
+                defaults
+                    .every()
+                    .into_iter()
+                    .nth(rank)
+                    .is_some_and(|set| matches!(set.read(field), SettingValue::Text(_)))
+            });
+            let words = if text {
+                serde_json::to_string(words).unwrap_or_else(|_| words.clone())
+            } else {
+                words.clone()
+            };
+            (*name, words)
+        })
+        .collect()
 }
 
 /// Every set the editor follows: the editor's own (`editor.*`) and the controls'
-/// (`controls.look.*`, `controls.text.*`).
-#[derive(Debug)]
+/// (`controls.look.*`, `controls.text.*`), in the order of [`FOLLOWED`].
+#[derive(Debug, Default)]
 pub(crate) struct FollowedSets {
     pub(crate) editor: Followed<crate::settings::EditorSettings>,
     pub(crate) history: Followed<crate::settings::HistorySettings>,
@@ -611,39 +2607,60 @@ pub(crate) struct FollowedSets {
     pub(crate) light: Followed<t3dd_controls::variants::LightValues>,
     pub(crate) compact: Followed<t3dd_controls::variants::CompactValues>,
     pub(crate) text: Followed<TextValues>,
+    pub(crate) engine_host: Followed<crate::settings::EngineHostSettings>,
 }
 
 impl FollowedSets {
-    /// Every set found in `registry`. At the opening: it allocates.
-    fn of(registry: &SettingsRegistry) -> Result<Self, String> {
-        use crate::settings as own;
-        Ok(Self {
-            editor: Followed::of(registry, own::EditorSettings::DECL)?,
-            history: Followed::of(registry, own::HistorySettings::DECL)?,
-            readout: Followed::of(registry, own::ReadoutSettings::DECL)?,
-            tooltip: Followed::of(registry, own::TooltipSettings::DECL)?,
-            click: Followed::of(registry, own::ClickSettings::DECL)?,
-            wheel: Followed::of(registry, own::WheelSettings::DECL)?,
-            window: Followed::of(registry, own::WindowSettings::DECL)?,
-            window_size: Followed::of(registry, own::WindowSizeSettings::DECL)?,
-            project: Followed::of(registry, own::ProjectSettings::DECL)?,
-            font: Followed::of(registry, own::FontSettings::DECL)?,
-            present: Followed::of(registry, own::PresentSettings::DECL)?,
-            view: Followed::of(registry, own::ViewSettings::DECL)?,
-            measure: Followed::of(registry, own::MeasureSettings::DECL)?,
-            navigation: Followed::of(registry, own::NavigationSettings::DECL)?,
-            camera: Followed::of(registry, own::CameraSettings::DECL)?,
-            full_screen: Followed::of(registry, own::FullScreenSettings::DECL)?,
-            system_buttons: Followed::of(registry, own::SystemButtonsSettings::DECL)?,
-            chart: Followed::of(registry, own::ChartValues::DECL)?,
-            chart_light: Followed::of(registry, own::ChartLightValues::DECL)?,
-            chart_compact: Followed::of(registry, own::ChartCompactValues::DECL)?,
-            appearance: Followed::of(registry, own::LookSettings::DECL)?,
-            look: Followed::of(registry, LookValues::DECL)?,
-            light: Followed::of(registry, t3dd_controls::variants::LightValues::DECL)?,
-            compact: Followed::of(registry, t3dd_controls::variants::CompactValues::DECL)?,
-            text: Followed::of(registry, TextValues::DECL)?,
-        })
+    /// Puts the copy `values` of the set of rank `rank` in [`FOLLOWED`].
+    fn put(&mut self, rank: usize, values: &(dyn Any + Send + Sync)) {
+        if let Some(followed) = self.every().into_iter().nth(rank) {
+            followed.put(values);
+        }
+    }
+
+    /// Every set, by its rank in [`FOLLOWED`].
+    fn every(&mut self) -> [&mut dyn Follow; FOLLOWED_SETS] {
+        [
+            &mut self.editor,
+            &mut self.history,
+            &mut self.readout,
+            &mut self.tooltip,
+            &mut self.click,
+            &mut self.wheel,
+            &mut self.window,
+            &mut self.window_size,
+            &mut self.project,
+            &mut self.font,
+            &mut self.present,
+            &mut self.view,
+            &mut self.measure,
+            &mut self.navigation,
+            &mut self.camera,
+            &mut self.full_screen,
+            &mut self.system_buttons,
+            &mut self.chart,
+            &mut self.chart_light,
+            &mut self.chart_compact,
+            &mut self.appearance,
+            &mut self.look,
+            &mut self.light,
+            &mut self.compact,
+            &mut self.text,
+            &mut self.engine_host,
+        ]
+    }
+
+    /// Writes the words `words` the command line gives the setting `name` in its set, when it is one
+    /// the editor follows: what an editor without a host runs on (D11). Whether it was written.
+    fn give(&mut self, name: &str, words: &str) -> bool {
+        let Some((rank, field, variants)) = followed_field(name) else {
+            return false;
+        };
+        let Some(followed) = self.every().into_iter().nth(rank) else {
+            return false;
+        };
+        given_value(&followed.read(field), words, variants)
+            .is_some_and(|value| followed.write(field, &value))
     }
 
     /// How many times the look of the controls moved: its values, its variants, the appearance
@@ -720,114 +2737,1174 @@ impl FollowedSets {
             ReduceMotion::Off => false,
         }
     }
-
-    /// Reads again the set `key` belongs to, after a write of it.
-    fn take(&mut self, registry: &SettingsRegistry, key: SettingKey) {
-        let every: [&mut dyn Follow; _] = [
-            &mut self.editor,
-            &mut self.history,
-            &mut self.readout,
-            &mut self.tooltip,
-            &mut self.click,
-            &mut self.wheel,
-            &mut self.window,
-            &mut self.window_size,
-            &mut self.project,
-            &mut self.font,
-            &mut self.present,
-            &mut self.view,
-            &mut self.measure,
-            &mut self.navigation,
-            &mut self.camera,
-            &mut self.full_screen,
-            &mut self.system_buttons,
-            &mut self.chart,
-            &mut self.chart_light,
-            &mut self.chart_compact,
-            &mut self.appearance,
-            &mut self.look,
-            &mut self.light,
-            &mut self.compact,
-            &mut self.text,
-        ];
-        for followed in every {
-            followed.take(registry, key);
-        }
-    }
-}
-
-/// Every key of `registry`, in its order.
-fn every_key(registry: &SettingsRegistry) -> impl Iterator<Item = SettingKey> + '_ {
-    (0..registry.len())
-        .filter_map(|rank| u32::try_from(rank).ok())
-        .map(SettingKey)
-}
-
-/// The source a write of `key` is taken in, tried without writing: the session, else the file
-/// of the user; none when the setting takes neither.
-fn writable(registry: &SettingsRegistry, key: SettingKey) -> Option<Source> {
-    let mut request = WriteRequest {
-        target: SettingTarget::Name(Box::from(registry.name(key))),
-        value: EntryValue::Value(registry.effective(key, Address::Common)?.clone()),
-        source: Source::Session,
-        dry_run: true,
-    };
-    [Source::Session, Source::User].into_iter().find(|source| {
-        request.source = *source;
-        registry.try_write(&request).is_ok()
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_kit::{PATIENCE, host_turn};
+    use std::time::Duration;
 
-    #[test]
-    fn the_engine_settings_freeze_and_a_write_is_read_back_then_cleared() {
-        let mut settings = match EngineSettings::open() {
-            Ok(settings) => settings,
-            Err(error) => panic!("the registry of settings opens: {error}"),
-        };
-        assert!(settings.len() >= 300, "{}", settings.len());
-        let set = every_key(&settings.registry)
-            .filter(|key| settings.source(*key).is_some())
-            .count();
-        // The files of the project set the others; the session or the file of the user these.
-        assert!(set > 100 && set < settings.len(), "{set}");
-        let name = "history.max_steps";
-        let Some(key) = settings.key(name) else {
-            panic!("{name} is declared");
-        };
-        let before = settings.value(key).cloned();
-        assert!(!settings.changed(key));
-        assert_eq!(settings.set(name, "7"), Ok(()));
-        assert_eq!(settings.value(key), Some(&SettingValue::Unsigned(7)));
-        assert!(settings.changed(key));
-        assert_eq!(settings.reset(name), Ok(()));
-        assert_eq!(settings.value(key).cloned(), before);
-        assert!(!settings.changed(key));
+    /// The words of the setting `name` written by the window are read back, once the host answers.
+    fn holds(
+        settings: &mut EngineSettings,
+        link: &mut EngineHostLink,
+        name: &str,
+        value: &SettingValue,
+    ) -> bool {
+        settings.serve_until(link, PATIENCE, |settings| {
+            settings
+                .key(name)
+                .and_then(|key| settings.value(key))
+                .is_some_and(|held| held == value)
+        })
     }
 
+    /// An event of `name` going out in `version`, caused by the call `invocation`, giving the value
+    /// `value` from the session.
+    fn event_of(
+        settings: &EngineSettings,
+        name: &str,
+        (version, invocation): (u64, u64),
+        value: u64,
+    ) -> SettingChangedEvent {
+        let Some(key) = settings.key(name) else {
+            panic!("{name} has a line");
+        };
+        SettingChangedEvent {
+            key,
+            target: None,
+            cause: t3dd_settings::Cause::Write,
+            source: t3dd_settings::Source::Session,
+            version,
+            invocation,
+            old: None,
+            new: Some(SettingValue::Unsigned(value)),
+        }
+    }
+
+    /// The state of `name` an answer reads back, the value `words` from the session.
+    fn state_of(name: &str, words: &str) -> SettingState {
+        SettingState {
+            name: name.to_owned(),
+            value: words.to_owned(),
+            position: String::from("session"),
+            ..SettingState::default()
+        }
+    }
+
+    /// Fixed (test): the call of the window an event names, and a call of another writer.
+    const WINDOW_CALL: u64 = (1 << 32) | 7;
+    const OTHER_CALL: u64 = (2 << 32) | 9;
+
+    /// The settings of a window on the host of the program, its lines read, and the key of
+    /// `history.max_steps`, which the events and answers of these tests write in the window alone
+    /// (nothing is sent).
+    fn versioned_line() -> (
+        crate::test_kit::HostTurn,
+        EngineSettings,
+        EngineHostLink,
+        SettingKey,
+    ) {
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        let Some(key) = settings.key(VERSIONED) else {
+            panic!("{VERSIONED} has a line");
+        };
+        (turn, settings, link, key)
+    }
+
+    /// Fixed (test): the setting the tests of the versions write.
+    const VERSIONED: &str = "history.max_steps";
+
+    /// An event of the window's own call older than the answer the line holds is left. Fault
+    /// caught: a value of version 10 shown over the one of version 11.
+    #[test]
+    fn an_older_event_of_the_window_leaves_the_newer_answer() {
+        let (_turn, mut settings, _link, key) = versioned_line();
+        settings.take_answered(
+            key,
+            &state_of(VERSIONED, "611"),
+            (Some(11), WINDOW_CALL),
+            false,
+        );
+        let older = event_of(&settings, VERSIONED, (10, WINDOW_CALL), 610);
+        settings.changed_by(&older);
+        assert_eq!(settings.value(key), Some(&SettingValue::Unsigned(611)));
+    }
+
+    /// An event of another writer older than the answer the line holds is left alike. Fault
+    /// caught: the source of an event taken for its age.
+    #[test]
+    fn an_older_event_of_another_writer_leaves_the_newer_answer() {
+        let (_turn, mut settings, _link, key) = versioned_line();
+        settings.take_answered(
+            key,
+            &state_of(VERSIONED, "611"),
+            (Some(11), WINDOW_CALL),
+            false,
+        );
+        let older = event_of(&settings, VERSIONED, (10, OTHER_CALL), 610);
+        settings.changed_by(&older);
+        assert_eq!(settings.value(key), Some(&SettingValue::Unsigned(611)));
+    }
+
+    /// An answer older than an event the line read before it is left. Fault caught: the answer
+    /// of version 11 read after the event of version 12, and shown over it.
+    #[test]
+    fn an_older_answer_leaves_the_newer_event() {
+        let (_turn, mut settings, _link, key) = versioned_line();
+        let newer = event_of(&settings, VERSIONED, (12, OTHER_CALL), 612);
+        settings.changed_by(&newer);
+        settings.take_answered(
+            key,
+            &state_of(VERSIONED, "611"),
+            (Some(11), WINDOW_CALL),
+            false,
+        );
+        assert_eq!(settings.value(key), Some(&SettingValue::Unsigned(612)));
+    }
+
+    /// An event of the window's own call on a line it did not write (a setting its write moved
+    /// with it) is taken. Fault caught: the events of the window left by their source, a line
+    /// whose value moved never shown again.
+    #[test]
+    fn an_event_of_the_window_on_another_line_is_taken() {
+        let (_turn, mut settings, _link, key) = versioned_line();
+        settings.take_answered(
+            key,
+            &state_of(VERSIONED, "611"),
+            (Some(11), WINDOW_CALL),
+            false,
+        );
+        let other = "setting.list_page_size";
+        let moved = event_of(&settings, other, (11, WINDOW_CALL), 77);
+        settings.changed_by(&moved);
+        let Some(other_key) = settings.key(other) else {
+            panic!("{other} has a line");
+        };
+        assert_eq!(settings.value(other_key), Some(&SettingValue::Unsigned(77)));
+    }
+
+    /// An event of the version the line holds, from another call than the one that gave it (the
+    /// host numbers a whole pass), is read again; from that call, it is left. Fault caught: a change
+    /// of another writer in the same pass left unseen.
+    #[test]
+    fn an_event_of_the_same_pass_from_another_call_is_read_again() {
+        let (_turn, mut settings, _link, key) = versioned_line();
+        settings.take_answered(
+            key,
+            &state_of(VERSIONED, "611"),
+            (Some(11), WINDOW_CALL),
+            false,
+        );
+        let own = event_of(&settings, VERSIONED, (11, WINDOW_CALL), 611);
+        settings.changed_by(&own);
+        assert!(!settings.reread.contains(&key), "its own change: left");
+        let other = event_of(&settings, VERSIONED, (11, OTHER_CALL), 620);
+        settings.changed_by(&other);
+        assert!(
+            settings.reread.contains(&key),
+            "another call of the pass: read again"
+        );
+        assert_eq!(settings.value(key), Some(&SettingValue::Unsigned(611)));
+    }
+
+    /// The window on a host of its own (its project), its lines read, and the key of
+    /// [`VERSIONED`]: what the tests of the keeping send nothing to.
+    fn keeping_line() -> (
+        crate::test_kit::HostTurn,
+        crate::test_kit::TestFolder,
+        EngineSettings,
+        EngineHostLink,
+        SettingKey,
+    ) {
+        let mut turn = host_turn();
+        let folder = turn.alone();
+        let (mut link, served) = match folder.start(&[]) {
+            Ok(joined) => joined,
+            Err(why) => panic!("the host starts: {why}"),
+        };
+        let mut settings = EngineSettings::of_host(served.follows);
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
+            !settings.schema_pending() && !settings.waits()
+        }));
+        let Some(key) = settings.key(VERSIONED) else {
+            panic!("{VERSIONED} has a line");
+        };
+        // Dropped in the reverse order: the link (its host) before the folder, then the turn.
+        (turn, folder, settings, link, key)
+    }
+
+    /// The answer of `name` with `args` on `link`, waited for.
+    fn answered(link: &mut EngineHostLink, name: &str, args: &str) -> Box<Envelope> {
+        let asked = match link.call(name, args) {
+            CallTicket::Ready(envelope) => return envelope,
+            CallTicket::Queued(asked) => asked,
+        };
+        let mut came = None;
+        let done = crate::test_kit::until(PATIENCE, || {
+            while let Some(envelope) = link.next_answer() {
+                if envelope.invocation == asked {
+                    came = Some(envelope);
+                }
+            }
+            came.is_some()
+        });
+        match came {
+            Some(envelope) if done => envelope,
+            _ => panic!("{name} answers"),
+        }
+    }
+
+    /// The line `key` made ready to be kept in the project, as the window leaves it once its
+    /// write of the trial (value `kept`, answered in `trial`) is answered and its session read
+    /// again is asked: in the save of its level.
+    fn in_the_save(settings: &mut EngineSettings, key: SettingKey, (kept, trial): (u64, u64)) {
+        settings.gesture(key, |line| {
+            line.kept = Some(SettingValue::Unsigned(kept));
+            line.trial_version = Some(trial);
+            line.version = trial;
+            line.gesture.end(Level::Project);
+            line.gesture.saving();
+        });
+        settings.saving.push((Level::Project, vec![key]));
+        settings.outbox.clear();
+    }
+
+    /// The session read again before a save shows another value than the window wrote, but no
+    /// change of the line came since its write (the host brought the value within a limit): the
+    /// line goes into the save. Fault caught: a value compared, a clamped value taken for another
+    /// writer's, and the window's value written straight in the file.
+    #[test]
+    fn a_value_the_host_brought_within_a_limit_is_kept_as_written() {
+        let (_turn, _folder, mut settings, mut link, key) = keeping_line();
+        let names = serde_json::json!({ "names": [VERSIONED] }).to_string();
+        let read = answered(&mut link, "setting.get", &names);
+        in_the_save(&mut settings, key, (5, 3));
+        settings.rechecked(Level::Project, &read);
+        assert_eq!(settings.note(key), None, "no other writer said");
+        assert!(
+            settings
+                .outbox
+                .iter()
+                .any(|(name, _, _, _)| *name == "setting.save"),
+            "kept by the save"
+        );
+    }
+
+    /// A line applied again while the session is read before the save leaves that save: its new
+    /// value is kept by the next one. Fault caught: the save of the value before, the new gesture
+    /// left without its keeping.
+    #[test]
+    fn a_line_applied_again_before_its_save_leaves_it() {
+        let (_turn, _folder, mut settings, mut link, key) = keeping_line();
+        let names = serde_json::json!({ "names": [VERSIONED] }).to_string();
+        let read = answered(&mut link, "setting.get", &names);
+        in_the_save(&mut settings, key, (5, 3));
+        settings.gesture(key, |line| line.gesture.end(Level::Project));
+        settings.rechecked(Level::Project, &read);
+        assert!(
+            !settings
+                .outbox
+                .iter()
+                .any(|(name, _, _, _)| *name == "setting.save"),
+            "not in this save"
+        );
+        // Its new value answered (none waits here), the next save reads the session again.
+        assert_eq!(
+            settings.saving,
+            [(Level::Project, vec![key])],
+            "kept by the next"
+        );
+        assert!(settings.outbox.iter().any(|(name, _, asked, _)| {
+            *name == "setting.get" && *asked == Asked::Recheck(Level::Project)
+        }));
+    }
+
+    /// The session cannot be read again before a save: each line says the refusal, and nothing is
+    /// kept nor written. Fault caught: a reading refused taken for a session changed, and a write a
+    /// line.
+    #[test]
+    fn a_reading_refused_before_a_save_is_said_and_keeps_nothing() {
+        let (_turn, _folder, mut settings, mut link, key) = keeping_line();
+        let refused = answered(
+            &mut link,
+            "setting.get",
+            r#"{"names":["no.such.setting.anywhere"]}"#,
+        );
+        assert!(refused.error.is_some(), "the reading is refused");
+        in_the_save(&mut settings, key, (5, 3));
+        settings.rechecked(Level::Project, &refused);
+        assert!(matches!(settings.note(key), Some(LineNote::Refused(_))));
+        assert!(settings.outbox.is_empty(), "nothing written");
+        assert!(settings.saving.is_empty() && settings.keeping.is_empty());
+        assert_eq!(settings.line(key).and_then(|line| line.kept.clone()), None);
+    }
+
+    /// What comes to the line after the window's write of the trial is sent, in its order: a
+    /// teammate's change of a version, or the answer of the write of a version (none: it changed
+    /// nothing); both as offsets from the version the line held.
+    #[derive(Clone, Copy)]
+    enum Arrival {
+        Teammate(u64),
+        Answer(Option<u64>),
+    }
+
+    /// The window's write of the trial of [`VERSIONED`] sent, then `arrivals` in their order, then
+    /// the session read again before the save: what the line says. The order is forced: nothing
+    /// is read from the host but the reading.
+    fn judged(arrivals: &[Arrival]) -> Option<LineNote> {
+        let (_turn, _folder, mut settings, mut link, key) = keeping_line();
+        let names = serde_json::json!({ "names": [VERSIONED] }).to_string();
+        let read = answered_read(&mut link, &names);
+        let base = settings.line(key).map_or(0, |line| line.version);
+        settings.gesture(key, |line| {
+            line.kept = Some(SettingValue::Unsigned(60));
+            line.gesture.end(Level::Project);
+        });
+        settings.send(key, &Step::Write(Level::Trial, SettingValue::Unsigned(60)));
+        settings.flush(&mut link);
+        for arrival in arrivals {
+            match *arrival {
+                Arrival::Teammate(offset) => {
+                    let teammate = event_of(&settings, VERSIONED, (base + offset, OTHER_CALL), 65);
+                    settings.changed_by(&teammate);
+                }
+                Arrival::Answer(offset) => {
+                    let answer = offset.map(|offset| base + offset);
+                    let state = state_of(VERSIONED, "60");
+                    settings.take_answered(key, &state, (answer, WINDOW_CALL), true);
+                }
+            }
+        }
+        settings.gesture(key, |line| line.gesture.saving());
+        settings.saving.push((Level::Project, vec![key]));
+        settings.outbox.clear();
+        settings.rechecked(Level::Project, &read);
+        settings.note(key).cloned()
+    }
+
+    /// [`judged`] of a teammate's newer change read before the answer.
+    fn teammate_before_the_answer(answered: Option<u64>) -> Option<LineNote> {
+        judged(&[Arrival::Teammate(2), Arrival::Answer(answered)])
+    }
+
+    /// The window's answer, then a teammate's change of the same pass (the host numbers a pass):
+    /// another writer's. Fault caught: a change of the same version taken for the window's own.
+    #[test]
+    fn a_teammate_of_the_same_pass_after_the_answer_is_another_writer() {
+        assert_eq!(
+            judged(&[Arrival::Answer(Some(1)), Arrival::Teammate(1)]),
+            Some(LineNote::SessionChanged(Level::Project))
+        );
+    }
+
+    /// A teammate's change of a pass, then the window's answer of the same pass: another writer's.
+    /// Fault caught: the answer of the same version taken for the only change of the pass.
+    #[test]
+    fn a_teammate_of_the_same_pass_before_the_answer_is_another_writer() {
+        assert_eq!(
+            judged(&[Arrival::Teammate(1), Arrival::Answer(Some(1))]),
+            Some(LineNote::SessionChanged(Level::Project))
+        );
+    }
+
+    /// The reading `names` asks of the host on `link`.
+    fn answered_read(link: &mut EngineHostLink, names: &str) -> Box<Envelope> {
+        answered(link, "setting.get", names)
+    }
+
+    /// A teammate's change read before the answer of the window's write of the trial, which has a
+    /// version older than it: the teammate wrote after, and the line says it. Fault caught: the
+    /// version of the write taken only when the answer is newer than the line, the teammate's change
+    /// lost in the save.
+    #[test]
+    fn a_teammate_read_before_an_answer_with_a_version_is_another_writer() {
+        assert_eq!(
+            teammate_before_the_answer(Some(1)),
+            Some(LineNote::SessionChanged(Level::Project))
+        );
+    }
+
+    /// The same, the window's write having changed nothing (no version): the version the line held
+    /// when it was sent stands for it, and the teammate's newer change is another writer's. Fault
+    /// caught: the line's version at the answer taken, the teammate's change counted as the
+    /// window's.
+    #[test]
+    fn a_teammate_read_before_an_answer_without_a_version_is_another_writer() {
+        assert_eq!(
+            teammate_before_the_answer(None),
+            Some(LineNote::SessionChanged(Level::Project))
+        );
+    }
+
+    /// The macro gives Global (`all_projects`) to every setting of the editor and of the look of
+    /// the controls the window writes, as the host's schema says it. Fault caught: a preference of
+    /// the editor that cannot go to Global (Auto falling back to the player's file of one project).
+    #[test]
+    fn every_preference_of_the_editor_and_of_the_look_takes_all_projects() {
+        let mut turn = host_turn();
+        let (settings, _link) = turn.settings();
+        let mut seen = 0;
+        for key in settings.keys() {
+            let Some(line) = settings.line(key) else {
+                continue;
+            };
+            let preference =
+                line.name.starts_with("editor.") || line.name.starts_with("controls.look");
+            if !preference || line.build {
+                continue;
+            }
+            seen += 1;
+            assert!(
+                line.admits.level(Level::AllProjects),
+                "{} takes Global",
+                line.name
+            );
+        }
+        assert!(seen > 0, "preferences read");
+    }
+
+    /// The guard of the commands of the window: what it calls to read and write a setting is a
+    /// command `setting.*` of the host, the same a terminal, MCP or UTCP calls; no source of the
+    /// editor names a command of its own that writes a setting. Fault caught: a write outside the
+    /// commands of the host (a command of the editor, a write in a copy of the registry).
+    #[test]
+    fn the_settings_window_calls_only_setting_commands() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let read = |name: &str| match std::fs::read_to_string(folder.join(name)) {
+            Ok(text) => text,
+            Err(error) => panic!("{name}: {error}"),
+        };
+        // The window's client of the host, and where it keeps a value (the commands of each level).
+        let code: String = ["engine_settings.rs", "settings_target.rs"]
+            .into_iter()
+            .map(|file| {
+                let own = read(file);
+                let code = own
+                    .split("#[cfg(test)]\nmod tests")
+                    .next()
+                    .unwrap_or_default();
+                code.to_owned()
+            })
+            .collect();
+        // Every name of a command the code holds: a text of words between dots, quoted.
+        let named: Vec<&str> = code
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .filter(|text| {
+                text.contains('.')
+                    && text.split('.').all(|word| {
+                        !word.is_empty()
+                            && word
+                                .chars()
+                                .all(|sign| sign.is_ascii_lowercase() || sign == '_')
+                    })
+            })
+            .collect();
+        for name in [
+            "setting.set",
+            "setting.clear",
+            "setting.list",
+            "setting.get_schema",
+        ] {
+            assert!(named.contains(&name), "the window calls {name}: {named:?}");
+        }
+        // The sets left out are named by their types, not as commands.
+        let foreign: Vec<&&str> = named
+            .iter()
+            .filter(|name| !name.starts_with("setting."))
+            .filter(|name| !LEFT_OUT.iter().any(|(left, _)| left == *name))
+            // A setting the window reads by its name, not a command.
+            .filter(|name| **name != STOP_BUDGET && **name != SAVE_TARGET)
+            .collect();
+        assert!(
+            foreign.is_empty(),
+            "the window names other commands: {foreign:?}"
+        );
+        // The two names of the copy of the registry are gone from every source of the editor.
+        let retired = [["editor", "setting.set"], ["editor", "setting.clear"]];
+        let mut files = match t3dd_base::test_support::rust_files(&folder) {
+            Ok(files) => files,
+            Err(error) => panic!("{}: {error}", folder.display()),
+        };
+        files.retain(|file| !file.ends_with("engine_settings.rs"));
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            for [head, tail] in retired {
+                let named = format!("\"{head}.{tail}\"");
+                assert!(!text.contains(&named), "{} names {named}", file.display());
+            }
+        }
+    }
+
+    /// A write the host refuses is said, with its setting and why, for the log of the window.
+    /// Fault caught: a refusal of the host the window drops in silence.
+    #[test]
+    fn a_write_the_host_refuses_is_said() {
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        // A text past the length the host takes: the window does not bound it, the host does.
+        let name = "controls.text.mono_family";
+        let long = "x".repeat(TOO_LONG);
+        assert_eq!(settings.set(name, &long), Ok(()));
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        let refused: Vec<(Box<str>, Box<str>)> = settings.take_refused().collect();
+        assert!(
+            refused
+                .iter()
+                .any(|(setting, why)| &**setting == name && !why.is_empty()),
+            "{refused:?}"
+        );
+    }
+
+    /// Fixed (structure): a text longer than the host takes (`setting.max_text_bytes`).
+    const TOO_LONG: usize = 1 << 20;
+
+    /// A setting the session does not admit but the file of the player does is written there by
+    /// the window, never greyed. Fault caught: a setting of the person the window can no longer set.
+    #[test]
+    fn a_setting_of_the_player_alone_is_written_in_its_file() {
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        let found = (0..settings.lines.len())
+            .filter_map(|rank| u32::try_from(rank).ok())
+            .map(SettingKey)
+            .find(|key| {
+                settings.line(*key).is_some_and(|line| {
+                    EngineSettings::direct_level(line) == Some(Level::Player)
+                        && line.kind == LineKind::Bool
+                        && line.applied
+                })
+            });
+        let Some(key) = found else {
+            panic!("a switch the file of the player alone sets");
+        };
+        assert_eq!(settings.greyed(key), None, "set by the window");
+        let name = settings.line_name(key.0).to_owned();
+        let Some(SettingValue::Bool(now)) = settings.value(key).cloned() else {
+            panic!("{name} holds a switch");
+        };
+        assert_eq!(settings.set(&name, &(!now).to_string()), Ok(()));
+        assert!(holds(
+            &mut settings,
+            &mut link,
+            &name,
+            &SettingValue::Bool(!now)
+        ));
+        assert_eq!(settings.reset(&name), Ok(()));
+        assert!(holds(
+            &mut settings,
+            &mut link,
+            &name,
+            &SettingValue::Bool(now)
+        ));
+    }
+
+    /// The value the file of the project gives is the one the window shows: the host read the
+    /// file. Fault caught: a copy of the registry that reads no file.
+    #[test]
+    fn the_window_reads_the_value_of_the_project_file() {
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        let name = crate::test_kit::PROJECT_VALUE.0;
+        assert!(
+            holds(
+                &mut settings,
+                &mut link,
+                name,
+                &crate::test_kit::PROJECT_VALUE.1
+            ),
+            "{name} as the file of the project gives it"
+        );
+        let Some(key) = settings.key(name) else {
+            panic!("{name} has a line");
+        };
+        assert!(
+            settings.changed(key),
+            "given by the project, not by its default"
+        );
+    }
+
+    /// A value the window writes is the value the host runs: another caller of the host reads it.
+    /// Fault caught: two registries, the window's and the host's.
+    #[test]
+    fn a_value_set_in_the_window_is_the_value_the_host_runs() {
+        let mut turn = host_turn();
+        let (mut window, mut window_link) = turn.settings();
+        let (mut agent, mut agent_link) = turn.settings();
+        let name = "editor.log_lines";
+        assert_eq!(window.set(name, "17"), Ok(()));
+        assert!(holds(
+            &mut window,
+            &mut window_link,
+            name,
+            &SettingValue::Unsigned(17)
+        ));
+        assert!(
+            holds(
+                &mut agent,
+                &mut agent_link,
+                name,
+                &SettingValue::Unsigned(17)
+            ),
+            "another caller of the host reads what the window wrote"
+        );
+        assert!(
+            window.serve_until(&mut window_link, PATIENCE, |settings| settings
+                .editor()
+                .log_lines
+                == 16 + 1),
+            "the editor runs it"
+        );
+    }
+
+    /// Every choice of the schema of the host is a choice of the window, its names those of the
+    /// static declaration of its set: none read only for want of a name, none kept by a copy for
+    /// ever. Fault caught: a choice the editor finds no declaration of, its line no longer set.
+    #[test]
+    fn every_choice_of_the_schema_is_a_choice_of_the_window_by_its_declared_names() {
+        let mut turn = host_turn();
+        let (settings, mut link) = turn.settings();
+        let Some(envelope) = link.call(SCHEMA_CALL.0, SCHEMA_CALL.1).ready() else {
+            panic!("the schema comes at once");
+        };
+        let Some(schema) = envelope.result_as::<SchemaResult>() else {
+            panic!("a schema");
+        };
+        let document: serde_json::Value = match serde_json::from_str(&schema.schema) {
+            Ok(document) => document,
+            Err(error) => panic!("{error}"),
+        };
+        let Some(defs) = document.get("$defs").and_then(serde_json::Value::as_object) else {
+            panic!("settings defined");
+        };
+        let mut choices = 0;
+        let mut not_set = Vec::new();
+        for (name, entry) in defs {
+            let shape = entry
+                .get("anyOf")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|forms| forms.first())
+                .unwrap_or(entry);
+            if shape.get("enum").is_none() {
+                continue;
+            }
+            choices += 1;
+            if settings.key(name).and_then(|key| settings.kind(key)) != Some(LineKind::Choice) {
+                not_set.push(name.clone());
+            }
+        }
+        assert!(choices > 20, "{choices}");
+        assert!(
+            not_set.is_empty(),
+            "choices the window does not set: {not_set:?}"
+        );
+    }
+
+    /// Every setting of every set the host carries — the modules the editor declares among them —
+    /// has its line in the window; a setting with keys, one per key at least. Fault caught: a set of
+    /// `gpu`, `input` or `link` forgotten (taken from the time 1 of the calibrator).
+    #[test]
+    fn the_settings_window_shows_every_set_its_modules_declare() {
+        let mut turn = host_turn();
+        let (settings, _link) = turn.settings();
+        let sets = match linked_sets() {
+            Ok(sets) => sets,
+            Err(message) => panic!("{message}"),
+        };
+        let mut missing = Vec::new();
+        for set in &sets {
+            for setting in set.settings {
+                let shown = match setting.name.split_once(".*") {
+                    // One line per key: the name with a key in place of its star.
+                    Some((head, tail)) => settings
+                        .names()
+                        .any(|name| name.starts_with(head) && name.ends_with(tail)),
+                    None => settings.key(setting.name).is_some(),
+                };
+                if !shown && !KEYS_OF_NONE.contains(&setting.name) {
+                    missing.push(setting.name);
+                }
+            }
+        }
+        assert!(missing.is_empty(), "settings with no line: {missing:?}");
+        // A setting with keys left out here is one no key has yet: the first key ends the excuse.
+        for name in KEYS_OF_NONE {
+            if let Some((head, tail)) = name.split_once(".*") {
+                assert!(
+                    !settings
+                        .names()
+                        .any(|line| line.starts_with(head) && line.ends_with(tail)),
+                    "{name} has a line now: take it out of KEYS_OF_NONE"
+                );
+            }
+        }
+        for module in ["gpu.", "input.", "window.", "link.", "present.", "module."] {
+            assert!(
+                settings.names().any(|name| name.starts_with(module)),
+                "the settings of {module}"
+            );
+        }
+        assert!(settings.len() > 900, "{}", settings.len());
+    }
+
+    /// The settings with keys of which no module the editor declares has a key yet: one line per
+    /// key, none today; the first module that declares one gives it its line.
+    const KEYS_OF_NONE: [&str; 1] = ["frame.family.*.budget_permille"];
+
+    /// A burst of changes of another caller that overflows the events the window follows: one
+    /// return of many settings at once, on a host whose queues of events hold the least the
+    /// settings admit, its last events lost, the one of the line followed among them. The window,
+    /// which reads the events at one wake once they are all sorted, reads the values again for the
+    /// losses, and its line ends on the last value. Fault caught: losses not read again, the line
+    /// left on the value before the burst.
+    #[test]
+    fn a_burst_past_the_ring_of_the_events_ends_on_the_last_value() {
+        let mut turn = host_turn();
+        let least = t3dd_command::settings::bounds::EVENT_RING_CAPACITY_LEAST;
+        let folder = turn.alone_on(Some(&format!(
+            "format = \"t3dd.settings.v1\"\n[values]\n\"event.ring_capacity\" = {least}\n"
+        )));
+        let (mut window_link, served) = match folder.start(&[]) {
+            Ok(joined) => joined,
+            Err(why) => panic!("the host starts: {why}"),
+        };
+        let mut window = EngineSettings::of_host(served.follows);
+        window.read_schema_now(&mut window_link);
+        assert!(window.serve_until(&mut window_link, PATIENCE, |settings| !settings.waits()));
+        let mut agent_link = match window_link.beside() {
+            Ok(link) => link,
+            Err(why) => panic!("a source of calls: {why}"),
+        };
+        let marker = "history.max_steps";
+        let Some(marker_key) = window.key(marker) else {
+            panic!("{marker} has a line");
+        };
+        // The switches and whole numbers of the editor and of the controls the session writes, at
+        // their defaults, each with another value it admits, by their rank in the registry: the
+        // line followed is the last, its event after the others in the pass that returns them all.
+        let mut switches: Vec<(SettingKey, String, SettingValue, String)> = window
+            .names()
+            .filter(|named| named.starts_with("editor.") || named.starts_with("controls."))
+            .filter_map(|named| {
+                let found = window.key(named)?;
+                let line = window.line(found)?;
+                if EngineSettings::direct_level(line) != Some(Level::Trial) || line.changed {
+                    return None;
+                }
+                let now = line.value.clone()?;
+                let other = match (&now, line.whole_range) {
+                    (SettingValue::Bool(on), _) => (!on).to_string(),
+                    (SettingValue::Unsigned(number), Some((low, high))) => {
+                        let number = i128::from(*number);
+                        if number == low { high } else { low }.to_string()
+                    }
+                    (SettingValue::Signed(number), Some((low, high))) => {
+                        let number = i128::from(*number);
+                        if number == low { high } else { low }.to_string()
+                    }
+                    _ => return None,
+                };
+                Some((found, named.to_owned(), now, other))
+            })
+            .collect();
+        switches.sort_by_key(|(found, ..)| found.index());
+        let Some((key, _, declared, _)) = switches.last().cloned() else {
+            panic!("settings of the editor");
+        };
+        assert!(
+            switches.len() > least as usize,
+            "{} settings, more than {least} needed",
+            switches.len()
+        );
+        // Each one given its other value, one call each: their events read by the window.
+        let mut asked = Vec::with_capacity(switches.len());
+        for (_, named, _, other) in &switches {
+            let args = serde_json::json!({"name": named, "value": other}).to_string();
+            if let CallTicket::Queued(invocation) = agent_link.call("setting.set", &args) {
+                asked.push(invocation);
+            }
+        }
+        let answered = crate::test_kit::until(PATIENCE, || {
+            while let Some(answer) = agent_link.next_answer() {
+                asked.retain(|invocation| *invocation != answer.invocation);
+            }
+            asked.is_empty()
+        });
+        assert!(answered, "the writes are answered");
+        assert!(window.serve_until(&mut window_link, PATIENCE, |settings| {
+            !settings.waits() && settings.value(key).is_some_and(|value| *value != declared)
+        }));
+        // The burst: one return of them all, in one pass of the host, more events than its queue
+        // holds before the sorter takes them.
+        let names: Vec<&str> = switches
+            .iter()
+            .map(|(_, named, ..)| named.as_str())
+            .collect();
+        let args = serde_json::json!({ "names": names }).to_string();
+        let CallTicket::Queued(burst) = agent_link.call("setting.clear", &args) else {
+            panic!("the return is answered by the host");
+        };
+        assert!(
+            crate::test_kit::until(PATIENCE, || {
+                std::iter::from_fn(|| agent_link.next_answer())
+                    .any(|answer| answer.invocation == burst)
+            }),
+            "the burst is answered"
+        );
+        // The host sorts the events of a lot at its end, after its answers: an answer read does not
+        // say its event is sorted. A write of another setting runs in a later lot, which finds the
+        // queue of the events empty: its event is never lost, and comes after every event of the
+        // burst and every mark of its losses. Read by the other caller, it says all are sorted: no
+        // delay is waited for, only that event.
+        let marked = if window.value(marker_key) == Some(&SettingValue::Unsigned(MARKER_STEPS)) {
+            MARKER_STEPS + 1
+        } else {
+            MARKER_STEPS
+        };
+        let args = serde_json::json!({"name": marker, "value": marked.to_string()}).to_string();
+        let _ = agent_link.call("setting.set", &args);
+        let changed = agent_link.changed_topic();
+        let mut burst_seen = false;
+        let sorted = crate::test_kit::until(PATIENCE, || {
+            while agent_link.next_answer().is_some() {}
+            let mut marker_seen = false;
+            while let Some(read) = agent_link.read_events(usize::MAX) {
+                if read.events.is_empty() && read.gaps.is_empty() {
+                    break;
+                }
+                for record in &read.events {
+                    if Some(t3dd_command::TopicId(record.topic)) != changed {
+                        continue;
+                    }
+                    let Some(event) = SettingChangedEvent::from_words(&record.payload) else {
+                        continue;
+                    };
+                    burst_seen |= event.key == key;
+                    marker_seen |= event.key == marker_key
+                        && event.new == Some(SettingValue::Unsigned(marked));
+                }
+            }
+            marker_seen
+        });
+        assert!(sorted, "the write after the burst is sorted");
+        assert!(
+            !burst_seen,
+            "the event of the line followed in the burst is lost"
+        );
+        // Read by the window only now, at one wake; what it asks again is then answered.
+        window.serve(&mut window_link);
+        assert!(window.serve_until(&mut window_link, PATIENCE, |settings| !settings.waits()));
+        assert_eq!(window.value(key), Some(&declared));
+    }
+
+    /// Fixed (structure): the value the write after the burst gives `history.max_steps` (or the
+    /// next one, when it holds it already), within its bounds.
+    const MARKER_STEPS: u64 = 321;
+
+    /// What another caller writes while the window is open shows in it, by `setting.changed`.
+    /// Fault caught: a window that does not follow the other writers.
+    #[test]
+    fn an_agent_write_shows_in_the_open_window() {
+        let mut turn = host_turn();
+        let (mut window, mut window_link) = turn.settings();
+        let (mut agent, mut agent_link) = turn.settings();
+        let name = "editor.wheel_rows";
+        let Some(key) = window.key(name) else {
+            panic!("{name} has a line");
+        };
+        assert!(window.serve_until(&mut window_link, PATIENCE, |settings| {
+            settings.value(key).is_some()
+        }));
+        assert_eq!(agent.set(name, "7"), Ok(()));
+        agent.serve(&mut agent_link);
+        assert!(
+            holds(
+                &mut window,
+                &mut window_link,
+                name,
+                &SettingValue::Float(7.0)
+            ) || holds(
+                &mut window,
+                &mut window_link,
+                name,
+                &SettingValue::Unsigned(7)
+            ),
+            "the window shows what the agent wrote"
+        );
+        assert!(window.changed(key));
+    }
+
+    /// A window that waits for nothing sends nothing and moves nothing: no call, no reading, no
+    /// version at a look. Fault caught: a work at each image (a reading of the values asked again).
+    #[test]
+    fn the_open_settings_window_at_rest_asks_no_image_and_no_call() {
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        let version = settings.version();
+        for _ in 0..100 {
+            assert!(!settings.serve(&mut link), "nothing moved at rest");
+            assert!(!settings.waits(), "no call at rest");
+        }
+        assert_eq!(settings.version(), version);
+    }
+
+    /// The answer of a scalar written updates its line in place with no allocation. Fault caught: an
+    /// allocation per answer (the value read through a tree of JSON, a text of its words).
+    #[test]
+    fn a_value_answered_updates_its_line_without_allocating() {
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        let name = "history.max_steps";
+        let Some(key) = settings.key(name) else {
+            panic!("{name} has a line");
+        };
+        let args = serde_json::json!({"name": name, "value": "321"}).to_string();
+        let envelope = {
+            let _ = link.call("setting.set", &args);
+            let mut answered = None;
+            let came = crate::test_kit::until(PATIENCE, || {
+                answered = link.next_answer();
+                answered.is_some()
+            });
+            assert!(came, "the answer comes");
+            answered
+        };
+        let Some(envelope) = envelope else {
+            panic!("an answer");
+        };
+        let counted = allocation_counter::measure(|| {
+            settings.answer(Asked::Write(key, true), &envelope);
+        });
+        assert_eq!(counted.count_total, 0, "the answer allocated");
+        assert_eq!(settings.value(key), Some(&SettingValue::Unsigned(321)));
+    }
+
+    /// The end of the host is waited for as long as the host holds its budget and the margin of
+    /// the editor: those the command line gives, the budget as the host resolves it (its schema and
+    /// its value waited for when the editor stops it before they came), then values written after
+    /// the start; the bound of a close, of a host started again, and of a link dropped.
+    /// Fault caught: the bound read from the command line or the schema alone, a budget or a margin
+    /// written by the session left out; the schema of the window read without the right to read,
+    /// its lines never made.
+    #[test]
+    fn the_end_of_the_host_is_waited_for_as_long_as_the_host_holds() {
+        let mut turn = host_turn();
+        let folder = turn.alone();
+        let given = host_words(&[
+            ("editor.engine_host.stop_margin_ms", String::from("5123")),
+            (STOP_BUDGET, String::from("7321")),
+        ]);
+        let (mut link, served) = match folder.start(&given) {
+            Ok(joined) => joined,
+            Err(why) => panic!("the host starts: {why}"),
+        };
+        let mut settings = EngineSettings::of_host(served.follows);
+        // Stopped at once, before its schema came to the window: waited for.
+        assert!(settings.schema_pending());
+        assert_eq!(
+            settings.stop_wait(Some(&mut link), PATIENCE),
+            std::time::Duration::from_millis(5_123 + 7_321),
+            "the budget the host resolves, the margin of the command line"
+        );
+        assert_eq!(settings.unreadable(), None, "the schema is read");
+        assert!(settings.len() > 0, "its lines made");
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        assert_eq!(
+            settings.set("editor.engine_host.stop_margin_ms", "1234"),
+            Ok(())
+        );
+        assert_eq!(settings.set(STOP_BUDGET, "2345"), Ok(()));
+        let wanted = std::time::Duration::from_millis(1_234 + 2_345);
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
+            !settings.waits() && settings.stop_bound_now() == wanted
+        }));
+        assert_eq!(settings.stop_wait(Some(&mut link), PATIENCE), wanted);
+        assert_eq!(
+            link.stop_bound(),
+            Some(wanted),
+            "a link dropped waits as long"
+        );
+        link.stop();
+    }
+
+    /// A whole number is checked against its bounds whole: one past a bound a decimal does not hold
+    /// exactly (2^53 + 1) is refused, the bound itself taken. Fault caught: the words and the bounds
+    /// compared as decimals, the number past the bound rounded onto it and sent.
+    #[test]
+    fn a_whole_number_past_its_bound_is_refused_exactly() {
+        let mut settings = EngineSettings::without_host(String::new());
+        let schema = schema_of(
+            r#"{"$defs": {"test.count": {"type": "integer", "minimum": 0, "maximum": 9007199254740992}}}"#,
+        );
+        let Ok(schema) = schema else {
+            panic!("a schema");
+        };
+        settings.install(schema);
+        let Some(key) = settings.key("test.count") else {
+            panic!("a line");
+        };
+        assert_eq!(
+            settings.value_of_words(key, "9007199254740992"),
+            Ok(SettingValue::Unsigned(9_007_199_254_740_992))
+        );
+        assert_eq!(
+            settings.value_of_words(key, "9007199254740993"),
+            Err(Refusal::Unfit)
+        );
+    }
+
+    /// A whole number whose bounds the schema gives as decimals is checked against the whole
+    /// numbers within them. Fault caught: a whole number left unbounded for want of a whole bound.
+    #[test]
+    fn a_whole_number_under_a_decimal_bound_is_bounded_by_it() {
+        let mut settings = EngineSettings::without_host(String::new());
+        let Ok(schema) = schema_of(
+            r#"{"$defs": {"test.count": {"type": "integer", "minimum": 0.5, "maximum": 10.5}}}"#,
+        ) else {
+            panic!("a schema");
+        };
+        settings.install(schema);
+        let Some(key) = settings.key("test.count") else {
+            panic!("a line");
+        };
+        assert_eq!(
+            settings.value_of_words(key, "10"),
+            Ok(SettingValue::Unsigned(10))
+        );
+        assert_eq!(settings.value_of_words(key, "11"), Err(Refusal::Unfit));
+        assert_eq!(settings.value_of_words(key, "0"), Err(Refusal::Unfit));
+    }
+
+    /// A template per key takes a name whose key is one word, and only it. Fault caught: a name of
+    /// another setting under the same head and tail (an empty key, a key of two words) read as a
+    /// choice of the template.
+    #[test]
+    fn a_template_per_key_takes_one_word_of_key() {
+        static TABLE: ChoiceTable = &[("a.*.b", &[])];
+        let table = TABLE;
+        assert!(static_choices(table, "a.key.b").is_some());
+        assert!(static_choices(table, "a..b").is_none());
+        assert!(static_choices(table, "a.b").is_none());
+        assert!(static_choices(table, "a.two.words.b").is_none());
+    }
+
+    /// A write the host answers with the value and the mark its line already shows moves nothing:
+    /// the window is not redrawn for it (D16). Fault caught: every answer of a write counted as a
+    /// change.
+    #[test]
+    fn a_write_that_moves_nothing_leaves_the_window_still() {
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        let name = "history.max_steps";
+        assert_eq!(settings.set(name, "321"), Ok(()));
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        let version = settings.version();
+        assert_eq!(settings.set(name, "321"), Ok(()));
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        assert_eq!(
+            settings.version(),
+            version,
+            "the same value moved the window"
+        );
+    }
+
+    /// A value given while another of its line is in flight waits in the place of its line with no
+    /// allocation, the last one replacing the one before; its call is written when it is sent, at
+    /// the answer of the one in flight. Fault caught: the arguments of a call written at each
+    /// gesture of a drag, a text allocated per value given.
+    #[test]
+    fn a_value_given_while_another_is_in_flight_waits_without_allocating() {
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
+        let name = "history.max_steps";
+        let Some(key) = settings.key(name) else {
+            panic!("{name} has a line");
+        };
+        assert_eq!(settings.set(name, "321"), Ok(()));
+        settings.send_calls(&mut link);
+        let counted = allocation_counter::measure(|| {
+            assert_eq!(settings.set(name, "400"), Ok(()));
+            assert_eq!(settings.set(name, "500"), Ok(()));
+        });
+        assert_eq!(counted.count_total, 0, "a value waiting allocated");
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
+            !settings.waits() && settings.value(key) == Some(&SettingValue::Unsigned(500))
+        }));
+    }
+
+    /// A write never waits for its answer: the host busy for [`SLOW_HOST_MS`] (the lot of
+    /// another writer), the window sends its value and goes on at once, the answer read at a later
+    /// wake. Fault caught: a call that blocks the main thread until its answer.
+    #[test]
+    fn the_window_never_waits_for_an_answer() {
+        let mut turn = host_turn();
+        let (mut window, mut window_link) = turn.settings();
+        let (mut agent, mut agent_link) = turn.settings();
+        assert!(window.serve_until(&mut window_link, PATIENCE, |settings| !settings.waits()));
+        assert!(agent.serve_until(&mut agent_link, PATIENCE, |settings| !settings.waits()));
+        // Another writer: once its answer is out, the host follows the set it wrote, slowly.
+        FOLLOW_DELAY_MS.store(SLOW_HOST_MS, Ordering::Relaxed);
+        assert_eq!(agent.set("editor.log_lines", "13"), Ok(()));
+        let answered = agent.serve_until(&mut agent_link, PATIENCE, |settings| !settings.waits());
+        let name = "history.max_steps";
+        assert_eq!(window.set(name, "321"), Ok(()));
+        let started = std::time::Instant::now();
+        window.serve(&mut window_link);
+        let took = started.elapsed();
+        let waits = window.waits();
+        FOLLOW_DELAY_MS.store(0, Ordering::Relaxed);
+        assert!(answered, "the other writer is answered");
+        assert!(waits, "the answer comes later");
+        assert!(
+            took < Duration::from_millis(SLOW_HOST_MS / 2),
+            "the window went on at once: {took:?}"
+        );
+        assert!(holds(
+            &mut window,
+            &mut window_link,
+            name,
+            &SettingValue::Unsigned(321)
+        ));
+    }
+
+    /// Fixed (time): how long the host of the test above takes to follow a set, in milliseconds:
+    /// far past the time a call takes to be sent.
+    const SLOW_HOST_MS: u64 = 200;
+
+    /// A refusal says whether the setting is unknown, set elsewhere or given a value that does not
+    /// fit its kind or its bounds, before anything is sent.
     #[test]
     fn a_refusal_says_whether_the_setting_is_unknown_set_elsewhere_or_given_a_value_that_does_not_fit()
      {
-        let Ok(mut settings) = EngineSettings::open() else {
-            panic!("the registry of settings opens");
-        };
-        let unknown = "no.such.setting";
-        assert_eq!(settings.set(unknown, "true"), Err(Refusal::Unknown));
-        assert_eq!(settings.reset(unknown), Err(Refusal::Unknown));
-        let Some(fixed) = every_key(&settings.registry).find(|key| settings.source(*key).is_none())
-        else {
-            panic!("a setting only the files of the project set");
-        };
-        let fixed = settings.registry.name(fixed).to_owned();
-        assert_eq!(settings.reset(&fixed), Err(Refusal::Fixed));
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| !settings.waits()));
         assert_eq!(
-            settings.set(&fixed, "words that fit nothing"),
-            Err(Refusal::Fixed),
-            "set elsewhere, whatever the words"
+            settings.set("no.such.setting", "true"),
+            Err(Refusal::Unknown)
         );
+        assert_eq!(settings.reset("no.such.setting"), Err(Refusal::Unknown));
+        let Some(fixed) = (0..settings.len())
+            .filter_map(|rank| u32::try_from(rank).ok())
+            .map(SettingKey)
+            .find(|key| !settings.settable(*key))
+        else {
+            panic!("a setting the window does not write");
+        };
+        let fixed = settings.line_name(fixed.0).to_owned();
+        assert_eq!(settings.reset(&fixed), Err(Refusal::Fixed));
+        assert_eq!(settings.set(&fixed, "words"), Err(Refusal::Fixed));
         let name = "history.max_steps";
         assert_eq!(settings.set(name, "many"), Err(Refusal::Unfit));
         assert_eq!(
@@ -835,27 +3912,27 @@ mod tests {
             Err(Refusal::Unfit),
             "past its bounds"
         );
+        assert!(!settings.waits(), "nothing sent");
+        let mut alone = EngineSettings::without_host(String::from("no host"));
+        assert_eq!(alone.set(name, "7"), Err(Refusal::NoHost));
     }
 
-    /// The settings of the editor are declared with their defaults, set like any other, and
-    /// read back as they stand.
+    /// The settings of the editor hold their defaults, follow a write, and refuse a value past
+    /// their bounds.
     #[test]
     fn the_settings_of_the_editor_hold_their_defaults_and_follow_a_write() {
-        let Ok(mut settings) = EngineSettings::open() else {
-            panic!("the registry of settings opens");
-        };
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
         assert_eq!(
             *settings.editor(),
             crate::settings::EditorSettings::default()
         );
-        assert_eq!(
-            settings.editor().most_boxes,
-            crate::settings::EditorSettings::MOST_BOXES_DEFAULT
-        );
         assert_eq!(settings.set("editor.key_turn", "0.25"), Ok(()));
         assert_eq!(settings.set("editor.log_lines", "16"), Ok(()));
-        let editor = settings.editor();
-        assert_eq!((editor.key_turn, editor.log_lines), (0.25, 16));
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
+            let editor = settings.editor();
+            (editor.key_turn, editor.log_lines) == (0.25, 16)
+        }));
         assert_eq!(
             settings.set(
                 "editor.most_boxes",
@@ -866,25 +3943,35 @@ mod tests {
         );
     }
 
-    /// The settings of the text of the controls are the registry's: their defaults the text's,
-    /// a write of one read back in the values the text takes, their version moved by it alone.
+    /// The settings of the text follow a write of their own alone, and their version counts each
+    /// change.
     #[test]
     fn the_settings_of_the_text_hold_their_defaults_and_follow_a_write_of_their_own() {
-        let Ok(mut settings) = EngineSettings::open() else {
-            panic!("the registry of settings opens");
-        };
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
         assert_eq!(*settings.text(), TextValues::default());
         let version = settings.text_version();
         assert_eq!(settings.set("editor.log_lines", "16"), Ok(()));
+        assert!(
+            settings.serve_until(&mut link, PATIENCE, |settings| settings.editor().log_lines
+                == 16)
+        );
         assert_eq!(settings.text_version(), version, "another setting written");
         assert_eq!(settings.set("controls.text.size_body", "20"), Ok(()));
-        assert_eq!(settings.text().size_body, 20.0);
+        assert!(
+            settings.serve_until(&mut link, PATIENCE, |settings| settings.text().size_body
+                == 20.0)
+        );
         assert_eq!(settings.text_version(), version + 1);
         assert_eq!(settings.set("controls.text.mono_family", "Menlo"), Ok(()));
-        assert_eq!(settings.text().mono_family, "Menlo");
+        assert!(
+            settings.serve_until(&mut link, PATIENCE, |settings| settings.text().mono_family
+                == "Menlo")
+        );
         assert_eq!(settings.reset("controls.text.size_body"), Ok(()));
-        assert_eq!(settings.text().size_body, TextValues::default().size_body);
-        assert_eq!(settings.text_version(), version + 3);
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
+            settings.text().size_body == TextValues::default().size_body
+        }));
     }
 
     /// The bounds of the caches of the text are bounds of the memory of the machine, not a taste
@@ -893,34 +3980,25 @@ mod tests {
     /// amendment 2, point 2).
     #[test]
     fn the_bounds_of_the_caches_of_the_text_are_the_workstation_s_in_a_section_of_their_own() {
-        use t3dd_reflect::Reflected;
         use t3dd_settings::Scope;
-        let fields = TextValues::TYPE_DESC.fields;
         let mut caches = 0;
         for setting in TextValues::DECL.settings {
             let cache = setting.name.starts_with("controls.text.cache_");
             caches += usize::from(cache);
-            let field = setting
-                .path
-                .first()
-                .and_then(|rank| fields.get(*rank as usize));
-            let category = field.and_then(|field| field.texts.category());
             assert_eq!(setting.scope == Scope::Global, cache, "{}", setting.name);
+            let category = own_category(setting.name);
             assert_eq!(category == Some("text_memory"), cache, "{}", setting.name);
         }
         assert_eq!(caches, 9, "the nine bounds of the caches");
     }
 
-    /// A value of the text of the controls changed in the registry changes the text made from it
-    /// with no restart: a line of the body is laid again at its new size, taller and wider; the
-    /// texts at the other densities follow (lot E1b, editeur.md amendment 2, point 3.3).
+    /// A value of the text changed in the host changes the text made from it with no restart.
     #[test]
     fn changing_the_size_of_the_body_changes_the_line_with_no_restart() {
         use crate::densities::Densities;
         use t3dd_controls::text::{Style, Text};
-        let Ok(mut settings) = EngineSettings::open() else {
-            panic!("the registry of settings opens");
-        };
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
         let mut text = Text::load(None, settings.text());
         text.prepare(2.0);
         let mut densities = Densities::new();
@@ -936,6 +4014,10 @@ mod tests {
             settings.set("controls.text.size_body", &size.to_string()),
             Ok(())
         );
+        assert!(
+            settings.serve_until(&mut link, PATIENCE, |settings| settings.text().size_body
+                == size)
+        );
         densities.apply(settings.text());
         assert!(text.apply(settings.text()), "the text takes the new size");
         let after = (
@@ -947,52 +4029,24 @@ mod tests {
         assert!(!text.apply(settings.text()), "taken once");
     }
 
-    /// What each write replaces (the value, the source, the answers) is freed before the next:
-    /// a session of writes, as a slider dragged plays them, never makes the registry's lists of
-    /// what it released grow.
-    #[test]
-    fn what_a_write_replaces_is_freed_before_the_next() {
-        let Ok(mut settings) = EngineSettings::open() else {
-            panic!("the registry of settings opens");
-        };
-        let released = |out: &VersionOut| {
-            out.released_sources.len()
-                + out.released_prepared.len()
-                + out.released_values.len()
-                + out.released_replies.len()
-                + out.released_notes.len()
-        };
-        let name = "history.max_steps";
-        assert_eq!(settings.set(name, "1"), Ok(()));
-        let after_one = released(&settings.out);
-        for steps in 2..200 {
-            assert_eq!(settings.set(name, &steps.to_string()), Ok(()));
-        }
-        assert!(
-            released(&settings.out) <= after_one + 1,
-            "{} released after 200 writes, {after_one} after one",
-            released(&settings.out)
-        );
-    }
-
-    /// The look of the controls follows its settings: a write of one moves their version alone,
-    /// and the look made from them again shows it, with no restart.
+    /// The look of the controls follows a write of its settings, and its version alone moves.
     #[test]
     fn the_look_of_the_controls_follows_a_write_of_its_settings() {
-        let Ok(mut settings) = EngineSettings::open() else {
-            panic!("the registry of settings opens");
-        };
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
         assert_eq!(*settings.followed().look.now(), LookValues::default());
         let version = settings.followed().look.version();
         assert_eq!(settings.set("editor.log_lines", "16"), Ok(()));
+        assert!(
+            settings.serve_until(&mut link, PATIENCE, |settings| settings.editor().log_lines
+                == 16)
+        );
         assert_eq!(settings.followed().look.version(), version, "another set");
         assert_eq!(settings.set("controls.look.accent", "16711680"), Ok(()));
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
+            settings.followed().look.now().accent == 16_711_680
+        }));
         assert_eq!(settings.followed().look.version(), version + 1);
-        let system = t3dd_controls::widgets::SystemLook::default();
-        let look =
-            t3dd_controls::widgets::Look::chart(settings.followed().look.now(), &system, 1.0);
-        let chart = t3dd_controls::widgets::Look::chart(&LookValues::default(), &system, 1.0);
-        assert_ne!(look.accent, chart.accent, "the accent written");
     }
 
     /// The appearance of the window chooses the variants of the look: the light theme (or the
@@ -1000,17 +4054,18 @@ mod tests {
     /// system says, unless set by hand, which wins.
     #[test]
     fn the_theme_the_density_and_the_motions_follow_the_appearance_of_the_window() {
-        let Ok(mut settings) = EngineSettings::open() else {
-            panic!("the registry of settings opens");
-        };
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
         let chart = LookValues::default();
         let followed = settings.followed();
         assert_eq!(followed.look_values(true), chart, "dark by default");
         assert!(followed.reduce_motion(true) && !followed.reduce_motion(false));
         let version = followed.look_version();
         assert_eq!(settings.set("editor.look.theme", "2"), Ok(()));
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
+            settings.followed().look_version() > version
+        }));
         let followed = settings.followed();
-        assert!(followed.look_version() > version);
         assert_eq!(followed.look_values(true), chart, "a dark system");
         let light = t3dd_controls::variants::LightValues::default();
         assert_eq!(
@@ -1020,32 +4075,26 @@ mod tests {
         );
         assert_eq!(settings.set("editor.look.density", "1"), Ok(()));
         let compact = t3dd_controls::variants::CompactValues::default();
-        assert_eq!(
-            settings.followed().look_values(true).control,
-            compact.control
-        );
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
+            settings.followed().look_values(true).control == compact.control
+        }));
         assert_eq!(settings.set("editor.look.reduce_motion", "2"), Ok(()));
-        assert!(!settings.followed().reduce_motion(true), "off by hand wins");
+        assert!(
+            settings.serve_until(&mut link, PATIENCE, |settings| !settings
+                .followed()
+                .reduce_motion(true)),
+            "off by hand wins"
+        );
     }
 
-    /// Option is a choice of the key of the boost (§9); the margin before the deadline
-    /// of an image, the wait of the end of the device, the looks while the full screen settles
-    /// and the calls of the pointer are settings, written like any other (finding 37).
+    /// Option is a choice of the key of the boost (§9); the margin before the deadline of an image,
+    /// the wait of the end of the device, the looks while the full screen settles and the calls of
+    /// the pointer are settings, written like any other (finding 37).
     #[test]
     fn the_boost_takes_option_and_the_values_of_the_presentation_are_settings() {
-        let Ok(mut settings) = EngineSettings::open() else {
-            panic!("the registry of settings opens");
-        };
-        assert_eq!(settings.set("editor.navigation.boost_key", "0"), Ok(()));
-        assert_eq!(
-            settings.set("editor.navigation.boost_key", "1"),
-            Ok(()),
-            "Option is a choice (editeur.md §9)"
-        );
-        assert_eq!(
-            settings.followed().navigation.now().boost_key,
-            crate::settings::BoostKey::Alt
-        );
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        assert_eq!(settings.set("editor.navigation.boost_key", "1"), Ok(()));
         for (name, words) in [
             ("editor.present.display_margin_ms", "6"),
             ("editor.present.close_wait_ms", "3000"),
@@ -1055,98 +4104,36 @@ mod tests {
         ] {
             assert_eq!(settings.set(name, words), Ok(()), "{name}");
         }
+        // The margin waits for the next launch of the host (`reload(host)`): the window shows the
+        // value written, the editor runs the one it started with.
+        let margin = settings.key("editor.present.display_margin_ms");
+        assert!(settings.serve_until(&mut link, PATIENCE, |settings| {
+            let followed = settings.followed();
+            followed.navigation.now().boost_key == crate::settings::BoostKey::Alt
+                && followed.system_buttons.now().pointer_recalls == 3
+                && margin.and_then(|key| settings.value(key)) == Some(&SettingValue::Unsigned(6))
+        }));
         let head = crate::system_buttons::FullScreenSettings::of(
             settings.followed().full_screen.now(),
             settings.followed().system_buttons.now(),
         );
         assert_eq!((head.settle_looks, head.pointer_recalls), (20, 3));
-        assert_eq!(head.settle_every, std::time::Duration::from_millis(50));
-        assert_eq!(settings.followed().present.now().display_margin_ms, 6);
+        assert_eq!(head.settle_every, Duration::from_millis(50));
     }
 
-    /// Each setting of each set the editor inscribes is in its registry, so the window has a line
-    /// for it: a setting with keys has one per key; one whose keys the editor names none of is
-    /// said, with its reason, in `WITHOUT_KEYS`, never left out in silence. An entry of that list
-    /// that has a key since, or that no set declares, fails too.
-    #[test]
-    fn every_setting_of_every_set_inscribed_is_in_the_registry_or_said_without_keys() {
-        let Ok(settings) = EngineSettings::open() else {
-            panic!("the registry of settings opens");
-        };
-        let inscribed = match inscribed() {
-            Ok(inscribed) => inscribed,
-            Err(message) => panic!("{message}"),
-        };
-        let index = settings.registry.decl_index();
-        let own = t3dd_settings::RegistrySettings::DECL;
-        let mut missing = Vec::new();
-        let mut declared = 0;
-        for set in inscribed.sets.iter().map(|(_, set)| *set).chain([own]) {
-            for (rank, setting) in set.settings.iter().enumerate() {
-                declared += 1;
-                let lines = every_key(&settings.registry)
-                    .filter(|key| {
-                        index.location(*key).is_some_and(|(held, field)| {
-                            std::ptr::eq(held, set) && field.index() == rank
-                        })
-                    })
-                    .count();
-                let said = WITHOUT_KEYS.iter().find(|(name, _)| *name == setting.name);
-                if let Some((_, why)) = said {
-                    assert!(
-                        lines == 0,
-                        "{} has a line: it leaves WITHOUT_KEYS, where it was said because {why}",
-                        setting.name
-                    );
-                } else if lines == 0 {
-                    missing.push(setting.name);
-                }
-            }
-        }
-        // The registry holds the settings of these sets and no other: each setting declared has
-        // its keys there, but those said without any.
-        let mut located: Vec<(usize, usize)> = every_key(&settings.registry)
-            .filter_map(|key| index.location(key))
-            .map(|(set, field)| (set.address(), field.index()))
-            .collect();
-        located.sort_unstable();
-        located.dedup();
-        assert_eq!(
-            located.len() + WITHOUT_KEYS.len(),
-            declared,
-            "the settings of the registry against those the sets inscribed declare"
-        );
-        assert!(
-            missing.is_empty(),
-            "settings the editor inscribes with no line in its window, and not said: {missing:?}"
-        );
-        for (name, why) in WITHOUT_KEYS {
-            let still = inscribed
-                .sets
-                .iter()
-                .any(|(_, set)| set.settings.iter().any(|setting| setting.name == name));
-            assert!(
-                still,
-                "{name} is said without keys for nothing (said because {why})"
-            );
-        }
-    }
-
-    /// The keys of `journal.level.*` are the channels of the foundation, in their order, then
-    /// those the modules the editor inscribes declare, in theirs: one line per channel, nine
-    /// today (the eight of the foundation and the GPU's).
+    /// The keys of `journal.level.*` are the channels of the foundation, then those of the modules
+    /// the editor declares to its host.
     #[test]
     fn the_levels_of_the_journal_are_the_channels_of_the_foundation_and_of_the_modules() {
-        let Ok(settings) = EngineSettings::open() else {
-            panic!("the registry of settings opens");
-        };
-        let mut expected: Vec<String> = foundation::FOUNDATION_CHANNELS
+        let mut turn = host_turn();
+        let (settings, _link) = turn.settings();
+        let mut expected: Vec<String> = t3dd_engine::settings::foundation::FOUNDATION_CHANNELS
             .iter()
             .map(|(channel, _)| format!("journal.level.{channel}"))
             .collect();
-        for (name, module) in MODULES {
-            let Ok(declared) = module.declare() else {
-                panic!("the module {} declares itself", name.0);
+        for module in crate::engine_host::MODULES {
+            let Ok(declared) = module.module.declare() else {
+                panic!("the module {} declares itself", module.name.0);
             };
             expected.extend(
                 declared
@@ -1155,45 +4142,81 @@ mod tests {
                     .map(|channel| format!("journal.level.{}", channel.name)),
             );
         }
-        let found: Vec<&str> = settings
+        let mut found: Vec<&str> = settings
             .names()
             .filter(|name| name.starts_with("journal.level."))
             .collect();
+        found.sort_unstable();
+        expected.sort();
         assert_eq!(found, expected);
     }
 
-    /// The name the editor gives each module it inscribes (its crate's `MODULE_NAME`) is the one
-    /// its manifest gives (`name` of `[package.metadata.t3dd.module]`), which a project takes it
-    /// under. The manifests are read as text: the editor links no reader of the catalog.
+    /// The name, the requirements, the hosts and the state at the launch the editor gives each
+    /// module it declares are those its manifest gives. The manifests are read as text: the editor
+    /// links no reader of the catalog.
     #[test]
     fn the_name_of_each_module_is_the_one_its_manifest_gives() {
         let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let manifests = [
-            ("t3dd_gpu_module", t3dd_gpu::MODULE_NAME),
-            ("t3dd_input", t3dd_input::MODULE_NAME),
-            ("t3dd_platform", t3dd_platform::MODULE_NAME),
-            ("t3dd_link", t3dd_link::MODULE_NAME),
-            ("t3dd_present", t3dd_present::MODULE_NAME),
+        let folders = [
+            "t3dd_gpu_module",
+            "t3dd_input",
+            "t3dd_platform",
+            "t3dd_present",
+            "t3dd_link",
         ];
-        assert_eq!(
-            manifests.map(|(_, name)| name),
-            MODULES.map(|(name, _)| name),
-            "one manifest per module inscribed"
-        );
-        for (folder, name) in manifests {
+        assert_eq!(folders.len(), crate::engine_host::MODULES.len());
+        for (folder, module) in folders.iter().zip(crate::engine_host::MODULES) {
             let path = crates.join(folder).join("Cargo.toml");
             let text = match std::fs::read_to_string(&path) {
                 Ok(text) => text,
                 Err(error) => panic!("{}: {error}", path.display()),
             };
-            let given = text
+            let section: Vec<&str> = text
                 .lines()
                 .skip_while(|line| line.trim() != "[package.metadata.t3dd.module]")
                 .skip(1)
                 .take_while(|line| !line.trim_start().starts_with('['))
-                .find_map(|line| line.trim().strip_prefix("name = \""))
-                .and_then(|rest| rest.strip_suffix('"'));
-            assert_eq!(given, Some(name.0), "{}", path.display());
+                .collect();
+            let value = |key: &str| {
+                section
+                    .iter()
+                    .find_map(|line| line.trim().strip_prefix(key))
+                    .map(str::trim)
+            };
+            let quoted = |names: &[&str]| {
+                let quoted: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
+                format!("[{}]", quoted.join(", "))
+            };
+            assert_eq!(
+                value("name = "),
+                Some(&*format!("\"{}\"", module.name.0)),
+                "{folder}"
+            );
+            assert_eq!(
+                value("requires = "),
+                Some(&*quoted(module.requires)),
+                "{folder}"
+            );
+            let on = |shipped: bool| if shipped { "on" } else { "off" };
+            let state = format!(
+                "{{ development = \"{}\", shipped = \"{}\" }}",
+                on(module.initial_state.development),
+                on(module.initial_state.shipped)
+            );
+            assert_eq!(value("initial-state = "), Some(&*state), "{folder}");
+            let hosts = value("hosts = ").unwrap_or_default();
+            for kind in [
+                t3dd_base::HostKind::Game,
+                t3dd_base::HostKind::Editor,
+                t3dd_base::HostKind::Tool,
+                t3dd_base::HostKind::Server,
+            ] {
+                assert_eq!(
+                    module.hosts.contains(kind),
+                    hosts.contains(&format!("\"{}\"", kind.as_str())),
+                    "{folder}: {kind:?}"
+                );
+            }
         }
     }
 }

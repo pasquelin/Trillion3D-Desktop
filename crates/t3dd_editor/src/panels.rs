@@ -30,11 +30,345 @@ use t3dd_controls::widgets::{
     TileSpec, ToolHost, TreeSpec,
 };
 
-/// The sections folded, per panel: a bit per section, set when folded.
+/// What a library keeps: the kind it looks at, or, for the welcome, its recent documents in front;
+/// and the template chosen, by its rank among those of its kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LibraryChoice {
+    pub(crate) kind: usize,
+    pub(crate) recent: bool,
+    pub(crate) template: Option<usize>,
+}
+
+impl LibraryChoice {
+    /// What the library of `view` looks at.
+    pub(crate) fn of(view: &crate::ui::LibraryView) -> Self {
+        Self {
+            kind: view.kind,
+            recent: view.recent,
+            template: view.template,
+        }
+    }
+
+    /// Whether `view` shows it; else it is given to it (its tile chosen found again at its next
+    /// event). Whether it changed.
+    pub(crate) fn show_in(self, view: &mut crate::ui::LibraryView) -> bool {
+        if Self::of(view) == self {
+            return false;
+        }
+        (view.kind, view.recent, view.template) = (self.kind, self.recent, self.template);
+        view.tiles.chosen = self.template;
+        true
+    }
+}
+
+/// The values the fields of the panels keep that carry no setting of the engine (data of example
+/// until the engine has them): the lists, the fields of a file, the model of the generation, the
+/// category of the palette, the libraries, the fields of the forms validated, the axes held by
+/// entity. What the editor keeps (docs/design/editeur.md, amendment 16, point 1, lines 9 to 14),
+/// written by `editor.field.set` alone; the panels show a copy.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FieldValues {
+    pub(crate) lists: [usize; LISTS],
+    pub(crate) assets: [Option<usize>; crate::sample_data::ASSET_FIELDS],
+    pub(crate) model: usize,
+    pub(crate) palette: Option<usize>,
+    /// By [`library_rank`]: the band's, the welcome's.
+    pub(crate) libraries: [LibraryChoice; LIBRARY_PLACES],
+    /// The words of each field of a form validated: its form, its field, its words.
+    pub(crate) forms: Vec<(u8, usize, String)>,
+    pub(crate) held_axes: HeldAxes,
+}
+
+/// The axes held by entity, as kept and as shown ([`FieldValues::held_axes`]).
+pub(crate) type HeldAxes = Vec<(t3dd_ecs::EntityHandle, [bool; crate::numbers::AXES])>;
+
+/// Holds the axis `axis` of `entity` in `held`, or lets it go (`on`): **the one writing** of an
+/// axis held, of what is kept and of what the properties show at once.
+pub(crate) fn hold_axis(
+    held: &mut HeldAxes,
+    (entity, axis): (t3dd_ecs::EntityHandle, usize),
+    on: bool,
+) {
+    let place = held
+        .iter()
+        .position(|(known, _)| *known == entity)
+        .unwrap_or_else(|| {
+            held.push((entity, [false; crate::numbers::AXES]));
+            held.len() - 1
+        });
+    if let Some(axis) = held.get_mut(place).and_then(|(_, axes)| axes.get_mut(axis)) {
+        *axis = on;
+    }
+}
+
+/// The axes held follow their entities: each entity named again by `renamed` (a world made again
+/// carries it over with a new handle), or forgotten when it names none (removed).
+pub(crate) fn carry_axes(
+    held: &mut HeldAxes,
+    renamed: impl Fn(t3dd_ecs::EntityHandle) -> Option<t3dd_ecs::EntityHandle>,
+) {
+    held.retain_mut(|(entity, _)| match renamed(*entity) {
+        Some(now) => {
+            *entity = now;
+            true
+        }
+        None => false,
+    });
+}
+
+/// Fixed (structure): the places a library is shown at.
+pub(crate) const LIBRARY_PLACES: usize = 2;
+
+/// The rank of `place` among the places of a library, and its name in a field.
+pub(crate) fn library_rank(place: LibraryPlace) -> (usize, &'static str) {
+    match place {
+        LibraryPlace::Band => (0, "band"),
+        LibraryPlace::Start => (1, "welcome"),
+    }
+}
+
+/// Why a value is refused for a field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FieldRefusal {
+    /// No field has the name given (or it carries a setting of the engine: written by its own
+    /// name).
+    Unknown,
+    /// The value does not fit the field.
+    Unfit,
+    /// An axis held is named for no entity.
+    NoEntity,
+}
+
+/// Fixed (format): the word of a field that holds nothing chosen.
+pub(crate) const NONE_WORD: &str = "none";
+/// Fixed (format): the word of the recent documents in front of the welcome's library, and of all
+/// the categories of the palette shown.
+pub(crate) const RECENT_WORD: &str = "recent";
+pub(crate) const ALL_WORD: &str = "all";
+
+/// The words of a field that holds the rank `rank`, or `none` when it holds none: what
+/// [`FieldValues::set`] reads back.
+pub(crate) fn rank_words(rank: Option<usize>, none: &str) -> String {
+    rank.map_or_else(|| none.to_owned(), |rank| rank.to_string())
+}
+
+impl FieldValues {
+    /// The values at the opening: the first of each list, no file, the first model, every
+    /// category, the band's library on its first kind, the welcome's on the scenes, no form
+    /// written, no axis held.
+    pub(crate) fn opening() -> Self {
+        let welcome = crate::ui::LibraryView::scenes();
+        Self {
+            lists: [0; LISTS],
+            assets: [None; crate::sample_data::ASSET_FIELDS],
+            model: 0,
+            palette: None,
+            libraries: [
+                LibraryChoice::of(&crate::ui::LibraryView::default()),
+                LibraryChoice::of(&welcome),
+            ],
+            forms: Vec::new(),
+            held_axes: Vec::new(),
+        }
+    }
+
+    /// Gives the field named `field` the value `words` (`editor.field.set`), `entity` for an axis
+    /// held: `list.<name>` (a rank), `asset.<rank>` (a rank, or `none`), `model` (a rank),
+    /// `palette.category` (a rank, or `all`), `library.<band|welcome>.kind` (a rank, or `recent`
+    /// for the welcome), `library.<band|welcome>.template` (a rank, or `none`),
+    /// `form.<form>.<field>` (`true`, a number, a text, `#rrggbb`, or two numbers for a span),
+    /// `axis_held.<axis>` (`true` or `false`).
+    pub(crate) fn set(
+        &mut self,
+        field: &str,
+        words: &str,
+        entity: Option<t3dd_ecs::EntityHandle>,
+    ) -> Result<(), FieldRefusal> {
+        let rank = |most: usize| {
+            words
+                .parse::<usize>()
+                .ok()
+                .filter(|rank| *rank < most)
+                .ok_or(FieldRefusal::Unfit)
+        };
+        let rank_or = |word: &str, most: usize| {
+            if words == word {
+                Ok(None)
+            } else {
+                rank(most).map(Some)
+            }
+        };
+        let (head, rest) = field.split_once('.').unwrap_or((field, ""));
+        match head {
+            "list" => {
+                let place = list_named(rest).filter(|place| list_setting(*place).is_none());
+                let place = place.ok_or(FieldRefusal::Unknown)?;
+                let count = kept_choices(place, Language::English, &self.lists).1;
+                let line = rank(count)?;
+                // Another family: its operations, the first chosen.
+                if place == LIST_GEN_FAMILY && self.lists[usize::from(place)] != line {
+                    self.lists[usize::from(LIST_GEN_OPERATION)] = 0;
+                }
+                self.lists[usize::from(place)] = line;
+            }
+            "asset" => {
+                let place: usize = rest.parse().map_err(|_| FieldRefusal::Unknown)?;
+                let files = crate::sample_data::ASSET_FILES
+                    .get(place)
+                    .ok_or(FieldRefusal::Unknown)?;
+                self.assets[place] = rank_or(NONE_WORD, files.len())?;
+            }
+            "model" if rest.is_empty() => self.model = rank(SampleModels.count())?,
+            "palette" if rest == "category" => {
+                self.palette = rank_or(ALL_WORD, PALETTE_CATEGORIES)?;
+            }
+            "library" => {
+                let (place, what) = rest.split_once('.').ok_or(FieldRefusal::Unknown)?;
+                let welcome = match place {
+                    "band" => false,
+                    "welcome" => true,
+                    _ => return Err(FieldRefusal::Unknown),
+                };
+                let choice = &mut self.libraries[usize::from(welcome)];
+                match what {
+                    "kind" if welcome && words == RECENT_WORD => {
+                        (choice.recent, choice.template) = (true, None);
+                    }
+                    "kind" => {
+                        let kind = rank(LIBRARY_KIND_COUNT)?;
+                        *choice = LibraryChoice {
+                            kind,
+                            recent: false,
+                            template: None,
+                        };
+                    }
+                    "template" => {
+                        let count = library_templates(choice.kind, "", Language::English).1;
+                        choice.template = rank_or(NONE_WORD, count)?;
+                    }
+                    _ => return Err(FieldRefusal::Unknown),
+                }
+            }
+            "form" => {
+                let (form, index) = rest.split_once('.').ok_or(FieldRefusal::Unknown)?;
+                let form: u8 = form.parse().map_err(|_| FieldRefusal::Unknown)?;
+                let index: usize = index.parse().map_err(|_| FieldRefusal::Unknown)?;
+                let (fields, count) = form_fields(form, Language::English);
+                let kind = fields[..count]
+                    .get(index)
+                    .map(|field| field.kind)
+                    .ok_or(FieldRefusal::Unknown)?;
+                if form_value(kind, words).is_none() {
+                    return Err(FieldRefusal::Unfit);
+                }
+                match self
+                    .forms
+                    .iter_mut()
+                    .find(|(at, field, _)| (*at, *field) == (form, index))
+                {
+                    Some((_, _, kept)) => words.clone_into(kept),
+                    None => self.forms.push((form, index, words.to_owned())),
+                }
+            }
+            "axis_held" => {
+                let axis: usize = rest.parse().map_err(|_| FieldRefusal::Unknown)?;
+                if axis >= crate::numbers::AXES {
+                    return Err(FieldRefusal::Unknown);
+                }
+                let held = words.parse::<bool>().map_err(|_| FieldRefusal::Unfit)?;
+                let entity = entity.ok_or(FieldRefusal::NoEntity)?;
+                hold_axis(&mut self.held_axes, (entity, axis), held);
+            }
+            _ => return Err(FieldRefusal::Unknown),
+        }
+        Ok(())
+    }
+}
+
+/// The value of a field of a form of `kind` the words `words` write, as `editor.field.set` reads
+/// them: `true` or `false`, a number, a text, a colour `#rrggbb`, a span as two numbers apart.
+/// None for words that write no value of that kind.
+pub(crate) fn form_value(
+    kind: t3dd_controls::widgets::FormKind,
+    words: &str,
+) -> Option<FormValue<'_>> {
+    use t3dd_controls::widgets::FormKind;
+    let number = |words: &str| {
+        words
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+    };
+    Some(match kind {
+        FormKind::Switch => FormValue::On(words.parse().ok()?),
+        FormKind::Number(_) => FormValue::Number(number(words)?),
+        FormKind::Text(..) => FormValue::Text(words),
+        FormKind::Colour => {
+            let hex = words
+                .strip_prefix('#')
+                .filter(|hex| hex.len() == HEX_DIGITS)?;
+            FormValue::Colour(t3dd_controls::canvas::rgb_word(
+                u32::from_str_radix(hex, HEX_BASE).ok()?,
+            ))
+        }
+        FormKind::Span(..) => {
+            let (from, to) = words.split_once(' ')?;
+            FormValue::Span(number(from)?, number(to)?)
+        }
+    })
+}
+
+/// The words `editor.field.set` reads for `value` ([`form_value`] reads them back).
+pub(crate) fn form_words(value: FormValue<'_>) -> String {
+    match value {
+        FormValue::On(on) => on.to_string(),
+        FormValue::Number(number) => number.to_string(),
+        FormValue::Text(text) => text.to_owned(),
+        FormValue::Colour([blue, green, red, _]) => format!("#{red:02x}{green:02x}{blue:02x}"),
+        FormValue::Span(from, to) => format!("{from} {to}"),
+    }
+}
+
+/// The name of the list of place `place` in a field of `editor.field.set` (`list.<name>`), if it
+/// has one ([`list_named`] reads it back).
+pub(crate) fn list_name(place: u8) -> Option<String> {
+    let named = match place {
+        LIST_BACKGROUND => "properties.background",
+        LIST_GEN_FAMILY => "generation.family",
+        LIST_GEN_OPERATION => "generation.operation",
+        LIST_GAME_VIEW => "game_setup.view",
+        LIST_SCENE_VIEW => "scene.view",
+        LIST_QUALITY_SCOPE => "quality.scope",
+        LIST_QUALITY_MODE => "quality.mode",
+        LIST_SCENE_ORDER => "scene_tree.order",
+        _ => {
+            let rank = place.checked_sub(LIST_QUALITY_FIRST)?;
+            return (place < LIST_QUALITY_END).then(|| format!("quality.{rank}"));
+        }
+    };
+    Some(named.to_owned())
+}
+
+/// Fixed (format): the digits of a colour written `#rrggbb`.
+const HEX_DIGITS: usize = 6;
+/// Fixed (format): the base of the digits of a colour written `#rrggbb`.
+const HEX_BASE: u32 = 16;
+
+/// The sections folded, per panel, and the family of the recent documents of the welcome past
+/// them ([`WELCOME_FOLDS`]): a bit per section, set when folded. What the editor keeps, written
+/// by `editor.fold.set` alone (the categories of the palette are its sections).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Folds {
-    folded: [u32; crate::session::PANEL_COUNT],
+    folded: [u32; FOLD_PLACES],
 }
+
+/// Fixed (structure): the places that fold: each panel, then the welcome.
+pub(crate) const FOLD_PLACES: usize = crate::session::PANEL_COUNT + 1;
+
+/// Fixed (structure): the place of the welcome among the places that fold, past the panels: its
+/// one section is the family of the recent documents.
+pub(crate) const WELCOME_FOLDS: usize = crate::session::PANEL_COUNT;
 
 /// Fixed (structure): the sections of the properties with no entity chosen that are folded at the
 /// opening, as the web editor's: the five parts of the sky and the HLOD.
@@ -61,7 +395,7 @@ const GAME_SETUP_FOLDED: u32 = {
 impl Folds {
     pub(crate) const OPENING: Self = Self {
         folded: {
-            let mut folded = [0; crate::session::PANEL_COUNT];
+            let mut folded = [0; FOLD_PLACES];
             folded[PanelId::Properties as usize] = PROPERTIES_FOLDED;
             folded[PanelId::GameSetup as usize] = GAME_SETUP_FOLDED;
             folded[PanelId::Quality as usize] = 1 << QUALITY_DIAGNOSTIC;
@@ -75,8 +409,36 @@ impl Folds {
     }
 
     /// Folds or unfolds `fold`.
+    #[cfg(test)]
     pub(crate) fn toggle(&mut self, fold: Fold) {
         self.folded[fold.panel.index()] ^= 1 << fold.section;
+    }
+
+    /// Whether the section `section` of the place `place` ([`FOLD_PLACES`]) is open; none past
+    /// the places or the bits.
+    pub(crate) fn open_at(&self, place: usize, section: u32) -> Option<bool> {
+        let bits = self.folded.get(place)?;
+        Some(bits & 1_u32.checked_shl(section)? == 0)
+    }
+
+    /// The sections of the place `place` folded, a bit each.
+    pub(crate) fn folded_at(&self, place: usize) -> u32 {
+        self.folded.get(place).copied().unwrap_or_default()
+    }
+
+    /// Opens the section `section` of the place `place`, or folds it (`editor.fold.set`); whether
+    /// there is such a section.
+    pub(crate) fn set(&mut self, place: usize, section: u32, open: bool) -> bool {
+        let (Some(bits), Some(bit)) = (self.folded.get_mut(place), 1_u32.checked_shl(section))
+        else {
+            return false;
+        };
+        if open {
+            *bits &= !bit;
+        } else {
+            *bits |= bit;
+        }
+        true
     }
 
     /// What the sections `shown` (a bit each) of `panel` show as a whole: folded when none is
@@ -88,16 +450,22 @@ impl Folds {
             FoldShown::Open
         }
     }
+}
 
-    /// Folds the sections `shown` of `panel` while one is open, else opens them all.
-    fn fold_all(&mut self, panel: PanelId, shown: u32) {
-        let bits = &mut self.folded[panel.index()];
-        if *bits & shown == shown {
-            *bits &= !shown;
-        } else {
-            *bits |= shown;
-        }
-    }
+/// What the button of the head of a panel that folds everything asks of the commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FoldAsk {
+    /// Nothing to fold.
+    None,
+    /// The root of the tree of the scene opened, or folded (`editor.scene_root.set`).
+    SceneOpen(bool),
+    /// The sections `sections` (a bit each) of the place `place` opened, or folded, one call of
+    /// `editor.fold.set` each that changes.
+    Sections {
+        place: usize,
+        sections: u32,
+        open: bool,
+    },
 }
 
 /// The first `count` sections from `first`, a bit each.
@@ -170,8 +538,8 @@ impl FoldRows {
 /// Where what `panel` folds is kept, one place a panel: the sections of the panels that have
 /// some, the categories of the palette, the root of the tree of the scene.
 pub(crate) struct FoldPlaces<'a> {
-    pub(crate) folds: &'a mut Folds,
-    pub(crate) shelves: &'a mut t3dd_controls::widgets::Shelves,
+    pub(crate) folds: &'a Folds,
+    pub(crate) shelves: &'a t3dd_controls::widgets::Shelves,
     pub(crate) editor: &'a crate::session::Editor,
     /// Whether the scene holds an entity: a branch under its root.
     pub(crate) entities: bool,
@@ -188,27 +556,31 @@ impl FoldPlaces<'_> {
     }
 
     /// The button of the head of `panel` that folds everything, clicked: what folds is folded
-    /// while one is open, else all is opened; the root of the tree of the scene by its command,
-    /// given back to be called.
-    pub(crate) fn fold_all(&mut self, panel: PanelId) -> Option<Action> {
+    /// while one is open, else all is opened; asked of the commands (`editor.fold.set`, the root
+    /// of the tree of the scene by `editor.scene_root.set`).
+    pub(crate) fn fold_all(&self, panel: PanelId) -> FoldAsk {
         let shown = self.shown(panel);
+        let open = shown == FoldShown::Folded;
         match panel {
-            PanelId::Palette => self.shelves.fold_all(),
-            PanelId::SceneTree => {
-                return (shown != FoldShown::Bare)
-                    .then_some(Action::SceneOpen(shown == FoldShown::Folded));
-            }
-            _ => self
-                .folds
-                .fold_all(panel, sections_of(panel, self.editor.chosen.is_some())),
+            PanelId::SceneTree if shown == FoldShown::Bare => FoldAsk::None,
+            PanelId::SceneTree => FoldAsk::SceneOpen(open),
+            PanelId::Palette => FoldAsk::Sections {
+                place: panel.index(),
+                sections: sections(0, self.shelves.categories().min(u32::BITS as usize)),
+                open: shown != FoldShown::Open,
+            },
+            _ => FoldAsk::Sections {
+                place: panel.index(),
+                sections: sections_of(panel, self.editor.kept().chosen.is_some()),
+                open,
+            },
         }
-        None
     }
 }
 
 /// What the sections `panel` shows show as a whole, by `folds`.
 fn section_folds(folds: &Folds, panel: PanelId, editor: &crate::session::Editor) -> FoldShown {
-    folds.shown(panel, sections_of(panel, editor.chosen.is_some()))
+    folds.shown(panel, sections_of(panel, editor.kept().chosen.is_some()))
 }
 
 /// What the tree of the scene shows: its root open or folded, nothing to fold without an entity
@@ -566,7 +938,7 @@ pub(crate) fn quality(
             return;
         }
     }
-    scroll.end_seen = lines.ended();
+    lines.finish(scroll, &mut paint.inputs.scroll_ends);
 }
 
 /// Writes in `out` what the field of the mode of the resolution reads: the mode chosen and its
@@ -654,6 +1026,8 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
         Some(tool),
     );
     if done + undone == 0 {
+        // Nothing to scroll: its end is its top.
+        paint.inputs.scroll_ends[PanelId::History.index()] = 0.0;
         empty(paint, body, Icon::History, Label::HistoryEmpty);
         return;
     }
@@ -678,7 +1052,12 @@ pub(crate) fn history(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
         };
         (label, is_done)
     }));
-    let skip = (done + undone + 1).saturating_sub(shown);
+    // Scrolled back from its end by the lines kept (`editor.scroll.move`), no further than its
+    // first row.
+    let back = editor.kept().scrolls[PanelId::History.index()].round() as usize;
+    let most = (done + undone + 1).saturating_sub(shown);
+    paint.inputs.scroll_ends[PanelId::History.index()] = most as f32;
+    let skip = most.saturating_sub(back);
     let look = paint.inputs.look;
     for (rank, (label, is_done)) in (0..).zip(rows.skip(skip)) {
         // The row of the edits done that many: the scene stands on the row of all of them.
@@ -932,6 +1311,7 @@ pub(crate) fn list_named(name: &str) -> Option<u8> {
         "scene.view" => LIST_SCENE_VIEW,
         "quality.scope" => LIST_QUALITY_SCOPE,
         "quality.mode" => LIST_QUALITY_MODE,
+        "scene_tree.order" => LIST_SCENE_ORDER,
         _ => {
             let rank: u8 = name.strip_prefix("quality.")?.parse().ok()?;
             let place = LIST_QUALITY_FIRST.checked_add(rank)?;
@@ -1205,7 +1585,7 @@ const FORM_WHILE_PLAYING: u8 = FORM_PLAYBACK + 1;
 pub(crate) const FORM_COUNT: usize = FORM_WHILE_PLAYING as usize + 1;
 /// Fixed (structure): the groups of each part of the sky, after its lines, folded, in the web
 /// editor's order: the form of the part, the title of each of its groups and what the group holds.
-/// The preview has none of their lines yet: each is greyed and cannot open (`unbuilt`), and the
+/// The editor has none of their lines yet: each is greyed and cannot open (`unbuilt`), and the
 /// sentence the web editor writes under its open head is said by its tooltip, after « Not developed
 /// yet ».
 const SKY_GROUPS: [(u8, &[(Label, Label)]); 5] = [
@@ -1299,10 +1679,10 @@ pub(crate) fn form_rows(place: u8) -> &'static [SampleField] {
     }
 }
 
-/// The panel and the section the form of place `place` lies in, and whether the preview cannot
+/// The panel and the section the form of place `place` lies in, and whether the editor cannot
 /// apply its fields yet (`unbuilt`). The parameters of the generation are typed and kept in their
 /// form, as a person writes a prompt before generating; the other forms of example act on
-/// nothing the preview has yet.
+/// nothing the editor has yet.
 fn form_section(place: u8) -> Option<(PanelId, Label, bool)> {
     Some(match place {
         FORM_GENERATION => (PanelId::Generation, Label::GenParameters, false),
@@ -1324,12 +1704,12 @@ fn form_section(place: u8) -> Option<(PanelId, Label, bool)> {
     })
 }
 
-/// A line drawn outside a form that the preview cannot apply yet (`unbuilt`): its panel, its
+/// A line drawn outside a form that the editor cannot apply yet (`unbuilt`): its panel, its
 /// section, its name, and what the setting does, when the line has words for it.
 type UnbuiltLine = (PanelId, Label, Label, Option<Label>);
 
-/// Fixed (structure): the lines drawn outside a form that the preview cannot apply yet (`unbuilt`):
-/// a setting is applied only when changing it has an effect in the preview today. A line of a list,
+/// Fixed (structure): the lines drawn outside a form that the editor cannot apply yet (`unbuilt`):
+/// a setting is applied only when changing it has an effect in the editor today. A line of a list,
 /// a file or a colour here is drawn greyed at its place and played by nothing, its tooltip saying
 /// so first, then what the setting does; the others are greyed by their own control.
 const UNBUILT_LINES: [UnbuiltLine; 24] = [
@@ -1479,7 +1859,7 @@ const UNBUILT_LINES: [UnbuiltLine; 24] = [
     ),
 ];
 
-/// Whether the line `name` of the section `section` of `panel` is one the preview cannot apply
+/// Whether the line `name` of the section `section` of `panel` is one the editor cannot apply
 /// yet (`unbuilt`), and then what the setting does, when the line has words for it.
 fn unbuilt_line(panel: PanelId, section: Label, name: Label) -> Option<Option<Label>> {
     UNBUILT_LINES
@@ -1488,7 +1868,7 @@ fn unbuilt_line(panel: PanelId, section: Label, name: Label) -> Option<Option<La
         .map(|(.., help)| *help)
 }
 
-/// Every field the preview shows but cannot apply yet (`unbuilt`), in `language`: its panel, its
+/// Every field the editor shows but cannot apply yet (`unbuilt`), in `language`: its panel, its
 /// section, its name; the lines of the forms first, then the others.
 pub(crate) fn unbuilt_fields(
     language: Language,
@@ -1580,18 +1960,80 @@ pub(crate) fn form_laid(
 
 /// Plays `event` on the form of place `place` noted at `rect`, its fields named in `language`:
 /// what is typed or dragged stays in the form, which the layer shows again. Nothing is sent: the
-/// button that would send the generation is greyed.
+/// button that would send the generation is greyed. What the form says it did: only when a value
+/// moved, was made final or was given back is there anything to keep ([`form_to_keep`]); one given
+/// back (`Cancelled`) shows what is kept ([`form_show_kept`]).
 pub(crate) fn give_form(
     inputs: &mut crate::ui::Inputs,
     text: &t3dd_controls::text::Text,
     (place, language): (u8, Language),
     (event, rect): (t3dd_controls::widgets::Event<'_>, Rect),
-) {
+) -> t3dd_controls::widgets::FormIntent {
     let (fields, count, offset) = form_laid(inputs, place, language);
     let crate::ui::Inputs { forms, look, .. } = inputs;
-    if let Some(form) = forms.get_mut(usize::from(place)) {
-        let _ = form.event_form(event, (text, look), (rect, offset), &fields[..count]);
+    forms
+        .get_mut(usize::from(place))
+        .map_or(t3dd_controls::widgets::FormIntent::None, |form| {
+            form.event_form(event, (text, look), (rect, offset), &fields[..count])
+        })
+}
+
+/// The value `kept` holds for the field at `index` of `field`'s form of place `place`, its default
+/// when it holds none: the one reading of what is kept of a field.
+fn kept_value<'k>(
+    kept: &'k [(u8, usize, String)],
+    (place, index): (u8, usize),
+    field: &FormField<'k>,
+) -> FormValue<'k> {
+    kept.iter()
+        .find(|(at, known, _)| (*at, *known) == (place, index))
+        .and_then(|(.., words)| form_value(field.kind, words))
+        .unwrap_or_else(|| field.default_value())
+}
+
+/// The field at `index` of the form of place `place`, its edit given up, shows the value `kept`
+/// holds for it (its default when none): what a command from elsewhere wrote while it was edited
+/// is shown, not the value of before the edit.
+pub(crate) fn form_show_kept(
+    inputs: &mut crate::ui::Inputs,
+    place: u8,
+    (index, kept): (usize, &[(u8, usize, String)]),
+) {
+    let (fields, count) = form_fields(place, Language::English);
+    let (Some(field), Some(form)) = (
+        fields[..count].get(index),
+        inputs.forms.get_mut(usize::from(place)),
+    ) else {
+        return;
+    };
+    form.set(index, kept_value(kept, (place, index), field));
+}
+
+/// The fields of the form of place `place` whose value is final and differs from what `kept`
+/// holds for them (their default when it holds nothing), each by its name and its words, for
+/// `editor.field.set`: whatever ended an edit (Tab, Enter, a press on another control that acts
+/// at once, Escape), the value the form holds once it is no longer given is kept. The field still
+/// being given is left (`Form::editing`). Read after each event the form takes that moved it.
+pub(crate) fn form_to_keep(
+    inputs: &crate::ui::Inputs,
+    place: u8,
+    kept: &[(u8, usize, String)],
+) -> Vec<(String, String)> {
+    let Some(form) = inputs.forms.get(usize::from(place)) else {
+        return Vec::new();
+    };
+    let (fields, count) = form_fields(place, Language::English);
+    let editing = form.editing();
+    let mut to_keep = Vec::new();
+    for (index, field) in fields[..count].iter().enumerate() {
+        let Some(value) = form.value(index).filter(|_| editing != Some(index)) else {
+            continue;
+        };
+        if value != kept_value(kept, (place, index), field) {
+            to_keep.push((format!("form.{place}.{index}"), form_words(value)));
+        }
     }
+    to_keep
 }
 
 /// The control of the field at `index` of the form of place `place` noted at `rect`, its fields
@@ -1643,7 +2085,7 @@ fn form(paint: &mut Paint<'_>, (block, offset): (Rect, i64), place: u8, fields: 
         (block, offset),
         (fields, refusal),
     );
-    // A form the preview cannot apply yet (`unbuilt`) takes nothing: each of its lines says so in
+    // A form the editor cannot apply yet (`unbuilt`) takes nothing: each of its lines says so in
     // its own tooltip.
     if !form_section(place).is_some_and(|(_, _, unbuilt)| unbuilt) {
         paint.note(block, Hit::Form(place));
@@ -1796,7 +2238,7 @@ const GENERATION_SECTIONS: [Label; 2] = [Label::GenModel, Label::GenParameters];
 /// schema declares, here of example), the generation launched from the panel and how far it has
 /// got; at the foot, the button that generates. The engine generates nothing yet: the lists, the
 /// model and the button do nothing, and their tooltips say so.
-pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
+pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll: &mut Scroll) {
     let panel = PanelId::Generation;
     // Without a key in use, what stands in the way is said first, and nothing else is drawn.
     if !crate::sample_data::ACCOUNTS
@@ -1819,7 +2261,8 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
     // The foot keeps the button in view under the sections (§3.1, rule 7).
     let foot_height = control + crate::numbers::TWICE * inset;
     let (area, foot) = body.split_bottom(foot_height);
-    let mut lines = Lines::new(paint, (panel, area), 0, "");
+    scroll.end_seen = false;
+    let mut lines = Lines::new(paint, (panel, area), scroll.offset, "");
     for (section, title) in (0..).zip(GENERATION_SECTIONS) {
         let open = folds.open(panel, section);
         if !lines.head(paint, (section, title, ""), open, None) {
@@ -1858,6 +2301,7 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
             );
         }
     }
+    lines.finish(scroll, &mut paint.inputs.scroll_ends);
     // The button that generates fills the foot, as the web editor's.
     let words = paint.word(Label::Generate);
     let button = Rect {
@@ -1874,6 +2318,52 @@ pub(crate) fn generation(paint: &mut Paint<'_>, rect: Rect, folds: &Folds) {
         (words, ButtonKind::Primary),
         &state,
     );
+}
+
+/// `offset`, the pixels `count` tiles `side` large laid in `rect` are scrolled down, kept within
+/// their end (no further than the last line of tiles shows at the foot of `rect`), and that end, in lines of the wheel for `place` among the places that scroll.
+fn tiles_within(
+    paint: &mut Paint<'_>,
+    (rect, side): (Rect, i64),
+    (count, place): (usize, usize),
+    offset: i64,
+) -> i64 {
+    let look = paint.inputs.look;
+    let content = count.checked_sub(1).map_or(0, |last| {
+        t3dd_controls::widgets::Tiles::place(
+            paint.text,
+            &look,
+            (rect, 0),
+            TileLay::Grid(side),
+            last,
+        )
+        .bottom()
+            - rect.y
+    });
+    note_end(
+        paint,
+        place,
+        t3dd_controls::widgets::scroll_most(content, rect.h),
+    );
+    t3dd_controls::widgets::scroll_bounded(offset, content, rect.h)
+}
+
+/// Notes `pixels`, the most the place `place` among the places that scroll goes down as just
+/// drawn, as its end in lines of the wheel ([`crate::session::Editor::scroll_ends`]): every place
+/// that scrolls notes it at each drawing.
+fn note_end(paint: &mut Paint<'_>, place: usize, pixels: i64) {
+    let control = paint.inputs.look.control;
+    if let Some(end) = paint.inputs.scroll_ends.get_mut(place) {
+        *end = crate::session::pixels_to_lines(pixels, control);
+    }
+}
+
+/// The place among the places that scroll of the library shown at `place`.
+fn library_scroll(place: LibraryPlace) -> usize {
+    match place {
+        LibraryPlace::Band => PanelId::Library.index(),
+        LibraryPlace::Start => crate::session::WELCOME_SCROLL,
+    }
 }
 
 /// The state of a button the engine cannot play yet: greyed, its bubble saying why.
@@ -2008,7 +2498,7 @@ pub(crate) fn game_setup(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scrol
         lines.asset(paint, Label::SetupInterface, ASSET_SCENE_INTERFACE);
         lines.asset(paint, Label::SetupControls, ASSET_SCENE_CONTROLS);
     }
-    scroll.end_seen = lines.ended();
+    lines.finish(scroll, &mut paint.inputs.scroll_ends);
 }
 
 /// The section of the panel of the game setup that names the sequence the game starts with: after
@@ -2230,7 +2720,9 @@ pub(crate) fn library_tiles_event(
         view.tiles.chosen = view
             .picked
             .and_then(|document| recent.iter().position(|one| *one == document));
-        let intent = view.tiles.event(event, (text, &look), (rect, 0), lay);
+        let intent = view
+            .tiles
+            .event(event, (text, &look), (rect, view.offset), lay);
         view.picked = view.tiles.chosen.and_then(|rank| recent.get(rank).copied());
         if view.picked.is_some() {
             view.template = None;
@@ -2238,12 +2730,13 @@ pub(crate) fn library_tiles_event(
         if let TileIntent::Open(rank) = intent
             && let Some(document) = recent.get(rank)
         {
-            inputs.documents.open_document(*document);
-            return DocumentAsk::Changed;
+            return DocumentAsk::Open(*document);
         }
     } else {
         view.tiles.chosen = library_tile(view, found.0, found.1);
-        let _ = view.tiles.event(event, (text, &look), (rect, 0), lay);
+        let _ = view
+            .tiles
+            .event(event, (text, &look), (rect, view.offset), lay);
         view.template = library_template(view, view.tiles.chosen, found);
         if view.template.is_some() {
             view.picked = None;
@@ -2321,7 +2814,7 @@ pub(crate) fn library_template(
 /// What the search of `panel` holds, as `editor` keeps it: nothing for a panel without one.
 pub(crate) fn searched(editor: &crate::session::Editor, panel: PanelId) -> &str {
     crate::ui::search_of(panel)
-        .and_then(|place| editor.filters.get(usize::from(place)))
+        .and_then(|place| editor.kept().filters.get(usize::from(place)))
         .map_or("", String::as_str)
 }
 
@@ -2388,24 +2881,32 @@ pub(crate) fn library_browser(
     // The column of what is chosen, at the end, a rule at its start; in a band too narrow for it
     // and two tiles, it gives way to the tiles.
     let side = paint.p(theme::chart().library_tile);
-    let preview_width = paint.p(theme::chart().library_preview);
-    let shows_preview = area.right() - preview_width - column.right()
+    let chosen_width = paint.p(theme::chart().library_chosen);
+    let shows_chosen = area.right() - chosen_width - column.right()
         >= crate::numbers::TWICE * side + crate::numbers::QUADRUPLE * inset;
-    let preview = Rect::new(
-        area.right() - if shows_preview { preview_width } else { 0 },
+    let chosen_column = Rect::new(
+        area.right() - if shows_chosen { chosen_width } else { 0 },
         area.y,
-        if shows_preview { preview_width } else { 0 },
+        if shows_chosen { chosen_width } else { 0 },
         area.h,
     );
-    if shows_preview {
+    if shows_chosen {
         let look = paint.inputs.look;
-        t3dd_controls::widgets::Rule::down(paint.canvas, &look, (preview.x, preview.y), preview.h);
+        t3dd_controls::widgets::Rule::down(
+            paint.canvas,
+            &look,
+            (chosen_column.x, chosen_column.y),
+            chosen_column.h,
+        );
     }
     let (specs, count) = library_templates(kind, searched, language);
+    // No tiles drawn (folded, or none found): nothing to scroll, its end is its top; tiles drawn
+    // note theirs.
+    note_end(paint, library_scroll(place), 0);
     let tiles = Rect::new(
         column.right() + inset,
         area.y + inset,
-        preview.x - column.right() - crate::numbers::TWICE * inset,
+        chosen_column.x - column.right() - crate::numbers::TWICE * inset,
         area.h - inset,
     );
     if on_recent {
@@ -2413,7 +2914,7 @@ pub(crate) fn library_browser(
         let head = Rect::new(
             column.right(),
             area.y + look.nav.1,
-            preview.x - column.right(),
+            chosen_column.x - column.right(),
             look.control,
         );
         let open = !paint.inputs.library_at(place).recent_folded;
@@ -2432,10 +2933,14 @@ pub(crate) fn library_browser(
             view.tiles.chosen = view
                 .picked
                 .and_then(|document| recent.iter().position(|one| *one == document));
+            let wanted = paint.inputs.library_at(place).offset;
+            let at = library_scroll(place);
+            let offset = tiles_within(paint, (tiles, side), (shown, at), wanted);
+            paint.inputs.library_at_mut(place).offset = offset;
             paint.inputs.library_at(place).tiles.draw(
                 paint.canvas,
                 (paint.text, &look),
-                (tiles, 0),
+                (tiles, offset),
                 (TileLay::Grid(side), &specs[..shown]),
                 None,
             );
@@ -2446,18 +2951,22 @@ pub(crate) fn library_browser(
         paint.note(tiles, Hit::LibraryTiles(place));
         let view = paint.inputs.library_at_mut(place);
         view.tiles.chosen = library_tile(view, searched, language);
+        let wanted = paint.inputs.library_at(place).offset;
+        let at = library_scroll(place);
+        let offset = tiles_within(paint, (tiles, side), (count, at), wanted);
+        paint.inputs.library_at_mut(place).offset = offset;
         paint.inputs.library_at(place).tiles.draw(
             paint.canvas,
             (paint.text, &look),
-            (tiles, 0),
+            (tiles, offset),
             (TileLay::Grid(side), &specs[..count]),
             None,
         );
     }
-    if !shows_preview {
+    if !shows_chosen {
         return;
     }
-    let inner = preview.inset(inset);
+    let inner = chosen_column.inset(inset);
     // The recent documents in front: the card of the one picked among them, never a template's.
     if on_recent {
         let picked = paint
@@ -2604,13 +3113,14 @@ pub(crate) fn palette(paint: &mut Paint<'_>, rect: Rect, editor: &crate::session
     let placeholder = paint.word(Label::Search);
     let catalog = Palette::new(paint.language, editor);
     let all = paint.word(Label::PlaceCategory);
-    paint.inputs.shelves.draw_listed(
+    let end = paint.inputs.shelves.draw_listed(
         paint.canvas,
         (paint.text, &look),
         body,
         (&catalog, all),
         placeholder,
     );
+    note_end(paint, PanelId::Palette.index(), end);
 }
 
 /// The icon and the tint of an entity of `kind`: a shape in the tint of 3D, a light in the
@@ -2717,7 +3227,7 @@ pub(crate) struct SceneBranches<'a> {
 /// Whether the root of the tree of the scene shows its entities: open, or searched (a search
 /// opens the branch above what it finds).
 pub(crate) fn scene_open(editor: &crate::session::Editor) -> bool {
-    editor.scene_open || !searched(editor, PanelId::SceneTree).is_empty()
+    editor.kept().scene_open || !searched(editor, PanelId::SceneTree).is_empty()
 }
 
 impl t3dd_controls::widgets::Branches for SceneBranches<'_> {
@@ -2882,7 +3392,7 @@ pub(crate) fn tree(
     paint.note(list, Hit::Tree);
     // The place a command asked (the wheel of the terminal, a search that starts again from the
     // top): the tree goes there.
-    let first = session.editor.tree_first;
+    let first = session.editor.kept().tree_first;
     let inputs = &mut *paint.inputs;
     if first != inputs.tree_first {
         let pitch = inputs.look.control;
@@ -2897,7 +3407,7 @@ pub(crate) fn tree(
     let branches = SceneBranches {
         rows,
         root: Label::SceneRoot.text(paint.language),
-        chosen: session.editor.chosen,
+        chosen: session.editor.kept().chosen,
         open: scene_open(&session.editor),
     };
     // The row whose name is typed over shows the field of the rename, if it is in view.
@@ -2920,12 +3430,12 @@ pub(crate) fn tree(
             let source: (_, &dyn t3dd_controls::widgets::Branches) = (list, &branches);
             inputs
                 .tree
-                .draw_telling_eyes(paint.canvas, setup, source, renamed, &mut tell);
+                .draw_telling_eyes(paint.canvas, setup, source, renamed, &mut tell)
         }
         None => inputs
             .tree
             .draw(paint.canvas, setup, list, &branches, renamed),
-    }
+    };
     Ok(())
 }
 
@@ -3119,6 +3629,7 @@ pub(crate) fn properties(
     );
     let chosen = session
         .editor
+        .kept()
         .chosen
         .and_then(|entity| session.swarm.read(entity));
     let Some(values) = chosen else {
@@ -3131,7 +3642,7 @@ pub(crate) fn properties(
             let open = folds.open(PanelId::Properties, section);
             // A part of the scene is on or off as its command left it; its switch plays it.
             let switch = switch.map(|_| {
-                let on = session.editor.parts & (1 << section) != 0;
+                let on = session.editor.kept().parts & (1 << section) != 0;
                 (on, Hit::Act(Action::Part(u32::from(section), !on)))
             });
             if !lines.head(paint, (section, title, ""), open, switch) {
@@ -3188,7 +3699,7 @@ pub(crate) fn properties(
                 _ => {}
             }
         }
-        texts.scroll.end_seen = lines.ended();
+        lines.finish(&mut texts.scroll, &mut paint.inputs.scroll_ends);
         return;
     };
     let [name, hex] = &mut texts.values;
@@ -3207,7 +3718,7 @@ pub(crate) fn properties(
     hex.clear();
     let _ = write!(hex, "#{:02X}{:02X}{:02X}", tint.red, tint.green, tint.blue);
     let kind = EntityKind::of(values.kind);
-    let entity = session.editor.chosen;
+    let entity = session.editor.kept().chosen;
     for (section, title) in (0..).zip(ENTITY_SECTIONS) {
         let open = folds.open(PanelId::Properties, section + ENTITY_FIRST);
         if !lines.head(paint, (section + ENTITY_FIRST, title, ""), open, None) {
@@ -3255,7 +3766,7 @@ pub(crate) fn properties(
             }
         }
     }
-    texts.scroll.end_seen = lines.ended();
+    lines.finish(&mut texts.scroll, &mut paint.inputs.scroll_ends);
 }
 
 /// Fixed (structure): the places of the vectors of the entity chosen in
@@ -3379,13 +3890,16 @@ fn lines_area(paint: &Paint<'_>, body: Rect) -> Rect {
 impl<'f> Lines<'f> {
     /// The lines of `panel` laid in `area` from its top, scrolled down by `offset`; with words
     /// in `filter`, only those whose name, or whose section's title, holds them. Each head sets
-    /// the title and the columns of its section.
+    /// the title and the columns of its section. The end of the panel is not known until the lines
+    /// are laid whole ([`Self::finish`]): a panel whose lines stop at one that does not fit keeps
+    /// none.
     fn new(
-        paint: &Paint<'_>,
+        paint: &mut Paint<'_>,
         (panel, area): (PanelId, Rect),
         offset: i64,
         filter: &'f str,
     ) -> Self {
+        paint.inputs.scroll_ends[panel.index()] = f32::INFINITY;
         Self {
             panel,
             area,
@@ -3412,9 +3926,22 @@ impl Lines<'_> {
         fits
     }
 
-    /// Whether every line shown so far fitted: the end of the lines laid is in view.
-    fn ended(&self) -> bool {
-        !self.cut
+    /// The lines laid, ended: `scroll` says whether their end was in view, and `ends`, for its
+    /// panel, the most lines of the wheel it scrolls down to (its last line at the foot of its
+    /// area, when it was laid whole; else no end known). Every panel that scrolls ends this way.
+    /// The end is where the last line stands at the foot of the area, above the offset when the
+    /// lines laid end higher than that foot (a section folded): the window then shows the panel at
+    /// its end ([`crate::session::scroll_shown`]).
+    fn finish(&self, scroll: &mut Scroll, ends: &mut [f32; crate::session::SCROLL_PLACES]) {
+        scroll.end_seen = !self.cut;
+        ends[self.panel.index()] = if self.cut {
+            f32::INFINITY
+        } else {
+            crate::session::pixels_to_lines(
+                scroll.offset + self.y - self.area.bottom(),
+                self.control,
+            )
+        };
     }
 
     /// The width of a line of property: the room of a section.
@@ -3522,7 +4049,7 @@ impl Lines<'_> {
 
     /// The folded groups `groups` of the section laid last, after its lines, each its title and
     /// what it holds: each a head standing in its body, lined up with its lines, a rule between
-    /// two. The preview has none of their lines yet: each is greyed, cannot open, and its tooltip
+    /// two. The editor has none of their lines yet: each is greyed, cannot open, and its tooltip
     /// says so, then what it holds (`unbuilt`). With words searched, a group is kept when its title
     /// or its section's holds them. Whether they ended within the panel.
     fn groups(&mut self, paint: &mut Paint<'_>, groups: &[(Label, Label)]) -> bool {
@@ -3631,7 +4158,7 @@ impl Lines<'_> {
         self.grey_unbuilt(paint, row, name);
     }
 
-    /// Greys the line of control `row` named `name` when the preview cannot apply it yet
+    /// Greys the line of control `row` named `name` when the editor cannot apply it yet
     /// (`unbuilt`): its control and its end under the grey, the whole line noted over what it
     /// drew, so that nothing of it plays and its tooltip says why, then what the setting does.
     fn grey_unbuilt(&self, paint: &mut Paint<'_>, row: Rect, name: Label) {
@@ -3881,7 +4408,12 @@ pub(crate) struct Project {
 
 /// The names of the folders in the folder at `path`, sorted by name; none if it cannot be read.
 pub(crate) fn folders_in(path: &std::path::Path) -> Vec<String> {
-    let mut folders: Vec<String> = std::fs::read_dir(path)
+    folders_listed(std::fs::read_dir(path))
+}
+
+/// The names of the folders among `entries`, sorted by name; none if the folder cannot be read.
+fn folders_listed(entries: std::io::Result<std::fs::ReadDir>) -> Vec<String> {
+    let mut folders: Vec<String> = entries
         .map(|entries| {
             entries
                 .flatten()
@@ -3894,16 +4426,29 @@ pub(crate) fn folders_in(path: &std::path::Path) -> Vec<String> {
     folders
 }
 
+/// The project at `path`, read off the images (`editor.project.open`): refused, with what the
+/// system says, when `path` is no folder that can be read.
+pub(crate) fn project_found(path: &std::path::Path) -> Result<Project, String> {
+    let entries =
+        std::fs::read_dir(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(Project::listed(path, Ok(entries)))
+}
+
 impl Project {
     /// The project at `path`: its folders (those deeper are read as they are walked to).
     pub(crate) fn read(path: &std::path::Path) -> Self {
+        Self::listed(path, std::fs::read_dir(path))
+    }
+
+    /// The project at `path`, its folders among `entries`, the folder read once.
+    fn listed(path: &std::path::Path, entries: std::io::Result<std::fs::ReadDir>) -> Self {
         let name = path
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         Self {
             name,
             root: path.to_path_buf(),
-            folders: folders_in(path),
+            folders: folders_listed(entries),
         }
     }
 }
@@ -4188,10 +4733,13 @@ fn files_as_tiles(
     paint.note(list, Hit::FileTiles);
     let look = paint.inputs.look;
     let side = paint.inputs.files_tile.unwrap_or(look.tile.0);
+    let wanted = paint.inputs.files_tiles_offset;
+    let offset = tiles_within(paint, (list, side), (count, PanelId::Files.index()), wanted);
+    paint.inputs.files_tiles_offset = offset;
     paint.inputs.files_tiles.draw(
         paint.canvas,
         (paint.text, &look),
-        (list, 0),
+        (list, offset),
         (TileLay::Grid(side), &specs[..count]),
         None,
     );
@@ -4466,7 +5014,7 @@ pub(crate) fn files(
     // browser, its search, its order, the switch between icons and list, the sizes of the tiles;
     // what does not fit folds into its menu « ⋯ », rank after rank).
     let bar = Rect::new(x, head.y, (right - x).max(0), head.h);
-    let descending = session.editor.descending;
+    let descending = session.editor.kept().descending;
     let setup = draw_bar(paint, bar, BAR_FILES, descending);
     // Its own tools, where the bar keeps their places, over it.
     let look = paint.inputs.look;
@@ -4501,15 +5049,16 @@ pub(crate) fn files(
         language: paint.language,
         project,
         collections: &paint.inputs.collections,
-        open: session.editor.folders_open,
+        open: session.editor.kept().folders_open,
     };
-    paint.inputs.folders.draw(
+    let end = paint.inputs.folders.draw(
         paint.canvas,
         (paint.text, &paint.inputs.look),
         tree,
         &branches,
         None,
     );
+    note_end(paint, crate::session::FOLDERS_SCROLL, end);
     // The list in columns: the head of the columns, then a row per folder, its name a row of the
     // tree under the first column.
     let list = Rect::new(
@@ -4561,15 +5110,17 @@ pub(crate) fn files(
             project,
             rows,
             kind: folder_word,
-            chosen: session.editor.folder,
+            chosen: session.editor.kept().folder,
         };
-        paint.inputs.files_list.draw_columns(
+        // The list notes its own end on the place it shares with the tiles.
+        let end = paint.inputs.files_list.draw_columns(
             paint.canvas,
             (paint.text, &look),
             lines,
             &branches,
             (&columns, &spans),
         );
+        note_end(paint, PanelId::Files.index(), end);
     }
     // The foot: where the browser is (the trail of its folders: the project's alone, the folder
     // shown), and how many items.
@@ -4649,12 +5200,12 @@ pub(crate) fn log_facets<'a>(
         Facet {
             name: Label::LogLevels.text(language),
             values: &values.0,
-            chosen: editor.log_levels,
+            chosen: editor.kept().log_levels,
         },
         Facet {
             name: Label::LogTopics.text(language),
             values: &values.1,
-            chosen: editor.log_topics,
+            chosen: editor.kept().log_topics,
         },
     ]
 }
@@ -4712,13 +5263,16 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
     let inset = paint.p(theme::chart().inset);
     let area = lines_area(paint, body);
     let search = searched(editor, PanelId::Log);
-    let filter = (editor.log_levels, editor.log_topics);
-    let kept = || log.lines().filter(|line| line.shown(filter, search));
+    let filter = (editor.kept().log_levels, editor.kept().log_topics);
+    // Empty, or nothing kept by its filter: nothing to scroll, its end is its top.
+    paint.inputs.scroll_ends[PanelId::Log.index()] = 0.0;
     if log.last().is_none() {
         empty(paint, area, Icon::History, Label::LogEmpty);
         return;
     }
-    if kept().next().is_none() {
+    // The lines kept, counted again only once the log, its filter or its search changed.
+    let kept = log.kept_count(filter, search);
+    if kept == 0 {
         let words = paint.word(Label::LogNoMatch);
         let under = t3dd_controls::widgets::EmptyState::draw(
             paint.canvas,
@@ -4747,7 +5301,12 @@ pub(crate) fn log(paint: &mut Paint<'_>, rect: Rect, log: &Log, editor: &crate::
     let shown = usize::try_from((area.h / row).max(0)).unwrap_or(0);
     let glyph = look.glyph_row;
     let newest = log.lines().rev().filter(|line| line.shown(filter, search));
-    for (rank, line) in (0..).zip(newest.take(shown)) {
+    // Scrolled down to older lines by the lines kept (`editor.scroll.move`), the oldest last,
+    // no further than its end (the oldest at the foot).
+    let most = kept.saturating_sub(shown);
+    paint.inputs.scroll_ends[PanelId::Log.index()] = most as f32;
+    let down = (editor.kept().scrolls[PanelId::Log.index()].round() as usize).min(most);
+    for (rank, line) in (0..).zip(newest.skip(down).take(shown)) {
         let y = area.y + rank * row;
         let x = area.x + inset;
         let tagged = t3dd_controls::widgets::Tagged {
@@ -4935,11 +5494,34 @@ mod tests {
         assert!(!folds.open(PanelId::Quality, QUALITY_DIAGNOSTIC));
         // The button of the head folds them all, then unfolds them.
         assert!(folds.open(PanelId::Quality, 0) && folds.open(PanelId::Quality, 1));
-        let all = sections_of(PanelId::Quality, false);
-        folds.fold_all(PanelId::Quality, all);
+        click_fold_all(&mut folds, PanelId::Quality);
         assert!(!folds.open(PanelId::Quality, 0) && !folds.open(PanelId::Quality, 1));
-        folds.fold_all(PanelId::Quality, all);
+        click_fold_all(&mut folds, PanelId::Quality);
         assert!(folds.open(PanelId::Quality, 1));
+    }
+
+    /// The button of the head of `panel` that folds everything, clicked: what it asks of the
+    /// commands (`FoldPlaces::fold_all`), applied to `folds` as `editor.fold.set` applies it, the
+    /// one rule.
+    fn click_fold_all(folds: &mut Folds, panel: PanelId) {
+        let editor = crate::session::Editor::new(crate::history::DEPTH);
+        let shelves = crate::ui::Inputs::new().shelves;
+        let places = FoldPlaces {
+            folds,
+            shelves: &shelves,
+            editor: &editor,
+            entities: false,
+        };
+        if let FoldAsk::Sections {
+            place,
+            sections,
+            open,
+        } = places.fold_all(panel)
+        {
+            for section in (0..u32::BITS).filter(|section| sections & (1 << section) != 0) {
+                assert!(folds.set(place, section, open));
+            }
+        }
     }
 
     #[test]
@@ -5347,7 +5929,7 @@ mod tests {
     fn the_command_of_a_branch_of_the_folders_opens_and_folds_it_and_refuses_one_it_has_not() {
         let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
         assert_eq!(
-            session.editor.folders_open,
+            session.editor.kept().folders_open,
             [true, true],
             "open at the opening"
         );
@@ -5356,13 +5938,17 @@ mod tests {
             host.call(command, args);
             host.boundary(&mut session);
             let place = usize::try_from(branch).unwrap_or(usize::MAX);
-            assert_eq!(session.editor.folders_open[place], on, "{branch} {on}");
+            assert_eq!(
+                session.editor.kept().folders_open[place],
+                on,
+                "{branch} {on}"
+            );
         }
         // A branch it has not: refused, nothing changes.
         let (command, args) = Action::FolderBranch(2, true).request(false);
         host.call(command, args);
         host.boundary(&mut session);
-        assert_eq!(session.editor.folders_open, [false, true]);
+        assert_eq!(session.editor.kept().folders_open, [false, true]);
     }
 
     #[test]
@@ -5602,7 +6188,10 @@ mod tests {
                 }
             });
             assert!(shaped.is_some(), "an entity with a shape");
-            self.session.editor.chosen = shaped;
+            self.session
+                .editor
+                .kept_mut(crate::command::Writ::for_tests())
+                .chosen = shaped;
             let panel = PanelId::Properties;
             for section in (ENTITY_FIRST..).take(ENTITY_SECTIONS.len()) {
                 if !self.folds.open(panel, section) {
@@ -5634,7 +6223,7 @@ mod tests {
                     let state = (&self.session.samples, &self.folds, &mut self.quality);
                     quality(&mut paint, rect, state, self.drawn);
                 }
-                PanelId::Generation => generation(&mut paint, rect, &self.folds),
+                PanelId::Generation => generation(&mut paint, rect, &self.folds, &mut self.scroll),
                 PanelId::Files => {
                     let (project, rows, count) = &mut self.files;
                     files(&mut paint, rect, (project, rows), &self.session, count);
@@ -5652,10 +6241,10 @@ mod tests {
         }
 
         /// Where the folds of the panels are kept.
-        fn places(&mut self) -> FoldPlaces<'_> {
+        fn places(&self) -> FoldPlaces<'_> {
             FoldPlaces {
-                folds: &mut self.folds,
-                shelves: &mut self.inputs.shelves,
+                folds: &self.folds,
+                shelves: &self.inputs.shelves,
                 editor: &self.session.editor,
                 entities: self.session.swarm.entities() > 0,
             }
@@ -5675,10 +6264,28 @@ mod tests {
             assert_eq!(self.ui.press(middle), Some(hit), "{panel:?}");
             self.paint(panel);
             assert_eq!(self.ui.release(), Some(hit), "{panel:?}");
-            if let Some(action) = self.places().fold_all(panel) {
-                let (command, args) = action.request(false);
-                self.host.call(command, args);
-                self.host.boundary(&mut self.session);
+            match self.places().fold_all(panel) {
+                FoldAsk::None => {}
+                FoldAsk::SceneOpen(open) => {
+                    let (command, args) = Action::SceneOpen(open).request(false);
+                    self.host.call(command, args);
+                    self.host.boundary(&mut self.session);
+                }
+                // The palette's categories are its sections: the panel shows what is kept.
+                FoldAsk::Sections {
+                    place,
+                    sections,
+                    open,
+                } => {
+                    for section in 0..u32::BITS {
+                        if sections & (1 << section) != 0 {
+                            self.folds.set(place, section, open);
+                        }
+                    }
+                    if place == PanelId::Palette.index() {
+                        self.inputs.shelves.set_folded(self.folds.folded_at(place));
+                    }
+                }
             }
             self.paint(panel);
         }
@@ -5736,7 +6343,7 @@ mod tests {
             }
         }
         assert_eq!(folds.shown(panel, shown), FoldShown::Folded);
-        folds.fold_all(panel, shown);
+        click_fold_all(&mut folds, panel);
         assert!((0..SCENE_SECTIONS.len() as u8).all(|section| folds.open(panel, section)));
     }
 
@@ -5904,7 +6511,11 @@ mod tests {
         assert!(!scrolled.row(100).name.is_empty());
         // A search keeps the rows whose names hold its words, and counts them.
         let words = "Cube";
-        session.editor.filters[1].push_str(words);
+        session
+            .editor
+            .kept_mut(crate::command::Writ::for_tests())
+            .filters[1]
+            .push_str(words);
         let mut matched = 0;
         let mut name = String::new();
         let walked = session.swarm.visit(|_, seen| {
@@ -5918,12 +6529,19 @@ mod tests {
         read(&mut session, &mut rows, &tree);
         assert_eq!(rows.count(), matched + 1);
         // The root folded: its chevron closed, its root alone, no entity read; a search opens it.
-        session.editor.scene_open = false;
+        session
+            .editor
+            .kept_mut(crate::command::Writ::for_tests())
+            .scene_open = false;
         assert!(
             scene_open(&session.editor),
             "searched, it shows what it finds"
         );
-        session.editor.filters[1].clear();
+        session
+            .editor
+            .kept_mut(crate::command::Writ::for_tests())
+            .filters[1]
+            .clear();
         assert!(!scene_open(&session.editor));
         read(&mut session, &mut rows, &tree);
         let folded = SceneBranches {
@@ -5940,13 +6558,16 @@ mod tests {
     fn the_root_of_the_tree_of_the_scene_folds_by_its_command_and_its_tree_starts_again_at_its_top()
     {
         let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
-        session.editor.tree_first = 40;
+        session
+            .editor
+            .kept_mut(crate::command::Writ::for_tests())
+            .tree_first = 40;
         for (open, name) in [(false, "folded"), (true, "opened")] {
             let (command, args) = Action::SceneOpen(open).request(false);
             host.call(command, args);
             host.boundary(&mut session);
-            assert_eq!(session.editor.scene_open, open, "{name}");
-            assert_eq!(session.editor.tree_first, 0, "{name}");
+            assert_eq!(session.editor.kept().scene_open, open, "{name}");
+            assert_eq!(session.editor.kept().tree_first, 0, "{name}");
         }
     }
 
@@ -6207,7 +6828,11 @@ mod tests {
         let mut parts = 0;
         for sun_on in [false, true] {
             if sun_on {
-                bench.session.editor.parts |= 1 << 3;
+                bench
+                    .session
+                    .editor
+                    .kept_mut(crate::command::Writ::for_tests())
+                    .parts |= 1 << 3;
             }
             bench.paint(PanelId::Properties);
             // The scene, its background, then the five parts of the sky.
@@ -6225,7 +6850,7 @@ mod tests {
                     continue;
                 }
                 parts += 1;
-                let on = bench.session.editor.parts & (1 << section) != 0;
+                let on = bench.session.editor.kept().parts & (1 << section) != 0;
                 let at = t3dd_controls::widgets::SectionHead::switch(&bench.inputs.look, head);
                 let plays = Hit::Act(Action::Part(u32::from(section), !on));
                 assert_eq!(bench.ui.at(at.centre()), Some(plays), "{title:?}");
@@ -6446,7 +7071,7 @@ mod tests {
         assert!(turn, "the turn of the body says what it does");
     }
 
-    /// A list, a file or a colour that has no effect in the preview today is greyed whole and
+    /// A list, a file or a colour that has no effect in the editor today is greyed whole and
     /// played by nothing: what lies over its middle is the line not developed yet, its tooltip the
     /// reason then what the setting does; a list that writes a setting still opens. Each line of a
     /// form not developed yet has its own tooltip.
@@ -6663,6 +7288,95 @@ mod tests {
         assert!(glyphed.x > look.row_padding);
     }
 
+    /// The history and the generation drawn scrolled as kept (`editor.scroll.move`): the history
+    /// back from its end shows other steps, no further than its first; the generation scrolled
+    /// down shows another image, no further down than its end.
+    #[test]
+    fn the_history_and_the_generation_are_drawn_scrolled_as_kept() {
+        use crate::history::Edit;
+        let mut bench = FoldBench::new();
+        for shown in (0..200).map(|step| step % 2 == 0) {
+            bench
+                .session
+                .editor
+                .history
+                .record(Edit::Shown(EntityHandle::DANGLING, shown));
+        }
+        let drawn = |bench: &mut FoldBench, panel: PanelId, lines: f32| {
+            bench
+                .session
+                .editor
+                .kept_mut(crate::command::Writ::for_tests())
+                .scrolls[panel.index()] = lines;
+            // On a clean ground: a corner laid over what was there mixes with it.
+            let (width, height) = (bench.canvas.width(), bench.canvas.height());
+            bench
+                .canvas
+                .fill(0, 0, i64::from(width), i64::from(height), [0; 4]);
+            bench.paint(panel);
+            bench.canvas.bytes().to_vec()
+        };
+        let end = drawn(&mut bench, PanelId::History, 0.0);
+        let back = drawn(&mut bench, PanelId::History, 20.0);
+        assert!(end != back, "back from its end, other steps");
+        let first = drawn(&mut bench, PanelId::History, 10_000.0);
+        let past = drawn(&mut bench, PanelId::History, 20_000.0);
+        let differ = first.iter().zip(&past).position(|(a, b)| a != b);
+        assert!(
+            differ.is_none(),
+            "its first row: {differ:?} of {}",
+            first.len()
+        );
+        let top = drawn(&mut bench, PanelId::Generation, 0.0);
+        bench.scroll.offset = 3 * bench.inputs.look.control;
+        let (width, height) = (bench.canvas.width(), bench.canvas.height());
+        bench
+            .canvas
+            .fill(0, 0, i64::from(width), i64::from(height), [0; 4]);
+        bench.paint(PanelId::Generation);
+        assert!(
+            bench.canvas.bytes() != top.as_slice(),
+            "scrolled down, another image"
+        );
+    }
+
+    /// Every place that scrolls notes its end as drawn, which the command that scrolls it and the
+    /// window bound it with: the lines of a panel laid whole end where their last line stands at
+    /// the foot (not at the offset they were drawn at), the palette, the column of the folders and
+    /// the list of the files (which shares its place with the tiles) each note theirs; a panel
+    /// whose lines are cut knows none.
+    #[test]
+    fn every_place_that_scrolls_notes_its_end_as_drawn() {
+        let mut bench = FoldBench::new();
+        let unknown = 99.0;
+        let files = PanelId::Files.index();
+        let folders = crate::session::FOLDERS_SCROLL;
+        let palette = PanelId::Palette.index();
+        for place in [files, folders, palette] {
+            bench.inputs.scroll_ends[place] = unknown;
+        }
+        bench.inputs.files_grid = false;
+        bench.paint(PanelId::Files);
+        bench.paint(PanelId::Palette);
+        for place in [files, folders, palette] {
+            let end = bench.inputs.scroll_ends[place];
+            assert!(end.is_finite() && end != unknown, "{place}: {end}");
+        }
+        // The two folders of the bench fit: neither the list nor the column scrolls.
+        assert_eq!(bench.inputs.scroll_ends[files], 0.0);
+        assert_eq!(bench.inputs.scroll_ends[folders], 0.0);
+        // The generation fits whole: drawn scrolled down, its end is still its top.
+        let generation = PanelId::Generation.index();
+        bench.scroll.offset = 3 * bench.inputs.look.control;
+        bench.paint(PanelId::Generation);
+        assert_eq!(bench.inputs.scroll_ends[generation], 0.0);
+        // Lowered under its lines, it is cut: no end known, whatever it noted before.
+        bench.scroll.offset = 0;
+        bench.height = 4 * bench.inputs.look.control;
+        bench.paint(PanelId::Generation);
+        assert_eq!(bench.inputs.scroll_ends[generation], f32::INFINITY);
+    }
+
     /// The form of the parameters of the generation takes the pointer where it lays its prompt,
     /// and what is typed there arrives in it: Enter breaks a line and the edit goes on, Tab ends
     /// it.
@@ -6702,6 +7416,77 @@ mod tests {
         let form = &bench.inputs.forms[usize::from(FORM_GENERATION)];
         assert_eq!(form.value(0), Some(FormValue::Text("rocher\n")));
         assert!(!form.breaks_lines(), "Tab ended the edit");
+    }
+
+    /// What a form holds is kept once final, whatever ended its edit (Tab, Enter that sends it,
+    /// a press on another control that acts at once): every field that differs from what is kept
+    /// is given to `editor.field.set`; the field still being typed is not, and what is kept
+    /// already is not given again.
+    #[test]
+    fn a_value_of_a_form_is_kept_once_final_whatever_ended_its_edit() {
+        use t3dd_controls::widgets::{Event, Mods};
+        let mut bench = FoldBench::new();
+        bench.paint(PanelId::Generation);
+        let hit = Hit::Form(FORM_GENERATION);
+        let Some(rect) = bench.ui.rect_of(hit) else {
+            panic!("the form of the generation noted");
+        };
+        let place = (FORM_GENERATION, Language::French);
+        let Some(prompt) = form_control(&bench.inputs, &bench.text, place, (rect, 0)) else {
+            panic!("the prompt laid");
+        };
+        let none = Mods::default();
+        let give = |bench: &mut FoldBench, event| {
+            give_form(&mut bench.inputs, &bench.text, place, (event, rect));
+        };
+        give(&mut bench, Event::Down(prompt.middle(), none));
+        give(&mut bench, Event::Up(prompt.middle(), none));
+        give(&mut bench, Event::Text("Villain"));
+        let nothing_kept: [(u8, usize, String); 0] = [];
+        assert!(
+            form_to_keep(&bench.inputs, FORM_GENERATION, &nothing_kept).is_empty(),
+            "still typed: not kept yet"
+        );
+        // The field typed in is the one still given: what follows what is kept leaves it, and
+        // asks no image for it (it drew an image at each one before).
+        let form = &bench.inputs.forms[usize::from(FORM_GENERATION)];
+        assert_eq!(form.editing(), Some(0));
+        // A press on another line of the form ends the edit, whatever that line does.
+        let below = (
+            prompt.middle().0,
+            (prompt.bottom() + bench.inputs.look.control) as f32,
+        );
+        give(&mut bench, Event::Down(below, none));
+        give(&mut bench, Event::Up(below, none));
+        let to_keep = form_to_keep(&bench.inputs, FORM_GENERATION, &nothing_kept);
+        assert!(
+            to_keep.contains(&("form.0.0".to_owned(), "Villain".to_owned())),
+            "{to_keep:?}"
+        );
+        let kept = [(FORM_GENERATION, 0, "Villain".to_owned())];
+        assert!(
+            !form_to_keep(&bench.inputs, FORM_GENERATION, &kept)
+                .iter()
+                .any(|(field, _)| field == "form.0.0"),
+            "kept already: not given again"
+        );
+        // Typed again, then given up (Escape) while a terminal wrote another value: the field
+        // shows what is kept, and gives nothing over it.
+        give(&mut bench, Event::Down(prompt.middle(), none));
+        give(&mut bench, Event::Up(prompt.middle(), none));
+        give(&mut bench, Event::Text("s"));
+        let written = [(FORM_GENERATION, 0, "Hero".to_owned())];
+        let intent = give_form(
+            &mut bench.inputs,
+            &bench.text,
+            place,
+            (Event::Key(t3dd_controls::widgets::Key::Escape, none), rect),
+        );
+        assert_eq!(intent, t3dd_controls::widgets::FormIntent::Cancelled(0));
+        form_show_kept(&mut bench.inputs, FORM_GENERATION, (0, &written));
+        let form = &bench.inputs.forms[usize::from(FORM_GENERATION)];
+        assert_eq!(form.value(0), Some(FormValue::Text("Hero")));
+        assert!(form_to_keep(&bench.inputs, FORM_GENERATION, &written).is_empty());
     }
 
     /// The button that generates fills the foot of the panel of generation, from one inset of its
@@ -6877,7 +7662,7 @@ mod tests {
         }
     }
 
-    /// Each line of the quality of the rendering the preview cannot apply yet says what it does,
+    /// Each line of the quality of the rendering the editor cannot apply yet says what it does,
     /// as the web editor's tooltip of its line, after « Not developed yet »: where the settings are
     /// written, the measure of the graphics card, the mode, the scale, the adaptation.
     #[test]
@@ -6940,7 +7725,7 @@ mod tests {
     fn what_edits_the_entity_or_goes_through_the_history_waits_for_a_world_being_made() {
         let mut bench = FoldBench::new();
         bench.choose_shaped();
-        let Some(entity) = bench.session.editor.chosen else {
+        let Some(entity) = bench.session.editor.kept().chosen else {
             panic!("an entity chosen");
         };
         bench
@@ -7102,8 +7887,14 @@ mod tests {
         let mut bench = FoldBench::new();
         let panel = PanelId::SceneTree;
         let place = crate::ui::search_of(panel).map(usize::from);
-        let Some(filter) = place.and_then(|place| bench.session.editor.filters.get_mut(place))
-        else {
+        let Some(filter) = place.and_then(|place| {
+            bench
+                .session
+                .editor
+                .kept_mut(crate::command::Writ::for_tests())
+                .filters
+                .get_mut(place)
+        }) else {
             panic!("the search of the tree");
         };
         filter.push('e');
@@ -7125,7 +7916,14 @@ mod tests {
         assert_eq!(bench.session.swarm.visits, walked + 1, "a name given");
         bench.paint(panel);
         assert_eq!(bench.session.swarm.visits, walked + 1);
-        if let Some(filter) = place.and_then(|place| bench.session.editor.filters.get_mut(place)) {
+        if let Some(filter) = place.and_then(|place| {
+            bench
+                .session
+                .editor
+                .kept_mut(crate::command::Writ::for_tests())
+                .filters
+                .get_mut(place)
+        }) {
             filter.push('t');
         }
         bench.paint(panel);

@@ -57,6 +57,7 @@ macro_rules! one_value_set {
             }],
             new_default: |_| Box::new($ty::default()),
             check: None,
+            outweighs: None,
         };
 
         impl Reflected for $ty {

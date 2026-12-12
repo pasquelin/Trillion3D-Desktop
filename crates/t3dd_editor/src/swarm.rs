@@ -6,7 +6,7 @@
 //!
 //! The view in space (`space.rs`) draws each entity as a cube.
 //!
-//! The step is one walk on one thread (an exclusive node): the preview does not run the engine's
+//! The step is one walk on one thread (an exclusive node): the editor does not run the engine's
 //! scheduler, which would spread the walk over the workers. The drawing is done on the processor,
 //! one entity after the other: past some ten thousand entities, it costs more than the world.
 
@@ -640,6 +640,11 @@ impl Swarm {
     #[cfg(test)]
     pub(crate) fn step_rate(&self) -> (u64, Rate) {
         (self.world.rules().facts.step_nanos, self.anchor.rate)
+    }
+
+    /// Whether `entity` is in the world, read without walking it.
+    pub(crate) fn holds(&self, entity: EntityHandle) -> bool {
+        self.world.contains(entity)
     }
 
     /// The edits made to what the view shows since the world was made.

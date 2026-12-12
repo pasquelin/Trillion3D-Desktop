@@ -237,6 +237,10 @@ pub(crate) fn describe(entry: &CatalogEntry<'_>, texts: bool) -> Value {
     );
     map.insert(UNDO_KEY.to_owned(), Value::from(decl.undo.as_str()));
     map.insert("idempotent".to_owned(), Value::from(decl.idempotent));
+    map.insert(
+        "connection_state".to_owned(),
+        Value::from(decl.connection_state),
+    );
     map.insert(ADMIN_KEY.to_owned(), Value::from(decl.admin));
     map.insert("alloc_free".to_owned(), Value::from(decl.alloc_free));
     map.insert(
@@ -298,14 +302,14 @@ pub(crate) fn describe(entry: &CatalogEntry<'_>, texts: bool) -> Value {
 }
 
 /// The hints of MCP, every one set explicitly (MCP takes `destructiveHint` and
-/// `openWorldHint` true by default).
+/// `openWorldHint` true by default). They say what the tool does, the class who confirms it.
 fn mcp_hints(decl: &CommandDecl) -> Value {
     let effect = decl.effect();
+    let read_only = effect == Effect::Observe && !decl.connection_state;
     json!({
-        "readOnlyHint": effect == Effect::Observe,
-        "idempotentHint": effect == Effect::Observe || decl.idempotent,
-        "destructiveHint": effect == Effect::Destroy
-            || (effect == Effect::External && decl.destructive),
+        "readOnlyHint": read_only,
+        "idempotentHint": read_only || decl.idempotent,
+        "destructiveHint": effect == Effect::Destroy || decl.destructive,
         "openWorldHint": effect == Effect::External,
     })
 }

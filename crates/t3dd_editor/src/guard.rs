@@ -529,15 +529,15 @@ fn argument<'a>(attribute: &'a str, head: &str, key: &str) -> Option<&'a str> {
 
 #[test]
 fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
-    let inscribed = match crate::engine_settings::inscribed() {
-        Ok(inscribed) => inscribed,
+    let carried = match crate::engine_settings::linked_sets() {
+        Ok(carried) => carried,
         Err(message) => panic!("{message}"),
     };
     // The registry's own settings: its builder declares them itself, before any set inscribed.
     let own = t3dd_settings::RegistrySettings::DECL.type_name;
     let named = |name: &str| {
         name == own
-            || inscribed.sets.iter().any(|(_, set)| set.type_name == name)
+            || carried.iter().any(|set| set.type_name == name)
             || crate::engine_settings::LEFT_OUT
                 .iter()
                 .any(|(left, _)| *left == name)
@@ -583,14 +583,14 @@ fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
         .collect();
     assert!(
         missing.is_empty(),
-        "sets of the engine the editor neither inscribes nor leaves out with a reason \
-         (engine_settings::inscribed, engine_settings::LEFT_OUT): {missing:?}"
+        "sets of the engine the host of the editor neither carries nor leaves out with a reason \
+         (engine_settings::linked_sets, engine_settings::LEFT_OUT): {missing:?}"
     );
     // Each set left out is still declared: one inscribed since leaves the list.
     for (left, _) in crate::engine_settings::LEFT_OUT {
         let still = declared.iter().any(|(_, set)| set.as_deref() == Some(left));
-        let inscribed = inscribed.sets.iter().any(|(_, set)| set.type_name == left);
-        assert!(still && !inscribed, "{left} is left out for nothing");
+        let carried = carried.iter().any(|set| set.type_name == left);
+        assert!(still && !carried, "{left} is left out for nothing");
     }
 }
 
@@ -639,7 +639,11 @@ fn the_third_guard_fails_on_a_file_it_cannot_read() {
 
 /// The files whose texts are not the words of the window, each with its reason: the guard of the
 /// texts shown reads every other source of the editor.
-const TEXTS_ASIDE: [(&str, &str); 7] = [
+const TEXTS_ASIDE: [(&str, &str); 8] = [
+    (
+        "settings_target/tests.rs",
+        "the tests of where the window keeps a value: the files of settings they write",
+    ),
     (
         "selftest.rs",
         "the self-test: what it reports goes to the terminal",
@@ -672,7 +676,15 @@ const TEST_MODULES: [&str; 2] = ["#[cfg(test)]\nmod ", "#[cfg(all(test"];
 
 /// The texts that go to the terminal or to the journal of the events by a name a function gives
 /// them, never to the window, each with where it goes.
-const TEXTS_NOT_SHOWN: [(&str, &str); 17] = [
+const TEXTS_NOT_SHOWN: [(&str, &str); 20] = [
+    (
+        "trillion3d-editor-recent-projects 1",
+        "a file: the first line of the file of the projects opened, what it is and its version",
+    ),
+    (
+        "trillion3d-editor-shortcuts 2",
+        "a file: the first line of the file of the shortcuts, what it is and its version",
+    ),
     (
         "the swarm moves",
         "the journal of the events: why the view is drawn image after image",
@@ -687,7 +699,7 @@ const TEXTS_NOT_SHOWN: [(&str, &str); 17] = [
     ),
     (
         "trillion3d-editor-shortcuts 1",
-        "a file: the first line of the file of the shortcuts, what it is and its version",
+        "a file: the first line of the file of the shortcuts of the version before, still read",
     ),
     (
         "Library/Application Support",
@@ -721,6 +733,10 @@ const TEXTS_NOT_SHOWN: [(&str, &str); 17] = [
     ),
     (
         "the shortcuts",
+        "the terminal: what a file that does not read held",
+    ),
+    (
+        "the recent projects",
         "the terminal: what a file that does not read held",
     ),
     (
