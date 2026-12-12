@@ -3974,6 +3974,167 @@ fn a_followed_subject_is_taken_again_after_a_hot_reload() -> Outcome {
     Ok(())
 }
 
+/// An agent's own `event.unsubscribe` of the number of a subscription the server holds in the
+/// engine for its resources is answered as of a number unknown to the connection
+/// (`command.not_found`), directly or through `command.call`, and the topic keeps its
+/// subscription; the agent ends its own subscriptions as before. Fault posed: the number taken
+/// as the agent's → the subscription the resources rely on given back from under them.
+#[test]
+fn an_agent_cannot_end_a_subscription_of_the_server() -> Outcome {
+    let settings = watching_settings()?;
+    for served in BOTH {
+        let (server, host) = EventHost::unread(&settings)?;
+        // The first subscription of a new registry is numbered 1: the server's, here.
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
+                Step::Await(1),
+                host.step_engine_holds(FINISHED, 1),
+                Step::Send(call_latest(
+                    2,
+                    "event.unsubscribe",
+                    json!({"subscription": 1}),
+                )),
+                Step::Send(call_latest(
+                    3,
+                    "command.call",
+                    json!({"name": "event.unsubscribe", "args": {"subscription": 1}}),
+                )),
+                host.step_engine_holds(FINISHED, 1),
+                Step::Send(call_latest(
+                    4,
+                    "event.subscribe",
+                    json!({"topics": [PROGRESS]}),
+                )),
+                Step::Send(call_latest(
+                    5,
+                    "event.unsubscribe",
+                    json!({"subscription": 2}),
+                )),
+                host.step_engine_holds(PROGRESS, 0),
+            ],
+        )?;
+        for step in [3, 4] {
+            let refused = &answer_of(&lines[step])?["result"]["structuredContent"];
+            assert_eq!(
+                refused["error"]["code"], "command.not_found",
+                "{served:?}: {refused}"
+            );
+        }
+        let own = &answer_of(&lines[7])?["result"]["structuredContent"];
+        assert_eq!(own["status"], "done", "{served:?}: {own}");
+    }
+    Ok(())
+}
+
+/// An output that fails once `broken` holds, and says when a write failed: the writer of the
+/// server on `rmcp` gone.
+#[cfg(feature = "rmcp")]
+struct ToldBreaking {
+    inner: Breaking,
+    failed: Arc<AtomicBool>,
+}
+
+#[cfg(feature = "rmcp")]
+impl tokio::io::AsyncWrite for ToldBreaking {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        let written = std::pin::Pin::new(&mut this.inner).poll_write(context, bytes);
+        if let std::task::Poll::Ready(Err(_)) = &written {
+            this.failed.store(true, Ordering::Release);
+        }
+        written
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_flush(context)
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_shutdown(context)
+    }
+}
+
+/// On `rmcp`, a `resources/unsubscribe` whose answer finds the writer gone ends the service at
+/// once: the subscription of the engine it let go is given back all the same, by a thread
+/// started before anything the end of the connection stops. Fault posed: the giving back left
+/// to a task the end of the service stops before its first turn → held until the connection to
+/// the engine ends.
+#[cfg(feature = "rmcp")]
+#[test]
+fn an_unsubscription_as_the_connection_breaks_gives_back() -> Outcome {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let settings = watching_settings()?;
+    let (server, host) = EventHost::unread(&settings)?;
+    on_rmcp(settings.blocking_threads(), async move {
+        let (mut to_server, server_in) = tokio::io::duplex(PIPE);
+        let (server_out, from_server) = tokio::io::duplex(PIPE);
+        let broken = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(false));
+        let output = ToldBreaking {
+            inner: Breaking {
+                inner: server_out,
+                broken: Arc::clone(&broken),
+            },
+            failed: Arc::clone(&failed),
+        };
+        let mut serving = tokio::spawn(t3dd_mcp::serve_rmcp(
+            server,
+            Box::new(server_in),
+            Box::new(output),
+        ));
+        let mut from_server = tokio::io::BufReader::new(from_server).lines();
+        for message in [
+            initialize(),
+            on_resource(2, "resources/subscribe", &uri(FINISHED)),
+        ] {
+            to_server.write_all(&line_of(&message)).await?;
+            tokio::time::timeout(FACT_WAIT, from_server.next_line())
+                .await??
+                .ok_or("an answer")?;
+        }
+        let held = host.clone();
+        tokio::task::spawn_blocking(move || {
+            until("the subscription of the engine", || {
+                held.engine_subscribers(FINISHED) == Ok(1)
+            })
+        })
+        .await??;
+        // The writer fails on the answer of a `ping`, and is gone.
+        broken.store(true, Ordering::Release);
+        to_server
+            .write_all(&line_of(&request(3, "ping", json!({}))))
+            .await?;
+        let written_off = Arc::clone(&failed);
+        tokio::task::spawn_blocking(move || {
+            until("the writer failed", || written_off.load(Ordering::Acquire))
+        })
+        .await??;
+        let unsubscribe = line_of(&on_resource(4, "resources/unsubscribe", &uri(FINISHED)));
+        let served = ended_once_broken(&mut serving, &mut to_server, &unsubscribe).await?;
+        assert!(served.is_err(), "{served:?}");
+        tokio::task::spawn_blocking(move || {
+            until("the subscription of the engine given back", || {
+                host.engine_subscribers(FINISHED) == Ok(0)
+            })
+        })
+        .await??;
+        Ok(())
+    })
+}
+
 /// A connection that breaks leaves no subscription in the engine: its output fails with a
 /// stream open, and the server, ending on that error, gives back what it held. Fault posed: the
 /// subscriptions given back at the own end of the input alone → one held for no one.

@@ -231,6 +231,11 @@ const PLACELESS_THREADS: usize = 1;
 /// one, which makes their one read at a time (amendment 32 point 18, amendment 37 point 4 (b)).
 const WATCH_THREADS: usize = 1;
 
+/// Fixed (structure): the threads that give back the subscriptions of the engine of a
+/// connection of the plan B: one, of its own, so that a giving back never waits behind a call
+/// that waits (amendment 81).
+const GIVE_THREADS: usize = 1;
+
 /// The count of `variants`, in 32 bits, counted one by one so that no conversion cuts it: a list
 /// past what 32 bits count stops the build.
 const fn count_of(variants: &[VariantDesc]) -> u32 {
@@ -675,9 +680,13 @@ impl McpSettings {
     /// The threads that call the host at once: those of the group of calls of the plan B
     /// (`McpSettings::group_threads`), and the one that watches the events of the
     /// subscriptions (amendment 32 point 18), which may wait in the host as long as
-    /// `mcp.event_watch_ms`. Named once: the places of the table of the answers of `GateHost`.
+    /// `mcp.event_watch_ms`, and the one that gives back the subscriptions of the engine the
+    /// clients let go (amendment 81 point 10). Named once: the places of the table of the
+    /// answers of `GateHost`.
     pub fn call_threads(&self) -> usize {
-        self.group_threads().saturating_add(WATCH_THREADS)
+        self.group_threads()
+            .saturating_add(WATCH_THREADS)
+            .saturating_add(GIVE_THREADS)
     }
 
     /// `mcp.max_message_bytes`, refused out of the bounds of its declaration.

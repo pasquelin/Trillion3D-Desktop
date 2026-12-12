@@ -229,12 +229,19 @@ fn give_due(due: Due) {
     }
 }
 
-/// Gives back `due` on a thread of blocking, out of `rmcp`'s thread and of the lock; no thread
-/// when there is none. Whatever becomes of the task that waits for it, the thread gives them
-/// back.
-async fn give_out_of_lock(due: Due) {
-    if due.is_some() {
-        let _given = tokio::task::spawn_blocking(move || give_due(due)).await;
+/// Gives back `due` on a thread of blocking, out of `rmcp`'s thread and of the lock, started at
+/// once, before any wait of the caller: no task the end of the connection stops stands between
+/// the subscriptions let go and their giving back. The handle to wait for it by; none when there
+/// is nothing to give back.
+fn give_now(due: Due) -> Option<JoinHandle<()>> {
+    due.is_some()
+        .then(|| tokio::task::spawn_blocking(move || give_due(due)))
+}
+
+/// Waits for the giving back `giving` ([`give_now`]), when there is one.
+async fn given(giving: Option<JoinHandle<()>>) {
+    if let Some(giving) = giving {
+        let _given = giving.await;
     }
 }
 
@@ -249,10 +256,12 @@ async fn cancel_request(server: &Mutex<McpServer>, serving: &Arc<Serving>, id: &
         let mut server = lock(server);
         (server.cancel(id), server.host(), server.due_gives())
     };
+    // Given back first, before the cancellation of a job is waited for.
+    let giving = give_now(due);
     if let Some(job) = job {
         cancel_out_of_lock(host, job).await;
     }
-    give_out_of_lock(due).await;
+    given(giving).await;
 }
 
 /// Serves `call`, a read of the host the adapter took from a request of the resources (a
@@ -1143,13 +1152,13 @@ pub async fn serve_rmcp(
                             // An unsubscription lets go what it held in the engine.
                             (work, opens, server.due_gives())
                         };
-                        // Given back out of the loop and of the lock, counted among what is
-                        // served until its end.
-                        if giving.is_some() {
+                        // Given back out of the loop and of the lock, on a thread started now,
+                        // which no end of the connection stops; waited for among what is served.
+                        if let Some(giving) = give_now(giving) {
                             let in_service = serving.enter();
                             service_end.serve(async move {
                                 let _in_service = in_service;
-                                give_out_of_lock(giving).await;
+                                given(Some(giving)).await;
                             });
                         }
                         if watcher.is_none() && opens {
@@ -1304,7 +1313,7 @@ pub async fn serve_rmcp(
         server.close_subscriptions(&mut ends);
         server.due_gives()
     };
-    give_out_of_lock(due).await;
+    given(give_now(due)).await;
     let _told = tell(&lines, &mut ends).await;
     // Should `rmcp` have stopped of itself (a write it refused, the `ping` it never took, or
     // its end before the answer to the `ping`), the requests it left unanswered are answered

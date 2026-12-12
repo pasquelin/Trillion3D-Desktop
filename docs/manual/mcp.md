@@ -46,9 +46,13 @@ connection of the server (16 at the defaults: one per topic followed, beside the
 you make with `event.subscribe`). When the engine has no place left, your subscription is
 refused with `-32602`, whose `data` names the code `command.limit_exceeded`, the setting of the
 engine that refused it and its value, as for a bound of the server (see "Settings" below); a
-subscription refused takes nothing. When the catalogue of the host changes (a module reloaded),
-the engine has a new registry, without the subscriptions of the one before: the server takes the
-topics still followed again, at its next read that watches.
+subscription refused takes nothing. When the engine refuses for a while (it is busy), your
+subscription is accepted, and the server asks the engine again at its next read that watches.
+When the catalogue of the host changes (a module reloaded), the engine has a new registry,
+without the subscriptions of the one before: the server takes the topics still followed again,
+at its next read that watches. The subscriptions the server holds for your resources are not
+yours to end with the tool `event.unsubscribe`: their numbers answer `command.not_found`, as
+any number your connection did not open.
 
 A resource that is not a topic is refused with `-32602` at `2026-07-28` and `-32002` at
 `2025-11-25`; the server never answers it with empty contents.

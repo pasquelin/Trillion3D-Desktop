@@ -46,6 +46,7 @@ use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use t3dd_base::ErrorCode;
 use t3dd_command::{EVENT_READ, EVENT_SUBSCRIBE, codes};
 use t3dd_settings::SettingRef;
 
@@ -188,13 +189,63 @@ pub(crate) struct Give {
 /// The subscription of the engine the server holds for a topic its clients follow.
 struct Held {
     topic: Box<str>,
-    /// Its number in the engine; `None` when the engine declined it (a ring of no place, a host
-    /// without the command, a bound met by a read that watches): the topic keeps what the
-    /// engine keeps for others, and is not asked again until a new generation, or until no one
-    /// follows it.
+    /// Its number in the engine; `None` when the engine declined it for good (a ring of no
+    /// place, a topic or a command it does not know, a class not granted): the topic keeps what
+    /// the engine keeps for others, and is not asked again until a new generation, or until no
+    /// one follows it. A refusal that may pass (`command.busy`, a refusal worth retrying, no
+    /// answer) and a bound are never held: the topic is asked again.
     number: Option<u64>,
     /// The generation of the registry that gave it.
     generation: u64,
+    /// Named by a subscription open or an opening out, at the last look
+    /// ([`Subscriptions::give_unnamed`]): a mark, so that the look allocates nothing.
+    named: bool,
+}
+
+/// What a take of a topic in the engine gave ([`take_in`]).
+enum Taken {
+    /// A subscription of the engine, of this number.
+    Held(u64),
+    /// A refusal at a bound of the engine: the subscription of the client is refused.
+    Bound(RpcError),
+    /// A refusal for good, until a new generation.
+    Declined,
+    /// A refusal that may pass, or no answer: nothing held, the topic asked again.
+    Passing,
+}
+
+/// Fixed (standard): the refusals of `event.subscribe` that hold until the registry changes,
+/// unless the engine says them worth retrying: a ring of no place, a topic, a command or a
+/// module it does not know, a class not granted to the connection. Any other refusal may pass.
+const DECLINED_FOR_GOOD: [&ErrorCode; 7] = [
+    &codes::UNKNOWN_COMMAND,
+    &codes::MODULE_ABSENT,
+    &codes::INVALID_ARGUMENTS,
+    &codes::UNAVAILABLE,
+    &codes::UNSUPPORTED_IN_MODE,
+    &codes::PERMISSION_DENIED,
+    &codes::NOT_FOUND,
+];
+
+/// What `envelope`, an answer of `event.subscribe`, gave.
+fn taken_of(envelope: &Value) -> Taken {
+    if envelope["status"] == "done" {
+        // A host that answers no number keeps no subscription for this server: for good.
+        return number_of(&envelope["result"]["subscription"]).map_or(Taken::Declined, Taken::Held);
+    }
+    if let Some(refused) = past_engine_bound(envelope) {
+        return Taken::Bound(refused);
+    }
+    let error = &envelope["error"];
+    let for_good = error["retryable"] != true
+        && DECLINED_FOR_GOOD
+            .iter()
+            .any(|code| error["code"] == code.as_str());
+    if for_good {
+        Taken::Declined
+    } else {
+        Taken::Passing
+    }
 }
 
 /// Which subscription a message tells.
@@ -686,19 +737,25 @@ impl Subscriptions {
         self.give_unnamed();
     }
 
-    /// Whether a subscription open, or an opening whose first read is out, names `topic`.
-    fn names(&self, topic: &str) -> bool {
-        self.watches().any(|watch| *watch.topic == *topic)
-            || self
-                .openings
-                .iter()
-                .any(|(_, topics)| topics.iter().any(|named| **named == *topic))
+    /// The rank of `topic` among the subscriptions of the engine the server holds, kept in the
+    /// order of their topics: `Err` with the rank where it would go when it holds none.
+    fn held_rank(&self, topic: &str) -> Result<usize, usize> {
+        self.held.binary_search_by(|held| (*held.topic).cmp(topic))
     }
 
     /// Whether the server holds a subscription of the engine for `topic` (or the engine
-    /// declined it).
+    /// declined it for good).
     fn holds(&self, topic: &str) -> bool {
-        self.held.iter().any(|held| *held.topic == *topic)
+        self.held_rank(topic).is_ok()
+    }
+
+    /// Whether `number` is a subscription of the engine the server holds for its clients, in the
+    /// registry of the generation it knows: an agent's own `event.unsubscribe` of it is answered
+    /// as of a number unknown to its connection, never given back from under the server.
+    pub(crate) fn holds_number(&self, number: u64) -> bool {
+        self.held
+            .iter()
+            .any(|held| held.number == Some(number) && held.generation == self.generation)
     }
 
     /// An opening of the resources `uris` starts its first read: their topics stay held while
@@ -725,18 +782,24 @@ impl Subscriptions {
     }
 
     /// The opening `key` ended, however it ended (opened, refused, cancelled, failed): its
-    /// topics are no longer held for it.
+    /// topics are no longer held for it. One of them its subscriptions now follow without a
+    /// subscription of the engine (a new generation took it while the opening was out, or the
+    /// engine refused it for a while) is taken again by the next read that watches: looked for
+    /// here, once, never at each read.
     pub(crate) fn opened(&mut self, key: u64) {
         if let Some(rank) = self.openings.iter().position(|(open, _)| *open == key) {
-            self.openings.swap_remove(rank);
+            let (_, topics) = self.openings.swap_remove(rank);
+            self.retake |= topics.iter().any(|topic| !self.holds(topic));
         }
         self.give_unnamed();
     }
 
     /// Keeps what the takes `taken` brought ([`take_in`]), whatever becomes of what asked them:
     /// a subscription of the engine for a topic held already (two openings took it together)
-    /// is given back, one of a registry gone is not kept. The refusal of the engine at a bound,
-    /// when one came, for the subscription of the client that asked it.
+    /// is given back, and takes the place of a refusal held for good; one of a registry gone is
+    /// not kept, nor is a refusal that may pass, its topic taken again by the next read that
+    /// watches. The refusal of the engine at a bound, when one came in the registry the server
+    /// knows, for the subscription of the client that asked it.
     pub(crate) fn adopt(&mut self, taken: &[Value]) -> Option<RpcError> {
         let mut refused = None;
         for take in taken {
@@ -745,29 +808,41 @@ impl Subscriptions {
             else {
                 continue;
             };
-            let envelope = &take["envelope"];
-            let number = (envelope["status"] == "done")
-                .then(|| number_of(&envelope["result"]["subscription"]))
-                .flatten();
-            if refused.is_none() {
-                refused = past_engine_bound(envelope);
-            }
             self.seen(generation);
             if generation < self.generation {
-                // Its topic, followed, is taken again by the next read that watches.
+                // Of a registry gone: its topic, followed, is taken again by the next read that
+                // watches, and its refusal refuses no one.
                 self.retake = true;
                 continue;
             }
-            if self.holds(topic) {
-                self.gives
-                    .extend(number.map(|number| Give { number, generation }));
-                continue;
+            match taken_of(&take["envelope"]) {
+                Taken::Held(number) => match self.held_rank(topic) {
+                    Ok(rank) => {
+                        let held = &mut self.held[rank];
+                        match held.number {
+                            Some(_) => self.gives.push(Give { number, generation }),
+                            None => {
+                                held.number = Some(number);
+                                held.generation = generation;
+                            }
+                        }
+                    }
+                    Err(rank) => self
+                        .held
+                        .insert(rank, held_of(topic, Some(number), generation)),
+                },
+                Taken::Declined => {
+                    if let Err(rank) = self.held_rank(topic) {
+                        self.held.insert(rank, held_of(topic, None, generation));
+                    }
+                }
+                Taken::Bound(error) => {
+                    // Never held: followed (a read that watches met it), it is asked again.
+                    self.retake = true;
+                    refused.get_or_insert(error);
+                }
+                Taken::Passing => self.retake = true,
             }
-            self.held.push(Held {
-                topic: Box::from(topic),
-                number,
-                generation,
-            });
         }
         refused
     }
@@ -784,25 +859,47 @@ impl Subscriptions {
     }
 
     /// Gives back each subscription of the engine no subscription open, nor any opening whose
-    /// first read is out, names any more.
+    /// first read is out, names any more: each topic named is marked once, by a search among the
+    /// subscriptions held, in their order; nothing allocated.
     fn give_unnamed(&mut self) {
-        let mut held = std::mem::take(&mut self.held);
+        if self.held.is_empty() {
+            return;
+        }
+        for held in &mut self.held {
+            held.named = false;
+        }
+        let Self {
+            open,
+            openings,
+            held,
+            gives,
+            ..
+        } = self;
+        let named = open
+            .iter()
+            .flat_map(|subscription| subscription.watches.iter().map(|watch| &watch.topic))
+            .chain(openings.iter().flat_map(|(_, topics)| topics.iter()));
+        for topic in named {
+            if let Ok(rank) = held.binary_search_by(|held| (*held.topic).cmp(topic)) {
+                held[rank].named = true;
+            }
+        }
         held.retain(|held| {
-            let named = self.names(&held.topic);
-            if !named && let Some(number) = held.number {
-                self.gives.push(Give {
+            if !held.named
+                && let Some(number) = held.number
+            {
+                gives.push(Give {
                     number,
                     generation: held.generation,
                 });
             }
-            named
+            held.named
         });
-        self.held = held;
     }
 
     /// Keeps what the takes of the read that watches, `read`, brought, once: a bound met there
-    /// refuses no one (its topic is followed already), and is not asked again until a new
-    /// generation; what no subscription names any more (the server closed meanwhile) is given
+    /// refuses no one (its topic is followed already), and is asked again at a read after; what
+    /// no subscription names any more (the server closed meanwhile) is given
     /// back.
     pub(crate) fn settle(&mut self, read: &mut WatchRead) {
         if read.taken.is_empty() {
@@ -838,12 +935,12 @@ impl Subscriptions {
             return None;
         }
         // The topics followed that hold no subscription of the engine: none but after a new
-        // generation, looked for only then, until a read finds none left.
+        // generation, a refusal that may pass, or an opening that ended with a topic unheld;
+        // looked for once then. A take that does not hold, or such an opening, asks again
+        // ([`Subscriptions::adopt`], [`Subscriptions::opened`]).
         let takes = if self.retake {
-            let takes = self.unheld(self.watches().map(|watch| &watch.topic));
-            // An opening still out may open a topic the new generation took away.
-            self.retake = !takes.is_empty() || !self.openings.is_empty();
-            takes
+            self.retake = false;
+            self.unheld(self.watches().map(|watch| &watch.topic))
         } else {
             Vec::new()
         };
@@ -1090,6 +1187,17 @@ impl Watch {
     /// Whether the read that watches reads it: answered, not told, its topic one the host knows.
     fn watched(&self) -> bool {
         self.answered && !self.told && !self.vanished
+    }
+}
+
+/// The subscription of the engine held for `topic`, of `number`, in the registry of
+/// `generation`.
+fn held_of(topic: &str, number: Option<u64>, generation: u64) -> Held {
+    Held {
+        topic: Box::from(topic),
+        number,
+        generation,
+        named: false,
     }
 }
 
@@ -1484,6 +1592,162 @@ pub(crate) mod tests {
             Some(false),
             "the stop goes before the period"
         );
+        Ok(())
+    }
+
+    // The subscriptions of the engine the server holds (amendment 36 point 2, amendment 81).
+
+    /// What a take of `topic` in the registry of `generation` gave: `envelope`.
+    fn take(topic: &str, generation: u64, envelope: Value) -> Value {
+        json!({"topic": topic, "generation": generation, "envelope": envelope})
+    }
+
+    /// The answer of `event.subscribe` that gives the subscription `number`.
+    fn subscribed(number: u64) -> Value {
+        json!({"status": "done", "result": {"subscription": number}})
+    }
+
+    /// A refusal of `event.subscribe` of `code`, worth retrying when `retryable`.
+    fn refusal(code: &str, retryable: bool) -> Value {
+        json!({"status": "failed", "error": {"code": code, "retryable": retryable, "details": {}}})
+    }
+
+    /// The refusal of `event.subscribe` at the bound of the places of a topic.
+    fn full() -> Value {
+        json!({"status": "failed", "error": {"code": "command.limit_exceeded", "retryable": false,
+                "message": "full",
+                "details": {"setting": "event.max_subscriptions", "most": 4}}})
+    }
+
+    /// The topics the next read that watches takes in the engine first.
+    fn takes_of_next_read(subscriptions: &mut Subscriptions) -> Result<Vec<String>, String> {
+        let period = Duration::from_millis(u64::from(McpSettings::default().event_watch_ms()));
+        let mut read = subscriptions.next_watch(period).ok_or("a read")?;
+        let takes = read.takes.iter().map(|topic| topic.to_string()).collect();
+        subscriptions.watched(&mut read, Some(&events_page(&[], 0)), &mut Vec::new());
+        Ok(takes)
+    }
+
+    /// A refusal that may pass (`command.busy`, worth retrying) holds nothing: the next read
+    /// that watches asks again, and its subscription is held; a refusal for good (a ring of no
+    /// place) is held, and not asked again. Fault posed: every refusal held for good → a busy
+    /// gate leaves the topic without a subscription of the engine for ever.
+    #[test]
+    fn a_refusal_that_may_pass_is_asked_again() -> Result<(), String> {
+        let mut subscriptions = watching(&["job.finished"], &[0])?;
+        let busy = take("job.finished", 1, refusal("command.busy", true));
+        assert!(subscriptions.adopt(&[busy]).is_none());
+        assert!(!subscriptions.holds("job.finished"));
+        assert_eq!(takes_of_next_read(&mut subscriptions)?, ["job.finished"]);
+        let mut read = subscriptions.next_watch(Duration::ZERO).ok_or("a read")?;
+        read.taken = vec![take("job.finished", 1, subscribed(5))];
+        subscriptions.watched(&mut read, None, &mut Vec::new());
+        assert!(subscriptions.holds_number(5));
+        assert!(takes_of_next_read(&mut subscriptions)?.is_empty());
+        // For good: held without a number, not asked again.
+        let mut subscriptions = watching(&["job.finished"], &[0])?;
+        let declined = take("job.finished", 1, refusal("command.unavailable", false));
+        assert!(subscriptions.adopt(&[declined]).is_none());
+        assert!(subscriptions.holds("job.finished"));
+        assert!(takes_of_next_read(&mut subscriptions)?.is_empty());
+        Ok(())
+    }
+
+    /// Two openings of one topic at its last place, ended in the reverse order: the refusal at
+    /// the bound is never held, and the subscription taken after it is held, not given back as
+    /// a second one; a subscription taken replaces a refusal held for good. Fault posed: the
+    /// refusal held first → the real subscription given back as a double, the topic keeping
+    /// nothing.
+    #[test]
+    fn a_subscription_taken_after_a_refusal_is_held() -> Result<(), String> {
+        let mut subscriptions = Subscriptions::default();
+        let uris = [(uri_of("job.finished"), Box::from("job.finished"))];
+        let (first, _) = subscriptions.opening(&uris);
+        let (second, _) = subscriptions.opening(&uris);
+        let refused = subscriptions.adopt(&[take("job.finished", 1, full())]);
+        assert!(refused.is_some(), "the opening refused");
+        subscriptions.opened(second);
+        assert!(
+            !subscriptions.holds("job.finished"),
+            "a bound is never held"
+        );
+        assert!(
+            subscriptions
+                .adopt(&[take("job.finished", 1, subscribed(7))])
+                .is_none()
+        );
+        assert!(subscriptions.holds_number(7));
+        assert!(subscriptions.take_gives().is_empty());
+        subscriptions.opened(first);
+        // Nothing names it: given back once.
+        assert_eq!(subscriptions.take_gives().len(), 1);
+        // A refusal for good, then a subscription of the same topic: the subscription is held.
+        let mut subscriptions = watching(&["job.progress"], &[0])?;
+        let declined = take("job.progress", 1, refusal("command.unavailable", false));
+        subscriptions.adopt(&[declined]);
+        subscriptions.adopt(&[take("job.progress", 1, subscribed(8))]);
+        assert!(subscriptions.holds_number(8));
+        assert!(subscriptions.take_gives().is_empty());
+        Ok(())
+    }
+
+    /// A take of a registry gone refuses no one, holds nothing, and its topic is taken again by
+    /// the next read that watches. Fault posed: the refusal read before the generation → a
+    /// subscription of a client refused by a registry that is no longer the host's.
+    #[test]
+    fn a_take_of_a_registry_gone_refuses_no_one() -> Result<(), String> {
+        let mut subscriptions = watching(&["job.finished"], &[0])?;
+        subscriptions.seen(2);
+        let _first = takes_of_next_read(&mut subscriptions)?;
+        assert!(
+            subscriptions
+                .adopt(&[take("job.finished", 1, full())])
+                .is_none()
+        );
+        assert!(
+            subscriptions
+                .adopt(&[take("job.finished", 1, subscribed(3))])
+                .is_none()
+        );
+        assert!(!subscriptions.holds("job.finished"));
+        assert!(
+            subscriptions.take_gives().is_empty(),
+            "never given to a new registry"
+        );
+        assert_eq!(takes_of_next_read(&mut subscriptions)?, ["job.finished"]);
+        Ok(())
+    }
+
+    /// An opening out while the host reloads: what it took belongs to the registry gone; once it
+    /// ended, its topic is taken again by the next read that watches, once, and not looked for
+    /// at each read after. Fault posed: the topics to take looked for while an opening is out
+    /// → a search at each read; or not looked for once it ends → the topic keeps nothing.
+    #[test]
+    fn an_opening_out_during_a_reload_is_taken_again_once() -> Result<(), String> {
+        let settings = McpSettings::default();
+        let mut subscriptions = Subscriptions::default();
+        let asked = opening(1, &["job.finished"]);
+        let (key, takes) = subscriptions.opening(&asked.uris);
+        assert_eq!(takes.len(), 1);
+        subscriptions.seen(2);
+        assert!(
+            subscriptions
+                .adopt(&[take("job.finished", 1, subscribed(3))])
+                .is_none()
+        );
+        subscriptions
+            .open(&asked, 1, &[Some(0)], &settings)
+            .map_err(|error| error.message)?;
+        subscriptions.answered(1);
+        subscriptions.opened(key);
+        let mut read = subscriptions.next_watch(Duration::ZERO).ok_or("a read")?;
+        assert_eq!(read.takes.len(), 1);
+        read.taken = vec![take("job.finished", 2, subscribed(9))];
+        subscriptions.watched(&mut read, None, &mut Vec::new());
+        assert!(subscriptions.holds_number(9));
+        assert!(subscriptions.take_gives().is_empty());
+        assert!(!subscriptions.retake, "looked for once");
+        assert!(takes_of_next_read(&mut subscriptions)?.is_empty());
         Ok(())
     }
 }

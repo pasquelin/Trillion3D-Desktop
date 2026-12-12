@@ -269,6 +269,11 @@ const NEEDS_CONFIRMATION: &str = "command.needs_confirmation";
 /// arguments the catalogue knows (`args` of `command.call`, `steps[].args` of
 /// `command.run_batch`), never in data (amendment 30, point 6).
 const WAIT_ARGUMENT: &str = "wait_ms";
+/// Fixed (format): the argument of `event.unsubscribe` that names the subscription to end.
+const UNSUBSCRIBED: &str = "subscription";
+/// Fixed (format): a number the engine never gives a subscription (it numbers them from one in
+/// each registry): what an agent's end of a subscription this server holds asks instead.
+const NO_SUBSCRIPTION: u64 = 0;
 
 /// What this server keeps of a `requestState` a client echoes after an elicitation: the token
 /// of the confirmation, once its name was checked against the tool called. The host says what
@@ -1131,6 +1136,7 @@ impl McpServer {
         let inner = (name == CALL_BY_NAME)
             .then(|| params["arguments"]["name"].as_str().map(str::to_owned))
             .flatten();
+        let args = self.not_from_under(name, inner.as_deref(), &params["arguments"], args);
         Ok(PreparedCall {
             id: id.clone(),
             name: name.to_owned(),
@@ -1153,6 +1159,42 @@ impl McpServer {
             reply: Reply::Tool,
             epoch: 0,
         })
+    }
+
+    /// The arguments `args` (written of `arguments`) of the tool `name`, which calls `inner`
+    /// through `command.call`: the same, unless they end a subscription of the engine this
+    /// server holds for its clients (amendment 81 point 10). The agent and the server share
+    /// one connection to the engine, whose numbers the engine cannot tell apart: such a call
+    /// asks the end of [`NO_SUBSCRIPTION`] instead, which the engine answers as it answers any
+    /// number unknown to the connection (`command.not_found`), never giving back the
+    /// subscription the resources of a client rely on (amendment 36 point 1). One look among
+    /// the subscriptions held, for `event.unsubscribe` alone.
+    fn not_from_under(
+        &self,
+        name: &str,
+        inner: Option<&str>,
+        arguments: &Value,
+        args: String,
+    ) -> String {
+        let (called, nested) = match (name, inner) {
+            (EVENT_UNSUBSCRIBE, _) => (arguments, false),
+            (CALL_BY_NAME, Some(EVENT_UNSUBSCRIBE)) => (&arguments["args"], true),
+            _ => return args,
+        };
+        let held = called[UNSUBSCRIBED]
+            .as_u64()
+            .is_some_and(|number| self.subscriptions.holds_number(number));
+        if !held {
+            return args;
+        }
+        let mut masked = arguments.clone();
+        let target = if nested {
+            &mut masked["args"]
+        } else {
+            &mut masked
+        };
+        target[UNSUBSCRIBED] = Value::from(NO_SUBSCRIPTION);
+        masked.to_string()
     }
 
     /// The places of the calls served at once (`mcp.concurrent_calls`).

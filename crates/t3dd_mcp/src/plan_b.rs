@@ -490,8 +490,6 @@ enum Task {
     Call(Box<PreparedCall>, Option<Place>),
     /// A job to cancel (`job.cancel`).
     Cancel(String),
-    /// Subscriptions of the engine to give back (`event.unsubscribe`).
-    Give(Vec<Give>),
 }
 
 /// How the server gets the threads it serves on: the tool's own ([`StdThreads`]), or the
@@ -522,6 +520,8 @@ const READER_THREAD: &str = "t3dd-mcp-input";
 const CALL_THREAD: &str = "t3dd-mcp-call";
 /// The name of the thread that watches the events of the subscriptions of [`serve_lines_on`].
 const WATCH_THREAD: &str = "t3dd-mcp-watch";
+/// The name of the thread that gives back the subscriptions of the engine of [`serve_lines_on`].
+const GIVE_THREAD: &str = "t3dd-mcp-give";
 
 /// What reaches the loop of [`serve_lines_on`].
 enum Event {
@@ -617,6 +617,67 @@ impl Watcher<'_> {
     }
 }
 
+/// The thread that gives back the subscriptions of the engine the clients let go, one batch at a
+/// time, as the loop gives them: a thread of its own, so that a giving back never waits behind a
+/// call that waits (`job.wait`, `event.read`) nor holds one of the threads of the calls; started
+/// at the first batch, on the threads the caller gives. A thread that does not start leaves the
+/// batches to the loop, which gives them back itself.
+struct Giver<'a> {
+    threads: &'a dyn ServeThreads,
+    host: Arc<dyn McpHost>,
+    events: mpsc::Sender<Event>,
+    /// Where the batches go, once the thread started.
+    batches: Option<mpsc::Sender<Vec<Give>>>,
+    /// The thread did not start: the loop gives back from now on.
+    failed: bool,
+}
+
+impl Giver<'_> {
+    /// Whether its thread started: one more the server waits for.
+    fn started(&self) -> bool {
+        self.batches.is_some()
+    }
+
+    /// Gives `gives` to the thread, started at the first batch; on the thread of the caller when
+    /// it cannot start, or is gone.
+    fn give(&mut self, gives: Vec<Give>) {
+        if gives.is_empty() {
+            return;
+        }
+        if self.batches.is_none() && !self.failed {
+            let (batches, queue) = mpsc::channel::<Vec<Give>>();
+            let host = Arc::clone(&self.host);
+            let events = self.events.clone();
+            let spawned = self.threads.spawn(
+                GIVE_THREAD,
+                Box::new(move || {
+                    // Made on the thread: a thread that never started says nothing.
+                    let leaving = Leaving(events);
+                    for gives in queue {
+                        give_back(host.as_ref(), &gives);
+                    }
+                    drop(host);
+                    drop(leaving);
+                }),
+            );
+            match spawned {
+                Ok(()) => self.batches = Some(batches),
+                Err(_) => self.failed = true,
+            }
+        }
+        let left = match &self.batches {
+            Some(batches) => batches
+                .send(gives)
+                .err()
+                .map(|std::sync::mpsc::SendError(gives)| gives),
+            None => Some(gives),
+        };
+        if let Some(gives) = left {
+            give_back(self.host.as_ref(), &gives);
+        }
+    }
+}
+
 /// Sends [`Event::Gone`] when dropped: the last act of a thread of the server, whether its body
 /// returns or unwinds, once everything else it held is dropped.
 struct Leaving(mpsc::Sender<Event>);
@@ -666,10 +727,6 @@ fn serve_tasks(
             }
             Ok(Task::Cancel(job)) => {
                 cancel_job(host.as_ref(), &job);
-                busy.fetch_sub(1, Ordering::AcqRel);
-            }
-            Ok(Task::Give(gives)) => {
-                give_back(host.as_ref(), &gives);
                 busy.fetch_sub(1, Ordering::AcqRel);
             }
             Err(_) => return,
@@ -868,15 +925,23 @@ pub fn serve_lines_on(
     let mut watcher = Watcher {
         threads,
         host: server.host(),
-        events,
+        events: events.clone(),
         pace: Arc::default(),
         reads: None,
+        failed: false,
+    };
+    let mut giver = Giver {
+        threads,
+        host: server.host(),
+        events,
+        batches: None,
         failed: false,
     };
     let mut gone = 0;
     let mut running = Threads {
         group: &mut group,
         watcher: &mut watcher,
+        giver: &mut giver,
         gone: &mut gone,
     };
     let mut waiting = VecDeque::new();
@@ -899,12 +964,13 @@ pub fn serve_lines_on(
             stopped_call(server, &call, &mut unwritten);
         }
     }
-    // The group stops when its queue closes, the watcher when its reads do; then every thread
-    // started, the reader, the group and the watcher, is waited for, each by the last event it
-    // sends.
-    let started = group.started + 1 + usize::from(watcher.started());
+    // The group stops when its queue closes, the watcher when its reads do, the giver when its
+    // batches do (each batch given it, given back first); then every thread started, the reader,
+    // the group, the watcher and the giver, is waited for, each by the last event it sends.
+    let started = group.started + 1 + usize::from(watcher.started()) + usize::from(giver.started());
     drop(group);
     drop(watcher);
+    drop(giver);
     let host = server.host();
     while gone < started {
         match received.recv() {
@@ -930,7 +996,7 @@ pub fn serve_lines_on(
     }
     // Every thread ended: what the server still holds in the engine is given back here, on the
     // caller's thread, before it returns, whatever the end (the input, its failure, that of the
-    // output); at the end of the input, the group gave back what the last turns let go.
+    // output); at the end of the input, the giver gave back what the last turns let go.
     server.close_subscriptions(&mut Vec::new());
     give_back(host.as_ref(), &server.take_gives());
     looped
@@ -941,6 +1007,7 @@ pub fn serve_lines_on(
 struct Threads<'a, 'b> {
     group: &'a mut Group<'b>,
     watcher: &'a mut Watcher<'b>,
+    giver: &'a mut Giver<'b>,
     gone: &'a mut usize,
 }
 
@@ -1011,7 +1078,6 @@ fn serve_loop(
             match task {
                 Task::Call(call, _place) => stopped_call(server, &call, &mut lines),
                 cancel @ Task::Cancel(_) => threads.group.queue(cancel),
-                give @ Task::Give(_) => threads.group.queue(give),
             }
             for call in waiting.drain(..) {
                 stopped_call(server, &call, &mut lines);
@@ -1026,17 +1092,9 @@ fn serve_loop(
             threads.watcher.stop();
         }
         // What the clients let go in the engine this turn (an unsubscription, a stream ended, an
-        // opening refused, the end), given back by the group, out of the loop; on this thread
-        // when the group cannot start the thread it needs.
-        let gives = server.take_gives();
-        if !gives.is_empty()
-            && let Err(Refused {
-                task: Task::Give(gives),
-                ..
-            }) = threads.group.give(Task::Give(gives))
-        {
-            give_back(server.host().as_ref(), &gives);
-        }
+        // opening refused, the end), given back by the giver, out of the loop and never behind a
+        // call that waits; on this thread when the giver cannot start.
+        threads.giver.give(server.take_gives());
         if server.take_woken() {
             threads.watcher.wake();
         }

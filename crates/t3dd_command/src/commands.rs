@@ -1409,18 +1409,54 @@ mod declared {
                     ),
                 );
             }
-            // The setting and its value in the details, as the bound of a connection gives them:
-            // a surface names what refused (MCP, `-32602`).
+            // The topic full, the setting and its value, in the text and in the details, as the
+            // bound of a connection gives them: a surface names what refused (MCP, `-32602`).
             let most = LiveSettings::get(&registry.live.event_max_subscriptions);
-            CommandError::new(
-                codes::LIMIT_EXCEEDED,
-                t3dd_base::message!("a topic holds {most} subscriptions at most, and this one holds them: {setting}", most = most, setting = "event.max_subscriptions"),
-            )
+            topic_full(registry, &topics, most)
         })?;
         source.subscriptions.push(subscription);
         out.subscription = subscription.0;
         Ok(Applied::Done)
     }
+
+    /// The refusal of a subscription one of whose `topics` holds `most` subscriptions already
+    /// (`event.max_subscriptions`): the topic it found full first, named in the text and in the
+    /// details with the setting and its value; built on the refusal only, off the frame.
+    fn topic_full(
+        registry: &Registry,
+        topics: &[crate::events::TopicId],
+        most: u32,
+    ) -> CommandError {
+        // A place given back meanwhile leaves none full: the first topic asked is named.
+        let full = registry
+            .topic_decls()
+            .enumerate()
+            .find(|(rank, (_, held))| {
+                *held >= most && topics.iter().any(|topic| usize::from(topic.0) == *rank)
+            })
+            .map(|(_, (decl, _))| decl.name)
+            .or_else(|| {
+                topics.first().and_then(|first| {
+                    registry
+                        .topic_decls()
+                        .nth(usize::from(first.0))
+                        .map(|(decl, _)| decl.name)
+                })
+            })
+            .unwrap_or_default();
+        let setting = "event.max_subscriptions";
+        CommandError::built(
+            codes::LIMIT_EXCEEDED,
+            &crate::error::BUILT,
+            format!("the topic {full} holds {most} subscriptions, the most {setting} allows"),
+            vec![
+                ("topic", t3dd_base::BuiltDetail::Text(full.to_owned())),
+                ("setting", t3dd_base::BuiltDetail::Text(setting.to_owned())),
+                ("most", t3dd_base::BuiltDetail::Unsigned(u64::from(most))),
+            ],
+        )
+    }
+
     /// What `event.subscribe` would change. The plan refuses a subscription of no topic, as the
     /// call does. It reads no bound: `event.max_source_subscriptions` counts the subscriptions of
     /// the connection, which a dry run does not lend its plan; `event.max_subscriptions`, the

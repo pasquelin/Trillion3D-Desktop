@@ -1033,6 +1033,9 @@ fn a_subscription_refused_at_a_bound_names_its_setting() -> Outcome {
     let said = details(&registry, &refused)?;
     assert_eq!(said["setting"], "event.max_subscriptions", "{said}");
     assert_eq!(said["most"], max, "{said}");
+    assert_eq!(said["topic"], "job.finished", "{said}");
+    let text = refused.error.as_ref().ok_or("an error")?.0.to_string();
+    assert!(text.contains("job.finished"), "{text}");
     let mut values = settings();
     values.event_max_source_subscriptions = 1;
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
