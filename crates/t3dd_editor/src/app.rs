@@ -2953,6 +2953,20 @@ impl Running {
     /// The folds kept are shown too: the categories of the palette, the recent documents of the
     /// welcome.
     fn follow_documents(&mut self) {
+        let kept = self.session.editor.kept();
+        if self.tools.follow(&kept.view_tools) {
+            self.overlays_stale = true;
+            self.woken = true;
+        }
+        let tile = (kept.files_tile > 0.0).then(|| (kept.files_tile * self.scale()).round() as i64);
+        if (self.inputs.files_grid, self.inputs.files_tile) != (kept.files_grid, tile)
+            || self.inputs.collections != kept.collections
+        {
+            self.inputs.files_grid = kept.files_grid;
+            self.inputs.files_tile = tile;
+            self.inputs.collections.clone_from(&kept.collections);
+            self.stale_panel(PanelId::Files);
+        }
         let folds = self.session.editor.kept().folds;
         let palette = folds.folded_at(PanelId::Palette.index());
         if self.inputs.shelves.folded() != palette {
@@ -4102,8 +4116,16 @@ impl Running {
                     self.call(Action::Sort(descending), Source::Button);
                 }
             }
-            widgets::BarIntent::View(grid) => self.inputs.files_grid = grid,
-            widgets::BarIntent::Tile(side) => self.inputs.files_tile = Some(side),
+            // The way the files show, kept by its command; the browser shows it after.
+            widgets::BarIntent::View(grid) => {
+                let tile = self.session.editor.kept().files_tile;
+                self.call(Action::FilesView(grid, tile), Source::Button);
+            }
+            widgets::BarIntent::Tile(side) => {
+                let grid = self.session.editor.kept().files_grid;
+                let points = side as f64 / self.scale();
+                self.call(Action::FilesView(grid, points), Source::Mouse);
+            }
             widgets::BarIntent::None => {}
         }
     }
@@ -5542,7 +5564,8 @@ impl Running {
             == widgets::TreeIntent::Row(panels::FOLDER_COLLECTIONS, widgets::RowIntent::Action)
         {
             let name = Label::CollectionNew.text(self.language).to_owned();
-            self.inputs.collections.push(name);
+            let args = command::NamedArgs { name };
+            self.send("editor.collection.create", Box::new(args), Source::Button);
         }
         if let Some(action) = folded {
             let source = if event.is_pointer() {

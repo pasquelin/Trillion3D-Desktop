@@ -318,6 +318,46 @@ pub struct FoldArgs {
     pub open: bool,
 }
 
+/// The last item of the row bar over the view ([`crate::view_tools`]).
+const LAST_VIEW_ITEM: u64 = crate::view_tools::ROW_ITEMS as u64 - 1;
+
+/// A list of the row bar over the view, by its rank among the items of the bar, and the line it
+/// keeps.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.view_tool_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewToolArgs {
+    #[reflect(range(0..=LAST_VIEW_ITEM))]
+    pub list: u32,
+    pub line: u32,
+}
+
+/// How the file browser shows its files: in a grid of tiles, or in a list; and the side of its
+/// tiles, in points (0: the chart's).
+#[t3dd_command::command_args]
+#[reflect(name = "editor.files_view_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FilesViewArgs {
+    pub grid: bool,
+    pub tile: f64,
+}
+
+/// A name.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.name_given_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NamedArgs {
+    pub name: String,
+}
+
+/// What a command that makes a thing of a list answers: its rank there.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.rank_result", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RankResult {
+    pub rank: u32,
+}
+
 /// A row of a list.
 #[t3dd_command::command_args]
 #[reflect(name = "editor.row_args", default)]
@@ -560,6 +600,7 @@ pub mod commands {
         SettingNameArgs, ShortcutArgs, ShowArgs, SlideArgs, SpeedArgs, SwitchArgs, TabArgs,
         UnbuiltField, UnbuiltList, WindowArgs, Writ, codes,
     };
+    use super::{FilesViewArgs, NamedArgs, RankResult, ViewToolArgs};
     use crate::engine_settings::Refusal;
     use crate::history::Edit;
     use crate::session::{PanelId, PanelZone, Session, WindowKind};
@@ -1698,6 +1739,128 @@ pub mod commands {
         )))
     }
 
+    /// Keep a line of a list of the row bar over the view.
+    ///
+    /// `list` is the rank of the list among the items of the bar: the mode, the field of view,
+    /// the step of the grid, of the angle, of the scale (the speed is the camera's:
+    /// `editor.camera_speed.set`); `line` its line. The view follows at the image.
+    #[command(name = "editor.view_tool.set", effect = control,
+              example(args = r#"{"list": 7, "line": 2}"#))]
+    fn view_tool_set(
+        args: &ViewToolArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        let mut choices = editor.kept().view_tools;
+        view_choice(&mut choices, args)?;
+        editor.kept_mut(writ()).view_tools = choices;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn view_tool_set_plan(
+        args: &ViewToolArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        view_choice(&mut crate::view_tools::ViewChoices::default(), args)?;
+        Ok(plan_of(format!(
+            "the list {list} of the bar over the view keeps its line {line}",
+            list = args.list,
+            line = args.line
+        )))
+    }
+
+    /// `choices` with what `args` keeps: refused for no list that keeps a line, or no such line.
+    fn view_choice(
+        choices: &mut crate::view_tools::ViewChoices,
+        args: &ViewToolArgs,
+    ) -> Result<(), CommandError> {
+        let item = usize::try_from(args.list).unwrap_or(usize::MAX);
+        let line = usize::try_from(args.line).unwrap_or(usize::MAX);
+        if choices.set(item, line) {
+            Ok(())
+        } else {
+            Err(unknown("line of a list of the bar", args.line))
+        }
+    }
+
+    /// How the file browser shows its files: a grid of tiles, or a list.
+    ///
+    /// `tile` is the side of the tiles, in points; 0 keeps the chart's (`editor.chart.tile`).
+    #[command(name = "editor.files_view.set", effect = control,
+              example(args = r#"{"grid": true, "tile": 96.0}"#))]
+    fn files_view_set(
+        args: &FilesViewArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let tile = tile_side(args)?;
+        let kept = session(ctx)?.editor.kept_mut(writ());
+        kept.files_grid = args.grid;
+        kept.files_tile = tile;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn files_view_set_plan(
+        args: &FilesViewArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        tile_side(args)?;
+        Ok(plan_of(format!(
+            "the files are shown in a grid: {grid}; tiles of {tile} points (0: the chart's)",
+            grid = args.grid,
+            tile = args.tile
+        )))
+    }
+
+    /// The side of the tiles `args` gives, refused when it is no length.
+    fn tile_side(args: &FilesViewArgs) -> Result<f64, CommandError> {
+        if args.tile.is_finite() && args.tile >= 0.0 {
+            Ok(args.tile)
+        } else {
+            Err(refuse(
+                &codes::BAD_SIZE,
+                t3dd_base::message!("{tile} is no side of a tile", tile = args.tile),
+            ))
+        }
+    }
+
+    /// Make a collection, in the column of the folders of the file browser.
+    ///
+    /// Answers its rank among the collections. Refused for an empty name (spaces alone count as
+    /// none).
+    #[command(name = "editor.collection.create", effect = control,
+              example(args = r#"{"name": "Rocks"}"#))]
+    fn collection_create(
+        args: &NamedArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<RankResult, CommandError> {
+        let name = named(args)?;
+        let collections = &mut session(ctx)?.editor.kept_mut(writ()).collections;
+        collections.push(name.to_owned());
+        Ok(RankResult {
+            rank: t3dd_base::noise::saturated_u32(collections.len() - 1),
+        })
+    }
+    #[plan]
+    fn collection_create_plan(
+        args: &NamedArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let name = named(args)?;
+        Ok(plan_of(format!("the collection {name} is made")))
+    }
+
+    /// The name `args` gives, its spaces at the ends left out: refused when nothing is left.
+    fn named(args: &NamedArgs) -> Result<&str, CommandError> {
+        let name = args.name.trim();
+        if name.is_empty() {
+            return Err(refuse(
+                &codes::NO_NAME,
+                t3dd_base::message!("a name is given first"),
+            ));
+        }
+        Ok(name)
+    }
+
     /// Put every panel back where it lay at the opening, at its size, open or closed as it was.
     #[command(name = "editor.layout.restore", effect = control, example(args = "{}"))]
     fn layout_reset(_args: &NoArgs, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
@@ -2360,6 +2523,10 @@ pub(crate) enum Action {
     PanelDetach(PanelId, t3dd_math::Rect),
     /// The size a handle between two zones sets ([`crate::editor::Sizes::with`]).
     LayoutSize(crate::ui::Edge, f64),
+    /// A list of the row bar over the view, by its rank among the items, keeps a line.
+    ViewTool(u32, u32),
+    /// The files shown in a grid of tiles, or a list; the side of the tiles, in points.
+    FilesView(bool, f64),
     /// A section of a place that folds ([`crate::panels::FOLD_PLACES`]) opened, or folded.
     Fold(u32, u32, bool),
     /// A document of the project opened, by its place; a tab chosen, a tab closed, by its rank.
@@ -2549,6 +2716,14 @@ impl Action {
             Self::PanelRail(panel, open) => ("editor.panel_rail.set", panel_args(panel, open)),
             Self::PanelShow(panel) => ("editor.panel.open", panel_args(panel, true)),
             Self::ResetLayout => ("editor.layout.restore", none()),
+            Self::ViewTool(list, line) => (
+                "editor.view_tool.set",
+                Box::new(ViewToolArgs { list, line }),
+            ),
+            Self::FilesView(grid, tile) => (
+                "editor.files_view.set",
+                Box::new(FilesViewArgs { grid, tile }),
+            ),
             Self::Fold(panel, section, open) => (
                 "editor.fold.set",
                 Box::new(FoldArgs {
@@ -2659,6 +2834,8 @@ impl Action {
             | Self::PanelDetach(panel, _) => panel_title(panel),
             Self::ResetLayout | Self::LayoutSize(..) => Label::MenuResetLayout,
             Self::Fold(..) => Label::FoldAll,
+            Self::ViewTool(..) => Label::MenuGrid,
+            Self::FilesView(..) => Label::PanelFiles,
             Self::DocumentOpen(_) | Self::DocumentChoose(_) | Self::DocumentClose(_) => {
                 Label::TopicDocument
             }
@@ -3780,7 +3957,7 @@ impl LogTopic {
             | "entity_name" | "colour" | "colour_shown" | "tool" | "selection" | "position"
             | "visibility" | "edit" | "history" | "history_step" | "scene_part" | "scene_root"
             | "document" => Self::Document,
-            "folder" | "folder_branch" | "sort" => Self::Library,
+            "folder" | "folder_branch" | "sort" | "files_view" | "collection" => Self::Library,
             "module" => Self::Project,
             _ => Self::Shell,
         }
@@ -4535,11 +4712,13 @@ mod tests {
             Action::DocumentChoose(_) => 52,
             Action::DocumentClose(_) => 53,
             Action::Fold(..) => 54,
+            Action::ViewTool(..) => 55,
+            Action::FilesView(..) => 56,
         }
     }
 
     /// How many kinds of actions [`kind_rank`] ranks.
-    const ACTION_KINDS: usize = 55;
+    const ACTION_KINDS: usize = 57;
 
     /// One action of each kind [`kind_rank`] ranks, on an entity that is not there.
     fn one_of_each_action() -> Vec<Action> {
@@ -4607,6 +4786,8 @@ mod tests {
             Action::DocumentChoose(0),
             Action::DocumentClose(0),
             Action::Fold(2, 3, true),
+            Action::ViewTool(7, 1),
+            Action::FilesView(true, 96.0),
         ]
     }
 
@@ -5167,6 +5348,95 @@ mod tests {
                 "{past}: refused at once"
             );
         }
+    }
+
+    /// A list of the bar over the view keeps its line by its command (`editor.view_tool.set`):
+    /// the mode, a list of numbers; the speeds are the camera's, and a line or a list that is not
+    /// there are refused (`editor.unknown`), by the plan of a dry run too.
+    #[test]
+    fn a_list_of_the_bar_over_the_view_keeps_its_line_by_its_command() {
+        let (mut host, mut session) = opened();
+        let name = "editor.view_tool.set";
+        // The step of the grid: the eighth item of the row bar.
+        let grid = 7;
+        let json = |list: usize, line: usize| format!(r#"{{"list": {list}, "line": {line}}}"#);
+        assert_eq!(
+            code_of((&mut host, &mut session), name, &json(grid, 1)),
+            None
+        );
+        assert_eq!(code_of((&mut host, &mut session), name, &json(0, 2)), None);
+        let mut kept = crate::view_tools::ViewChoices::default();
+        assert!(kept.set(grid, 1) && kept.set(0, 2));
+        assert_eq!(session.editor.kept().view_tools, kept);
+        for (list, line) in [(2, 0), (grid, 999), (0, 3), (1, 0)] {
+            let refused = json(list, line);
+            assert_eq!(
+                dry_code_of((&mut host, &mut session), name, &refused),
+                Some(codes::UNKNOWN),
+                "{refused}, planned"
+            );
+            assert_eq!(
+                code_of((&mut host, &mut session), name, &refused),
+                Some(codes::UNKNOWN),
+                "{refused}"
+            );
+        }
+        assert_eq!(session.editor.kept().view_tools, kept, "nothing moved");
+    }
+
+    /// The file browser shows its files in a grid or a list, its tiles at a side, by its command
+    /// (`editor.files_view.set`); a side that is no length is refused (`editor.bad_size`).
+    #[test]
+    fn the_file_browser_shows_its_files_as_its_command_says() {
+        let (mut host, mut session) = opened();
+        let name = "editor.files_view.set";
+        let seen = |session: &crate::session::Session| {
+            let kept = session.editor.kept();
+            (kept.files_grid, kept.files_tile)
+        };
+        assert_eq!(seen(&session), (false, 0.0), "a list, the chart's tiles");
+        let grid = r#"{"grid": true, "tile": 96.0}"#;
+        assert_eq!(code_of((&mut host, &mut session), name, grid), None);
+        assert_eq!(seen(&session), (true, 96.0));
+        let refused = r#"{"grid": false, "tile": -4.0}"#;
+        assert_eq!(
+            dry_code_of((&mut host, &mut session), name, refused),
+            Some(codes::BAD_SIZE)
+        );
+        assert_eq!(
+            code_of((&mut host, &mut session), name, refused),
+            Some(codes::BAD_SIZE)
+        );
+        assert_eq!(seen(&session), (true, 96.0), "nothing moved");
+    }
+
+    /// A collection is made by its command (`editor.collection.create`), which answers its rank;
+    /// an empty name is refused (`editor.no_name`).
+    #[test]
+    fn a_collection_is_made_by_its_command_and_answers_its_rank() {
+        let (mut host, mut session) = opened();
+        let name = "editor.collection.create";
+        for (rank, words) in ["Rocks", " Trees "].iter().enumerate() {
+            let json = format!(r#"{{"name": "{words}"}}"#);
+            assert!(host.call_json(name, &json).is_none(), "{words}");
+            host.boundary(&mut session);
+            let Some(answer) = host.answer() else {
+                panic!("{name} answers");
+            };
+            let made = answer.result_as::<RankResult>().map(|made| made.rank);
+            assert_eq!(made, u32::try_from(rank).ok(), "{words}");
+        }
+        assert_eq!(session.editor.kept().collections, ["Rocks", "Trees"]);
+        let empty = r#"{"name": "  "}"#;
+        assert_eq!(
+            dry_code_of((&mut host, &mut session), name, empty),
+            Some(codes::NO_NAME)
+        );
+        assert_eq!(
+            code_of((&mut host, &mut session), name, empty),
+            Some(codes::NO_NAME)
+        );
+        assert_eq!(session.editor.kept().collections.len(), 2, "none made");
     }
 
     /// The declaration of the command `name`.

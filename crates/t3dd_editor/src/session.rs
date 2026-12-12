@@ -405,6 +405,14 @@ pub(crate) struct Kept {
     pub(crate) documents: crate::documents::DocumentsKept,
     /// The sections folded of each panel, and of the welcome.
     pub(crate) folds: crate::panels::Folds,
+    /// What the lists of the bar over the view keep.
+    pub(crate) view_tools: crate::view_tools::ViewChoices,
+    /// Whether the file browser shows its files in a grid of tiles (else a list), and the side
+    /// of its tiles, in points (0: the chart's).
+    pub(crate) files_grid: bool,
+    pub(crate) files_tile: f64,
+    /// The collections made, by their names, which the engine does not keep yet.
+    pub(crate) collections: Vec<String>,
 }
 
 /// The panels open at the opening, by [`PanelId::index`]: the palette, the tree, the properties
@@ -457,6 +465,10 @@ impl Editor {
                 log_topics: 0,
                 documents: crate::documents::DocumentsKept::new(),
                 folds: crate::panels::Folds::OPENING,
+                view_tools: crate::view_tools::ViewChoices::default(),
+                files_grid: false,
+                files_tile: 0.0,
+                collections: Vec::new(),
             },
             camera: Camera::start(),
             history: History::new(depth),

@@ -19,6 +19,7 @@ use crate::labels::{ENGINE_VIEW_COUNT, ENGINE_VIEW_FAMILY_COUNT, Label, Language
 use crate::session::Editor;
 use crate::theme;
 use crate::ui::Rect;
+use t3dd_base::noise::saturated_u32;
 use t3dd_controls::canvas::Canvas;
 use t3dd_controls::icons::Icon;
 use t3dd_controls::text::Text;
@@ -181,7 +182,7 @@ fn column(chosen: bool) -> &'static [Slot] {
 /// The items of the column at most, of the bar, and the room for either.
 const COLUMN_ITEMS: usize = COLUMN_CHOSEN.len();
 /// Fixed (structure): its place or its count, in the group above.
-const ROW_ITEMS: usize = 13;
+pub(crate) const ROW_ITEMS: usize = 13;
 const ITEMS_MOST: usize = if COLUMN_ITEMS > ROW_ITEMS {
     COLUMN_ITEMS
 } else {
@@ -497,6 +498,50 @@ fn line(label: &str, tick: Option<bool>, disabled: bool) -> MenuEntry<'_> {
         disabled,
         ..MenuItem::new(label)
     })
+}
+
+/// What the editor keeps of the lists of the bar over the view (docs/design/editeur.md, amendment
+/// 16, point 1, line 6): the mode, and the line of each list of numbers but the speeds (the
+/// camera's, by its own command), none while it shows its setting's default. Written by
+/// `editor.view_tool.set` alone; the bar shows a copy ([`ViewTools::follow`]).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct ViewChoices {
+    mode: usize,
+    lines: [Option<usize>; NUMBER_LISTS],
+}
+
+impl ViewChoices {
+    /// The list `item` of the row bar (its rank among the items of the bar) on its line `line`;
+    /// whether the list keeps a choice there (the mode, a list of numbers but the speeds, a line
+    /// it has).
+    pub(crate) fn set(&mut self, item: usize, line: usize) -> bool {
+        if item == MODE {
+            let fits = line < MODES.len();
+            if fits {
+                self.mode = line;
+            }
+            return fits;
+        }
+        let Some(list) = NUMBERS
+            .iter()
+            .position(|at| *at == item)
+            .filter(|list| *list != SPEED_LIST)
+        else {
+            return false;
+        };
+        let chart = theme::chart();
+        let count = match list {
+            FIELD_LIST => chart.fields_of_view.len(),
+            GRID_LIST => chart.grid_steps.len(),
+            ANGLE_LIST => chart.angle_steps.len(),
+            _ => chart.scale_steps.len(),
+        };
+        let fits = line < count;
+        if fits {
+            self.lines[list] = Some(line);
+        }
+        fits
+    }
 }
 
 /// What the lists chose (the list of the surface, greyed, chooses nothing: [`SURFACE_SHOWN`]).
@@ -1171,9 +1216,9 @@ impl ViewTools {
             (Bar::Column, ToolIntent::Chosen(ADD_SHAPE, 0)) => {
                 by_rule(Action::CreateBox, Action::CreateBox)
             }
+            // What the lists keep is the editor's: by its command, the bar showing it after.
             (Bar::Row, ToolIntent::Chosen(MODE, line)) => {
-                self.chosen.mode = line;
-                ToolAsk::None
+                ToolAsk::Play(Action::ViewTool(saturated_u32(MODE), saturated_u32(line)))
             }
             // The speed is the camera's: its command sets it.
             (Bar::Row, ToolIntent::Chosen(SPEED, line)) => self
@@ -1184,11 +1229,8 @@ impl ViewTools {
                 .map_or(ToolAsk::None, |speed| {
                     ToolAsk::Play(Action::CameraSpeed(*speed as f32))
                 }),
-            (Bar::Row, ToolIntent::Chosen(item, line)) => {
-                if let Some(list) = NUMBERS.iter().position(|at| *at == item) {
-                    self.chosen.numbers[list] = line;
-                }
-                ToolAsk::None
+            (Bar::Row, ToolIntent::Chosen(item, line)) if NUMBERS.contains(&item) => {
+                ToolAsk::Play(Action::ViewTool(saturated_u32(item), saturated_u32(line)))
             }
             _ => ToolAsk::None,
         }
@@ -1272,6 +1314,20 @@ impl ViewTools {
             .get(self.chosen.numbers[list])
             .copied()
             .unwrap_or(start)
+    }
+
+    /// Shows what the editor keeps of the lists (`kept`, after a boundary): whether it changed.
+    pub(crate) fn follow(&mut self, kept: &ViewChoices) -> bool {
+        let mut chosen = self.chosen;
+        chosen.mode = kept.mode;
+        for (list, line) in kept.lines.iter().enumerate() {
+            if let Some(line) = line {
+                chosen.numbers[list] = *line;
+            }
+        }
+        let changed = (chosen.mode, chosen.numbers) != (self.chosen.mode, self.chosen.numbers);
+        self.chosen = chosen;
+        changed
     }
 
     /// The step of the grid chosen in the bar, in metres: the finest cells the floor draws.
@@ -1511,7 +1567,16 @@ mod tests {
         assert_eq!(tools.grid_step(), theme::chart().grid_step);
         for (line, step) in theme::chart().grid_steps.iter().enumerate() {
             let chose = ToolIntent::Chosen(NUMBERS[GRID_LIST], line);
-            assert_eq!(tools.chose(Bar::Row, chose, BARE), ToolAsk::None);
+            let (item, at) = (saturated_u32(NUMBERS[GRID_LIST]), saturated_u32(line));
+            assert_eq!(
+                tools.chose(Bar::Row, chose, BARE),
+                ToolAsk::Play(Action::ViewTool(item, at)),
+                "asked of its command"
+            );
+            // The command keeps it; the bar shows what is kept.
+            let mut kept = ViewChoices::default();
+            assert!(kept.set(NUMBERS[GRID_LIST], line));
+            tools.follow(&kept);
             assert_eq!(tools.grid_step(), *step, "line {line}");
         }
     }
@@ -1523,7 +1588,16 @@ mod tests {
         assert!((degrees(&tools) - theme::chart().field_of_view_degrees).abs() < 1e-3);
         for (line, field) in theme::chart().fields_of_view.iter().enumerate() {
             let chose = ToolIntent::Chosen(NUMBERS[FIELD_LIST], line);
-            assert_eq!(tools.chose(Bar::Row, chose, BARE), ToolAsk::None);
+            let (item, at) = (saturated_u32(NUMBERS[FIELD_LIST]), saturated_u32(line));
+            assert_eq!(
+                tools.chose(Bar::Row, chose, BARE),
+                ToolAsk::Play(Action::ViewTool(item, at)),
+                "asked of its command"
+            );
+            // The command keeps it; the bar shows what is kept.
+            let mut kept = ViewChoices::default();
+            assert!(kept.set(NUMBERS[FIELD_LIST], line));
+            tools.follow(&kept);
             assert!((degrees(&tools) - field).abs() < 1e-3, "line {line}");
         }
     }
