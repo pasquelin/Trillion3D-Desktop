@@ -1857,7 +1857,9 @@ impl Config {
         (language, look, text): (Language, &Look, &Text),
         bounds: Rect,
     ) -> Self {
-        // An edit under way ends as a press away ends it: what was typed waits.
+        // A gesture under way puts down its value, and an edit ends as a press away ends it:
+        // what was dragged or typed waits, carried below.
+        self.end_gesture((text, look));
         self.lose_focus(text, look);
         let mut config = Self::open(session, (language, look, text), bounds, None);
         config.keep_from(self, (text, look));
@@ -1940,6 +1942,8 @@ impl Config {
     /// the size did not change.
     pub(crate) fn resize(&mut self, bounds: Rect, text: &Text, look: &Look) {
         if bounds != self.room {
+            // The lines laid again: the gesture of the pointer ends first, its rectangle gone.
+            self.end_gesture((text, look));
             self.room = bounds;
             self.show(text, look);
         }
@@ -2812,9 +2816,8 @@ impl Config {
         }
         // The pointer captured by the line a gesture of the pointer holds (amendment 5, point
         // 16): its moves and its release go to it at the rectangle of its press, shown whole or
-        // not; a press away from it is given to it first, to end its gesture; the wheel scrolls
-        // nothing meanwhile. The pointer gone from every window goes on to the rest too, which
-        // puts out what it lit.
+        // not; the wheel and the second button do nothing meanwhile. The pointer gone from every
+        // window goes on to the rest too, which puts out what it lit.
         if let Some(HeldLine { index, rect }) = self.held {
             match event {
                 Event::Move(..) if event.is_pointer_gone() => {
@@ -2824,9 +2827,13 @@ impl Config {
                     self.row_event(index, event, rect, (text, look));
                     return ConfigIntent::None;
                 }
-                Event::Wheel(..) => return ConfigIntent::None,
-                Event::Down(point, _) if !rect.contains(point) => {
-                    self.row_event(index, event, rect, (text, look));
+                Event::Wheel(..) | Event::Secondary(..) => return ConfigIntent::None,
+                // A press away from it, or out of the view, ends its gesture first; the press
+                // then acts where it falls.
+                Event::Down(point, _)
+                    if !rect.contains(point) || !self.layout.view.contains(point) =>
+                {
+                    self.end_gesture((text, look));
                 }
                 _ => {}
             }
@@ -3065,6 +3072,14 @@ impl Config {
     /// left validated as a press away validates it (`docs/specs/editeur.md`, 18.5); with no field
     /// typed in, to the first (the one before: the last).
     fn key_event(&mut self, event: Event<'_>, text: &Text, look: &Look) -> ConfigIntent {
+        // The line the pointer holds takes no key until its gesture ends: nothing else talks to
+        // it, its focus kept, the view left where it is.
+        if self
+            .held
+            .is_some_and(|held| self.focus == Some(Focus::Row(held.index)))
+        {
+            return ConfigIntent::None;
+        }
         if let Event::Key(key, mods) = event
             && let Some(backward) = widgets::tab_way(key, mods)
         {
@@ -3262,6 +3277,8 @@ impl Config {
 
     /// Opens the page of the line `line` of the list.
     fn choose(&mut self, line: usize, text: &Text, look: &Look) {
+        // Another page shown: the gesture of the pointer ends first.
+        self.end_gesture((text, look));
         if let Some(page) = self.pages.get(line) {
             // The page of the rendering shows the pages of its groups under it.
             if page.id == PageId::Rendering && !self.groups_open {
@@ -4007,6 +4024,8 @@ impl Config {
         if self.search.text() == words {
             return;
         }
+        // The lines shown change: the gesture of the pointer ends first.
+        self.end_gesture((text, look));
         self.search.set(words);
         self.offset = 0.0;
         self.show(text, look);
@@ -4040,6 +4059,18 @@ impl Config {
         self.typing.is_some()
     }
 
+    /// Whether a gesture of the pointer holds a line ([`HeldLine`]): the window is not made again
+    /// under it.
+    pub(crate) fn holding(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Whether the window is to be made again for the schema `session` holds: a schema came
+    /// since its lines were made, and no text is typed nor line held (made again once they end).
+    pub(crate) fn remade_for_schema(&self, session: &Session) -> bool {
+        self.schema_moved(session) && !self.typing() && !self.holding()
+    }
+
     /// Presses the control of the line named `name` as the mouse would (its list or its picker
     /// opens); whether the line is shown whole.
     pub(crate) fn press(
@@ -4048,6 +4079,8 @@ impl Config {
         (text, look): (&Text, &Look),
         session: &Session,
     ) -> bool {
+        // A press commanded ends the gesture of the pointer first: nothing else talks to its line.
+        self.end_gesture((text, look));
         // The capture of the undo given the shortcut of the pause: the warning of a combination
         // another command holds.
         if name == HELD_SHORTCUT {
@@ -4179,6 +4212,8 @@ impl Config {
         (text, look): (&Text, &Look),
         session: &Session,
     ) -> Option<Rect> {
+        // The view moved by a command: the gesture of the pointer ends first.
+        self.end_gesture((text, look));
         self.place(look);
         // On another page: its page is opened first.
         if self.control_of(index).is_none()
@@ -4394,8 +4429,8 @@ fn typing(control: &Control) -> bool {
 fn pointer_gesture(control: &Control) -> bool {
     match control {
         Control::Slider(slider, ..) => slider.is_dragging(),
-        Control::SliderField(pair, _) => pair.is_held() && !pair.field.is_editing(),
-        Control::Number(field, _) => field.is_pressed() && !field.is_editing(),
+        Control::SliderField(pair, _) => pair.is_held(),
+        Control::Number(field, _) => field.is_pressed(),
         _ => false,
     }
 }
@@ -7980,6 +8015,9 @@ mod tests {
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
+        // A window low enough for its page to scroll, made before the press (a window laid again
+        // ends a gesture).
+        config.resize(Rect::new(0, 0, 3000, LOW_WINDOW), &text, &look);
         let turn = "editor.key_turn";
         let (index, line) = seen_line(&mut config, PageId::General, turn, setup);
         let control = config.own_control(index, line.row);
@@ -7988,9 +8026,6 @@ mod tests {
         let at = (rail.x as f32 + rail.w as f32 / 3.0, rail.centre().1 as f32);
         let _ = config.event(Event::Down(at, Mods::default()), setup, &session);
         assert!(pointer_gesture(&config.rows[index].control), "dragged");
-        // The window made low enough for its page to scroll.
-        config.resize(Rect::new(0, 0, 3000, 600), &text, &look);
-        config.place(&look);
         let offset = config.offset;
         assert!(
             config.content > config.layout.view.h as f64,
@@ -8031,6 +8066,114 @@ mod tests {
             "the press ended"
         );
     }
+
+    /// A window is not made again for a schema come while a line is held, and is made again at
+    /// its release; made again for its language under a drag, it ends the drag first and keeps the
+    /// value dragged, waiting. Faults caught: the drag lost under a window made again.
+    #[test]
+    fn a_window_made_again_waits_for_a_drag_or_keeps_what_it_dragged() {
+        let mut turn = crate::test_kit::host_turn();
+        let mut link = turn.link();
+        let settings = crate::engine_settings::EngineSettings::of_host(turn.follows());
+        let (_host, mut session) = crate::test_kit::opened_on(settings, 0);
+        let text = crate::test_kit::text(1.0);
+        let look = crate::test_kit::look(1.0);
+        let setup = (&text, &look);
+        // A box of a number of example: a line before the schema of the host comes.
+        let mut config = window(&session, setup, PageId::Physics);
+        let is_number = |row: &Row| row.settable() && matches!(row.control, Control::Number(..));
+        let (index, field) = shown_line(&mut config, PageId::Physics, &is_number, setup);
+        let name = config.rows[index].name.to_string();
+        let name = name.as_str();
+        let middle = Rect::middle(field);
+        let right = (middle.0 + 60.0, middle.1);
+        let value = |config: &Config| match &config.rows[row_named(config, name)].control {
+            Control::Number(field, _) => field.value(),
+            other => panic!("a number: {other:?}"),
+        };
+        let before = value(&config);
+        let _ = config.event(Event::Down(middle, Mods::default()), setup, &session);
+        let _ = config.event(Event::Move(right, Mods::default()), setup, &session);
+        let dragged = value(&config);
+        assert_ne!(dragged, before, "dragged");
+        // The schema comes under the drag: the window waits for its end.
+        session.settings.read_schema_now(&mut link);
+        assert!(config.schema_moved(&session));
+        assert!(config.holding());
+        assert!(
+            !config.remade_for_schema(&session),
+            "not made again under a drag"
+        );
+        let _ = config.event(Event::Up(right, Mods::default()), setup, &session);
+        assert!(
+            config.remade_for_schema(&session),
+            "made again at its release"
+        );
+        // A rail dragged (it takes no keys), then the window made again for its language: the
+        // drag ends, its value kept, waiting for Apply.
+        let is_slider = |row: &Row| row.settable() && matches!(row.control, Control::Slider(..));
+        let (index, control) = shown_line(&mut config, PageId::Appearance, &is_slider, setup);
+        let name = config.rows[index].name.to_string();
+        let name = name.as_str();
+        let (rail, _) = slider_parts(control, &look);
+        let y = rail.centre().1 as f32;
+        let ends = [(rail.x as f32 + 1.0, y), (rail.right() as f32 - 1.0, y)];
+        let shown = |config: &Config| match &config.rows[row_named(config, name)].control {
+            Control::Slider(_, _, value, _) => *value,
+            other => panic!("a slider: {other:?}"),
+        };
+        let before = shown(&config);
+        let from = if before > 0.0 { ends[1] } else { ends[0] };
+        let to = if before > 0.0 { ends[0] } else { ends[1] };
+        let _ = config.event(Event::Down(from, Mods::default()), setup, &session);
+        let _ = config.event(Event::Move(to, Mods::default()), setup, &session);
+        let dragged = shown(&config);
+        assert_ne!(dragged, before, "dragged");
+        assert_eq!(config.focus, None, "a rail takes no keys");
+        let bounds = config.room;
+        let config = config.in_language(&session, (Language::English, &look, &text), bounds);
+        assert!(!config.holding());
+        assert_eq!(shown(&config), dragged, "the value dragged kept");
+        assert!(
+            config.rows[row_named(&config, name)].staged.is_some(),
+            "waiting for Apply"
+        );
+    }
+
+    /// A key pressed while the box of a number is pressed goes nowhere: the box keeps its value
+    /// and its focus, nothing waits, the view stays. Fault caught: the key moving the value shown
+    /// apart from the value waiting.
+    #[test]
+    fn a_key_during_the_press_of_a_box_goes_nowhere() {
+        let (_host, session, _on) = opened();
+        let text = crate::test_kit::text(1.0);
+        let look = crate::test_kit::look(1.0);
+        let setup = (&text, &look);
+        let mut config = window(&session, setup, PageId::Physics);
+        let is_number = |row: &Row| row.settable() && matches!(row.control, Control::Number(..));
+        let (first, field) = shown_line(&mut config, PageId::Physics, &is_number, setup);
+        let _ = config.event(
+            Event::Down(Rect::middle(field), Mods::default()),
+            setup,
+            &session,
+        );
+        config.focus = Some(Focus::Row(first));
+        let value = |config: &Config| match &config.rows[first].control {
+            Control::Number(field, _) => field.value(),
+            other => panic!("a number: {other:?}"),
+        };
+        let (before, offset) = (value(&config), config.offset);
+        let _ = config.event(Event::Key(Key::Up, Mods::NONE), setup, &session);
+        assert_eq!(value(&config), before, "the value kept");
+        assert_eq!(config.rows[first].staged, None, "nothing waits");
+        assert_eq!(config.focus, Some(Focus::Row(first)), "its focus kept");
+        assert_eq!(config.offset, offset);
+        assert!(config.holding(), "still pressed");
+    }
+
+    /// The height of a window whose page of the general settings scrolls, the line of the turn
+    /// of the keys still shown whole.
+    const LOW_WINDOW: i64 = 1200;
 
     /// A rail pressed on a line the foot of the view cuts is dragged to where the pointer goes and
     /// let go there: the line holds the rectangle of its press. Fault caught: an empty rectangle
@@ -8100,6 +8243,9 @@ mod tests {
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
         let mut config = window(&session, setup, PageId::General);
+        // A window low enough for its page to scroll, made before the press (a window laid again
+        // ends a gesture).
+        config.resize(Rect::new(0, 0, 3000, LOW_WINDOW), &text, &look);
         let turn = "editor.key_turn";
         let (index, line) = seen_line(&mut config, PageId::General, turn, setup);
         let control = config.own_control(index, line.row);
@@ -8112,8 +8258,6 @@ mod tests {
         );
         assert!(pointer_gesture(&config.rows[index].control), "pressed");
         assert!(config.held.is_some_and(|held| held.index == index));
-        config.resize(Rect::new(0, 0, 3000, 600), &text, &look);
-        config.place(&look);
         let offset = config.offset;
         assert!(
             config.content > config.layout.view.h as f64,

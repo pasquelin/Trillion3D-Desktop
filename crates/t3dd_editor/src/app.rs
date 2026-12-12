@@ -5541,11 +5541,12 @@ impl Running {
     /// The window of settings opened before the schema of the host came makes its lines again
     /// once it came (or says it could not be read), what waits in it kept.
     fn follow_schema(&mut self) {
-        // Not under a text being typed: made again once its edit ends, the focus kept meanwhile.
+        // Not under a text being typed nor a line held: made again once its edit or its gesture
+        // ends, the focus kept meanwhile.
         if !self
             .config
             .as_ref()
-            .is_some_and(|config| config.schema_moved(&self.session) && !config.typing())
+            .is_some_and(|config| config.remade_for_schema(&self.session))
         {
             return;
         }

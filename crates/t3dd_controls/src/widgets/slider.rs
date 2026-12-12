@@ -161,9 +161,10 @@ impl Slider {
         // lasts, the pointer gone, the focus lost) ends it on the value it holds.
         let ended = |began: f64, last: f64| Some((last, last != began));
         match event {
-            // A press while a drag lasts, its release lost: that drag ends on what it dragged to,
-            // the next drag starts from there at the move that follows.
-            // The press on the rail is taken as a press of its own.
+            // A press while a drag lasts, its release lost: that drag ends on what it dragged to.
+            // On the rail, the next drag begins from that value, the thumb kept where it stands
+            // and taken with the offset of the press (none off the thumb: the move that follows
+            // brings it to the pointer).
             Event::Down(..) if self.began.is_some() => {
                 let began = self.began.take()?;
                 if let Event::Down(point, _) = event
@@ -380,10 +381,11 @@ impl SliderField {
         }
     }
 
-    /// Whether a gesture holds it: its rail dragged, its field pressed or dragged, or typed. The
-    /// value its caller reads meanwhile from elsewhere is not to be put in it.
+    /// Whether a gesture of the pointer holds it: its rail dragged, or its field pressed or
+    /// dragged (a field typed is not pressed). The value its caller reads meanwhile from elsewhere
+    /// is not to be put in it.
     pub fn is_held(&self) -> bool {
-        self.slider.is_dragging() || self.field.is_pressed() || self.field.is_editing()
+        self.slider.is_dragging() || self.field.is_pressed()
     }
 
     /// Draws the pair at `rect`, its field `field` wide.
