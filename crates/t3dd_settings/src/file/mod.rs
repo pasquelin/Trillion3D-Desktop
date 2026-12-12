@@ -69,7 +69,7 @@ pub use player::{
 pub(crate) use player::{parse_player_file_keeping, source_of};
 pub use storage::{
     PLAYER_FILE_NAME, SettingsText, USER_PROFILES_FOLDER, UserFilePlace, check_unchanged,
-    origin_of, read_settings_text, set_aside_unreadable, stamp_of_today,
+    origin_of, read_settings_text, set_aside_unreadable, stamp_of_today, unread_file,
 };
 
 // The one writer of the values of the settings, for the commands (lot L4b): a value answered
@@ -219,6 +219,11 @@ impl SettingsFileError {
     /// the command line writes it ([`ArgumentError::author_files_absent`]); a command answers it.
     pub(crate) fn author_files_absent() -> Self {
         Self::of_argument(ArgumentError::author_files_absent(0))
+    }
+
+    /// Whether it is an operation of storage that answers later: the step runs again.
+    pub(crate) fn is_waiting(&self) -> bool {
+        matches!(self, Self::Storage(storage) if storage.waiting)
     }
 
     /// The stable code.

@@ -17,10 +17,11 @@ use crate::commands::answer::{
 use crate::commands::catalog::SettingsCatalog;
 use crate::commands::forms::{
     CandidateRow, CheckResult, Description, DiffResult, Difference, FactList, FactRow, FileList,
-    FileRow, Finding, FingerprintArgs, FingerprintResult, GetArgs, GetResult, ListArgs, ListResult,
-    NameArgs, PendingResult, PendingRow, PlatformList, PlatformRow, ProfileArgs, ProfileDiffArgs,
-    ProfileList, ProfileListArgs, ProfileRow, ProfileValue, ProvenanceOut, ProvenanceResult,
-    SelectorList, SelectorRow, SettingRow, SettingState, UserList, UserRow,
+    FileRow, FileState, Finding, FingerprintArgs, FingerprintResult, GetArgs, GetResult, ListArgs,
+    ListResult, NameArgs, PendingResult, PendingRow, PlatformList, PlatformRow, ProfileArgs,
+    ProfileDiffArgs, ProfileList, ProfileListArgs, ProfileRow, ProfileValue, ProvenanceOut,
+    ProvenanceResult, SelectorList, SelectorRow, SettingRow, SettingState, UserList, UserRow,
+    WinningSource,
 };
 use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
@@ -546,9 +547,15 @@ pub(crate) fn list(
     service: &SettingsService,
     by_name: &[SettingKey],
     args: &ListArgs,
-) -> ListResult {
+) -> Result<ListResult, CommandError> {
     let registry = service.registry();
     let index = registry.decl_index();
+    // The source whose values alone are listed: named, and, for the file for all the projects,
+    // a source this host has (`docs/design/reglages.md`, amendment 26, point 8).
+    let winning = args.winning_source.map(WinningSource::source);
+    if winning == Some(Source::AllProjects) {
+        crate::commands::edit::all_projects_place(registry)?;
+    }
     // The order of the names frozen once: the page starts after the cursor, found by halves,
     // and stops past the prefix.
     let keys = page_keys(
@@ -581,6 +588,9 @@ pub(crate) fn list(
         let Some(resolved) = registry.resolved_at(key, Ctx::Common) else {
             continue;
         };
+        if winning.is_some_and(|source| resolved.position.source() != source) {
+            continue;
+        }
         // A value at the position of its default is its default: nothing to compute.
         if args.changed_only
             && (matches!(resolved.position, Position::Default { .. })
@@ -603,7 +613,7 @@ pub(crate) fn list(
             pending: registry.pending.iter().any(|held| held.key == key),
         });
     }
-    ListResult { rows, next }
+    Ok(ListResult { rows, next })
 }
 
 /// The keys of `by_name` (every key, in the order of the names) after `cursor` and under
@@ -996,7 +1006,7 @@ fn profile_values(
                 // The file the compiler took the value from, its parents' and the files of the
                 // project and of the engine told apart: never found again by its line alone.
                 let origin = match (entry.origin, profile.files.get(entry.file)) {
-                    (ValueOrigin::File(at), Some(file)) if !file.is_empty() => {
+                    (ValueOrigin::File(at), Some((file, _))) if !file.is_empty() => {
                         format!("{file}, line {}, column {}", at.line, at.column)
                     }
                     (other, _) => origin_text(other),
@@ -1375,17 +1385,60 @@ fn file_row(source: &str, snapshot: &SourceSnapshot) -> Option<FileRow> {
 
 /// The row of a file read from `origin`, which gave `entries` entries.
 fn origin_row(source: &str, origin: &crate::source::FileOrigin, entries: usize) -> FileRow {
-    let format = match crate::commands::files::file_format(&origin.path, origin.layer) {
-        Ok(crate::file::SettingsFileFormat::Json) => "json",
-        _ => "toml",
-    };
     FileRow {
         source: String::from(source),
         path: String::from(&*origin.path),
-        format: String::from(format),
+        format: String::from(format_word(&origin.path, origin.layer)),
         fingerprint: origin.content.to_string(),
         entries: t3dd_base::noise::saturated_u32(entries),
+        state: FileState::Read,
+        errors: Vec::new(),
     }
+}
+
+/// The word of the format of the file at `path` that feeds `layer`, on its row.
+fn format_word(path: &str, layer: crate::source::FileLayer) -> &'static str {
+    match crate::commands::files::file_format(path, layer) {
+        Ok(crate::file::SettingsFileFormat::Json) => "json",
+        _ => "toml",
+    }
+}
+
+/// The row of the file for all the projects, where this host has that source: read, with the
+/// faults of its reading, or absent, at the place its first write makes it
+/// (`docs/design/reglages.md`, amendment 26, point 8). None where the source does not exist.
+fn all_projects_row(registry: &SettingsRegistry) -> Option<FileRow> {
+    let source = Source::AllProjects.as_str();
+    if let Some(mut row) = file_row(source, &registry.all_projects) {
+        if registry.all_projects_unreadable {
+            row.state = FileState::Unreadable;
+        }
+        // Each fault on its line: the faults of its reading, its lists past the cap, its lines a
+        // check of a set took out; then each further fault of the same sort.
+        for error in &registry.all_projects_errors {
+            let mut said = |at: crate::source::FilePosition, message: &str| {
+                row.errors.push(format!(
+                    "line {}, column {}: {}: {message}",
+                    at.line, at.column, error.code
+                ));
+            };
+            said(error.at, &error.message);
+            error.write_further(&mut said);
+        }
+        return Some(row);
+    }
+    let path = crate::commands::edit::all_projects_place(registry)
+        .ok()?
+        .to_text();
+    Some(FileRow {
+        source: String::from(source),
+        format: String::from(format_word(&path, crate::source::FileLayer::AllProjects)),
+        path,
+        fingerprint: String::new(),
+        entries: 0,
+        state: FileState::Absent,
+        errors: Vec::new(),
+    })
 }
 
 /// `setting.file.list`: the files the registry read, each with its source, its path and the
@@ -1394,6 +1447,7 @@ fn origin_row(source: &str, origin: &crate::source::FileOrigin, entries: usize) 
 pub(crate) fn file_list(service: &SettingsService) -> FileList {
     let registry = service.registry();
     let mut files = Vec::new();
+    files.extend(all_projects_row(registry));
     files.extend(file_row(Source::Project.as_str(), &registry.project));
     for platform in &registry.platforms {
         files.extend(file_row(Source::Platform.as_str(), &platform.snapshot));

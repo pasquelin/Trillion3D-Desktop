@@ -903,7 +903,7 @@ pub fn resolve(root: &Path, session: &Session) -> Result<Resolved, CommandError>
             Vec::new(),
         )
     })?;
-    if let Some((path, error)) = report.file_errors.first() {
+    if let Some((path, _, error)) = report.file_errors.first() {
         return Err(project_error(format!(
             "{path}, line {}: {} ({})",
             error.at.line, error.message, error.code

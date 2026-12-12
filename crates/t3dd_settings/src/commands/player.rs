@@ -256,7 +256,7 @@ pub(crate) fn save_to_user(
                         }
                         posed.push(outcome.key);
                         refused_keys
-                            .extend(outcome.refused.iter().filter_map(|(_, error)| error.key));
+                            .extend(outcome.refused.iter().filter_map(|(_, _, error)| error.key));
                         service.note_refused(&outcome.refused);
                     }
                     ReplyOutcome::Written(Err(refusal)) => {
@@ -273,7 +273,7 @@ pub(crate) fn save_to_user(
                         service.apply_call(call, SettingsEntry::Clear(request))
                     {
                         refused_keys
-                            .extend(cleared.refused.iter().filter_map(|(_, error)| error.key));
+                            .extend(cleared.refused.iter().filter_map(|(_, _, error)| error.key));
                         service.note_refused(&cleared.refused);
                     }
                 }

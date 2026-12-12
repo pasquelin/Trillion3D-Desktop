@@ -193,8 +193,8 @@ pub(crate) fn session_clear_check(
     admin_writes_check(commands, Effect::Control, names(args), grants)
 }
 
-/// `setting.user.clear` and `setting.project.clear`: entries of a file, by name, prefix or
-/// all.
+/// `setting.user.clear`, `setting.project.clear` and `setting.all_projects.clear`: entries of a
+/// file, by name, prefix or all.
 pub(crate) fn file_clear_check(
     commands: &Registry,
     args: &NamesArgs,
@@ -227,7 +227,8 @@ pub(crate) fn import_check(
     admin_writes_check(commands, Effect::Control, targets, grants)
 }
 
-/// `setting.project.set`: one setting, or a selector, in the file of the project.
+/// `setting.project.set` and `setting.all_projects.set`: one setting, or a selector, in the file
+/// of the project or in the file for all the projects.
 pub(crate) fn project_set_check(
     commands: &Registry,
     args: &ProjectSetArgs,
