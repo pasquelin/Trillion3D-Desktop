@@ -34,7 +34,7 @@ pub(crate) const TARGETS: [SaveTarget; 4] = [
 ];
 
 /// A level the window writes a value at, from the weakest (§3.4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Level {
     /// Global: the person's own file, out of every project, on this machine.
     AllProjects,

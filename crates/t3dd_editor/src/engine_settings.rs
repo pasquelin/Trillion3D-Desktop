@@ -8,9 +8,12 @@
 //!   `setting.list` give the values and their sources, as they come. A value moves by the
 //!   answer of a write of the window, or by `setting.changed` for every other writer (an agent, a
 //!   terminal, a file read again): a line is updated in place, a scalar with no allocation.
-//! - **A write** is `setting.set` (the session, at once) and its return `setting.clear`: never a
-//!   command of the editor's own. One value in flight per line: the last value waits for the answer
-//!   and replaces the one that waited (§3.3).
+//! - **A write** of the window is kept at the level its target places it at
+//!   (`settings_target.rs`, §3.4, lot L2): the session at once (`setting.set`), then one
+//!   `setting.save` to its file at the end of the gesture; its return takes the value back from the
+//!   level that gives it. Never a command of the editor's own. One value in flight per line: the
+//!   last value waits for the answer and replaces the one that waited (§3.3). An event of the
+//!   window's own call is left to its answer, which holds the state.
 //! - **The sets of the editor and of the controls** (`editor.*`, `controls.*`) the editor reads
 //!   while it runs are passed to the host and followed by the facade (`ServedBy::follow`): their
 //!   copies come by a box of the latest values ([`FollowBox`]), lock-free, read at a wake

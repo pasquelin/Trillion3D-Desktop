@@ -2982,6 +2982,12 @@ impl Config {
             return Some(ConfigIntent::None);
         }
         row.staged = None;
+        // A line of the engine with only a value waiting: forgotten, the line shows the host's value
+        // again; no level gives it anything to take back.
+        if matches!(row.source, Source::Engine(_)) && row.back.is_none() {
+            self.skipped = Some(index);
+            return Some(ConfigIntent::None);
+        }
         // A line that shows a setting puts the setting back, by its own name.
         let name: Option<&str> = match row.source {
             Source::Sample(rank) => Samples::setting_of(rank),
