@@ -284,7 +284,7 @@ mod tests {
              impl Clone for Vec3 { fn clone(&self) -> Self { Vec3 } }\n\
              pub mod draw { pub fn sequence() {} }\n\
              #[cfg(test)]\nmod tests { pub fn witness() {} }\n",
-        )?;
+        );
         let elements: Vec<String> = public_elements(directory.path())?.into_iter().collect();
         assert_eq!(elements, ["Vec3", "Vec3::ZERO", "Vec3::dot", "sequence"]);
         Ok(())

@@ -701,54 +701,54 @@ mod tests {
             directory.write(
                 &format!("crates/owner/src/{name}.rs"),
                 "pub const A: u32 = 1;\n",
-            )?;
+            );
         }
         directory.write(
             "crates/borrower/src/lib.rs",
             "#[path = \"../../owner/src/tables.rs\"]\nmod tables;\n\
              #[path = \"../../owner/src/plain.rs\"]\nmod plain;\nmod nested;\n\
              #[cfg_attr(unix, path = \"../../owner/src/chosen.rs\")]\nmod chosen;\n",
-        )?;
+        );
         // Inside an inline module of a file that is not a `mod.rs`, the path starts from the
         // folder named after the file, then the folder of the inline module, its raw name
         // without `r#`.
         directory.write(
             "crates/borrower/src/nested.rs",
             "mod r#type {\n    #[path = \"../../../../owner/src/deep.rs\"]\n    mod deep;\n}\n",
-        )?;
+        );
         // A file directly in `src/bin` is the root of a program: its modules lie beside it.
         directory.write(
             "crates/borrower/src/bin/tool.rs",
             "mod inside {\n    #[path = \"../../../../owner/src/tool.rs\"]\n    mod tool;\n}\n",
-        )?;
+        );
         directory.write(
             "crates/borrower/tests/kept.rs",
             "std::include!(\"../../owner/src/kept.rs\");\n",
-        )?;
+        );
         directory.write(
             "crates/borrower/build.rs",
             "include!(\"../owner/src/script.rs\");\n",
-        )?;
+        );
         // `core::include!` with the comma it admits; a macro of another path is not it.
         directory.write(
             "crates/borrower/tests/comma.rs",
             "core::include!(\"../../owner/src/comma.rs\",);\n\
              elsewhere::include!(anything);\n",
-        )?;
+        );
         // Read as `inner`, never as `borrower`.
         directory.write(
             "crates/borrower/inner/src/lib.rs",
             "include!(\"../../../owner/src/tables.rs\");\n",
-        )?;
+        );
         // Where Cargo looks for no code, not UTF-8, not Rust: passed over.
         directory.write(
             "crates/borrower/target/debug/build/lib.rs",
             "include!(\"../../../../owner/src/tables.rs\");\n",
-        )?;
+        );
         directory.write(
             "crates/borrower/tests/corpus/broken.rs",
             "include!(\"../../../owner/src/deep.rs\"); fn (\n",
-        )?;
+        );
         let not_utf8 = root.join("crates/borrower/tests/latin.rs");
         fs::write(
             &not_utf8,
@@ -830,11 +830,11 @@ mod tests {
             directory.write(
                 &format!("crates/owner/src/{name}.rs"),
                 "pub const A: u32 = 1;\n",
-            )?;
+            );
             directory.write(
                 &format!("crates/borrower/src/{name}.rs"),
                 &format!("include!(\"../../owner/src/{name}.rs\");\n"),
-            )?;
+            );
             listed.push(declared(
                 &format!("crates/owner/src/{name}.rs"),
                 "owner.a.a",
@@ -866,7 +866,7 @@ mod tests {
             "include!(concat!(env!(\"HOME\"), \"/a.rs\"));\n",
             "include!(made_here!());\n",
         ] {
-            directory.write("crates/borrower/src/lib.rs", refused_call)?;
+            directory.write("crates/borrower/src/lib.rs", refused_call);
             let refused =
                 borrowed_files(root, &members, &listed, 0).map_err(|error| error.to_string());
             assert!(
@@ -890,13 +890,13 @@ mod tests {
         let directory = crate::test_support::TemporaryDirectory::create("borrowed-made");
         let root = directory.path();
         let members = [Package::member_of_test(root, "crates/borrower", "borrower")];
-        directory.write("crates/owner/src/a.rs", "pub const A: u32 = 1;\n")?;
+        directory.write("crates/owner/src/a.rs", "pub const A: u32 = 1;\n");
         directory.write(
             "crates/borrower/src/lib.rs",
             "include!(concat!(env!(\"OUT_DIR\"), \"/made.rs\"));\n\
              std::include!(std::concat!(core::env!(\"OUT_DIR\"), \"/other.rs\",),);\n\
              include!(\"../../owner/src/a.rs\");\n",
-        )?;
+        );
         let listed = [declared(
             "crates/owner/src/a.rs",
             "owner.a.a",

@@ -738,7 +738,7 @@ mod tests {
         workspace.write(
             "crates/leaf/src/lib.rs",
             &format!("{LEAF_SOURCE}// Changed.\n"),
-        )?;
+        );
         let changed = run_in(&asked, &workspace, &tools, &cargo);
         assert!(refused_for(&changed, "tree_changed"), "{changed:?}");
 
@@ -809,7 +809,7 @@ mod tests {
         let results = TemporaryDirectory::create("series-failed-results");
         let cargo = recording_cargo(&tools)?;
         let broken = "//! Leaf.\n\n/// Broken.\npub fn broken() -> u32 {\n    not_defined\n}\n";
-        workspace.write("crates/leaf/src/lib.rs", broken)?;
+        workspace.write("crates/leaf/src/lib.rs", broken);
         // A trial accepts the tree with changes; the measure fails on it.
         let mut asked = series("broken", Measure::Cold, results.path())?;
         asked.trial = true;

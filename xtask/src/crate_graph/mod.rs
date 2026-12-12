@@ -142,16 +142,16 @@ mod tests {
 
     /// The files every workspace written for a test needs besides its crates: the
     /// declarations of the layers, a design that cites nothing, the stack rule.
-    fn write_declarations(directory: &TemporaryDirectory, table: &str, map: &str) -> Result<()> {
-        directory.write(conformity_check::crate_map::CRATE_TABLE, table)?;
-        directory.write(read::LAYER_MAP, map)?;
+    fn write_declarations(directory: &TemporaryDirectory, table: &str, map: &str) {
+        directory.write(conformity_check::crate_map::CRATE_TABLE, table);
+        directory.write(read::LAYER_MAP, map);
         directory.write(
             "docs/design/core.md",
             "# Core\n\n| **Statut** | VALIDÉ |\n| **Chantier** | P1 |\n\n\
              ## 10. Stack et dépendances\n\n### 3.6 Modules\n",
-        )?;
-        directory.write("docs/regles/04-stack-imposee.md", "# Stack\n")?;
-        directory.write(".gitignore", "/target/\n")
+        );
+        directory.write("docs/regles/04-stack-imposee.md", "# Stack\n");
+        directory.write(".gitignore", "/target/\n");
     }
 
     fn no_games() -> Settings {
@@ -174,7 +174,7 @@ mod tests {
         directory.write(
             "Cargo.toml",
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\", \"tool\"]\n",
-        )?;
+        );
         directory.write(
             "crates/low/Cargo.toml",
             &crate_manifest(
@@ -183,7 +183,7 @@ mod tests {
                 "[dependencies]\nhigh = { path = \"../high\" }\n\
                  [target.'cfg(unix)'.dependencies]\nhigh = { path = \"../high\" }\n",
             ),
-        )?;
+        );
         directory.write(
             "crates/high/Cargo.toml",
             &crate_manifest(
@@ -192,20 +192,20 @@ mod tests {
                 "[dev-dependencies]\nrenamed = { path = \"../low\", package = \"low\" }\n\
                  [build-dependencies]\ntool = { path = \"../../tool\" }\n",
             ),
-        )?;
-        directory.write("tool/Cargo.toml", &crate_manifest("tool", None, ""))?;
+        );
+        directory.write("tool/Cargo.toml", &crate_manifest("tool", None, ""));
         for source in [
             "crates/low/src/lib.rs",
             "crates/high/src/lib.rs",
             "tool/src/lib.rs",
         ] {
-            directory.write(source, "")?;
+            directory.write(source, "");
         }
         write_declarations(
             &directory,
             "low\tP1\t0\nhigh\tP1\t1\n",
             "### Couche 0 — Socle\n| `low` |\n### Couche 1 — Cœur\n| `high` |\n",
-        )?;
+        );
         commit(&directory)?;
 
         // Without a lock file, the check cannot be made: an error, not a success.
@@ -250,7 +250,7 @@ mod tests {
         directory.write(
             "crates/low/Cargo.toml",
             &crate_manifest("low", Some("\"0\""), ""),
-        )?;
+        );
         let report = verify_at(directory.path(), &no_games())?;
         assert!(
             report.violations.contains(&Violation::MalformedLayer {
@@ -268,25 +268,25 @@ mod tests {
     #[test]
     fn reports_what_the_manifests_of_modules_break() -> Result<()> {
         let directory = TemporaryDirectory::create("crate-graph-modules");
-        let crate_at = |name: &str, layer: u32, tables: &str| -> Result<()> {
+        let crate_at = |name: &str, layer: u32, tables: &str| {
             directory.write(
                 &format!("crates/{name}/Cargo.toml"),
                 &package_manifest(
                     name,
                     &format!("[package.metadata.t3dd]\ncouche = {layer}\n{tables}"),
                 ),
-            )?;
-            directory.write(&format!("crates/{name}/src/lib.rs"), "")
+            );
+            directory.write(&format!("crates/{name}/src/lib.rs"), "");
         };
         directory.write(
             "Cargo.toml",
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
-        )?;
+        );
         crate_at(
             "t3dd_base",
             0,
             "kind = \"socle\"\n[dependencies]\nt3dd_sky = { path = \"../t3dd_sky\" }\n",
-        )?;
+        );
         crate_at(
             "t3dd_sky",
             0,
@@ -296,24 +296,24 @@ mod tests {
              hosts = [\"game\"]\nrequires = [\"rain\", \"sea\", \"wind\"]\n\
              default-only-in = \"sometimes\"\nneeds = [\"gpu.compute\", \"GPU\"]\n\
              [dependencies]\nt3dd_rain = { path = \"../t3dd_rain\" }\n",
-        )?;
-        directory.write("crates/t3dd_sky/build.rs", "fn main() {}\n")?;
+        );
+        directory.write("crates/t3dd_sky/build.rs", "fn main() {}\n");
         crate_at(
             "t3dd_rain",
             0,
             "kind = \"module\"\n[package.metadata.t3dd.module]\nname = \"rain\"\n",
-        )?;
+        );
         crate_at(
             "t3dd_wind",
             0,
             "kind = \"module\"\n[package.metadata.t3dd.module]\nname = \"wind\"\n\
              extra-domains = [\"audio\"]\n",
-        )?;
-        crate_at("t3dd_save", 0, "kind = \"socle\"\n")?;
+        );
+        crate_at("t3dd_save", 0, "kind = \"socle\"\n");
         // A value of the wrong type, kept as written.
-        crate_at("t3dd_moss", 0, "web-target = \"yes\"\n")?;
-        crate_at("t3dd_glow", 0, "[dependencies]\nglam = \"0.34\"\n")?;
-        directory.write("crates/t3dd_glow/build.rs", "fn main() {}\n")?;
+        crate_at("t3dd_moss", 0, "web-target = \"yes\"\n");
+        crate_at("t3dd_glow", 0, "[dependencies]\nglam = \"0.34\"\n");
+        directory.write("crates/t3dd_glow/build.rs", "fn main() {}\n");
         let names = [
             "t3dd_base",
             "t3dd_glow",
@@ -328,7 +328,7 @@ mod tests {
             .map(|name| format!("{name}\tP1\t0\n"))
             .collect();
         let map: String = names.iter().map(|name| format!("| `{name}` |\n")).collect();
-        write_declarations(&directory, &table, &format!("### Couche 0 — Socle\n{map}"))?;
+        write_declarations(&directory, &table, &format!("### Couche 0 — Socle\n{map}"));
         commit(&directory)?;
         // `glam` is a crate of a registry: the description without dependencies needs no
         // network, but the lock file does. Its packages are written by hand instead.
@@ -336,7 +336,7 @@ mod tests {
             .iter()
             .map(|name| format!("[[package]]\nname = \"{name}\"\nversion = \"0.0.0\"\n\n"))
             .collect();
-        directory.write(read::LOCK_FILE, &format!("version = 4\n\n{lock}"))?;
+        directory.write(read::LOCK_FILE, &format!("version = 4\n\n{lock}"));
 
         let report = verify_at(directory.path(), &no_games())?;
         let found: Vec<(&str, String)> = report

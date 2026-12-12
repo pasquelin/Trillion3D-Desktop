@@ -724,7 +724,7 @@ mod tests {
     /// What the check finds in one file of source `text`.
     fn exposed_in(text: &str) -> Result<Vec<(String, String)>> {
         let directory = TemporaryDirectory::create("math-api");
-        directory.write("lib.rs", text)?;
+        directory.write("lib.rs", text);
         Ok(check(directory.path())?
             .exposed
             .into_iter()
@@ -744,7 +744,7 @@ mod tests {
              impl Mine {\n\
              \x20   pub fn two(&self) -> wide::f32x4 { wide::f32x4::ZERO }\n\
              }\n",
-        )?;
+        );
         let lines: Vec<(String, u32)> = check(directory.path())?
             .exposed
             .into_iter()
@@ -762,8 +762,8 @@ mod tests {
         directory.write(
             "a.rs",
             "pub struct Mine;\nimpl Inner for Mine { type Raw = glam::Vec3; }\n",
-        )?;
-        directory.write("b.rs", "trait Inner { type Raw; }\n")?;
+        );
+        directory.write("b.rs", "trait Inner { type Raw; }\n");
         let report = check(directory.path())?;
         assert_eq!(report.files, 2);
         assert_eq!(report.exposed, Vec::<Exposed>::new());
@@ -796,7 +796,7 @@ mod tests {
              }\n\
              /// Five.\n\
              pub struct Five(pub glam::Vec4);\n",
-        )?;
+        );
         let lines: Vec<(String, u32)> = check(directory.path())?
             .exposed
             .into_iter()

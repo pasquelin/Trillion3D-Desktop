@@ -798,7 +798,7 @@ mod tests {
         root.write(
             CHECK_SCRIPT,
             "printf '== fmt\\nformatted\\n== fmt: passed\\n'\nexit 9\n",
-        )?;
+        );
         let run = run_steps(
             root.path(),
             &shell()?,
@@ -827,7 +827,7 @@ mod tests {
             CHECK_SCRIPT,
             "printf '\\n== a\\none\\n== a: passed\\n\\n== b\\ntwo\\nthree\\n== b: FAILED\\n'\n\
              exit 1\n",
-        )?;
+        );
         let mut heard = Vec::new();
         let run = run_steps(
             root.path(),
@@ -861,9 +861,9 @@ mod tests {
     fn finds_the_first_bash_of_the_path() -> Result<()> {
         let tree = crate::test_support::TemporaryDirectory::create("check-shell");
         let name = bash_name();
-        tree.write(&format!("tools/{name}"), "")?;
-        tree.write(&format!("later/{name}"), "")?;
-        tree.write("empty/.keep", "")?;
+        tree.write(&format!("tools/{name}"), "");
+        tree.write(&format!("later/{name}"), "");
+        tree.write("empty/.keep", "");
         let path = path_of(&[
             tree.path().join("empty"),
             tree.path().join("tools"),
@@ -891,8 +891,8 @@ mod tests {
     fn skips_the_launcher_of_the_linux_subsystem() -> Result<()> {
         let tree = crate::test_support::TemporaryDirectory::create("check-wsl");
         let name = bash_name();
-        tree.write(&format!("Windows/System32/{name}"), "")?;
-        tree.write(&format!("Git/bin/{name}"), "")?;
+        tree.write(&format!("Windows/System32/{name}"), "");
+        tree.write(&format!("Git/bin/{name}"), "");
         let system = tree.path().join("Windows").join("System32");
         let git = tree.path().join("Git").join("bin").join(&name);
         let path = path_of(&[system.clone(), tree.path().join("Git").join("bin")])?;
@@ -934,7 +934,7 @@ mod tests {
     #[test]
     fn a_problem_of_the_shell_is_not_a_step_that_failed() -> Result<()> {
         let tree = crate::test_support::TemporaryDirectory::create("check-no-bash");
-        tree.write("empty/.keep", "")?;
+        tree.write("empty/.keep", "");
         let empty = tree.path().join("empty");
         let code =
             |error: &Error| crate::commands::command_error(error, commands::STEP_FAILED).code();
@@ -979,8 +979,8 @@ mod tests {
     #[test]
     fn a_shell_that_does_not_start_is_missing() -> Result<()> {
         let tree = crate::test_support::TemporaryDirectory::create("check-dead-shell");
-        tree.write(CHECK_SCRIPT, "printf '== fmt\\n== fmt: passed\\n'\n")?;
-        tree.write(&format!("tools-of-path/{}", bash_name()), "")?;
+        tree.write(CHECK_SCRIPT, "printf '== fmt\\n== fmt: passed\\n'\n");
+        tree.write(&format!("tools-of-path/{}", bash_name()), "");
         let nowhere = tree.path().join("nowhere").join(bash_name());
         let found = script_shell(
             SHELL_AUTO,
@@ -1024,9 +1024,9 @@ mod tests {
         }
         let tree = crate::test_support::TemporaryDirectory::create("check-wsl-folders");
         let name = bash_name();
-        tree.write(&format!("Sysnative/{name}"), "")?;
-        tree.write(&format!("WindowsApps/{name}"), "")?;
-        tree.write(&format!("Git/bin/{name}"), "")?;
+        tree.write(&format!("Sysnative/{name}"), "");
+        tree.write(&format!("WindowsApps/{name}"), "");
+        tree.write(&format!("Git/bin/{name}"), "");
         let path = path_of(&[
             tree.path().join("Sysnative"),
             tree.path().join("WindowsApps"),
@@ -1046,7 +1046,7 @@ mod tests {
     fn an_unreadable_script_is_internal() -> Result<()> {
         let empty = crate::test_support::TemporaryDirectory::create("check-no-script");
         let listless = crate::test_support::TemporaryDirectory::create("check-no-defaults");
-        listless.write(CHECK_SCRIPT, "printf 'no list'\n")?;
+        listless.write(CHECK_SCRIPT, "printf 'no list'\n");
         for root in [empty.path(), listless.path()] {
             match planned_steps(root, &[]) {
                 Err(error) => assert_eq!(error.code(), t3dd_command::codes::INTERNAL),

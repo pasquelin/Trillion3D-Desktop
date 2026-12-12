@@ -804,8 +804,8 @@ mod tests {
                 "other",
                 "[dependencies]\nbench-runner = { path = \"../shared\" }\n",
             ),
-        )?;
-        root.write("bench/tiny/src/main.rs", "fn main() {}\n")?;
+        );
+        root.write("bench/tiny/src/main.rs", "fn main() {}\n");
         let Outcome::Failed(failed) = check_project(root.path(), Path::new("bench/tiny"), &[])?
         else {
             panic!("a bench named otherwise than its folder fails");
@@ -823,7 +823,7 @@ mod tests {
                 "const LAUNCH: &str = \"{}\";\nfn main() {{\n    let _ = LAUNCH;\n}}\n",
                 crate::bench_run::launch_text("tiny")
             ),
-        )?;
+        );
         let tiny = root.path().join("bench/tiny");
         assert_eq!(launch_refusal(Path::new("bench/tiny"), &tiny), None);
         // Written in a comment only, with a launch without `--locked` in the code: refused.
@@ -834,7 +834,7 @@ mod tests {
                 "//! Launched by `\"{}\"`.\nfn launch() -> &'static str {{\n    \"{unlocked}\"\n}}\n",
                 crate::bench_run::launch_text("tiny")
             ),
-        )?;
+        );
         assert!(launch_refusal(Path::new("bench/tiny"), &tiny).is_some());
         // The launch followed by more words: refused.
         root.write(
@@ -843,11 +843,11 @@ mod tests {
                 "fn launch() -> &'static str {{\n    \"{} --more\"\n}}\n",
                 crate::bench_run::launch_text("tiny")
             ),
-        )?;
+        );
         assert!(launch_refusal(Path::new("bench/tiny"), &tiny).is_some());
         let launch = crate::bench_run::launch_text("tiny");
         let refused_with = |code: &str| -> Result<bool> {
-            root.write("bench/tiny/src/main.rs", code)?;
+            root.write("bench/tiny/src/main.rs", code);
             Ok(launch_refusal(Path::new("bench/tiny"), &tiny).is_some())
         };
         // Written in a block comment, of the outer or the inner kind, or at the end of a line of
@@ -872,7 +872,7 @@ mod tests {
         root.write(
             "bench/tiny/src/main.rs",
             &format!("const LAUNCH: &str = \"{launch}\";\nfn main() {{}}\n"),
-        )?;
+        );
         for broken in ["a_first.rs", "z_last.rs"] {
             fs::write(tiny.join("src").join(broken), [0xff_u8, 0xfe])
                 .map_err(Error::io("write", tiny.join("src").join(broken)))?;
@@ -885,7 +885,7 @@ mod tests {
                 .map_err(Error::io("remove", tiny.join("src").join(broken)))?;
         }
         // Nor does a source that does not read as Rust.
-        root.write("bench/tiny/src/half.rs", "fn half( {")?;
+        root.write("bench/tiny/src/half.rs", "fn half( {");
         assert!(
             launch_refusal(Path::new("bench/tiny"), &tiny)
                 .is_some_and(|refusal| refusal.starts_with("sources:"))
@@ -949,18 +949,18 @@ mod tests {
          [lints.cargo]\nunused_dependencies = \"deny\"\n";
 
     /// A project of `bench/` named `name`, with its own workspace, `tables` and `lints`.
-    fn project(root: &TemporaryDirectory, name: &str, tables: &str, lints: &str) -> Result<()> {
+    fn project(root: &TemporaryDirectory, name: &str, tables: &str, lints: &str) {
         root.write(
             &format!("bench/{name}/Cargo.toml"),
             &format!(
                 "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
                  publish = false\n\n[workspace]\n\n{tables}\n{lints}"
             ),
-        )?;
+        );
         root.write(
             &format!("bench/{name}/src/main.rs"),
             "//! A project.\n\nfn main() {}\n",
-        )
+        );
     }
 
     fn outcome_of(root: &TemporaryDirectory, name: &str) -> Result<Outcome> {
@@ -1014,9 +1014,9 @@ mod tests {
         root.write(
             "bench/w/Cargo.toml",
             &format!("[workspace]\nmembers = [\"leaf\"]\n\n{workspace_of_leaves}"),
-        )?;
+        );
         let leaf = "[package]\nname = \"leaf\"\n\n[lints]\nworkspace = true\n";
-        root.write("bench/w/leaf/Cargo.toml", leaf)?;
+        root.write("bench/w/leaf/Cargo.toml", leaf);
         let expected = lints_of(&toml(FULL_LINTS), false);
         // The member, by its workspace; the root of the workspace, by what it gives.
         let member = declared_lints(root.path(), &root.path().join("bench/w/leaf"), &toml(leaf))?;
@@ -1045,7 +1045,7 @@ mod tests {
                 "[workspace]\nresolver = \"3\"\nmembers = [\"good\", \"many/*\"]\n\n\
                  {workspace_of_leaves}"
             ),
-        )?;
+        );
         let member = |name: &str, lints: &str| {
             format!(
                 "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
@@ -1054,10 +1054,10 @@ mod tests {
         };
         let inherits = "[lints]\nworkspace = true\n";
         let weaker = FULL_LINTS.replace("unsafe_code = \"forbid\"", "unsafe_code = \"allow\"");
-        root.write("bench/w/good/Cargo.toml", &member("good", inherits))?;
-        root.write("bench/w/many/weak/Cargo.toml", &member("weak", &weaker))?;
+        root.write("bench/w/good/Cargo.toml", &member("good", inherits));
+        root.write("bench/w/many/weak/Cargo.toml", &member("weak", &weaker));
         for name in ["good", "many/weak"] {
-            root.write(&format!("bench/w/{name}/src/lib.rs"), "//! A member.\n")?;
+            root.write(&format!("bench/w/{name}/src/lib.rs"), "//! A member.\n");
         }
         assert_eq!(
             member_folders(
@@ -1093,7 +1093,7 @@ mod tests {
             "missing",
             "",
             "[lints.rust]\nunsafe_code = \"forbid\"\n",
-        )?;
+        );
         match outcome_of(&root, "missing")? {
             Outcome::Failed(why) => {
                 assert!(why.iter().any(|w| w.starts_with(LINT_MISSING)), "{why:?}");
@@ -1111,7 +1111,7 @@ mod tests {
         // workspace.
         let tables = "exclude = [\"trillion3d-math\"]\n\n[dependencies]\n\
                       trillion3d-math = { path = \"trillion3d-math\" }\n";
-        project(&root, "unlinked", tables, FULL_LINTS)?;
+        project(&root, "unlinked", tables, FULL_LINTS);
         assert_eq!(
             outcome_of(&root, "unlinked")?,
             Outcome::Unverified("no link to trillion3d-math".to_owned())
@@ -1123,7 +1123,7 @@ mod tests {
     fn a_project_whose_dependencies_cannot_be_read_fails() -> Result<()> {
         let root = TemporaryDirectory::create("bench-unreadable");
         let tables = "[dependencies]\nelsewhere = { path = \"../nowhere\" }\n";
-        project(&root, "unreadable", tables, FULL_LINTS)?;
+        project(&root, "unreadable", tables, FULL_LINTS);
         match outcome_of(&root, "unreadable")? {
             Outcome::Failed(why) => {
                 assert!(
@@ -1140,11 +1140,11 @@ mod tests {
     #[test]
     fn a_project_whose_manifest_is_not_toml_fails() -> Result<()> {
         let root = TemporaryDirectory::create("bench-not-toml");
-        root.write("bench/broken/Cargo.toml", "[package\nname = \"broken\"\n")?;
+        root.write("bench/broken/Cargo.toml", "[package\nname = \"broken\"\n");
         root.write(
             "bench/broken/src/main.rs",
             "//! A project.\n\nfn main() {}\n",
-        )?;
+        );
         match outcome_of(&root, "broken")? {
             Outcome::Failed(why) => {
                 assert!(
@@ -1172,14 +1172,14 @@ mod tests {
             "bench/w/leaves/many/x/Cargo.toml",
             "bench/w/leaves/a/deeper/Cargo.toml",
         ] {
-            root.write(manifest, "")?;
+            root.write(manifest, "");
         }
         // A workspace that lists its members, on several lines, one of them by a pattern.
         root.write(
             "bench/w/leaves/Cargo.toml",
             "[workspace]\nresolver = \"3\"\nmembers = [\n    \"a\", # the first\n    \"b\",\n    \
              \"many/*\",\n]\nexclude = [\"unlisted\"]\n",
-        )?;
+        );
         // Its members are checked with it, not once more on their own; a folder it does not
         // list, and one whose nearest manifest above is a member, are projects of their own.
         assert_eq!(

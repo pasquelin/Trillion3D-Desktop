@@ -974,7 +974,7 @@ mod tests {
         directory.write(
             "crates/base/build.rs",
             "fn main() {\n    println!(\"cargo::rerun-if-changed=never-there\");\n}\n",
-        )?;
+        );
         test_support::commit(directory)
     }
 
@@ -1147,7 +1147,7 @@ mod tests {
         assert!(provenance::tree_changes(directory.path())?.is_empty());
 
         // The next measure says which path differs from the commit.
-        directory.write("results/kept.json", "{}\n")?;
+        directory.write("results/kept.json", "{}\n");
         let result = measure(&directory, &options)?;
         assert_eq!(
             result.get("tree_changes"),
@@ -1241,11 +1241,11 @@ mod tests {
                 "tool",
                 "[dependencies]\nleaf = { path = \"../crates/leaf\" }\n",
             ),
-        )?;
+        );
         directory.write(
             "tool/src/lib.rs",
             "//! Tool.\n\n/// Three.\npub fn three() -> u32 {\n    leaf::two() + 1\n}\n",
-        )?;
+        );
         test_support::commit(&directory)?;
 
         // A plain build does not compile `tool`: `leaf` is still a leaf.
@@ -1406,8 +1406,8 @@ mod tests {
     #[test]
     fn a_unit_that_survives_the_emptying_is_not_counted_as_compiled() -> Result<()> {
         let directory = TemporaryDirectory::create("cold-survivor");
-        directory.write("target/compiled.rlib", "one")?;
-        directory.write("elsewhere/survivor.rlib", "one")?;
+        directory.write("target/compiled.rlib", "one");
+        directory.write("elsewhere/survivor.rlib", "one");
         let units = [
             builder::unit_of_file(directory.path().join("target/compiled.rlib")),
             builder::unit_of_file(directory.path().join("elsewhere/survivor.rlib")),
@@ -1418,7 +1418,7 @@ mod tests {
         layout::remove_if_present(&target)?;
         watch.rebuilt_since_last_look();
         // The build writes the first file again, and leaves the survivor alone.
-        directory.write("target/compiled.rlib", "one, again")?;
+        directory.write("target/compiled.rlib", "one, again");
         let rebuilt = watch.rebuilt_since_last_look();
         assert_eq!(rebuilt, [0].into());
         assert!(matches!(
@@ -1466,7 +1466,7 @@ mod tests {
     fn a_build_that_fails_stops_the_measure_and_leaves_the_tree_alone() -> Result<()> {
         let directory = fixture("failure")?;
         let broken = "//! Leaf.\n\n/// Broken.\npub fn broken() -> u32 {\n    not_defined\n}\n";
-        directory.write("crates/leaf/src/lib.rs", broken)?;
+        directory.write("crates/leaf/src/lib.rs", broken);
         let status = provenance::tree_changes(directory.path())?;
 
         for kind in Measure::ALL {
@@ -1496,7 +1496,7 @@ mod tests {
         assert_eq!(provenance::tree_changes(directory.path())?, status);
 
         // Once the crate is repaired, the measure takes its directory over and runs.
-        directory.write("crates/leaf/src/lib.rs", LEAF_SOURCE)?;
+        directory.write("crates/leaf/src/lib.rs", LEAF_SOURCE);
         let result = measure(&directory, &options(Measure::NoChange)?)?;
         assert_eq!(rebuilt(&result), [Some(Vec::new())]);
         Ok(())
@@ -1521,7 +1521,7 @@ mod tests {
     fn a_measure_says_which_paths_differ_from_the_commit() -> Result<()> {
         let directory = fixture("dirty")?;
         let changed = format!("{LEAF_SOURCE}// Not committed.\n");
-        directory.write("crates/leaf/src/lib.rs", &changed)?;
+        directory.write("crates/leaf/src/lib.rs", &changed);
         let mut options = options(Measure::NoChange)?;
         options.keep_build_directory = true;
         let result = measure(&directory, &options)?;
@@ -1540,7 +1540,7 @@ mod tests {
 
         // Changed another way, the same file has another fingerprint.
         let again = format!("{changed}// Again.\n");
-        directory.write(changed_path, &again)?;
+        directory.write(changed_path, &again);
         let other = measure(&directory, &options)?;
         let fingerprint = provenance::fingerprint(again.as_bytes());
         assert_eq!(
@@ -1705,7 +1705,7 @@ mod tests {
                  std::thread::sleep(std::time::Duration::from_secs(120));\n    }} else {{\n        \
                  let _ = std::fs::write(marker, \"\");\n    }}\n}}\n"
             ),
-        )?;
+        );
         test_support::commit(&directory)?;
         let mut options = options(Measure::Cold)?;
         options.trial_timeout = NonZeroU64::new(1);

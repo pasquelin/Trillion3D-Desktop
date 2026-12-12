@@ -323,8 +323,8 @@ mod tests {
     #[test]
     fn refuses_a_seed_that_cannot_prepare_a_tree() -> Result<()> {
         let directory = TemporaryDirectory::create("seed-check");
-        directory.write("elsewhere/built/x", "")?;
-        directory.write("target/build/fresh-tree/fresh/1/target/x", "")?;
+        directory.write("elsewhere/built/x", "");
+        directory.write("target/build/fresh-tree/fresh/1/target/x", "");
         let resolved = fs::canonicalize(directory.path()).map_err(Error::io("resolve", "x"))?;
         let measures = [
             resolved.join("target/build/fresh-tree"),
@@ -385,9 +385,9 @@ mod tests {
     #[test]
     fn copies_a_build_directory_file_by_file() -> Result<()> {
         let directory = TemporaryDirectory::create("seed-clone");
-        directory.write("built/debug/deps/libbase.rlib", "base")?;
-        directory.write("built/debug/.fingerprint/base/hash", "1")?;
-        directory.write("built/CACHEDIR.TAG", "tag")?;
+        directory.write("built/debug/deps/libbase.rlib", "base");
+        directory.write("built/debug/.fingerprint/base/hash", "1");
+        directory.write("built/CACHEDIR.TAG", "tag");
         let copied = copy_directory(
             &directory.path().join("built"),
             &directory.path().join("tree/target"),

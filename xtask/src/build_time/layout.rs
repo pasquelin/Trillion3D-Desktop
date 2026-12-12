@@ -557,7 +557,7 @@ mod tests {
     #[test]
     fn refuses_a_build_directory_that_is_a_file_or_not_text() -> Result<()> {
         let directory = TemporaryDirectory::create("layout-file");
-        directory.write("a-file", "")?;
+        directory.write("a-file", "");
         let workspace = described(&directory)?;
         for given in ["a-file", "a-file/below"] {
             let mut options = options(Measure::Cold)?;
@@ -660,8 +660,8 @@ mod tests {
         directory.write(
             "notes/.gitignore",
             "/.gitignore\n/.xtask-build-time.lock\n/cold/\n/cold.deleting/\n",
-        )?;
-        directory.write("notes/draft.txt", "")?;
+        );
+        directory.write("notes/draft.txt", "");
         options.build_directory = Some(PathBuf::from("notes"));
         match Layout::locate(&workspace, root, &options) {
             Err(Error::BuildDirectoryHoldsSources { file, .. }) => assert_eq!(file, "draft.txt"),
@@ -679,7 +679,7 @@ mod tests {
 
         // An ignore file that leaves the lock file of a measure visible is refused, and
         // the message says what to do.
-        directory.write("partial/.gitignore", "/cold/\n")?;
+        directory.write("partial/.gitignore", "/cold/\n");
         options.build_directory = Some(PathBuf::from("partial"));
         match Layout::locate(&workspace, root, &options) {
             Err(error @ Error::BuildDirectoryNotIgnored { .. }) => {
@@ -693,7 +693,7 @@ mod tests {
 
         // A directory outside any work tree that holds something gets no ignore file.
         let outside = TemporaryDirectory::create("layout-ignore-outside");
-        outside.write("kept.txt", "")?;
+        outside.write("kept.txt", "");
         options.build_directory = Some(outside.path().to_path_buf());
         Layout::locate(&workspace, root, &options)?;
         assert!(!outside.path().join(IGNORE_FILE).exists());
@@ -770,7 +770,7 @@ mod tests {
         assert!(!measure.exists());
 
         // Under the other name, a directory a measure did not create is left alone.
-        directory.write("target/xtask/build-time/cold.deleting/mine", "")?;
+        directory.write("target/xtask/build-time/cold.deleting/mine", "");
         assert!(matches!(
             layout.claim(),
             Err(Error::ForeignDirectory { .. })
@@ -843,18 +843,18 @@ mod tests {
     fn copies_what_git_tracks_or_would_track() -> Result<()> {
         let directory = fixture("snapshot")?;
         let root = directory.path();
-        directory.write("notes/removed.txt", "tracked, then deleted")?;
+        directory.write("notes/removed.txt", "tracked, then deleted");
         test_support::commit(&directory)?;
         let removed = root.join("notes/removed.txt");
         fs::remove_file(&removed).map_err(Error::io("delete", &removed))?;
-        directory.write("notes/untracked.txt", "kept")?;
-        directory.write("target/ignored.txt", "left out")?;
+        directory.write("notes/untracked.txt", "kept");
+        directory.write("target/ignored.txt", "left out");
 
         let mut options = options(Measure::Cold)?;
         options.build_directory = Some(PathBuf::from("measures"));
         let layout = Layout::locate(&Workspace::load(root)?, root, &options)?;
         layout.claim()?;
-        directory.write("measures/cold/old.txt", "a previous measure, in the tree")?;
+        directory.write("measures/cold/old.txt", "a previous measure, in the tree");
         let copied = layout.snapshot()?;
 
         let copy = layout.path(&layout.snapshot);

@@ -1100,7 +1100,7 @@ mod tests {
         root.write(
             PROJECT_FILE,
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.hardcoded.allowed_literals\" = [0, 1, 2]\n\"dev.check.shell\" = \"bash\"\n\"dev.bench.load_limit_percent\" = 300\n",
-        )?;
+        );
         let resolved = resolve(root.path(), &Session::new()).map_err(failed)?;
         let hardcoded: HardcodedSettings = resolved.set();
         assert_eq!(
@@ -1146,7 +1146,7 @@ mod tests {
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.conformity.header_stem_chars\" = 4\n",
             "this is not toml",
         ] {
-            root.write(PROJECT_FILE, text)?;
+            root.write(PROJECT_FILE, text);
             let refused = resolve(root.path(), &Session::new()).err();
             assert!(
                 refused
@@ -1349,7 +1349,7 @@ mod tests {
                 root.write(
                     PROJECT_FILE,
                     &format!("format = \"t3dd.settings.v1\"\n\n[values]\n\"{name}\" = {value}\n"),
-                )?;
+                );
                 let tool_takes = resolve(root.path(), &Session::new()).is_ok();
                 assert_eq!(tool_takes, bench_takes, "{} = {value}", setting.variable);
                 assert_eq!(

@@ -456,7 +456,7 @@ mod tests {
     #[test]
     fn refuses_a_feature_that_leaks_a_feature_of_fewer_platforms() -> Result<()> {
         let directory = TemporaryDirectory::create("platform-features");
-        directory.write("docs/design/gpu.md", "# GPU\n\n### 4.2 Metal\n")?;
+        directory.write("docs/design/gpu.md", "# GPU\n\n### 4.2 Metal\n");
         let mut sections = Sections::new(directory.path());
         let mut violations = Vec::new();
         check(&packages(), &mut sections, &mut violations);
@@ -495,7 +495,7 @@ mod tests {
     #[test]
     fn refuses_a_mark_that_names_what_does_not_exist() -> Result<()> {
         let directory = TemporaryDirectory::create("platform-marks");
-        directory.write("docs/design/gpu.md", "### 4.2 Metal\n")?;
+        directory.write("docs/design/gpu.md", "### 4.2 Metal\n");
         let mut gpu = package("gpu", &[("metal", &[])]);
         gpu.platform_features = vec![
             mark("metal", &["macos", "beos"], Some(DESIGN)),

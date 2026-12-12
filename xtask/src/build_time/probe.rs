@@ -278,8 +278,8 @@ mod tests {
         directory.write(
             "crates/macros/Cargo.toml",
             &package_manifest("macros", "[lib]\nproc-macro = true\n"),
-        )?;
-        directory.write("crates/macros/src/lib.rs", "//! Macros.\n")?;
+        );
+        directory.write("crates/macros/src/lib.rs", "//! Macros.\n");
         let workspace = Workspace::load(directory.path())?;
         let mut options = options(Measure::Incremental)?;
         options.modified_crate = Some("macros".to_owned());

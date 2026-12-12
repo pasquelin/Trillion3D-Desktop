@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use t3dd_base::test_support::TestFolder;
+use t3dd_base::test_support::{TestFolder, write_file};
 
 use crate::error::{Error, Result};
 use crate::process as tool_process;
@@ -165,13 +165,11 @@ impl TemporaryDirectory {
         self.folder.path()
     }
 
-    /// Writes a file under the directory, creating the directories that lead to it.
-    pub fn write(&self, relative: &str, content: &str) -> Result<()> {
-        let path = self.path().join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(Error::io("create directory", parent))?;
-        }
-        fs::write(&path, content).map_err(Error::io("write", &path))
+    /// Writes a file under the directory, creating the directories that lead to it: the one
+    /// writing of a file of a test (`t3dd_base::test_support::write_file`), a failure of the test,
+    /// said, when it cannot.
+    pub fn write(&self, relative: &str, content: &str) {
+        write_file(&self.path().join(relative), content);
     }
 
     /// Reads a file under the directory.

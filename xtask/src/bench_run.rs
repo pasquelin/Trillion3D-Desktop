@@ -685,18 +685,18 @@ mod tests {
         root.write(
             &format!("bench/{BENCH}/{MANIFEST}"),
             &crate::test_support::package_manifest(BENCH, runner),
-        )?;
-        root.write(&format!("bench/{BENCH}/{PROGRAM_SOURCE}"), "fn main() {}\n")?;
+        );
+        root.write(&format!("bench/{BENCH}/{PROGRAM_SOURCE}"), "fn main() {}\n");
         root.write(
             &format!("bench/library/{MANIFEST}"),
             &crate::test_support::package_manifest("library", runner),
-        )?;
-        root.write("bench/library/src/lib.rs", "\n")?;
+        );
+        root.write("bench/library/src/lib.rs", "\n");
         root.write(
             &format!("bench/alone/{MANIFEST}"),
             &crate::test_support::package_manifest("alone", ""),
-        )?;
-        root.write(&format!("bench/alone/{PROGRAM_SOURCE}"), "fn main() {}\n")?;
+        );
+        root.write(&format!("bench/alone/{PROGRAM_SOURCE}"), "fn main() {}\n");
         Ok(root)
     }
 
@@ -978,7 +978,7 @@ mod shell_tests {
         let record = record.display();
         // What it says, as it is, read from a file of its own: no quoting of the shell to mind.
         let said_file = format!("{name}.said");
-        folder.write(&said_file, &format!("building\n{}\n", said.join("\n")))?;
+        folder.write(&said_file, &format!("building\n{}\n", said.join("\n")));
         let said_file = folder.path().join(said_file);
         executable_script(
             folder,
@@ -1038,7 +1038,7 @@ mod shell_tests {
         root.write(
             PROJECT_FILE,
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.bench.cooldown_seconds\" = 7\n\"dev.bench.clock_step_changes\" = 1234\n\"dev.bench.noise_iqr_permille\" = 3000\n",
-        )?;
+        );
         let given = MachineGiven {
             noise_iqr_permille: Some(1500),
             ..MachineGiven::default()

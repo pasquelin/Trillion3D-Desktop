@@ -737,7 +737,7 @@ mod tests {
         directory.write(
             "Cargo.toml",
             "[workspace]\nresolver = \"3\"\nmembers = [\"gpu\"]\n",
-        )?;
+        );
         directory.write(
             "gpu/Cargo.toml",
             &package_manifest(
@@ -746,8 +746,8 @@ mod tests {
                  [package.metadata.t3dd.platform-features]\n\
                  metal = { platforms = [\"macos\"], design = \"docs/design/gpu.md#4\" }\n",
             ),
-        )?;
-        directory.write("gpu/src/lib.rs", "")?;
+        );
+        directory.write("gpu/src/lib.rs", "");
         assert_eq!(
             features_argument(&permitted_features(directory.path(), "macos")?),
             "--features=gpu/metal,gpu/plain"
@@ -817,12 +817,12 @@ mod tests {
         directory.write(
             "Cargo.toml",
             "[workspace]\nresolver = \"3\"\nmembers = [\"witness\"]\n",
-        )?;
+        );
         directory.write(
             "witness/Cargo.toml",
             &package_manifest(WITNESS, &format!("[package.metadata.t3dd]\n{metadata}\n")),
-        )?;
-        directory.write("witness/src/lib.rs", &format!("//! A witness.\n{source}"))?;
+        );
+        directory.write("witness/src/lib.rs", &format!("//! A witness.\n{source}"));
         // The configuration of the analysis for the web, as the repository writes it.
         let configuration = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
@@ -830,7 +830,7 @@ mod tests {
             .join("clippy.toml");
         let text =
             std::fs::read_to_string(&configuration).map_err(Error::io("read", &configuration))?;
-        directory.write(&format!("{WEB_ANALYSIS_CONFIGURATION}/clippy.toml"), &text)?;
+        directory.write(&format!("{WEB_ANALYSIS_CONFIGURATION}/clippy.toml"), &text);
         directory.generate_lock_file()?;
         let (workspace, members) = manifest::read_workspace(directory.path())?;
         // The list of `apple_mobile` names crates of the engine: the witness stands for them,
@@ -1136,7 +1136,7 @@ mod tests {
         directory.write(
             "Cargo.toml",
             "[workspace]\nresolver = \"3\"\nmembers = [\"witness\", \"sound\", \"first\", \"second\"]\n",
-        )?;
+        );
         // Each crate of the chain calls the next, so that none of them warns of a dependency
         // left unused.
         let calls = |next: &str| {
@@ -1163,11 +1163,11 @@ mod tests {
             directory.write(
                 &format!("{name}/Cargo.toml"),
                 &package_manifest(name, tables),
-            )?;
+            );
             directory.write(
                 &format!("{name}/src/lib.rs"),
                 &format!("//! A crate.\n{source}"),
-            )?;
+            );
         }
         directory.generate_lock_file()?;
         let (workspace, _) = manifest::read_workspace(directory.path())?;
@@ -1605,7 +1605,7 @@ mod tests {
         directory.write(
             "Cargo.toml",
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
-        )?;
+        );
         let phone = "#[cfg(target_os = \"ios\")]\npub fn phone() {}\n";
         let optioned_manifest = "[features]\nphone = []\n";
         let optioned_root = "#[cfg(feature = \"phone\")]\nmod phone;\n\
@@ -1653,12 +1653,12 @@ mod tests {
             directory.write(
                 &format!("{ENGINE_DIRECTORY}/{name}/Cargo.toml"),
                 &package_manifest(name, tables),
-            )?;
-            directory.write(&format!("{ENGINE_DIRECTORY}/{name}/src/lib.rs"), source)?;
+            );
+            directory.write(&format!("{ENGINE_DIRECTORY}/{name}/src/lib.rs"), source);
         }
         for name in ["optioned", "optioned_on"] {
             for module in ["phone", "desk"] {
-                directory.write(&format!("{ENGINE_DIRECTORY}/{name}/src/{module}.rs"), phone)?;
+                directory.write(&format!("{ENGINE_DIRECTORY}/{name}/src/{module}.rs"), phone);
             }
         }
         let listed = [
@@ -1713,7 +1713,7 @@ mod tests {
         directory.write(
             "Cargo.toml",
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
-        )?;
+        );
         let phone = "#[cfg(target_os = \"ios\")]\npub fn phone() {}\n";
         let headed = format!("//! Phone.\n#![cfg(feature = \"phone\")]\n{phone}");
         // A `]` in a string of an attribute before the condition, alone or after an escaped
@@ -1797,9 +1797,9 @@ mod tests {
             directory.write(
                 &format!("{ENGINE_DIRECTORY}/{name}/Cargo.toml"),
                 &package_manifest(name, "[features]\nphone = []\ndesk = []\n"),
-            )?;
+            );
             for (file, text) in files {
-                directory.write(&format!("{ENGINE_DIRECTORY}/{name}/src/{file}"), text)?;
+                directory.write(&format!("{ENGINE_DIRECTORY}/{name}/src/{file}"), text);
             }
         }
         let listed = crates.map(|(name, _)| AppleMobileCrate::plain(name));
@@ -1939,8 +1939,8 @@ mod tests {
     #[test]
     fn knows_a_target_by_its_libraries() -> Result<()> {
         let sysroot = TemporaryDirectory::create("sysroot");
-        sysroot.write("lib/rustlib/wasm32-unknown-unknown/lib/libcore.rlib", "")?;
-        sysroot.write("lib/rustlib/aarch64-apple-ios/bin/tool", "")?;
+        sysroot.write("lib/rustlib/wasm32-unknown-unknown/lib/libcore.rlib", "");
+        sysroot.write("lib/rustlib/aarch64-apple-ios/bin/tool", "");
         assert!(target_installed(sysroot.path(), WEB_TARGET));
         // A directory of the target without its libraries is not an installed target.
         assert!(!target_installed(sysroot.path(), "aarch64-apple-ios"));

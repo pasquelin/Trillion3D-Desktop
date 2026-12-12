@@ -192,8 +192,8 @@ mod tests {
     #[test]
     fn makes_the_crates_that_do_not_exist_and_never_one_that_does() -> Result<()> {
         let root = TemporaryDirectory::create("crate-skeleton");
-        root.write(CRATE_TABLE, TABLE)?;
-        root.write("crates/t3dd_kept/Cargo.toml", "# mine\n")?;
+        root.write(CRATE_TABLE, TABLE);
+        root.write("crates/t3dd_kept/Cargo.toml", "# mine\n");
         assert_eq!(create(root.path(), Some("t3dd_new"))?, ["t3dd_new"]);
         assert_eq!(
             create(root.path(), None)?,

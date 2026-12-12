@@ -331,7 +331,7 @@ mod tests {
         directory.write(
             "Cargo.toml",
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\", \"games/*\"]\n",
-        )?;
+        );
         let modules = [
             ("scene", "\"game\", \"editor\", \"server\"", "", ""),
             ("window", "\"game\", \"editor\"", "", ""),
@@ -349,14 +349,14 @@ mod tests {
             directory.write(
                 &format!("crates/t3dd_{module}/Cargo.toml"),
                 &module_manifest(module, hosts, requires, dependencies),
-            )?;
-            directory.write(&format!("crates/t3dd_{module}/src/lib.rs"), "")?;
+            );
+            directory.write(&format!("crates/t3dd_{module}/src/lib.rs"), "");
         }
         directory.write(
             "crates/t3dd_tool/Cargo.toml",
             &package_manifest("t3dd_tool", "[package.metadata.t3dd]\nkind = \"tool\"\n"),
-        )?;
-        directory.write("crates/t3dd_tool/src/lib.rs", "")?;
+        );
+        directory.write("crates/t3dd_tool/src/lib.rs", "");
         directory.write(
             "games/client/Cargo.toml",
             &package_manifest(
@@ -370,7 +370,7 @@ mod tests {
                  t3dd_editing = { path = \"../../crates/t3dd_editing\", optional = true }\n\
                  t3dd_picker = { path = \"../../crates/t3dd_picker\", optional = true }\n",
             ),
-        )?;
+        );
         directory.write(
             "games/server/Cargo.toml",
             &package_manifest(
@@ -381,9 +381,9 @@ mod tests {
                  t3dd_window = { path = \"../../crates/t3dd_window\" }\n\
                  t3dd_effects = { path = \"../../crates/t3dd_effects\" }\n",
             ),
-        )?;
+        );
         for game in ["client", "server"] {
-            directory.write(&format!("games/{game}/src/main.rs"), "fn main() {}\n")?;
+            directory.write(&format!("games/{game}/src/main.rs"), "fn main() {}\n");
         }
         directory.generate_lock_file()
     }
@@ -472,7 +472,7 @@ mod tests {
             .read("games/client/Cargo.toml")?
             .replace(", \"dep:t3dd_editing\"]", "]")
             .replace(", optional = true }\nt3dd_picker", " }\nt3dd_picker");
-        directory.write("games/client/Cargo.toml", &manifest)?;
+        directory.write("games/client/Cargo.toml", &manifest);
         directory.generate_lock_file()?;
         let (root, members) = members_of(&directory)?;
         let mut violations = Vec::new();
