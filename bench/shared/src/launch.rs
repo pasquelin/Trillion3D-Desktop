@@ -134,7 +134,7 @@ impl TimedLaunch {
 
     /// Answers the launch: with `--describe`, what the build was compiled for (`compiled`), on
     /// the standard output; otherwise the settings read (`--params`), measured by `measure`, and
-    /// the result ([`launch_result`]) written where `output` says (a word of the launch, or the
+    /// the result (`launch_result`) written where `output` says (a word of the launch, or the
     /// standard output for `None`). The one shape of a launch of a measured program; `measure`
     /// writes what it adds itself ([`TimedLaunch::write`]).
     pub fn answer(

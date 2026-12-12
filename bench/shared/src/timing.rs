@@ -99,7 +99,7 @@ pub fn passes_per_sample(sample: Duration, pace: f64) -> u64 {
         .max(1.0) as u64
 }
 
-/// How a warm-up counts its first pass, the cold one ([`warm_up_passes`]).
+/// How a warm-up counts its first pass, the cold one (`warm_up_passes`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ColdPass {
     /// Timed alone and left out of the pace; then batches of 2, 4, 8… passes. The warm-up may
@@ -114,7 +114,7 @@ pub enum ColdPass {
     Counted,
 }
 
-/// What a warm-up learnt ([`warm_up_passes`]).
+/// What a warm-up learnt (`warm_up_passes`).
 #[derive(Clone, Copy, Debug)]
 pub struct WarmUp {
     /// Seconds a pass, as [`ColdPass`] counts them.
@@ -183,7 +183,7 @@ pub(crate) fn warm_up_passes(
     failed.map_or(Ok(warmed), Err)
 }
 
-/// A warm-up of `warmup` ([`warm_up_loop`]), `run` running a batch of passes that cannot fail:
+/// A warm-up of `warmup` (`warm_up_loop`), `run` running a batch of passes that cannot fail:
 /// for a program that runs its passes its own way (`prep-ecs/loops`, `prep-maths/kernels`).
 pub fn warm_up_runs(run: &mut dyn FnMut(u64), warmup: Duration, cold: ColdPass) -> WarmUp {
     warm_up_loop(
@@ -196,7 +196,7 @@ pub fn warm_up_runs(run: &mut dyn FnMut(u64), warmup: Duration, cold: ColdPass) 
     )
 }
 
-/// Passes per sample of `case`, and the time its warm-up took (ms): [`warm_up_passes`], the cold
+/// Passes per sample of `case`, and the time its warm-up took (ms): `warm_up_passes`, the cold
 /// pass apart ([`ColdPass::Apart`]).
 pub fn warm_up(case: &mut Timed, warmup: Duration, sample: Duration) -> Result<(u64, f64), String> {
     let mut run = |batch: u64| -> Result<(), String> {

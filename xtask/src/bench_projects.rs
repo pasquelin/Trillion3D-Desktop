@@ -317,7 +317,7 @@ fn bench_refusals(project: &Path, folder: &Path, manifest: &Document) -> Result<
 /// ran, whose line is `bench_runner::launch_line(<name>)`. By default `Bench::launch` is that
 /// line; a bench gives its own only to put words before it. Its body must end on the call
 /// `launch_line(<name>)`, alone or as the last argument of a `format!` whose text ends on the
-/// `{}` that takes it ([`ends_on_the_line`]); `<name>` is the name of the folder, written as a
+/// `{}` that takes it ([`ends_on_the_line`](Launches::ends_on_the_line)); `<name>` is the name of the folder, written as a
 /// text, as `self.name()` (which `bench_runner::main` holds equal to the package, and
 /// [`name_refusal`] the package to the folder), or as a constant of the same source that holds
 /// it. Words after the line, the line of another bench, or `launch_line` named without being

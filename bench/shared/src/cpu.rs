@@ -126,7 +126,7 @@ fn at_level(folder: &Path, level: &str) -> Result<(AtLevel, String), String> {
 
 /// The CPU level of this machine, as the compiler of `folder` sees it, run in `folder` so that
 /// the toolchain is the bench's. The four reads that do not depend on the level's name run
-/// together; the one at the name ([`at_level`]) follows. An error when the compiler cannot run,
+/// together; the one at the name (`at_level`) follows. An error when the compiler cannot run,
 /// or says no host, no name for `native`, or no architecture at that name.
 pub fn machine_cpu(folder: &Path) -> Result<CpuLevel, String> {
     let version = start("rustc", &mut command_in(folder, "rustc", &["-vV"]));
@@ -221,11 +221,11 @@ impl CpuLevel {
     }
 
     /// The level `level` on this machine's host, as the compiler that read the machine's gives its
-    /// features ([`at_level`] in [`read_in`](Self::read_in); the machine's own level not read
+    /// features (`at_level` in `read_in`; the machine's own level not read
     /// again): the level a bench builds at when its question names one, built for the host read
     /// ([`rustflags_config`](Self::rustflags_config)). For a level the bench fixes itself: a
-    /// failure (1) when the compiler does not know it ([`level_refused`](Self::level_refused)),
-    /// when the machine lacks one of its features ([`at_named`](Self::at_named)), or when the
+    /// failure (1) when the compiler does not know it (`level_refused`),
+    /// when the machine lacks one of its features (`at_named`), or when the
     /// compiler cannot be read; [`named_by_setting`](Self::named_by_setting) for a level a setting
     /// gives.
     pub fn named(&self, level: &str) -> Result<CpuLevel, Stop> {

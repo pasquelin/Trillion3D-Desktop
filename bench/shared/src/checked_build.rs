@@ -36,7 +36,7 @@ pub struct Built {
 }
 
 impl CheckedBuild<'_> {
-    /// Builds ([`logged_cargo`]), then [`described_build`]: what the program said, and the line
+    /// Builds ([`logged_cargo`]), then `described_build`: what the program said, and the line
     /// that builds it again; or a stop that names the build, why it is not the one asked for, and
     /// what it said.
     pub fn run(&self, check: &dyn Fn(&Value) -> Result<(), String>) -> Result<Built, Stop> {
@@ -84,7 +84,7 @@ impl CpuLevel {
     /// The toolchain of the builds at this level, as a result writes it: the compiler, as
     /// `rustc -vV` printed it when the level was read ([`version`](Self::version), never run
     /// again), and Cargo (`cargo -V`), in the folder whose compiler read the level
-    /// ([`read_in`](Self::read_in)). The one writing of that record.
+    /// (`read_in`). The one writing of that record.
     pub fn toolchain(&self) -> Result<Value, Stop> {
         Ok(json!({
             "rustc": self.version,

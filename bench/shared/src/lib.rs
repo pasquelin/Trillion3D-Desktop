@@ -904,7 +904,7 @@ pub fn mode_setting(
 }
 
 /// The whole numbers of the list setting `name` read from `lookup` (`default` when unset),
-/// comma-separated, each at least `least`, none twice, in the order given ([`wholes_from`]).
+/// comma-separated, each at least `least`, none twice, in the order given (`wholes_from`).
 pub fn wholes_setting_in(
     lookup: Lookup,
     name: &str,
@@ -921,7 +921,7 @@ pub fn sorted_wholes_setting(name: &str, default: &str, least: u64) -> Result<Ve
     sorted_wholes_from(name, &text, least)
 }
 
-/// [`wholes_from`], sorted: the reading of a list of whole numbers whose order means nothing, for
+/// `wholes_from`, sorted: the reading of a list of whole numbers whose order means nothing, for
 /// a bench that reads its text elsewhere than in the environment.
 pub fn sorted_wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>, Stop> {
     let mut values = wholes_from(name, text, least)?;
@@ -944,7 +944,7 @@ pub(crate) fn wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>
 
 /// The whole numbers of `text`, the list setting `name`, comma-separated, each at least `least`,
 /// in the order given, a number given twice kept twice: for a list whose items are cases in
-/// turn, not a set ([`wholes_from`] for a set).
+/// turn, not a set (`wholes_from` for a set).
 pub fn listed_wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>, Stop> {
     items_from::<u64>(name, text)
         .map(|value| {
@@ -964,7 +964,7 @@ pub(crate) fn reals_setting(name: &str, default: &str) -> Result<Vec<f64>, Stop>
     items_from(name, &text).collect()
 }
 
-/// [`reals_setting`], each value from `lowest` to `highest`: the one reading of a list of numbers
+/// `reals_setting`, each value from `lowest` to `highest`: the one reading of a list of numbers
 /// bounded on both sides, for every bench.
 pub fn bounded_reals_setting(
     name: &str,
@@ -2590,7 +2590,7 @@ fn collect_with_errors(
 
 /// What a step of a bench reads that an earlier step wrote (`what`: the settings, the CPU level,
 /// a build): refused, `what` named, when that step did not run, which only a fault of the bench's
-/// order does ([`not_read_before`]).
+/// order does (`not_read_before`).
 pub fn read_before<'a, T>(slot: &'a Option<T>, what: &str) -> Result<&'a T, Stop> {
     slot.as_ref().ok_or_else(|| not_read_before(what))
 }
@@ -2742,7 +2742,7 @@ pub(crate) fn hidden_json(value: &Value) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Writes `value` to `path` as a result writes it ([`hidden_json`]), in place of what was there.
+/// Writes `value` to `path` as a result writes it (`hidden_json`), in place of what was there.
 pub fn write_hidden_json(path: &Path, value: &Value) -> Result<(), String> {
     hidden_json(value)
         .and_then(|text| std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display())))
