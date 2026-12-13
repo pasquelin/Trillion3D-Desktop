@@ -3958,6 +3958,8 @@ Un build sans l'option ne compile donc ni l'édition par valeurs ni l'écriture 
 
 **Le point 10** (`written_states`) dépasse la lettre de la demande O ; il est **gardé dans ce lot, décision du conducteur (DEC-090)**.
 
+*[Note d'un amendement brouillon, le texte validé ci-dessus inchangé : `workspace.md` amendement 45, points 13 et 14 (b) (demande Q d'`editeur-reglages.md`), accepté par l'agent qui conduit le 2026-12-13 (DEC-090) — deux ajouts à l'API publique, sans changer aucune commande : `schema_answer(catalog: &SettingsCatalog, args: &SchemaArgs) -> SchemaResult` (`commands/catalog.rs`), la réponse que `setting.get_schema` écrit aujourd'hui dans sa fonction et qu'elle appelle ensuite ; et les listes de codes `READ`, `LIST`, `AUTHOR` de `commands/set.rs`, publiques sous les noms `READ_ERRORS`, `LIST_ERRORS`, `AUTHOR_ERRORS`, inchangées. Pris par le lot `outils-reglages-dev`, après `reglages-reponses-publiques`, qui tient `set.rs` ; les essais de `t3dd_settings` passent sans retouche.]*
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
