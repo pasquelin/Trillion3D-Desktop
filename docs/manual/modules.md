@@ -71,7 +71,8 @@ The preparation also gives, on demand:
 - `keep_for_host` and `kept_for_host`, a value the host holds for you from one life to the next
   (see below);
 - `offer_taken(name)`, whether a module present — switched on or not — takes the offer `name`
-  you declared: skip building an offer nobody takes; a name you did not declare is refused with
+  you declared (each offer is declared once: a name declared twice is refused at the start,
+  `module.declared_twice`): skip building an offer nobody takes; a name you did not declare is refused with
   `module.offer_undeclared`;
 - `take_host_offer(name)`, a value the program of the host gave at its launch
   (`EngineBuilder::host_offer`, declared with `takes_from_host`): a lease, as for the offer of
@@ -477,7 +478,8 @@ again once `module.started` says it.
 
 **Your error codes.** Declare them with `t3dd_base::error_codes!`, each with its
 documentation, and give the list it makes (`declared.error_codes(&codes::LIST)`): `error.list`
-gives each code with that documentation as its description, under your module.
+gives each code with that documentation as its description, under your module. A code you
+declare twice, in one list or in two, is refused at the start (`module.declared_twice`).
 
 ## What is not there yet
 
