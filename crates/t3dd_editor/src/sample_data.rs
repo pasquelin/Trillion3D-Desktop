@@ -4,7 +4,7 @@
 //! value of example itself: it reads this table, and the commands `editor.sample.*` change the
 //! values here as they change the engine's settings in its registry.
 
-use crate::labels::{Label, Language, unit_words};
+use crate::labels::{Label, Language, words_of_unit};
 use t3dd_controls::canvas::{Pixel, rgb};
 use t3dd_controls::settings::TextValues;
 use t3dd_reflect::Unit;
@@ -90,7 +90,8 @@ pub(crate) enum Kind {
 
 /// The unit a number of example is written in, declared with its line, never in the words that
 /// explain it: a unit of the closed list of the schemas, written in the words the engine's settings
-/// get ([`unit_words`]), or the mebibytes a pool of memory is set in, which that list does not hold.
+/// get ([`words_of_unit`]), or the mebibytes a pool of memory is set in, which that list does not
+/// hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SampleUnit {
     /// A unit of the schemas (`Unit::None`: none written).
@@ -103,7 +104,7 @@ impl SampleUnit {
     /// Its words in `language`, as the field writes them after its value.
     pub(crate) fn words(self, language: Language) -> &'static str {
         match self {
-            Self::Declared(unit) => unit_words(unit.as_str(), language),
+            Self::Declared(unit) => words_of_unit(unit, language),
             Self::Mebibytes => Label::UnitMebibyte.text(language),
         }
     }

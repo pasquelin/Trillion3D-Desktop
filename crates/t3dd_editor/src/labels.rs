@@ -225,13 +225,18 @@ pub(crate) fn unit_words(unit: &str, language: Language) -> &'static str {
     use t3dd_reflect::Unit;
     // The unit of the closed list the schema wrote: matched whole, so that a unit added to it
     // cannot go unsaid here.
-    let Some(unit) = Unit::FIXED
+    Unit::FIXED
         .into_iter()
         .find(|fixed| fixed.as_str() == unit)
         .or_else(|| PhotometricUnit::parse(unit).ok().map(Unit::Light))
-    else {
-        return "";
-    };
+        .map_or("", |unit| words_of_unit(unit, language))
+}
+
+/// The words of `unit`, already of the closed list, in `language`, as [`unit_words`] says them:
+/// for a unit declared in the code, never written as text to be read back.
+pub(crate) fn words_of_unit(unit: t3dd_reflect::Unit, language: Language) -> &'static str {
+    use t3dd_base::PhotometricUnit;
+    use t3dd_reflect::Unit;
     match unit {
         Unit::None | Unit::Ratio | Unit::Count(_) => "",
         Unit::SquareMeter => "m²",
