@@ -226,7 +226,7 @@ fn every_field_of_a_value_checked_with_its_path() -> Outcome {
     fast.speed = f32::NAN;
     let refused = check_fields_bounds(&fast).err().ok_or("refused")?;
     assert_eq!(refused.path, path(&[2])?);
-    // Inside an optional value, which takes no step, and in the items of a list.
+    // Inside an optional value, which takes no step, and in an item of a list, which takes one.
     let mut high = spawn_expected();
     high.lift = Some(20.0);
     let refused = check_fields_bounds(&high).err().ok_or("refused")?;
@@ -235,8 +235,36 @@ fn every_field_of_a_value_checked_with_its_path() -> Outcome {
     tagged.tags[1] = String::from("A");
     let refused = check_fields_bounds(&tagged).err().ok_or("refused")?;
     assert_eq!(refused.error, ReflectError::PatternMismatch);
-    assert_eq!(refused.path, path(&[4])?);
+    // The rank of the item refused is a step, as the reader gives it.
+    assert_eq!(refused.path, path(&[4, 1])?);
     Ok(())
+}
+
+#[test]
+fn a_type_without_bounds_is_known_ahead() {
+    use t3dd_reflect::holds_bounds;
+
+    // Nothing to refuse: integers and texts without bounds, lists and wrappers of them.
+    for desc in [
+        crate::types::Item::TYPE_DESC,
+        crate::types::Ticks::TYPE_DESC,
+        <Vec<crate::types::Item>>::TYPE_DESC,
+        <Option<String>>::TYPE_DESC,
+    ] {
+        assert!(!holds_bounds(desc), "{}", desc.stable_name);
+    }
+    // A range, a length, a pattern, a float, a position, a recursion: something to check.
+    for desc in [
+        crate::types::Spawn::TYPE_DESC,
+        crate::types::Meters::TYPE_DESC,
+        crate::types::Track::TYPE_DESC,
+        crate::types::Node::TYPE_DESC,
+        crate::types::Shape::TYPE_DESC,
+        <Option<f64>>::TYPE_DESC,
+        WorldPosition::TYPE_DESC,
+    ] {
+        assert!(holds_bounds(desc), "{}", desc.stable_name);
+    }
 }
 
 #[test]

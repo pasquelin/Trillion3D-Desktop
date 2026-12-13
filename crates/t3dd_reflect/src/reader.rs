@@ -58,7 +58,9 @@ use t3dd_base::{
 use t3dd_collections::{NameError, NameId, WORD_BITS, bit_place, find_name, intern};
 use t3dd_math::WorldPosition;
 
-use crate::bounds::{Admitted, FloatValue, Ranges, Refusal, check_count, check_text};
+use crate::bounds::{
+    Admitted, FloatValue, Ranges, Refusal, check_count, check_text, check_timecode, timecode_fits,
+};
 use crate::cell::CellCoords;
 use crate::desc::{
     EXACT_JSON_INTEGER, FieldDesc, LengthRange, NumericRange, TimecodeFormatSource, TypeDesc,
@@ -74,9 +76,6 @@ use crate::reflect::{Reflect, copy_value, timecode_format, value_as, value_as_mu
 const DECIMAL_FORM: &str = "a canonical decimal integer, `-?(0|[1-9][0-9]*)`";
 /// The form of the key of a cell.
 const CELL_KEY_FORM: &str = "a cell, `L<level>:<x>,<y>,<z>`";
-/// The form of a time code that does not fit its format.
-const TIMECODE_IN_FORMAT: &str =
-    "a time code of the format of its field, `;` before the images with dropped frame numbers";
 /// The form of a format that a time code of its composite, not given, no longer fits.
 const FORMAT_OF_NEIGHBORS: &str =
     "a format in which the time codes of the neighbor fields that depend on it name images";
@@ -1603,17 +1602,17 @@ impl<'a> ReflectReader<'a> {
                         let owner = self.value_at(peel)?;
                         timecode_format(owner, fields, source)
                     });
-                let fits = format
-                    .is_none_or(|format| timecode_fits(held.timecode, held.drop_frame, format));
-                let written = if fits {
-                    self.write_held(&held)
-                } else {
-                    Err(ReadError {
-                        error: ReflectError::TextInvalid,
+                let checked = format.map_or(Ok(()), |format| {
+                    check_timecode(held.timecode, held.drop_frame, format)
+                });
+                let written = match checked {
+                    Ok(()) => self.write_held(&held),
+                    Err(refusal) => Err(ReadError {
+                        error: refusal.error,
                         path: held.path,
                         span: held.span,
-                        admitted: Admitted::Form(TIMECODE_IN_FORMAT),
-                    })
+                        admitted: refusal.admitted,
+                    }),
                 };
                 self.note(&mut first, written);
             }
@@ -2300,13 +2299,8 @@ impl<'a> ReflectReader<'a> {
             (ValueKind::Rate, ValueEvent::Unsigned(whole)) => whole_rate(u32::try_from(whole).ok()),
             (ValueKind::Timecode { format }, ValueEvent::Text(text)) => {
                 let (timecode, drop_frame) = Timecode::parse(text).map_err(form_refusal)?;
-                if let TimecodeFormatSource::Fixed(format) = format
-                    && !timecode_fits(timecode, drop_frame, format)
-                {
-                    return Err(Refusal::new(
-                        ReflectError::TextInvalid,
-                        Admitted::Form(TIMECODE_IN_FORMAT),
-                    ));
+                if let TimecodeFormatSource::Fixed(format) = format {
+                    check_timecode(timecode, drop_frame, format)?;
                 }
                 Ok(Carrier::Timecode(timecode, drop_frame))
             }
@@ -2560,12 +2554,6 @@ fn enter_optional(value: &mut dyn Reflect) -> Result<&mut dyn Reflect, ReflectEr
         return Ok(value);
     }
     value.field_mut(0).ok_or(ReflectError::NoSuchField)
-}
-
-/// Whether `timecode`, written with or without dropped frame numbers, names an image of
-/// `format`.
-fn timecode_fits(timecode: Timecode, drop_frame: bool, format: TimecodeFormat) -> bool {
-    drop_frame == format.drop_frame && timecode.to_index(format).is_ok()
 }
 
 /// Whether a position fits `format` as it will stand: its time code held, if it fits;

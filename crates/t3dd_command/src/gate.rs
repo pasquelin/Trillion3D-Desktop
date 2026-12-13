@@ -770,8 +770,18 @@ impl Registry {
         // 4. The arguments, then the stamp of a game action.
         let args = match &request.args {
             CallArgs::Json(text) => read_args(decl, text)?,
-            CallArgs::Value(value) => copied_args(decl, envelope, value.as_ref())?,
-            CallArgs::Lent(value) => copied_args(decl, envelope, *value)?,
+            CallArgs::Value(value) => copied_args(
+                decl,
+                self.commands[id.index()].args_bounded,
+                envelope,
+                value.as_ref(),
+            )?,
+            CallArgs::Lent(value) => copied_args(
+                decl,
+                self.commands[id.index()].args_bounded,
+                envelope,
+                *value,
+            )?,
         };
         // In the envelope from here: a call that stops before it runs gives its box back with
         // the envelope, for the next call of its command; a refusal moves it to its kept boxes.
@@ -1763,9 +1773,11 @@ fn give_back_unused(source: &mut CallSource, envelope: Box<Envelope>) {
 /// that takes again the room of the box, a text growing only past its longest value seen.
 /// Checked first against their bounds, as arguments read from JSON are (§3.5.1, step 4): a
 /// value out of its range, or a float that is not finite, is refused with the path of its
-/// field and what the field admits. The check allocates nothing.
+/// field and what the field admits, as the reader gives it for JSON. The check allocates
+/// nothing, and is skipped for a type that bears no bound (`bounded`, read at the freeze).
 fn copied_args(
     decl: &'static CommandDecl,
+    bounded: bool,
     envelope: &mut Envelope,
     value: &dyn Reflect,
 ) -> Result<Box<dyn Reflect>, CommandError> {
@@ -1778,12 +1790,9 @@ fn copied_args(
     if !decl.args.same_type(value.type_desc()) {
         return Err(not_of_its_type());
     }
-    if let Err(read) = t3dd_reflect::check_fields_bounds(value) {
-        let mut text = String::new();
-        if read.write_with_names(decl.args, &mut text).is_err() {
-            text = read.to_string();
-        }
-        return Err(invalid(text, Some(read.path)));
+    // A type that bears no bound anywhere (read once, at the freeze) is not walked.
+    if bounded && let Err(read) = t3dd_reflect::check_fields_bounds(value) {
+        return Err(invalid(refused_text(decl, &read, &read), Some(read.path)));
     }
     // A kept box that takes no copy stays kept: a new box is tried, which replaces it when the
     // envelope comes back.
@@ -1853,10 +1862,7 @@ fn read_reflected_args(
             Ok(target)
         }
         (Err(error), Some(read), key) => {
-            let mut text = String::new();
-            if read.write_with_names(decl.args, &mut text).is_err() {
-                text = error.to_string();
-            }
+            let mut text = refused_text(decl, &read, &error);
             if !key.is_empty() {
                 let _ = write!(text, " (key `{key}`)");
             }
@@ -1864,6 +1870,20 @@ fn read_reflected_args(
         }
         (Err(error), None, _) => Err(invalid(error.to_string(), None)),
     }
+}
+
+/// The text of arguments of `decl` refused by `read`, its fields named; `fallback` when they
+/// cannot be: the same words for arguments read from JSON and given typed.
+fn refused_text(
+    decl: &'static CommandDecl,
+    read: &t3dd_reflect::ReadError,
+    fallback: &dyn core::fmt::Display,
+) -> String {
+    let mut text = String::new();
+    if read.write_with_names(decl.args, &mut text).is_err() {
+        text = fallback.to_string();
+    }
+    text
 }
 
 fn invalid(text: String, field: Option<t3dd_base::FieldPath>) -> CommandError {

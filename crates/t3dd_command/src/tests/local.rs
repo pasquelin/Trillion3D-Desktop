@@ -386,7 +386,7 @@ fn a_local_call_allocates_nothing_once_warm() -> Outcome {
 }
 
 #[test]
-fn a_non_finite_float_is_refused_or_replayed_whole() -> Outcome {
+fn a_non_finite_float_is_refused() -> Outcome {
     let registry = local_registry(&local_settings(SMALL_RING, 8))?;
     let mut track = Track::open(&registry, MAIN_TRACK)?;
     let mut source = keeping_source(&registry);
@@ -1131,5 +1131,64 @@ fn a_full_reserve_keeps_the_envelopes_given_back_last() -> Outcome {
     let request = CallRequest::lent("gi.mark.set", &mark);
     gesture_step(&registry, &mut track, &mut source, &mut answers, request)?;
     assert_eq!(source.reserve_counts().hits, before + 1);
+    Ok(())
+}
+
+/// Four lists of lists: twenty bytes of a path, each index of a list of any count taking five.
+type FourLists = Vec<Vec<Vec<Vec<u8>>>>;
+
+/// Arguments whose paths do not fit a field path: seven lists of lists.
+#[crate::command_args]
+#[reflect(name = "gi.deep_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DeepArgs {
+    /// Lists, seven deep: each index of a list of any count takes five bytes of a path.
+    pub lists: Vec<Vec<Vec<FourLists>>>,
+}
+
+static GI_DEEP: CommandDecl = CommandDecl::new(
+    "gi.deep.set",
+    "Take arguments deeper than a path reaches.",
+    desc!(DeepArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Control(world_nothing),
+)
+.examples(&[Example {
+    args: "{}",
+    result: None,
+}])
+.plan(plan);
+
+static DEEP_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[&GI_DEEP],
+    topics: &[],
+};
+
+#[test]
+fn arguments_whose_paths_do_not_fit_are_refused_at_the_freeze() {
+    let refused = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&DEEP_SET).map(|_| ())
+    });
+    let error = refused.err();
+    assert_eq!(
+        error.as_ref().map(|error| error.code()),
+        Some(codes::DECLARATION_INVALID),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn arguments_without_bounds_are_not_walked() -> Outcome {
+    let registry = local_registry(&local_settings(SMALL_RING, 8))?;
+    let bounded = |name: &str| {
+        registry
+            .find(name)
+            .map(|id| registry.commands[id.index()].args_bounded)
+    };
+    // Ranges, floats: walked. No field at all: nothing to walk.
+    assert_eq!(bounded("gi.view.set"), Some(true));
+    assert_eq!(bounded("gi.far.set"), Some(true));
+    assert_eq!(bounded("demo.get"), Some(false));
     Ok(())
 }

@@ -71,7 +71,9 @@ mod visit;
 
 pub use t3dd_base::FieldPath;
 
-pub use bounds::{Admitted, check_bounds, check_bounds_keeping_infinities, check_fields_bounds};
+pub use bounds::{
+    Admitted, check_bounds, check_bounds_keeping_infinities, check_fields_bounds, holds_bounds,
+};
 pub use catalog::{CATALOG_FORMAT, CatalogFingerprint, catalog_fingerprint, export_catalog};
 pub use cell::{CELL_COORDS_TEXT_BYTES, CellCoords};
 pub use desc::{

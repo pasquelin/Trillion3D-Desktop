@@ -153,8 +153,11 @@ pub(crate) struct ArgsLog {
     /// that keeps envelopes, made whole ahead of its calls by [`ArgsLog::make_whole_at`], or at
     /// its next write once its reserve is made at a first give back.
     whole: bool,
-    /// The calls applied whose arguments were not kept: the serializer refused them (a float
-    /// that is not finite, an error of the reflection), or wrote them otherwise the second time.
+    /// The calls applied whose arguments were not kept: the serializer refused them, or wrote
+    /// them otherwise the second time. Only a fault of the reflection of a type does that (an
+    /// enumeration without its variant, a wrapper without its field): arguments read from JSON
+    /// and typed arguments are checked first, a float that is not finite refused at the gate,
+    /// so that no call of a sound type reaches it.
     not_kept: u64,
 }
 
@@ -324,8 +327,9 @@ pub struct ReserveCounts {
     pub misses: u64,
     /// The envelopes given back and let go: of another source, or past the reserve.
     pub dropped: u64,
-    /// The calls applied whose arguments the journal of the source did not keep: the
-    /// serializer refused them.
+    /// The calls applied whose arguments the journal of the source did not keep, the
+    /// serializer having refused them: a fault of the reflection of their type, never a value
+    /// (the gate refuses a float that is not finite first).
     pub args_not_kept: u64,
 }
 
