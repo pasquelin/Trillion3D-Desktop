@@ -179,14 +179,17 @@ pub fn setting_key(index: &DeclIndex, name: &str) -> SettingKey {
 pub fn atlas_edge_rule(view: &FactView<'_>) -> SettingValue {
     const MIB: u64 = 1 << 20;
     SettingValue::Unsigned(
-        view.unsigned("memory.allowed_bytes")
+        view.unsigned(crate::fact_names::MEMORY_ALLOWED_BYTES)
             .map_or(2_048, |bytes| (bytes / MIB).clamp(256, 16_384)),
     )
 }
 
 /// The facts of a machine whose process may use `bytes`.
 pub fn memory_facts(bytes: u64) -> FactSet {
-    FactSet::new().with("memory.allowed_bytes", FactValue::Unsigned(bytes))
+    FactSet::new().with(
+        crate::fact_names::MEMORY_ALLOWED_BYTES,
+        FactValue::Unsigned(bytes),
+    )
 }
 
 /// The write of `value` into the setting named `name`, from `source`: the request a test makes

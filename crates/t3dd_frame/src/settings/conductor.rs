@@ -534,7 +534,7 @@ mod tests {
     /// of the ring, and when each takes effect (§9): eight at the next boundary, five with the
     /// ring of the track, two with a new anchor of its clock.
     const OF_THE_CLOCK: [(&str, TakesEffectAt); 15] = [
-        ("frame.sim.rate_hz", TakesEffectAt::Reload(TRACK_CLOCK)),
+        (SIM_RATE_SETTING, TakesEffectAt::Reload(TRACK_CLOCK)),
         ("frame.sim.step_mode", TakesEffectAt::Boundary),
         ("frame.wait.method", TakesEffectAt::Boundary),
         ("frame.wait.spin_margin_us", TakesEffectAt::Boundary),

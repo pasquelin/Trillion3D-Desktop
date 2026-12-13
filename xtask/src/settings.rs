@@ -320,7 +320,7 @@ pub struct BuildTimeSettings {
 /// §15.12, §15.19). The rule of `bench_runner`, written once there.
 fn bench_load_limit_rule(view: &FactView<'_>) -> SettingValue {
     let cores: Vec<u64> = view
-        .levels("cpu.levels")
+        .levels(t3dd_settings::fact_names::CPU_LEVELS)
         .iter()
         .map(|level| u64::from(level.max))
         .collect();
