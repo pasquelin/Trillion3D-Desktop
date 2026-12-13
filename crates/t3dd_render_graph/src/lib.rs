@@ -20,6 +20,10 @@ pub mod error;
 pub mod image;
 #[cfg(test)]
 mod image_tests;
+pub mod nodes;
+#[cfg(test)]
+mod nodes_tests;
+pub mod output;
 pub mod record;
 pub mod version;
 
@@ -38,6 +42,8 @@ pub use declare::{
 };
 pub use error::RenderGraphError;
 pub use image::{ImageCounts, ImagePlan, PassDecision, PlanSwitches, SkipReason};
+pub use nodes::{OutputCounts, OutputImage, OutputImageParts, image_graph};
+pub use output::{OutputDesc, OutputExtent, OutputHooks, capacity_for, fits, rendered_extent};
 pub use record::{ImageBlockAddress, ImageFacts, PassContext, PassRecord, RecordFault, Stamp};
 pub use version::VersionCell;
 

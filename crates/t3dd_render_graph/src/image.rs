@@ -104,12 +104,12 @@ pub struct ImagePlan {
     inputs: Vec<u64>,
     /// The same, at the last image the pass ran, recorded or taken back; `None` before.
     last_inputs: Vec<Option<u64>>,
-    /// Whether a tape of each place of the table of kept tapes is kept.
-    kept_present: Vec<bool>,
     /// The version of each resource at this image.
     versions: Vec<u64>,
     /// The optional passes switched off, by position.
     switched_off: Vec<bool>,
+    /// Whether each pass gave a stamp of its own at this image: only such a tape is kept.
+    stamped: Vec<bool>,
     /// The positions of the passes to record at this image: the plan of the recording.
     units: Vec<u32>,
     counts: ImageCounts,
@@ -123,9 +123,9 @@ impl ImagePlan {
             decisions: vec![PassDecision::Record; passes],
             inputs: vec![0; passes],
             last_inputs: vec![None; passes],
-            kept_present: vec![false; usize::try_from(form.kept_places()).unwrap_or(0)],
             versions: vec![0; form.resources.len()],
             switched_off: vec![false; passes],
+            stamped: vec![false; passes],
             units: Vec::with_capacity(passes),
             counts: ImageCounts::default(),
         }
@@ -155,14 +155,13 @@ impl ImagePlan {
         self.counts
     }
 
-    /// Notes whether a tape of the place `place` is kept: set as a kept tape is taken back to its
-    /// place, cleared as one is dropped.
-    pub fn note_kept(&mut self, place: u32, kept: bool) {
-        if let Some(slot) = self
-            .kept_present
-            .get_mut(usize::try_from(place).unwrap_or(usize::MAX))
-        {
-            *slot = kept;
+    /// The case a pass of `places` places of kept tapes takes at the image `facts`: the case of
+    /// the image in flight, or the layer of the histories; one place, the first.
+    pub fn case_of(places: u32, facts: &ImageFacts) -> u32 {
+        if places > 1 {
+            facts.case.max(facts.layer) % places
+        } else {
+            0
         }
     }
 
@@ -173,18 +172,37 @@ impl ImagePlan {
         facts: &ImageFacts,
     ) -> Option<u32> {
         let pass = form.pass_at(position)?;
-        let places = pass.kept_places.max(1);
-        let case = if pass.kept_places > 1 {
-            facts.case.max(facts.layer) % places
-        } else {
-            0
-        };
-        Some(pass.kept_place.saturating_add(case))
+        Some(
+            pass.kept_place
+                .saturating_add(Self::case_of(pass.kept_places, facts)),
+        )
+    }
+
+    /// Forgets the inputs of the pass at `position`: it records at the next image (a fault, a
+    /// tape the card refused to keep).
+    pub(crate) fn forget(&mut self, position: usize) {
+        if let Some(slot) = self.last_inputs.get_mut(position) {
+            *slot = None;
+        }
+    }
+
+    /// Whether the pass at `position` gave a stamp of its own at the last image: its tape is
+    /// worth keeping.
+    pub(crate) fn stamped(&self, position: usize) -> bool {
+        self.stamped.get(position).copied().unwrap_or(false)
     }
 
     /// Plans the image `facts` of `form`: the stamps, the versions, then the decisions, two
-    /// passes over the flat tables; nothing allocated.
-    pub fn plan(&mut self, form: &CompiledRenderGraph, facts: &ImageFacts, switches: PlanSwitches) {
+    /// passes over the flat tables; nothing allocated. `take_kept` takes the kept tape of a place
+    /// for the image and says whether one was there: an unchanged pass whose tape is taken is
+    /// taken back, one whose tape is gone records.
+    pub fn plan(
+        &mut self,
+        form: &CompiledRenderGraph,
+        facts: &ImageFacts,
+        switches: PlanSwitches,
+        take_kept: &mut dyn FnMut(u32) -> bool,
+    ) {
         self.counts = ImageCounts::default();
         self.units.clear();
         // The versions of what enters the graph.
@@ -214,6 +232,9 @@ impl ImagePlan {
         // Forward: stamps, inputs, versions of what each pass writes, the first skips.
         for (position, pass) in form.passes.iter().enumerate() {
             let stamp = pass.record.stamp(facts);
+            if let Some(slot) = self.stamped.get_mut(position) {
+                *slot = stamp != Stamp::ALWAYS;
+            }
             let mut input = if stamp == Stamp::ALWAYS {
                 self.counts.without_stamp += 1;
                 mix(stamp.0, facts.image)
@@ -296,10 +317,10 @@ impl ImagePlan {
             }
             let input = self.inputs.get(position).copied().unwrap_or(0);
             let unchanged = self.last_inputs.get(position).copied().flatten() == Some(input);
-            let kept = Self::kept_place(form, position, facts)
-                .and_then(|place| self.kept_present.get(usize::try_from(place).ok()?).copied())
-                .unwrap_or(false);
-            let next = if switches.kept && unchanged && kept {
+            let kept = switches.kept
+                && unchanged
+                && Self::kept_place(form, position, facts).is_some_and(&mut *take_kept);
+            let next = if kept {
                 self.counts.kept += 1;
                 PassDecision::Reuse
             } else {

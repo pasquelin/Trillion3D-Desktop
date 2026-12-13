@@ -13,7 +13,7 @@ use crate::compile::graph::{Graph, Interval, ResourceRole};
 use crate::compile::memory::{CLASSES, Lives, Placed, Placement};
 use crate::compile::order::Order;
 use crate::compile::{BOUNDS, CompileInput, CutsMode};
-use crate::declare::{PassFlags, PassKind, ResourceOrigin, Use, UseAccess};
+use crate::declare::{PassFlags, PassKind, ResourceOrigin, Use, UseAccess, UseKind};
 use crate::record::PassRecord;
 
 /// A pass of a form, at its position in the order of submission.
@@ -76,6 +76,7 @@ pub struct PassSummary {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FormUse {
     pub(crate) resource: u32,
+    pub(crate) kind: UseKind,
     pub(crate) access: UseAccess,
     pub(crate) interval: Interval,
 }
@@ -177,6 +178,7 @@ impl CompiledRenderGraph {
             form.uses
                 .extend(graph.uses_of(pass).iter().map(|used| FormUse {
                     resource: used.resource,
+                    kind: used.kind,
                     access: used.access,
                     interval: used.interval,
                 }));

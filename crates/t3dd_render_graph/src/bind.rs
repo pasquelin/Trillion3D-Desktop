@@ -6,12 +6,13 @@
 //! these lists, one write each.
 
 use t3dd_gpu::{
-    BindIndex, BufferId, BufferRange, BufferRef, DeclaredAccess, DeviceObject, SyncCut, TextureId,
+    BindIndex, BufferId, BufferRange, BufferRef, ColorAttachment, DeclaredAccess, DepthAttachment,
+    DeviceObject, SyncCut, TextureId, TextureRegion,
 };
 
 use crate::compile::CompiledRenderGraph;
 use crate::compile::cuts::FormCut;
-use crate::declare::ResourceOrigin;
+use crate::declare::{ResourceOrigin, UseKind};
 use crate::error::RenderGraphError;
 use crate::record::Bound;
 
@@ -73,6 +74,10 @@ pub struct BoundCase {
     pub(crate) entry: Vec<SyncCut>,
     pub(crate) exit: Vec<SyncCut>,
     pub(crate) accesses: Vec<DeclaredAccess>,
+    /// The colour targets of a render pass, in the order of their declaration.
+    pub(crate) colors: Vec<ColorAttachment>,
+    /// The depth target of a render pass.
+    pub(crate) depth: Option<DepthAttachment>,
 }
 
 impl BoundCase {
@@ -203,6 +208,24 @@ pub fn bind(
             for used in uses {
                 let object = object_at(form, objects, used.resource, case)?;
                 one.bound.push(object.bound());
+                if let CardObject::Texture { texture, .. } = object {
+                    let target = TextureRegion::corner(texture);
+                    match used.kind {
+                        UseKind::Color { load, store } => one.colors.push(ColorAttachment {
+                            target,
+                            load,
+                            store,
+                        }),
+                        UseKind::Depth { load, store, .. } => {
+                            one.depth = Some(DepthAttachment {
+                                target,
+                                load,
+                                store,
+                            });
+                        }
+                        _ => {}
+                    }
+                }
                 let device = object.device();
                 match one
                     .accesses

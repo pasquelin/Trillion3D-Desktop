@@ -158,15 +158,23 @@ fn facts(image: u64) -> ImageFacts {
     }
 }
 
-/// Plans `image`, then keeps the tape of every pass recorded, as the taking back of the list does.
-fn run(plan: &mut ImagePlan, form: &CompiledRenderGraph, image: u64) {
+/// Plans `image` with the kept tapes of `kept`, then keeps the tape of every pass recorded or
+/// taken back, as the taking back of the list does.
+fn run(plan: &mut ImagePlan, form: &CompiledRenderGraph, image: u64, kept: &mut Vec<bool>) {
     let facts = facts(image);
-    plan.plan(form, &facts, SWITCHES);
+    kept.resize(usize::try_from(form.kept_places()).unwrap_or(0), false);
+    plan.plan(form, &facts, SWITCHES, &mut |place| {
+        kept.get_mut(usize::try_from(place).unwrap_or(usize::MAX))
+            .is_some_and(core::mem::take)
+    });
     for position in 0..form.passes.len() {
-        if plan.decision(position) == Some(PassDecision::Record)
-            && let Some(place) = ImagePlan::kept_place(form, position, &facts)
+        if matches!(
+            plan.decision(position),
+            Some(PassDecision::Record | PassDecision::Reuse)
+        ) && let Some(place) = ImagePlan::kept_place(form, position, &facts)
+            && let Some(slot) = kept.get_mut(usize::try_from(place).unwrap_or(usize::MAX))
         {
-            plan.note_kept(place, true);
+            *slot = true;
         }
     }
 }
@@ -179,19 +187,20 @@ fn run(plan: &mut ImagePlan, form: &CompiledRenderGraph, image: u64) {
 fn still_image_records_nothing_and_allocates_nothing() -> Result<(), RenderGraphError> {
     let scene = scene(false)?;
     let mut plan = ImagePlan::new(&scene.form);
-    run(&mut plan, &scene.form, 1);
+    let mut kept = Vec::new();
+    run(&mut plan, &scene.form, 1, &mut kept);
     assert_eq!(
         plan.counts().recorded,
         5,
         "the first image records everything"
     );
-    run(&mut plan, &scene.form, 2);
-    run(&mut plan, &scene.form, 3);
+    run(&mut plan, &scene.form, 2, &mut kept);
+    run(&mut plan, &scene.form, 3, &mut kept);
     assert_eq!(plan.counts().recorded, 0, "a still image records nothing");
     assert!(plan.units().is_empty());
     let counted = allocation_counter::measure(|| {
         for image in 4..4 + WINDOW {
-            plan.plan(&scene.form, &facts(image), SWITCHES);
+            plan.plan(&scene.form, &facts(image), SWITCHES, &mut |_| true);
         }
     });
     assert_eq!(
@@ -208,9 +217,10 @@ fn still_image_records_nothing_and_allocates_nothing() -> Result<(), RenderGraph
 fn unchanged_view_submits_none_of_its_passes() -> Result<(), RenderGraphError> {
     let scene = scene(false)?;
     let mut plan = ImagePlan::new(&scene.form);
+    let mut kept = Vec::new();
     for image in 1..=3 {
         scene.interface.store(image, Ordering::Relaxed);
-        run(&mut plan, &scene.form, image);
+        run(&mut plan, &scene.form, image, &mut kept);
     }
     for name in ["depth_pass", "lighting", "glow_make", "view_pass"] {
         assert!(
@@ -235,14 +245,15 @@ fn unchanged_view_submits_none_of_its_passes() -> Result<(), RenderGraphError> {
 fn kept_output_skips_its_passes() -> Result<(), RenderGraphError> {
     let scene = scene(false)?;
     let mut plan = ImagePlan::new(&scene.form);
-    run(&mut plan, &scene.form, 1);
-    run(&mut plan, &scene.form, 2);
+    let mut kept = Vec::new();
+    run(&mut plan, &scene.form, 1, &mut kept);
+    run(&mut plan, &scene.form, 2, &mut kept);
     assert_eq!(
         plan.decision(at(&scene.form, "view_pass")),
         Some(PassDecision::Skip(SkipReason::Unchanged))
     );
     scene.camera.store(2, Ordering::Relaxed);
-    run(&mut plan, &scene.form, 3);
+    run(&mut plan, &scene.form, 3, &mut kept);
     for name in ["depth_pass", "lighting", "view_pass"] {
         assert_eq!(
             plan.decision(at(&scene.form, name)),
@@ -250,7 +261,7 @@ fn kept_output_skips_its_passes() -> Result<(), RenderGraphError> {
             "{name} records the moved camera"
         );
     }
-    run(&mut plan, &scene.form, 4);
+    run(&mut plan, &scene.form, 4, &mut kept);
     assert_eq!(
         plan.decision(at(&scene.form, "view_pass")),
         Some(PassDecision::Skip(SkipReason::Unchanged))
@@ -264,9 +275,10 @@ fn kept_output_skips_its_passes() -> Result<(), RenderGraphError> {
 fn optional_pass_switched_off_skips_its_group() -> Result<(), RenderGraphError> {
     let scene = scene(true)?;
     let mut plan = ImagePlan::new(&scene.form);
+    let mut kept = Vec::new();
     let glow = at(&scene.form, "glow_make");
     plan.switch(glow, true);
-    run(&mut plan, &scene.form, 1);
+    run(&mut plan, &scene.form, 1, &mut kept);
     assert_eq!(
         plan.decision(glow),
         Some(PassDecision::Skip(SkipReason::Optional))
@@ -290,8 +302,9 @@ fn a_lost_import_from_another_process_is_counted_and_skips_nothing() -> Result<(
 {
     let scene = scene(false)?;
     let mut plan = ImagePlan::new(&scene.form);
+    let mut kept = Vec::new();
     scene.output_version.mark_lost();
-    run(&mut plan, &scene.form, 1);
+    run(&mut plan, &scene.form, 1, &mut kept);
     assert_eq!(plan.counts().imports_lost, 1);
     assert_eq!(plan.counts().skipped, 0);
     Ok(())
