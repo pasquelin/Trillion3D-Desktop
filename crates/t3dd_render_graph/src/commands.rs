@@ -61,7 +61,7 @@ const fn role_name(role: ResourceRole) -> &'static str {
     }
 }
 
-pub(crate) use set::SET;
+pub(crate) use set::{COMPILE_FAILED, COMPILED, SET};
 
 #[t3dd_command::command_set(module = "render_graph")]
 mod set {
@@ -723,6 +723,28 @@ mod set {
             ..Plan::default()
         })
     }
+
+    /// The words of an event of an output: `{slot, generation, first, second, 0, 0}`.
+    #[t3dd_command::command_result]
+    #[reflect(name = "render_graph.event_words", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct OutputEventWords {
+        /// The words.
+        pub words: Vec<u64>,
+    }
+
+    /// A form of an output was compiled, made and bound: its graph waits for its owner.
+    ///
+    /// Its words: the output (its slot, its generation), then the passes of the form.
+    #[event_topic(name = "render_graph.compiled")]
+    pub(crate) type Compiled = OutputEventWords;
+
+    /// The compilation of an output was refused: its form in place stays.
+    ///
+    /// Its words: the output (its slot, its generation), then the rank of the code of the refusal
+    /// among the codes of `render_graph` plus one; `render_graph.status` says it by name.
+    #[event_topic(name = "render_graph.compile_failed")]
+    pub(crate) type CompileFailed = OutputEventWords;
 
     /// What a trim gave back.
     #[t3dd_command::command_result]

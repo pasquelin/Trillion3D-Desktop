@@ -151,6 +151,17 @@ pub struct ServeReport {
     pub arenas: u32,
 }
 
+/// A compilation said by the module (`render_graph.compiled`, `render_graph.compile_failed`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Said {
+    /// The output.
+    pub output: RenderOutputId,
+    /// The refusal, for a compilation refused.
+    pub refused: Option<RenderGraphError>,
+    /// The passes of the form compiled.
+    pub passes: u32,
+}
+
 /// The arena of the transients of one device.
 #[derive(Debug)]
 struct DeviceArena {
@@ -198,6 +209,8 @@ pub struct RenderGraphs {
     module: ModuleName,
     /// The settings changed since the last point of service: every output compiles again.
     settings_version: u64,
+    /// The compilations made since the module last said them.
+    said: Vec<Said>,
 }
 
 impl core::fmt::Debug for RenderGraphs {
@@ -237,6 +250,7 @@ impl RenderGraphs {
             account,
             module,
             settings_version: 0,
+            said: Vec::new(),
         }
     }
 
@@ -251,6 +265,16 @@ impl RenderGraphs {
     /// The service of the module, asked by each deposit.
     pub fn set_service(&mut self, service: ServiceRequester) {
         let _ = self.service.set(service);
+    }
+
+    /// The compilations made since the last call, for the module to say them.
+    pub fn take_said(&mut self) -> impl Iterator<Item = Said> + '_ {
+        self.said.drain(..)
+    }
+
+    /// The words of the slot and the generation of `id`, for an event.
+    pub fn words(id: RenderOutputId) -> (u64, u64) {
+        (u64::from(id.slot), u64::from(id.generation))
     }
 
     /// The devices of the outputs open, by the group of their gate.
@@ -573,16 +597,36 @@ impl RenderGraphs {
         if output.sets.is_empty() {
             return;
         }
+        let id = RenderOutputId {
+            slot: t3dd_base::noise::saturated_u32(slot),
+            generation: self.generations.get(slot).copied().unwrap_or(0),
+        };
         match self.make(slot, capacity, compiler) {
             Ok(arena_made) => {
                 report.compiled += 1;
                 report.arenas += u32::from(arena_made);
+                let passes = self
+                    .outputs
+                    .get(slot)
+                    .and_then(Option::as_ref)
+                    .and_then(|output| output.image.as_ref())
+                    .map_or(0, |image| image.form().passes.len());
+                self.said.push(Said {
+                    output: id,
+                    refused: None,
+                    passes: t3dd_base::noise::saturated_u32(passes),
+                });
             }
             Err(error) => {
                 report.failed += 1;
                 if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
                     output.failed = Some(error);
                 }
+                self.said.push(Said {
+                    output: id,
+                    refused: Some(error),
+                    passes: 0,
+                });
             }
         }
         if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {

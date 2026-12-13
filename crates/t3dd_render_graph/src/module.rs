@@ -13,7 +13,7 @@ use t3dd_base::{EngineError, HasErrorCode as _, ModuleName};
 use t3dd_ecs::{Resource, ResourceSet, World};
 use t3dd_module::{
     HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
-    PreparedModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    PreparedModule, RunningModule, ServiceContext, StartOutput, StopContext, TopicEmitter,
 };
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
@@ -131,6 +131,8 @@ impl ModuleDefinition for RenderGraphModule {
         Ok(Box::new(Prepared {
             state: RenderGraphState { graphs, settings },
             opener: context.opener().clone(),
+            compiled: context.emitter(crate::commands::COMPILED.name)?,
+            failed: context.emitter(crate::commands::COMPILE_FAILED.name)?,
         }))
     }
 }
@@ -139,6 +141,8 @@ impl ModuleDefinition for RenderGraphModule {
 struct Prepared {
     state: RenderGraphState,
     opener: ModuleOpener,
+    compiled: TopicEmitter,
+    failed: TopicEmitter,
 }
 
 /// Takes the state out of `world`.
@@ -164,6 +168,8 @@ impl PreparedModule for Prepared {
         });
         Ok(Box::new(Running {
             _opener: self.opener,
+            compiled: self.compiled,
+            failed: self.failed,
         }))
     }
 }
@@ -172,6 +178,8 @@ impl PreparedModule for Prepared {
 struct Running {
     /// Held for the life of the module: its service is asked through it.
     _opener: ModuleOpener,
+    compiled: TopicEmitter,
+    failed: TopicEmitter,
 }
 
 /// Writes the set `values` into `settings`: whether it was one of the module's.
@@ -227,6 +235,27 @@ impl RunningModule for Running {
         };
         if let Ok(mut state) = ctx.world.resource_mut::<RenderGraphState>() {
             let _ = state.graphs.serve(&compiler);
+            for said in state.graphs.take_said() {
+                let (slot, generation) = RenderGraphs::words(said.output);
+                match said.refused {
+                    None => {
+                        let _ =
+                            self.compiled
+                                .emit([slot, generation, u64::from(said.passes), 0, 0, 0]);
+                    }
+                    Some(error) => {
+                        let code = error.code();
+                        let rank = crate::codes::LIST
+                            .codes
+                            .iter()
+                            .position(|known| **known == code)
+                            .map_or(0, |rank| {
+                                u64::try_from(rank).map_or(u64::MAX, |rank| rank + 1)
+                            });
+                        let _ = self.failed.emit([slot, generation, rank, 0, 0, 0]);
+                    }
+                }
+            }
         }
     }
 
