@@ -1140,7 +1140,9 @@ fn a_place_closed_and_opened_again_while_answers_come_loses_none() -> Outcome {
                 values.local_answers_capacity = 8 + round * 8;
             });
             registry.apply_settings(&values, &CommandSettingsChanged::ALL);
-            let (mut local, wakes) = open_local(&registry)?;
+            // Its wakes: an answer may be read before its sender wakes, so none is counted here
+            // (`a_mark_left_raised_by_the_source_before_wakes_the_next`).
+            let (mut local, _) = open_local(&registry)?;
             let (_, generation) = local.source.local.ok_or("its place")?;
             current.store(generation, Ordering::Release);
             let capacity = values.local_answers_capacity;
@@ -1157,12 +1159,6 @@ fn a_place_closed_and_opened_again_while_answers_come_loses_none() -> Outcome {
                 std::thread::yield_now();
             }
             current.store(0, Ordering::Release);
-            if got > 0 {
-                assert!(
-                    wakes.load(Ordering::SeqCst) > 0,
-                    "round {round}: its reader woken"
-                );
-            }
             received += got;
             local.close(&registry);
         }
