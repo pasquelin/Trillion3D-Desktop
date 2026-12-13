@@ -4959,6 +4959,7 @@ dependencies = [
  "t3dd_command",
  "t3dd_reflect",
  "t3dd_settings",
+ "t3dd_user_folders",
 ]
 
 [[package]]
