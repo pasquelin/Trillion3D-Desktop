@@ -3785,6 +3785,169 @@ Réglages ajoutés au §9 par les points 19 et 22 :
 | 3 | **Les versions de ce qui se relit** : `Cleared`, la réponse de `setting.save` (`FileWritten`) et `setting.get` (`GetResult`) portent la version de leur changement ou de leur lecture, comme `Written` et les événements de `setting.changed`. | Un client ne peut pas ordonner une réponse sans version contre un événement de la même ligne. |
 | 4 | **L'enregistrement conditionné** : `setting.save` prend une option `if_version` ; il est refusé pour un nom dont la valeur de séance a changé depuis cette version. | Un client qui enregistre une valeur qu'il a posée en séance sait, sans relecture préalable, qu'un autre écrivain l'a changée entre-temps. |
 
+**Amendement 52, « Une seule fonction par réponse, que l'hôte et l'outillage appellent ; plusieurs valeurs d'un fichier de l'auteur en une écriture »** — **brouillon, à valider (DEC-233)** (2026-12-13 ; écrit par l'architecte, branche `design/reglages-demande-o`, partie de `develop` à `31e21bf8b` ; c'est la **demande O** d'`editeur-reglages.md`, amendement 6 (validé), §13.5 et point 7, pour le lot `reglages-reponses-publiques` ; numéro vérifié le 2026-12-13 sur `develop`, `main`, toutes les branches locales et les arbres de `.claude/worktrees/` : 50 est le dernier sur `develop`, **51 est tenu par `lot/doublons-31-aides-essai-2`** (relecture en cours) ; **ajoute** à l'API publique de `t3dd_settings` sans rien en retirer (DEC-264) ; **précise** le §4 (API), le §3.11 (l'écriture d'un fichier de l'auteur) et le §9 (ce qu'appellent `setting.list`, `setting.source.list`, `setting.project.set` et `.clear`, `setting.all_projects.set` et `.clear`, `setting.save {to: project|platform|all_projects}`) ; **aucune commande, aucun réglage, aucun code d'erreur, aucune crate ni dépendance neufs ; aucun `unsafe`**). Le statut et le bloc « Validation » ne changent pas.
+
+**Ce que la personne verra.** Rien de neuf dans l'éditeur ni au terminal par ce seul amendement. Il rend possible ce que l'amendement 6 d'`editeur-reglages.md` promet : la page « Développement », servie par `cargo xtask` (demande Q), montre, refuse et écrit les réglages de l'outillage **exactement** comme l'hôte le fait pour ceux du moteur, parce que les deux appellent les mêmes fonctions. Un `settings/project.toml` du dépôt écrit depuis cette page garde ses commentaires, son ordre, et sa version précédente (copie gardée, `backup.restore`).
+
+**Pourquoi.** `xtask` ne peut pas lier le service de réglages (il n'a ni ordonnanceur ni lot de service ; `commandes.md` §3.14) : il a un registre gelé à chaque appel (`settings::resolve`). Aujourd'hui, les réponses de `setting.list` et `setting.source.list` ne s'obtiennent que par `&SettingsService` (`observe::list`, `observe::source_list`, `pub(crate)`), le plan d'une écriture d'un fichier par le contexte d'une commande de l'hôte (`ObserveCtx`), et l'écriture d'un fichier de l'auteur par le travail de l'hôte (`edit::run_work`, sur un `AuthorWork` préparé à S2). Écrire une seconde fois ces réponses dans `xtask` ferait deux écritures qui divergent (DEC-072) ; d'où une fonction publique par réponse, sur le registre seul, que l'hôte appelle aussi.
+
+**L'état de l'art, vérifié le 2026-12-13 (DEC-313).**
+
+| Sujet | Ce qui existe | Retenu | Source |
+|-------|---------------|--------|--------|
+| Réécrire un TOML en gardant commentaires et ordre | `toml_edit` : analyseur qui « garde la forme » ; commentaires, espaces et ordre relatif des éléments gardés à l'édition ; **deux limites écrites** : l'ordre des clés pointées (`a.b = 1`) n'est pas garanti, un saut de ligne final absent n'est pas gardé ; dernière version 0.25.21 (2026-11-25), MIT ou Apache-2.0. Le dépôt tient 0.25.19 (`[workspace.dependencies]`, `Cargo.lock`), sans option `serde` | **gardé**, sans montée de version : rien de ce que cet amendement emploie n'a changé entre 0.25.19 et 0.25.21 (montée ordinaire, hors de ce lot). Nos fichiers écrivent chaque nom entre guillemets (`"shadow.distance" = 80.5`, essai `edit_keeps_comments_and_order`) : la limite des clés pointées ne touche aucune ligne que nous écrivons ; celle du saut de ligne final est dite et essayée (point 9) | [docs.rs toml_edit](https://docs.rs/crate/toml_edit/latest) ; [dépôt toml_edit](https://github.com/epage/toml_edit) |
+| Le piège connu de `toml_edit` | remplacer une entrée par `insert` perd le commentaire de sa clé et le commentaire de fin de ligne de sa valeur (relevé par une comparaison publiée) | **évité, déjà** : l'édition remplace la valeur en place et lui recopie sa décoration (`put_value`, `file/author.rs`) ; seule une entrée neuve passe par `insert` | [tomlini, POSITIONING](https://docs.rs/crate/tomlini/0.1.0/source/POSITIONING.md) |
+| Autres bibliothèques | `toml` (serde) : aucune forme gardée ; `taplo`, `tombi` : formateurs et serveurs de langage sur un arbre à eux, pas une API d'édition documentée pour ce besoin ; `toml_fast`/`tomlini` (0.1.0) : jeune, une dépendance neuve | **rejetées** (§11 ci-dessous) | [tomlini](https://docs.rs/crate/tomlini/0.1.0/source/POSITIONING.md), [tombi](https://sourceforge.net/projects/tombi.mirror/) |
+| Écrire un fichier d'un coup, sur toutes les plateformes | fichier temporaire dans le même dossier, synchronisé, puis renommé sur l'ancien. `std::fs::rename` (Rust 1.100) : `rename` sous Unix ; sous Windows `MoveFileExW`, avec repli sur `SetFileInformationByHandle`, et **même comportement qu'Unix dès Windows 10 1607 si le système de fichiers admet `FileRenameInfoEx`** (remplacement avec la sémantique POSIX, `FILE_RENAME_REPLACE_IF_EXISTS` et `FILE_RENAME_POSIX_SEMANTICS`). Crates dédiées : `atomic-write-file` (BSD-3-Clause), `atomicwrites` (MIT) | **le mécanisme commun de `commandes.md` §3.4.1, déjà écrit** (`t3dd_command::persist::replace_files`, par `PersistCtx::replace_files` ou `JobCtx::replace_files`) : temporaire verrouillé dans le même dossier, synchronisé selon `persist.sync`, copie gardée (lien dur ou copie, jamais zéro), relevé de reprise, dossiers synchronisés avant le premier renommage, `fs::rename`. Il fait tout ce que font les deux crates, plus la copie et la reprise : aucune dépendance neuve | [Rust std `fs::rename`](https://doc.rust-lang.org/std/fs/fn.rename.html) ; [MS-FSCC, FileRenameInformation](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-fscc/4217551b-d2c0-42cb-9dc1-69a716cf6d0c) ; [FILE_RENAME_INFO](https://learn.microsoft.com/en-us/windows/desktop/api/WinBase/ns-winbase-file_rename_info) ; [atomic-write-file](https://docs.rs/crate/atomic-write-file/0.3.0/source/README.md) ; [atomicwrites](https://docs.rs/crate/atomicwrites) |
+
+**Par plateforme** (DEC-142, DEC-148) : rien de propre à une plateforme dans cet amendement ; l'écriture passe par le stockage du moteur (`NativeFiles`), dont le chemin de chaque plateforme est celui de `commandes.md` §3.4.1. Mesuré ici (macOS) par les essais du lot ; Windows et Linux, compilés et essayés par la CI de `main`.
+
+**Les points.**
+
+| # | Ce qui est fixé | Pourquoi |
+|---|-----------------|----------|
+| 1 | **L'ordre des noms, un type à lui** : `NameOrder`, toutes les clés d'un registre dans l'ordre de leurs noms, fait une fois. L'hôte le fait au gel, dans `SettingsSearch::freeze` (qui le tient déjà, en `Vec<SettingKey>`, `by_name`) et le prête par `SettingsSearch::name_order` (publique ; `by_name`, `pub(crate)`, disparaît) ; le travail de `setting.get {facts}` le fait par `NameOrder::of` sur le registre qu'il gèle (au lieu de son tri écrit à la main, `files.rs`, `get_run` : un doublon de moins) ; `xtask` le fait une fois par appel. Un ordre faux ne peut pas être passé : le type ne se fabrique que par `of`. | Une seule écriture de l'ordre (DEC-072) ; jamais retrié par appel (amendement 17, point 8). |
+| 2 | **La page de `setting.list`** : `settings_page(registry, order, args, page_size)`. C'est `observe::list` tel qu'il est, qui ne lit plus du service que son registre : la taille de page, que l'hôte lisait dans `service.file_settings().list_page_size`, est un argument. `setting.list` de l'hôte l'appelle avec l'ordre de sa recherche et ce réglage ; `xtask` avec son ordre et la taille de page qu'il choisit (demande Q ; `FileSettings::LIST_PAGE_SIZE_DEFAULT`, déjà publique par la dérivation, si son registre ne déclare pas `setting.*`). | La demande O, mot pour mot. |
+| 3 | **La provenance de `setting.source.list`** : `setting_provenance(registry, args)`. C'est `observe::source_list` tel qu'il est, sur le registre seul. | Idem. |
+| 4 | **Le plan d'une écriture d'un fichier de l'auteur** : `file_write_plan(registry, catalog, search, target, write)`. Il rend le `Plan` que rend aujourd'hui, service prêté, le `#[plan]` de `setting.project.set`, `.clear`, `setting.all_projects.set`, `.clear` : le résumé (`settings/project.toml: <nom> = <valeur>`, `… removed`, `the all-projects file: …`), les lignes de ce que la valeur écrite laisse (`setting.masked`, `setting.outweighs`, amendement 45 ; `session::file_write_lines`), puis les réglages marqués `admin` touchés et leur valeur avant et après (`session::mark_plan`). Pour cela, `mark_plan` est coupée en deux : la part qui ne lit que le catalogue, la recherche et le registre (ce que le plan dit des écritures et des retraits), que `file_write_plan` appelle, et l'enveloppe qui lit le contexte (le service prêté ou non, les faits d'un `fact.simulate`), qui appelle la première. **À la porte**, où aucun service n'est prêté (un appel garé pour une personne), les quatre `#[plan]` gardent leur réponse d'aujourd'hui : le résumé et les noms marqués seuls. `write` dit l'écriture : une valeur (`Set`), plusieurs (`Values`, pour `dev.setting.save {values}` de la demande Q : un résumé `settings/project.toml: a = 1; b = 2`, puis les lignes de chaque valeur dans l'ordre de l'appel), ou un retrait (`Clear`). Le plan de `setting.save` (qui déplace la séance) n'en change pas. | La demande O ; une seule écriture des lignes d'un plan. |
+| 5 | **Juger des valeurs pour un fichier de l'auteur, hors de l'hôte** : `author_values_to_set(registry, target, values)` et `author_values_to_clear(registry, target, args)`. La première fait, pour chaque valeur dans l'ordre de l'appel, ce que fait `checked_value` (`project.rs`) : le nom (`@` refusé, nom connu, source admise, réglage qui n'est pas de build, valeur de l'auteur refusée par un jeu livré : `writable_key`), la valeur lue par son type et ses bornes (`read_value`) ; puis **un seul** jugement par ensemble pour toutes (`checked_entries`, amendement 19 point 57 (b)). Pour une valeur, c'est `checked_value` exactement : `checked_value` disparaît, `project_set` et `all_projects_set` appellent la fonction publique. La seconde est `keys_in` puis la liste des retraits, sur la source du fichier visé (`registry.project` ou `registry.all_projects`). Toutes deux rendent des `AuthorValue` (point 6) ; un refus est le `CommandError` que rend l'hôte, code et message compris. | `xtask` refuse ce que l'hôte refuse, par le même code (« `dev_setting_set_refused_writes_nothing` », demande Q). |
+| 6 | **Plusieurs valeurs d'un fichier de l'auteur en un texte** : `author_values_text(read, values, new_file, index)` (`file/author.rs`). Une `AuthorValue` est une clé et une valeur posée (`Some(EntryValue)`) ou retirée (`None`). **La section** se lit dans la déclaration (`index.decl(key)`) : `[select]` pour un sélecteur, `[values]` sinon ; c'est la seule règle, que `project.rs` (`section_of`) prend aussi. **Fichier lu** : chaque valeur, dans l'ordre de l'appel, posée en place sous le nom que tient le fichier (le sien ou un ancien), sa place, ses espaces et son commentaire de fin de ligne gardés ; une valeur neuve au bout de sa section ; un retrait ôte l'entrée sous chacun de ses noms ; chaque conflit qu'une fusion a gardé sur une valeur écrite est réglé — **par les fonctions d'édition qui existent** (`set_entry`, le retrait, `settle_conflicts`), aucune règle d'édition neuve. **Fichier absent** : refusé (`SettingsFileError::not_found`) quand `new_file` le dit (un fichier de plateforme) ; sinon fait comme `new_settings_file` le fait (TOML 1.0, la directive du schéma en première ligne, le format, chaque section triée par nom). **Rien à faire** : le texte rendu est `None` quand il égale le texte lu, et quand le fichier est absent et que toutes les valeurs sont des retraits — **changement voulu** : aujourd'hui, un `setting.project.clear` sur un projet sans `settings/project.toml` crée un fichier qui ne tient que son format ; rien ne le promet, et rien n'est écrit quand rien ne change (règle de code, D16). **Coût** : une lecture du document (`Document::parse`, puis `into_mut`, sans copie du texte), une écriture du texte ; aucune `FileEdit` fabriquée ni clonée : une valeur s'applique empruntée, par la même fonction que `FileEdit::Set` et `FileEdit::Remove` ; seul un fichier neuf trie une liste de références. | Une seule écriture de l'édition (DEC-072) ; DEC-080. |
+| 7 | **Ce que l'hôte prend** : `FileChange` gagne `Values { values: Vec<AuthorValue>, create: bool }`, qui remplace `Edit` pour `setting.project.set` et `.clear`, `setting.all_projects.set` et `.clear`, et `setting.save {to: project|platform|all_projects}` (une seule fonction, `save_to_file`, sert les trois cibles ; `create` est faux pour une plateforme, dont le fichier doit exister). Dans le travail (`run_work`), le texte d'un fichier `Values` est `author_values_text` ; le reste ne change pas : tous les textes lus d'abord, la source de chaque fichier préparée avant toute écriture, tous les fichiers écrits en un lot par `JobCtx::replace_files`. `setting.platform.*`, `setting.profile.*` et `setting.platform.match.*` gardent `Edit` : ils écrivent des limites, des conditions, un ordre et des profils, que des valeurs ne disent pas. **La directive d'un fichier neuf** est faite par une seule fonction, que `edited` et `AuthorFile::of` appellent : aucune pour le fichier Global (amendement 26, point 4). | La demande O : « que l'hôte prend aussi pour l'étape fichier ». |
+| 8 | **`write_author_values(ctx, file, values, limits, index)`** (`commands/edit.rs`), pour un appelant qui n'a rien à faire entre la lecture et l'écriture (une commande `persist` de l'outillage, un essai) : la lecture bornée (`read_settings_text`, `FileLimits`), le texte (`author_values_text`), puis, s'il a changé, **une** écriture par `PersistCtx::replace_files` : fichier temporaire, copie gardée, relevé de reprise, renommage (`commandes.md` §3.4.1) ; à blanc, rien n'est touché et la réponse dit ce qui serait écrit (`WrittenFiles::dry_run`). Elle rend le texte lu (`SettingsText`, son empreinte comprise), le texte écrit et les fichiers écrits. **Le travail de l'hôte n'appelle pas `write_author_values` elle-même, mais ses trois pas, dans le même ordre et par les mêmes fonctions** : il lit tous les fichiers d'un appel avant d'en éditer un, prépare la source de chacun entre l'édition et l'écriture, écrit tous les fichiers en un lot, et son travail préparé (`AuthorWork`) n'est emprunté que pendant l'édition, jamais pendant une opération du stockage (un pas rejoué depuis son début le retrouve entier) : un rappel passé à `write_author_values` emprunterait le contexte deux fois. La seule règle neuve, le texte, n'existe qu'une fois ; l'essai du point 10 prouve que les deux chemins écrivent les mêmes octets. | DEC-072 tenu là où il compte, la règle ; l'ordre « tout lire, tout préparer, puis écrire » du travail gardé. |
+| 9 | **Le saut de ligne final.** `toml_edit` ne garde pas un saut de ligne final absent (sa documentation) : un fichier de l'auteur qui finit sans en reçoit un à sa première écriture ; c'est le seul octet qui peut changer hors des lignes écrites. Dit par l'essai `a_file_without_its_last_line_break_gets_one_and_nothing_else`. | Ne rien promettre que la bibliothèque ne tient pas. |
+| 10 | **Ce que relit une écriture** : `written_states(registry, target, write, written, refused)`. C'est la boucle de fin de `pose` (`commands/edit.rs`) : l'état relu de chaque réglage écrit (`written_states_of`, par la visée de l'écriture : posé dans la source du fichier, ou retiré) et les avertissements de ce qui n'agit pas (`setting.masked`, `setting.outweighs` : `Said::codes`), un réglage refusé n'en disant rien. `pose` en appelle la forme interne, qui prend la visée déjà faite (elle sert aussi `setting.save {to: platform}`, dont la visée nomme la plateforme) ; la fonction publique fait la visée d'une cible et d'une écriture, puis appelle la même ; `xtask`, sur le registre qu'il gèle de nouveau après l'écriture, appelle la publique : les `states` et les avertissements de `setting.file_written` sont ceux de l'hôte. | Sans elle, `xtask` rendrait la forme de l'hôte sans son contenu (amendement 6 point 7 d'`editeur-reglages.md` : « aux formes de l'hôte »). Ajout à la demande O, nécessaire à la demande Q ; dit au conducteur. |
+
+**API publique, esquisses** (§4 ; aucune forme générique ; `t3dd_settings::commands` et `t3dd_settings::file`) :
+
+```rust
+// t3dd_settings::commands (search.rs) — every key in the order of its name, made once
+pub struct NameOrder { /* Box<[SettingKey]>, sorted by name */ }
+impl NameOrder { pub fn of(index: &DeclIndex) -> Self; }
+impl SettingsSearch { pub fn name_order(&self) -> &NameOrder; }      // replaces pub(crate) by_name()
+
+// t3dd_settings::commands (observe.rs) — the answers, on a registry alone
+pub fn settings_page(registry: &SettingsRegistry, order: &NameOrder, args: &ListArgs,
+                     page_size: u32) -> Result<ListResult, CommandError>;        // setting.list
+pub fn setting_provenance(registry: &SettingsRegistry, args: &NameArgs)
+                          -> Result<ProvenanceResult, CommandError>;            // setting.source.list
+
+// t3dd_settings::commands (edit.rs) — the files of the author a tool may write
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AuthorTarget { Project, AllProjects }        // settings/project.toml; the file for all the projects
+pub enum AuthorWrite<'a> {
+    Set { name: &'a str, value: &'a str },            // setting.project.set, setting.all_projects.set
+    Values(&'a [NamedValue]),                         // several values, one write (dev.setting.save)
+    Clear(&'a NamesArgs),                             // setting.project.clear, setting.all_projects.clear
+}
+pub struct AuthorFile { /* path: StoragePath, layer: FileLayer, create: bool, directive: Option<String> */ }
+impl AuthorFile {
+    /// Where `target` lives on this registry, and the directive a new file names (`schema`: the
+    /// path of the schema when `setting.schema_directive` is on; none for the file for all projects).
+    pub fn of(registry: &SettingsRegistry, target: AuthorTarget, schema: Option<&str>) -> Result<Self, CommandError>;
+    pub fn path(&self) -> &StoragePath;
+}
+pub struct AuthorValuesWritten {
+    pub read: Option<SettingsText>,                   // the text read, with its hash; none: no file
+    pub text: Option<String>,                         // the text written; none: nothing changed
+    pub written: Option<WrittenFiles>,                // what the write made (dry_run when it is one)
+}
+pub struct WrittenStates { pub states: Vec<SettingState>, pub warnings: Vec<ErrorCode> }
+
+pub fn author_values_to_set(registry: &mut SettingsRegistry, target: AuthorTarget,
+                            values: &[NamedValue]) -> Result<Vec<AuthorValue>, CommandError>;
+pub fn author_values_to_clear(registry: &SettingsRegistry, target: AuthorTarget,
+                              args: &NamesArgs) -> Result<Vec<AuthorValue>, CommandError>;
+#[cfg(feature = "author-files")]
+pub fn write_author_values(ctx: &mut PersistCtx<'_>, file: &AuthorFile, values: &[AuthorValue],
+                           limits: &FileLimits, index: &DeclIndex)
+                           -> Result<AuthorValuesWritten, CommandError>;
+pub fn file_write_plan(registry: &SettingsRegistry, catalog: &SettingsCatalog, search: &SettingsSearch,
+                       target: AuthorTarget, write: &AuthorWrite<'_>) -> Plan;
+pub fn written_states(registry: &SettingsRegistry, target: AuthorTarget, write: &AuthorWrite<'_>,
+                      written: &[SettingKey], refused: &[SettingKey]) -> Result<WrittenStates, CommandError>;
+
+// t3dd_settings::file (author.rs, option author-files)
+pub struct AuthorValue { pub key: SettingKey, pub value: Option<EntryValue> }   // None: removed
+#[derive(Clone, Copy)]
+pub enum NewAuthorFile<'a> { Refused, Made { directive: Option<&'a str> } }    // what an absent file becomes
+pub fn author_values_text(read: Option<&str>, values: &[AuthorValue], new_file: NewAuthorFile<'_>,
+                          index: &DeclIndex) -> Result<Option<String>, SettingsFileError>;
+```
+
+**Ce qu'appelle désormais chaque commande de l'hôte** (§9 ; aucune n'en change de forme, d'arguments, de classe ni de réponse, sauf le point 6, retrait sur un fichier absent) :
+
+| Commande | Appelle |
+|----------|---------|
+| `setting.list` | `settings_page(service.registry(), search.name_order(), args, service.file_settings().list_page_size)` |
+| `setting.source.list` | `setting_provenance(service.registry(), args)` |
+| `setting.get` (sans faits), `setting.export` | l'ordre par `search.name_order()` (type changé, rien d'autre) |
+| `setting.get {facts}` (son travail) | `NameOrder::of` sur le registre qu'il gèle, puis `get_in` comme avant |
+| `setting.project.set`, `setting.all_projects.set` | préparation : `author_values_to_set` (une valeur), puis un `AuthorWork` d'un fichier `Values` ; travail : `author_values_text` ; fin appliquée : `written_states` dans `pose` ; plan, service prêté : `file_write_plan(…, Set)` |
+| `setting.project.clear`, `setting.all_projects.clear` | préparation : `author_values_to_clear` ; le reste comme ci-dessus, `Clear` |
+| `setting.save {to: project\|platform\|all_projects}` | préparation : les valeurs de la séance jugées comme aujourd'hui (`checked_entries`, valeurs typées), rendues en `AuthorValue` ; travail : `author_values_text` ; fin appliquée : `written_states` ; son plan ne change pas |
+| `setting.platform.*`, `setting.profile.*`, `setting.platform.match.*`, `setting.file.migrate`, `.reload` | rien ne change (`FileChange::Edit`, `Migrate`, `Reload`) |
+
+**Défauts évités** (les seize ; l'amendement ne touche ni l'image ni le temps d'une frame : C-10 et C-11, sans objet).
+
+| # | Touché | Comment, et ce qui le vérifie |
+|---|--------|-------------------------------|
+| D1 | non | sans objet : aucune donnée de jeu ; aucun `Rc`/`Arc` ajouté (revue) |
+| D2 | non | les lectures restent au nœud S2 (§9, amendement 16 point 6), l'écriture dans un travail de fond ; rien ne passe sur un fil principal (revue) |
+| D3 | non | sans objet : ni simulation ni rendu |
+| D4 | oui | aucune allocation ajoutée sur un chemin d'image ; une page n'alloue que sa réponse, jamais une liste du registre : `a_page_costs_the_same_allocations_whatever_the_registry_holds` ; l'édition n'alloue ni ne clone aucune `FileEdit` (point 6, revue) |
+| D5 | non | sans objet : aucune réflexion ajoutée ; les formes publiques sont celles qui existent (`ListResult`, `ProvenanceResult`, `FileWritten`) |
+| D6 | non | sans objet : aucun shader |
+| D7 | non | sans objet |
+| D8 | non | sans objet |
+| D9 | non | sans objet : tout en Rust compilé |
+| D10 | oui | l'outillage écrit son fichier sans lancer un hôte : un appel de `xtask` de plus, pas un moteur ; mesuré par la demande Q |
+| D11 | non | sans objet : rien qui fasse tomber l'éditeur ; l'outillage tourne dans un processus enfant (amendement 6 d'`editeur-reglages.md`) |
+| D12 | non | sans objet |
+| D13 | oui | aucune lecture ni écriture de fichier sur une frame : le travail de fond de l'hôte, ou le processus de l'outillage ; une lecture bornée (`read_at_most`) ; écriture sans perte (temporaire, copie, reprise) : `write_author_values_keeps_a_copy_and_writes_once` |
+| D14 | oui | aucune forme générique dans les signatures publiques (des types concrets ; des durées de vie seules) ; aucune crate ni dépendance neuve ; revue et `tools/check.sh` |
+| D15 | non | sans objet : rien sur le chemin de l'entrée ni de la présentation |
+| D16 | oui | rien n'est écrit quand rien ne change : texte égal au texte lu, ou retraits sur un fichier absent (point 6) : `author_values_that_change_nothing_write_nothing` ; l'ordre des noms n'est jamais retrié par appel (point 1) |
+
+**Techniques.** Aucune technique du chantier n'est rendue caduque ni ajoutée ; celles que ce design applique déjà aux fichiers (édition qui garde la forme, écriture par fichier temporaire et copie gardée, lecture bornée) sont reprises telles quelles, vérifiées ci-dessus.
+
+**Surface de commande.** Aucune commande ni aucun état neufs ; aucune ne change de forme. Les fonctions publiques ne sont pas une seconde porte d'écriture du registre de l'hôte (REG-4 tient) : `author_values_to_set` ne change que le registre qu'on lui prête, pour juger, et le rend tel quel (comme `checked_entries` le fait aujourd'hui) ; `write_author_values` n'écrit qu'un fichier, par un `PersistCtx`, donc depuis une commande `persist` enregistrée (les commandes `dev.setting.*` de la demande Q). Un hôte ne l'appelle jamais : il passe par ses commandes.
+
+**Réglages.** Aucun réglage neuf ; aucune valeur en dur ajoutée : la taille de page est l'argument que donne l'appelant (point 2), les bornes de lecture sont `FileLimits` (déjà réglables), la copie gardée suit `persist.*`.
+
+**Alternatives rejetées.**
+
+| Alternative | Pourquoi non |
+|-------------|--------------|
+| Écrire dans `xtask` ses propres réponses et son écriture du fichier | deux écritures des mêmes règles, qui divergent au premier amendement (DEC-072) ; c'est ce que la demande O évite |
+| Faire tourner un hôte de réglages (le service, ses lots) dans `xtask` | il n'a ni ordonnanceur ni lot de service (`commandes.md` §3.14) ; un moteur entier pour écrire trente-trois lignes ; D10 |
+| `write_author_values` avec un rappel entre la lecture et l'écriture, que le travail de l'hôte appellerait | le rappel devrait emprunter le travail préparé de l'hôte pendant que la fonction emprunte son contexte pour le stockage : deux emprunts du même contexte ; et le travail lit tous les fichiers d'un appel avant d'en éditer un, puis écrit en un lot : une fonction par fichier casserait cet ordre (point 8) |
+| Passer l'ordre des noms en tranche (`&[SettingKey]`) | une tranche mal triée donnerait une page fausse sans erreur ; le type `NameOrder` ne se fait que trié (point 1) |
+| `toml` (serde), `taplo`, `tombi`, `toml_fast` | aucune forme gardée (`toml`) ; un arbre et une dépendance de plus pour ce que `toml_edit`, déjà là, fait (les autres) |
+| `atomic-write-file`, `atomicwrites`, `tempfile::persist` | une dépendance neuve sans copie gardée ni relevé de reprise ; le mécanisme commun de `commandes.md` §3.4.1 fait plus, et il est déjà là |
+| Réécrire le fichier par lignes de texte, sans analyseur | casse une valeur sur plusieurs lignes, une table en ligne, un conflit gardé par une fusion ; refuse moins bien un fichier faux |
+
+**Essais nommés** (`crates/t3dd_settings/tests/`) :
+
+| Essai | Ce qu'il prouve |
+|-------|-----------------|
+| `the_host_and_the_public_functions_answer_the_same_bytes` (`commands_calls/public_answers.rs`) | sur un hôte d'essai dont le projet tient un `settings/project.toml` commenté : la réponse de `setting.list` (sans argument ; `prefix` ; `cursor` et `limit` ; `changed_only` ; `winning_source: project`), de `setting.source.list`, et le plan à blanc de `setting.project.set` et `.clear`, chacun **mis en JSON par l'écrivain des résultats de `t3dd_command`, celui de l'enveloppe**, sont octet pour octet ceux de `settings_page`, `setting_provenance` et `file_write_plan` sur le registre du même hôte ; puis les octets de `settings/project.toml` après `setting.project.set`, `setting.project.clear` et `setting.save {to: project}` sont ceux que `write_author_values` écrit, avec les mêmes valeurs, depuis le même texte, par un `PersistCtx` sur un stockage en mémoire ; et l'état relu (`states`) et les avertissements de chaque réponse sont ceux de `written_states` |
+| `author_values_keep_comments_and_order` (`files_suite/author_values.rs`) | un fichier avec un commentaire d'en-tête, un commentaire au-dessus de chaque entrée, des commentaires de fin de ligne, des lignes vides, `[select]`, `[values]` et une table de profil : trois valeurs en un appel (une changée en place, une neuve, une retirée), **un** texte ; seules ces trois lignes changent (`changed_lines`) ; l'ordre des autres, chaque autre commentaire et le commentaire de fin de ligne de la valeur changée sont gardés ; la neuve est au bout de `[values]` ; un sélecteur va dans `[select]` |
+| `write_author_values_keeps_a_copy_and_writes_once` | une seule écriture (un `WrittenFile`), une copie de la version précédente, que `backup.restore` rend ; à blanc, rien d'écrit et `dry_run` vrai |
+| `author_values_that_change_nothing_write_nothing` | une valeur égale à celle du fichier, et des retraits sur un fichier absent : texte `None`, aucun fichier ni copie |
+| `a_file_without_its_last_line_break_gets_one_and_nothing_else` | point 9 |
+| `an_absent_platform_file_is_refused_and_a_project_file_is_made` | `NewAuthorFile::Refused` et `Made` ; un fichier fait porte la directive du schéma, le fichier Global n'en porte aucune |
+| `author_values_to_set_refuses_as_the_host_refuses` | un nom inconnu, une valeur hors bornes, une source refusée, un réglage de build, un ensemble que deux valeurs ensemble rendent faux : le code et le message de `setting.project.set` ; deux valeurs d'un même ensemble jugées une fois |
+| `a_page_costs_the_same_allocations_whatever_the_registry_holds` | avec le compteur d'allocations des essais du registre : une page de dix lignes compte les mêmes allocations sur un registre de cent et de dix mille réglages |
+| `name_order_is_made_once_per_freeze` | `SettingsSearch::name_order` rend le même ordre que `NameOrder::of` sur le même index, et `setting.get {facts}` pagine comme `setting.get` |
+
+Les essais existants passent sans retouche, sauf un essai qui épinglerait le fichier qu'un retrait crée sur un projet sans `settings/project.toml` (point 6 : il se met à jour à la nouvelle règle).
+
+**Le lot `reglages-reponses-publiques`** (P1 ; demande O). **Fichiers** : `crates/t3dd_settings/src/commands/observe.rs`, `commands/edit.rs`, `commands/mod.rs`, `file/author.rs` (ceux que nomme la demande), et, pour que l'hôte appelle les mêmes fonctions : `commands/search.rs` (`NameOrder`), `commands/session.rs` (`mark_plan` coupée), `commands/set.rs` (les appels et les quatre `#[plan]`), `commands/project.rs` (les préparations, la règle de section), `commands/files.rs` (l'ordre du travail de `setting.get {facts}` et de `setting.export`), `file/mod.rs` (les exports) ; essais neufs `tests/commands_calls/public_answers.rs`, `tests/files_suite/author_values.rs` et leur ligne dans les `main.rs` de ces deux dossiers. **Dépendances** : **après la fusion de `lot/doublons-31-aides-essai-2`** (autre session, relecture en cours), qui tient `commands/observe.rs`, `commands/search.rs` et `tests/files_suite/{common,edit}.rs` (DEC-062 : un fichier, un lot à la fois) ; aucune autre. Les lots `commandes-outillage-appel`, `commandes-federation` et `core-reglages-projet-lies` ne tiennent aucun de ces fichiers et partent ensemble (amendement 6 point 16 d'`editeur-reglages.md`) ; `outils-reglages-dev` (demande Q) attend celui-ci. **Recherche de la meilleure technique au départ du lot** (DEC-313) : celle du tableau ci-dessus, à revérifier si `toml_edit` a publié une version neuve. **Critère de fin** : les essais nommés ; `tools/check.sh` ; relecture complète ; conformité. **Aucun banc** : rien sur un chemin d'image (les allocations sont prouvées par l'essai).
+
+**Ce qui ne change pas.** Les formes, arguments, classes, codes d'erreur, événements et retours (`backup.restore`) de toutes les commandes `setting.*` ; le texte de chaque réponse (prouvé octet pour octet) ; l'ordre du travail d'un fichier de l'auteur (tout lire, tout préparer, écrire en un lot, appliquer à S2) ; les fichiers du joueur ; l'édition des profils, des limites, des conditions et de l'ordre des plateformes ; le mécanisme d'écriture de `commandes.md` §3.4.1 ; `SettingsCatalog::freeze(…).schema()`, déjà public ; les dépendances et leurs versions.
+
+**Question ouverte, pour le conducteur** : le point 10 (`written_states`) dépasse la lettre de la demande O, qui nomme trois réponses et une écriture ; il est ce sans quoi la demande Q rendrait la forme de l'hôte sans son contenu. À garder dans ce lot (recommandé) ou à porter par un amendement de la demande Q.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
