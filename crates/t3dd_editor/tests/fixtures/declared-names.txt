@@ -69,6 +69,8 @@ setting command.play.max_per_tick
 setting command.play.max_players
 setting command.play.pending_capacity
 setting command.play.seq_sources_per_player
+setting command.provider.commands_max
+setting command.provider.read_bytes_max
 setting command.request_keys_bytes
 setting command.request_keys_kept
 setting command.search.bm25_b
