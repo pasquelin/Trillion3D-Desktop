@@ -282,8 +282,8 @@ struct WatchShared {
     #[cfg(test)]
     service_asks: AtomicU64,
     /// For the tests: the deadlines of service the images brought, every deadline served, the
-    /// deadline asked by each wait of the watcher, and the start of each of its turns, in order. A deadline set by the layer is not
-    /// traced, only its service.
+    /// deadline asked by each wait of the watcher, and the start of each of its turns, in order.
+    /// A deadline set by the layer is not traced, only its service.
     #[cfg(test)]
     service_trace: ServiceTrace,
 }
@@ -512,10 +512,12 @@ struct ServiceTrace {
     taken: core::sync::atomic::AtomicUsize,
 }
 
-/// Fixed (test): the steps of the deadline of service a trace keeps, above the few hundred of
-/// the test that reads them (a wait or two per image, an image every two milliseconds).
+/// Fixed (test): the steps of the deadline of service a trace keeps, far above the few hundred
+/// of the test that reads them (about two turns per image, each with a step of its start and
+/// one of its wait, an image every two milliseconds), so that service points late by a few
+/// hundred milliseconds under load still fit.
 #[cfg(test)]
-const SERVICE_TRACE_STEPS: usize = 2048;
+const SERVICE_TRACE_STEPS: usize = 8192;
 /// For the tests: a step of the trace, the deadline an image brought.
 #[cfg(test)]
 const SERVICE_SET: u64 = 0;
@@ -3160,9 +3162,13 @@ pub(crate) mod tests {
              traced, {SERVICE_TRACE_STEPS} kept)",
             trace.taken()
         );
-        let steps: Vec<[u64; 3]> = (0..trace.taken())
-            .filter_map(|index| trace.step(index))
-            .collect();
+        let taken = trace.taken();
+        let steps: Vec<[u64; 3]> = (0..taken).filter_map(|index| trace.step(index)).collect();
+        assert_eq!(
+            steps.len(),
+            taken,
+            "the trace lost steps past the {SERVICE_TRACE_STEPS} kept"
+        );
         let began = shared.since_origin(began);
         let mut set: Option<u64> = None;
         let mut last_served: Option<u64> = None;
