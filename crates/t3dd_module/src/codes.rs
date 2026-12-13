@@ -15,9 +15,9 @@ t3dd_base::error_codes! {
     pub REQUIRES_UNKNOWN = "module.requires_unknown";
     /// The modules present require one another in a loop.
     pub REQUIRES_CYCLE = "module.requires_cycle";
-    /// A name declared twice: by two modules (a command, a set of settings, a journal channel,
-    /// a family, an error code), the error naming both; by one module (an error code, an
-    /// offer), the error naming it; or one module given twice in the modules present.
+    /// A name declared twice — by two modules, by a module and the foundation or the program,
+    /// or twice by one module —, or a module given twice in the modules present: the error names
+    /// each one that declares it.
     pub DECLARED_TWICE = "module.declared_twice";
     /// A step of a module failed: the error names the module and the code of its failure.
     pub STEP_FAILED = "module.step_failed";

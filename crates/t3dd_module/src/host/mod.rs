@@ -344,10 +344,11 @@ impl ModuleHost {
     ///
     /// # Errors
     ///
-    /// A requirement unknown or in a loop (`module.requires_unknown`,
-    /// `module.requires_cycle`); a `declare` that failed (`module.step_failed`, the module and
-    /// its code named); a name declared by two modules (`module.declared_twice`, both named), or
-    /// an error code or an offer declared twice by one module (`module.declared_twice`).
+    /// A module given twice in `present` (`module.declared_twice`); a requirement unknown or in a
+    /// loop (`module.requires_unknown`, `module.requires_cycle`); a `declare` that failed
+    /// (`module.step_failed`, the module and its code named); a name declared by two modules
+    /// (`module.declared_twice`, both named), or an error code or an offer declared twice by one
+    /// module (`module.declared_twice`); an offer taken twice (`module.offer_taken_twice`).
     pub fn declare(
         present: &[&'static PresentModule],
         directory: &'static [KnownModule],
@@ -1168,7 +1169,8 @@ fn take_once<'a>(
             "the value {name} the program of the host offers is taken by the module {first} and by the module {second}",
             name = name,
             first = first.0,
-            second = taker.0
+            second = taker.0;
+            hint = "let one module only take the value {name}"
         )
     } else {
         t3dd_base::message!(
@@ -1176,7 +1178,8 @@ fn take_once<'a>(
             name = name,
             from = from,
             first = first.0,
-            second = taker.0
+            second = taker.0;
+            hint = "let one module only take the offer {name} of {from}"
         )
     };
     Err(EngineError::new(codes::OFFER_TAKEN_TWICE, message))
