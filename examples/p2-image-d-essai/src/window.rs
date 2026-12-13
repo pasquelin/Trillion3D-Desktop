@@ -40,7 +40,8 @@ use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowId};
 
 use crate::{
-    Extent, MODULES, Options, Outcome, Then, Told, WindowRun, ask_stop, closed_within, run_engine,
+    Extent, MODULES, Options, Outcome, Then, Told, WindowRun, ask_stop, closed_within,
+    hear_until_over, run_engine,
 };
 
 /// Fixed (standard): the format of the images of the layer, the one of a standard range a layer
@@ -453,13 +454,14 @@ impl Shown<'_> {
             .join()
             .map_err(|_| "the thread of the engine stopped on a panic")?;
         let mut failure = None;
-        for word in engine.told.try_iter() {
-            match word {
-                Told::Failed(why) => failure = failure.or(Some(why)),
-                Told::Over(device) => self.device = device,
-                Told::Drawn(..) | Told::Exported(..) | Told::Commands(_) => {}
+        let device = &mut self.device;
+        hear_until_over(&engine.told, self.options.wait(), |word| match word {
+            Told::Failed(why) => {
+                failure.get_or_insert(why);
             }
-        }
+            Told::Over(over) => *device = over,
+            Told::Drawn(..) | Told::Exported(..) | Told::Commands(_) => {}
+        });
         stopped?;
         if let Some(why) = failure {
             return Err(why.into());

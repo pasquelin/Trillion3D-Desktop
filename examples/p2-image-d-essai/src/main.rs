@@ -30,7 +30,7 @@
 use core::time::Duration;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
@@ -565,7 +565,11 @@ fn draw_and_tell(
     device: &Weak<GpuDevice>,
     commands: &Registry,
 ) {
-    let outcome = draw(context, order, device).and_then(|image| match &order.then {
+    // The device held from the last step of the drawing until the texture is given back, or
+    // left with the device: a stop asked from outside stops `gpu` right after this module, whose
+    // stop wakes this thread but never waits for it; still held, the device closes with this
+    // reference, once the texture is given back. Each way is bounded by the wait of `order`.
+    let outcome = draw(context, order, device).and_then(|(holding, image)| match &order.then {
         Then::Export(file) => match export(order, commands, image, file) {
             // The command may still read the texture: it is not given back, it leaves with the
             // device.
@@ -574,25 +578,37 @@ fn draw_and_tell(
             }
             // Given back whatever the answer said.
             exported => {
-                let given = held(device).and_then(|holding| give_back(&holding, image));
+                let given = give_back(&holding, image);
                 exported.and(given)
             }
         },
-        // The device held until the texture is given back: a stop asked from outside stops
-        // `gpu` right after this module, whose stop wakes this thread but never waits for it;
-        // still held, the device closes with this reference, once the texture is given back.
-        Then::Lend(back, _) => held(device).and_then(|holding| {
+        Then::Lend(back, _) => {
             let lent = order
                 .told
                 .send(Told::Drawn(device.clone(), image))
                 .map_err(|_| "the program no longer waits for the test pattern".into());
-            // Asleep until the window is done or the module stops; both gone, nobody shows it.
-            if lent.is_ok() && !context.should_stop() {
-                let _ = back.recv();
+            if lent.is_err() {
+                return lent.and(give_back(&holding, image));
             }
-            let given = give_back(&holding, image);
-            lent.and(given)
-        }),
+            // Asleep until the window is done or the module stops; both gone, nobody shows it.
+            let _ = back.recv();
+            // Woken by the stop of the module: the window may still copy the texture, which
+            // goes back once the main thread says it no longer shows it, or leaves with the
+            // device past the wait.
+            if context.should_stop()
+                && matches!(
+                    back.recv_timeout(order.wait),
+                    Err(RecvTimeoutError::Timeout)
+                )
+            {
+                return Err(format!(
+                    "the window still showed the test pattern {:?} after the stop",
+                    order.wait
+                )
+                .into());
+            }
+            give_back(&holding, image)
+        }
     });
     if let Err(error) = outcome {
         let _ = order.told.send(Told::Failed(error.to_string()));
@@ -601,7 +617,9 @@ fn draw_and_tell(
     ask_stop(commands);
 }
 
-/// The device of `device`, for one step: an error once it is closed.
+/// The device of `device`, held for one step of the drawing; that of its last step is held on
+/// until the texture drawn is given back: through the whole loan when the test pattern is lent.
+/// An error once the device is closed.
 fn held(device: &Weak<GpuDevice>) -> Outcome<Arc<GpuDevice>> {
     Ok(device
         .upgrade()
@@ -616,8 +634,12 @@ fn give_back(device: &GpuDevice, texture: TextureId) -> Outcome {
 
 /// Draws the test pattern of `order` into a texture: a lease of a background region taken, a
 /// service point of the device let pass between two refusals, the device held for each step
-/// alone. The texture drawn.
-fn draw(context: &DedicatedContext, order: &Order, device: &Weak<GpuDevice>) -> Outcome<TextureId> {
+/// alone. The texture drawn, and the device still held by the step that drew it.
+fn draw(
+    context: &DedicatedContext,
+    order: &Order,
+    device: &Weak<GpuDevice>,
+) -> Outcome<(Arc<GpuDevice>, TextureId)> {
     // Refused before the test pattern is made: a pattern past what the device takes would
     // allocate the pattern, then be refused.
     size_fits_device(&*held(device)?, order.size, order.format)?;
@@ -626,7 +648,7 @@ fn draw(context: &DedicatedContext, order: &Order, device: &Weak<GpuDevice>) -> 
         let step = held(device)?;
         let served = step.count_service_points();
         if let Some(texture) = draw_step(&step, &pattern, order)? {
-            return Ok(texture);
+            return Ok((step, texture));
         }
         // Not held while it waits for the conductor.
         drop(step);
@@ -814,14 +836,14 @@ fn run(
     let mut exported = None;
     let mut device = None;
     let mut failure = None;
-    for word in hear.try_iter() {
-        match word {
-            Told::Exported(answer, done) => exported = Some((answer, done)),
-            Told::Failed(why) => failure = failure.or(Some(why)),
-            Told::Over(on) => device = Some(on),
-            Told::Drawn(..) | Told::Commands(_) => {}
+    hear_until_over(&hear, options.wait(), |word| match word {
+        Told::Exported(answer, done) => exported = Some((answer, done)),
+        Told::Failed(why) => {
+            failure.get_or_insert(why);
         }
-    }
+        Told::Over(on) => device = Some(on),
+        Told::Drawn(..) | Told::Commands(_) => {}
+    });
     ran?;
     if let Some(why) = failure {
         return Err(why.into());
@@ -835,6 +857,20 @@ fn run(
         closed_after_stop: device
             .is_some_and(|device| closed_within(&device, options.wait(), options.look_pause())),
     })
+}
+
+/// Gives each word `hear` brings to `each`, up to `Told::Over`, the last word of the thread of
+/// drawing, which may end after the engine: its stop never waits for that thread. At most `wait`
+/// from now, or until every sender is gone.
+fn hear_until_over(hear: &Receiver<Told>, wait: Duration, mut each: impl FnMut(Told)) {
+    let deadline = Instant::now() + wait;
+    while let Ok(word) = hear.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        let over = matches!(word, Told::Over(_));
+        each(word);
+        if over {
+            break;
+        }
+    }
 }
 
 /// Whether the device of `device` closed once the engine stopped: its thread of watch closes it

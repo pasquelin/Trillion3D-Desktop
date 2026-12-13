@@ -229,23 +229,29 @@ fn a_stop_from_outside_while_lent_gives_the_texture_back() -> Outcome {
             Ok(Told::Exported(..) | Told::Over(_)) | Err(_) => break,
         }
     }
-    // Asked from outside, as a terminal would: whatever was heard, the engine stops.
-    if let Some(commands) = registry.take() {
-        ask_stop(&commands);
+    // The registry, the first word of the module, waited for one wait more when it did not come:
+    // without it the engine cannot be stopped, and the test fails rather than wait for it.
+    if registry.is_none()
+        && let Ok(Told::Commands(commands)) = hear.recv_timeout(options.wait())
+    {
+        registry = Some(commands);
     }
+    let commands = registry.ok_or("the module gave no registry: the engine cannot be stopped")?;
+    // Asked from outside, as a terminal would: whatever was heard, the engine stops.
+    ask_stop(&commands);
+    drop(commands);
     let ran = engine
         .join()
         .map_err(|_| "the thread of the engine stopped on a panic")?;
     drop(done);
-    // Until the thread of drawing ended, its order and its sender dropped with it.
     let mut over = None;
-    while let Ok(word) = hear.recv_timeout(options.wait()) {
-        match word {
-            Told::Failed(why) => failure = failure.or(Some(why)),
-            Told::Over(device) => over = Some(device),
-            Told::Drawn(..) | Told::Exported(..) | Told::Commands(_) => {}
+    hear_until_over(&hear, options.wait(), |word| match word {
+        Told::Failed(why) => {
+            failure.get_or_insert(why);
         }
-    }
+        Told::Over(device) => over = Some(device),
+        Told::Drawn(..) | Told::Exported(..) | Told::Commands(_) => {}
+    });
     ran?;
     assert!(lent, "the test pattern was lent");
     assert_eq!(failure, None, "nothing failed");
