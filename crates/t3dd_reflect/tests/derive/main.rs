@@ -21,6 +21,7 @@ mod recorder;
 mod catalog;
 mod compare;
 mod derived;
+mod flatten;
 mod kinds;
 mod rules;
 

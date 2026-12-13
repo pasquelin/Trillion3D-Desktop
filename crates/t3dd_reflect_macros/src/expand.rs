@@ -1,7 +1,9 @@
 //! What `#[derive(Reflect)]` writes: the descriptor of the type, built with the constructors
 //! a person would call by hand (`TypeDesc::structure`, `FieldDesc::of`, `with_*`), and the
 //! `Reflect` of the type, a `match` on the rank of each field. Linear in the fields: one
-//! descriptor of field, one arm of each `match`, a few checks at compile time.
+//! descriptor of field, one arm of each `match`, a few checks at compile time. A structure
+//! that flattens a field joins its descriptors with those of the type flattened, at compile
+//! time, and hands the ranks of that type to its `field` (`flattened_fields`).
 //!
 //! What the tokens do not tell (whether the type implements `Default`, the kind of a field,
 //! the unit, the color space or the format of a time code a text names, whether a name
@@ -300,7 +302,10 @@ fn field_code(
                 TimecodeSource::Field(format_field) => {
                     let wanted = format_field.value();
                     let Some(sibling) = siblings.iter().find(|sibling| {
-                        !sibling.attrs.skip && sibling.name == wanted && sibling.name != *name
+                        !sibling.attrs.skip
+                            && !sibling.attrs.flatten
+                            && sibling.name == wanted
+                            && sibling.name != *name
                     }) else {
                         return Err(syn::Error::new(
                             format_field.span(),
@@ -652,14 +657,30 @@ fn derive_struct(
     let owner = ident.to_string();
     let (shape, fields) = read_fields(fields)?;
     let reflected: Vec<&FieldInfo> = fields.iter().filter(|field| !field.attrs.skip).collect();
-    refuse_twice(
-        &field_names(&reflected),
-        &format!("the fields of `{owner}`"),
-    )?;
+    if shape == Shape::Ranked
+        && let Some(flattened) = reflected.iter().find(|field| field.attrs.flatten)
+    {
+        return Err(syn::Error::new(
+            flattened.span,
+            "a field by rank is not flattened: the fields of its type keep their names, which \
+             a structure of fields by rank has none of",
+        ));
+    }
+    let own: Vec<&FieldInfo> = reflected
+        .iter()
+        .copied()
+        .filter(|field| !field.attrs.flatten)
+        .collect();
+    refuse_twice(&field_names(&own), &format!("the fields of `{owner}`"))?;
 
     let mut descs = Vec::new();
     let mut checks = type_checks(&r, ident, attrs, stable_name);
     for field in &reflected {
+        if field.attrs.flatten {
+            descs.push(TokenStream::new());
+            checks.extend(flatten_checks(&r, field, &owner, &reflected));
+            continue;
+        }
         let code = field_code(&r, field, &owner, &fields)?;
         descs.push(code.desc);
         checks.extend(code.checks);
@@ -727,19 +748,46 @@ fn derive_struct(
         Shape::Ranked => quote!(tuple),
     };
     let version = attrs.version.unwrap_or(FIRST_VERSION);
+    let (index, other, visitor) = (local("index"), local("other"), local("visitor"));
+    let flattens = reflected.iter().any(|field| field.attrs.flatten);
+    let (fields_desc, joined, field_body, field_mut_body) = if flattens {
+        let flat = flattened_fields(&r, ident, &reflected, &descs, &index);
+        (
+            quote!(<Self as #r::derive_support::FlattenedFields>::FIELDS),
+            flat.joined,
+            flat.field_body,
+            flat.field_mut_body,
+        )
+    } else {
+        // The arms of `field` and `field_mut`: the rank of each reflected field, its member.
+        let ranks: Vec<usize> = (0..reflected.len()).collect();
+        let members: Vec<&Member> = reflected.iter().map(|field| &field.member).collect();
+        (
+            quote!(&[#(#descs),*]),
+            TokenStream::new(),
+            quote! {
+                match #index {
+                    #(#ranks => #some(&self.#members),)*
+                    _ => #none,
+                }
+            },
+            quote! {
+                match #index {
+                    #(#ranks => #some(&mut self.#members),)*
+                    _ => #none,
+                }
+            },
+        )
+    };
     let mut type_desc = quote!(#r::TypeDesc::#constructor(
-        ::core::any::TypeId::of::<Self>(), #stable_name, #version, &[#(#descs),*], #boxed));
+        ::core::any::TypeId::of::<Self>(), #stable_name, #version, #fields_desc, #boxed));
     let value_kind = mark_type(&r, attrs, &mut type_desc);
     type_desc.extend(type_texts(&r, attrs));
-
-    // The arms of `field` and `field_mut`: the rank of each reflected field, its member.
-    let ranks: Vec<usize> = (0..reflected.len()).collect();
-    let members: Vec<&Member> = reflected.iter().map(|field| &field.member).collect();
-    let (index, other, visitor) = (local("index"), local("other"), local("visitor"));
 
     Ok(quote! {
         const _: () = {
             use #r::derive_support::WithoutDefault as _;
+            #joined
             impl #r::Reflected for #ident {
                 const VALUE_KIND: #r::ValueKind = #value_kind;
                 const TYPE_DESC: &'static #r::TypeDesc = &#type_desc;
@@ -752,19 +800,13 @@ fn derive_struct(
                     <Self as #r::Reflected>::TYPE_DESC
                 }
                 fn field(&self, #index: usize) -> ::core::option::Option<&dyn #r::Reflect> {
-                    match #index {
-                        #(#ranks => #some(&self.#members),)*
-                        _ => #none,
-                    }
+                    #field_body
                 }
                 fn field_mut(
                     &mut self,
                     #index: usize,
                 ) -> ::core::option::Option<&mut dyn #r::Reflect> {
-                    match #index {
-                        #(#ranks => #some(&mut self.#members),)*
-                        _ => #none,
-                    }
+                    #field_mut_body
                 }
                 fn set_from(
                     &mut self,
@@ -781,6 +823,191 @@ fn derive_struct(
             };
         };
     })
+}
+
+/// The checks of a flattened field, at compile time where the descriptors are known: its type
+/// is a structure of named fields; no name or former name of its fields is that of a field of
+/// the owner, nor of the fields of a field flattened before it.
+fn flatten_checks(
+    r: &TokenStream,
+    field: &FieldInfo,
+    owner: &str,
+    reflected: &[&FieldInfo],
+) -> TokenStream {
+    let ty = field.ty;
+    let name = &field.name;
+    let fields = quote!(<#ty as #r::Reflected>::TYPE_DESC.fields);
+    let mut checks = check_at(
+        field.span,
+        &quote!(#r::derive_support::flattens(<#ty as #r::Reflected>::TYPE_DESC)),
+        &format!(
+            "the field `{name}` of `{owner}` is flattened: its type is a structure of named fields"
+        ),
+    );
+    let position = reflected
+        .iter()
+        .position(|other| other.member == field.member)
+        .unwrap_or(reflected.len());
+    for (at, other) in reflected.iter().enumerate() {
+        if other.attrs.flatten {
+            // Each pair of flattened fields once: the later one checks the earlier.
+            if at < position {
+                let other_ty = other.ty;
+                let other_name = &other.name;
+                checks.extend(check_at(
+                    field.span,
+                    &quote!(!#r::derive_support::share_a_name(
+                        #fields,
+                        <#other_ty as #r::Reflected>::TYPE_DESC.fields
+                    )),
+                    &format!(
+                        "the fields flattened from `{name}` and from `{other_name}` into \
+                         `{owner}` share a name or a former name"
+                    ),
+                ));
+            }
+            continue;
+        }
+        let names = std::iter::once((other.name.clone(), other.name_span)).chain(
+            other
+                .attrs
+                .aliases
+                .iter()
+                .map(|alias| (alias.value(), alias.span())),
+        );
+        for (own, at) in names {
+            checks.extend(check_at(
+                at,
+                &quote!(!#r::derive_support::names_a_field(#fields, #own)),
+                &format!(
+                    "the name `{own}` of a field of `{owner}` is also a name or a former name of \
+                     the fields flattened from `{name}`"
+                ),
+            ));
+        }
+    }
+    checks
+}
+
+/// What a structure that flattens some of its fields writes beside the usual derivation.
+struct Flattened {
+    /// The implementation of `FlattenedFields`: its descriptors joined, once.
+    joined: TokenStream,
+    /// The body of `field`.
+    field_body: TokenStream,
+    /// The body of `field_mut`.
+    field_mut_body: TokenStream,
+}
+
+/// Writes the descriptors of a structure that flattens some of its fields, joined at compile
+/// time, and the bodies of `field` and `field_mut`. The rank of a field is its place among the
+/// fields described: a run of its own fields is a `match` on the rank, as without flattening;
+/// a field flattened is the next ranks, as many as its type has fields, a count known at
+/// compile time, handed to the `field` of its type. Reaching a field costs a comparison and a
+/// subtraction by part before it, never a search; nothing is computed at start.
+fn flattened_fields(
+    r: &TokenStream,
+    ident: &Ident,
+    reflected: &[&FieldInfo],
+    descs: &[TokenStream],
+    index: &Ident,
+) -> Flattened {
+    /// A part of the structure: a run of its own fields, or one field flattened.
+    enum Part<'a> {
+        Own(Vec<&'a Member>),
+        Flattened(&'a FieldInfo<'a>),
+    }
+    let mut parts: Vec<Part> = Vec::new();
+    let mut joined_parts = Vec::new();
+    let mut counts = Vec::new();
+    for (field, desc) in reflected.iter().zip(descs) {
+        if field.attrs.flatten {
+            let ty = field.ty;
+            let fields = quote!(<#ty as #r::Reflected>::TYPE_DESC.fields);
+            counts.push(quote!(#fields.len()));
+            joined_parts.push(fields);
+            parts.push(Part::Flattened(field));
+            continue;
+        }
+        joined_parts.push(quote!(&[#desc]));
+        counts.push(quote!(1usize));
+        match parts.last_mut() {
+            Some(Part::Own(run)) => run.push(&field.member),
+            _ => parts.push(Part::Own(vec![&field.member])),
+        }
+    }
+    let (some, none) = (some(), none());
+    let (rank, count) = (local("rank"), local("count"));
+    // The steps of `field` (`mutable` false) or `field_mut`: each part but the last takes the
+    // rank when it is within its count, and passes on the rest; the last takes what is left.
+    let steps = |mutable: bool| {
+        let (borrow, reach) = if mutable {
+            (quote!(&mut), quote!(field_mut))
+        } else {
+            (quote!(&), quote!(field))
+        };
+        let last = parts.len().saturating_sub(1);
+        let mut written = TokenStream::new();
+        for (at, part) in parts.iter().enumerate() {
+            let (length, take) = match part {
+                Part::Own(run) => {
+                    let run: &[&Member] = run;
+                    let length = run.len();
+                    let ranks: Vec<usize> = (0..length).collect();
+                    (
+                        quote!(#length),
+                        quote! {
+                            match #rank {
+                                #(#ranks => #some(#borrow self.#run),)*
+                                _ => #none,
+                            }
+                        },
+                    )
+                }
+                Part::Flattened(field) => {
+                    let ty = field.ty;
+                    let member = &field.member;
+                    (
+                        quote!(const { <#ty as #r::Reflected>::TYPE_DESC.fields.len() }),
+                        quote!(#r::Reflect::#reach(#borrow self.#member, #rank)),
+                    )
+                }
+            };
+            if at == last {
+                written.extend(take);
+            } else {
+                written.extend(quote! {
+                    let #count: usize = #length;
+                    if #rank < #count {
+                        return #take;
+                    }
+                    #rank -= #count;
+                });
+            }
+        }
+        // One part reads the rank as it is: nothing is subtracted from it.
+        let binding = if parts.len() > 1 {
+            quote!(let mut #rank = #index;)
+        } else {
+            quote!(let #rank = #index;)
+        };
+        quote! {
+            #binding
+            #written
+        }
+    };
+    let joined = quote! {
+        impl #r::derive_support::FlattenedFields for #ident {
+            const FIELDS: &'static [#r::FieldDesc] = &#r::derive_support::joined_fields::<
+                { 0usize #(+ #counts)* },
+            >(&[#(#joined_parts),*]);
+        }
+    };
+    Flattened {
+        joined,
+        field_body: steps(false),
+        field_mut_body: steps(true),
+    }
 }
 
 /// Adds the former names of the type to its descriptor, and marks it when it is a link;
@@ -891,6 +1118,13 @@ fn derive_enum(
             },
         ));
         let (shape, fields) = read_fields(&variant.fields)?;
+        if let Some(flattened) = fields.iter().find(|field| field.attrs.flatten) {
+            return Err(syn::Error::new(
+                flattened.span,
+                "a field of a variant is not flattened: flatten it in a structure the variant \
+                 holds",
+            ));
+        }
         let reflected: Vec<&FieldInfo> = fields.iter().filter(|field| !field.attrs.skip).collect();
         let label = format!("{owner}::{}", variant.ident);
         refuse_twice(

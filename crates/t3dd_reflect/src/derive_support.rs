@@ -10,7 +10,7 @@
 use core::marker::PhantomData;
 
 pub use t3dd_base::is_name_segment;
-use t3dd_base::{ColorSpace, Rate, TimecodeFormat, is_dotted_name};
+use t3dd_base::{ColorSpace, Rate, TimecodeFormat, is_dotted_name, same_text};
 pub use t3dd_reflect_macros::compiled_text_pattern;
 
 use crate::desc::{FieldDesc, NumericRange, TypeDesc, TypeKind, ValueKind};
@@ -318,6 +318,102 @@ pub const fn edited_together(kind: ValueKind) -> bool {
 /// `domain.setting`), the one grammar of the foundation.
 pub const fn is_stable_name(text: &str) -> bool {
     is_dotted_name(text)
+}
+
+/// The descriptors of the fields of a structure that flattens some of its fields: what the
+/// derivation writes for it, once, at compile time. Its implementation joins the parts of the
+/// structure in the order of declaration, each a field of its own or the fields of the type
+/// of a field flattened (`joined_fields`).
+pub trait FlattenedFields {
+    /// The descriptors, its own and those of the types flattened, in their order.
+    const FIELDS: &'static [FieldDesc];
+}
+
+/// `parts`, the descriptors of each part of a structure in their order, joined into one array
+/// of `N`: the descriptors of a structure that flattens some of its fields. Evaluated at
+/// compile time only, once per structure.
+///
+/// # Panics
+///
+/// When the parts do not hold `N` descriptors: in a constant, at compile time.
+pub const fn joined_fields<const N: usize>(parts: &[&[FieldDesc]]) -> [FieldDesc; N] {
+    // Every place is written below: the filler is never read.
+    let mut joined = [FieldDesc::of::<bool>(""); N];
+    let mut at = 0;
+    let mut part = 0;
+    while part < parts.len() {
+        let fields = parts[part];
+        let mut field = 0;
+        while field < fields.len() {
+            assert!(
+                at < N,
+                "the parts of the structure hold more fields than counted"
+            );
+            joined[at] = fields[field];
+            at += 1;
+            field += 1;
+        }
+        part += 1;
+    }
+    assert!(
+        at == N,
+        "the parts of the structure hold fewer fields than counted"
+    );
+    joined
+}
+
+/// Whether a type may be flattened into a structure: a structure of named fields, read and
+/// written field by field (neither a link nor the format of a time code, whose kinds say what
+/// the whole value is).
+pub const fn flattens(desc: &TypeDesc) -> bool {
+    matches!(desc.kind, TypeKind::Struct) && matches!(desc.value_kind, ValueKind::Composite)
+}
+
+/// Whether `name` is the name or a former name of one of `fields`.
+pub const fn names_a_field(fields: &[FieldDesc], name: &str) -> bool {
+    let mut at = 0;
+    while at < fields.len() {
+        if is_named(&fields[at], name) {
+            return true;
+        }
+        at += 1;
+    }
+    false
+}
+
+/// Whether a field of `first` and a field of `second` share a name or a former name.
+pub const fn share_a_name(first: &[FieldDesc], second: &[FieldDesc]) -> bool {
+    let mut at = 0;
+    while at < first.len() {
+        let field = &first[at];
+        if names_a_field(second, field.name) {
+            return true;
+        }
+        let mut alias = 0;
+        while alias < field.aliases.len() {
+            if names_a_field(second, field.aliases[alias]) {
+                return true;
+            }
+            alias += 1;
+        }
+        at += 1;
+    }
+    false
+}
+
+/// Whether `name` is the name or a former name of `field`.
+const fn is_named(field: &FieldDesc, name: &str) -> bool {
+    if same_text(field.name.as_bytes(), name.as_bytes()) {
+        return true;
+    }
+    let mut alias = 0;
+    while alias < field.aliases.len() {
+        if same_text(field.aliases[alias].as_bytes(), name.as_bytes()) {
+            return true;
+        }
+        alias += 1;
+    }
+    false
 }
 
 #[cfg(test)]
