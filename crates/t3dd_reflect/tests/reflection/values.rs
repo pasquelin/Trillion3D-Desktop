@@ -253,6 +253,25 @@ fn every_field_of_a_value_checked_with_its_path() -> Outcome {
 }
 
 #[test]
+fn a_list_given_to_a_walk_alone_is_refused_by_its_walk() -> Outcome {
+    use crate::types::{WALKED_FIELDS, Walked, WalkedList};
+
+    let field = WALKED_FIELDS.first().ok_or("the field of the list")?;
+    let within = WalkedList(vec![1, 10]);
+    let past = WalkedList(vec![1, 50]);
+    // Its items reach no check by rank: the refusal of the walk is the one given.
+    assert_eq!(check_bounds(field, &within), Ok(()));
+    assert_eq!(check_bounds(field, &past), Err(ReflectError::OutOfRange));
+    assert!(check_fields_bounds(&Walked { list: within }).is_ok());
+    let refused = check_fields_bounds(&Walked { list: past })
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(refused.error, ReflectError::OutOfRange);
+    assert_eq!(refused.path, path(&[0])?);
+    Ok(())
+}
+
+#[test]
 fn a_type_without_bounds_is_known_ahead() {
     use t3dd_reflect::holds_bounds;
 

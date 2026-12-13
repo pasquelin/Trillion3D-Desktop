@@ -761,6 +761,84 @@ impl Reflect for TimecodePair {
     }
 }
 
+/// A list that gives its items to a walk alone, never by rank (as `SettingList` of the
+/// settings does): its items are checked by the one walk of the list.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct WalkedList(pub Vec<u16>);
+
+const WALKED_ITEM: &[FieldDesc] = &[FieldDesc::of::<u16>("item")];
+
+impl Reflected for WalkedList {
+    const VALUE_KIND: ValueKind = ValueKind::List { fixed: None };
+    const ITEM_KIND: ValueKind = u16::VALUE_KIND;
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        core::any::TypeId::of::<Self>(),
+        "test.walked_list",
+        Self::VALUE_KIND,
+        WALKED_ITEM,
+        Some(boxed_default::<WalkedList>),
+    );
+}
+
+impl Reflect for WalkedList {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, _index: usize) -> Option<&dyn Reflect> {
+        None
+    }
+
+    fn field_mut(&mut self, _index: usize) -> Option<&mut dyn Reflect> {
+        None
+    }
+
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
+        self.clone_from(other);
+        Ok(())
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        visitor.begin_list(self.0.len());
+        for item in &self.0 {
+            item.visit(visitor);
+        }
+        visitor.end_list();
+    }
+
+    fn item_count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn resize_items(&mut self, count: usize) -> Result<(), ReflectError> {
+        self.0.resize(count, 0);
+        Ok(())
+    }
+}
+
+/// A list given to a walk alone, its items bounded by its field.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Walked {
+    pub list: WalkedList,
+}
+
+pub const WALKED_FIELDS: &[FieldDesc] =
+    &[FieldDesc::of::<WalkedList>("list").with_range(NumericRange::Unsigned { min: 0, max: 10 })];
+
+reflect_composite!(
+    Walked,
+    ValueKind::Composite,
+    TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
+        "test.walked",
+        1,
+        WALKED_FIELDS,
+        Some(boxed_default::<Walked>),
+    ),
+    [0 => list]
+);
+
 /// A composite with a name, which a reading interns only at its end.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Labelled {
@@ -944,6 +1022,8 @@ pub fn declared() -> Vec<&'static TypeDesc> {
         Node::TYPE_DESC,
         Branch::TYPE_DESC,
         Tall::TYPE_DESC,
+        WalkedList::TYPE_DESC,
+        Walked::TYPE_DESC,
         Handles::TYPE_DESC,
         FitsExactly::TYPE_DESC,
         Aim::TYPE_DESC,

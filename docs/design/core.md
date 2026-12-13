@@ -6528,7 +6528,7 @@ pub enum MainTrackHolder {
 1. **Ce qui entre au §4** : `impl Timecode { pub fn check_text_form(self) -> Result<(), BaseError>; }`, à côté de `Timecode::parse`. Elle dit, sans écrire le texte, si la forme écrite d'un code temporel (`write_text`) se relit (`parse`) : les heures, les minutes et les secondes tiennent en deux chiffres (moins de 100, la base des décimales `crate::text::DECIMAL_BASE` à la puissance `FIELD_DIGITS`), les images en tout nombre ; sinon, la même erreur que `parse` donne de ce texte, `BaseError::TextInvalid` avec la forme d'un code temporel.
 2. **Pourquoi** : la porte des commandes vérifie un code temporel donné typé comme le lecteur de JSON vérifie son texte (`commandes.md` amendement 85, point 19 (i) ; `t3dd_reflect::check_fields_bounds`) ; écrire puis relire le texte à chaque code temporel coûtait un passage de plus (DEC-080).
 3. **L'essai** : `the_text_form_is_checked_as_it_reads_back` (`crates/t3dd_base/src/timecode.rs`) tient « `parse(write_text(t))` réussit si et seulement si `check_text_form(t)` est Ok », avec la même erreur, aux bords 0, 99, 100 et 255 de chaque champ, pour quatre valeurs d'images et avec ou sans numéros sautés ; vu rouge en décalant la borne d'un.
-4. **Le coût** : trois comparaisons et un calcul de la borne, sans allocation.
+4. **Le coût** : trois comparaisons, sans allocation ; la borne, 100, est une constante (`FIELD_PAST`, dans le type des champs, calculée à la compilation depuis `FIELD_DIGITS` et `DECIMAL_BASE`).
 
 ## 16. Validation
 
