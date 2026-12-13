@@ -1125,7 +1125,7 @@ fn a_place_closed_and_opened_again_while_answers_come_loses_none() -> Outcome {
                 seq = seq.wrapping_add(1);
                 let mut answer = unplaced(SourceId::live(crate::ids::local_source_number(0)), seq);
                 answer.local_generation = generation;
-                if seq % 2 == 0 && slot.reserve_places(generation, 1) {
+                if seq.is_multiple_of(2) && slot.reserve_places(generation, 1) {
                     answer.local_promised = 1;
                 }
                 sent.fetch_add(1, Ordering::AcqRel);
