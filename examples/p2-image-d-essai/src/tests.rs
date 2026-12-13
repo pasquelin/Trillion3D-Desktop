@@ -142,6 +142,56 @@ fn a_module_gpu_without_an_adapter_stops_the_example() {
     );
 }
 
+/// The modules of the example as `module.list` gives them, in the order of the start, its answer
+/// written in JSON.
+fn module_list(registry: &Registry) -> Outcome<String> {
+    let mut source = caller(registry).ok_or("no number of source is left for the test")?;
+    match registry.call(&mut source, CallRequest::json("module.list", "{}")) {
+        CallTicket::Ready(envelope) => Ok(envelope.to_json(registry)),
+        CallTicket::Queued(_) => Err("module.list answers at once".into()),
+    }
+}
+
+/// The module of the example starts after `gpu`, so it stops before it, whoever asks the stop:
+/// it may hold the device until its stop. Both requiring nothing, the order goes by name.
+/// Fault posed: the module named `drawing`, before `gpu` by its name, stopped after it, the
+/// device closed under the texture it held.
+#[test]
+fn the_module_of_the_example_stops_before_gpu() -> Outcome {
+    let _turn = engine_turn();
+    let folder = TestFolder::new("p2-image-d-essai-order");
+    let project = folder.path().join("project");
+    let options = options_into(project.clone());
+    let (told, hear) = channel();
+    let (done, back) = channel();
+    let order = options.order(
+        SIZE,
+        FILE_FORMAT,
+        Then::Lend(back, Some(done.clone())),
+        told,
+    );
+    let arguments = options.engine_arguments(launch_arguments(folder.path(), &project, &[]));
+    let engine = std::thread::spawn(move || run_engine(arguments, MODULES, order));
+    let listed = match hear.recv_timeout(options.wait()) {
+        Ok(Told::Commands(registry)) => module_list(&registry),
+        _ => Err("the module of the example gave no registry".into()),
+    };
+    // Whatever was listed, the test pattern is given back and the engine stopped.
+    let _ = done.send(());
+    let ran = engine
+        .join()
+        .map_err(|_| "the thread of the engine stopped on a panic")?;
+    let listed = listed?;
+    ran?;
+    let at = |name: &str| listed.find(&format!("\"{name}\""));
+    let (gpu, example) = (at(t3dd_gpu::MODULE_NAME.0), at(MODULE_NAME));
+    assert!(
+        gpu.is_some() && example.is_some() && gpu < example,
+        "gpu listed before the module of the example: {listed}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_path_is_one_string_of_the_arguments() {
     assert_eq!(json_text("captures/a.png"), "captures/a.png");

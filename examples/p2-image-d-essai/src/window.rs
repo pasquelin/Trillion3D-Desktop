@@ -39,7 +39,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowId};
 
-use crate::{Extent, MODULES, Options, Outcome, Then, Told, WindowRun, closed_within, run_engine};
+use crate::{
+    Extent, MODULES, Options, Outcome, Then, Told, WindowRun, ask_stop, closed_within, run_engine,
+};
 
 /// Fixed (standard): the format of the images of the layer, the one of a standard range a layer
 /// of Metal takes, and so of the test pattern copied into them.
@@ -265,10 +267,27 @@ impl Shown<'_> {
             .options
             .lease_attempts
             .saturating_add(WAITS_BESIDE_LEASES);
-        match engine
-            .told
-            .recv_timeout(self.options.wait().saturating_mul(waits))
+        let deadline = Instant::now() + self.options.wait().saturating_mul(waits);
+        // The registry of the engine, which the module gives once prepared: no test pattern lent
+        // within the waits, the stop is asked through it before the thread of the engine is
+        // waited for, so that the loop of the window is not held until the module gives up.
+        let mut commands = None;
+        let heard = loop {
+            match engine
+                .told
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(Told::Commands(registry)) => commands = Some(registry),
+                heard => break heard,
+            }
+        };
+        if heard.is_err()
+            && let Some(registry) = commands.take()
         {
+            ask_stop(&registry);
+        }
+        drop(commands);
+        match heard {
             Ok(Told::Drawn(device, image)) => {
                 let held = device
                     .upgrade()
@@ -278,10 +297,12 @@ impl Shown<'_> {
             }
             Ok(Told::Failed(why)) => Err(why.into()),
             // The engine ended, or is ended now: what it said, when it said why.
-            Ok(Told::Exported(..) | Told::Over(_)) | Err(_) => match self.end_engine() {
-                Err(why) => Err(why),
-                Ok(_) => Err("the module of the example lent no test pattern".into()),
-            },
+            Ok(Told::Exported(..) | Told::Over(_) | Told::Commands(_)) | Err(_) => {
+                match self.end_engine() {
+                    Err(why) => Err(why),
+                    Ok(_) => Err("the module of the example lent no test pattern".into()),
+                }
+            }
         }
     }
 
@@ -417,14 +438,18 @@ impl Shown<'_> {
             match word {
                 Told::Failed(why) => failure = failure.or(Some(why)),
                 Told::Over(device) => self.device = device,
-                Told::Drawn(..) | Told::Exported(..) => {}
+                Told::Drawn(..) | Told::Exported(..) | Told::Commands(_) => {}
             }
         }
         stopped?;
         if let Some(why) = failure {
             return Err(why.into());
         }
-        Ok(closed_within(&self.device, self.options.look_pause()))
+        Ok(closed_within(
+            &self.device,
+            self.options.wait(),
+            self.options.look_pause(),
+        ))
     }
 
     /// The next instant the window changes, in milliseconds since it was first shown, after

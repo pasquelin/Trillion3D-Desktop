@@ -190,8 +190,8 @@ pub fn size_fits_device(
     )
 }
 
-/// Whether a test pattern of `[width, height]` fits a texture whose sides are at most `side`,
-/// and its upload, `sent` bytes in the ring with each row on the step of the rows of a copy
+/// Whether a test pattern of `[width, height]`, of one texel a side at least, fits a texture
+/// whose sides are at most `side`, and its upload, `sent` bytes in the ring with each row on the step of the rows of a copy
 /// (`GpuDevice::texels_upload_bytes`, `None` past what it counts), a background region of
 /// `region` bytes.
 fn size_fits(
@@ -200,6 +200,11 @@ fn size_fits(
     sent: Option<u64>,
     region: u64,
 ) -> Result<(), String> {
+    if width == 0 || height == 0 {
+        return Err(format!(
+            "a test pattern of {width}x{height} is empty: each side takes one texel at least"
+        ));
+    }
     if width > side || height > side {
         return Err(format!(
             "a test pattern of {width}x{height} passes the largest side of a texture of the device, {side}"
@@ -412,6 +417,13 @@ mod tests {
         );
         // Past what the upload counts: refused, never wrapped.
         assert!(size_fits([u32::MAX, u32::MAX], u32::MAX, None, u64::MAX).is_err());
+        // Empty, said so before the region, whose count is missing for it.
+        for empty in [[0, 4], [4, 0]] {
+            assert!(
+                size_fits(empty, 4, None, 64).is_err_and(|said| said.contains("is empty")),
+                "an empty test pattern said empty"
+            );
+        }
     }
 
     /// The test pattern in `bgra8_unorm` has its red and its blue in each other's place, and is the

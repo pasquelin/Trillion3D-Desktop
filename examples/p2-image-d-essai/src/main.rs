@@ -1,7 +1,7 @@
 //! The first image of the engine, written to a PNG file without a window, or shown in a window.
 //!
 //! The facade starts a game without a window, with the module `gpu` and the module of the
-//! example, `drawing` (`docs/design/gpu.md` amendment 59): `gpu` opens its device on the reference
+//! example, `test_pattern` (`docs/design/gpu.md` amendment 59): `gpu` opens its device on the reference
 //! backend (`gpu.backend = reference`, `gpu.headless = offscreen`), or on Metal
 //! (`--backend metal`).
 //! Once the device is open, a thread of the module of the example, `t3dd-drawing`, draws the test
@@ -80,8 +80,10 @@ pub const DEFAULT_MINIMIZED_MS: u64 = 1_000;
 /// the screen of the window gives none, in hertz: the rate of most screens.
 pub const DEFAULT_FALLBACK_RATE_HZ: u32 = 60;
 
-/// Fixed (format): the name of the module of the example, as its list names it.
-const MODULE_NAME: &str = "drawing";
+/// Fixed (format): the name of the module of the example, as its list names it. It requires
+/// nothing, and the start goes by the rank of the requirements, then by name: this name, after
+/// `gpu`'s, starts it after `gpu` and stops it before, while it may still hold the device.
+const MODULE_NAME: &str = "test_pattern";
 /// Fixed (format): the name of the order the program offers its module at the launch.
 const ORDER: &str = "p2_image_d_essai.order";
 /// Fixed (format): the name of the thread of the module that draws the test pattern.
@@ -93,31 +95,41 @@ const STOP: &str = "engine.stop";
 /// Fixed (format): the format of the test pattern written to a file, the one a PNG file holds.
 const FILE_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 
-/// Fixed (format): what `--help` says.
-const USAGE: &str = "p2-image-d-essai: writes the test pattern of the engine to a PNG file, \
-without a window, on the reference backend or on Metal; or, under Metal, shows it in a window.\n\
-options:\n  --project <dir>   the folder of the project (default: p2-image-d-essai-capture-<your \
-name on the system> in the temporary folder of the system, p2-image-d-essai-capture without a \
-name it can use; each launch writes over it)\n  \
---file <path>     the path of the file in the project (default: captures/test-pattern.png)\n  \
+/// Fixed (structure): the backends `--backend` takes, the default first.
+const BACKENDS: [BackendChoice; 2] = [BackendChoice::Reference, BackendChoice::Metal];
+
+/// What `--help` says, each default and bound read from its one writing.
+fn usage() -> String {
+    let [reference, metal] = BACKENDS.map(BackendChoice::as_str);
+    format!(
+        "p2-image-d-essai: writes the test pattern of the engine to a PNG file, without a window, \
+on the {reference} backend or on Metal; or, under Metal, shows it in a window.\n\
+options:\n  --project <dir>   the folder of the project (default: {DEFAULT_PROJECT}-<your name on \
+the system> in the temporary folder of the system, {DEFAULT_PROJECT} without a name it can use; \
+each launch writes over it)\n  \
+--file <path>     the path of the file in the project (default: {DEFAULT_FILE})\n  \
 --size <w>x<h>    the size of the test pattern, in texels (default: the defaults of \
 test_pattern.headless_width and test_pattern.headless_height)\n  \
 --wait-ms <ms>    the bound of each wait, at most the default of gpu.wait.max_ms (default: the \
 default of test_pattern.wait_ms)\n  \
 --lease-attempts <n>     how many times a background region all busy is asked again, at least 1 \
-(default: 8)\n  \
+(default: {DEFAULT_LEASE_ATTEMPTS})\n  \
 --look-pause-ms <ms>     the sleep between two looks of a wait, at least 1 (default: the default \
 of test_pattern.look_pause_ms)\n  \
---prepare-warn-ms <ms>   past this, a preparation is said slow in the journal, from 1 to 60000, \
-the bounds of engine.module_prepare_warn_ms (default: the default of that setting)\n  \
---backend <name>  reference or metal (default: reference)\n  \
+--prepare-warn-ms <ms>   past this, a preparation is said slow in the journal, from \
+{PREPARE_WARN_MS_LOWEST} to {PREPARE_WARN_MS_HIGHEST}, the bounds of \
+engine.module_prepare_warn_ms (default: the default of that setting)\n  \
+--backend <name>  {reference} or {metal} (default: {reference})\n  \
 --window <ms>     under Metal, shows the test pattern in a window for that long instead of \
 writing it; the size is the window's, --size its size in pixels\n  \
 --minimize-at-ms <ms>    with --window, makes the window small at that time, then shows it \
 again\n  \
---minimized-ms <ms>      with --minimize-at-ms, how long it stays small (default: 1000)\n  \
+--minimized-ms <ms>      with --minimize-at-ms, how long it stays small (default: \
+{DEFAULT_MINIMIZED_MS})\n  \
 --fallback-rate-hz <hz>  with --window, the rate asked of the display link when the screen \
-gives none, at least 1 (default: 60)";
+gives none, at least 1 (default: {DEFAULT_FALLBACK_RATE_HZ})"
+    )
+}
 
 /// What the command line asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -205,7 +217,7 @@ impl Options {
             lease_attempts: DEFAULT_LEASE_ATTEMPTS,
             look_pause_ms: u64::from(drawing.look_pause_ms),
             prepare_warn_ms: None,
-            backend: BackendChoice::Reference,
+            backend: BACKENDS[0],
             window: None,
         };
         let mut shown_ms = None;
@@ -229,13 +241,16 @@ impl Options {
                 "--look-pause-ms" => options.look_pause_ms = number_of(&option, &value)?,
                 "--prepare-warn-ms" => options.prepare_warn_ms = Some(number_of(&option, &value)?),
                 "--backend" => {
-                    options.backend = match value.as_str() {
-                        "reference" => BackendChoice::Reference,
-                        "metal" => BackendChoice::Metal,
-                        _ => {
-                            return Err(format!("--backend takes reference or metal, not {value}"));
-                        }
-                    }
+                    options.backend = BACKENDS
+                        .into_iter()
+                        .find(|backend| backend.as_str() == value)
+                        .ok_or_else(|| {
+                            format!(
+                                "--backend takes {} or {}, not {value}",
+                                BACKENDS[0].as_str(),
+                                BACKENDS[1].as_str()
+                            )
+                        })?;
                 }
                 "--window" => shown_ms = Some(number_of(&option, &value)?),
                 "--minimize-at-ms" => minimize_at_ms = Some(number_of(&option, &value)?),
@@ -316,18 +331,10 @@ impl Options {
     /// the user a test gives): the backend of the module `gpu`, a device off screen, and the
     /// preparation said slow past `--prepare-warn-ms` when it is given.
     fn engine_arguments(&self, launch: Vec<String>) -> Vec<String> {
-        let backend = match self.backend {
-            BackendChoice::Auto => "auto",
-            BackendChoice::Metal => "metal",
-            BackendChoice::Vulkan => "vulkan",
-            BackendChoice::D3d12 => "d3d12",
-            BackendChoice::Console => "console",
-            BackendChoice::Reference => "reference",
-        };
         let mut arguments = launch;
         arguments.extend([
             "--set".to_owned(),
-            format!("gpu.backend={backend}"),
+            format!("gpu.backend={}", self.backend.as_str()),
             "--set".to_owned(),
             "gpu.headless=offscreen".to_owned(),
         ]);
@@ -406,6 +413,9 @@ enum Told {
     Failed(String),
     /// The device of the module, once the work is over: the program reads whether it closed.
     Over(Weak<GpuDevice>),
+    /// The registry of the engine, given once the module is prepared when it is to lend the
+    /// test pattern: the main thread asks the stop through it when nothing is lent in time.
+    Commands(Arc<Registry>),
 }
 
 /// The module of the example: it draws the test pattern the program asks, once the device is
@@ -433,6 +443,11 @@ impl ModuleDefinition for DrawingModule {
             .value_mut()
             .downcast_mut::<Option<Order>>()
             .and_then(Option::take);
+        if let Some(order) = &order
+            && matches!(order.then, Then::Lend(..))
+        {
+            let _ = order.told.send(Told::Commands(context.shared_commands()));
+        }
         Ok(Box::new(Drawing {
             order,
             asked: Instant::now(),
@@ -713,9 +728,10 @@ fn json_text(text: &str) -> String {
     escaped
 }
 
-/// The module of the example, after `gpu` in the list. It does not require `gpu`: a module
-/// `gpu` blocked, without an adapter, would leave it unserved and the engine never stopped;
-/// served, it says that no device opened within the wait and stops the engine.
+/// The module of the example. It does not require `gpu`: a module `gpu` blocked, without an
+/// adapter, would leave it unserved and the engine never stopped; served, it says that no device
+/// opened within the wait and stops the engine. Both of rank 0, its name orders it after `gpu`
+/// (`MODULE_NAME`): started after it, stopped before it, whoever asks the stop.
 static DRAWING_ENTRY: PresentModule = PresentModule {
     name: ModuleName(MODULE_NAME),
     extra_domains: &[],
@@ -798,7 +814,7 @@ fn run(
             Told::Exported(answer, done) => exported = Some((answer, done)),
             Told::Failed(why) => failure = failure.or(Some(why)),
             Told::Over(on) => device = Some(on),
-            Told::Drawn(..) => {}
+            Told::Drawn(..) | Told::Commands(_) => {}
         }
     }
     ran?;
@@ -812,19 +828,23 @@ fn run(
     Ok(Report {
         exported,
         closed_after_stop: device
-            .is_some_and(|device| closed_within(&device, options.look_pause())),
+            .is_some_and(|device| closed_within(&device, options.wait(), options.look_pause())),
     })
 }
 
 /// Whether the device of `device` closed once the engine stopped: its thread of watch closes it
-/// after the stop, so it is looked at until it is gone or the bound of a closing of the device
-/// (`gpu.device.close_wait_ms`, its default, the one the engine of the example runs with) passed,
-/// `look_pause` between two looks.
-fn closed_within(device: &Weak<GpuDevice>, look_pause: Duration) -> bool {
+/// after the stop, having waited for the work in flight at most `gpu.device.close_wait_ms`. The
+/// value the engine runs with cannot be read by the program: the device keeps it to itself, and
+/// the files of the project or of the person may set it, or `gpu.watch.hang_ms` it follows. So
+/// the device is looked at until it is gone, or until the default of that setting passed plus
+/// `margin`, the bound of each wait of the example, for the thread of watch to run and close it
+/// once its wait ends; `look_pause` between two looks. A closing waited for longer, by a setting
+/// above its default, is said open.
+fn closed_within(device: &Weak<GpuDevice>, margin: Duration, look_pause: Duration) -> bool {
     let wait = WatchOptions::default()
         .close_wait_ms()
         .map_or(Duration::ZERO, |ms| Duration::from_millis(u64::from(ms)));
-    let deadline = Instant::now() + wait;
+    let deadline = Instant::now() + wait.saturating_add(margin);
     while device.strong_count() > 0 && Instant::now() < deadline {
         std::thread::sleep(look_pause);
     }
@@ -856,11 +876,11 @@ fn main() -> ExitCode {
     let options = match Options::parse(std::env::args().skip(1)) {
         Ok(Some(options)) => options,
         Ok(None) => {
-            eprintln!("{USAGE}");
+            eprintln!("{}", usage());
             return ExitCode::SUCCESS;
         }
         Err(refused) => {
-            eprintln!("{refused}\n{USAGE}");
+            eprintln!("{refused}\n{}", usage());
             return ExitCode::FAILURE;
         }
     };
