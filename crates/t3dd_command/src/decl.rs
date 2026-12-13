@@ -43,7 +43,7 @@ t3dd_base::define_choice_table!(Effect {
     Persist,
     Destroy,
     External
-});
+}, read);
 
 impl Effect {
     /// The text form.

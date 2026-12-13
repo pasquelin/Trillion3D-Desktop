@@ -23,6 +23,7 @@ use t3dd_settings::{
 /// never `approve`, which a connection of MCP never holds (§3.9.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SettingChoice, Reflect)]
 #[reflect(name = "mcp.granted_scope")]
+#[setting_choice(table, read)]
 pub enum GrantedScope {
     /// The class `observe`.
     Observe,
@@ -51,6 +52,7 @@ impl GrantedScope {
 /// A class of effect that waits for a person (`mcp.confirm_classes`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SettingChoice, Reflect)]
 #[reflect(name = "mcp.confirmed_class")]
+#[setting_choice(table, read)]
 pub enum ConfirmedClass {
     /// The class `observe`.
     Observe,

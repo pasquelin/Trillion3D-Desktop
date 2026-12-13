@@ -21,7 +21,7 @@ t3dd_base::define_choice_table!(Band {
     Frame,
     Service,
     Deferred
-});
+}, read);
 
 impl Band {
     /// The number of bands: an invariant of the structure of the masks and of the order of

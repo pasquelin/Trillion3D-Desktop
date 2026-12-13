@@ -83,13 +83,13 @@ pub enum OutputState {
     Ended,
 }
 
-t3dd_base::define_choice_table!(OutputState {
+t3dd_base::define_choice_table!(pub(crate) OutputState {
     Creating,
     Running,
     Releasing,
     Failed,
     Ended
-});
+}, read);
 
 impl OutputState {
     /// Its name.

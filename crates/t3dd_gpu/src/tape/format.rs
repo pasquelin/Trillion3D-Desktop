@@ -200,13 +200,13 @@ pub enum HandleKind {
     Upload,
 }
 
-t3dd_base::define_choice_table!(HandleKind {
+t3dd_base::define_choice_table!(pub(crate) HandleKind {
     Buffer,
     Texture,
     Pipeline,
     Accel,
     Upload
-});
+}, read);
 
 /// A handle as a tape holds it: its kind, its index and its generation, in two words.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -480,11 +480,11 @@ enum LoadKind {
     DontCare,
 }
 
-t3dd_base::define_choice_table!(LoadKind {
+t3dd_base::define_choice_table!(pub(crate) LoadKind {
     Load,
     Clear,
     DontCare
-});
+}, read);
 
 /// What a render pass does with an attachment at its end.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

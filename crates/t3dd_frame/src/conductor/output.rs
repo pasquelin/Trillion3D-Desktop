@@ -192,7 +192,7 @@ pub enum OutputRedraw {
 }
 
 // Every rule at its rank, as the board of the state keeps it.
-t3dd_base::define_choice_table!(OutputRedraw {
+t3dd_base::define_choice_table!(pub(crate) OutputRedraw {
     OnDemand,
     Continuous,
     WhileAwake
@@ -247,7 +247,7 @@ impl ImageReason {
 }
 
 // Every reason at its rank, as the board of the state keeps it.
-t3dd_base::define_choice_table!(ImageReason {
+t3dd_base::define_choice_table!(pub(crate) ImageReason {
     ChangedStep,
     Interpolating,
     Input,

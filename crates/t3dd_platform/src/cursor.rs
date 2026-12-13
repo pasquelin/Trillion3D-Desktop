@@ -21,12 +21,12 @@ pub enum CursorMode {
     Locked,
 }
 
-t3dd_base::define_choice_table!(CursorMode {
+t3dd_base::define_choice_table!(pub(crate) CursorMode {
     Visible,
     Hidden,
     Confined,
     Locked
-});
+}, read);
 
 impl CursorMode {
     /// Fixed (format): its name in a command.
@@ -82,7 +82,7 @@ pub enum CursorIcon {
     NwseResize,
 }
 
-t3dd_base::define_choice_table!(CursorIcon {
+t3dd_base::define_choice_table!(pub(crate) CursorIcon {
     Default,
     Pointer,
     Text,
@@ -98,7 +98,7 @@ t3dd_base::define_choice_table!(CursorIcon {
     NsResize,
     NeswResize,
     NwseResize
-});
+}, read);
 
 impl CursorIcon {
     /// Fixed (format): its name in a command, as the style sheets of the web name it.

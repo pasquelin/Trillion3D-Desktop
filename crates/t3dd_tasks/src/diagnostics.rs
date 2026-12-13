@@ -96,7 +96,7 @@ pub(crate) enum Signal {
     WorkerPanicked,
 }
 
-t3dd_base::define_choice_table!(Signal {
+t3dd_base::define_choice_table!(pub(crate) Signal {
     SystemSuspended,
     ClassRefused,
     TopologyChanged,
@@ -728,7 +728,7 @@ pub(crate) enum PanicSource {
     Engine,
 }
 
-t3dd_base::define_choice_table!(PanicSource {
+t3dd_base::define_choice_table!(pub(crate) PanicSource {
     Application,
     Engine
 });

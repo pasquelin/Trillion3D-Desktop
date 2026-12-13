@@ -33,7 +33,7 @@ pub enum LostReason {
     ImageAborted,
 }
 
-t3dd_base::define_choice_table!(LostReason {
+t3dd_base::define_choice_table!(pub(crate) LostReason {
     NoReserve,
     AcquireTimeout,
     Occluded,

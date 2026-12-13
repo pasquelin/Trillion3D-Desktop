@@ -115,12 +115,12 @@ pub enum RoleWord {
 }
 
 // Every variant at its rank, the word the board keeps it as.
-t3dd_base::define_choice_table!(RoleWord {
+t3dd_base::define_choice_table!(pub(crate) RoleWord {
     Authority,
     Mirror,
     Predicting,
     View
-});
+}, read);
 
 impl RoleWord {
     /// The text form.
@@ -146,11 +146,11 @@ pub enum StateWord {
 }
 
 // Every variant at its rank, the word the board keeps it as.
-t3dd_base::define_choice_table!(StateWord {
+t3dd_base::define_choice_table!(pub(crate) StateWord {
     Awake,
     Asleep,
     Paused
-});
+}, read);
 
 impl StateWord {
     /// The text form.
@@ -177,12 +177,12 @@ pub enum DueWord {
 }
 
 // Every variant at its rank, the word the board keeps it as.
-t3dd_base::define_choice_table!(DueWord {
+t3dd_base::define_choice_table!(pub(crate) DueWord {
     At,
     Now,
     NextImage,
     NextBeat
-});
+}, read);
 
 impl DueWord {
     /// The text form.

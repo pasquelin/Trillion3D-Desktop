@@ -198,7 +198,7 @@ pub(crate) enum WaitedAbsence {
     WaitingForAHigherCreator,
 }
 
-t3dd_base::define_choice_table!(WaitedAbsence {
+t3dd_base::define_choice_table!(pub(crate) WaitedAbsence {
     None,
     NoServiceWorker,
     NoneAsked,
@@ -206,7 +206,7 @@ t3dd_base::define_choice_table!(WaitedAbsence {
     NoThread,
     ClassRefused,
     WaitingForAHigherCreator
-});
+}, read);
 
 impl WaitedAbsence {
     /// The reason of a stored value.

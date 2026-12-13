@@ -34,7 +34,7 @@ t3dd_base::define_choice_table!(AllocatorChoice {
     Mimalloc,
     MimallocV2,
     System
-});
+}, read);
 
 impl AllocatorChoice {
     /// The text form.

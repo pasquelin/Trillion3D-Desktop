@@ -16,6 +16,7 @@ use crate::settings::timing::GpuTimingSettings;
 /// How the output image enters the acquired image (`gpu.surface.final_copy`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
 #[reflect(name = "gpu.final_copy_choice")]
+#[setting_choice(table, read)]
 pub enum FinalCopyChoice {
     /// What the caller says it will do (`SurfaceDesc::wants`), then `copy`, then `compose`,
     /// each tried once.

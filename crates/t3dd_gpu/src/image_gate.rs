@@ -448,14 +448,14 @@ pub enum ImageTapesOutcome {
     NoList,
 }
 
-t3dd_base::define_choice_table!(ImageTapesOutcome {
+t3dd_base::define_choice_table!(pub(crate) ImageTapesOutcome {
     NoImageYet,
     Lent,
     TakenBack,
     LendRefused,
     DeviceEnded,
     NoList
-});
+}, read);
 
 /// The case of the tapes of one output, shared by its nodes and named by its list.
 pub(crate) struct SlotShared {

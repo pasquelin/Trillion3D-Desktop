@@ -171,7 +171,7 @@ pub(crate) enum Edge {
     LowEndSplit,
 }
 
-t3dd_base::define_choice_table!(Edge {
+t3dd_base::define_choice_table!(pub(crate) Edge {
     Left,
     Right,
     Low,
@@ -180,7 +180,7 @@ t3dd_base::define_choice_table!(Edge {
     LeftSplit,
     LowStartSplit,
     LowEndSplit
-});
+}, read);
 
 /// How a button looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

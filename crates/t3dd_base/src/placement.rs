@@ -25,7 +25,7 @@ crate::define_choice_table!(Placement {
     Level,
     LevelSoft,
     Core
-});
+}, read);
 
 impl Placement {
     /// The name of the choice.

@@ -112,12 +112,12 @@ enum TargetKind {
     User = 3,
 }
 
-t3dd_base::define_choice_table!(TargetKind {
+t3dd_base::define_choice_table!(pub(crate) TargetKind {
     Common,
     Track,
     Output,
     User
-});
+}, read);
 
 impl TargetKind {
     /// The kind whose rank is `rank`, if any.
@@ -276,7 +276,7 @@ enum ScalarTag {
     Name = 6,
 }
 
-t3dd_base::define_choice_table!(ScalarTag {
+t3dd_base::define_choice_table!(pub(crate) ScalarTag {
     None,
     Bool,
     Signed,
@@ -284,7 +284,7 @@ t3dd_base::define_choice_table!(ScalarTag {
     Float,
     Choice,
     Name
-});
+}, read);
 
 impl ScalarTag {
     /// The tag whose rank is `byte`, if any.
@@ -365,7 +365,7 @@ pub enum WaitMoment {
     Program = 3,
 }
 
-t3dd_base::define_choice_table!(WaitMoment {
+t3dd_base::define_choice_table!(pub(crate) WaitMoment {
     Resource,
     Scene,
     Module,

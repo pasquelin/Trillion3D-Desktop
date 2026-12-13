@@ -51,7 +51,7 @@ pub(crate) enum Language {
 pub(crate) const LANGUAGE_COUNT: usize = Language::ALL.len();
 
 // The languages, in the order of the columns of the table.
-t3dd_base::define_choice_table!(Language {
+t3dd_base::define_choice_table!(pub(crate) Language {
     French,
     English,
     German,
@@ -67,7 +67,7 @@ t3dd_base::define_choice_table!(Language {
     Vietnamese,
     Chinese,
     Arabic
-});
+}, read);
 
 /// The language when the system says none the table has.
 const FALLBACK: Language = Language::English;

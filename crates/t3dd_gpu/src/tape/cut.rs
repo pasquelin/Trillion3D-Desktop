@@ -235,7 +235,7 @@ pub enum Layout {
     Present,
 }
 
-t3dd_base::define_choice_table!(Layout {
+t3dd_base::define_choice_table!(pub(crate) Layout {
     Undefined,
     General,
     ColorTarget,
@@ -244,7 +244,7 @@ t3dd_base::define_choice_table!(Layout {
     CopySource,
     CopyDestination,
     Present
-});
+}, read);
 
 /// Levels and layers of a texture.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

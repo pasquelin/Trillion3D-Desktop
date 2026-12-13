@@ -38,14 +38,14 @@ pub enum LoanState {
     Orphan,
 }
 
-t3dd_base::define_choice_table!(LoanState {
+t3dd_base::define_choice_table!(pub(crate) LoanState {
     None,
     Home,
     Lent,
     Returned,
     ToDestroy,
     Orphan
-});
+}, read);
 
 impl LoanState {
     /// The state of number `number`.

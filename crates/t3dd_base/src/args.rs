@@ -112,7 +112,7 @@ const _: () = {
     }
 };
 
-crate::define_choice_table!(ArgKind {
+crate::define_choice_table!(pub(crate) ArgKind {
     Empty,
     Unsigned,
     Signed,

@@ -36,7 +36,7 @@ pub(crate) enum Bar {
 }
 
 // Its place, or their count, in the group above.
-t3dd_base::define_choice_table!(Bar { Column, Row });
+t3dd_base::define_choice_table!(pub(crate) Bar { Column, Row });
 
 /// What the bars know of the editor: whether the tool that moves is armed, the entity chosen, if
 /// one is, whether the scene is the document in front, the speed of the camera, in metres a

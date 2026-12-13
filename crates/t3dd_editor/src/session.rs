@@ -88,7 +88,7 @@ pub(crate) const PANEL_COUNT: usize = PanelId::ALL.len();
 /// the project (1).
 pub(crate) const FOLDER_BRANCHES: usize = 2;
 
-t3dd_base::define_choice_table!(PanelId {
+t3dd_base::define_choice_table!(pub(crate) PanelId {
     Palette,
     SceneTree,
     Properties,
@@ -100,7 +100,7 @@ t3dd_base::define_choice_table!(PanelId {
     GameSetup,
     Problems,
     History
-});
+}, read);
 
 impl PanelId {
     /// The names of the panels on the command line, in the order of [`Self::ALL`].
@@ -170,14 +170,12 @@ pub(crate) enum WindowKind {
 /// settings.
 pub(crate) const WINDOW_KINDS: usize = WindowKind::ALL.len();
 
-t3dd_base::define_choice_table!(WindowKind {
+t3dd_base::define_choice_table!(pub(crate) WindowKind {
     Modules,
     NewDocument,
     Licences,
     About
-});
-
-impl WindowKind {}
+}, read);
 
 /// A zone of the frame the panels take in turn: a half of a column, or of the low band. Declared
 /// in the order of [`Self::ALL`].
@@ -203,7 +201,7 @@ pub(crate) enum PanelZone {
 /// Fixed (structure): the count of the zones.
 pub(crate) const ZONE_COUNT: usize = PanelZone::ALL.len();
 
-t3dd_base::define_choice_table!(PanelZone {
+t3dd_base::define_choice_table!(pub(crate) PanelZone {
     Left,
     LeftBottom,
     LowStart,
@@ -212,7 +210,7 @@ t3dd_base::define_choice_table!(PanelZone {
     RightBottom,
     LowEnd,
     LowEndSecond
-});
+}, read);
 
 impl PanelZone {
     /// The names of the zones in the file of the layout, in the order of [`Self::ALL`].

@@ -20,7 +20,7 @@ pub enum QueueRole {
     Background,
 }
 
-t3dd_base::define_choice_table!(QueueRole {
+t3dd_base::define_choice_table!(pub(crate) QueueRole {
     Main,
     Compute,
     Copy,

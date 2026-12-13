@@ -502,7 +502,7 @@ enum StageEnd {
 }
 
 // The causes in the order of their words in the event: 0 `lease_dropped`, 1 `conductor_closed`.
-t3dd_base::define_choice_table!(StageEnd {
+t3dd_base::define_choice_table!(pub(crate) StageEnd {
     LeaseDropped,
     ConductorClosed
 });
@@ -553,12 +553,12 @@ pub enum ViewRunState {
     Closed,
 }
 
-t3dd_base::define_choice_table!(ViewRunState {
+t3dd_base::define_choice_table!(pub(crate) ViewRunState {
     Open,
     Owing,
     Awaiting,
     Closed
-});
+}, read);
 
 impl ViewRunState {
     /// The text form.

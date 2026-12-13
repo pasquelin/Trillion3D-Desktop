@@ -51,14 +51,14 @@ pub(crate) enum TopologyWait {
     Given,
 }
 
-t3dd_base::define_choice_table!(TopologyWait {
+t3dd_base::define_choice_table!(pub(crate) TopologyWait {
     None,
     Facts,
     Pass,
     Settling,
     Refused,
     Given
-});
+}, read);
 
 impl TopologyWait {
     /// The word of `self`.

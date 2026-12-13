@@ -177,7 +177,7 @@ enum ReleaseCause {
 
 // The causes in the order of their words in the event: 0 `key_dropped`, 1 `module_stopped`,
 // 2 `command`, 3 `stage_removed`.
-t3dd_base::define_choice_table!(ReleaseCause {
+t3dd_base::define_choice_table!(pub(crate) ReleaseCause {
     KeyDropped,
     ModuleStopped,
     Command,

@@ -69,11 +69,11 @@ pub(crate) enum TargetSort {
     Offscreen,
 }
 
-t3dd_base::define_choice_table!(TargetSort {
+t3dd_base::define_choice_table!(pub(crate) TargetSort {
     Window,
     Runtime,
     Offscreen
-});
+}, read);
 
 impl TargetSort {
     /// Its name, as `gpu.surface.list` writes it.
@@ -114,11 +114,11 @@ pub enum FinalPath {
     Direct,
 }
 
-t3dd_base::define_choice_table!(FinalPath {
+t3dd_base::define_choice_table!(pub(crate) FinalPath {
     Compose,
     Copy,
     Direct
-});
+}, read);
 
 impl FinalPath {
     /// Its name, as `gpu.surface.final_copy` and `gpu.surface.list` write it.
@@ -179,7 +179,7 @@ pub enum WindowKind {
     Other,
 }
 
-t3dd_base::define_choice_table!(WindowKind {
+t3dd_base::define_choice_table!(pub(crate) WindowKind {
     NoWindow,
     AppKit,
     UiKit,
@@ -189,7 +189,7 @@ t3dd_base::define_choice_table!(WindowKind {
     Wayland,
     AndroidNdk,
     Other
-});
+}, read);
 
 impl WindowKind {
     /// Its name in lower case, as `gpu.surface.list` writes it.
@@ -226,14 +226,14 @@ pub enum SurfaceColorSpace {
     Hlg,
 }
 
-t3dd_base::define_choice_table!(SurfaceColorSpace {
+t3dd_base::define_choice_table!(pub(crate) SurfaceColorSpace {
     Srgb,
     DisplayP3,
     ExtendedSrgb,
     ExtendedLinearSrgb,
     Pq,
     Hlg
-});
+}, read);
 
 impl SurfaceColorSpace {
     /// Its name, as `gpu.surface.list` writes it.
@@ -277,7 +277,7 @@ t3dd_base::define_choice_table!(PresentMode {
     FifoLatestReady,
     Mailbox,
     Immediate
-});
+}, read);
 
 impl PresentMode {
     /// Its name, as `gpu.surface.list` writes it.

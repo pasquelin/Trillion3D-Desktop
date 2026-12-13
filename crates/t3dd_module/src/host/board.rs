@@ -47,13 +47,13 @@ pub(crate) enum StateByte {
     Blocked,
 }
 
-t3dd_base::define_choice_table!(StateByte {
+t3dd_base::define_choice_table!(pub(crate) StateByte {
     Off,
     Starting,
     On,
     Stopping,
     Blocked
-});
+}, read);
 
 impl StateByte {
     /// The byte read back; a byte no state writes reads off.

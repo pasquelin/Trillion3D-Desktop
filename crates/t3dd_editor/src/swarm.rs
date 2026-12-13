@@ -140,13 +140,13 @@ pub(crate) enum EntityKind {
     Camera,
 }
 
-t3dd_base::define_choice_table!(EntityKind {
+t3dd_base::define_choice_table!(pub(crate) EntityKind {
     Plane,
     Cube,
     Sun,
     Ambient,
     Camera
-});
+}, read);
 
 impl EntityKind {
     /// The kind of `kind`; a box for a number of no kind.

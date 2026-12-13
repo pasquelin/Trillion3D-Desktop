@@ -172,7 +172,7 @@ pub enum LatePolicy {
     Drop,
 }
 
-t3dd_base::define_choice_table!(LatePolicy { ApplyNow, Drop });
+t3dd_base::define_choice_table!(LatePolicy { ApplyNow, Drop }, read);
 
 /// The bounds of node 1 for one track: `command.play.*`, read by node 1 in the version of
 /// settings applied to its world, and handed in `BoundaryInput`.

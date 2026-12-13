@@ -187,13 +187,13 @@ pub enum ModeReason {
     NotCarried,
 }
 
-t3dd_base::define_choice_table!(ModeReason {
+t3dd_base::define_choice_table!(pub(crate) ModeReason {
     Chosen,
     DisplaySignal,
     NoDisplaySignal,
     NoSignalNorMailbox,
     NotCarried
-});
+}, read);
 
 impl ModeReason {
     /// Its name, as `present.status` says it.

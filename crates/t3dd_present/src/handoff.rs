@@ -97,13 +97,13 @@ pub enum DisplayCard {
     NoDisplay,
 }
 
-t3dd_base::define_choice_table!(DisplayCard {
+t3dd_base::define_choice_table!(pub(crate) DisplayCard {
     Unread,
     ThisDevice,
     AnotherCard,
     NotSaid,
     NoDisplay
-});
+}, read);
 
 impl DisplayCard {
     /// Its name, as `present.status` says it.

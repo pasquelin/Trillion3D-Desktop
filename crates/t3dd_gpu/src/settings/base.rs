@@ -121,6 +121,7 @@ pub enum AutoOffChoice {
 /// The value of `gpu.path.force` for one capability: one of the paths of its row, or `off`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
 #[reflect(name = "gpu.path_force_choice")]
+#[setting_choice(table, read)]
 pub enum PathForceChoice {
     /// Follow what the device carries.
     #[default]

@@ -196,7 +196,7 @@ pub(crate) enum Ring {
     Removals,
 }
 
-t3dd_base::define_choice_table!(Ring { Changes, Removals });
+t3dd_base::define_choice_table!(pub(crate) Ring { Changes, Removals });
 
 impl Ring {
     /// The rings of the log: a removal is written in each, so a record cut frees at most this

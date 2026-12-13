@@ -24,7 +24,7 @@ pub enum MemoryKind {
     DeviceVisible,
 }
 
-t3dd_base::define_choice_table!(MemoryKind {
+t3dd_base::define_choice_table!(pub(crate) MemoryKind {
     Device,
     Upload,
     Readback,
@@ -132,7 +132,7 @@ t3dd_base::define_choice_table!(TextureFormat {
     Rgba32Float,
     R32Float,
     Depth32Float
-});
+}, read);
 
 impl TextureFormat {
     /// The least common multiple of `bytes` and of the bytes of a texel of every format: an

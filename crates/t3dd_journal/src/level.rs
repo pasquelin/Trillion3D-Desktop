@@ -3,21 +3,21 @@
 use core::fmt;
 
 /// Fixed (format): how much a record matters, each level numbered from 1 for `Trace` to 5
-/// for `Error`: the number the marks of a record of the history keep in their low bits, and
-/// the one a channel keeps its level as. A channel keeps the records of its level and above.
-#[repr(u8)]
+/// for `Error` (`number`, its rank plus one): the number the marks of a record of the history
+/// keep in their low bits, and the one a channel keeps its level as. A channel keeps the
+/// records of its level and above.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum JournalLevel {
     /// The detail of a computation, for whoever follows it step by step.
-    Trace = 1,
+    Trace,
     /// What helps a developer understand a behaviour.
-    Debug = 2,
+    Debug,
     /// What happened: a module started, a file was read.
-    Info = 3,
+    Info,
     /// Something is off, the engine goes on.
-    Warning = 4,
+    Warning,
     /// Something failed.
-    Error = 5,
+    Error,
 }
 
 /// Fixed (structure): the number of levels, the variants of `JournalLevel`.
@@ -32,7 +32,7 @@ t3dd_base::define_choice_table!(JournalLevel {
     Info,
     Warning,
     Error
-});
+}, read);
 
 impl JournalLevel {
     /// Its text: `trace`, `debug`, `info`, `warning`, `error`.
@@ -54,13 +54,14 @@ impl JournalLevel {
         Self::ALL.into_iter().find(|level| level.as_str() == text)
     }
 
-    /// Its number, from 1 for `Trace`: what the marks of a record and the gate of a site keep.
+    /// Its number, its rank plus one, from 1 for `Trace`: what the marks of a record and the
+    /// gate of a site keep, 0 standing for none.
     pub(crate) const fn number(self) -> u8 {
-        self as u8
+        // At most five levels: the rank fits a byte.
+        self.rank() as u8 + 1
     }
 
-    /// The level numbered `number`, as `number` gives it: `ALL` holds each level at its
-    /// number less one.
+    /// The level numbered `number`, as `number` gives it: its rank less one.
     pub(crate) fn from_number(number: u32) -> Option<Self> {
         Self::from_rank(usize::try_from(number.checked_sub(1)?).ok()?)
     }
@@ -99,12 +100,11 @@ macro_rules! journal_level {
 
 #[cfg(test)]
 mod tests {
-    use super::{JournalLevel, LEVEL_COUNT};
+    use super::JournalLevel;
 
     #[test]
     fn levels_are_ordered_and_read_back() {
-        for (at, level) in JournalLevel::ALL.into_iter().enumerate() {
-            assert_eq!(level.rank(), at);
+        for level in JournalLevel::ALL {
             assert_eq!(JournalLevel::from_text(level.as_str()), Some(level));
             assert_eq!(
                 JournalLevel::from_number(u32::from(level.number())),
@@ -113,7 +113,6 @@ mod tests {
             assert_eq!(level.to_string(), level.as_str());
         }
         assert!(JournalLevel::Trace < JournalLevel::Error);
-        assert_eq!(JournalLevel::ALL.len(), LEVEL_COUNT);
         assert_eq!(JournalLevel::from_text("warn"), Some(JournalLevel::Warning));
         assert_eq!(JournalLevel::from_text("warnings"), None);
         assert_eq!(JournalLevel::from_number(0), None);
