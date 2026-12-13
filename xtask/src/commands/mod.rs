@@ -29,6 +29,8 @@ mod conformity;
 mod crate_graph;
 mod events;
 mod features;
+#[cfg(test)]
+mod flattened_tests;
 mod hardcoded;
 mod math;
 mod settings_coverage;

@@ -439,7 +439,11 @@ fn service_respects_budget() {
                 .main_service_load()
                 .map(|load| load.budget.duration.0)
         };
-        let overran = |rig: &mut Rig| rig.conductor.main_service_load().map(|load| load.overran);
+        let overran = |rig: &mut Rig| {
+            rig.conductor
+                .main_service_load()
+                .map(|load| load.counts.overran)
+        };
         let start = rig.conductor.time();
         // The first lot reads the declared default: a quarter of the nominal step; it makes the
         // version, which the main track applies at its next step.
@@ -478,7 +482,7 @@ fn the_lot_budget_is_read_again_on_a_change_only() {
         let read = |rig: &mut Rig| {
             rig.conductor
                 .main_service_load()
-                .map(|load| (load.budget_reads, load.budget.duration.0))
+                .map(|load| (load.counts.budget_reads, load.budget.duration.0))
         };
         let start = rig.conductor.time();
         // The first lot reads the budget: the declared default; its version goes to the main

@@ -139,7 +139,7 @@ fn long_images_in_simulated_time(stages: Stages) {
     }
     assert!(long.images_count() >= 8, "{stages:?}: the long images left");
     let status = rig.conductor.status();
-    assert_eq!(status.slot_blocked, 0, "{stages:?}: {status:?}");
+    assert_eq!(status.holds.slot_blocked, 0, "{stages:?}: {status:?}");
     assert_eq!(
         rig.conductor.steps_skipped(master),
         Some(0),
@@ -164,7 +164,7 @@ fn a_stage_of_every_step_skips_nothing_in_simulated_time() {
     within(|| {
         let defaults = FrameSettings::default();
         let status = every_step_in_simulated_time(&defaults);
-        assert_eq!(status.pending_blocked, 0, "{status:?}");
+        assert_eq!(status.holds.pending_blocked, 0, "{status:?}");
         let settings = FrameSettings {
             track_clock: TrackClockSettings {
                 max_pending_ticks: Some(4),
@@ -174,8 +174,8 @@ fn a_stage_of_every_step_skips_nothing_in_simulated_time() {
             ..defaults
         };
         let status = every_step_in_simulated_time(&settings);
-        assert_eq!(status.slot_blocked, 0, "{status:?}");
-        assert!(status.pending_blocked > 0, "{status:?}");
+        assert_eq!(status.holds.slot_blocked, 0, "{status:?}");
+        assert!(status.holds.pending_blocked > 0, "{status:?}");
     });
 }
 

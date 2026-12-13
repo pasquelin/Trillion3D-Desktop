@@ -3577,7 +3577,7 @@ pub(super) mod tests {
         );
         assert_eq!(status.live_workers, 1, "the worker was not taken up");
         assert_eq!(
-            scheduler.lane_list().first().map(|lane| lane.lost),
+            scheduler.lane_list().first().map(|lane| lane.activity.lost),
             Some(1),
             "the element that panicked was not counted lost"
         );

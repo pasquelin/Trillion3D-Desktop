@@ -318,7 +318,7 @@ fn two_stages_that_skip_allocate_nothing() {
             "the second stage drew"
         );
         assert_eq!(rig.conductor.steps_skipped(master), Some(0));
-        assert_eq!(rig.conductor.status().slot_blocked, 0);
+        assert_eq!(rig.conductor.status().holds.slot_blocked, 0);
         assert!(probe.count_of(track) > 4_000, "{}", probe.count_of(track));
     });
 }

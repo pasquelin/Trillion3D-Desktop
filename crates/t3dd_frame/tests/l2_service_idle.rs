@@ -578,7 +578,7 @@ impl Bench {
 
     /// The lots of service of the main track that came back having done nothing.
     fn idle_lots(&self) -> u64 {
-        self.rig.conductor.status().service_lots_idle
+        self.rig.conductor.status().events.service_lots_idle
     }
 }
 
@@ -1224,7 +1224,7 @@ impl ServiceSource for DueBeforeWait {
 fn a_due_of_the_facade_before_the_wait_skips_it() {
     within_alone(|| {
         let mut bench = paused();
-        let skipped = bench.rig.conductor.status().sleeps_skipped;
+        let skipped = bench.rig.conductor.status().tally.sleeps_skipped;
         let looks = Arc::new(AtomicU32::new(0));
         let ended = Arc::new(AtomicU32::new(0));
         let mut facade = DueBeforeWait {
@@ -1242,7 +1242,7 @@ fn a_due_of_the_facade_before_the_wait_skips_it() {
         });
         let status = bench.rig.conductor.status();
         assert!(
-            status.sleeps_skipped >= skipped + u64::from(DUE_LOOKS),
+            status.tally.sleeps_skipped >= skipped + u64::from(DUE_LOOKS),
             "the waits the facade's work skipped are counted"
         );
         assert_eq!(

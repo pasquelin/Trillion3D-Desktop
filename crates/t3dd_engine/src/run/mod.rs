@@ -874,7 +874,7 @@ mod tests {
                     .run()
                     .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
                 let report = engine.stop();
-                let _sent = done.send((run.cause, report.conductor.map(|status| status.cycles)));
+                let _sent = done.send((run.cause, report.conductor.map(|last| last.tally.cycles)));
             });
             let commands = commands
                 .recv_timeout(BOUND)

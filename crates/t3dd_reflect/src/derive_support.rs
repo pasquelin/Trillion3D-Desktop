@@ -10,7 +10,7 @@
 use core::marker::PhantomData;
 
 pub use t3dd_base::is_name_segment;
-use t3dd_base::{ColorSpace, Rate, TimecodeFormat, is_dotted_name};
+use t3dd_base::{ColorSpace, Rate, TimecodeFormat, is_dotted_name, same_text};
 pub use t3dd_reflect_macros::compiled_text_pattern;
 
 use crate::desc::{FieldDesc, NumericRange, TypeDesc, TypeKind, ValueKind};
@@ -318,6 +318,137 @@ pub const fn edited_together(kind: ValueKind) -> bool {
 /// `domain.setting`), the one grammar of the foundation.
 pub const fn is_stable_name(text: &str) -> bool {
     is_dotted_name(text)
+}
+
+/// The descriptors of the fields of a structure that flattens some of its fields: what the
+/// derivation writes for it, once, at compile time. Its implementation joins the parts of the
+/// structure in the order of declaration, each a field of its own or the fields of the type
+/// of a field flattened (`joined_fields`).
+pub trait FlattenedFields {
+    /// The descriptors, its own and those of the types flattened, in their order.
+    const FIELDS: &'static [FieldDesc];
+}
+
+/// `parts`, the descriptors of each part of a structure in their order, joined into one array
+/// of `N`: the descriptors of a structure that flattens some of its fields. Evaluated at
+/// compile time only, once per structure.
+///
+/// # Panics
+///
+/// When the parts do not hold `N` descriptors: in a constant, at compile time.
+pub const fn joined_fields<const N: usize>(parts: &[&[FieldDesc]]) -> [FieldDesc; N] {
+    // Every place is written below: the filler is never read.
+    let mut joined = [FieldDesc::of::<bool>(""); N];
+    let mut at = 0;
+    let mut part = 0;
+    while part < parts.len() {
+        let fields = parts[part];
+        let mut field = 0;
+        while field < fields.len() {
+            assert!(
+                at < N,
+                "the parts of the structure hold more fields than counted"
+            );
+            joined[at] = fields[field];
+            at += 1;
+            field += 1;
+        }
+        part += 1;
+    }
+    assert!(
+        at == N,
+        "the parts of the structure hold fewer fields than counted"
+    );
+    joined
+}
+
+/// Whether a type may be flattened into a structure: a structure of named fields, read and
+/// written field by field (neither a link nor the format of a time code, whose kinds say what
+/// the whole value is).
+pub const fn flattens(desc: &TypeDesc) -> bool {
+    matches!(desc.kind, TypeKind::Struct) && matches!(desc.value_kind, ValueKind::Composite)
+}
+
+/// Whether `name` is the name or a former name of one of `fields`.
+pub const fn names_a_field(fields: &[FieldDesc], name: &str) -> bool {
+    field_named(fields, name).is_some()
+}
+
+/// Whether the field of `fields` named `name` (its name or a former name) holds the format of a
+/// time code: the field a time code of the owner names (`timecode(format_field = …)`), found
+/// among the fields flattened into it, as the reading finds it at run time.
+pub const fn names_a_timecode_format(fields: &[FieldDesc], name: &str) -> bool {
+    match field_named(fields, name) {
+        Some(field) => matches!(field.value_kind, ValueKind::TimecodeFormat),
+        None => false,
+    }
+}
+
+/// The field of `fields` whose name or former name is `name`, the first one.
+const fn field_named<'a>(fields: &'a [FieldDesc], name: &str) -> Option<&'a FieldDesc> {
+    let mut at = 0;
+    while at < fields.len() {
+        if is_named(&fields[at], name) {
+            return Some(&fields[at]);
+        }
+        at += 1;
+    }
+    None
+}
+
+/// The starting value of `T`, boxed: the `TypeDesc::default_value` of a structure whose every
+/// field starts, by its `default` or, flattened, by the starting value of its type, which the
+/// descriptor of that type shows (the expansion names this function only then, at compile
+/// time). `T::starting` then gives a value: it builds each field the same way, and the starting
+/// value of a type is there exactly when its descriptor shows one (`Reflected::starting`).
+///
+/// # Panics
+///
+/// Never for a derived type. Only for a type written by hand whose `starting` gives none while
+/// its descriptor shows a starting value, which `Reflected::starting` forbids.
+pub fn boxed_starting<T: Reflected>() -> Box<dyn Reflect> {
+    match T::starting() {
+        Some(made) => Box::new(made),
+        None => panic!("a flattened type shows a starting value its `starting` does not give"),
+    }
+}
+
+/// Whether a field of `first` and a field of `second` share a name or a former name.
+pub const fn share_a_name(first: &[FieldDesc], second: &[FieldDesc]) -> bool {
+    let mut at = 0;
+    while at < first.len() {
+        let mut rank = 0;
+        while let Some(name) = name_at(&first[at], rank) {
+            if names_a_field(second, name) {
+                return true;
+            }
+            rank += 1;
+        }
+        at += 1;
+    }
+    false
+}
+
+/// Whether `name` is the name or a former name of `field`.
+const fn is_named(field: &FieldDesc, name: &str) -> bool {
+    let mut rank = 0;
+    while let Some(own) = name_at(field, rank) {
+        if same_text(own.as_bytes(), name.as_bytes()) {
+            return true;
+        }
+        rank += 1;
+    }
+    false
+}
+
+/// The names of `field`, by `rank`: its name first, then its former names in their order; none
+/// past the last.
+const fn name_at(field: &FieldDesc, rank: usize) -> Option<&'static str> {
+    match rank.checked_sub(1) {
+        None => Some(field.name),
+        Some(former) if former < field.aliases.len() => Some(field.aliases[former]),
+        Some(_) => None,
+    }
 }
 
 #[cfg(test)]

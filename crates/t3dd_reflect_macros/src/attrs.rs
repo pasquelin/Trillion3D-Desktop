@@ -150,6 +150,9 @@ pub(crate) struct FieldAttrs {
     pub(crate) rename: Option<LitStr>,
     pub(crate) aliases: Vec<LitStr>,
     pub(crate) skip: bool,
+    /// The fields of its type stand among those of its owner, by their own names
+    /// (`flatten`).
+    pub(crate) flatten: bool,
     pub(crate) default: Option<FieldDefault>,
     pub(crate) range: Option<(Bound, Bound)>,
     pub(crate) length: Option<(LengthBound, LengthBound)>,
@@ -167,7 +170,7 @@ pub(crate) struct FieldAttrs {
     pub(crate) editor: Editor,
     pub(crate) doc: String,
     /// Where the first key that describes the field is written: none may stand beside
-    /// `skip`, which takes `default` alone.
+    /// `skip` or `flatten`, which take `default` alone.
     described_at: Option<Span>,
 }
 
@@ -494,13 +497,26 @@ impl FieldAttrs {
                 "a skipped field is not described: beside `skip`, only `default`",
             ));
         }
+        if read.flatten
+            && let Some(at) = read.described_at
+        {
+            return Err(syn::Error::new(
+                at,
+                "a flattened field is described by the fields of its type: beside `flatten`, only \
+                 `default`",
+            ));
+        }
         Ok(read)
     }
 
     /// Reads one key.
     fn key(&mut self, meta: &ParseNestedMeta) -> syn::Result<()> {
         let path = &meta.path;
-        if self.described_at.is_none() && !path.is_ident("skip") && !path.is_ident("default") {
+        if self.described_at.is_none()
+            && !path.is_ident("skip")
+            && !path.is_ident("flatten")
+            && !path.is_ident("default")
+        {
             self.described_at = Some(path.span());
         }
         if path.is_ident("rename") {
@@ -509,7 +525,15 @@ impl FieldAttrs {
             self.aliases.extend(names_list(meta)?);
             Ok(())
         } else if path.is_ident("skip") {
+            if self.flatten {
+                return Err(meta.error("a field is flattened or skipped, not both"));
+            }
             set_flag(&mut self.skip, meta)
+        } else if path.is_ident("flatten") {
+            if self.skip {
+                return Err(meta.error("a field is flattened or skipped, not both"));
+            }
+            set_flag(&mut self.flatten, meta)
         } else if path.is_ident("default") {
             let default = if meta.input.peek(Token![=]) {
                 FieldDefault::Expr(Box::new(meta.value()?.parse()?))
@@ -549,8 +573,8 @@ impl FieldAttrs {
             editor_value(meta, &mut self.editor, EditorPlace::Field)
         } else {
             Err(meta.error(
-                "a field takes `rename`, `alias`, `skip`, `default`, `range`, `length`, `pattern`, \
-                 `unit`, `color_space`, `replicate`, `saved`, `read_only`, `quantize`, \
+                "a field takes `rename`, `alias`, `skip`, `flatten`, `default`, `range`, `length`, \
+                 `pattern`, `unit`, `color_space`, `replicate`, `saved`, `read_only`, `quantize`, \
                  `text_key`, `timecode`, `untrusted`, `trusted`, `path` and `editor`",
             ))
         }

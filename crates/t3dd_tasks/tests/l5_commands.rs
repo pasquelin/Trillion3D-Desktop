@@ -509,7 +509,7 @@ fn suspended_system_listed_and_resumed() {
         );
         let args = format!("{{\"slot\":\"{}\"}}", listed.slot);
         let graph: GraphReport = result(&registry, "task.graph.get", &args);
-        assert!(graph.nodes[0].suspended);
+        assert!(graph.nodes[0].activity.suspended);
         assert_eq!(graph.nodes[0].origin, "system");
         // A dry run names it and changes nothing.
         let resume = r#"{"system":"test.failing"}"#;
@@ -531,7 +531,7 @@ fn suspended_system_listed_and_resumed() {
         assert_eq!(resumed.status, Status::Done, "{:?}", resumed.error);
         assert!(scheduler.suspended_systems().is_empty());
         let graph: GraphReport = result(&registry, "task.graph.get", &args);
-        assert!(!graph.nodes[0].suspended);
+        assert!(!graph.nodes[0].activity.suspended);
         // It runs again, panics again, and is listed again.
         run_once(&mut me, slot);
         assert_eq!(scheduler.suspended_systems().len(), 1);
@@ -1106,31 +1106,47 @@ fn graph_get_gives_the_plan_and_the_time_of_each_node() {
         assert!(graph.node_timing);
         let (blocks, whole) = (&graph.nodes[0], &graph.nodes[1]);
         // The plan of the last run.
-        assert_eq!((blocks.plan_blocks, blocks.plan_rows), (4, Some(400)));
-        assert!(blocks.batch_blocks >= 1, "{blocks:?}");
-        assert!(blocks.last_batches >= 1, "{blocks:?}");
-        assert_eq!((whole.plan_blocks, whole.plan_rows), (0, None));
+        assert_eq!(
+            (blocks.activity.plan_blocks, blocks.activity.plan_rows),
+            (4, Some(400))
+        );
+        assert!(blocks.activity.batch_blocks >= 1, "{blocks:?}");
+        assert!(blocks.activity.last_batches >= 1, "{blocks:?}");
+        assert_eq!(
+            (whole.activity.plan_blocks, whole.activity.plan_rows),
+            (0, None)
+        );
         // The time of each node, an exclusive one too: at least what it slept.
         let least = NanoDuration::from_duration(NODE_TAKES).0;
         assert!(
-            blocks.last_run_ns.is_some_and(|took| took >= least),
+            blocks
+                .activity
+                .last_run_ns
+                .is_some_and(|took| took >= least),
             "{blocks:?}"
         );
         assert!(
-            whole.last_run_ns.is_some_and(|took| took >= least),
+            whole.activity.last_run_ns.is_some_and(|took| took >= least),
             "{whole:?}"
         );
         // The counts of each node since the compilation: one step run, none skipped, its time
         // summed; nothing switched off.
         for node in &graph.nodes {
             assert_eq!(
-                (node.runs, node.skips, node.switched_off),
+                (
+                    node.activity.runs,
+                    node.activity.skips,
+                    node.activity.switched_off
+                ),
                 (1, 0, false),
                 "{node:?}"
             );
-            assert_eq!(node.total_ns, node.last_run_ns, "{node:?}");
+            assert_eq!(
+                node.activity.total_ns, node.activity.last_run_ns,
+                "{node:?}"
+            );
         }
-        let total_before = whole.total_ns;
+        let total_before = whole.activity.total_ns;
         // Off: no time, the plan still said.
         config.graph.node_timing = false;
         if let Err(error) = scheduler.apply(&config, &one_level(4)) {
@@ -1140,19 +1156,26 @@ fn graph_get_gives_the_plan_and_the_time_of_each_node() {
         let graph: GraphReport = result(&registry, "task.graph.get", &args);
         assert!(!graph.node_timing);
         assert!(
-            graph.nodes.iter().all(|node| node.last_run_ns.is_none()),
+            graph
+                .nodes
+                .iter()
+                .all(|node| node.activity.last_run_ns.is_none()),
             "{:?}",
             graph.nodes
         );
-        assert_eq!(graph.nodes[0].plan_blocks, 4);
+        assert_eq!(graph.nodes[0].activity.plan_blocks, 4);
         // A run not timed adds no time to the sum; switched off, a node says so at once.
-        assert_eq!(graph.nodes[1].total_ns, total_before);
+        assert_eq!(graph.nodes[1].activity.total_ns, total_before);
         let blocks_rank = t3dd_tasks::NodeRank(graph.nodes[0].rank);
         assert_eq!(scheduler.switch_system(slot, blocks_rank, false), Ok(true));
         let graph: GraphReport = result(&registry, "task.graph.get", &args);
         let blocks = &graph.nodes[0];
         assert_eq!(
-            (blocks.runs, blocks.skips, blocks.switched_off),
+            (
+                blocks.activity.runs,
+                blocks.activity.skips,
+                blocks.activity.switched_off
+            ),
             (2, 0, true),
             "{blocks:?}"
         );
@@ -1193,21 +1216,28 @@ fn a_system_suspended_shows_no_plan_of_a_run_gone() {
         run_once(&mut me, slot);
         let graph: GraphReport = result(&registry, "task.graph.get", &args);
         let node = &graph.nodes[0];
-        assert!(node.suspended);
-        assert_eq!((node.plan_blocks, node.plan_rows), (4, Some(400)));
+        assert!(node.activity.suspended);
+        assert_eq!(
+            (node.activity.plan_blocks, node.activity.plan_rows),
+            (4, Some(400))
+        );
         // Suspended, the next run plans nothing: no plan, no rows, no batch.
         run_once(&mut me, slot);
         let graph: GraphReport = result(&registry, "task.graph.get", &args);
         let node = &graph.nodes[0];
         assert_eq!(
-            (node.plan_blocks, node.plan_rows, node.batch_blocks),
+            (
+                node.activity.plan_blocks,
+                node.activity.plan_rows,
+                node.activity.batch_blocks
+            ),
             (0, None, 0),
             "{node:?}"
         );
         // Timed (on by default), it ran nothing: no batch, a time of 0.
         assert!(graph.node_timing);
         assert_eq!(
-            (node.last_batches, node.last_run_ns),
+            (node.activity.last_batches, node.activity.last_run_ns),
             (0, Some(0)),
             "{node:?}"
         );
@@ -1306,7 +1336,10 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
         let graph = toggled(false, true);
         assert_eq!((graph.node_timing, graph.last_run_timed), (true, false));
         assert!(
-            graph.nodes.iter().all(|node| node.last_run_ns.is_none()),
+            graph
+                .nodes
+                .iter()
+                .all(|node| node.activity.last_run_ns.is_none()),
             "{:?}",
             graph.nodes
         );
@@ -1315,7 +1348,10 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
         // The setting now off, the last run timed: the answer says both.
         assert_eq!((graph.node_timing, graph.last_run_timed), (false, true));
         assert!(
-            graph.nodes.iter().all(|node| node.last_run_ns.is_some()),
+            graph
+                .nodes
+                .iter()
+                .all(|node| node.activity.last_run_ns.is_some()),
             "{:?}",
             graph.nodes
         );
@@ -1323,7 +1359,10 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
         run_once(&mut me, slot);
         let graph: GraphReport = result(&registry, "task.graph.get", &args);
         assert!(
-            graph.nodes.iter().all(|node| node.last_run_ns.is_none()),
+            graph
+                .nodes
+                .iter()
+                .all(|node| node.activity.last_run_ns.is_none()),
             "{:?}",
             graph.nodes
         );
@@ -1385,7 +1424,11 @@ fn plan_of(registry: &Registry, args: &str, rank: usize) -> (u32, Option<u32>, u
     let Some(node) = graph.nodes.get(rank) else {
         panic!("the node {rank}: {:?}", graph.nodes);
     };
-    (node.plan_blocks, node.plan_rows, node.batch_blocks)
+    (
+        node.activity.plan_blocks,
+        node.activity.plan_rows,
+        node.activity.batch_blocks,
+    )
 }
 
 #[test]
@@ -1538,10 +1581,17 @@ fn a_plan_of_a_step_gone_is_not_shown_after_a_panic_in_the_next() {
         run_once(&mut me, slot);
         let graph: GraphReport = result(&registry, "task.graph.get", &args);
         let node = &graph.nodes[0];
-        assert!(node.suspended, "{node:?}");
-        assert!(node.last_batches >= 1, "the first step ran: {node:?}");
+        assert!(node.activity.suspended, "{node:?}");
+        assert!(
+            node.activity.last_batches >= 1,
+            "the first step ran: {node:?}"
+        );
         assert_eq!(
-            (node.plan_blocks, node.plan_rows, node.batch_blocks),
+            (
+                node.activity.plan_blocks,
+                node.activity.plan_rows,
+                node.activity.batch_blocks
+            ),
             (0, None, 0),
             "no plan of the first step: {node:?}"
         );
@@ -1581,7 +1631,10 @@ fn a_graph_installed_again_is_not_said_timed_before_it_runs() {
         install(&scheduler, slot, timed());
         let graph: GraphReport = result(&registry, "task.graph.get", &args);
         assert!(
-            graph.nodes.iter().all(|node| node.last_run_ns.is_none()),
+            graph
+                .nodes
+                .iter()
+                .all(|node| node.activity.last_run_ns.is_none()),
             "{:?}",
             graph.nodes
         );
