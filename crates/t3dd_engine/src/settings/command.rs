@@ -9,6 +9,7 @@ use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, USER_DATA_DIR};
 
 use t3dd_command::settings::bounds as b;
 use t3dd_command::settings::defaults as d;
+use t3dd_command::settings::names as n;
 use t3dd_command::settings::{
     PATH_SETTING_MAX_BYTES, PersistSync, SearchSettings, Stemming, field_weights_refusal,
     history_total_bytes_rule, source_subscriptions_rule,
@@ -473,13 +474,6 @@ pub struct JobSettings {
     pub checkpoint_kept: u32,
 }
 
-// The crates below the facade read `job.max_running` by the name `t3dd_command` gives: the
-// declaration holds the same.
-const _: () = assert!(t3dd_base::same_text(
-    JobSettings::MAX_RUNNING_NAME.as_bytes(),
-    t3dd_command::settings::names::JOB_MAX_RUNNING.as_bytes()
-));
-
 /// The settings `event.*`: the topics and their readers.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "event.settings", version = 1, default)]
@@ -861,6 +855,146 @@ impl CommandCoreSettings {
         }
     }
 }
+
+/// The names `t3dd_command` gives the settings declared here that it names (its refusals of a
+/// value out of range) or that crates below the facade read (`job.max_running`), each beside the
+/// name of its declaration: checked equal at compile time, so that a renaming on one side alone
+/// does not compile.
+const NAMED_BELOW: &[(&str, &str)] = &[
+    (
+        CommandSettings::BATCH_MAX_STEPS_NAME,
+        n::COMMAND_BATCH_MAX_STEPS,
+    ),
+    (
+        CommandSettings::INBOUND_CAPACITY_NAME,
+        n::COMMAND_INBOUND_CAPACITY,
+    ),
+    (CommandSettings::LIST_LIMIT_NAME, n::COMMAND_LIST_LIMIT),
+    (
+        CommandSettings::LIST_LIMIT_MAX_NAME,
+        n::COMMAND_LIST_LIMIT_MAX,
+    ),
+    (
+        CommandLocalSettings::ANSWERS_CAPACITY_NAME,
+        n::COMMAND_LOCAL_ANSWERS_CAPACITY,
+    ),
+    (
+        CommandLocalSettings::ENVELOPE_RESERVE_NAME,
+        n::COMMAND_LOCAL_ENVELOPE_RESERVE,
+    ),
+    (
+        CommandLocalSettings::SOURCES_MAX_NAME,
+        n::COMMAND_LOCAL_SOURCES_MAX,
+    ),
+    (
+        CommandSettings::MAX_WAITING_CALLS_NAME,
+        n::COMMAND_MAX_WAITING_CALLS,
+    ),
+    (
+        CommandSettings::OUTBOUND_CAPACITY_NAME,
+        n::COMMAND_OUTBOUND_CAPACITY,
+    ),
+    (
+        CommandSettings::REQUEST_KEYS_BYTES_NAME,
+        n::COMMAND_REQUEST_KEYS_BYTES,
+    ),
+    (
+        CommandSettings::REQUEST_KEYS_KEPT_NAME,
+        n::COMMAND_REQUEST_KEYS_KEPT,
+    ),
+    (CommandSearchSettings::BM25_B_NAME, n::COMMAND_SEARCH_BM25_B),
+    (
+        CommandSearchSettings::BM25_K1_NAME,
+        n::COMMAND_SEARCH_BM25_K1,
+    ),
+    (
+        CommandSearchSettings::FIELD_WEIGHTS_NAME,
+        n::COMMAND_SEARCH_FIELD_WEIGHTS,
+    ),
+    (
+        CommandSearchSettings::SHORT_WORD_LETTERS_NAME,
+        n::COMMAND_SEARCH_SHORT_WORD_LETTERS,
+    ),
+    (
+        CommandSearchSettings::STOP_WORDS_NAME,
+        n::COMMAND_SEARCH_STOP_WORDS,
+    ),
+    (
+        CommandSearchSettings::SYNONYMS_NAME,
+        n::COMMAND_SEARCH_SYNONYMS,
+    ),
+    (
+        CommandSettings::STOP_WAIT_MAX_MS_NAME,
+        n::COMMAND_STOP_WAIT_MAX_MS,
+    ),
+    (CommandSettings::SUGGESTIONS_NAME, n::COMMAND_SUGGESTIONS),
+    (
+        ConfirmationSettings::MAX_PENDING_NAME,
+        n::CONFIRMATION_MAX_PENDING,
+    ),
+    (ConfirmationSettings::TTL_MS_NAME, n::CONFIRMATION_TTL_MS),
+    (
+        EventSettings::MAX_SOURCE_SUBSCRIPTIONS_NAME,
+        n::EVENT_MAX_SOURCE_SUBSCRIPTIONS,
+    ),
+    (
+        EventSettings::MAX_SUBSCRIPTIONS_NAME,
+        n::EVENT_MAX_SUBSCRIPTIONS,
+    ),
+    (EventSettings::READ_LIMIT_NAME, n::EVENT_READ_LIMIT),
+    (EventSettings::READ_LIMIT_MAX_NAME, n::EVENT_READ_LIMIT_MAX),
+    (
+        EventSettings::READ_WAIT_MAX_MS_NAME,
+        n::EVENT_READ_WAIT_MAX_MS,
+    ),
+    (EventSettings::RING_CAPACITY_NAME, n::EVENT_RING_CAPACITY),
+    (
+        EventSettings::SORT_INTERVAL_US_NAME,
+        n::EVENT_SORT_INTERVAL_US,
+    ),
+    (
+        GestureSettings::MAX_DURATION_MS_NAME,
+        n::GESTURE_MAX_DURATION_MS,
+    ),
+    (GestureSettings::MAX_OPEN_NAME, n::GESTURE_MAX_OPEN),
+    (HistorySettings::MAX_BYTES_NAME, n::HISTORY_MAX_BYTES),
+    (HistorySettings::MAX_STEPS_NAME, n::HISTORY_MAX_STEPS),
+    (
+        HistorySettings::MAX_TOTAL_BYTES_NAME,
+        n::HISTORY_MAX_TOTAL_BYTES,
+    ),
+    (JobSettings::CHECKPOINT_DIR_NAME, n::JOB_CHECKPOINT_DIR),
+    (JobSettings::CHECKPOINT_KEPT_NAME, n::JOB_CHECKPOINT_KEPT),
+    (JobSettings::FINISHED_KEPT_NAME, n::JOB_FINISHED_KEPT),
+    (JobSettings::MAX_RUNNING_NAME, n::JOB_MAX_RUNNING),
+    (JobSettings::WAIT_MAX_MS_NAME, n::JOB_WAIT_MAX_MS),
+    (PersistSettings::BACKUP_DIR_NAME, n::PERSIST_BACKUP_DIR),
+    (PersistSettings::BACKUPS_KEPT_NAME, n::PERSIST_BACKUPS_KEPT),
+    (
+        PersistSettings::LOCK_ATTEMPTS_NAME,
+        n::PERSIST_LOCK_ATTEMPTS,
+    ),
+    (
+        SessionSettings::ARGS_LOG_BYTES_NAME,
+        n::SESSION_ARGS_LOG_BYTES,
+    ),
+    (
+        SessionSettings::CALLS_CAPACITY_NAME,
+        n::SESSION_CALLS_CAPACITY,
+    ),
+    (SessionSettings::CALLS_FILE_NAME, n::SESSION_CALLS_FILE),
+];
+
+const _: () = {
+    let mut at = 0;
+    while at < NAMED_BELOW.len() {
+        assert!(t3dd_base::same_text(
+            NAMED_BELOW[at].0.as_bytes(),
+            NAMED_BELOW[at].1.as_bytes()
+        ));
+        at += 1;
+    }
+};
 
 #[cfg(test)]
 mod tests {

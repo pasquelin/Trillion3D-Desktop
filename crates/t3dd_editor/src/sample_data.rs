@@ -301,9 +301,6 @@ const HEX_DIGITS: usize = 6;
 /// The line of the language of the window.
 pub(crate) const LANGUAGE_ROW: &str = "general.language";
 
-/// The setting of the language of the window, the one the line of the language writes.
-pub(crate) const LANGUAGE_SETTING: &str = crate::settings::EditorSettings::LANGUAGE_NAME;
-
 /// How a line shows the value of the setting it writes.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Mirror {
@@ -324,7 +321,11 @@ pub(crate) enum Mirror {
 /// holds: the setting is the one source, the line its face (`Samples::setting_words`,
 /// `Samples::mirror`).
 pub(crate) const MIRRORED: &[(&str, &str, Mirror)] = &[
-    (LANGUAGE_ROW, LANGUAGE_SETTING, Mirror::Language),
+    (
+        LANGUAGE_ROW,
+        crate::settings::EditorSettings::LANGUAGE_NAME,
+        Mirror::Language,
+    ),
     (
         "appearance.theme",
         crate::settings::LookSettings::THEME_NAME,

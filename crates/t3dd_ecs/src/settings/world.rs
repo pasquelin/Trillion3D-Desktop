@@ -744,7 +744,10 @@ mod tests {
         facts: FactSet,
         values: &[(&str, SettingValue)],
     ) -> Result<SettingsRegistry, SettingsError> {
-        let sets: Vec<_> = EcsSettings::SETS.iter().map(|set| ("ecs", *set)).collect();
+        let sets: Vec<_> = EcsSettings::SETS
+            .iter()
+            .map(|set| (crate::MODULE_NAME.0, *set))
+            .collect();
         registry_of_sets(HostKind::Tool, &sets, facts, Some(values))
     }
 

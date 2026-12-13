@@ -1043,9 +1043,6 @@ fn with_lots(lots: u32) -> CatchupLimits {
     clock_with(|clock| clock.backlog_lots = lots).catchup_limits(Rate::whole(120))
 }
 
-/// The setting the tests of a reload said while the main lot is out write, for the second track.
-const BACKLOG_LOTS: &str = FrameSimSettings::BACKLOG_LOTS_NAME;
-
 /// A facade whose entries of the settings service go with the next lot of service of the main
 /// track, behind what the conductor says reloaded; a facade with nothing to serve otherwise.
 struct EntriesFacade {
@@ -1073,11 +1070,12 @@ impl ServiceSource for EntriesFacade {
     }
 }
 
-/// The file of the project `made` holding `value` for `BACKLOG_LOTS`, as `service` reads it.
+/// The file of the project `made` holding `value` for `frame.sim.backlog_lots`, as `service`
+/// reads it.
 fn backlog_lots_file(service: &SettingsService, value: u64, made: u64) -> SettingsEntry {
     project_write(
         service.registry().decl_index(),
-        BACKLOG_LOTS,
+        FrameSimSettings::BACKLOG_LOTS_NAME,
         SettingValue::Unsigned(value),
         made,
     )
@@ -1108,10 +1106,10 @@ struct SaidWhileOut<'a> {
 }
 
 /// A rig of two tracks served, whose lots of service wait while their holds are set: 4 is
-/// written to `BACKLOG_LOTS` of the second track, whose lot of service leaves with its reload,
-/// held; `before_out` is given the settings service at home, and the lot of service of the main
-/// track that reads what it pushed leaves, held; the reload of 4 comes back, said reloaded while
-/// that lot is out.
+/// written to `frame.sim.backlog_lots` of the second track, whose lot of service leaves with its
+/// reload, held; `before_out` is given the settings service at home, and the lot of service of the
+/// main track that reads what it pushed leaves, held; the reload of 4 comes back, said reloaded
+/// while that lot is out.
 fn reload_said_while_the_main_lot_is_out(
     holds: &ServiceHolds,
     before_out: impl FnOnce(&mut SettingsService),
@@ -1137,7 +1135,7 @@ fn reload_said_while_the_main_lot_is_out(
     let at = said.at;
     let rig = &mut said.rig;
     play(rig, start, 0..2);
-    write_project(rig, BACKLOG_LOTS, 4, 1);
+    write_project(rig, FrameSimSettings::BACKLOG_LOTS_NAME, 4, 1);
     let track_lots = service_lots(rig, track);
     said.track_held = Some(Lift::holding(&holds.track));
     serve_main(rig, main, at);
@@ -1180,15 +1178,21 @@ fn six_waits_for_its_reload(mut said: SaidWhileOut<'_>, facade: &mut EntriesFaca
     wait_for("one more lot of the main track, or 6 in force", || {
         cycle_with(&mut rig.conductor, &rig.scheduler, facade, at);
         (service_lots(rig, main) > main_lots && !rig.conductor.in_flight_of(main))
-            || running(rig, track, BACKLOG_LOTS) == six
+            || running(rig, track, FrameSimSettings::BACKLOG_LOTS_NAME) == six
     });
     assert!(facade.entries.is_empty(), "the facade gave its entries");
     assert_eq!(limits(rig, track), Some(with_lots(4)));
-    assert_ne!(running(rig, track, BACKLOG_LOTS), six);
+    assert_ne!(
+        running(rig, track, FrameSimSettings::BACKLOG_LOTS_NAME),
+        six
+    );
     said.track_held = None;
     served(rig, &[main, track], start, 3..8);
     assert_eq!(limits(rig, track), Some(with_lots(6)));
-    assert_eq!(running(rig, track, BACKLOG_LOTS), six);
+    assert_eq!(
+        running(rig, track, FrameSimSettings::BACKLOG_LOTS_NAME),
+        six
+    );
 }
 
 #[test]
@@ -1253,7 +1257,7 @@ fn a_value_told_again_unchanged_keeps_its_reloaded() {
         serve_main(rig, main, at);
         assert_eq!(limits(rig, track), Some(with_lots(4)));
         assert_eq!(
-            running(rig, track, BACKLOG_LOTS),
+            running(rig, track, FrameSimSettings::BACKLOG_LOTS_NAME),
             Some(SettingValue::Unsigned(4))
         );
         assert_eq!(service_lots(rig, track), track_lots);

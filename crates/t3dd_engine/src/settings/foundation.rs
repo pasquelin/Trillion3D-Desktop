@@ -7,7 +7,7 @@ use t3dd_base::{HostProfile, KIB, MIB, NS_PER_US, NameKey, SessionSeed, US_PER_S
 use t3dd_collections::rules::{INTERN_SHARDS_MAX, INTERN_SHARDS_MIN, intern_shards_rule};
 use t3dd_collections::settings::{NAME_MAX_BYTES_HIGHEST, NAME_MAX_BYTES_LOWEST};
 use t3dd_collections::{DEFAULT_NAME_MAX_BYTES, NameSettingsValues};
-use t3dd_frame::settings::SIM_RATE_SETTING;
+use t3dd_frame::settings::FrameSimSettings;
 use t3dd_journal::rules::{
     DEFAULT_RINGS_DERIVED_CAP_BYTES, DEFAULT_RINGS_DERIVED_FLOOR_BYTES,
     DEFAULT_RINGS_MEMORY_FRACTION, RINGS_MEMORY_FRACTION_HIGHEST, RINGS_MEMORY_FRACTION_LOWEST,
@@ -155,7 +155,7 @@ fn intern_shards(view: &FactView<'_>) -> SettingValue {
 /// `engine.service_only.lot_budget_us`: the period of one step of `frame.sim.rate_hz`, in
 /// microseconds, rounded down; the step of a new game while no set declares the rate.
 fn lot_budget_us(view: &FactView<'_>) -> SettingValue {
-    let budget = match view.setting(SIM_RATE_SETTING) {
+    let budget = match view.setting(FrameSimSettings::RATE_HZ_NAME) {
         Some(SettingValue::Rate(rate)) => u64::try_from(rate.instant_ns(1) / u128::from(NS_PER_US))
             .unwrap_or(LOT_BUDGET_US_HIGHEST),
         _ => LOT_BUDGET_US_UNTIL_RATE,
@@ -454,7 +454,7 @@ pub struct EngineSettings {
 pub struct ServiceOnlySettings {
     /// The budget of one lot of a host without a track, and the step its commands read.
     #[reflect(range(LOT_BUDGET_US_LOWEST..=LOT_BUDGET_US_HIGHEST), unit = "us")]
-    #[setting(default = derived(lot_budget_us, reads = [SIM_RATE_SETTING]),
+    #[setting(default = derived(lot_budget_us, reads = [FrameSimSettings::RATE_HZ_NAME]),
               origin = "reasoning: a host without a track serves its commands at the rhythm of a host that has one",
               sources = "project, session", writer = author)]
     pub lot_budget_us: u64,
@@ -522,11 +522,11 @@ pub const FOUNDATION_SETS: &[&SettingSetDecl] = &[
 /// owns it: the facade, the frame, the scheduler, the ECS, the settings, the commands, the host
 /// of the modules, and the journal itself.
 pub const FOUNDATION_CHANNELS: [(&str, &str); 8] = [
-    ("engine", "engine"),
-    ("frame", "frame"),
-    ("task", "task"),
-    ("ecs", "ecs"),
-    ("setting", "setting"),
+    ("engine", super::FACADE_MODULE.0),
+    ("frame", t3dd_frame::step::FRAME_MODULE.0),
+    ("task", t3dd_tasks::TASK_MODULE.0),
+    ("ecs", t3dd_ecs::MODULE_NAME.0),
+    ("setting", t3dd_settings::commands::SETTING_MODULE.0),
     ("command", "command"),
     ("module", "module"),
     (t3dd_journal::JOURNAL_CHANNEL, "journal"),

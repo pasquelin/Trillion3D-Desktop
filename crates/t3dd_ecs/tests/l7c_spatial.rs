@@ -362,7 +362,7 @@ fn a_passes_setting_takes_effect_at_a_reload() -> Outcome {
 fn spatial_rules_follow_a_settings_version() -> Outcome {
     let mut registry = registry_of_sets(
         HostKind::Game,
-        &[("ecs", EcsSpatialSettings::DECL)],
+        &[(t3dd_ecs::MODULE_NAME.0, EcsSpatialSettings::DECL)],
         FactSet::new(),
         None,
     )?;

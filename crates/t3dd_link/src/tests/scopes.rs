@@ -208,7 +208,10 @@ fn a_scope_change_written_with_admin_reaches_the_next_greeting() -> Outcome {
     let (mut hosted, mut lot) = scoped_host()?;
     let mut open = attach(&hosted, false)?;
     let mut person = attach(&hosted, true)?;
-    let args = write_args("link.grants", r#"["observe","control","persist"]"#);
+    let args = write_args(
+        LinkSettings::GRANTS_NAME,
+        r#"["observe","control","persist"]"#,
+    );
     let write = ClientCall::new("setting.set", &args);
     let (written, told) = applied_in_a_lot(&mut person, write, &mut hosted, &mut lot)?;
     assert_eq!(written["status"], "done", "{written}");

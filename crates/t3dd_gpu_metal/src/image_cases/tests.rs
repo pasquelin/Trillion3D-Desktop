@@ -7,6 +7,7 @@ use core::sync::atomic::Ordering;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Instant;
+use t3dd_gpu::GpuPoolSettings;
 use t3dd_gpu::test_images::TestImages;
 
 use t3dd_base::HasErrorCode;
@@ -402,7 +403,7 @@ fn a_refused_growth_is_said_and_not_retried() {
     assert!(
         matches!(
             refused.map(|refused| refused.error),
-            Some(GpuError::TableFull { capacity, setting: t3dd_gpu::GpuPoolSettings::MAX_PER_QUEUE_NAME, .. })
+            Some(GpuError::TableFull { capacity, setting: GpuPoolSettings::MAX_PER_QUEUE_NAME, .. })
                 if capacity == metal.pools_per_queue.get()
         ),
         "{refused:?}"

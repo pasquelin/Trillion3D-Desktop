@@ -23,7 +23,7 @@ fn set(world: &mut World, name: &str, value: f64) -> Outcome {
 fn set_value(world: &mut World, name: &str, value: SettingValue) -> Outcome {
     let mut registry = registry_of_sets(
         HostKind::Game,
-        &[("ecs", EcsSpatialSettings::DECL)],
+        &[(t3dd_ecs::MODULE_NAME.0, EcsSpatialSettings::DECL)],
         FactSet::new(),
         Some(&[(name, value)]),
     )?;
@@ -137,7 +137,7 @@ fn the_passes_by_depths_follow_their_setting() -> Outcome {
 fn the_coverage_lists_the_spatial_settings_to_measure() -> Outcome {
     let registry = registry_of_sets(
         HostKind::Game,
-        &[("ecs", EcsSpatialSettings::DECL)],
+        &[(t3dd_ecs::MODULE_NAME.0, EcsSpatialSettings::DECL)],
         FactSet::new(),
         None,
     )?;

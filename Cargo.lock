@@ -3299,6 +3299,7 @@ dependencies = [
  "t3dd_platform",
  "t3dd_present",
  "t3dd_profiling",
+ "t3dd_project_settings",
  "t3dd_reflect",
  "t3dd_scene",
  "t3dd_settings",

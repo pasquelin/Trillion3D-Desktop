@@ -510,7 +510,15 @@ fn a_read_named_by_its_constant_is_taken_and_checked() -> Result<(), String> {
         origin = "fact: cpu.levels", sources = "project, platform, user, session",
         writer = player
     });
-    refused(&input).map(|_| ())
+    refused(&input)?;
+    // A constant of the set itself is named by the set, never by `Self`, which the declaration
+    // written outside its impl does not see.
+    let input = one_setting(quote::quote! {
+        default = derived(edge_rule, reads = [Self::PASSES_NAME]),
+        origin = "fact: cpu.levels", sources = "project, platform, user, session",
+        writer = player
+    });
+    holds(&refused(&input)?, "write `TypeName::FIELD_NAME`")
 }
 
 #[test]

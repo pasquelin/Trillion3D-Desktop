@@ -22,9 +22,6 @@ use t3dd_settings::SettingValue;
 
 use crate::settings::WindowTarget;
 
-/// The setting that holds the target chosen at the head of the window (§9, « Réglages »).
-pub(crate) const SAVE_TARGET: &str = crate::settings::SettingsWindowSettings::SAVE_TARGET_NAME;
-
 /// Fixed (structure): the targets, in the order of their choices: « auto », then the levels from
 /// the weakest (§9, « Constantes gardées en dur »; « This scene » comes with lot L7).
 pub(crate) const TARGETS: [WindowTarget; 4] = [

@@ -9,7 +9,7 @@ use core::ops::RangeInclusive;
 use core::sync::atomic::Ordering;
 
 use t3dd_base::{BuildSetting, NS_PER_US, build_setting};
-use t3dd_frame::settings::{FrameServiceSettings, SIM_RATE_SETTING};
+use t3dd_frame::settings::{FrameServiceSettings, FrameSimSettings};
 use t3dd_journal::journal;
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::fact_names::{CPU_LEVELS, MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES};
@@ -570,7 +570,7 @@ pub struct GpuKeptSettings {
     /// least per service point.
     #[reflect(range(KEPT_SERVICE_BUDGET_US_LOWEST..=KEPT_SERVICE_BUDGET_US_HIGHEST), unit = "us")]
     #[setting(default = derived(kept_service_budget_rule,
-                                reads = [SIM_RATE_SETTING, FrameServiceSettings::BUDGET_FRACTION_NAME]),
+                                reads = [FrameSimSettings::RATE_HZ_NAME, FrameServiceSettings::BUDGET_FRACTION_NAME]),
               origin = "reasoning: the kept forms take at most half the time the steps of the main track wait for a lot of service; to_measure: P3, bench/scene-immobile-gpu",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "read once by the device at its opening"))]
@@ -582,7 +582,7 @@ pub struct GpuKeptSettings {
 /// While no set declares `frame.sim.rate_hz`, the step of a new game; while the view does not
 /// read the fraction, its default.
 fn kept_service_budget_rule(view: &FactView<'_>) -> SettingValue {
-    let step_ns = match view.setting(SIM_RATE_SETTING) {
+    let step_ns = match view.setting(FrameSimSettings::RATE_HZ_NAME) {
         Some(SettingValue::Rate(rate)) => rate.instant_ns(1),
         _ => u128::from(STEP_US_UNTIL_RATE) * u128::from(NS_PER_US),
     };
@@ -1268,7 +1268,10 @@ mod tests {
         let facts = FactSet::new();
         let view = FactView::of_facts(
             &facts,
-            &[SIM_RATE_SETTING, FrameServiceSettings::BUDGET_FRACTION_NAME],
+            &[
+                FrameSimSettings::RATE_HZ_NAME,
+                FrameServiceSettings::BUDGET_FRACTION_NAME,
+            ],
         );
         assert_eq!(
             kept_service_budget_rule(&view),

@@ -7,6 +7,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Barrier};
 use std::time::Instant;
+use t3dd_gpu::{GpuHandleSettings, GpuPoolSettings};
 
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::NanoDuration;
@@ -1466,7 +1467,7 @@ fn a_placement_into_a_full_table_names_its_kind() {
         Some(GpuError::TableFull {
             table: "buffers",
             capacity: buffers,
-            setting: t3dd_gpu::GpuHandleSettings::MAX_BUFFERS_NAME,
+            setting: GpuHandleSettings::MAX_BUFFERS_NAME,
         })
     );
 }
@@ -1609,7 +1610,7 @@ fn refusals_say_what_only_their_caller_knows() {
         Some(GpuError::TableFull {
             table: "textures",
             capacity: textures,
-            setting: t3dd_gpu::GpuHandleSettings::MAX_TEXTURES_NAME,
+            setting: GpuHandleSettings::MAX_TEXTURES_NAME,
         })
     );
 }
@@ -1646,7 +1647,7 @@ fn a_refusal_without_its_caller_names_no_value() {
         GpuError::TableFull {
             table: "command pools of a native queue",
             capacity: metal.pools_per_queue.get(),
-            setting: t3dd_gpu::GpuPoolSettings::MAX_PER_QUEUE_NAME,
+            setting: GpuPoolSettings::MAX_PER_QUEUE_NAME,
         }
     );
     assert_eq!(

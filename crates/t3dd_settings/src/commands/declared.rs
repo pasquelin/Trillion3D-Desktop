@@ -8,7 +8,7 @@
 //! `FileLimits::default()`, which the readers of the files take when no registry is there,
 //! reads the defaults of `setting.file_max_depth` and `setting.file_max_bytes` from here.
 
-use t3dd_base::{HostProfile, ModuleName};
+use t3dd_base::HostProfile;
 use t3dd_command::{StoragePath, StorageRoot};
 use t3dd_reflect::Reflect;
 
@@ -19,12 +19,8 @@ use crate::decl::{CombinationError, SettingDecl, SettingSetDecl, SettingSetValue
 use crate::fact::FactView;
 use crate::fact_names::USER_CONFIG_DIR;
 use crate::file::{FileLimits, PLAYER_FILE_NAME};
-use crate::registry::{SettingsBuilder, SettingsError};
+use crate::registry::{SETTING_MODULE, SettingsBuilder, SettingsError};
 use crate::value::SettingValue;
-
-/// The module that declares the settings of the registry and of its files: the foundation's
-/// domain `setting`, as `SettingsBuilder::new` declares the registry's own set.
-pub const SETTING_MODULE: ModuleName = ModuleName("setting");
 
 /// Fixed (format): the folder, in the storage of the user, that holds one file of settings per
 /// project for a host of development (`setting.dev_user_dir`): the tool's own folder; the files

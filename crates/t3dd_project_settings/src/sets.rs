@@ -118,8 +118,11 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
     VcsSettings::DECL,
 ];
 
-/// The name of `setting`, as its declaration gives it: the rank of a field of the set is its
-/// place among the settings of the declaration. The one way to name a setting of these sets.
+/// The name of `setting`, read from its declaration by the rank of its field, at compile time
+/// as well: what `t3dd_project` calls to cite a setting it holds by its `SettingRef`. The name to
+/// write is the set's `<FIELD>_NAME` constant (`CargoSettings::PROGRAM_NAME`); this function stays
+/// for its one caller until a lot of the session that holds `t3dd_project` takes the constant
+/// (docs/design/reglages.md, amendment 58 point 1).
 pub const fn setting_name(setting: SettingRef) -> &'static str {
     setting.set.settings[setting.field.index()].name
 }
@@ -157,10 +160,10 @@ mod tests {
             CreateSettings::LOCK_REOPEN_TRIES_NAME,
             CargoSettings::PROGRAM_NAME,
             RustcSettings::PROGRAM_NAME,
-            crate::VcsSettings::PREPARE_NAME,
-            crate::VcsSettings::PROGRAM_NAME,
-            crate::VcsSettings::LFS_PATTERNS_NAME,
-            crate::VcsSettings::IGNORE_PATTERNS_NAME,
+            VcsSettings::PREPARE_NAME,
+            VcsSettings::PROGRAM_NAME,
+            VcsSettings::LFS_PATTERNS_NAME,
+            VcsSettings::IGNORE_PATTERNS_NAME,
         ] {
             assert!(names.contains(&name), "{name}");
         }

@@ -47,9 +47,11 @@ use crate::pump::{
 };
 use crate::settings::{WindowBaseSettings, WindowDisplaySettings, WindowScrollSettings};
 
-/// Fixed (format): the name a project takes the module under, as its manifest writes it
-/// (`[package.metadata.t3dd.module]` of `t3dd_platform`): the module whose loop takes the main
-/// thread, as the module contract names it.
+/// Fixed (format): the name a project takes the module under: the module whose loop takes the
+/// main thread, as the module contract names it. Its manifest (`[package.metadata.t3dd.module]`
+/// of `t3dd_platform`) writes it again, for the readers of the catalog, which read manifests as
+/// text; the editor's test `the_name_of_each_module_is_the_one_its_manifest_gives` holds the two
+/// equal.
 pub const MODULE_NAME: t3dd_base::ModuleName = t3dd_module::MAIN_THREAD_MODULE;
 
 /// Fixed (format): the journal channel of the module.
@@ -534,7 +536,7 @@ mod tests {
     static ON_REFERENCE_BARE: WindowModule = WindowModule::new(reference_bare);
 
     static P_INPUT: PresentModule = PresentModule::new(
-        ModuleName("input"),
+        t3dd_input::MODULE_NAME,
         &[],
         HostSet::of(&[HostKind::Game]),
         &t3dd_input::MODULE,

@@ -521,7 +521,7 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                         .map(Language::code)
                         .ok_or_else(|| format!("{name}: no language {other}"))?,
                 };
-                options.give(crate::sample_data::LANGUAGE_SETTING, code);
+                options.give(crate::settings::EditorSettings::LANGUAGE_NAME, code);
             }
             "--project" => {
                 let path = arguments

@@ -44,10 +44,16 @@ use t3dd_settings::file::json_string;
 use t3dd_settings::{SettingKey, SettingSetDecl, SettingSetValue, SettingValue};
 
 use crate::engine_host::{Copier, EngineHostLink};
-use crate::settings::WindowTarget;
+use crate::settings::{
+    CameraSettings, ChartCompactValues, ChartLightValues, ChartValues, ClickSettings, Density,
+    EditorSettings, EngineHostSettings, FontSettings, FullScreenSettings, HistorySettings,
+    LookSettings, MeasureSettings, NavigationSettings, PresentSettings, ProjectSettings,
+    ReadoutSettings, SettingsWindowSettings, SystemButtonsSettings, TooltipSettings, ViewSettings,
+    WheelSettings, WindowSettings, WindowSizeSettings, WindowTarget,
+};
 use crate::settings_origin::{Declared, Effect, Limit, Live, Origin, StateAct, StateNote};
 use crate::settings_target::{
-    Admits, Level, LineGesture, Placed, SAVE_TARGET, Step, TARGETS, newer, target_words,
+    Admits, Level, LineGesture, Placed, Step, TARGETS, newer, target_words,
 };
 
 /// The sets of settings the crates of the engine declare that the host of the editor does not
@@ -840,7 +846,7 @@ impl EngineSettings {
             .any(|line| line.admits.level(Level::AllProjects));
         let old = std::mem::replace(&mut self.lines, schema.lines);
         self.by_name = schema.by_name;
-        self.target_key = self.key(SAVE_TARGET);
+        self.target_key = self.key(SettingsWindowSettings::SAVE_TARGET_NAME);
         // A schema come after the window opened: what each line still declared held and did goes
         // on, under its new key.
         if !old.is_empty() {
@@ -919,7 +925,7 @@ impl EngineSettings {
 
     /// The settings of the editor of the domain `editor` as they stand: what the commands and the
     /// keys read when they play.
-    pub(crate) fn editor(&self) -> &crate::settings::EditorSettings {
+    pub(crate) fn editor(&self) -> &EditorSettings {
         self.followed.editor.now()
     }
 
@@ -1211,13 +1217,15 @@ impl EngineSettings {
 
     /// The target `editor.settings.save_target` gives as the host holds it, once its line is read.
     fn host_target(&self) -> Option<WindowTarget> {
-        let chosen = self.key(SAVE_TARGET).and_then(|key| {
-            let line = self.line(key)?;
-            match line.value.as_ref()? {
-                SettingValue::Choice(rank) => line.choices.get(usize::from(*rank)).copied(),
-                _ => None,
-            }
-        })?;
+        let chosen = self
+            .key(SettingsWindowSettings::SAVE_TARGET_NAME)
+            .and_then(|key| {
+                let line = self.line(key)?;
+                match line.value.as_ref()? {
+                    SettingValue::Choice(rank) => line.choices.get(usize::from(*rank)).copied(),
+                    _ => None,
+                }
+            })?;
         TARGETS
             .into_iter()
             .find(|target| target_words(*target) == chosen)
@@ -1757,13 +1765,15 @@ impl EngineSettings {
     /// Chooses the target of the window: written in the session, which the window clears at its
     /// close ([`Self::forget_target`]).
     pub(crate) fn choose_target(&mut self, target: WindowTarget) -> Result<(), Refusal> {
-        let key = self.key(SAVE_TARGET).ok_or(Refusal::Unknown)?;
+        let key = self
+            .key(SettingsWindowSettings::SAVE_TARGET_NAME)
+            .ok_or(Refusal::Unknown)?;
         let rank = self
             .choices(key)
             .iter()
             .position(|choice| *choice == target_words(target))
             .ok_or(Refusal::Unfit)?;
-        self.set(SAVE_TARGET, &rank.to_string())?;
+        self.set(SettingsWindowSettings::SAVE_TARGET_NAME, &rank.to_string())?;
         self.chosen = Some(target);
         self.chose_here = true;
         Ok(())
@@ -1775,7 +1785,7 @@ impl EngineSettings {
         self.chosen = None;
         if std::mem::take(&mut self.chose_here) {
             // Refused only without a host, which then holds no choice.
-            let _taken_back = self.reset(SAVE_TARGET);
+            let _taken_back = self.reset(SettingsWindowSettings::SAVE_TARGET_NAME);
         }
     }
 
@@ -3056,32 +3066,32 @@ pub(crate) fn host_words(given: &[(&'static str, String)]) -> Vec<(&'static str,
 /// (`controls.look.*`, `controls.text.*`), in the order of [`FOLLOWED`].
 #[derive(Debug, Default)]
 pub(crate) struct FollowedSets {
-    pub(crate) editor: Followed<crate::settings::EditorSettings>,
-    pub(crate) history: Followed<crate::settings::HistorySettings>,
-    pub(crate) readout: Followed<crate::settings::ReadoutSettings>,
-    pub(crate) tooltip: Followed<crate::settings::TooltipSettings>,
-    pub(crate) click: Followed<crate::settings::ClickSettings>,
-    pub(crate) wheel: Followed<crate::settings::WheelSettings>,
-    pub(crate) window: Followed<crate::settings::WindowSettings>,
-    pub(crate) window_size: Followed<crate::settings::WindowSizeSettings>,
-    pub(crate) project: Followed<crate::settings::ProjectSettings>,
-    pub(crate) font: Followed<crate::settings::FontSettings>,
-    pub(crate) present: Followed<crate::settings::PresentSettings>,
-    pub(crate) view: Followed<crate::settings::ViewSettings>,
-    pub(crate) measure: Followed<crate::settings::MeasureSettings>,
-    pub(crate) navigation: Followed<crate::settings::NavigationSettings>,
-    pub(crate) camera: Followed<crate::settings::CameraSettings>,
-    pub(crate) full_screen: Followed<crate::settings::FullScreenSettings>,
-    pub(crate) system_buttons: Followed<crate::settings::SystemButtonsSettings>,
-    pub(crate) chart: Followed<crate::settings::ChartValues>,
-    pub(crate) chart_light: Followed<crate::settings::ChartLightValues>,
-    pub(crate) chart_compact: Followed<crate::settings::ChartCompactValues>,
-    pub(crate) appearance: Followed<crate::settings::LookSettings>,
+    pub(crate) editor: Followed<EditorSettings>,
+    pub(crate) history: Followed<HistorySettings>,
+    pub(crate) readout: Followed<ReadoutSettings>,
+    pub(crate) tooltip: Followed<TooltipSettings>,
+    pub(crate) click: Followed<ClickSettings>,
+    pub(crate) wheel: Followed<WheelSettings>,
+    pub(crate) window: Followed<WindowSettings>,
+    pub(crate) window_size: Followed<WindowSizeSettings>,
+    pub(crate) project: Followed<ProjectSettings>,
+    pub(crate) font: Followed<FontSettings>,
+    pub(crate) present: Followed<PresentSettings>,
+    pub(crate) view: Followed<ViewSettings>,
+    pub(crate) measure: Followed<MeasureSettings>,
+    pub(crate) navigation: Followed<NavigationSettings>,
+    pub(crate) camera: Followed<CameraSettings>,
+    pub(crate) full_screen: Followed<FullScreenSettings>,
+    pub(crate) system_buttons: Followed<SystemButtonsSettings>,
+    pub(crate) chart: Followed<ChartValues>,
+    pub(crate) chart_light: Followed<ChartLightValues>,
+    pub(crate) chart_compact: Followed<ChartCompactValues>,
+    pub(crate) appearance: Followed<LookSettings>,
     pub(crate) look: Followed<LookValues>,
     pub(crate) light: Followed<t3dd_controls::variants::LightValues>,
     pub(crate) compact: Followed<t3dd_controls::variants::CompactValues>,
     pub(crate) text: Followed<TextValues>,
-    pub(crate) engine_host: Followed<crate::settings::EngineHostSettings>,
+    pub(crate) engine_host: Followed<EngineHostSettings>,
 }
 
 impl FollowedSets {
@@ -3155,7 +3165,7 @@ impl FollowedSets {
 
     /// Whether the compact density is chosen (`editor.look.density`).
     fn is_compact(&self) -> bool {
-        self.appearance.now().density == crate::settings::Density::Compact
+        self.appearance.now().density == Density::Compact
     }
 
     /// The look of the controls in the light theme or not (`light`), in the density chosen.
@@ -3217,9 +3227,14 @@ impl FollowedSets {
 #[cfg(test)]
 mod drag_tests;
 
+// The public names of the engine, compared with their reference.
+#[cfg(test)]
+mod declared_names_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::BoostKey;
     use crate::test_kit::host_turn;
     use std::time::Duration;
     use t3dd_base::test_support::TEST_WAIT_LIMIT;
@@ -3726,7 +3741,7 @@ mod tests {
             .filter(|name| !name.starts_with("setting."))
             .filter(|name| !LEFT_OUT.iter().any(|(left, _)| left == *name))
             // A setting the window reads by its name, not a command.
-            .filter(|name| **name != StopSettings::USER_FILES_BUDGET_MS_NAME && **name != SAVE_TARGET)
+            .filter(|name| **name != StopSettings::USER_FILES_BUDGET_MS_NAME && **name != SettingsWindowSettings::SAVE_TARGET_NAME)
             // The switches of the module of a line, which docs/design/editeur-reglages.md §9 lists
             // with the commands of the window (« Turn on », « Reload the module », lot L3).
             .filter(|name| !["module.enable", "module.disable", "module.describe"].contains(*name))
@@ -3848,7 +3863,7 @@ mod tests {
         let mut turn = host_turn();
         let (mut window, mut window_link) = turn.settings();
         let (mut agent, mut agent_link) = turn.settings();
-        let name = crate::settings::EditorSettings::LOG_LINES_NAME;
+        let name = EditorSettings::LOG_LINES_NAME;
         assert_eq!(window.set(name, "17"), Ok(()));
         assert!(holds(
             &mut window,
@@ -4123,7 +4138,7 @@ mod tests {
         let mut turn = host_turn();
         let (mut window, mut window_link) = turn.settings();
         let (mut agent, mut agent_link) = turn.settings();
-        let name = crate::settings::EditorSettings::WHEEL_ROWS_NAME;
+        let name = EditorSettings::WHEEL_ROWS_NAME;
         let Some(key) = window.key(name) else {
             panic!("{name} has a line");
         };
@@ -4209,7 +4224,7 @@ mod tests {
         let folder = turn.alone();
         let given = host_words(&[
             (
-                crate::settings::EngineHostSettings::STOP_MARGIN_MS_NAME,
+                EngineHostSettings::STOP_MARGIN_MS_NAME,
                 String::from("5123"),
             ),
             (
@@ -4233,10 +4248,7 @@ mod tests {
         assert!(settings.len() > 0, "its lines made");
         assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
         assert_eq!(
-            settings.set(
-                crate::settings::EngineHostSettings::STOP_MARGIN_MS_NAME,
-                "1234"
-            ),
+            settings.set(EngineHostSettings::STOP_MARGIN_MS_NAME, "1234"),
             Ok(())
         );
         assert_eq!(
@@ -4380,10 +4392,7 @@ mod tests {
         assert!(agent.serve_until(&mut agent_link, |settings| !settings.waits()));
         // Another writer: once its answer is out, the host follows the set it wrote, slowly.
         FOLLOW_DELAY_MS.store(SLOW_HOST_MS, Ordering::Relaxed);
-        assert_eq!(
-            agent.set(crate::settings::EditorSettings::LOG_LINES_NAME, "13"),
-            Ok(())
-        );
+        assert_eq!(agent.set(EditorSettings::LOG_LINES_NAME, "13"), Ok(()));
         let answered = agent.serve_until(&mut agent_link, |settings| !settings.waits());
         let name = HistorySettings::MAX_STEPS_NAME;
         assert_eq!(window.set(name, "321"), Ok(()));
@@ -4451,26 +4460,17 @@ mod tests {
     fn the_settings_of_the_editor_hold_their_defaults_and_follow_a_write() {
         let mut turn = host_turn();
         let (mut settings, mut link) = turn.settings();
-        assert_eq!(
-            *settings.editor(),
-            crate::settings::EditorSettings::default()
-        );
-        assert_eq!(
-            settings.set(crate::settings::EditorSettings::KEY_TURN_NAME, "0.25"),
-            Ok(())
-        );
-        assert_eq!(
-            settings.set(crate::settings::EditorSettings::LOG_LINES_NAME, "16"),
-            Ok(())
-        );
+        assert_eq!(*settings.editor(), EditorSettings::default());
+        assert_eq!(settings.set(EditorSettings::KEY_TURN_NAME, "0.25"), Ok(()));
+        assert_eq!(settings.set(EditorSettings::LOG_LINES_NAME, "16"), Ok(()));
         assert!(settings.serve_until(&mut link, |settings| {
             let editor = settings.editor();
             (editor.key_turn, editor.log_lines) == (0.25, 16)
         }));
         assert_eq!(
             settings.set(
-                crate::settings::EditorSettings::MOST_BOXES_NAME,
-                &(crate::settings::EditorSettings::MOST_BOXES_RANGE.end() + 1).to_string()
+                EditorSettings::MOST_BOXES_NAME,
+                &(EditorSettings::MOST_BOXES_RANGE.end() + 1).to_string()
             ),
             Err(Refusal::Unfit),
             "no more boxes than a machine holds"
@@ -4485,10 +4485,7 @@ mod tests {
         let (mut settings, mut link) = turn.settings();
         assert_eq!(*settings.text(), TextValues::default());
         let version = settings.text_version();
-        assert_eq!(
-            settings.set(crate::settings::EditorSettings::LOG_LINES_NAME, "16"),
-            Ok(())
-        );
+        assert_eq!(settings.set(EditorSettings::LOG_LINES_NAME, "16"), Ok(()));
         assert!(settings.serve_until(&mut link, |settings| settings.editor().log_lines == 16));
         assert_eq!(settings.text_version(), version, "another setting written");
         assert_eq!(settings.set(TextValues::SIZE_BODY_NAME, "20"), Ok(()));
@@ -4561,10 +4558,7 @@ mod tests {
         let (mut settings, mut link) = turn.settings();
         assert_eq!(*settings.followed().look.now(), LookValues::default());
         let version = settings.followed().look.version();
-        assert_eq!(
-            settings.set(crate::settings::EditorSettings::LOG_LINES_NAME, "16"),
-            Ok(())
-        );
+        assert_eq!(settings.set(EditorSettings::LOG_LINES_NAME, "16"), Ok(()));
         assert!(settings.serve_until(&mut link, |settings| settings.editor().log_lines == 16));
         assert_eq!(settings.followed().look.version(), version, "another set");
         assert_eq!(settings.set(LookValues::ACCENT_NAME, "16711680"), Ok(()));
@@ -4586,10 +4580,7 @@ mod tests {
         assert_eq!(followed.look_values(true), chart, "dark by default");
         assert!(followed.reduce_motion(true) && !followed.reduce_motion(false));
         let version = followed.look_version();
-        assert_eq!(
-            settings.set(crate::settings::LookSettings::THEME_NAME, "2"),
-            Ok(())
-        );
+        assert_eq!(settings.set(LookSettings::THEME_NAME, "2"), Ok(()));
         assert!(settings.serve_until(&mut link, |settings| {
             settings.followed().look_version() > version
         }));
@@ -4601,18 +4592,12 @@ mod tests {
             light.panel,
             "a light system"
         );
-        assert_eq!(
-            settings.set(crate::settings::LookSettings::DENSITY_NAME, "1"),
-            Ok(())
-        );
+        assert_eq!(settings.set(LookSettings::DENSITY_NAME, "1"), Ok(()));
         let compact = t3dd_controls::variants::CompactValues::default();
         assert!(settings.serve_until(&mut link, |settings| {
             settings.followed().look_values(true).control == compact.control
         }));
-        assert_eq!(
-            settings.set(crate::settings::LookSettings::REDUCE_MOTION_NAME, "2"),
-            Ok(())
-        );
+        assert_eq!(settings.set(LookSettings::REDUCE_MOTION_NAME, "2"), Ok(()));
         assert!(
             settings.serve_until(&mut link, |settings| !settings
                 .followed()
@@ -4629,36 +4614,24 @@ mod tests {
         let mut turn = host_turn();
         let (mut settings, mut link) = turn.settings();
         assert_eq!(
-            settings.set(crate::settings::NavigationSettings::BOOST_KEY_NAME, "1"),
+            settings.set(NavigationSettings::BOOST_KEY_NAME, "1"),
             Ok(())
         );
         for (name, words) in [
-            (
-                crate::settings::PresentSettings::DISPLAY_MARGIN_MS_NAME,
-                "6",
-            ),
-            (crate::settings::PresentSettings::CLOSE_WAIT_MS_NAME, "3000"),
-            (
-                crate::settings::SystemButtonsSettings::SETTLE_LOOKS_NAME,
-                "20",
-            ),
-            (
-                crate::settings::SystemButtonsSettings::SETTLE_EVERY_MS_NAME,
-                "50",
-            ),
-            (
-                crate::settings::SystemButtonsSettings::POINTER_RECALLS_NAME,
-                "3",
-            ),
+            (PresentSettings::DISPLAY_MARGIN_MS_NAME, "6"),
+            (PresentSettings::CLOSE_WAIT_MS_NAME, "3000"),
+            (SystemButtonsSettings::SETTLE_LOOKS_NAME, "20"),
+            (SystemButtonsSettings::SETTLE_EVERY_MS_NAME, "50"),
+            (SystemButtonsSettings::POINTER_RECALLS_NAME, "3"),
         ] {
             assert_eq!(settings.set(name, words), Ok(()), "{name}");
         }
         // The margin waits for the next launch of the host (`reload(host)`): the window shows the
         // value written, the editor runs the one it started with.
-        let margin = settings.key(crate::settings::PresentSettings::DISPLAY_MARGIN_MS_NAME);
+        let margin = settings.key(PresentSettings::DISPLAY_MARGIN_MS_NAME);
         assert!(settings.serve_until(&mut link, |settings| {
             let followed = settings.followed();
-            followed.navigation.now().boost_key == crate::settings::BoostKey::Alt
+            followed.navigation.now().boost_key == BoostKey::Alt
                 && followed.system_buttons.now().pointer_recalls == 3
                 && margin.and_then(|key| settings.value(key)) == Some(&SettingValue::Unsigned(6))
         }));

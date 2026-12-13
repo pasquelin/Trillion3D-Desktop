@@ -5,6 +5,7 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, TryLockError};
+use t3dd_gpu::{GpuHandleSettings, GpuTableSettings};
 
 use t3dd_base::NanoDuration;
 use t3dd_gpu::{
@@ -255,26 +256,22 @@ impl MetalDevice {
     fn table_full(&self, request: &CreateRequest<'_>) -> GpuError {
         let sizes = &self.sizes;
         let (table, capacity, setting) = match request {
-            CreateRequest::Heap(_) => (
-                "heaps",
-                sizes.max_heaps,
-                t3dd_gpu::GpuHandleSettings::MAX_HEAPS_NAME,
-            ),
+            CreateRequest::Heap(_) => ("heaps", sizes.max_heaps, GpuHandleSettings::MAX_HEAPS_NAME),
             CreateRequest::Buffer { .. } => return self.buffers_full(),
             CreateRequest::Texture { .. } => (
                 "textures",
                 sizes.max_textures,
-                t3dd_gpu::GpuHandleSettings::MAX_TEXTURES_NAME,
+                GpuHandleSettings::MAX_TEXTURES_NAME,
             ),
             CreateRequest::View { .. } => (
                 "views",
                 sizes.resource_slots,
-                t3dd_gpu::GpuTableSettings::RESOURCE_SLOTS_NAME,
+                GpuTableSettings::RESOURCE_SLOTS_NAME,
             ),
             CreateRequest::Sampler { .. } => (
                 "samplers",
                 sizes.sampler_slots,
-                t3dd_gpu::GpuTableSettings::SAMPLER_SLOTS_NAME,
+                GpuTableSettings::SAMPLER_SLOTS_NAME,
             ),
         };
         GpuError::TableFull {
@@ -290,7 +287,7 @@ impl MetalDevice {
         GpuError::TableFull {
             table: "buffers",
             capacity: self.sizes.max_buffers,
-            setting: t3dd_gpu::GpuHandleSettings::MAX_BUFFERS_NAME,
+            setting: GpuHandleSettings::MAX_BUFFERS_NAME,
         }
     }
 

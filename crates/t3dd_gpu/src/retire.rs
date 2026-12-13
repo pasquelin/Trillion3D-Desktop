@@ -38,6 +38,7 @@
 //! Destroying a resource never destroys its views: their owner does, so that a case a shader
 //! indexes never changes under it.
 
+use crate::GpuHandleSettings;
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
@@ -919,19 +920,15 @@ impl DeviceObjects {
             queues: QueueMap::of(capabilities),
             buffers: ObjectSlots::new(
                 "buffers",
-                crate::GpuHandleSettings::MAX_BUFFERS_NAME,
+                GpuHandleSettings::MAX_BUFFERS_NAME,
                 sizes.max_buffers,
             )?,
             textures: ObjectSlots::new(
                 "textures",
-                crate::GpuHandleSettings::MAX_TEXTURES_NAME,
+                GpuHandleSettings::MAX_TEXTURES_NAME,
                 sizes.max_textures,
             )?,
-            heaps: ObjectSlots::new(
-                "heaps",
-                crate::GpuHandleSettings::MAX_HEAPS_NAME,
-                sizes.max_heaps,
-            )?,
+            heaps: ObjectSlots::new("heaps", GpuHandleSettings::MAX_HEAPS_NAME, sizes.max_heaps)?,
             views: ObjectSlots::new(
                 "views",
                 GpuTableSettings::RESOURCE_SLOTS_NAME,

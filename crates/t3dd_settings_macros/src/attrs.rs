@@ -71,10 +71,22 @@ impl quote::ToTokens for ReadAttr {
 impl Parse for ReadAttr {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         if input.peek(LitStr) {
-            input.parse().map(Self::Text)
-        } else {
-            input.parse().map(Self::Named)
+            return input.parse().map(Self::Text);
         }
+        let path: Path = input.parse()?;
+        // The declaration is written outside the impl of the set: `Self` names nothing there.
+        if path
+            .segments
+            .first()
+            .is_some_and(|first| first.ident == "Self")
+        {
+            return Err(syn::Error::new_spanned(
+                &path,
+                "a read cannot be named through `Self`, which the declaration does not see: \
+                 write `TypeName::FIELD_NAME`",
+            ));
+        }
+        Ok(Self::Named(path))
     }
 }
 

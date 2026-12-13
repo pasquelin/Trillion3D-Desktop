@@ -30,9 +30,11 @@ pub enum FinalCopyChoice {
     Direct,
 }
 
-/// Setting default (gpu.surface.max): the windows the rule counts while no set declares
-/// `window.max`, a commented copy of the default `presentation.md` gives that setting; read by
-/// the rule alone.
+/// Setting default (gpu.surface.max): the windows the rule counts when it reads no `window.max`,
+/// a commented copy of the default `presentation.md` gives that setting. The setting is declared,
+/// by the window module (`t3dd_platform`), which this crate does not see: a host that carries no
+/// window module, and the registries of this crate's own tests, declare no `window.max`, and the
+/// rule counts this many. Read by the rule alone.
 pub const WINDOWS_UNTIL_DECLARED: u32 = 16;
 /// Setting default (gpu.surface.max): the surfaces a window takes, its own and one more, of a
 /// runtime or off screen (a headset shown in the window, a preview).
@@ -81,8 +83,8 @@ pub(crate) fn surface_max_of(windows: u64) -> u32 {
         .clamp(SURFACE_MAX_LOWEST, SURFACE_MAX_HIGHEST)
 }
 
-/// `gpu.surface.max` on what the view reads: `window.max`, as a setting or, no set declaring it,
-/// as a fact; absent, `WINDOWS_UNTIL_DECLARED`.
+/// `gpu.surface.max` on what the view reads: `window.max`, as a setting or, no set of the host
+/// declaring it, as a fact; absent, `WINDOWS_UNTIL_DECLARED`.
 pub(crate) fn surface_max_rule(view: &FactView<'_>) -> u32 {
     let windows = view
         .setting(WINDOW_MAX)

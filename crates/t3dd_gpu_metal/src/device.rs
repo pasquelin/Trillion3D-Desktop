@@ -6,6 +6,7 @@ use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
+use t3dd_gpu::GpuPoolSettings;
 
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
@@ -222,7 +223,7 @@ pub(crate) fn open(
         bridge::BridgeError::TableFull => GpuError::TableFull {
             table: "command pools of a native queue",
             capacity: pools.max_per_queue.get(),
-            setting: t3dd_gpu::GpuPoolSettings::MAX_PER_QUEUE_NAME,
+            setting: GpuPoolSettings::MAX_PER_QUEUE_NAME,
         },
         other => refusal(other),
     })?;

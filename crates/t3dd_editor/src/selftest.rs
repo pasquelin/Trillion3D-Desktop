@@ -47,8 +47,9 @@ use crate::panels::{
     LIST_GEN_OPERATION as GEN_OPERATION, LIST_SCENE_ORDER as SCENE_ORDER,
 };
 use crate::picker::PickerSeen;
-use crate::sample_data::{LANGUAGE_SETTING, PageId};
+use crate::sample_data::PageId;
 use crate::session::{PanelId, WindowKind};
+use crate::settings::EditorSettings;
 use crate::shell::Row;
 use crate::surfaces::Owner;
 use crate::ui::{Edge, Hit, Look};
@@ -1237,15 +1238,18 @@ impl SelfTest {
             // The language applied changes the window, and « System » gives the first back: the
             // setting written by its own name and its code, as OK in the window sends it.
             step(
-                Gesture::Setting(LANGUAGE_SETTING, Some(Language::English.code())),
+                Gesture::Setting(
+                    EditorSettings::LANGUAGE_NAME,
+                    Some(Language::English.code()),
+                ),
                 Expect::Language(Language::English),
             ),
             step(
-                Gesture::Setting(LANGUAGE_SETTING, Some(Language::German.code())),
+                Gesture::Setting(EditorSettings::LANGUAGE_NAME, Some(Language::German.code())),
                 Expect::Language(Language::German),
             ),
             step(
-                Gesture::Setting(LANGUAGE_SETTING, None),
+                Gesture::Setting(EditorSettings::LANGUAGE_NAME, None),
                 Expect::OpeningLanguage,
             ),
             // The panels that take a zone in turn: each opened by its rail closes the one before;
