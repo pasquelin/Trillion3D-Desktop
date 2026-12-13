@@ -49,7 +49,7 @@ pub struct LaneSpec {
 }
 
 /// What closing a lane dropped. A head a drain held stopped as the lane closed is dropped by
-/// that drain, a moment after: it is counted in `LaneReading::dropped` of the case, not here.
+/// that drain, a moment after: it is counted in `LaneActivity::dropped` of the case, not here.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct LaneClosed {
     /// The elements that waited, dropped.
@@ -63,19 +63,29 @@ pub struct LaneReading {
     pub name: &'static str,
     /// Its band.
     pub band: Band,
+    /// Its places and its elements, as `task.lane.list` gives them.
+    pub activity: LaneActivity,
+}
+
+/// The places and the elements of a lane: read as is by `task.lane.list`, which flattens it
+/// into each of its lanes. `dropped` and `lost` count since start, never reset when the case
+/// of the table opens again (amendments 24 point 7 and 48 point 5).
+#[t3dd_command::command_result]
+#[reflect(name = "task.lane_activity", default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct LaneActivity {
     /// The most of its elements that run together.
     pub max_concurrent: u32,
     /// The places taken now.
     pub active: u32,
     /// The elements that wait, the head stopped included.
-    pub waiting: usize,
+    pub waiting: u64,
     /// Whether its head waits for a prerequisite.
     pub stopped: bool,
-    /// The elements dropped at the closes of the lanes this case of the table held, since
-    /// start: never reset when the case opens again (amendment 24 point 7).
+    /// The elements dropped at the closes of the lanes of its case, since start.
     pub dropped: u64,
     /// The elements lost to a panic since start: the element whose call panicked, or a head a
-    /// drain could not keep. Never reset when the case opens again (amendment 48 point 5).
+    /// drain could not keep.
     pub lost: u64,
 }
 
@@ -1077,18 +1087,22 @@ pub(crate) fn lane_list(shared: &Shared) -> Vec<LaneReading> {
         .map(|case| LaneReading {
             name: copy_cell(&case.name).unwrap_or(""),
             band: case.band(),
-            max_concurrent: case.max.load(Ordering::Relaxed),
-            active: u32::try_from(places_of(case.active.load(Ordering::Acquire))).unwrap_or(0),
-            waiting: case.head.len()
-                + case
-                    .queue
-                    .try_borrow()
-                    .ok()
-                    .and_then(|queue| queue.as_ref().map(BoundedQueue::len))
-                    .unwrap_or(0),
-            stopped: places_of(case.stopped.load(Ordering::Acquire)) == STOPPED_HEAD,
-            dropped: case.dropped.load(Ordering::Relaxed),
-            lost: case.lost.load(Ordering::Relaxed),
+            activity: LaneActivity {
+                max_concurrent: case.max.load(Ordering::Relaxed),
+                active: u32::try_from(places_of(case.active.load(Ordering::Acquire))).unwrap_or(0),
+                waiting: crate::diagnostics::wide(
+                    case.head.len()
+                        + case
+                            .queue
+                            .try_borrow()
+                            .ok()
+                            .and_then(|queue| queue.as_ref().map(BoundedQueue::len))
+                            .unwrap_or(0),
+                ),
+                stopped: places_of(case.stopped.load(Ordering::Acquire)) == STOPPED_HEAD,
+                dropped: case.dropped.load(Ordering::Relaxed),
+                lost: case.lost.load(Ordering::Relaxed),
+            },
         })
         .collect()
 }
@@ -1765,7 +1779,7 @@ mod panic_tests {
 
     /// The elements lost of the one lane open on `scheduler`.
     fn lost(scheduler: &Scheduler) -> Option<u64> {
-        scheduler.lane_list().first().map(|lane| lane.lost)
+        scheduler.lane_list().first().map(|lane| lane.activity.lost)
     }
 
     static AFTER_FAULT_RAN: AtomicU64 = AtomicU64::new(0);
@@ -2005,7 +2019,10 @@ mod panic_tests {
             "the close dropped an element of the lane opened again"
         );
         assert_eq!(
-            scheduler.lane_list().first().map(|lane| lane.waiting),
+            scheduler
+                .lane_list()
+                .first()
+                .map(|lane| lane.activity.waiting),
             Some(1),
             "the element of the lane opened again was lost"
         );

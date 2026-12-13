@@ -232,7 +232,7 @@ fn store_batches(rig: &Rig, track: TrackId) -> Vec<u32> {
     nodes
         .iter()
         .filter(|node| node.name == STORE_NODE)
-        .map(|node| node.last_batches)
+        .map(|node| node.activity.last_batches)
         .collect()
 }
 

@@ -79,7 +79,7 @@ fn a_sequencer_never_runs_two_at_once_and_keeps_the_order() {
         let listed = scheduler.lane_list();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].name, "test.sequencer");
-        assert_eq!(listed[0].waiting, 0);
+        assert_eq!(listed[0].activity.waiting, 0);
         assert_eq!(lane.close().dropped, 0);
         assert!(until(|| scheduler.lane_list().is_empty()));
         Ok::<(), TaskError>(())
@@ -171,7 +171,7 @@ fn stopped_head(max: u32, test: usize) -> Result<(), TaskError> {
     assert!(until(|| scheduler
         .lane_list()
         .iter()
-        .any(|lane| lane.stopped)));
+        .any(|lane| lane.activity.stopped)));
     // Nothing started, the head included: an element that overtook it and still runs counts.
     assert_eq!(
         STARTS[test].load(Ordering::Acquire),
@@ -232,7 +232,7 @@ fn lane_resumes_when_its_run_closes() {
         assert!(until(|| scheduler
             .lane_list()
             .iter()
-            .any(|lane| lane.stopped)));
+            .any(|lane| lane.activity.stopped)));
         let read = || {
             let status = scheduler.status();
             (
@@ -260,7 +260,12 @@ fn lane_resumes_when_its_run_closes() {
             until(|| RESUMED.load(Ordering::Acquire) == 1),
             "the lane never resumed"
         );
-        assert!(scheduler.lane_list().iter().all(|lane| !lane.stopped));
+        assert!(
+            scheduler
+                .lane_list()
+                .iter()
+                .all(|lane| !lane.activity.stopped)
+        );
         drop(lane);
         Ok::<(), TaskError>(())
     })
@@ -295,7 +300,7 @@ fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
         assert!(until(|| scheduler
             .lane_list()
             .iter()
-            .any(|lane| lane.stopped)));
+            .any(|lane| lane.activity.stopped)));
         for _ in 0..4 {
             lane.push(&NEVER_KIND, TaskPayload::default(), None)?;
         }
@@ -317,7 +322,10 @@ fn a_full_lane_refuses_and_a_closed_one_drops_what_waits() {
             again.is_some()
         }));
         assert_eq!(
-            scheduler.lane_list().first().map(|lane| lane.dropped),
+            scheduler
+                .lane_list()
+                .first()
+                .map(|lane| lane.activity.dropped),
             Some(5)
         );
         drop(again);
@@ -551,10 +559,12 @@ fn sequencer_past_a_panic(
         "the elements after the one that panicked never ran"
     );
     assert_eq!(run_after_panic(test), [1, 2], "an element left its order");
-    assert!(until(
-        || the_lane(&scheduler).is_some_and(|lane| lane.active == 0 && lane.waiting == 0)
-    ));
-    assert_eq!(the_lane(&scheduler).map(|lane| lane.lost), Some(1));
+    assert!(until(|| the_lane(&scheduler).is_some_and(|lane| lane
+        .activity
+        .active
+        == 0
+        && lane.activity.waiting == 0)));
+    assert_eq!(the_lane(&scheduler).map(|lane| lane.activity.lost), Some(1));
     drop(lane);
     Ok(())
 }
@@ -617,7 +627,7 @@ fn a_limiter_element_that_panics_gives_its_place_back() {
         lane.push(&PANICS, element(V3, 0), None)?;
         assert!(until(|| PANICKED[V3].load(Ordering::Acquire)));
         assert!(until(
-            || the_lane(&scheduler).is_some_and(|lane| lane.lost == 1)
+            || the_lane(&scheduler).is_some_and(|lane| lane.activity.lost == 1)
         ));
         lane.push(&MEETS, element(V3, 1), None)?;
         lane.push(&MEETS, element(V3, 2), None)?;
@@ -674,7 +684,7 @@ fn a_closed_lane_whose_element_panicked_frees_its_case() {
             "the case of the lane closed was never freed"
         );
         // The count of the case outlives the lane.
-        assert_eq!(the_lane(&scheduler).map(|lane| lane.lost), Some(1));
+        assert_eq!(the_lane(&scheduler).map(|lane| lane.activity.lost), Some(1));
         drop(again);
         Ok::<(), TaskError>(())
     })
@@ -704,7 +714,7 @@ fn a_lane_element_that_panics_on_an_attached_thread_reaches_its_caller() {
         assert!(run_after_panic(V5).is_empty());
         me.pump(NanoDuration(u64::MAX))?;
         assert_eq!(run_after_panic(V5), [1], "the next element never ran");
-        assert_eq!(the_lane(&scheduler).map(|lane| lane.lost), Some(1));
+        assert_eq!(the_lane(&scheduler).map(|lane| lane.activity.lost), Some(1));
         drop(lane);
         Ok::<(), TaskError>(())
     })

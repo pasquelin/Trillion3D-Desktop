@@ -19,7 +19,8 @@ mod set {
     use t3dd_command::{CommandError, ControlCtx, NoArgs, ObserveCtx, Plan, published};
 
     use super::super::board::{
-        ConductorRecord, CycleCounts, OutputRecord, StatusReader, TrackRecord, ViewRecord, count_of,
+        ConductorHolds, ConductorRecord, ConductorTallies, CycleCounts, OutputRecord, StatusReader,
+        TrackRecord, ViewRecord, count_of,
     };
     use crate::clock::{ClockMode, StepMode};
     use crate::clock_source::ClockSourceKind;
@@ -327,19 +328,9 @@ mod set {
         pub service_lots_failed: u64,
         /// The images that failed.
         pub image_lots_failed: u64,
-        /// The cycles the main track's lot of service was held back by a mailbox
-        /// (`frame.settings.held_back`).
-        pub settings_held_back: u64,
-        /// The lots of no step launched for a paused track with settings to apply.
-        pub settings_only_lots: u64,
-        /// The sleeping tracks woken by settings.
-        pub woken_by_settings: u64,
-        /// The lots that found no slot of their track to write in.
-        pub slot_blocked: u64,
-        /// The lots held back by `frame.pipeline.max_pending_ticks`.
-        pub pending_blocked: u64,
-        /// The graphs of service the scheduler refused to install.
-        pub service_graphs_refused: u64,
+        /// What held its lots back, and the lots it launched for settings.
+        #[reflect(flatten)]
+        pub holds: ConductorHolds,
         /// The main track, if any.
         pub main_track: Option<u32>,
         /// The output stage that sets the phase of the simulation, if any.
@@ -360,64 +351,10 @@ mod set {
         pub frame_period_ns: Option<u64>,
         /// The external source that drives the loop, if one does.
         pub clock_source: Option<SourceEntry>,
-        /// The drains of the journal refused at rest, in the process: each woke the loop.
-        pub drains_refused: u64,
-        /// The swaps of the game code done.
-        pub swaps: u64,
-        /// The swaps of the game code that failed.
-        pub swaps_failed: u64,
-        /// The swaps whose pause or photo passed its cap (`frame.reload_overran`).
-        pub swaps_overran: u64,
-        /// The lots of service of the main track whose node S2 ended past the budget of the
-        /// lot.
-        pub overran: u64,
-        /// What the last lot of service of the main track took up to the end of node S2, in
-        /// nanoseconds.
-        pub s2_ns: u64,
-        /// The times node S1 read the budget of the lot again in the copies of the main track:
-        /// at its first lot, then only after a version was applied to them.
-        pub budget_reads: u64,
-        /// The tracks born at node S2 and added.
-        pub births: u64,
-        /// The births refused: by the table, by node S2, or when added.
-        pub births_refused: u64,
-        /// The graphs of steps a lot of service bound that the scheduler refused to install:
-        /// the graph before stays.
-        pub step_graphs_refused: u64,
-        /// The reloads of the clock of a track put in place: its bounds, its steps per image
-        /// and the ring they ask, back with its lot of service.
-        pub clock_reloads: u64,
-        /// The reloads of the clock of a track its world refused, waiting for its next lot of
-        /// service.
-        pub clock_reloads_refused: u64,
-        /// The cycles that found an image asked by the system: a request, an image asked again
-        /// after the scheduler refused it, or an empty pass. Never a cycle without a request.
-        pub system_image_requests: u64,
-        /// The requests of an image by the system that woke it at rest; in play, a request
-        /// wakes nothing.
-        pub system_image_wakes: u64,
-        /// The lots of service of the main track that came back having done nothing: a source
-        /// of lots for nothing, the first of each series said in the journal.
-        pub service_lots_idle: u64,
-        /// The output stages added: before the loop, or at the request of a module through the
-        /// board of the outputs.
-        pub stages_added: u64,
-        /// The output stages removed: the lease of their module dropped, or the conductor
-        /// closed.
-        pub stages_removed: u64,
-        /// The requests of stages given back to their module: every case of answer or place of
-        /// the queue taken, or the conductor closed. The module asks again.
-        pub stage_requests_refused: u64,
-        /// The requests of stages whose lease dropped before the conductor applied them.
-        pub stage_requests_cancelled: u64,
-        /// The requests of stages in flight: deposited, and whose answer their module has not
-        /// read yet.
-        pub stage_requests_in_flight: u32,
-        /// The bound of the requests in flight (`frame.output.stage_requests_max`).
-        pub stage_requests_max: u32,
-        /// The cycles at which a stage due waited for the image of its group out: two outputs of
-        /// one graphics card, whose images leave in turn.
-        pub group_waits: u64,
+        /// Its tallies: the journal, the main service, the births, the clocks, the images
+        /// asked by the system and the output stages.
+        #[reflect(flatten)]
+        pub tallies: ConductorTallies,
     }
 
     impl ConductorEntry {
@@ -438,12 +375,7 @@ mod set {
                 step_lots_failed: count_of(&record.stage_failed, LotKind::Step),
                 service_lots_failed: count_of(&record.stage_failed, LotKind::Service),
                 image_lots_failed: count_of(&record.stage_failed, LotKind::Image),
-                settings_held_back: record.settings_held_back,
-                settings_only_lots: record.settings_only_lots,
-                woken_by_settings: record.woken_by_settings,
-                slot_blocked: record.slot_blocked,
-                pending_blocked: record.pending_blocked,
-                service_graphs_refused: record.service_graphs_refused,
+                holds: record.holds,
                 main_track: record.main_track.map(u32::from),
                 phase_master: record.phase_master.map(u32::from),
                 phase_master_fallback: record.master_fell_back,
@@ -460,28 +392,7 @@ mod set {
                     losses: record.source_losses,
                     restorations: record.source_restorations,
                 }),
-                drains_refused: record.drains_refused,
-                swaps: record.swaps,
-                swaps_failed: record.swaps_failed,
-                swaps_overran: record.swaps_overran,
-                overran: record.overran,
-                s2_ns: record.s2_ns,
-                budget_reads: record.budget_reads,
-                births: record.births,
-                births_refused: record.births_refused,
-                step_graphs_refused: record.step_graphs_refused,
-                clock_reloads: record.clock_reloads,
-                clock_reloads_refused: record.clock_reloads_refused,
-                system_image_requests: record.system_image_requests,
-                system_image_wakes: record.system_image_wakes,
-                service_lots_idle: record.service_lots_idle,
-                stages_added: record.stages_added,
-                stages_removed: record.stages_removed,
-                stage_requests_refused: record.stage_requests_refused,
-                stage_requests_cancelled: record.stage_requests_cancelled,
-                stage_requests_in_flight: record.stage_requests_in_flight,
-                stage_requests_max: record.stage_requests_max,
-                group_waits: record.group_waits,
+                tallies: record.tallies,
             }
         }
     }

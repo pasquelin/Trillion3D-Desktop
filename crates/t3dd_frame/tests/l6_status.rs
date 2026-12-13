@@ -586,19 +586,29 @@ fn status_says_the_counts_of_the_conductor() {
         assert_eq!(status.births_refused, 1, "the birth refused");
         let said: FrameStatus = result(&registry, "frame.status", "{}");
         let said = &said.conductor;
-        assert_eq!(said.system_image_requests, status.system_image_requests);
-        assert_eq!(said.births, status.births);
-        assert_eq!(said.births_refused, status.births_refused);
-        assert_eq!(said.step_graphs_refused, status.step_graphs_refused);
-        assert_eq!(said.clock_reloads, status.clock_reloads);
-        assert_eq!(said.clock_reloads_refused, status.clock_reloads_refused);
+        assert_eq!(
+            said.tallies.system_image_requests,
+            status.system_image_requests
+        );
+        assert_eq!(said.tallies.births, status.births);
+        assert_eq!(said.tallies.births_refused, status.births_refused);
+        assert_eq!(said.tallies.step_graphs_refused, status.step_graphs_refused);
+        assert_eq!(said.tallies.clock_reloads, status.clock_reloads);
+        assert_eq!(
+            said.tallies.clock_reloads_refused,
+            status.clock_reloads_refused
+        );
         let load = scene
             .rig
             .conductor
             .main_service_load()
             .map(|load| (load.overran, load.s2_ns, load.budget_reads));
         assert_eq!(
-            Some((said.overran, said.s2_ns, said.budget_reads)),
+            Some((
+                said.tallies.main_service.overran,
+                said.tallies.main_service.s2_ns,
+                said.tallies.main_service.budget_reads
+            )),
             load,
             "the counts of the main service, at home"
         );
@@ -911,6 +921,9 @@ fn says_the_counts_of_the_rest() {
         "the relay's request skipped one sleep: {status:?}"
     );
     let said: FrameStatus = result(&registry, "frame.status", "{}");
-    assert_eq!(said.conductor.system_image_wakes, status.system_image_wakes);
+    assert_eq!(
+        said.conductor.tallies.system_image_wakes,
+        status.system_image_wakes
+    );
     assert_eq!(said.conductor.sleeps_skipped, status.sleeps_skipped);
 }

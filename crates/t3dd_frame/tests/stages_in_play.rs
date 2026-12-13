@@ -590,8 +590,8 @@ fn a_lease_dropped_while_waiting_adds_nothing() {
         let conductor = status(&registry).conductor;
         assert_eq!(
             (
-                conductor.stage_requests_cancelled,
-                conductor.stage_requests_in_flight
+                conductor.tallies.stage_requests_cancelled,
+                conductor.tallies.stage_requests_in_flight
             ),
             (1, 0),
             "cancelled, its case given back"
@@ -658,7 +658,7 @@ fn a_lease_dropped_while_its_stage_is_added_never_leaks_it() {
             let after = rig.conductor.status().stages_removed;
             removed_first += removed - before;
             removed_second += after - removed;
-            cancelled = status(&registry).conductor.stage_requests_cancelled;
+            cancelled = status(&registry).conductor.tallies.stage_requests_cancelled;
             round += 1;
         }
         assert_eq!(rig.conductor.stage_count(), 0, "no stage left");
@@ -717,7 +717,10 @@ fn a_lease_dropped_unread_after_a_refusal_gives_its_case_back() {
         );
         // Each refusal counted: the two the conductor answered, and the one given back at once.
         rig.settle(Nanos(start.0 + 3 * MS));
-        assert_eq!(status(&registry).conductor.stage_requests_refused, 3);
+        assert_eq!(
+            status(&registry).conductor.tallies.stage_requests_refused,
+            3
+        );
     });
 }
 
@@ -764,9 +767,9 @@ fn a_full_board_gives_the_request_back() {
         let conductor = status(&registry).conductor;
         assert_eq!(
             (
-                conductor.stage_requests_refused,
-                conductor.stage_requests_in_flight,
-                conductor.stage_requests_max
+                conductor.tallies.stage_requests_refused,
+                conductor.tallies.stage_requests_in_flight,
+                conductor.tallies.stage_requests_max
             ),
             (1, 1, 1),
             "refused, counted; the first in flight"
@@ -1298,20 +1301,20 @@ fn frame_status_says_the_stages() {
         );
         let kept = entry(plain_at);
         assert_eq!((kept.leaving, kept.group), (false, None));
-        assert_eq!(read.conductor.stages_added, 2);
+        assert_eq!(read.conductor.tallies.stages_added, 2);
         assert_eq!(
-            read.conductor.stage_requests_in_flight, 0,
+            read.conductor.tallies.stage_requests_in_flight, 0,
             "both answers read"
         );
         assert_eq!(
-            read.conductor.stage_requests_max,
+            read.conductor.tallies.stage_requests_max,
             OutputBoardSettings::default().stage_requests_max
         );
         drop(shots_held);
         rig.settle(Nanos(start.0 + 2 * MS));
         let read = status(&registry);
         assert_eq!(read.outputs.len(), 1, "a stage gone is said no more");
-        assert_eq!(read.conductor.stages_removed, 1);
+        assert_eq!(read.conductor.tallies.stages_removed, 1);
     });
 }
 

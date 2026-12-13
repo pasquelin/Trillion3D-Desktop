@@ -595,18 +595,8 @@ pub struct ConductorRecord {
     pub run_refused: [u64; LotKind::ALL.len()],
     /// Its lots that failed, by kind.
     pub stage_failed: [u64; LotKind::ALL.len()],
-    /// The cycles the main track's service lot was held back.
-    pub settings_held_back: u64,
-    /// The lots of no step launched for a paused track with settings to apply.
-    pub settings_only_lots: u64,
-    /// The sleeping tracks woken by settings.
-    pub woken_by_settings: u64,
-    /// The lots that found no slot of their track to write in.
-    pub slot_blocked: u64,
-    /// The lots held back by `max_pending_ticks`.
-    pub pending_blocked: u64,
-    /// The graphs of service the scheduler refused to install.
-    pub service_graphs_refused: u64,
+    /// What held its lots back, and the lots it launched for settings.
+    pub holds: ConductorHolds,
     /// The main track, if any.
     pub main_track: Option<u16>,
     /// The stage that sets the phase, if any.
@@ -629,52 +619,121 @@ pub struct ConductorRecord {
     pub source_losses: u64,
     /// The times it came back.
     pub source_restorations: u64,
-    /// The drains of the journal refused at rest, in the process.
-    pub drains_refused: u64,
+    /// Its tallies: the journal, the main service, the births, the clocks, the images asked by
+    /// the system and the output stages.
+    pub tallies: ConductorTallies,
+}
+
+/// What held the lots of the conductor back, and the lots it launched for settings: kept in
+/// its record, and flattened into the conductor of `frame.status`.
+#[t3dd_command::command_result]
+#[reflect(name = "frame.conductor_holds", default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ConductorHolds {
+    /// The cycles the main track's lot of service was held back by a mailbox
+    /// (`frame.settings.held_back`).
+    pub settings_held_back: u64,
+    /// The lots of no step launched for a paused track with settings to apply.
+    pub settings_only_lots: u64,
+    /// The sleeping tracks woken by settings.
+    pub woken_by_settings: u64,
+    /// The lots that found no slot of their track to write in.
+    pub slot_blocked: u64,
+    /// The lots held back by `frame.pipeline.max_pending_ticks`.
+    pub pending_blocked: u64,
+    /// The graphs of service the scheduler refused to install.
+    pub service_graphs_refused: u64,
+}
+
+/// The counts of the main service, held by the main track: kept as written last while that
+/// state is out in a lot of service; in the record of the conductor, and flattened into the
+/// conductor of `frame.status`.
+#[t3dd_command::command_result]
+#[reflect(name = "frame.main_service_counts", default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct MainServiceCounts {
     /// The swaps of the game code done.
     pub swaps: u64,
     /// The swaps of the game code that failed.
     pub swaps_failed: u64,
-    /// The swaps whose pause or photo passed its cap.
+    /// The swaps whose pause or photo passed its cap (`frame.reload_overran`).
     pub swaps_overran: u64,
-    /// The lots of service of the main track whose node S2 ended past the budget of the lot.
+    /// The lots of service of the main track whose node S2 ended past the budget of the
+    /// lot.
     pub overran: u64,
     /// What the last lot of service of the main track took up to the end of node S2, in
     /// nanoseconds.
     pub s2_ns: u64,
-    /// The times node S1 read the budget of the lot again in the copies of the main track.
+    /// The times node S1 read the budget of the lot again in the copies of the main track:
+    /// at its first lot, then only after a version was applied to them.
     pub budget_reads: u64,
+}
+
+impl MainServiceCounts {
+    /// The counts `load` holds.
+    fn of(load: &MainServiceLoad) -> Self {
+        Self {
+            swaps: load.swaps,
+            swaps_failed: load.swaps_failed,
+            swaps_overran: load.swaps_overran,
+            overran: load.overran,
+            s2_ns: load.s2_ns,
+            budget_reads: load.budget_reads,
+        }
+    }
+}
+
+/// The tallies of the conductor its record keeps beside its state, flattened into the
+/// conductor of `frame.status`.
+#[t3dd_command::command_result]
+#[reflect(name = "frame.conductor_tallies", default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ConductorTallies {
+    /// The drains of the journal refused at rest, in the process: each woke the loop.
+    pub drains_refused: u64,
+    /// The counts of the main service.
+    #[reflect(flatten)]
+    pub main_service: MainServiceCounts,
     /// The tracks born at node S2 and added.
     pub births: u64,
     /// The births refused: by the table, by node S2, or when added.
     pub births_refused: u64,
-    /// The graphs of steps a lot of service bound that the scheduler refused to install.
+    /// The graphs of steps a lot of service bound that the scheduler refused to install:
+    /// the graph before stays.
     pub step_graphs_refused: u64,
-    /// The reloads of the clock of a track put in place.
+    /// The reloads of the clock of a track put in place: its bounds, its steps per image
+    /// and the ring they ask, back with its lot of service.
     pub clock_reloads: u64,
     /// The reloads of the clock of a track its world refused, waiting for its next lot of
     /// service.
     pub clock_reloads_refused: u64,
-    /// The cycles that found an image asked by the system.
+    /// The cycles that found an image asked by the system: a request, an image asked again
+    /// after the scheduler refused it, or an empty pass. Never a cycle without a request.
     pub system_image_requests: u64,
-    /// The requests of an image by the system that woke the conductor at rest: never in play,
-    /// so never on an ordinary cycle.
+    /// The requests of an image by the system that woke it at rest; in play, a request
+    /// wakes nothing.
     pub system_image_wakes: u64,
-    /// The lots of service of the main track that came back having done nothing.
+    /// The lots of service of the main track that came back having done nothing: a source
+    /// of lots for nothing, the first of each series said in the journal.
     pub service_lots_idle: u64,
-    /// The output stages added.
+    /// The output stages added: before the loop, or at the request of a module through the
+    /// board of the outputs.
     pub stages_added: u64,
-    /// The output stages removed.
+    /// The output stages removed: the lease of their module dropped, or the conductor
+    /// closed.
     pub stages_removed: u64,
-    /// The requests of stages the board gave back to their module.
+    /// The requests of stages given back to their module: every case of answer or place of
+    /// the queue taken, or the conductor closed. The module asks again.
     pub stage_requests_refused: u64,
-    /// The requests of stages whose lease dropped while they waited.
+    /// The requests of stages whose lease dropped before the conductor applied them.
     pub stage_requests_cancelled: u64,
-    /// The requests of stages in flight: the cases of answer taken.
+    /// The requests of stages in flight: deposited, and whose answer their module has not
+    /// read yet.
     pub stage_requests_in_flight: u32,
     /// The bound of the requests in flight (`frame.output.stage_requests_max`).
     pub stage_requests_max: u32,
-    /// The cycles at which a stage due waited for the image of its group out.
+    /// The cycles at which a stage due waited for the image of its group out: two outputs of
+    /// one graphics card, whose images leave in turn.
     pub group_waits: u64,
 }
 
@@ -689,12 +748,13 @@ impl FixedRecord for ConductorRecord {
         for count in self.run_refused.iter().chain(&self.stage_failed) {
             out.put(*count);
         }
-        out.put(self.settings_held_back);
-        out.put(self.settings_only_lots);
-        out.put(self.woken_by_settings);
-        out.put(self.slot_blocked);
-        out.put(self.pending_blocked);
-        out.put(self.service_graphs_refused);
+        let holds = &self.holds;
+        out.put(holds.settings_held_back);
+        out.put(holds.settings_only_lots);
+        out.put(holds.woken_by_settings);
+        out.put(holds.slot_blocked);
+        out.put(holds.pending_blocked);
+        out.put(holds.service_graphs_refused);
         out.put(opt(self.main_track.map(u64::from)));
         out.put(opt(self.phase_master.map(u64::from)));
         out.put(u64::from(self.master_fell_back));
@@ -706,28 +766,30 @@ impl FixedRecord for ConductorRecord {
         out.put(u64::from(self.source_lost));
         out.put(self.source_losses);
         out.put(self.source_restorations);
-        out.put(self.drains_refused);
-        out.put(self.swaps);
-        out.put(self.swaps_failed);
-        out.put(self.swaps_overran);
-        out.put(self.overran);
-        out.put(self.s2_ns);
-        out.put(self.budget_reads);
-        out.put(self.births);
-        out.put(self.births_refused);
-        out.put(self.step_graphs_refused);
-        out.put(self.clock_reloads);
-        out.put(self.clock_reloads_refused);
-        out.put(self.system_image_requests);
-        out.put(self.system_image_wakes);
-        out.put(self.service_lots_idle);
-        out.put(self.stages_added);
-        out.put(self.stages_removed);
-        out.put(self.stage_requests_refused);
-        out.put(self.stage_requests_cancelled);
-        out.put(u64::from(self.stage_requests_in_flight));
-        out.put(u64::from(self.stage_requests_max));
-        out.put(self.group_waits);
+        let tallies = &self.tallies;
+        let service = &tallies.main_service;
+        out.put(tallies.drains_refused);
+        out.put(service.swaps);
+        out.put(service.swaps_failed);
+        out.put(service.swaps_overran);
+        out.put(service.overran);
+        out.put(service.s2_ns);
+        out.put(service.budget_reads);
+        out.put(tallies.births);
+        out.put(tallies.births_refused);
+        out.put(tallies.step_graphs_refused);
+        out.put(tallies.clock_reloads);
+        out.put(tallies.clock_reloads_refused);
+        out.put(tallies.system_image_requests);
+        out.put(tallies.system_image_wakes);
+        out.put(tallies.service_lots_idle);
+        out.put(tallies.stages_added);
+        out.put(tallies.stages_removed);
+        out.put(tallies.stage_requests_refused);
+        out.put(tallies.stage_requests_cancelled);
+        out.put(u64::from(tallies.stage_requests_in_flight));
+        out.put(u64::from(tallies.stage_requests_max));
+        out.put(tallies.group_waits);
     }
 
     fn from_words(words: &[u64]) -> Self {
@@ -743,12 +805,14 @@ impl FixedRecord for ConductorRecord {
         Self {
             run_refused,
             stage_failed,
-            settings_held_back: words.take(),
-            settings_only_lots: words.take(),
-            woken_by_settings: words.take(),
-            slot_blocked: words.take(),
-            pending_blocked: words.take(),
-            service_graphs_refused: words.take(),
+            holds: ConductorHolds {
+                settings_held_back: words.take(),
+                settings_only_lots: words.take(),
+                woken_by_settings: words.take(),
+                slot_blocked: words.take(),
+                pending_blocked: words.take(),
+                service_graphs_refused: words.take(),
+            },
             main_track: words.opt_number(),
             phase_master: words.opt_number(),
             master_fell_back: words.flag(),
@@ -761,28 +825,32 @@ impl FixedRecord for ConductorRecord {
             source_lost: words.flag(),
             source_losses: words.take(),
             source_restorations: words.take(),
-            drains_refused: words.take(),
-            swaps: words.take(),
-            swaps_failed: words.take(),
-            swaps_overran: words.take(),
-            overran: words.take(),
-            s2_ns: words.take(),
-            budget_reads: words.take(),
-            births: words.take(),
-            births_refused: words.take(),
-            step_graphs_refused: words.take(),
-            clock_reloads: words.take(),
-            clock_reloads_refused: words.take(),
-            system_image_requests: words.take(),
-            system_image_wakes: words.take(),
-            service_lots_idle: words.take(),
-            stages_added: words.take(),
-            stages_removed: words.take(),
-            stage_requests_refused: words.take(),
-            stage_requests_cancelled: words.take(),
-            stage_requests_in_flight: words.small(),
-            stage_requests_max: words.small(),
-            group_waits: words.take(),
+            tallies: ConductorTallies {
+                drains_refused: words.take(),
+                main_service: MainServiceCounts {
+                    swaps: words.take(),
+                    swaps_failed: words.take(),
+                    swaps_overran: words.take(),
+                    overran: words.take(),
+                    s2_ns: words.take(),
+                    budget_reads: words.take(),
+                },
+                births: words.take(),
+                births_refused: words.take(),
+                step_graphs_refused: words.take(),
+                clock_reloads: words.take(),
+                clock_reloads_refused: words.take(),
+                system_image_requests: words.take(),
+                system_image_wakes: words.take(),
+                service_lots_idle: words.take(),
+                stages_added: words.take(),
+                stages_removed: words.take(),
+                stage_requests_refused: words.take(),
+                stage_requests_cancelled: words.take(),
+                stage_requests_in_flight: words.small(),
+                stage_requests_max: words.small(),
+                group_waits: words.take(),
+            },
         }
     }
 }
@@ -1127,7 +1195,7 @@ impl StatusBoard {
         let previous = self.service_counts();
         let service = conductor
             .main_service_load()
-            .map_or(previous, |load| ServiceCounts::of(load));
+            .map_or(previous, |load| MainServiceCounts::of(load));
         let conductor = &*conductor;
         // Read once for the counts of the cycle and the record of the conductor.
         let status = conductor.status();
@@ -1249,16 +1317,10 @@ impl StatusBoard {
 
     /// The counts of the main service the board wrote last: the main track's state is not at
     /// home while its lot of service runs, and its counts are kept until it comes back.
-    fn service_counts(&self) -> ServiceCounts {
+    fn service_counts(&self) -> MainServiceCounts {
         self.conductor_last
-            .map_or_else(ServiceCounts::default, |record| ServiceCounts {
-                swaps: record.swaps,
-                swaps_failed: record.swaps_failed,
-                swaps_overran: record.swaps_overran,
-                overran: record.overran,
-                s2_ns: record.s2_ns,
-                budget_reads: record.budget_reads,
-            })
+            .map(|record| record.tallies.main_service)
+            .unwrap_or_default()
     }
 
     /// Writes the run of each view on the track `id`, numbered `at`, whose record changed: the
@@ -1491,39 +1553,13 @@ fn cycle_counts(
     }
 }
 
-/// What the record of the conductor reads in the state of the main service, held by the main
-/// track: kept as written last while that state is out in a lot of service.
-#[derive(Clone, Copy, Default)]
-struct ServiceCounts {
-    swaps: u64,
-    swaps_failed: u64,
-    swaps_overran: u64,
-    overran: u64,
-    s2_ns: u64,
-    budget_reads: u64,
-}
-
-impl ServiceCounts {
-    /// The counts `load` holds.
-    fn of(load: &MainServiceLoad) -> Self {
-        Self {
-            swaps: load.swaps,
-            swaps_failed: load.swaps_failed,
-            swaps_overran: load.swaps_overran,
-            overran: load.overran,
-            s2_ns: load.s2_ns,
-            budget_reads: load.budget_reads,
-        }
-    }
-}
-
 /// The record of `conductor`, with its counts `status`, the state of its external source
 /// `source` and the counts of its main service `service`, which waits by `wait_method`.
 fn conductor_record(
     conductor: &FrameConductor,
     status: &ConductorStatus,
     source: Option<ClockSourceState>,
-    service: ServiceCounts,
+    service: MainServiceCounts,
     wait_method: WaitMethod,
 ) -> ConductorRecord {
     let master = conductor.phase_master();
@@ -1531,12 +1567,14 @@ fn conductor_record(
     ConductorRecord {
         run_refused: status.run_refused,
         stage_failed: status.stage_failed,
-        settings_held_back: status.settings_held_back,
-        settings_only_lots: status.settings_only_lots,
-        woken_by_settings: status.woken_by_settings,
-        slot_blocked: status.slot_blocked,
-        pending_blocked: status.pending_blocked,
-        service_graphs_refused: status.service_graphs_refused,
+        holds: ConductorHolds {
+            settings_held_back: status.settings_held_back,
+            settings_only_lots: status.settings_only_lots,
+            woken_by_settings: status.woken_by_settings,
+            slot_blocked: status.slot_blocked,
+            pending_blocked: status.pending_blocked,
+            service_graphs_refused: status.service_graphs_refused,
+        },
         main_track: conductor.main_track().map(TrackId::to_raw),
         phase_master: master.map(|(output, _)| output.0),
         master_fell_back: master.is_some_and(|(_, fell_back)| fell_back),
@@ -1548,28 +1586,25 @@ fn conductor_record(
         source_lost: source.is_some_and(|state| state.lost),
         source_losses: source.map_or(0, |state| state.losses),
         source_restorations: source.map_or(0, |state| state.restorations),
-        drains_refused: crate::idle::drains_refused(),
-        swaps: service.swaps,
-        swaps_failed: service.swaps_failed,
-        swaps_overran: service.swaps_overran,
-        overran: service.overran,
-        s2_ns: service.s2_ns,
-        budget_reads: service.budget_reads,
-        births: status.births,
-        births_refused: status.births_refused,
-        step_graphs_refused: status.step_graphs_refused,
-        clock_reloads: status.clock_reloads,
-        clock_reloads_refused: status.clock_reloads_refused,
-        system_image_requests: status.system_image_requests,
-        system_image_wakes: status.system_image_wakes,
-        service_lots_idle: status.service_lots_idle,
-        stages_added: status.stages_added,
-        stages_removed: status.stages_removed,
-        stage_requests_refused: requests.refused,
-        stage_requests_cancelled: requests.cancelled,
-        stage_requests_in_flight: requests.in_flight,
-        stage_requests_max: requests.bound,
-        group_waits: status.group_waits,
+        tallies: ConductorTallies {
+            drains_refused: crate::idle::drains_refused(),
+            main_service: service,
+            births: status.births,
+            births_refused: status.births_refused,
+            step_graphs_refused: status.step_graphs_refused,
+            clock_reloads: status.clock_reloads,
+            clock_reloads_refused: status.clock_reloads_refused,
+            system_image_requests: status.system_image_requests,
+            system_image_wakes: status.system_image_wakes,
+            service_lots_idle: status.service_lots_idle,
+            stages_added: status.stages_added,
+            stages_removed: status.stages_removed,
+            stage_requests_refused: requests.refused,
+            stage_requests_cancelled: requests.cancelled,
+            stage_requests_in_flight: requests.in_flight,
+            stage_requests_max: requests.bound,
+            group_waits: status.group_waits,
+        },
     }
 }
 
