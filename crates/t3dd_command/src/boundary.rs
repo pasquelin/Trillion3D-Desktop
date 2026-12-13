@@ -3809,9 +3809,12 @@ thread_local! {
     /// A pause of the tests, on the thread of the gate, between its read of the state of the
     /// main track and the exchange of the place of the stop (`stop_in_its_place`).
     pub(crate) static BEFORE_STOP_PLACE: TestPause = const { core::cell::RefCell::new(None) };
-    /// A pause of the tests, on the thread that sends an answer without a place to a local
-    /// source, between its push in the overflow and its read of the state (`send_local`).
-    pub(crate) static AFTER_LOCAL_PUSH: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread that sends an answer to a local source, between its
+    /// read of the state of the place and its read of its queues (`send_local`).
+    pub(crate) static BEFORE_LOCAL_FILES: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread that closes a local source, between the close of its
+    /// place and the keeping of its queues for the next opening (`LocalSource::close`).
+    pub(crate) static AFTER_LOCAL_CLOSE: TestPause = const { core::cell::RefCell::new(None) };
     /// A pause of the tests, on the thread of node S2, at the head of `apply_global_writes`,
     /// before the mark of the global work comes down.
     pub(crate) static BEFORE_GLOBAL_PASS: TestPause = const { core::cell::RefCell::new(None) };

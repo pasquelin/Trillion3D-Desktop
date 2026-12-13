@@ -1312,8 +1312,9 @@ impl LocalSource {
     /// Ends this source (`Registry::end_source`) and gives its place back: its generation ends,
     /// its wake goes, an answer still on its way to it is let go and counted, and the answers its
     /// queues hold, never read, go, each through `Registry::taken`, counted
-    /// (`command.status`, `local_answers_unread`). With a registry that is not the one it opened
-    /// in, only its place is given back (its drop).
+    /// (`command.status`, `local_answers_unread`). It waits, at most, for a sender to end one push
+    /// in its queues. With a registry that is not the one it opened in, only its place is given
+    /// back (its drop).
     pub fn close(mut self, registry: &Registry) {
         if registry.number != self.registry {
             return;
@@ -1327,17 +1328,20 @@ impl LocalSource {
         };
         // Its queues taken away while the place is still its own: a sender that finds none lets
         // its answer go as late, through `taken`, the end of a job kept for `job.status`. Once no
-        // sender holds them, they are emptied, the place closed, and the queues put back for the
-        // next opening, unless an opening made its own meanwhile.
+        // sender holds them, they are emptied and the place closed; the place keeps no queues,
+        // every sender late finds none, and the queues wait in the spare case, which the next
+        // opening alone reads.
         let held = slot.files.swap(None);
         if let Some(files) = held.as_ref() {
             wait_for_the_last_holder(files);
             registry.let_go_answers(files, generation, true);
         }
         slot.close_in(generation);
+        // For the tests: an opening of the next generation before the close ends.
+        #[cfg(test)]
+        crate::boundary::test_pause(&crate::boundary::AFTER_LOCAL_CLOSE);
         if held.is_some() {
-            let none: Option<std::sync::Arc<crate::registry::LocalFiles>> = None;
-            drop(slot.files.compare_and_swap(&none, held));
+            slot.spare.store(held);
         }
     }
 
@@ -1516,26 +1520,22 @@ impl crate::Registry {
                 self.end_subscriptions(SourceId::live(number));
                 self.confirmations.drop_source(SourceId::live(number), None);
             }
-            let held = slot.files.load_full();
-            if let Some(old) = held.as_deref() {
+            // The queues a source let go without its close left in the place, else those a close
+            // kept: no sender holds them once this opening waited for the last one; what is in
+            // them goes, counted. Kept while their capacity holds the setting, made again else.
+            let left = slot.files.swap(None).or_else(|| slot.spare.swap(None));
+            if let Some(old) = left.as_ref() {
+                wait_for_the_last_holder(old);
                 self.let_go_answers(old, before, abandoned);
             }
-            if held
-                .as_deref()
-                .is_none_or(|old| old.answers.capacity() < places.get())
-            {
-                let made = std::sync::Arc::new(crate::registry::LocalFiles {
+            let files = match left {
+                Some(old) if old.answers.capacity() >= places.get() => old,
+                _ => std::sync::Arc::new(crate::registry::LocalFiles {
                     answers: t3dd_collections::BoundedQueue::new(places),
                     overflow: t3dd_collections::BoundedQueue::new(places),
-                });
-                if let Some(old) = slot.files.swap(Some(made)) {
-                    drop(held);
-                    // A sender of an ended generation may hold the old queues still: once it
-                    // let them go, what it pushed goes as the rest, never lost in silence.
-                    wait_for_the_last_holder(&old);
-                    self.let_go_answers(&old, before, abandoned);
-                }
-            }
+                }),
+            };
+            slot.files.store(Some(files));
             slot.capacity.store(capacity, Ordering::Relaxed);
             // One exchange, as every change of the word: a place of the ended generation given
             // back late finds the new generation, and changes nothing.

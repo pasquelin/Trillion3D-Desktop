@@ -422,6 +422,11 @@ pub(crate) struct LocalPlace {
     /// Its queues: made at its first opening, made again only at an opening whose capacity is
     /// greater (the count `taken` holds a smaller one); read by one load, without a lock.
     pub(crate) files: ArcSwapOption<LocalFiles>,
+    /// The queues a `close` emptied and took away, kept for the next opening, which alone reads
+    /// them, holding the place (`PLACE_OPENING`): never where a sender pushes, so that after a
+    /// close the place has no queues and every sender late lets its answer go
+    /// (`local_answer_late`).
+    pub(crate) spare: ArcSwapOption<LocalFiles>,
     /// What wakes its source: set at an opening, taken away at its close.
     pub(crate) waker: ArcSwapOption<Box<dyn ServiceWaker>>,
     /// Its last source was let go without its close: the next opening ends what it left, and
@@ -488,6 +493,7 @@ impl LocalPlace {
             unplaced: AtomicU64::new(0),
             reserve: Default::default(),
             files: ArcSwapOption::empty(),
+            spare: ArcSwapOption::empty(),
             waker: ArcSwapOption::empty(),
             abandoned: AtomicBool::new(false),
             #[cfg(test)]

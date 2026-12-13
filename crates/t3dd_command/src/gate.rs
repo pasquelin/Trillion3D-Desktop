@@ -1306,6 +1306,10 @@ impl Registry {
         } else {
             state & crate::registry::PLACE_OPEN != 0
         };
+        // For the tests: a close, or a close and an opening, between the read of the state and
+        // the read of the queues.
+        #[cfg(test)]
+        crate::boundary::test_pause(&crate::boundary::BEFORE_LOCAL_FILES);
         let guard = slot.files.load();
         let (true, Some(files)) = (current, guard.as_deref()) else {
             drop(guard);
@@ -1314,21 +1318,18 @@ impl Registry {
             return Ok(());
         };
         if promised > 0 {
-            let placed = files.answers.push(envelope);
-            // The queues let go at once: an opening that waits for them waits one push at most.
-            if placed.is_ok() {
+            let Err(back) = files.answers.push(envelope) else {
+                // The queues let go at once: a close or an opening that waits for them waits one
+                // push at most.
                 drop(guard);
                 slot.give_places_back(generation, u32::from(promised - 1));
                 self.wake_local(slot);
                 return Ok(());
-            }
+            };
             // Never but for an answer of an ended generation pushed late: its places all go
             // back, and it waits in the overflow as an answer without a place.
             slot.give_places_back(generation, u32::from(promised));
-            envelope = match placed {
-                Ok(()) => return Ok(()),
-                Err(back) => back,
-            };
+            envelope = back;
         }
         // The overflow follows `command.local.answers_capacity` as its opening read it, whatever
         // the capacity of its queue made for a larger one.
@@ -1340,9 +1341,6 @@ impl Registry {
             Err(envelope)
         };
         drop(guard);
-        // For the tests: a close and an opening between the push and the read of the state.
-        #[cfg(test)]
-        crate::boundary::test_pause(&crate::boundary::AFTER_LOCAL_PUSH);
         match pushed {
             // Counted while the place is still the generation it was pushed for. Woken while a
             // source holds the place, whatever its generation: the answer sits in the queues its

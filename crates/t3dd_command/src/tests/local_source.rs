@@ -1039,7 +1039,8 @@ fn queues_made_again_lose_no_answer_pushed_in_the_old_ones() -> Outcome {
     let (first, _) = open_local(&registry)?;
     let number = first.id();
     let (_, before) = first.source.local.ok_or("its place")?;
-    first.close(&registry);
+    // Let go without its close: its queues stay in the place, where a sender may hold them.
+    drop(first);
     let slot = registry.local_place_of(number).ok_or("its place")?;
     let old = slot.files.load_full().ok_or("its queues")?;
     registry.apply_settings(
@@ -1071,7 +1072,10 @@ fn queues_made_again_lose_no_answer_pushed_in_the_old_ones() -> Outcome {
         open_local(&registry)
     })?;
     assert_eq!(
-        registry.counters.local_answers_late.load(Ordering::Relaxed),
+        registry
+            .counters
+            .local_answers_unread
+            .load(Ordering::Relaxed),
         1,
         "the answer pushed in the old queues counted"
     );
@@ -1157,9 +1161,16 @@ fn a_close_never_waits_for_the_wake_of_a_sender() -> Outcome {
     std::thread::scope(|scope| {
         // A sender whose wake blocks: the close goes on all the same.
         let sender = scope.spawn(|| registry.send_out(unplaced(number, 1)));
-        while !entered.load(Ordering::SeqCst) {
+        let began = std::time::Instant::now();
+        while !entered.load(Ordering::SeqCst)
+            && began.elapsed() < t3dd_base::test_support::TEST_WAIT_LIMIT
+        {
             std::thread::yield_now();
         }
+        assert!(
+            entered.load(Ordering::SeqCst),
+            "the sender wakes its source"
+        );
         local.close(&registry);
         released.store(true, Ordering::SeqCst);
         sender.join().map_err(|_| "the sender panicked")
@@ -1205,13 +1216,17 @@ fn a_source_let_go_while_its_place_reopens_leaves_no_subscription() -> Outcome {
         // Let go on another thread while this one opens the place again as soon as it can.
         let next = std::thread::scope(|scope| {
             scope.spawn(move || drop(local));
+            let began = std::time::Instant::now();
             loop {
                 if let Ok((next, _)) = open_local(&registry) {
-                    return next;
+                    return Ok(next);
+                }
+                if began.elapsed() >= t3dd_base::test_support::TEST_WAIT_LIMIT {
+                    return Err("the place was never given back");
                 }
                 std::thread::yield_now();
             }
-        });
+        })?;
         assert_eq!(
             registry.subscribers(topic),
             0,
@@ -1230,8 +1245,9 @@ fn an_unplaced_answer_crossing_an_opening_wakes_the_next_source() -> Outcome {
     let (before, _) = open_local(&registry)?;
     let number = before.id();
     let next = std::rc::Rc::new(core::cell::RefCell::new(None));
-    // Between the push of the answer and its read of the state, the source closes and the place
-    // opens again for another.
+    // Between its read of the state (the source before, open) and its read of the queues, the
+    // source closes and the place opens again for another, which takes the queues back: the
+    // answer, of no generation, lands in the queues the next source reads.
     let reopen = {
         let (registry, next) = (Arc::clone(&registry), std::rc::Rc::clone(&next));
         let mut before = Some(before);
@@ -1242,15 +1258,100 @@ fn an_unplaced_answer_crossing_an_opening_wakes_the_next_source() -> Outcome {
             }
         }
     };
-    crate::boundary::AFTER_LOCAL_PUSH.with(|pause| *pause.borrow_mut() = Some(Box::new(reopen)));
+    crate::boundary::BEFORE_LOCAL_FILES.with(|pause| *pause.borrow_mut() = Some(Box::new(reopen)));
     registry.send_out(unplaced(number, 1));
-    crate::boundary::AFTER_LOCAL_PUSH.with(|pause| pause.borrow_mut().take());
-    let (next, wakes) = next.borrow_mut().take().ok_or("the place opened again")?;
+    crate::boundary::BEFORE_LOCAL_FILES.with(|pause| pause.borrow_mut().take());
+    let (mut next, wakes) = next.borrow_mut().take().ok_or("the place opened again")?;
     assert_eq!(
         wakes.load(Ordering::SeqCst),
         1,
         "the source now open is woken"
     );
+    let answer = next
+        .next_answer(&registry)
+        .ok_or("the answer is in its queues")?;
+    assert_eq!(answer.invocation.seq, 1);
+    next.close(&registry);
+    Ok(())
+}
+
+#[test]
+fn a_sender_that_reads_the_queues_after_a_close_finds_none() -> Outcome {
+    let registry = Arc::new(local_registry(&values_with(|values| {
+        values.local_sources_max = 1;
+    }))?);
+    let (local, _) = open_local(&registry)?;
+    let number = local.id();
+    let (_, generation) = local.source.local.ok_or("its place")?;
+    // Between its read of the state (open) and its read of the queues, the source closes.
+    let close = {
+        let registry = Arc::clone(&registry);
+        let mut local = Some(local);
+        move || {
+            if let Some(local) = local.take() {
+                local.close(&registry);
+            }
+        }
+    };
+    let mut late = unplaced(number, 1);
+    late.local_generation = generation;
+    crate::boundary::BEFORE_LOCAL_FILES.with(|pause| *pause.borrow_mut() = Some(Box::new(close)));
+    registry.send_out(late);
+    crate::boundary::BEFORE_LOCAL_FILES.with(|pause| pause.borrow_mut().take());
+    assert_eq!(
+        registry.counters.local_answers_late.load(Ordering::Relaxed),
+        1,
+        "let go as late, never left in queues after the close"
+    );
+    let slot = registry.local_place_of(number).ok_or("its place")?;
+    assert!(
+        slot.files.load().is_none(),
+        "a closed place keeps no queues"
+    );
+    let spare = slot
+        .spare
+        .load_full()
+        .ok_or("the queues kept for the next opening")?;
+    assert!(spare.answers.is_empty() && spare.overflow.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_close_late_in_its_end_never_gives_its_queues_to_the_next_generation() -> Outcome {
+    let registry = Arc::new(local_registry(&values_with(|values| {
+        values.local_sources_max = 1;
+    }))?);
+    let (local, _) = open_local(&registry)?;
+    let number = local.id();
+    let next = std::rc::Rc::new(core::cell::RefCell::new(None));
+    // The place opens again while the close has not ended: the queues of the next source stay
+    // its own.
+    let reopen = {
+        let (registry, next) = (Arc::clone(&registry), std::rc::Rc::clone(&next));
+        move || {
+            if next.borrow().is_none() {
+                let opened = open_local(&registry).ok();
+                let files = registry
+                    .local_place_of(number)
+                    .and_then(|slot| slot.files.load_full());
+                *next.borrow_mut() = opened.zip(files);
+            }
+        }
+    };
+    crate::boundary::AFTER_LOCAL_CLOSE.with(|pause| *pause.borrow_mut() = Some(Box::new(reopen)));
+    local.close(&registry);
+    crate::boundary::AFTER_LOCAL_CLOSE.with(|pause| pause.borrow_mut().take());
+    let ((mut next, _), files) = next.borrow_mut().take().ok_or("the place opened again")?;
+    let slot = registry.local_place_of(number).ok_or("its place")?;
+    let now = slot.files.load_full().ok_or("its queues")?;
+    assert!(
+        Arc::ptr_eq(&now, &files),
+        "the next source keeps its own queues"
+    );
+    // The queues let go, as a sender would: a close waits for every holder.
+    drop((now, files));
+    registry.send_out(unplaced(number, 2));
+    assert!(next.next_answer(&registry).is_some());
     next.close(&registry);
     Ok(())
 }
