@@ -37,23 +37,23 @@ use crate::{
 pub mod surface_modules;
 
 /// Fixed (test): the number of the person at a terminal whose calls the tests make
-/// ([`local_person`]). The sources of the aids take the last numbers below the reserved ones
-/// (`SourceId::ENGINE`, `SourceId::SYSTEM`): `Registry::take_source_number` counts up from 1 and
-/// goes up to `SourceId::ENGINE.number - 1`, so it reaches them, but only after about four
-/// billion sources, which no test takes (the one test of its last numbers brings a registry of
-/// its own near them, and calls no aid): short of that, a source of an aid is not one the
-/// registry gave (a host takes 1 for its saves and 2 for the agent of its server). Each aid has
-/// its own number.
-const TERMINAL_PERSON: u32 = SourceId::ENGINE.number - 1;
+/// ([`local_person`]). The sources of the aids take the last numbers below the range of the
+/// local sources (`crate::ids::LOCAL_SOURCE_FIRST`, just under the reserved ones):
+/// `Registry::take_source_number` counts up from 1 and goes up to that range, so it reaches them,
+/// but only after about four billion sources, which no test takes (the one test of its last
+/// numbers brings a registry of its own near them, and calls no aid): short of that, a source of
+/// an aid is not one the registry gave (a host takes 1 for its saves and 2 for the agent of its
+/// server), nor is it read as a local source. Each aid has its own number.
+const TERMINAL_PERSON: u32 = crate::ids::LOCAL_SOURCE_FIRST - 1;
 
 /// Fixed (test): the number of the person at the interface whose calls the tests make
 /// ([`interface_person`]), below [`TERMINAL_PERSON`] for the same reason.
-const INTERFACE_PERSON: u32 = SourceId::ENGINE.number - 2;
+const INTERFACE_PERSON: u32 = crate::ids::LOCAL_SOURCE_FIRST - 2;
 
 /// Fixed (test): the source a test subscribes to the topics it hears ([`Heard::of`], and the
 /// [`listen`] of a test on the registry of a host), below `INTERFACE_PERSON` for the same
 /// reason.
-pub const TEST_LISTENER: SourceId = SourceId::live(SourceId::ENGINE.number - 3);
+pub const TEST_LISTENER: SourceId = SourceId::live(crate::ids::LOCAL_SOURCE_FIRST - 3);
 
 /// The phrases of the refusals the keys of request make that a copy, even reworded, keeps: one
 /// per refusal, in the order of [`refusals_written_again`], each checked against its text.

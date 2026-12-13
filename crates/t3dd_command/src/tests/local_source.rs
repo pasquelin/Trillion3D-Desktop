@@ -162,6 +162,10 @@ fn places_held(registry: &Registry, source: &LocalSource) -> u32 {
 }
 
 /// Every answer `source` has now.
+#[expect(
+    clippy::vec_box,
+    reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+)]
 fn answers_of(registry: &Registry, source: &mut LocalSource) -> Vec<Box<Envelope>> {
     core::iter::from_fn(|| source.next_answer(registry)).collect()
 }
