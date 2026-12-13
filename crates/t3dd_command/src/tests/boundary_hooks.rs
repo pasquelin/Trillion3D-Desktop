@@ -1548,7 +1548,7 @@ fn a_stop_without_the_place_of_its_answer_follows_no_due() -> Outcome {
 #[test]
 fn a_stop_held_behind_a_full_table_wakes_the_main_track_at_its_due() -> Outcome {
     let mut service = BoundedService::open()?;
-    let wakes = super::global_service::count_service_wakes(&service.registry);
+    let wakes = super::count_service_wakes(&service.registry);
     service.fill_every_queue()?;
     let CallTicket::Queued(_) = service.call("gi.stop", HALTED) else {
         return Err("the stop is refused while the queues are full".into());
@@ -1641,7 +1641,7 @@ fn a_stop_released_before_its_deposit_is_no_work() -> Outcome {
 #[test]
 fn a_stop_waits_for_the_reads_before_it() -> Outcome {
     let mut service = BoundedService::open()?;
-    let _wakes = super::global_service::count_service_wakes(&service.registry);
+    let _wakes = super::count_service_wakes(&service.registry);
     let read = |service: &BoundedService| {
         service
             .registry
@@ -1684,7 +1684,7 @@ fn a_stop_waits_for_the_reads_before_it() -> Outcome {
 #[test]
 fn a_stop_passes_reads_before_it_that_node_2_never_plays() -> Outcome {
     let mut service = BoundedService::open()?;
-    let _wakes = super::global_service::count_service_wakes(&service.registry);
+    let _wakes = super::count_service_wakes(&service.registry);
     let CallTicket::Queued(_) = service
         .registry
         .call(&mut interface(), CallRequest::json("demo.get", "{}"))

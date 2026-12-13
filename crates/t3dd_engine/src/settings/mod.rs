@@ -195,6 +195,11 @@ pub(crate) fn command_sets(registry: &SettingsRegistry) -> CommandCoreSettings {
         confirmation: resolved::<ConfirmationSettings>(registry, ConfirmationSettings::DECL),
         history: resolved::<HistorySettings>(registry, HistorySettings::DECL),
         persist: resolved::<PersistSettings>(registry, PersistSettings::DECL),
+        #[cfg(feature = "federation")]
+        provider: resolved::<self::command::CommandProviderSettings>(
+            registry,
+            self::command::CommandProviderSettings::DECL,
+        ),
     }
 }
 

@@ -17,6 +17,9 @@ pub(crate) use declared::{
     CallList, EventPage, GestureList, HistoryPage, JobList, ListResult, PlayerList, ScriptErrors,
     SubscriptionResult,
 };
+/// The results the tests of the federation read.
+#[cfg(all(test, feature = "federation"))]
+pub(crate) use declared::{CatalogResult, SearchResult};
 pub use declared::{JobReport, NoArgs, NoResult};
 /// The commands that change the players of a world, and their arguments, as the boundary
 /// reads them.
@@ -278,6 +281,50 @@ mod declared {
                 reason: unavailable.unwrap_or_default(),
             });
         }
+        // The commands the providers outside the host inscribed, after those of the host, in
+        // the order of their names: of no module, available while inscribed (docs/design/
+        // commandes.md, amendment 87 point B9).
+        #[cfg(feature = "federation")]
+        if page.next_cursor == 0
+            && args.module.as_deref().is_none_or(str::is_empty)
+            && let Some(today) = registry.today()
+        {
+            // Filtered on the borrowed entry: only a command the page keeps is copied.
+            for command in today.federated() {
+                let keep = args
+                    .domain
+                    .as_deref()
+                    .is_none_or(|domain| crate::grammar::domain_of(command.name()) == domain)
+                    && args
+                        .effect
+                        .as_deref()
+                        .is_none_or(|wanted| wanted == command.effect().as_str());
+                if !keep {
+                    continue;
+                }
+                rank += 1;
+                if rank <= args.cursor {
+                    continue;
+                }
+                if t3dd_base::noise::saturated_u32(page.commands.len()) >= limit {
+                    page.next_cursor = rank - 1;
+                    break;
+                }
+                page.commands.push(IndexEntry {
+                    name: command.name().to_owned(),
+                    summary: if registry.catalog.texts {
+                        command.summary().to_owned()
+                    } else {
+                        String::new()
+                    },
+                    effect: command.effect().as_str().to_owned(),
+                    phase: command.phase().to_owned(),
+                    module: String::new(),
+                    available: true,
+                    reason: String::new(),
+                });
+            }
+        }
         *out = page;
         Ok(Applied::Done)
     }
@@ -336,14 +383,26 @@ mod declared {
             &registry.live.list_limit,
             &registry.live.list_limit_max,
         );
-        let hits = registry
-            .search
-            .search(&args.query, usize::try_from(limit).unwrap_or(usize::MAX));
+        let most = usize::try_from(limit).unwrap_or(usize::MAX);
+        // The catalogue of today, once a provider inscribed commands: its index holds them too.
+        #[cfg(feature = "federation")]
+        if let Some(hits) = registry.search_today(&args.query, most) {
+            page.hits = hits
+                .into_iter()
+                .map(|(name, summary, score)| SearchHit {
+                    name,
+                    summary,
+                    score,
+                })
+                .collect();
+            return Ok(Applied::Done);
+        }
+        let hits = registry.search.search(&args.query, most);
         for hit in hits {
-            if let Some(command) = registry.commands.get(hit.rank) {
+            if let Some((name, summary)) = registry.hit_of_the_host(hit.rank) {
                 page.hits.push(SearchHit {
-                    name: command.decl.name.to_owned(),
-                    summary: command.decl.summary.to_owned(),
+                    name: name.to_owned(),
+                    summary: summary.to_owned(),
                     score: hit.score,
                 });
             }
@@ -384,7 +443,7 @@ mod declared {
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
         let bytes = ctx.registry().describe(&args.name)?;
-        out.json = String::from_utf8_lossy(bytes).into_owned();
+        out.json = String::from_utf8_lossy(&bytes).into_owned();
         Ok(Applied::Done)
     }
 
@@ -776,8 +835,8 @@ mod declared {
             page.calls.push(CallEntry {
                 invocation: call.invocation().to_string(),
                 name: registry
-                    .decl(crate::decl::CommandId(call.command))
-                    .map_or_else(String::new, |decl| decl.name.to_owned()),
+                    .command_name(crate::decl::CommandId(call.command))
+                    .map_or_else(String::new, str::to_owned),
                 tick: call.tick,
                 rank: call.rank,
                 pass: call.pass,
@@ -1606,8 +1665,8 @@ mod declared {
                     token: format!("{:x}", parked.token),
                     command: parked
                         .command
-                        .and_then(|id| registry.decl(id))
-                        .map_or_else(String::new, |decl| decl.name.to_owned()),
+                        .and_then(|id| registry.command_name(id))
+                        .map_or_else(String::new, str::to_owned),
                     plan: parked.plan,
                     job: replay.map_or_else(String::new, |(job, _)| job.to_string()),
                     line: replay.map_or(0, |(_, line)| t3dd_base::noise::saturated_u32(line)),

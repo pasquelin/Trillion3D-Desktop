@@ -32,6 +32,12 @@ rollback = []
 # The in-process shortcut of paired tracks (`PairQueue`; docs/design/commandes.md §3.16).
 # Off by default. Marker: t3dd-option:t3dd_command:paired-tracks.
 paired-tracks = []
+# The federation of a provider outside the host (the tooling, the tool `t3dd`): its commands
+# inscribed after the freeze, in a new generation of the catalogue, each call a job relayed
+# through a transport (`ProviderTransport`, `Registry::declare_provider`; docs/design/
+# commandes.md, amendment 87 part B). Off by default: a shipped game holds nothing of it.
+# Marker: t3dd-option:t3dd_command:federation.
+federation = []
 # The aids the tests of other crates share (`test_support`: the two forms of a world of the
 # tests; docs/design/commandes.md amendment 50 point 2). Asked only by a `[dev-dependencies]`;
 # what it opens is under `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so

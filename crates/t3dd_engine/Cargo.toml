@@ -35,6 +35,11 @@ descriptions = ["t3dd_reflect/descriptions"]
 # `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds it
 # (docs/regles/07-conventions-rust.md).
 test-support = []
+# The federation of the providers outside the host (docs/design/commandes.md, amendment 87 point
+# B10): the option of the registry of commands, the settings `command.provider.*` and the
+# commands `command.provider.*` (`t3dd_command::FEDERATION_SET`). Taken by the editor; a shipped
+# game does not take it.
+federation = ["t3dd_command/federation"]
 
 # The registry of settings, its application to the foundation and to the scheduler, and what a host
 # without a track serves MCP with (DEC-234): the foundation and its maths, its allocator, its tables
@@ -57,6 +62,9 @@ t3dd_ecs = { path = "../t3dd_ecs" }
 t3dd_frame = { path = "../t3dd_frame" }
 # The host of the modules of a host that runs a conductor (docs/design/core.md §3.7).
 t3dd_module = { path = "../t3dd_module" }
+# The four folders of the person, read once at the start (docs/design/core.md §3.7 step 1,
+# amendment 79): the rule the tooling reads too, without the facade.
+t3dd_user_folders = { path = "../t3dd_user_folders" }
 
 # The stop signals of the system (docs/design/core.md amendment 53): on the systems of the Unix
 # family, SIGTERM, SIGINT and SIGHUP; under Windows, the console events.

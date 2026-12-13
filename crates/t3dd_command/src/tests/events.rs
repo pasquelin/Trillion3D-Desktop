@@ -937,7 +937,7 @@ fn the_hints_of_a_subscription_say_what_it_does() -> Outcome {
         ("event.unsubscribe", false, false, true),
         ("event.read", true, false, true),
     ] {
-        let described: serde_json::Value = serde_json::from_slice(registry.describe(name)?)?;
+        let described: serde_json::Value = serde_json::from_slice(&registry.describe(name)?)?;
         assert_eq!(
             described["hints"],
             serde_json::json!({

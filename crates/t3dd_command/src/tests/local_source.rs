@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use t3dd_base::test_support::Outcome;
 
 use super::endpoint_waits::CountedWakes;
-use super::global_service::{CountingWaker, count_service_wakes, queued, wakes_of};
+use super::global_service::{queued, wakes_of};
 use super::*;
 use crate::codes;
 use crate::decl::{Ending, EndingAnswer, EndingDecl, TopicDecl};
@@ -141,7 +141,7 @@ fn local_registry(values: &CommandSettingsValues) -> Outcome<Registry> {
 }
 
 /// A local source of the interface of a person, woken by a count of its wakes.
-fn open_local(registry: &Registry) -> Outcome<(LocalSource, Arc<AtomicUsize>)> {
+pub(super) fn open_local(registry: &Registry) -> Outcome<(LocalSource, Arc<AtomicUsize>)> {
     let wakes = Arc::new(AtomicUsize::new(0));
     let source = registry.open_local_source(
         CallOrigin::Local,

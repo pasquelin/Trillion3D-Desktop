@@ -156,6 +156,14 @@ t3dd_base::error_codes! {
     pub SCRIPT_LINE_INVALID = "script.line_invalid";
     /// A checkpoint of a job whose fingerprints do not match any more.
     pub CHECKPOINT_STALE = "job.checkpoint_stale";
+    /// The call of a provider outside the host passed its deadline: the tree of its processes is
+    /// stopped; the setting of the deadline is named (docs/design/commandes.md, amendment 87
+    /// point B8).
+    pub PROVIDER_TIMED_OUT = "command.provider_timed_out";
+    /// A provider outside the host gave no output that reads (its program missing or not built,
+    /// an output that is no envelope nor catalogue), or a thread of its transport fell: the end of
+    /// its error output, bounded, comes with it, not to trust.
+    pub PROVIDER_FAILED = "command.provider_failed";
 }
 
 t3dd_base::error_codes! {
@@ -204,6 +212,8 @@ pub static GENERAL: &[&ErrorCode] = &[
     &CANCELLED,
     &LIMIT_EXCEEDED,
     &IO_FAILED,
+    &PROVIDER_TIMED_OUT,
+    &PROVIDER_FAILED,
     &NOT_SENDABLE_FROM_SYSTEM,
     &INTERNAL,
 ];

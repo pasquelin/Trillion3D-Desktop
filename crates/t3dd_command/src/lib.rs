@@ -52,8 +52,11 @@
 //! crate receives their plain values (`CommandSettingsValues`) and never names
 //! `t3dd_settings`.
 //!
-//! The options `rollback` and `paired-tracks` are off by default: without them, their types
-//! do not exist.
+//! The options `rollback`, `paired-tracks` and `federation` are off by default: without them,
+//! their types do not exist. `federation` brings the providers outside the host
+//! (`ProviderDecl`, `ProviderTransport`, `Registry::declare_provider`, `FEDERATION_SET`;
+//! docs/design/commandes.md, amendment 87 part B). This crate makes no thread for them: the
+//! transport of a provider waits on its own thread, outside the foundation.
 #![cfg_attr(
     not(feature = "rollback"),
     doc = "```compile_fail\nuse t3dd_command::PlayLog;\n```"
@@ -61,6 +64,11 @@
 #![cfg_attr(
     not(feature = "paired-tracks"),
     doc = "```compile_fail\nuse t3dd_command::PairQueue;\n```"
+)]
+// The federation is absent without its option (`the_federation_is_absent_without_its_option`).
+#![cfg_attr(
+    not(feature = "federation"),
+    doc = "```compile_fail\nuse t3dd_command::ProviderDecl;\n```"
 )]
 
 // The code the macros write names `::t3dd_command`, here as in any crate that declares
@@ -80,6 +88,8 @@ mod endpoint;
 mod envelope;
 mod error;
 mod events;
+#[cfg(feature = "federation")]
+mod federation;
 mod gate;
 pub mod grammar;
 mod history;
@@ -119,9 +129,9 @@ pub use boundary::{
     source_ended,
 };
 pub use catalog::{
-    API_LEVEL, CATALOG_FORMAT, COMMANDS_ROUTE, CORE_MODULE_LABEL, Catalog, CatalogCommand,
-    CatalogDeprecation, CatalogSchema, DRY_RUN_PARAMETER, JSON_MEDIA_TYPE, catalog_to_openapi,
-    take_catalog_commands, take_catalog_hints, texts_present,
+    API_LEVEL, CATALOG_FORMAT, COMMANDS_ROUTE, CORE_MODULE_LABEL, Catalog, CatalogBytes,
+    CatalogCommand, CatalogDeprecation, CatalogRef, CatalogSchema, DRY_RUN_PARAMETER,
+    JSON_MEDIA_TYPE, catalog_to_openapi, take_catalog_commands, take_catalog_hints, texts_present,
 };
 pub use commands::{
     COMMAND_DESCRIBE, COMMAND_LIST, COMMAND_SEARCH, CONFIRMATION_LIST, CORE_SET, EVENT_LIST_TOPICS,
@@ -148,6 +158,11 @@ pub use envelope::{
 pub use error::{CommandError, RegistrationError};
 pub use events::{
     EVENT_PAYLOAD_WORDS, EventRecord, EventSorter, EventsRead, SubscriptionId, TopicId,
+};
+#[cfg(feature = "federation")]
+pub use federation::{
+    FEDERATION_SET, ProviderCall, ProviderCallId, ProviderDecl, ProviderOutcome, ProviderRead,
+    ProviderReply, ProviderTransport,
 };
 pub use gate::{CallArgs, CallRequest, CallTicket, REQUEST_KEY_MAX_BYTES, RecordedStamp};
 pub use history::{

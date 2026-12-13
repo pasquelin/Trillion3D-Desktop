@@ -428,6 +428,11 @@ impl EnvelopeReserve {
             }
             self.kept.remove(0);
         }
+        // What a provider outside the host answered, megabytes perhaps, goes with the answer.
+        #[cfg(feature = "federation")]
+        {
+            envelope.relayed = None;
+        }
         let boxes = envelope.kept.get_or_insert_with(Box::default);
         if let Some(args) = envelope.args.take() {
             boxes.args = Some(args);
