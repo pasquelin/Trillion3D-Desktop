@@ -12,7 +12,8 @@ use core::time::Duration;
 use std::time::Instant;
 
 use t3dd_gpu::conformance::{
-    CaseComparison, CaseFailure, CaseOutcome, open_auto_device, play, play_against_reference,
+    CaseComparison, CaseFailure, CaseOutcome, NO_ADAPTER_AT_THE_FLOOR, open_auto_device, play,
+    play_against_reference,
 };
 use t3dd_gpu::{DeviceOptions, GpuDevice, GpuError};
 
@@ -28,7 +29,7 @@ fn metal_device() -> Option<Result<GpuDevice, GpuError>> {
     match open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default()) {
         Ok(Some(device)) => Some(Ok(device)),
         Ok(None) => {
-            eprintln!("skipped: no adapter of this machine meets the floor");
+            eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
             None
         }
         Err(error) => Some(Err(error)),

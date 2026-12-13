@@ -37,6 +37,7 @@ use t3dd_frame::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, NoServices, OutputBoard, ParkWaiter,
 };
 use t3dd_frame::test_support::OnDemandStage;
+use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
 use t3dd_gpu::{
     GpuDevice, GpuHeapSettings, GpuModule, ImageAccess, MemoryKind, ResourceState, TextureDesc,
     TextureFormat, TextureId, TextureUsage, module_device,
@@ -207,7 +208,7 @@ fn readiness_requests_the_next_image() {
             capability: "gpu.adapter",
         })
     {
-        eprintln!("skipped: no adapter of this machine meets the floor");
+        eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
         return;
     }
     let weak = module_device(&world)

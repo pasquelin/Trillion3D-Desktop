@@ -546,7 +546,7 @@ pub(crate) fn assert_send_sync_static<F: Send + Sync + 'static>(_: &F) {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::{allocations, floor_adapter, options};
+    use crate::common::{NO_ADAPTER_AT_THE_FLOOR, allocations, floor_adapter, options};
     use crate::device::{OpenedDevice, open};
     use crate::queue::ApiPath;
     use crate::test_support::Must;
@@ -556,7 +556,7 @@ mod tests {
     /// floor.
     fn opened() -> Option<OpenedDevice> {
         let Some(adapter) = floor_adapter() else {
-            eprintln!("skipped: no adapter of this machine meets the floor");
+            eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
             return None;
         };
         Some(open(adapter.registry_id, &options(ApiPath::Metal3)).must())

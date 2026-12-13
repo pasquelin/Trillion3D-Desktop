@@ -1343,7 +1343,9 @@ fn identity_after(given: u64) -> Option<u64> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::common::{FAULT_DELAY, allocations, floor_adapter, options, paths};
+    use crate::common::{
+        FAULT_DELAY, NO_ADAPTER_AT_THE_FLOOR, allocations, floor_adapter, options, paths,
+    };
     use crate::cut::{Cut, PassStages};
     use crate::encode::{
         BufferCopy, BufferFill, BufferToTexture, CommandPool, NativeBatch, ReadSource, SpentBatch,
@@ -1367,7 +1369,7 @@ pub(crate) mod tests {
     fn adapter() -> Option<AdapterInfo> {
         let found = floor_adapter();
         if found.is_none() {
-            eprintln!("skipped: no adapter of this machine meets the floor");
+            eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
         }
         found
     }

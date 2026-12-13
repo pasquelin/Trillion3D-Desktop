@@ -2,9 +2,10 @@
 //!
 //! The calls of the presentation layer need the main thread, and the standard harness runs each
 //! test on a thread of its own: this binary's `main` runs on the main thread of the process, and
-//! the runner the binaries without the harness share (`tests/main_thread_runner.rs`) chooses, runs
-//! and reports the tests; the context of a test here is the marker of the main thread. Without an
-//! adapter at the floor, a test of a device says "skipped", with the reason, and passes.
+//! the runner the binaries without the harness share
+//! (`t3dd_platform/tests/common/main_thread_runner.rs`) has `libtest-mimic` choose, run and report
+//! the tests there; each test receives the marker of the main thread. Without an adapter at the
+//! floor, a test of a device is said ignored, with the reason, and passes.
 //!
 //! Nothing is left on the screen: the views are never in a window, so nothing is shown; every
 //! view and surface ends with its test; no process is started; every wait has its bound, and the
@@ -18,8 +19,15 @@ use t3dd_metal_bridge::{AdapterInfo, ApiPath, FloorVerdict, OpenOptions, PoolSiz
 #[cfg(target_os = "macos")]
 mod common;
 
-/// The runner of the test binaries without the harness (`tests/main_thread_runner.rs`).
+/// The check of a fact of a test and the reading of the screens, shared by the two programs
+/// without the harness (`tests/main_thread_aids.rs`).
 #[cfg(target_os = "macos")]
+#[macro_use]
+mod main_thread_aids;
+
+/// The runner of the test programs without the harness, shared by them, included by path.
+#[cfg(target_os = "macos")]
+#[path = "../../t3dd_platform/tests/common/main_thread_runner.rs"]
 mod main_thread_runner;
 
 #[cfg(target_os = "macos")]
@@ -28,13 +36,14 @@ mod apple {
     use core::num::{NonZeroU32, NonZeroUsize};
     use core::ptr::NonNull;
     use core::sync::atomic::{AtomicBool, Ordering};
+    use std::process::ExitCode;
     use std::sync::Arc;
     use std::time::Instant;
 
     use objc2::MainThreadOnly;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, NSObject};
-    use objc2_app_kit::{NSScreen, NSView};
+    use objc2_app_kit::NSView;
     use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize};
     use objc2_quartz_core::{CAEDRMetadata, CAMetalLayer, CATransaction};
     use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WebWindowHandle, WindowHandle};
@@ -48,8 +57,12 @@ mod apple {
         kept_at_close, main_thread, open, prime_this_thread,
     };
 
-    use super::common::{FAULT_DELAY, allocations, floor_adapter, options, paths};
-    use super::main_thread_runner::{self, Outcome, Ran, Test};
+    use super::common::{
+        FAULT_DELAY, NO_ADAPTER_AT_THE_FLOOR, allocations, floor_adapter, options, paths,
+    };
+    use super::main_thread_aids::{NO_SCREEN, refused, sees_no_screen};
+    use super::main_thread_runner::outcome::Ran;
+    use super::main_thread_runner::{self, Test};
 
     /// The slice of time the main run loop runs for, between two looks at a condition.
     const RUN_SLICE: f64 = 0.01;
@@ -164,7 +177,12 @@ mod apple {
     type Body = fn(MainThreadMarker) -> Ran;
 
     /// Every test of the binary.
-    const TESTS: [Test<Body>; 53] = [
+    const TESTS: [Test<Body>; 54] = [
+        Test {
+            name: "a_default_of_the_system_is_refused_without_own_flags",
+            allocation: false,
+            body: a_default_of_the_system_is_refused_without_own_flags,
+        },
         Test {
             name: "a_submission_that_presents_reaches_its_value",
             allocation: false,
@@ -434,19 +452,12 @@ mod apple {
 
     /// Runs the tests the arguments choose, each with the marker of the main thread; the code of
     /// the process.
-    pub(crate) fn run() -> i32 {
-        main_thread_runner::run(
-            "the tests of the surface",
-            &TESTS,
-            [],
-            |main, []| Ok(main),
-            |main, body| body(*main),
-        )
-    }
-
-    /// A failure of a test, with the fixed text `what`, unless `holds`.
-    fn check(holds: bool, what: &str) -> Result<(), String> {
-        main_thread_runner::check(holds, || what.to_owned())
+    pub(crate) fn run() -> ExitCode {
+        let (arguments, []) = main_thread_runner::arguments(std::env::args(), []);
+        main_thread_runner::run(&arguments, &TESTS, |body| match MainThreadMarker::new() {
+            Some(main) => body(main),
+            None => Err("the tests of the surface run on the main thread".to_owned()),
+        })
     }
 
     /// The value, or the failure of the test with what came instead.
@@ -492,24 +503,11 @@ mod apple {
     /// A failure of a test, with the fixed text `what`, unless the actions of the calling thread
     /// are on: no transaction that took them off stays open.
     fn transaction_closed(what: &str) -> Result<(), String> {
-        check(!CATransaction::disableActions(), what)
+        check!(!CATransaction::disableActions(), "{}", what)
     }
-
-    /// The reason a test of a device is skipped on a machine without an adapter at the floor.
-    const NO_ADAPTER: &str = "no adapter of this machine meets the floor";
-
-    /// The reason a test of the updates of a display link is skipped on a machine where the
-    /// system sees no screen, which would pace the link (§12): the other tests
-    /// show no view in a window and need no graphic session.
-    const NO_SCREEN: &str = "the system sees no screen to pace a display link";
 
     /// The reason a test of the metadata of extended range is skipped on a system without them.
     const NO_METADATA: &str = "no metadata of extended range on this system";
-
-    /// Whether the system sees no screen (`NSScreen::screens`, safe, of `objc2-app-kit`).
-    fn no_screen(main: MainThreadMarker) -> bool {
-        NSScreen::screens(main).is_empty()
-    }
 
     /// A device of the path `api`, or `None` without an adapter at the floor that takes it.
     fn device(api: ApiPath) -> Result<Option<OpenedDevice>, String> {
@@ -524,24 +522,26 @@ mod apple {
         must(open(adapter, options), "the device opens").map(Some)
     }
 
-    /// Runs `body` on each path of Metal: a path the adapter does not take says "skipped", by its
-    /// name, on a line of its own; a failure on one fails the test, with the path's name.
+    /// Runs `body` on each path of Metal: each path says how it ended, by its name, on a line of its
+    /// own of the error output, as the runner says a test (`ok`, or `ignored` with the reason, a
+    /// path the adapter does not take included); a failure on one fails the test, with the path's
+    /// name.
     fn each_path(main: MainThreadMarker, body: fn(MainThreadMarker, ApiPath) -> Ran) -> Ran {
         let Some(adapter) = floor_adapter() else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         for api in [ApiPath::Metal4, ApiPath::Metal3] {
             if api == ApiPath::Metal4 && !adapter.metal4 {
-                println!("    {api:?}: skipped: the adapter does not take this path");
+                eprintln!("    {api:?}: ignored, the adapter does not take this path");
                 continue;
             }
             match body(main, api) {
-                Ok(Outcome::Passed) => println!("    {api:?}: ok"),
-                Ok(Outcome::Skipped(reason)) => println!("    {api:?}: skipped: {reason}"),
+                Ok(None) => eprintln!("    {api:?}: ok"),
+                Ok(Some(reason)) => eprintln!("    {api:?}: ignored, {reason}"),
                 Err(message) => return Err(format!("{api:?}: {message}")),
             }
         }
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// A new `NSView` of the given frame, never in a window. AppKit is linked by `objc2-app-kit`,
@@ -751,9 +751,9 @@ mod apple {
             let queue = must(device.queue(0), "the queue")?;
             let start = Instant::now();
             while device.completed(queue) < value {
-                check(
+                check!(
                     start.elapsed() < FAULT_DELAY,
-                    "the GPU never reached the submission",
+                    "the GPU never reached the submission"
                 )?;
                 std::thread::yield_now();
             }
@@ -807,6 +807,16 @@ mod apple {
     /// depend on (`docs/design/gpu.md` amendment 28 line 5 (b)).
     const RETURN_BOUND: core::time::Duration = core::time::Duration::from_secs(2);
 
+    /// A program that declares no own flag, as this one and every program of one test of a window,
+    /// refuses a default of the system (`-AppleTextDirection YES`): the reading of the arguments
+    /// hands it to `libtest-mimic`, which refuses it by its name and ends the process, run here as
+    /// a child, under `--list`, so that no test runs. Fails if the child takes it, or ends any
+    /// other way.
+    fn a_default_of_the_system_is_refused_without_own_flags(_: MainThreadMarker) -> Ran {
+        refused(&["-AppleTextDirection", "YES"], &[])?;
+        Ok(None)
+    }
+
     /// `docs/design/gpu.md` amendment 28 line 5 (b), the half of
     /// `metal4_completion_waits_for_the_commit_feedback` the surface plays, under Metal 4: a
     /// submission of two batches, the first presenting, so two commits with a presentation between
@@ -817,10 +827,10 @@ mod apple {
     /// presents, which the event signaled after the last commit masks; the reading alone sees it.
     fn a_submission_that_presents_reaches_its_value(main: MainThreadMarker) -> Ran {
         let Some(mut made) = made(main, ApiPath::Metal4)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         if made.opened.device.api() != ApiPath::Metal4 {
-            return Ok(Outcome::Skipped("Metal 3 has no return of its commits"));
+            return Ok(Some("Metal 3 has no return of its commits"));
         }
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
@@ -841,9 +851,9 @@ mod apple {
         )?;
         let start = Instant::now();
         while device.completed(queue) < value {
-            check(
+            check!(
                 start.elapsed() < RETURN_BOUND,
-                "the value of a submission that presents is reached once both commits returned",
+                "the value of a submission that presents is reached once both commits returned"
             )?;
             std::thread::yield_now();
         }
@@ -854,27 +864,27 @@ mod apple {
         {
             must(pool.recycle(parts), "the parts back to their pool")?;
         }
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     fn apple_layer_calls_need_the_main_thread(_main: MainThreadMarker) -> Ran {
-        check(main_thread().is_ok(), "the main thread has its marker")?;
+        check!(main_thread().is_ok(), "the main thread has its marker")?;
         let off = std::thread::spawn(|| main_thread().err());
         let refused = must(
             off.join().map_err(|_| "the thread panicked"),
             "the other thread",
         )?;
-        check(
+        check!(
             refused == Some(BridgeError::NotMainThread)
                 && refused.map(BridgeError::code) == Some("gpu.not_main_thread"),
-            "another thread is refused by its name",
+            "another thread is refused by its name"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     fn window_handle_of_another_kind_is_refused(main: MainThreadMarker) -> Ran {
         let Some(opened) = device(ApiPath::Metal3)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let web = RawWindowHandle::Web(WebWindowHandle::new(1));
         // SAFETY: P169 — a handle of the web holds no pointer, only a number.
@@ -890,9 +900,9 @@ mod apple {
             main,
         )
         .err();
-        check(
+        check!(
             refused == Some(BridgeError::WindowKindUnsupported),
-            "a handle of the web is refused",
+            "a handle of the web is refused"
         )?;
         let object = NSObject::new();
         let refused = create_surface(
@@ -905,44 +915,44 @@ mod apple {
             main,
         )
         .err();
-        check(
+        check!(
             refused == Some(BridgeError::WindowKindUnsupported),
-            "an object that is no view is refused, before any message",
+            "an object that is no view is refused, before any message"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     fn metal_child_view_hosts_the_layer(main: MainThreadMarker) -> Ran {
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let children = subviews(&made.parent);
-        check(children.len() == 1, "the surface adds one subview")?;
+        check!(children.len() == 1, "the surface adds one subview")?;
         let child = &children[0];
         let layer = some(child.layer(), "the child view has a layer")?;
         let metal = some(AnyClass::get(c"CAMetalLayer"), "the class CAMetalLayer")?;
-        check(
+        check!(
             same_class(&layer, metal),
-            "the layer of the child view is a CAMetalLayer",
+            "the layer of the child view is a CAMetalLayer"
         )?;
-        check(child.wantsLayer(), "the child view hosts its layer")?;
-        check(
+        check!(child.wantsLayer(), "the child view hosts its layer")?;
+        check!(
             child.frame().size == NSSize::new(SIDE, SIDE),
-            "the child view has the size of its parent",
+            "the child view has the size of its parent"
         )?;
-        check(
+        check!(
             made.parent.layer().is_none(),
-            "the layer of the view received is never touched",
+            "the layer of the view received is never touched"
         )?;
         made.surface = None;
-        check(
+        check!(
             subviews(&made.parent).is_empty(),
-            "the child view ends with its surface",
+            "the child view ends with its surface"
         )?;
         // The view received is never retained: once it is gone, a resize is refused by its name,
         // nothing changed (§3.20).
         let Some(made) = self::made(main, ApiPath::Metal3)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let Made {
             opened,
@@ -951,13 +961,13 @@ mod apple {
         } = made;
         drop(parent);
         let mut surface = some(surface, "the surface")?;
-        check(
+        check!(
             surface.resize_layer(LARGER, main) == Err(BridgeError::WindowUnavailable),
-            "a resize after the view is gone is refused",
+            "a resize after the view is gone is refused"
         )?;
         drop(surface);
         drop(opened);
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// Whether `object` is of `class` exactly.
@@ -967,7 +977,7 @@ mod apple {
 
     fn child_view_passes_events_to_its_parent(main: MainThreadMarker) -> Ran {
         let Some(made) = made(main, ApiPath::Metal3)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let children = subviews(&made.parent);
         let child = some(children.first(), "the child view")?;
@@ -976,21 +986,21 @@ mod apple {
         // whole test.
         let next = unsafe { child.nextResponder() };
         let next = some(next, "the child view has a next responder")?;
-        check(
+        check!(
             same(&next, &made.parent),
-            "the next responder of the child view is its parent",
+            "the next responder of the child view is its parent"
         )?;
         let reached = some(hit(&made.parent, SIDE / 2.0, SIDE / 2.0), "a click inside")?;
-        check(
+        check!(
             same(&reached, child),
-            "a click only the child covers reaches it, then its parent",
+            "a click only the child covers reaches it, then its parent"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     fn child_view_stays_under_existing_subviews(main: MainThreadMarker) -> Ran {
         let Some(opened) = device(ApiPath::Metal3)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
         let quarter = SIDE / 4.0;
@@ -1009,32 +1019,32 @@ mod apple {
             "the surface is made",
         )?;
         let children = subviews(&parent);
-        check(children.len() == 2, "one subview more")?;
-        check(
+        check!(children.len() == 2, "one subview more")?;
+        check!(
             same(&children[1], &button),
-            "the subview already there stays on top",
+            "the subview already there stays on top"
         )?;
         let clicked = some(
             hit(&parent, quarter / 2.0, quarter / 2.0),
             "a click on the subview",
         )?;
-        check(same(&clicked, &button), "the subview receives its clicks")?;
+        check!(same(&clicked, &button), "the subview receives its clicks")?;
         let elsewhere = some(hit(&parent, SIDE - 1.0, SIDE - 1.0), "a click elsewhere")?;
-        check(
+        check!(
             same(&elsewhere, &children[0]),
-            "the child view takes the rest",
+            "the child view takes the rest"
         )?;
         drop(surface);
-        check(
+        check!(
             subviews(&parent).len() == 1,
-            "the subview stays when the surface ends",
+            "the subview stays when the surface ends"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     fn display_link_control_refuses_values_out_of_bounds(main: MainThreadMarker) -> Ran {
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let sink = DisplayLinkSink {
             wake: std::thread::current(),
@@ -1043,16 +1053,16 @@ mod apple {
         let mut wrong = LINK;
         wrong.latency_frames = 3;
         let refused = surface.display_link(&wrong, sink.clone(), main).err();
-        check(
+        check!(
             refused == Some(BridgeError::LinkOutOfBounds),
-            "a latency of 3 is refused",
+            "a latency of 3 is refused"
         )?;
         let control = must(surface.display_link(&LINK, sink, main), "the link")?;
         must(control.set_paused(true, main), "the link pauses")?;
         for frames in [0, 3] {
-            check(
+            check!(
                 control.set_latency(frames, main) == Err(BridgeError::LinkOutOfBounds),
-                "a latency other than 1 or 2 is refused",
+                "a latency other than 1 or 2 is refused"
             )?;
         }
         must(control.set_latency(1, main), "a latency of 1")?;
@@ -1084,21 +1094,21 @@ mod apple {
             },
         ];
         for range in bad {
-            check(
+            check!(
                 control.set_rate_range(range, main) == Err(BridgeError::LinkOutOfBounds),
-                "a range out of bounds is refused",
+                "a range out of bounds is refused"
             )?;
         }
         must(
             control.set_rate_range(LINK.rate, main),
             "a range inside its bounds",
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     fn display_link_control_ends_with_its_surface(main: MainThreadMarker) -> Ran {
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let sink = DisplayLinkSink {
             wake: std::thread::current(),
@@ -1109,24 +1119,24 @@ mod apple {
             "the first link",
         )?;
         let second = must(surface.display_link(&LINK, sink, main), "the second link")?;
-        check(
+        check!(
             first.set_paused(true, main) == Err(BridgeError::LinkEnded),
-            "a second link ends the first",
+            "a second link ends the first"
         )?;
         must(second.set_paused(true, main), "the second link is live")?;
         made.surface = None;
-        check(
+        check!(
             second.set_paused(false, main) == Err(BridgeError::LinkEnded)
                 && second.set_latency(1, main) == Err(BridgeError::LinkEnded)
                 && second.set_rate_range(LINK.rate, main) == Err(BridgeError::LinkEnded),
-            "every setting is refused once the surface is destroyed",
+            "every setting is refused once the surface is destroyed"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     fn display_link_control_survives_recreate(main: MainThreadMarker) -> Ran {
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let sink = DisplayLinkSink {
             wake: std::thread::current(),
@@ -1135,14 +1145,14 @@ mod apple {
         let control = must(surface.display_link(&LINK, sink, main), "the link")?;
         must(surface.resize_layer(LARGER, main), "the layer resized")?;
         surface.recreate();
-        check(surface.extent() == LARGER, "the chain takes the new size")?;
+        check!(surface.extent() == LARGER, "the chain takes the new size")?;
         must(control.set_paused(true, main), "the control is still live")?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     fn surface_dropped_off_main_thread_is_swept(main: MainThreadMarker) -> Ran {
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let sink = DisplayLinkSink {
             wake: std::thread::current(),
@@ -1154,20 +1164,20 @@ mod apple {
             off.join().map_err(|_| "the thread panicked"),
             "the drop off the main thread",
         )?;
-        check(
+        check!(
             subviews(&made.parent).len() == 1,
-            "the child view stays until the next call",
+            "the child view stays until the next call"
         )?;
         let refused = control.set_paused(true, main);
-        check(
+        check!(
             refused == Err(BridgeError::LinkEnded),
-            "the next call ends the link first",
+            "the next call ends the link first"
         )?;
-        check(
+        check!(
             subviews(&made.parent).is_empty(),
-            "and takes the child view out",
+            "and takes the child view out"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `surface_dropped_off_main_thread_ends_without_a_later_call` (§3.20): a surface
@@ -1175,7 +1185,7 @@ mod apple {
     /// taken out, without any call of the boundary; its control is refused after.
     fn surface_dropped_off_main_thread_ends_without_a_later_call(main: MainThreadMarker) -> Ran {
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let sink = DisplayLinkSink {
             wake: std::thread::current(),
@@ -1192,11 +1202,11 @@ mod apple {
             || subviews(&parent).is_empty(),
             "the child view taken out by the main queue",
         )?;
-        check(
+        check!(
             control.set_paused(true, main) == Err(BridgeError::LinkEnded),
-            "the link ended with its surface",
+            "the link ended with its surface"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `surface_outlives_its_device_without_waiting` (P194): a surface that
@@ -1213,7 +1223,7 @@ mod apple {
         let kept = kept_at_close();
         // The device open when the surface ends.
         let Some(mut open_first) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         present_once(&mut open_first)?;
         drop(open_first.surface.take());
@@ -1224,7 +1234,7 @@ mod apple {
         drop(open_first);
         // The device destroyed first.
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         present_once(&mut made)?;
         let Made {
@@ -1235,11 +1245,11 @@ mod apple {
         let image = some(surface.acquire(), "an image of the layer after its device")?;
         drop(image);
         drop(surface);
-        check(
+        check!(
             kept_at_close() == kept,
-            "the ends of the surface and of its device keep nothing",
+            "the ends of the surface and of its device keep nothing"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// Presents one image of the surface of `made`, then lets the presenter go: the image shown
@@ -1249,15 +1259,15 @@ mod apple {
         let surface = some(made.surface.as_mut(), "the surface")?;
         let image = some(surface.acquire(), "an image")?;
         let presented = presenter.present(&made.opened.device, surface, image, None)?;
-        check(presented == Ok(()), "the image is presented")
+        check!(presented == Ok(()), "the image is presented")
     }
 
     fn display_link_wakes_the_present_thread(main: MainThreadMarker) -> Ran {
-        if no_screen(main) {
-            return Ok(Outcome::Skipped(NO_SCREEN));
+        if sees_no_screen(main) {
+            return Ok(Some(NO_SCREEN));
         }
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let mut surface = some(made.surface.take(), "the surface")?;
         let done = Arc::new(AtomicBool::new(false));
@@ -1293,13 +1303,13 @@ mod apple {
             "the thread",
         )?;
         let (surface, update) = some(back, "the surface comes back")?;
-        check(
+        check!(
             update.render_deadline > 0.0 && update.target_display >= update.render_deadline,
-            "the update carries its two times",
+            "the update carries its two times"
         )?;
         must(control.set_paused(true, main), "the link pauses")?;
         drop(surface);
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     fn unpresented_image_is_held_and_reused(main: MainThreadMarker) -> Ran {
@@ -1308,7 +1318,7 @@ mod apple {
 
     fn held_and_reused_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let surface = some(made.surface.as_mut(), "the surface")?;
@@ -1316,17 +1326,17 @@ mod apple {
         let first = image.drawable_id();
         drop(image);
         let again = some(surface.acquire(), "the image held")?;
-        check(
+        check!(
             again.drawable_id() == first,
-            "the image let go is held and taken again",
+            "the image let go is held and taken again"
         )?;
         surface.recreate();
         let device = &made.opened.device;
         let surface = some(made.surface.as_mut(), "the surface")?;
         let stale = presenter.present(device, surface, again, None)?;
-        check(
+        check!(
             stale == Err(BridgeError::StaleHandle),
-            "an image of the chain before a recreation is refused as a stale handle",
+            "an image of the chain before a recreation is refused as a stale handle"
         )?;
         let image = some(
             made.surface.as_mut().and_then(BridgeSurface::acquire),
@@ -1334,8 +1344,8 @@ mod apple {
         )?;
         let surface = some(made.surface.as_mut(), "the surface")?;
         let presented = presenter.present(device, surface, image, None)?;
-        check(presented == Ok(()), "an image of this chain is presented")?;
-        Ok(Outcome::Passed)
+        check!(presented == Ok(()), "an image of this chain is presented")?;
+        Ok(None)
     }
 
     fn image_of_a_resized_layer_is_presented(main: MainThreadMarker) -> Ran {
@@ -1359,7 +1369,7 @@ mod apple {
 
     fn color_space_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let layer = layer_of(&made.parent)?;
         let surface = some(made.surface.as_mut(), "the surface")?;
@@ -1378,15 +1388,12 @@ mod apple {
             };
             must(surface.configure(&desc), "configure")?;
             let posed = some(layer.colorspace(), "a color space on the layer")?;
-            check(
+            check!(
                 posed.uses_itur_2100_tf() == bt2100,
-                &format!("{space:?}: the transfer function of BT.2100"),
+                "{space:?}: the transfer function of BT.2100"
             )?;
             if extended {
-                check(
-                    posed.uses_extended_range(),
-                    &format!("{space:?}: an extended range"),
-                )?;
+                check!(posed.uses_extended_range(), "{space:?}: an extended range")?;
             }
         }
         for (metadata, space) in [
@@ -1399,9 +1406,9 @@ mod apple {
                 ..WIDE_LAYER
             };
             must(surface.configure(&without), "configure")?;
-            check(
+            check!(
                 surface.set_hdr_metadata(&metadata) == Err(BridgeError::PathBlocked),
-                "metadata without their space are refused",
+                "metadata without their space are refused"
             )?;
             let with = LayerDesc {
                 color_space: space,
@@ -1415,7 +1422,7 @@ mod apple {
                 )?;
             }
         }
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `a_layer_says_the_opacity_it_was_given` (§3.20): a surface made not opaque has a layer
@@ -1454,16 +1461,16 @@ mod apple {
         said: [&str; 5],
     ) -> Ran {
         let Some(mut made) = made_with(main, api, off)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let layer = layer_of(&made.parent)?;
-        check(!read(&layer), said[0])?;
+        check!(!read(&layer), "{}", said[0])?;
         let surface = some(made.surface.as_mut(), "the surface")?;
         must(surface.configure(&COPY_LAYER), said[1])?;
-        check(read(&layer), said[2])?;
+        check!(read(&layer), "{}", said[2])?;
         must(surface.configure(off), said[3])?;
-        check(!read(&layer), said[4])?;
-        Ok(Outcome::Passed)
+        check!(!read(&layer), "{}", said[4])?;
+        Ok(None)
     }
 
     /// `layer_images_are_set_at_creation` (F21): a surface made with two images, then one made
@@ -1482,22 +1489,22 @@ mod apple {
                 ..COPY_LAYER
             };
             let Some(mut made) = made_with(main, api, &desc)? else {
-                return Ok(Outcome::Skipped(NO_ADAPTER));
+                return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
             };
             let layer = layer_of(&made.parent)?;
-            check(
+            check!(
                 layer.maximumDrawableCount() == count as usize,
-                &format!("a layer made with {count} images has them"),
+                "a layer made with {count} images has them"
             )?;
             let surface = some(made.surface.as_mut(), "the surface")?;
             must(surface.configure(&desc), "configure, the same number")?;
-            check(
+            check!(
                 layer.maximumDrawableCount() == count as usize && surface.desc() == desc,
-                "the layer keeps its number of images",
+                "the layer keeps its number of images"
             )?;
         }
         let Some(opened) = device(api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
         for refused in REFUSED_IMAGES {
@@ -1514,16 +1521,16 @@ mod apple {
                 one_reserve(&opened.device)?,
                 main,
             );
-            check(
+            check!(
                 made.err() == Some(BridgeError::InvalidDescription),
-                &format!("a layer of {refused} images is refused"),
+                "a layer of {refused} images is refused"
             )?;
         }
-        check(
+        check!(
             subviews(&parent).is_empty(),
-            "a surface refused leaves no view",
+            "a surface refused leaves no view"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `layer_images_lower_and_rise_at_configure` (F21; `docs/design/gpu.md` amendment 17, lines 1
@@ -1550,7 +1557,7 @@ mod apple {
             ..COPY_LAYER
         };
         let Some(mut made) = made_with(main, api, &three)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let layer = layer_of(&made.parent)?;
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
@@ -1564,15 +1571,15 @@ mod apple {
             )?);
         }
         must(surface.configure(&two), "configure, two images")?;
-        check(
+        check!(
             layer.maximumDrawableCount() == TWO_IMAGES as usize,
-            "the layer has two images after `configure` with two",
+            "the layer has two images after `configure` with two"
         )?;
         for image in taken {
             let presented = presenter.present(device, surface, image, None)?;
-            check(
+            check!(
                 presented == Ok(()),
-                "an image taken before the number was lowered is presented",
+                "an image taken before the number was lowered is presented"
             )?;
         }
         let image = some(surface.acquire(), "an image after the number was lowered")?;
@@ -1585,23 +1592,23 @@ mod apple {
             surface.configure(&COPY_LAYER),
             "configure, without a number",
         )?;
-        check(
+        check!(
             layer.maximumDrawableCount() == TWO_IMAGES as usize && surface.desc() == two,
-            "`recreate` and `configure` without a number keep two images",
+            "`recreate` and `configure` without a number keep two images"
         )?;
         must(surface.configure(&three), "configure, three images")?;
-        check(
+        check!(
             layer.maximumDrawableCount() == THREE_IMAGES as usize && surface.desc() == three,
-            "the layer has three images again after `configure` with three",
+            "the layer has three images again after `configure` with three"
         )?;
         // Images presented until the keeper of the times lets one go past three: then it holds
         // three, none with a time (the view is in no window, so no image shows).
         let full = surface.counters().without_time;
         let start = Instant::now();
         while surface.counters().without_time == full {
-            check(
+            check!(
                 start.elapsed() < FAULT_DELAY,
-                "the keeper of the times never held three images",
+                "the keeper of the times never held three images"
             )?;
             let image = some(surface.acquire(), "an image of three again")?;
             must(presenter.present(device, surface, image, None)?, "present")?;
@@ -1610,24 +1617,24 @@ mod apple {
         }
         let before = surface.counters().without_time;
         must(surface.configure(&two), "configure, two images again")?;
-        check(
+        check!(
             surface.counters().without_time == before + 1,
-            "the oldest image kept past the lowered number is let go, counted",
+            "the oldest image kept past the lowered number is let go, counted"
         )?;
         let Some(made_two) = made_with(main, api, &two)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let layer = layer_of(&made_two.parent)?;
         let mut surface = some(made_two.surface, "the surface made with two")?;
-        check(
+        check!(
             surface.configure(&three) == Err(BridgeError::InvalidDescription),
-            "three images are refused by `configure` on a layer made with two",
+            "three images are refused by `configure` on a layer made with two"
         )?;
-        check(
+        check!(
             layer.maximumDrawableCount() == TWO_IMAGES as usize && surface.desc() == two,
-            "the layer made with two keeps them",
+            "the layer made with two keeps them"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `configure_makes_no_new_chain` (`docs/design/gpu.md` amendment 17, line 5: under Metal, the
@@ -1651,7 +1658,7 @@ mod apple {
 
     fn no_new_chain_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
@@ -1662,28 +1669,28 @@ mod apple {
             ..COPY_LAYER
         };
         must(surface.configure(&see_through), "configure, not opaque")?;
-        check(
+        check!(
             presenter.present(device, surface, image, None)? == Ok(()),
-            "an image taken before a change of the opacity is presented",
+            "an image taken before a change of the opacity is presented"
         )?;
         let image = some(surface.acquire(), "an image")?;
         let held = image.drawable_id();
         drop(image);
         must(surface.configure(&COPY_LAYER), "configure, opaque")?;
         let image = some(surface.acquire(), "the image held")?;
-        check(
+        check!(
             image.drawable_id() == held,
-            "an image held across a change of the opacity is given again",
+            "an image held across a change of the opacity is given again"
         )?;
-        check(
+        check!(
             presenter.present(device, surface, image, None)? == Ok(()),
-            "the image held across a change of the opacity is presented",
+            "the image held across a change of the opacity is presented"
         )?;
         let image = some(surface.acquire(), "an image")?;
         must(surface.configure(&WIDE_LAYER), "configure, another format")?;
-        check(
+        check!(
             presenter.present(device, surface, image, None)? == Err(BridgeError::SurfaceImageStale),
-            "an image taken before a change of the format is refused by the guard of the format",
+            "an image taken before a change of the format is refused by the guard of the format"
         )?;
         let image = some(surface.acquire(), "an image of the format now")?;
         must(
@@ -1692,19 +1699,19 @@ mod apple {
         )?;
         drop(image);
         let image = some(surface.acquire(), "an image after the image unfit let go")?;
-        check(
+        check!(
             presenter.present(device, surface, image, None)? == Ok(()),
-            "an image let go after a change of the format is never given again",
+            "an image let go after a change of the format is never given again"
         )?;
         let (_parent, mut drawn) = compose_surface(main, device)?;
         let image = some(drawn.acquire(), "an image to draw")?;
         must(drawn.configure(&COPY_LAYER), "configure, the path copy")?;
-        check(
+        check!(
             presenter.present(device, &mut drawn, image, None)?
                 == Err(BridgeError::SurfaceImageStale),
-            "an image taken on the path compose is refused by the guard of the path",
+            "an image taken on the path compose is refused by the guard of the path"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `display_sync_off_is_immediate_on_macos` (F21): a surface made with the synchronisation
@@ -1745,7 +1752,7 @@ mod apple {
 
     fn present_output_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
@@ -1753,14 +1760,14 @@ mod apple {
         let image = some(surface.acquire(), "an image")?;
         let first = image.drawable_id();
         let mut batch = presenter.open(device)?;
-        check(
+        check!(
             batch.present(device, surface, None, image, None)
                 == Err(BridgeError::InvalidDescription),
-            "a copy without an output is refused",
+            "a copy without an output is refused"
         )?;
         presenter.submit(device, batch)?;
         let image = some(surface.acquire(), "the image held")?;
-        check(image.drawable_id() == first, "the image refused is held")?;
+        check!(image.drawable_id() == first, "the image refused is held")?;
         must(
             presenter.present(device, surface, image, None)?,
             "a copy with its output",
@@ -1771,17 +1778,17 @@ mod apple {
         let mut batch = presenter.open(device)?;
         let presented = batch.present(device, &mut drawn, Some(presenter.texture), image, None);
         presenter.submit(device, batch)?;
-        check(
+        check!(
             presented == Err(BridgeError::InvalidDescription),
-            "a composition with an output is refused",
+            "a composition with an output is refused"
         )?;
         let image = some(drawn.acquire(), "the image held")?;
-        check(image.drawable_id() == first, "the image refused is held")?;
+        check!(image.drawable_id() == first, "the image refused is held")?;
         must(
             compose_present(device, &mut drawn, &mut presenter, image)?,
             "a composition without an output",
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// Clears the inscription of `image` of the surface `drawn`, on the path `compose`, then
@@ -1823,14 +1830,19 @@ mod apple {
         Ok(inscribed)
     }
 
-    /// The turns that prime a chain of the path `compose`: each image of the layer acquired and
-    /// presented twice, its texture inscribed at the first.
+    /// The turns that prime a chain of the path `compose`: every image of the layer acquired at
+    /// once, then each presented, its texture inscribed; then each acquired and presented once
+    /// more. Core Animation makes the texture of an image the first time it has none free: turns
+    /// that each present before the next acquisition may be given two textures over and over, and
+    /// the last only later, once the compositor holds the others longer (seen under a loaded
+    /// machine). Held at once, the images are given every texture of the layer.
     fn primed(
         device: &BridgeDevice,
         drawn: &mut BridgeSurface,
         presenter: &mut Presenter,
     ) -> Result<(), String> {
-        for _ in 0..drawn.made_images() * 2 {
+        take_all_and_present(device, drawn, presenter)?;
+        for _ in 0..drawn.made_images() {
             compose_turn(device, drawn, presenter)?;
         }
         Ok(())
@@ -1849,7 +1861,7 @@ mod apple {
 
     fn compose_inscribed_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
@@ -1857,14 +1869,14 @@ mod apple {
             made.surface.as_mut().and_then(BridgeSurface::acquire),
             "an image to copy into",
         )?;
-        check(
+        check!(
             copied.slot() == Ok(None),
-            "nothing is inscribed on the path copy",
+            "nothing is inscribed on the path copy"
         )?;
         let surface = some(made.surface.as_mut(), "the surface")?;
-        check(
+        check!(
             surface.counters().fresh_images == 0,
-            "no inscription counted on the path copy",
+            "no inscription counted on the path copy"
         )?;
         drop(copied);
         let (_parent, mut drawn) = compose_surface(main, device)?;
@@ -1873,20 +1885,20 @@ mod apple {
             must(image.slot(), "the inscription of the image")?,
             "an inscription on the path compose",
         )?;
-        check(fresh, "the first inscription is new")?;
-        check(
+        check!(fresh, "the first inscription is new")?;
+        check!(
             drawn.counters().fresh_images == 1,
-            "the new inscription is counted",
+            "the new inscription is counted"
         )?;
-        check(
+        check!(
             device.retire(slot) == Err(BridgeError::UsageMismatch),
-            "the caller cannot retire a texture of a layer",
+            "the caller cannot retire a texture of a layer"
         )?;
         must(
             compose_present(device, &mut drawn, &mut presenter, image)?,
             "the image written and presented",
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `a_texture_that_comes_back_is_not_inscribed_again` (`docs/design/gpu.md` amendment 16 line
@@ -1900,32 +1912,32 @@ mod apple {
 
     fn comes_back_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
         let (_parent, mut drawn) = compose_surface(main, device)?;
         primed(device, &mut drawn, &mut presenter)?;
         let fresh = drawn.counters().fresh_images;
-        check(
-            fresh <= u64::from(drawn.made_images()),
-            "a chain is inscribed at most once per image of the layer",
+        check!(
+            fresh == u64::from(drawn.made_images()),
+            "a primed chain is inscribed once per image of the layer"
         )?;
         let mut seen: Vec<Option<NativeSlot>> = vec![None; drawn.made_images() as usize];
         for _ in 0..ROUNDS {
             let (place, slot, anew) = compose_turn(device, &mut drawn, &mut presenter)?;
-            check(!anew, "a texture that comes back is not inscribed anew")?;
+            check!(!anew, "a texture that comes back is not inscribed anew")?;
             let kept = some(seen.get_mut(place as usize), "a place of the surface")?;
-            check(
+            check!(
                 kept.get_or_insert(slot) == &slot,
-                "a place keeps its slot while its texture comes back",
+                "a place keeps its slot while its texture comes back"
             )?;
         }
-        check(
+        check!(
             drawn.counters().fresh_images == fresh,
-            "no inscription is made once the chain is primed",
+            "no inscription is made once the chain is primed"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// The reason a test that holds a batch on the GPU is skipped: the brake is built with the
@@ -1953,14 +1965,14 @@ mod apple {
         #[cfg(not(all(feature = "hold-on-gpu", debug_assertions)))]
         {
             let _ = main;
-            Ok(Outcome::Skipped(NEEDS_THE_HOLD))
+            Ok(Some(NEEDS_THE_HOLD))
         }
     }
 
     #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
     fn leaves_after_its_submission_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let (_parent, mut drawn) = compose_surface(main, &made.opened.device)?;
@@ -1992,9 +2004,9 @@ mod apple {
             "the submission",
         )?;
         drawn.recreate();
-        check(
+        check!(
             made.opened.device.is_ready(before) == Err(BridgeError::NotLive),
-            "an inscription of the chain before is retired by recreate",
+            "an inscription of the chain before is retired by recreate"
         )?;
         for _ in 0..ROUNDS {
             must(
@@ -2002,17 +2014,17 @@ mod apple {
                 "the service point",
             )?;
         }
-        check(
+        check!(
             made.opened.device.is_ready(before) == Err(BridgeError::NotLive),
-            "an inscription stays in the table while a batch that names it is not done",
+            "an inscription stays in the table while a batch that names it is not done"
         )?;
         hold.release();
         let queue = must(made.opened.device.queue(0), "the queue")?;
         let start = Instant::now();
         while made.opened.device.completed(queue) < value {
-            check(
+            check!(
                 start.elapsed() < FAULT_DELAY,
-                "the GPU never reached the submission",
+                "the GPU never reached the submission"
             )?;
             std::thread::yield_now();
         }
@@ -2025,18 +2037,18 @@ mod apple {
         given_back(&mut made.opened, before)?;
         let fresh = drawn.counters().fresh_images;
         let (_, after, anew) = compose_turn(&made.opened.device, &mut drawn, &mut presenter)?;
-        check(anew, "the textures of the new chain are inscribed anew")?;
-        check(
+        check!(anew, "the textures of the new chain are inscribed anew")?;
+        check!(
             drawn.counters().fresh_images == fresh + 1,
-            "the inscription anew is counted",
+            "the inscription anew is counted"
         )?;
         drop(drawn);
-        check(
+        check!(
             made.opened.device.is_ready(after) == Err(BridgeError::NotLive),
-            "an inscription is retired by the end of its surface",
+            "an inscription is retired by the end of its surface"
         )?;
         given_back(&mut made.opened, after)?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// A surface of the path `compose` whose three textures are inscribed: its device, its
@@ -2066,9 +2078,9 @@ mod apple {
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let mut drawn = some(made.surface.take(), "the surface")?;
         let slots = take_all_and_present(&made.opened.device, &mut drawn, &mut presenter)?;
-        check(
+        check!(
             drawn.counters().fresh_images == u64::from(THREE_IMAGES),
-            "three images out at once inscribe three textures",
+            "three images out at once inscribe three textures"
         )?;
         Ok(Some(ThreeInscribed {
             made,
@@ -2130,21 +2142,21 @@ mod apple {
             ..
         }) = three_inscribed(main, api)?
         else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let image = some(drawn.acquire(), "an image to draw")?;
         images_in_service(&mut drawn, TWO_IMAGES)?;
-        check(
+        check!(
             image.slot().is_ok_and(|inscribed| {
                 inscribed.is_some_and(|(_, slot, _)| made.opened.device.is_ready(slot) == Ok(true))
             }),
-            "the inscription of an image taken before a lowering stays live",
+            "the inscription of an image taken before a lowering stays live"
         )?;
         must(
             compose_present(&made.opened.device, &mut drawn, &mut presenter, image)?,
             "the image taken before the lowering written and presented",
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `a_raised_number_retires_nothing` (`docs/design/gpu.md` amendment 46 line 5): on the path
@@ -2165,24 +2177,24 @@ mod apple {
             slots,
         }) = three_inscribed(main, api)?
         else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         images_in_service(&mut drawn, TWO_IMAGES)?;
         images_in_service(&mut drawn, THREE_IMAGES)?;
         for _ in 0..THREE_IMAGES {
             compose_turn(&made.opened.device, &mut drawn, &mut presenter)?;
         }
-        check(
+        check!(
             slots
                 .iter()
                 .all(|&slot| made.opened.device.is_ready(slot) == Ok(true)),
-            "a number raised retires no inscription",
+            "a number raised retires no inscription"
         )?;
-        check(
+        check!(
             drawn.counters().fresh_images == u64::from(THREE_IMAGES),
-            "a number raised makes no inscription",
+            "a number raised makes no inscription"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `a_held_return_does_not_close_the_turn` (`docs/design/gpu.md` amendment 46 line 5): on the
@@ -2203,7 +2215,7 @@ mod apple {
             slots,
         }) = three_inscribed(main, api)?
         else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         images_in_service(&mut drawn, TWO_IMAGES)?;
         drop(some(drawn.acquire(), "an image given by Core Animation")?);
@@ -2212,13 +2224,13 @@ mod apple {
             compose_present(&made.opened.device, &mut drawn, &mut presenter, image)?,
             "the image taken again written and presented",
         )?;
-        check(
+        check!(
             slots
                 .iter()
                 .all(|&slot| made.opened.device.is_ready(slot) == Ok(true)),
-            "a return by the way of the held images does not close the turn",
+            "a return by the way of the held images does not close the turn"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `a_held_image_keeps_its_place_at_the_end_of_a_turn` (`docs/design/gpu.md` amendment 46 line
@@ -2239,7 +2251,7 @@ mod apple {
             ..
         }) = three_inscribed(main, api)?
         else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         // Lowered before the image is kept, so that no acquisition of the turn waits for a
         // texture of the layer; raised and lowered again once it is kept, so that the turn starts
@@ -2251,17 +2263,17 @@ mod apple {
         for _ in 0..TWO_IMAGES {
             compose_turn(&made.opened.device, &mut drawn, &mut presenter)?;
         }
-        check(
+        check!(
             kept.slot().is_ok_and(|inscribed| {
                 inscribed.is_some_and(|(_, slot, _)| made.opened.device.is_ready(slot) == Ok(true))
             }),
-            "a place held at the end of a turn is not retired",
+            "a place held at the end of a turn is not retired"
         )?;
         must(
             compose_present(&made.opened.device, &mut drawn, &mut presenter, kept)?,
             "the image kept written and presented after the turn",
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `an_image_whose_place_was_retired_is_refused` (`docs/design/gpu.md` amendment 46 line 7):
@@ -2276,7 +2288,7 @@ mod apple {
 
     fn place_retired_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
@@ -2294,21 +2306,21 @@ mod apple {
         ];
         for there in away {
             let image = some(drawn.acquire(), "an image to draw")?;
-            check(
+            check!(
                 image.slot().is_ok_and(|inscribed| inscribed.is_some()),
-                "the image is inscribed",
+                "the image is inscribed"
             )?;
             must(drawn.configure(&there), "configure, away")?;
             must(drawn.configure(&compose), "configure, back")?;
             let mut batch = open_in(device, &mut presenter.pool)?;
             let presented = batch.present(device, &mut drawn, None, image, None);
             presenter.submit(device, batch)?;
-            check(
+            check!(
                 presented == Err(BridgeError::SurfaceImageStale),
-                &format!("an image whose place was retired by {there:?} is refused"),
+                "an image whose place was retired by {there:?} is refused"
             )?;
         }
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `a_place_in_excess_is_given_back_after_a_turn` (`docs/design/gpu.md` amendment 46 line 5):
@@ -2329,35 +2341,35 @@ mod apple {
             slots,
         }) = three_inscribed(main, api)?
         else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         images_in_service(&mut drawn, TWO_IMAGES)?;
         let (_, first, _) = compose_turn(&made.opened.device, &mut drawn, &mut presenter)?;
-        check(
+        check!(
             slots
                 .iter()
                 .all(|&slot| made.opened.device.is_ready(slot) == Ok(true)),
-            "no inscription is retired before a whole turn of the new number",
+            "no inscription is retired before a whole turn of the new number"
         )?;
         let (_, second, _) = compose_turn(&made.opened.device, &mut drawn, &mut presenter)?;
         let (kept, excess): (Vec<NativeSlot>, Vec<NativeSlot>) = slots
             .into_iter()
             .partition(|&slot| slot == first || slot == second);
-        check(!excess.is_empty(), "a place no acquisition took again")?;
+        check!(!excess.is_empty(), "a place no acquisition took again")?;
         for &slot in &kept {
-            check(
+            check!(
                 made.opened.device.is_ready(slot) == Ok(true),
-                "an inscription taken again in the turn stays live",
+                "an inscription taken again in the turn stays live"
             )?;
         }
         for slot in excess {
-            check(
+            check!(
                 made.opened.device.is_ready(slot) == Err(BridgeError::NotLive),
-                "an inscription no acquisition took again in a turn is retired",
+                "an inscription no acquisition took again in a turn is retired"
             )?;
             given_back(&mut made.opened, slot)?;
         }
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `an_image_taken_on_copy_is_refused_on_compose` (`docs/design/gpu.md` amendment 46): an
@@ -2371,15 +2383,15 @@ mod apple {
 
     fn copy_then_compose_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
         let mut drawn = some(made.surface.take(), "the surface")?;
         let image = some(drawn.acquire(), "an image to copy into")?;
-        check(
+        check!(
             image.slot() == Ok(None),
-            "nothing is inscribed on the path copy",
+            "nothing is inscribed on the path copy"
         )?;
         let compose = LayerDesc {
             final_copy: FinalCopy::Compose,
@@ -2389,13 +2401,13 @@ mod apple {
         let mut batch = open_in(device, &mut presenter.pool)?;
         let presented = batch.present(device, &mut drawn, None, image, None);
         presenter.submit(device, batch)?;
-        check(
+        check!(
             presented == Err(BridgeError::SurfaceImageStale),
-            "an image without an inscription is refused on the path compose",
+            "an image without an inscription is refused on the path compose"
         )?;
         let (_, _, anew) = compose_turn(device, &mut drawn, &mut presenter)?;
-        check(anew, "the next image is inscribed")?;
-        Ok(Outcome::Passed)
+        check!(anew, "the next image is inscribed")?;
+        Ok(None)
     }
 
     /// `no_inscription_once_the_device_is_gone` (`docs/design/gpu.md` amendment 46 line 1): a
@@ -2410,20 +2422,20 @@ mod apple {
 
     fn device_gone_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(opened) = device(api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let (_parent, mut drawn) = compose_surface(main, &opened.device)?;
         drop(opened);
         let image = some(drawn.acquire(), "an image of the layer after its device")?;
-        check(
+        check!(
             image.slot() == Err(BridgeError::NotLive),
-            "no inscription once the device is gone",
+            "no inscription once the device is gone"
         )?;
-        check(
+        check!(
             drawn.counters().fresh_images == 0,
-            "an inscription refused is not counted",
+            "an inscription refused is not counted"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `a_stale_slot_of_a_layer_texture_is_stale` (`docs/design/gpu.md` amendment 46 line 2): a
@@ -2436,7 +2448,7 @@ mod apple {
 
     fn stale_layer_slot_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         // The output of the presenter is left alone: a texture of its own, retired and given
@@ -2462,26 +2474,26 @@ mod apple {
                 break;
             }
         }
-        check(released, "the texture retired is given back")?;
+        check!(released, "the texture retired is given back")?;
         let (_parent, mut drawn) = compose_surface(main, &made.opened.device)?;
         let image = some(drawn.acquire(), "an image to draw")?;
         let (_, slot, _) = some(
             must(image.slot(), "the inscription of the image")?,
             "an inscription on the path compose",
         )?;
-        check(
+        check!(
             made.opened.device.retire(slot) == Err(BridgeError::UsageMismatch),
-            "the caller cannot retire a texture of a layer",
+            "the caller cannot retire a texture of a layer"
         )?;
-        check(
+        check!(
             made.opened.device.retire(gone) == Err(BridgeError::StaleHandle),
-            "a stale slot is refused as stale, whatever its rank holds now",
+            "a stale slot is refused as stale, whatever its rank holds now"
         )?;
         must(
             compose_present(&made.opened.device, &mut drawn, &mut presenter, image)?,
             "the image presented",
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// Runs the service point of `opened` until the slot `retired` is given back (its generation
@@ -2505,14 +2517,14 @@ mod apple {
     /// Animation, to be measured.
     fn layer_texture_inscription_allocates_nothing(main: MainThreadMarker) -> Ran {
         if cfg!(debug_assertions) {
-            return Ok(Outcome::Skipped(UNDER_DEBUG_ASSERTIONS));
+            return Ok(Some(UNDER_DEBUG_ASSERTIONS));
         }
         each_path(main, inscription_allocates_nothing_on)
     }
 
     fn inscription_allocates_nothing_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         prime_this_thread();
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
@@ -2526,15 +2538,15 @@ mod apple {
                 .try_for_each(|_| compose_turn(device, &mut drawn, &mut presenter).map(|_| ()));
         });
         outcome?;
-        check(
+        check!(
             drawn.counters().fresh_images == fresh,
-            "no inscription is made once the chain is primed",
+            "no inscription is made once the chain is primed"
         )?;
-        check(
+        check!(
             counted == 0,
-            "acquire, the inscription or present on the path compose allocated",
+            "acquire, the inscription or present on the path compose allocated"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// A device of the path `api` opened with [`RESERVE_POOLS`] and `queues` native queues, or
@@ -2607,51 +2619,51 @@ mod apple {
             return Err("two queues".to_owned());
         };
         let Some(mut opened) = reserve_device(api, two_queues)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        check(
+        check!(
             opened.device.present_reserve_places() == RESERVE_PLACES,
-            "the places of the reserves of a queue",
+            "the places of the reserves of a queue"
         )?;
         let queue = must(opened.device.queue(0), "the queue")?;
         let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
         // A queue of a device of two queues, given to a device of one.
         let Some(mut alone) = reserve_device(api, NonZeroUsize::MIN)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let foreign = reserves_on(&opened.device, 1, 1)?;
-        check(
+        check!(
             surface_with(&alone.device, &parent, foreign, main).err()
                 == Some(BridgeError::UnknownQueue),
-            "a queue past the queues of the device is refused",
+            "a queue past the queues of the device is refused"
         )?;
         let alone_queue = must(alone.device.queue(0), "the queue")?;
-        check(
+        check!(
             background_pools(&mut alone, alone_queue)? == 1 && subviews(&parent).is_empty(),
-            "nothing made for a queue refused",
+            "nothing made for a queue refused"
         )?;
         drop(alone);
-        check(background_pools(&mut opened, queue)? == 1, "1 at the start")?;
+        check!(background_pools(&mut opened, queue)? == 1, "1 at the start")?;
         let views = [0; 5].map(|_| new_view(main, 0.0, 0.0, SIDE, SIDE));
         let device = &opened.device;
         let first = must(
             surface_with(device, &views[0], reserves_on(device, 0, 3)?, main),
             "a surface of 3 reserves",
         )?;
-        check(
+        check!(
             background_pools(&mut opened, queue)? == 4,
-            "4 with a surface of 3 reserves",
+            "4 with a surface of 3 reserves"
         )?;
         let device = &opened.device;
         let refused = surface_with(device, &views[1], one_reserve(device)?, main).err();
-        check(
+        check!(
             refused == Some(BridgeError::PoolExhausted)
                 && refused.map(BridgeError::code) == Some("gpu.pool_exhausted"),
-            "reserves past the places are refused",
+            "reserves past the places are refused"
         )?;
-        check(
+        check!(
             subviews(&views[1]).is_empty() && background_pools(&mut opened, queue)? == 4,
-            "nothing made for reserves refused",
+            "nothing made for reserves refused"
         )?;
         drop(first);
         let device = &opened.device;
@@ -2660,15 +2672,15 @@ mod apple {
             "a surface of 2 reserves before any service point, taken back",
         )?;
         must(opened.service.service(&opened.device), "the service point")?;
-        check(
+        check!(
             background_pools(&mut opened, queue)? == 3,
-            "3 after a service point: one withdrawn, two taken back",
+            "3 after a service point: one withdrawn, two taken back"
         )?;
         drop(again);
         must(opened.service.service(&opened.device), "the service point")?;
-        check(
+        check!(
             background_pools(&mut opened, queue)? == 1,
-            "1 once the reserves never used are withdrawn",
+            "1 once the reserves never used are withdrawn"
         )?;
         // A pool of the reservoir in flight when its surface ends: the withdrawal takes the
         // surplus alone, never the part of the background work.
@@ -2685,16 +2697,16 @@ mod apple {
         must(opened.service.service(&opened.device), "the service point")?;
         let refused = opened.device.pool_counts().background_refused;
         let taken = opened.device.take_background_pool(queue);
-        check(
+        check!(
             taken.is_ok() && opened.device.pool_counts().background_refused == refused,
-            "the background work keeps its pool: two reserves withdrawn, one waits",
+            "the background work keeps its pool: two reserves withdrawn, one waits"
         )?;
         drop(taken);
         drop(in_flight);
         must(opened.service.service(&opened.device), "the service point")?;
-        check(
+        check!(
             background_pools(&mut opened, queue)? == 1,
-            "1 once the pool in flight is back and the last reserve withdrawn",
+            "1 once the pool in flight is back and the last reserve withdrawn"
         )?;
         let device = &opened.device;
         let last = must(
@@ -2703,11 +2715,11 @@ mod apple {
         )?;
         drop(opened);
         drop(last);
-        check(
+        check!(
             kept_at_close() == kept,
-            "a surface after its device keeps nothing",
+            "a surface after its device keeps nothing"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `late_present_thread_takes_the_newest_link_update` (§3.20, the sink): a first update is
@@ -2718,11 +2730,11 @@ mod apple {
     /// such periods after it, where the oldest kept would be one period after it: a comparison of
     /// the times the link gives, never of the clock now, so no load of the machine moves it.
     fn late_present_thread_takes_the_newest_link_update(main: MainThreadMarker) -> Ran {
-        if no_screen(main) {
-            return Ok(Outcome::Skipped(NO_SCREEN));
+        if sees_no_screen(main) {
+            return Ok(Some(NO_SCREEN));
         }
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let sink = DisplayLinkSink {
             wake: std::thread::current(),
@@ -2753,12 +2765,12 @@ mod apple {
         let surface = some(made.surface.as_mut(), "the surface")?;
         let update = some(surface.link_update(), "the newest update")?;
         let fastest_period = 1.0 / f64::from(LINK.rate.maximum_hz);
-        check(
+        check!(
             update.target_display - first.target_display >= late as f64 * fastest_period,
-            "the update taken is the newest, shown late periods after the first",
+            "the update taken is the newest, shown late periods after the first"
         )?;
         must(control.set_paused(true, main), "the link paused")?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `presented_times_read_once_per_turn` (§3.20, P149): on a surface set to estimate, the time
@@ -2767,11 +2779,11 @@ mod apple {
     /// reads, and the `acquire` after it does not: a time presented between the two waits for the
     /// next `link_update`.
     fn presented_times_read_once_per_turn(main: MainThreadMarker) -> Ran {
-        if no_screen(main) {
-            return Ok(Outcome::Skipped(NO_SCREEN));
+        if sees_no_screen(main) {
+            return Ok(Some(NO_SCREEN));
         }
         let Some(mut opened) = device(ApiPath::Metal3)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let mut presenter = Presenter::new(&mut opened, COPY_LAYER.format, EXTENT)?;
         let device = &opened.device;
@@ -2812,9 +2824,9 @@ mod apple {
                 "present",
             )?;
         }
-        check(entries(&mut surface) == 0, "present reads nothing")?;
+        check!(entries(&mut surface) == 0, "present reads nothing")?;
         drop(surface.acquire());
-        check(entries(&mut surface) == 2, "acquire without a link reads")?;
+        check!(entries(&mut surface) == 2, "acquire without a link reads")?;
         // With a link, on a layer no image was taken from without it.
         let mut surface = made(&parents[1])?;
         let sink = DisplayLinkSink {
@@ -2829,14 +2841,14 @@ mod apple {
             "present",
         )?;
         drop(surface.acquire());
-        check(
+        check!(
             entries(&mut surface) == 0,
-            "the acquire after link_update reads nothing",
+            "the acquire after link_update reads nothing"
         )?;
         run_until(|| surface.link_update().is_some(), "an update of the link")?;
-        check(entries(&mut surface) == 1, "link_update reads")?;
+        check!(entries(&mut surface) == 1, "link_update reads")?;
         must(control.set_paused(true, main), "the link paused")?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `times_are_handed_once` (`docs/design/gpu.md` amendment 34 line 2 (d)): on a surface set
@@ -2844,11 +2856,11 @@ mod apple {
     /// none. Fault posed: the taking that does not empty the times, the second hands them again,
     /// seen failing.
     fn times_are_handed_once(main: MainThreadMarker) -> Ran {
-        if no_screen(main) {
-            return Ok(Outcome::Skipped(NO_SCREEN));
+        if sees_no_screen(main) {
+            return Ok(Some(NO_SCREEN));
         }
         let Some(mut opened) = device(ApiPath::Metal3)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let mut presenter = Presenter::new(&mut opened, COPY_LAYER.format, EXTENT)?;
         let device = &opened.device;
@@ -2882,12 +2894,12 @@ mod apple {
         }
         // The turn after: `acquire` reads the times of the images presented.
         drop(surface.acquire());
-        check(
+        check!(
             taken(&mut surface).len() == presented,
-            "the first taking hands every time",
+            "the first taking hands every time"
         )?;
-        check(taken(&mut surface).is_empty(), "the second hands none")?;
-        Ok(Outcome::Passed)
+        check!(taken(&mut surface).is_empty(), "the second hands none")?;
+        Ok(None)
     }
 
     /// `replaced_link_updates_never_starve_the_layer` (§3.20, P157): the link gives ten times as
@@ -2898,11 +2910,11 @@ mod apple {
     fn replaced_link_updates_never_starve_the_layer(main: MainThreadMarker) -> Ran {
         /// The updates replaced unread, per image of the layer.
         const REPLACED_PER_IMAGE: u64 = 10;
-        if no_screen(main) {
-            return Ok(Outcome::Skipped(NO_SCREEN));
+        if sees_no_screen(main) {
+            return Ok(Some(NO_SCREEN));
         }
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let images = layer_of(&made.parent)?.maximumDrawableCount();
         let sink = DisplayLinkSink {
@@ -2932,12 +2944,12 @@ mod apple {
                 "an update of the link, each turn",
             )?;
         }
-        check(
+        check!(
             replaced(&made) - before >= images as u64,
-            "the image held before each update read is replaced, counted",
+            "the image held before each update read is replaced, counted"
         )?;
         must(control.set_paused(true, main), "the link paused")?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `layer_resize_closes_its_transaction` (§3.20): a resize of the layer leaves no transaction
@@ -2947,17 +2959,17 @@ mod apple {
     /// left on; the second is the one of a bare sublayer under UIKit, compiled, not run here.
     fn layer_resize_closes_its_transaction(main: MainThreadMarker) -> Ran {
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let layer = layer_of(&made.parent)?;
         let surface = some(made.surface.as_mut(), "the surface")?;
         must(surface.resize_layer(LARGER, main), "the layer resized")?;
-        check(
+        check!(
             layer.animationKeys().is_none(),
-            "no animation on the layer resized",
+            "no animation on the layer resized"
         )?;
         transaction_closed("the transaction of the resize is closed")?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `layer_settings_off_the_main_thread_close_their_transaction` (§3.20): a surface made on the
@@ -2986,7 +2998,7 @@ mod apple {
     fn layer_settings_off_the_main_thread_close_their_transaction(main: MainThreadMarker) -> Ran {
         let metadata = CAEDRMetadata::isAvailable();
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let layer = layer_of(&made.parent)?;
         let surface = some(made.surface.as_mut(), "the surface")?;
@@ -2999,20 +3011,20 @@ mod apple {
             off.map_err(|_| "the thread panicked"),
             "the settings off the main thread",
         )??;
-        check(!layer.isOpaque(), "the layer is not opaque")?;
+        check!(!layer.isOpaque(), "the layer is not opaque")?;
         let posed = some(layer.colorspace(), "a color space on the layer")?;
-        check(posed.is_hlg_based(), "the space of HLG")?;
-        check(
+        check!(posed.is_hlg_based(), "the space of HLG")?;
+        check!(
             layer.wantsExtendedDynamicRangeContent(),
-            "the extended range",
+            "the extended range"
         )?;
         if metadata {
-            check(
+            check!(
                 layer.EDRMetadata().is_none(),
-                "no metadata stays on the space of HLG",
+                "no metadata stays on the space of HLG"
             )?;
         }
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// The calls of [`layer_settings_off_the_main_thread_close_their_transaction`], on a thread
@@ -3051,9 +3063,9 @@ mod apple {
             max_nits: 0.0,
             optical_output_scale: 100.0,
         };
-        check(
+        check!(
             surface.set_hdr_metadata(&unlit) == Err(BridgeError::InvalidDescription),
-            "a largest luminance of zero is refused",
+            "a largest luminance of zero is refused"
         )?;
         transaction_closed("no transaction stays after a refusal")
     }
@@ -3064,26 +3076,26 @@ mod apple {
     /// then comes back with it.
     fn layer_scale_follows_its_pixels(main: MainThreadMarker) -> Ran {
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let layer = layer_of(&made.parent)?;
         let scale_of = |extent: LayerExtent| f64::from(extent.width) / SIDE;
-        check(
+        check!(
             layer.contentsScale() == scale_of(EXTENT),
-            "the scale of the layer made",
+            "the scale of the layer made"
         )?;
         let surface = some(made.surface.as_mut(), "the surface")?;
         must(surface.resize_layer(LARGER, main), "the denser screen")?;
-        check(
+        check!(
             layer.contentsScale() == scale_of(LARGER),
-            "the scale follows the pixels of a denser screen",
+            "the scale follows the pixels of a denser screen"
         )?;
         must(surface.resize_layer(EXTENT, main), "the screen before")?;
-        check(
+        check!(
             layer.contentsScale() == scale_of(EXTENT),
-            "the scale comes back with the window",
+            "the scale comes back with the window"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `color_space_change_clears_hdr_metadata` (P112): metadata of HDR10 set on a space of PQ, a
@@ -3096,10 +3108,10 @@ mod apple {
 
     fn hdr_cleared_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         if !CAEDRMetadata::isAvailable() {
-            return Ok(Outcome::Skipped(NO_METADATA));
+            return Ok(Some(NO_METADATA));
         }
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let layer = layer_of(&made.parent)?;
         let surface = some(made.surface.as_mut(), "the surface")?;
@@ -3110,27 +3122,27 @@ mod apple {
         };
         must(surface.configure(&pq), "configure")?;
         for (max_nits, optical_output_scale) in [(0.0, 100.0), (1000.0, 0.0)] {
-            check(
+            check!(
                 surface.set_hdr_metadata(&HdrMetadata::Hdr10 {
                     min_nits: 0.0,
                     max_nits,
                     optical_output_scale,
                 }) == Err(BridgeError::InvalidDescription),
-                "a luminance or a scale of zero is refused",
+                "a luminance or a scale of zero is refused"
             )?;
         }
         must(surface.set_hdr_metadata(&RIGHT_HDR10), "metadata on PQ")?;
-        check(layer.EDRMetadata().is_some(), "the metadata set")?;
+        check!(layer.EDRMetadata().is_some(), "the metadata set")?;
         let hlg = LayerDesc {
             color_space: LayerColorSpace::Hlg,
             ..pq
         };
         must(surface.configure(&hlg), "configure")?;
-        check(
+        check!(
             layer.EDRMetadata().is_none(),
-            "no metadata stays on another space",
+            "no metadata stays on another space"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// The layer of the child view of `parent`.
@@ -3164,7 +3176,7 @@ mod apple {
 
     fn kept_until_its_time_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
@@ -3177,20 +3189,20 @@ mod apple {
         }
         let surface = some(made.surface.as_mut(), "the surface")?;
         let times = taken(surface);
-        check(
+        check!(
             times.len() == TIMES.history_images.get(),
-            "the times not taken fill with the images kept, at most as many as the layer has",
+            "the times not taken fill with the images kept, at most as many as the layer has"
         )?;
-        check(
+        check!(
             times
                 .iter()
                 .all(|time| presented.contains(&time.drawable_id)),
-            "every time is of an image presented",
+            "every time is of an image presented"
         )?;
         let counters = surface.counters();
-        check(
+        check!(
             counters.times_lost > 0,
-            "the times not taken full lose their oldest, counted",
+            "the times not taken full lose their oldest, counted"
         )?;
         // Set to estimate: nothing kept, the time aimed at given as it is.
         let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
@@ -3219,9 +3231,9 @@ mod apple {
         )?;
         must(presenter.pool.discard(thrown), "the batch thrown away")?;
         let image = some(surface.acquire(), "the image held again")?;
-        check(
+        check!(
             taken(&mut surface).is_empty(),
-            "an image never submitted has no time",
+            "an image never submitted has no time"
         )?;
         let aimed = ahead();
         must(
@@ -3231,17 +3243,17 @@ mod apple {
         // Its time enters at the submission, read on the thread of presentation.
         drop(surface.acquire());
         let times = taken(&mut surface);
-        check(
+        check!(
             times.len() == 1
                 && times[0].kind == PresentedKind::Estimated
                 && times[0].seconds == aimed,
-            "the time aimed at, estimated",
+            "the time aimed at, estimated"
         )?;
-        check(
+        check!(
             surface.counters().without_time == 0,
-            "a surface set to estimate keeps no image",
+            "a surface set to estimate keeps no image"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// With a live link whose sink holds an image of the layer as it was, the layer changes by
@@ -3255,7 +3267,7 @@ mod apple {
         change: fn(&mut BridgeSurface, MainThreadMarker) -> Result<(), BridgeError>,
     ) -> Ran {
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let mut presenter = Presenter::new(&mut made.opened, desc.format, extent)?;
         let sink = DisplayLinkSink {
@@ -3285,12 +3297,12 @@ mod apple {
         let device = &made.opened.device;
         let surface = some(made.surface.as_mut(), "the surface")?;
         let presented = presenter.present(device, surface, some(image, "the image")?, None)?;
-        check(
+        check!(
             presented == Ok(()),
-            "the first image after the change is of the chain now",
+            "the first image after the change is of the chain now"
         )?;
         must(control.set_paused(true, main), "the link pauses")?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     fn no_link_while_a_presentation_at_a_time_waits(main: MainThreadMarker) -> Ran {
@@ -3301,7 +3313,7 @@ mod apple {
     /// submitted; then the link is made.
     fn no_link_while_timed_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let image = some(
@@ -3326,15 +3338,15 @@ mod apple {
         };
         let surface = some(made.surface.as_mut(), "the surface")?;
         let refused = surface.display_link(&LINK, sink.clone(), main).err();
-        check(
+        check!(
             refused == Some(BridgeError::TargetTimeWithLink),
-            "no link while a presentation at a time waits for its submission",
+            "no link while a presentation at a time waits for its submission"
         )?;
         presenter.submit(device, batch)?;
         let surface = some(made.surface.as_mut(), "the surface")?;
         let control = must(surface.display_link(&LINK, sink, main), "the link, after")?;
         must(control.set_paused(true, main), "the link pauses")?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     fn past_target_time_presents_at_once_and_is_counted(main: MainThreadMarker) -> Ran {
@@ -3347,7 +3359,7 @@ mod apple {
     /// after it.
     fn past_time_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
@@ -3359,9 +3371,9 @@ mod apple {
             "a presentation at a time already past, then thrown away",
         )?;
         must(presenter.pool.discard(thrown), "the batch thrown away")?;
-        check(
+        check!(
             surface.counters().past_times == 0,
-            "a batch thrown away presents nothing",
+            "a batch thrown away presents nothing"
         )?;
         let image = some(surface.acquire(), "the image held again")?;
         let mut batch = presenter.open(device)?;
@@ -3379,23 +3391,23 @@ mod apple {
         must(control.set_paused(true, main), "the link pauses")?;
         presenter.submit(device, batch)?;
         let surface = some(made.surface.as_ref(), "the surface")?;
-        check(
+        check!(
             surface.counters().past_times == 1,
-            "the time already past is counted at the submission",
+            "the time already past is counted at the submission"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     fn display_link_image_is_never_presented_at_a_time(main: MainThreadMarker) -> Ran {
-        if no_screen(main) {
-            return Ok(Outcome::Skipped(NO_SCREEN));
+        if sees_no_screen(main) {
+            return Ok(Some(NO_SCREEN));
         }
         each_path(main, never_at_a_time_on)
     }
 
     fn never_at_a_time_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let sink = DisplayLinkSink {
@@ -3418,23 +3430,23 @@ mod apple {
         let surface = some(made.surface.as_mut(), "the surface")?;
         let at = some(update, "the update")?.target_display;
         let refused = presenter.present(device, surface, image, Some(at))?;
-        check(
+        check!(
             refused == Err(BridgeError::TargetTimeWithLink),
-            "a time is refused while the surface has a link",
+            "a time is refused while the surface has a link"
         )?;
         let held = some(
             made.surface.as_mut().and_then(BridgeSurface::acquire),
             "the image held",
         )?;
-        check(
+        check!(
             held.drawable_id() == first,
-            "the image refused is held, never lost",
+            "the image refused is held, never lost"
         )?;
         let surface = some(made.surface.as_mut(), "the surface")?;
         let presented = presenter.present(device, surface, held, None)?;
-        check(presented == Ok(()), "without a time, it is presented")?;
+        check!(presented == Ok(()), "without a time, it is presented")?;
         must(control.set_paused(true, main), "the link pauses")?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `letting_go_held_images_keeps_the_link_and_the_chain` (F21 `let_go_held`, P150): two images
@@ -3447,15 +3459,15 @@ mod apple {
     /// lets go the image held alone, and the image of the update taken is still given by
     /// `acquire`, and presented. On each path.
     fn letting_go_held_images_keeps_the_link_and_the_chain(main: MainThreadMarker) -> Ran {
-        if no_screen(main) {
-            return Ok(Outcome::Skipped(NO_SCREEN));
+        if sees_no_screen(main) {
+            return Ok(Some(NO_SCREEN));
         }
         each_path(main, let_go_held_on)
     }
 
     fn let_go_held_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let surface = some(made.surface.as_mut(), "the surface")?;
@@ -3484,20 +3496,20 @@ mod apple {
             return Err("the thread the link wakes panicked".to_owned());
         }
         let surface = some(made.surface.as_mut(), "the surface")?;
-        check(
+        check!(
             surface.let_go_held() == 1,
-            "the image held is let go, counted",
+            "the image held is let go, counted"
         )?;
-        check(surface.let_go_held() == 0, "nothing is held any more")?;
-        check(
+        check!(surface.let_go_held() == 0, "nothing is held any more")?;
+        check!(
             surface.link_update().is_some(),
-            "the update in the sink is still there",
+            "the update in the sink is still there"
         )?;
         let device = &made.opened.device;
         let presented = presenter.present(device, surface, kept, None)?;
-        check(
+        check!(
             presented == Ok(()),
-            "the image of the chain before is presented: the generation did not move",
+            "the image of the chain before is presented: the generation did not move"
         )?;
         // The image of the newest update `link_update` took is not touched: the image of the
         // first update, taken and let go unpresented, is held; a new update is taken by
@@ -3516,21 +3528,21 @@ mod apple {
             "a new update taken",
         )?;
         let surface = some(made.surface.as_mut(), "the surface")?;
-        check(
+        check!(
             surface.let_go_held() == 1,
-            "the image of the first update, held, is let go",
+            "the image of the first update, held, is let go"
         )?;
         let taken = some(
             surface.acquire(),
             "the image of the update taken is still there",
         )?;
         let presented = presenter.present(device, surface, taken, None)?;
-        check(
+        check!(
             presented == Ok(()),
-            "the image of the update taken is presented",
+            "the image of the update taken is presented"
         )?;
         must(control.set_paused(true, main), "the link pauses")?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// The reason a test of allocation is skipped under debug assertions: `objc2` checks every
@@ -3540,10 +3552,10 @@ mod apple {
 
     fn acquire_allocates_nothing(main: MainThreadMarker) -> Ran {
         if cfg!(debug_assertions) {
-            return Ok(Outcome::Skipped(UNDER_DEBUG_ASSERTIONS));
+            return Ok(Some(UNDER_DEBUG_ASSERTIONS));
         }
-        if no_screen(main) {
-            return Ok(Outcome::Skipped(NO_SCREEN));
+        if sees_no_screen(main) {
+            return Ok(Some(NO_SCREEN));
         }
         each_path(main, acquire_allocates_nothing_on)
     }
@@ -3557,7 +3569,7 @@ mod apple {
     /// line 2).
     fn acquire_allocates_nothing_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         prime_this_thread();
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
@@ -3576,7 +3588,7 @@ mod apple {
             outcome = (0..ROUNDS).try_for_each(|_| without_link());
         });
         outcome?;
-        check(counted == 0, "acquire or present allocated, without a link")?;
+        check!(counted == 0, "acquire or present allocated, without a link")?;
         // A submission that a batch which presents cuts, primed once, then counted.
         let queue = must(device.queue(0), "the queue")?;
         let mut pools = [
@@ -3599,13 +3611,13 @@ mod apple {
             outcome = (0..ROUNDS).try_for_each(|_| cut_by_a_presentation());
         });
         outcome?;
-        check(
+        check!(
             counted == 0,
-            "a submission cut by a batch that presents allocated",
+            "a submission cut by a batch that presents allocated"
         )?;
-        check(
+        check!(
             handed > 0,
-            "the times of the images presented were taken in the count",
+            "the times of the images presented were taken in the count"
         )?;
         let sink = DisplayLinkSink {
             wake: std::thread::current(),
@@ -3636,15 +3648,15 @@ mod apple {
         outcome?;
         must(control.set_paused(true, main), "the link pauses")?;
         let surface = some(made.surface.as_mut(), "the surface")?;
-        check(
+        check!(
             surface.counters().delegate_off_main == 0,
-            "the delegate ran off the counted thread",
+            "the delegate ran off the counted thread"
         )?;
-        check(
+        check!(
             counted == 0,
-            "acquire, link_update or present allocated, with a link",
+            "acquire, link_update or present allocated, with a link"
         )?;
-        Ok(Outcome::Passed)
+        Ok(None)
     }
 
     /// `let_go_held_allocates_nothing` (F21 `let_go_held`, amendment 37): on a surface that holds
@@ -3652,14 +3664,14 @@ mod apple {
     /// nothing; primed once, then counted over every round. On each path.
     fn let_go_held_allocates_nothing(main: MainThreadMarker) -> Ran {
         if cfg!(debug_assertions) {
-            return Ok(Outcome::Skipped(UNDER_DEBUG_ASSERTIONS));
+            return Ok(Some(UNDER_DEBUG_ASSERTIONS));
         }
         each_path(main, let_go_held_allocates_nothing_on)
     }
 
     fn let_go_held_allocates_nothing_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         prime_this_thread();
         let surface = some(made.surface.as_mut(), "the surface")?;
@@ -3667,25 +3679,25 @@ mod apple {
         for round in 0..=ROUNDS {
             drop(some(surface.acquire(), "an image let go unpresented")?);
             let (allocated, let_go) = allocations(|| surface.let_go_held());
-            check(let_go == 1, "the image held is let go, counted")?;
+            check!(let_go == 1, "the image held is let go, counted")?;
             // The first round primes: its count is left out.
             if round > 0 {
                 counted += allocated;
             }
         }
-        check(counted == 0, "let_go_held allocated")?;
-        Ok(Outcome::Passed)
+        check!(counted == 0, "let_go_held allocated")?;
+        Ok(None)
     }
 
     fn display_link_delegate_allocates_nothing(main: MainThreadMarker) -> Ran {
         if cfg!(debug_assertions) {
-            return Ok(Outcome::Skipped(UNDER_DEBUG_ASSERTIONS));
+            return Ok(Some(UNDER_DEBUG_ASSERTIONS));
         }
-        if no_screen(main) {
-            return Ok(Outcome::Skipped(NO_SCREEN));
+        if sees_no_screen(main) {
+            return Ok(Some(NO_SCREEN));
         }
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         prime_this_thread();
         // The parts of the presenter's batches made by one presentation before the link.
@@ -3734,17 +3746,20 @@ mod apple {
         outcome?;
         must(control.set_paused(true, main), "the link pauses")?;
         let surface = some(made.surface.as_mut(), "the surface")?;
-        check(deposits == 1, "the update counted was taken by link_update")?;
-        check(
+        check!(deposits == 1, "the update counted was taken by link_update")?;
+        check!(
             surface.counters().delegate_off_main == 0,
-            "the delegate ran off the counted thread",
+            "the delegate ran off the counted thread"
         )?;
-        check(counted == 0, "the delegate or link_update allocated")?;
-        Ok(Outcome::Passed)
+        check!(counted == 0, "the delegate or link_update allocated")?;
+        Ok(None)
     }
 }
 
-fn main() {
-    #[cfg(target_os = "macos")]
-    std::process::exit(apple::run());
+#[cfg(target_os = "macos")]
+fn main() -> std::process::ExitCode {
+    apple::run()
 }
+
+#[cfg(not(target_os = "macos"))]
+fn main() {}

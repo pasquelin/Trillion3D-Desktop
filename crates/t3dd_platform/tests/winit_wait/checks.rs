@@ -3,7 +3,6 @@
 
 use core::num::NonZeroUsize;
 use core::time::Duration;
-use std::process::ExitCode;
 use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 
@@ -14,13 +13,12 @@ use t3dd_platform::conformance::{
     CountingWriter, TURN_GAP, TURN_LATE_LIMIT, ask_close_all, ask_leave, test_client,
 };
 use t3dd_platform::settings::ClosePolicy;
+use t3dd_platform::test_support::outcome::Ran;
+use t3dd_platform::test_support::{WINDOW_LOOP_NOT_ASKED, window_loop_tests_asked};
 use t3dd_platform::winit_backend::{WaitProbe, WinitBackend};
 use t3dd_platform::{
     PumpOutlets, PumpProducers, WindowClient, WindowMode, WindowPump, WindowSettings, WindowSpec,
 };
-
-/// The variable that asks these tests to run.
-const RUN: &str = "T3DD_WINDOW_LOOP_TESTS";
 
 /// The turns the writer asks after the first.
 const NEXT_TURNS: u64 = 3;
@@ -145,7 +143,7 @@ fn wait_follows_the_turn_asked(
     check(failures, at_rest == reached, || {
         format!("{} passages begun by a time at rest", at_rest - reached)
     });
-    println!(
+    eprintln!(
         "winit_wait_follows_the_turn_asked: {reached} passages begun by the time reached for {all} turns"
     );
     Some(id)
@@ -180,26 +178,21 @@ fn off_in_operation(
     check(failures, !probe.waits_until.load(Ordering::Relaxed), || {
         "the loop without a window waits Wait".to_owned()
     });
-    println!(
+    eprintln!(
         "window_off_in_operation_costs_one_parked_thread: {passages} passages of the loop in {} s without a window, given by the system",
         REST.as_secs()
     );
 }
 
-/// Runs the two checks when asked: their outcome.
-pub(crate) fn run() -> ExitCode {
-    if std::env::var(RUN).as_deref() != Ok("1") {
-        println!(
-            "winit_wait: skipped (they open a window): set {RUN}=1 on a machine with a screen"
-        );
-        return ExitCode::SUCCESS;
+/// Runs the two checks when asked: ignored when not, with the reason; the failure of each check
+/// that fails.
+pub(crate) fn run() -> Ran {
+    if !window_loop_tests_asked() {
+        return Ok(Some(WINDOW_LOOP_NOT_ASKED));
     }
     let backend = match WinitBackend::new() {
         Ok(backend) => backend,
-        Err(refused) => {
-            println!("winit_wait: the loop of winit is refused: {refused}");
-            return ExitCode::FAILURE;
-        }
+        Err(refused) => return Err(format!("the loop of winit is refused: {refused}")),
     };
     let probe = backend.probe();
     let client = test_client(sized(4), sized(16), sized(2), sized(TITLE_BYTES));
@@ -229,8 +222,7 @@ pub(crate) fn run() -> ExitCode {
         &settings,
         clock,
     ) else {
-        println!("winit_wait: the loop of the windows could not be made");
-        return ExitCode::FAILURE;
+        return Err("the loop of the windows could not be made".to_owned());
     };
     pump.write_turns_with(writer.clone());
     let driver_client = client.clone();
@@ -250,16 +242,11 @@ pub(crate) fn run() -> ExitCode {
         .join()
         .unwrap_or_else(|_| vec!["the driver panicked".to_owned()]);
     if let Err(fault) = ran {
-        println!("winit_wait: the loop left on a fault: {fault}");
-        return ExitCode::FAILURE;
+        return Err(format!("the loop left on a fault: {fault}"));
     }
     if failures.is_empty() {
-        println!("winit_wait: 2 passed");
-        ExitCode::SUCCESS
+        Ok(None)
     } else {
-        for failure in &failures {
-            println!("winit_wait: FAILED: {failure}");
-        }
-        ExitCode::FAILURE
+        Err(failures.join("\n"))
     }
 }

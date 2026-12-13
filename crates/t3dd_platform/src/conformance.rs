@@ -525,7 +525,7 @@ mod tests {
     use core::num::{NonZeroU16, NonZeroUsize};
     use core::time::Duration;
     use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::{Arc, PoisonError};
+    use std::sync::{Arc, Mutex, PoisonError};
 
     use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, until_within};
     use t3dd_base::{MonotonicClock, Nanos};
@@ -898,6 +898,158 @@ mod tests {
         driven.event(&PlatformEvent::Resumed);
         driven.event(&PlatformEvent::Resumed);
         assert_eq!(restored.load(Ordering::Relaxed), 1, "given back once");
+    }
+
+    /// A line that keeps the notices of creation and of a surface taken back or given back it is
+    /// told, and,
+    /// when `holds`, says a surface of its own still holds each window it is asked to release.
+    struct HearsWindows {
+        heard: Arc<Mutex<Vec<WindowNotice>>>,
+        holds: bool,
+    }
+
+    impl HearsWindows {
+        /// A line that holds nothing, and what it hears.
+        fn new() -> (Self, Arc<Mutex<Vec<WindowNotice>>>) {
+            let heard = Arc::new(Mutex::new(Vec::new()));
+            let line = Self {
+                heard: Arc::clone(&heard),
+                holds: false,
+            };
+            (line, heard)
+        }
+    }
+
+    impl SurfaceLine for HearsWindows {
+        fn serve(&mut self, _windows: &mut dyn LineWindows) {}
+        fn notice(&mut self, notice: WindowNotice, _windows: &mut dyn LineWindows) {
+            if matches!(
+                notice,
+                WindowNotice::Created { .. }
+                    | WindowNotice::SurfaceRevoked { .. }
+                    | WindowNotice::SurfaceRestored { .. }
+            ) {
+                self.heard
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(notice);
+            }
+        }
+        fn displays_changed(&mut self, _windows: &mut dyn LineWindows) {}
+        fn release(
+            &mut self,
+            _window: WindowId,
+            _windows: &mut dyn LineWindows,
+            _wait: crate::line::ReleaseWait,
+        ) -> bool {
+            !self.holds
+        }
+        fn ended(&self) -> bool {
+            false
+        }
+    }
+
+    /// What `heard` holds, taken.
+    fn heard_of(heard: &Mutex<Vec<WindowNotice>>) -> Vec<WindowNotice> {
+        core::mem::take(&mut *heard.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// `line` registered with the loop of `driven`, then taken by its next batch.
+    fn registered(driven: &mut Driven, line: HearsWindows) {
+        assert!(
+            driven.client.register_line(Box::new(line)).is_ok(),
+            "the line is registered"
+        );
+        driven.turn();
+    }
+
+    /// A line registered once its window is open — its module read the window still asked just
+    /// before the loop opened it and told the lines it had — is told that window created as the
+    /// loop takes it, then a window created after, once. Fault seen failing, the module `present`
+    /// switched on as the example opens its window under load: a line taken after the notice
+    /// never hears of the window, and its module never makes its output.
+    #[test]
+    fn a_line_registered_late_is_told_the_windows_open() {
+        let mut driven = Driven::new(1);
+        let (line, heard) = HearsWindows::new();
+        registered(&mut driven, line);
+        let Ok(second) = driven.client.request_create(&spec()) else {
+            panic!("a second window is asked");
+        };
+        driven.turn();
+        assert_eq!(
+            heard_of(&heard),
+            vec![
+                WindowNotice::Created { id: driven.ids[0] },
+                WindowNotice::Created { id: second },
+            ]
+        );
+    }
+
+    /// A line registered while a window is « closing » (another line still holds its surface) is
+    /// never told it created: only the windows open. Fault seen failing: every window of the
+    /// table told, the one that closes comprised.
+    #[test]
+    fn a_line_registered_late_is_not_told_a_window_closing() {
+        let mut driven = Driven::new(2);
+        let (mut holder, _) = HearsWindows::new();
+        holder.holds = true;
+        registered(&mut driven, holder);
+        assert!(driven.client.request_destroy(driven.ids[0]).is_ok());
+        driven.turn();
+        let (line, heard) = HearsWindows::new();
+        registered(&mut driven, line);
+        assert_eq!(
+            heard_of(&heard),
+            vec![WindowNotice::Created { id: driven.ids[1] }]
+        );
+    }
+
+    /// A line registered while the system holds the surfaces back is told each window created,
+    /// then its surface taken back: the state of a line there from the start. Fault seen failing:
+    /// `Created` alone, the line believes the surface given.
+    #[test]
+    fn a_line_registered_late_is_told_a_surface_taken_back() {
+        let mut driven = Driven::new(1);
+        driven.event(&PlatformEvent::Suspended);
+        let (line, heard) = HearsWindows::new();
+        registered(&mut driven, line);
+        let id = driven.ids[0];
+        assert_eq!(
+            heard_of(&heard),
+            vec![
+                WindowNotice::Created { id },
+                WindowNotice::SurfaceRevoked { id },
+            ]
+        );
+    }
+
+    /// A window created while the system holds the surfaces back has its surface taken back too,
+    /// told after its creation, and given back at `Resumed` as the others. Fault seen failing: the
+    /// window created told without its surface taken back, and never given back.
+    #[test]
+    fn a_window_created_while_suspended_has_its_surface_taken_back() {
+        let mut driven = Driven::new(0);
+        let (line, heard) = HearsWindows::new();
+        registered(&mut driven, line);
+        driven.event(&PlatformEvent::Suspended);
+        let Ok(id) = driven.client.request_create(&spec()) else {
+            panic!("a window is asked");
+        };
+        driven.turn();
+        assert_eq!(
+            heard_of(&heard),
+            vec![
+                WindowNotice::Created { id },
+                WindowNotice::SurfaceRevoked { id },
+            ]
+        );
+        driven.event(&PlatformEvent::Resumed);
+        assert_eq!(
+            heard_of(&heard),
+            vec![WindowNotice::SurfaceRestored { id }],
+            "given back at Resumed"
+        );
     }
 
     #[test]

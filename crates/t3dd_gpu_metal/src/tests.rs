@@ -11,7 +11,7 @@ use std::time::Instant;
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::NanoDuration;
 use t3dd_collections::{NameId, intern};
-use t3dd_gpu::conformance::auto_adapter;
+use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, auto_adapter};
 use t3dd_gpu::test_images::TestImages;
 use t3dd_gpu::{
     AccessMask, BackgroundSubmit, BlockReason, BufferCopy, BufferDesc, BufferId, BufferRange,
@@ -90,7 +90,7 @@ fn skipped_without_card<T>(chosen: Result<T, GpuError>) -> Option<T> {
     match chosen {
         Ok(chosen) => Some(chosen),
         Err(GpuError::NoUsableAdapter { .. }) => {
-            eprintln!("skipped: no adapter of this machine meets the floor");
+            eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
             None
         }
         Err(error) => panic!("the adapters of Metal are listed and one is chosen: {error:?}"),
