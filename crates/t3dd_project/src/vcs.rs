@@ -710,7 +710,7 @@ mod tests {
     use t3dd_settings::SettingList;
 
     /// The setting's list of the patterns `list`.
-    fn patterns(list: &[&str]) -> SettingList<String> {
+    fn pattern_list(list: &[&str]) -> SettingList<String> {
         SettingList::of(&list.iter().copied().map(String::from).collect::<Vec<_>>())
     }
 
@@ -744,7 +744,7 @@ mod tests {
     #[test]
     fn a_heavy_pattern_is_written_in_the_form_git_reads() {
         let settings = VcsSettings {
-            lfs_patterns: patterns(&[
+            lfs_patterns: pattern_list(&[
                 "*.png",
                 "my sketch.psd",
                 "say \"hi\".wav",
@@ -789,11 +789,11 @@ mod tests {
         // An empty pattern is refused, in either list.
         for settings in [
             VcsSettings {
-                lfs_patterns: patterns(&["*.png", ""]),
+                lfs_patterns: pattern_list(&["*.png", ""]),
                 ..VcsSettings::default()
             },
             VcsSettings {
-                ignore_patterns: patterns(&[""]),
+                ignore_patterns: pattern_list(&[""]),
                 ..VcsSettings::default()
             },
         ] {
@@ -808,7 +808,7 @@ mod tests {
     fn a_heavy_pattern_git_would_not_read_as_a_pattern_is_quoted_or_refused() {
         // The mark of a comment: quoted, git reads it as a pattern.
         let comment = VcsSettings {
-            lfs_patterns: patterns(&["#notes.bin"]),
+            lfs_patterns: pattern_list(&["#notes.bin"]),
             ..VcsSettings::default()
         };
         assert!(check_vcs_settings(&comment).is_ok());
@@ -818,7 +818,7 @@ mod tests {
         // saying why and how to mean the character itself.
         for (pattern, said) in [("!draft.bin", "negative"), ("[attr]heavy", "macro")] {
             let refused = check_vcs_settings(&VcsSettings {
-                lfs_patterns: patterns(&["*.png", pattern]),
+                lfs_patterns: pattern_list(&["*.png", pattern]),
                 ..VcsSettings::default()
             })
             .err();
@@ -836,7 +836,7 @@ mod tests {
         }
         // Escaped, they are patterns of the character itself, written as they are.
         let escaped = VcsSettings {
-            lfs_patterns: patterns(&["\\!draft.bin", "\\[attr]heavy"]),
+            lfs_patterns: pattern_list(&["\\!draft.bin", "\\[attr]heavy"]),
             ..VcsSettings::default()
         };
         assert!(check_vcs_settings(&escaped).is_ok());
@@ -844,7 +844,7 @@ mod tests {
         assert!(lines.contains(&format!("\\!draft.bin {LFS_ATTRIBUTES}")));
         // A path git ignores that git would not read as written is refused too, naming it.
         let refused = check_vcs_settings(&VcsSettings {
-            ignore_patterns: patterns(&["#notes"]),
+            ignore_patterns: pattern_list(&["#notes"]),
             ..VcsSettings::default()
         })
         .err();
@@ -862,11 +862,11 @@ mod tests {
     fn a_pattern_of_more_than_one_line_is_refused_and_nothing_written() {
         assert!(check_vcs_settings(&VcsSettings::default()).is_ok());
         let heavy = VcsSettings {
-            lfs_patterns: patterns(&["*.png", "*.rs merge=binary\n*.toml"]),
+            lfs_patterns: pattern_list(&["*.png", "*.rs merge=binary\n*.toml"]),
             ..VcsSettings::default()
         };
         let ignored = VcsSettings {
-            ignore_patterns: patterns(&["target/\r"]),
+            ignore_patterns: pattern_list(&["target/\r"]),
             ..VcsSettings::default()
         };
         for (settings, named) in [
