@@ -5751,6 +5751,15 @@ pub WRITE_HELD = "persist.write_held";
 2. **Le fichier du joueur d'un hôte de développement partagé par deux projets de même nom** (point 12 (b)). **Recommandation** : l'inscrire comme défaut à fermer et demander à `reglages.md` un amendement qui le range sous la `FolderMark` du projet, avec la reprise du fichier de l'ancien nom par le premier projet de ce nom qui l'ouvre, en le disant.
 3. **L'identité du projet des points de reprise** (point 12 (a)). **Recommandation** : l'amendement de `core.md`, après `core-dossiers-de-la-personne`.
 
+**Amendement 91, « Les trois choix des commandes qu'un réglage tient, réfléchis par leur crate »** (2026-12-13 ; écrit par l'implémenteur de `lot/doublons-35-choix`, parti de `develop` à `d1995d189`, pour la chasse aux doublons (recompte du 2026-12-13, sujet 11, décision du mainteneur : « Réunir ») ; numéro vérifié libre le 2026-12-13 sur `develop`, sur toutes les branches locales et dans tous les arbres de travail ; **à valider par le mainteneur (questionnaire)** ; jumeau de `core.md` amendement 78, qui dit la voie prise et pourquoi ; **aucune promesse retirée** (DEC-264), aucun réglage neuf, aucun code d'erreur neuf, aucune commande neuve, aucun `unsafe`, aucune dépendance externe neuve ; **État de l'art (DEC-313) : sans objet**, aucune méthode ni aucun algorithme neufs). Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | **`PersistSync` et `Stemming`** (`crates/t3dd_command/src/settings.rs`) **et `LatePolicy`** (`crates/t3dd_command/src/play.rs`) dérivent `Reflect`, sous les noms réfléchis des copies que la façade retire (`persist.sync_choice`, `command.stemming_choice`, `command.late_policy_choice`, `core.md` amendement 78), et gagnent chacun `pub const ALL` (« Fixed (structure) », chaque choix dans l'ordre de son rang de réglage). Leur forme de réglage est écrite par `t3dd_settings` (`reglages.md` amendement 57), que `t3dd_command` ne voit pas : `persist.sync`, `command.search.stemming` et `command.play.late_policy` tiennent ces types mêmes. Leur valeur de départ reste leur `Default` (`full`, `plural`, `apply_now`) | §3.4.1, §9.4 |
+| 2 | **Ce qui change de visible** : rien (mêmes réglages, mêmes valeurs, mêmes défauts, mêmes noms de choix et noms réfléchis) | — |
+| 3 | **Coût** : aucun ; la façade passe les valeurs telles quelles | §6 |
+
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
