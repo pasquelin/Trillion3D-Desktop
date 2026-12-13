@@ -43,7 +43,7 @@ pub fn window_loop_tests_asked() -> bool {
 }
 
 /// Whether the system sees no screen, read from the loop of events: a test of a window is then
-/// skipped, with [`NO_SCREEN`].
+/// skipped, with the reason that says it.
 pub fn skipped_without_screen(event_loop: &ActiveEventLoop) -> Option<&'static str> {
     event_loop
         .available_monitors()
