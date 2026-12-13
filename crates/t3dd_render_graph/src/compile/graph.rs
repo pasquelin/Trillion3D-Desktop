@@ -6,7 +6,7 @@ use std::sync::Arc;
 use t3dd_base::NameKey;
 use t3dd_gpu::{PipelineId, SubresourceRange};
 
-use crate::compile::CompileInput;
+use crate::compile::{BOUNDS, CompileInput};
 use crate::declare::{PassFlags, PassKind, PassSet, ResourceOrigin, Use, UseAccess, UseKind};
 use crate::error::RenderGraphError;
 use crate::record::PassRecord;
@@ -16,9 +16,9 @@ use crate::record::PassRecord;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct Interval {
     /// The first level and the level past the last.
-    pub(crate) mips: [u32; 2],
+    pub(crate) mips: [u32; BOUNDS],
     /// The first layer and the layer past the last.
-    pub(crate) layers: [u32; 2],
+    pub(crate) layers: [u32; BOUNDS],
 }
 
 impl Interval {
@@ -123,8 +123,6 @@ pub(crate) struct GraphUse {
     pub(crate) kind: UseKind,
     pub(crate) access: UseAccess,
     pub(crate) interval: Interval,
-    /// The rank of the use in its pass: the low half of its token.
-    pub(crate) rank: u16,
 }
 
 /// A pass of the output.
@@ -253,15 +251,13 @@ impl Graph {
                 };
                 let index = rank(graph.passes.len());
                 let first = graph.uses.len();
-                for (use_rank, used) in pass.uses.iter().enumerate() {
+                for used in &pass.uses {
                     graph.uses.push(GraphUse {
                         pass: index,
                         resource: base.saturating_add(used.resource),
                         kind: used.kind,
                         access: used.kind.access(used.full_write),
                         interval: Interval::of(used.range),
-                        rank: u16::try_from(use_rank)
-                            .map_err(|_| RenderGraphError::TooMany { name: pass.name })?,
                     });
                 }
                 anchors.extend(pass.anchors.iter().map(|anchor| (index, *anchor)));

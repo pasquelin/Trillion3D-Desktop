@@ -3751,6 +3751,11 @@ dependencies = [
 [[package]]
 name = "t3dd_render_graph"
 version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+ "t3dd_base",
+ "t3dd_gpu",
+]
 
 [[package]]
 name = "t3dd_render_levels"

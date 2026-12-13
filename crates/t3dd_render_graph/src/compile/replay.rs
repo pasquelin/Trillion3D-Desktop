@@ -48,6 +48,8 @@ pub enum ReplayFinding {
 /// Fixed (structure): the moments of one pass in the replay: its entry cuts, its uses, its exit
 /// cuts; the moment 0 is the image before.
 const MOMENTS: u64 = 3;
+/// Fixed (structure): the moment of the uses of a pass among its three.
+const USES_MOMENT: u64 = 2;
 
 /// A cut of stages posed between two moments.
 #[derive(Clone, Copy, Debug)]
@@ -137,7 +139,7 @@ pub fn replay(form: &CompiledRenderGraph) -> Vec<ReplayFinding> {
         let entry_at = u64::try_from(position)
             .unwrap_or(u64::MAX)
             .saturating_mul(MOMENTS)
-            .saturating_add(2);
+            .saturating_add(USES_MOMENT);
         let apply = |cuts: &[FormCut],
                      at: u64,
                      posed: &mut Vec<Posed>,

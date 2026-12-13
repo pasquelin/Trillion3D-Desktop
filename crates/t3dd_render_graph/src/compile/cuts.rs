@@ -22,7 +22,7 @@ use t3dd_gpu::{AccessMask, ApiFamily, Layout, StageMask, SubresourceRange};
 use crate::compile::graph::{Graph, Interval, ResourceRole};
 use crate::compile::memory::Placement;
 use crate::compile::order::Order;
-use crate::compile::{CompileInput, CutsMode};
+use crate::compile::{BOUNDS, CompileInput, CutsMode};
 use crate::declare::{ResourceOrigin, UseAccess};
 use crate::error::RenderGraphError;
 
@@ -255,8 +255,8 @@ pub(crate) fn cuts(
     };
     for (position, &pass) in order.iter().enumerate() {
         let here = t3dd_base::noise::saturated_u32(position);
-        let mut stages = [StageMask::NONE; 2];
-        let mut accesses = [AccessMask::NONE; 2];
+        let mut stages = [StageMask::NONE; BOUNDS];
+        let mut accesses = [AccessMask::NONE; BOUNDS];
         let mut entry: Vec<FormCut> = Vec::new();
         let uses = graph.uses_of(pass);
         for used in uses {

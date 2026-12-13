@@ -24,6 +24,8 @@ t3dd_gpu = { path = "../t3dd_gpu" }
 
 [dev-dependencies]
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+# The counter of the allocations of one thread, for the tests that prove an image allocates nothing.
+allocation-counter = { workspace = true }
 
 [lints]
 workspace = true

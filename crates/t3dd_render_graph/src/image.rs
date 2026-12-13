@@ -13,7 +13,6 @@
 //! - **Record**: the rest; the unit enters the plan of the recording.
 
 use crate::compile::CompiledRenderGraph;
-use crate::compile::graph::ResourceRole;
 use crate::declare::{ImportedBuffer, ImportedTexture, ResourceOrigin};
 use crate::record::{ImageFacts, Stamp};
 use crate::version::LOST;
@@ -132,8 +131,9 @@ impl ImagePlan {
         }
     }
 
-    /// Switches the optional pass at `position` on or off for the images that follow.
-    pub(crate) fn switch(&mut self, position: usize, off: bool) {
+    /// Switches the optional pass at `position` on or off for the images that follow
+    /// (`render_graph.pass.enable`, `render_graph.pass.disable`).
+    pub fn switch(&mut self, position: usize, off: bool) {
         if let Some(slot) = self.switched_off.get_mut(position) {
             *slot = off;
         }
@@ -157,7 +157,7 @@ impl ImagePlan {
 
     /// Notes whether a tape of the place `place` is kept: set as a kept tape is taken back to its
     /// place, cleared as one is dropped.
-    pub(crate) fn note_kept(&mut self, place: u32, kept: bool) {
+    pub fn note_kept(&mut self, place: u32, kept: bool) {
         if let Some(slot) = self
             .kept_present
             .get_mut(usize::try_from(place).unwrap_or(usize::MAX))
@@ -166,15 +166,8 @@ impl ImagePlan {
         }
     }
 
-    /// Forgets every kept tape and every past input: the next image records everything (a new
-    /// form, a new arena).
-    pub(crate) fn forget(&mut self) {
-        self.kept_present.fill(false);
-        self.last_inputs.fill(None);
-    }
-
     /// The place of the kept tape of the pass at `position` for the image `facts`.
-    pub(crate) fn kept_place(
+    pub fn kept_place(
         form: &CompiledRenderGraph,
         position: usize,
         facts: &ImageFacts,
@@ -321,16 +314,5 @@ impl ImagePlan {
                 *slot = Some(input);
             }
         }
-    }
-
-    /// Whether the transient `resource` of `form` is a kept output of a pass: a test of the
-    /// roles, for the commands.
-    pub(crate) fn is_kept(form: &CompiledRenderGraph, resource: u32) -> bool {
-        form.resource(resource).is_some_and(|entry| {
-            matches!(
-                entry.role,
-                ResourceRole::Kept | ResourceRole::HistoryCurrent
-            )
-        })
     }
 }

@@ -13,13 +13,17 @@
 //!   record, with its context: the recorder of the card, the indices of its uses, the image
 //!   blocks, the real extent (§3.6, §3.16).
 
+pub mod bind;
 pub mod compile;
 pub mod declare;
 pub mod error;
 pub mod image;
+#[cfg(test)]
+mod image_tests;
 pub mod record;
 pub mod version;
 
+pub use bind::{BoundCase, BoundForm, CardObject, bind};
 pub use compile::replay::{ReplayFinding, replay};
 pub use compile::{
     CompileInput, CompiledRenderGraph, CutsMode, Footprint, FootprintSource, HeapClasses,

@@ -13,13 +13,22 @@ use t3dd_gpu::TextureUsage;
 
 use crate::compile::graph::{Graph, ResourceRole};
 use crate::compile::order::Order;
-use crate::compile::{CompileInput, Footprint, FootprintSource, HeapClasses, ResourceShape};
+use crate::compile::{
+    BOUNDS, CompileInput, Footprint, FootprintSource, HeapClasses, ResourceShape,
+};
 use crate::declare::{DeclaredTextureDesc, Extent, ResourceOrigin, UseKind};
 use crate::error::RenderGraphError;
 
 /// Fixed (structure): the classes of heaps an API may ask, Direct3D 12 at tier 1 asking three
 /// (buffers, targets, other textures).
 pub(crate) const CLASSES: usize = 3;
+
+/// Fixed (structure): the class of the buffers, the one class of an API that asks one.
+const CLASS_BUFFERS: u8 = 0;
+/// Fixed (structure): the class of the targets, under three classes.
+const CLASS_TARGETS: u8 = 1;
+/// Fixed (structure): the class of the other textures, under three classes.
+const CLASS_TEXTURES: u8 = 2;
 
 /// Fixed (math): a thousand, the unit of the fractions in thousandths.
 const PERMILLE: u64 = 1_000;
@@ -122,7 +131,7 @@ pub(crate) fn footprints(
 }
 
 /// The first and the last position in the order of each transient its passes alive touch.
-pub(crate) type Lives = Vec<Option<[u32; 2]>>;
+pub(crate) type Lives = Vec<Option<[u32; BOUNDS]>>;
 
 /// Step 8: the life of each transient, first and last position in `order`.
 pub(crate) fn lives(graph: &Graph, order: &Order) -> Lives {
@@ -192,12 +201,12 @@ pub(crate) struct Placement {
 fn class_of(classes: HeapClasses, shape: Option<&ResourceShape>) -> u8 {
     match (classes, shape) {
         (HeapClasses::One, _)
-        | (HeapClasses::ByKind, None | Some(ResourceShape::Buffer { .. })) => 0,
+        | (HeapClasses::ByKind, None | Some(ResourceShape::Buffer { .. })) => CLASS_BUFFERS,
         (HeapClasses::ByKind, Some(ResourceShape::Texture { usage, .. })) => {
             if usage.contains(TextureUsage::RENDER_TARGET) {
-                1
+                CLASS_TARGETS
             } else {
-                2
+                CLASS_TEXTURES
             }
         }
     }
@@ -213,7 +222,7 @@ const fn align_up(value: u64, align: u64) -> u64 {
 }
 
 /// Whether the two lives share a position.
-const fn meet(one: [u32; 2], other: [u32; 2]) -> bool {
+const fn meet(one: [u32; BOUNDS], other: [u32; BOUNDS]) -> bool {
     one[0] <= other[1] && other[0] <= one[1]
 }
 
@@ -234,7 +243,7 @@ pub(crate) fn place(
         slots: vec![None; graph.resources.len()],
         ..Placement::default()
     };
-    let mut items: Vec<(u32, [u32; 2], Footprint, u8)> = Vec::new();
+    let mut items: Vec<(u32, [u32; BOUNDS], Footprint, u8)> = Vec::new();
     for (index, resource) in graph.resources.iter().enumerate() {
         let rank = t3dd_base::noise::saturated_u32(index);
         let Some(footprint) = sizes.footprint(rank) else {
@@ -266,7 +275,7 @@ pub(crate) fn place(
     items.sort_by_key(|&(rank, life, footprint, _)| {
         (core::cmp::Reverse(footprint.bytes), life[0], rank)
     });
-    let mut placed: Vec<([u32; 2], Placed)> = Vec::with_capacity(items.len());
+    let mut placed: Vec<([u32; BOUNDS], Placed)> = Vec::with_capacity(items.len());
     for &(rank, life, footprint, class) in &items {
         placement.sum = placement.sum.saturating_add(footprint.bytes);
         let offset = if input.alias {
@@ -328,8 +337,8 @@ pub(crate) fn place(
 /// smallest aligned hole that holds it between the transients whose lives meet its own, else the
 /// place above the highest of them.
 fn smallest_hole(
-    placed: &[([u32; 2], Placed)],
-    life: [u32; 2],
+    placed: &[([u32; BOUNDS], Placed)],
+    life: [u32; BOUNDS],
     footprint: Footprint,
     class: u8,
 ) -> u64 {

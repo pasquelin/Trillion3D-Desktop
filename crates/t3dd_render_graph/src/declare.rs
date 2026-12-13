@@ -22,6 +22,10 @@ use crate::version::VersionCell;
 /// (§9, « taille d'un jeton »).
 const USE_BITS: u32 = u16::BITS;
 
+/// Fixed (structure): the fewest layers of a history: the layer of the image before and the
+/// layer of this image.
+const HISTORY_LAYERS_LEAST: u8 = 2;
+
 /// The contribution a set of passes comes from: given by its author, unique in an output.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct ContributionId(pub u32);
@@ -726,7 +730,7 @@ impl PassSetBuilder {
             enter: Use::Undefined,
             leave: Some(Use::Sampled(ReadStage::Any)),
         });
-        if layers < 2 {
+        if layers < HISTORY_LAYERS_LEAST {
             self.refuse(RenderGraphError::HistoryLayers { name });
         }
         DeclaredHistory { previous, current }

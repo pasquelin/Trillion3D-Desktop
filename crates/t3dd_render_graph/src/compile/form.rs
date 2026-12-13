@@ -12,8 +12,8 @@ use crate::compile::cuts::{Cuts, FormCut};
 use crate::compile::graph::{Graph, Interval, ResourceRole};
 use crate::compile::memory::{CLASSES, Lives, Placed, Placement};
 use crate::compile::order::Order;
-use crate::compile::{CompileInput, CutsMode};
-use crate::declare::{PassFlags, PassKind, ResourceOrigin, Use, UseAccess, UseKind};
+use crate::compile::{BOUNDS, CompileInput, CutsMode};
+use crate::declare::{PassFlags, PassKind, ResourceOrigin, Use, UseAccess};
 use crate::record::PassRecord;
 
 /// A pass of a form, at its position in the order of submission.
@@ -57,10 +57,8 @@ impl core::fmt::Debug for FormPass {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FormUse {
     pub(crate) resource: u32,
-    pub(crate) kind: UseKind,
     pub(crate) access: UseAccess,
     pub(crate) interval: Interval,
-    pub(crate) rank: u16,
 }
 
 /// A resource of a form.
@@ -73,7 +71,7 @@ pub(crate) struct FormResource {
     pub(crate) leave: Option<Use>,
     pub(crate) placed: Option<Placed>,
     /// Its first and last position, for a transient touched.
-    pub(crate) life: Option<[u32; 2]>,
+    pub(crate) life: Option<[u32; BOUNDS]>,
 }
 
 /// The compiled form of an output: what every image of it reads, made once.
@@ -160,10 +158,8 @@ impl CompiledRenderGraph {
             form.uses
                 .extend(graph.uses_of(pass).iter().map(|used| FormUse {
                     resource: used.resource,
-                    kind: used.kind,
                     access: used.access,
                     interval: used.interval,
-                    rank: used.rank,
                 }));
             let uses = uses_start..form.uses.len();
             let entry_start = form.cuts.len();
@@ -231,6 +227,18 @@ impl CompiledRenderGraph {
     /// The API it was compiled for.
     pub fn api(&self) -> ApiFamily {
         self.api
+    }
+
+    /// The mode of the cuts it was compiled with.
+    pub fn cuts_mode(&self) -> CutsMode {
+        self.cuts_mode
+    }
+
+    /// Every pipeline its passes declare: what the pipelines prepare at the loading (§3.6, D6).
+    pub fn pipelines(&self) -> impl Iterator<Item = PipelineId> + '_ {
+        self.passes
+            .iter()
+            .flat_map(|pass| pass.pipelines.iter().copied())
     }
 
     /// Its passes, in the order of submission.

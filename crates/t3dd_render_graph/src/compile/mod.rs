@@ -25,6 +25,10 @@ pub(crate) mod replay;
 #[cfg(test)]
 mod tests;
 
+/// Fixed (structure): the two bounds of an interval, its first and the one past its last; the two
+/// sides of a cut, before and after.
+pub(crate) const BOUNDS: usize = 2;
+
 use t3dd_gpu::{ApiFamily, TextureFormat, TextureUsage};
 
 pub use form::CompiledRenderGraph;

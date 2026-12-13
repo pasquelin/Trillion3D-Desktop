@@ -1835,7 +1835,47 @@ mainteneur d'inscrire `graphe-L1` au chemin de la vue 3D.
 
 ## 15. Amendements
 
-Aucun.
+### Amendement 1 — ce que le premier lot a trouvé en codant (brouillon, à valider, DEC-233)
+
+Écrit par l'implémenteur de `graphe-L1` le 2026-12-14. Le texte validé ci-dessus est inchangé ;
+chaque point dit l'écart, sa raison et ce que le code fait en attendant la validation.
+
+1. **Le code d'une passe se donne à la fin de sa déclaration.** Le §4 écrit
+   `PassSetBuilder::pass(name, record: Box<dyn PassRecord>) -> PassDecl` : le code est fait avant
+   les usages, si bien qu'il ne peut pas connaître les jetons que ses usages rendent, et le jeton est
+   la seule voie vers un indice (§3.6). Le code écrit `pass(name) -> PassDecl<'_>`, puis
+   `PassDecl::record(self, Box<dyn PassRecord>)`, qui clôt la déclaration ; une passe sans code est
+   refusée par `finish` (`render_graph.pass_without_record`). Aucun générique public (D14).
+2. **Le code d'une passe est partagé entre les formes.** Il est tenu en `Arc<dyn PassRecord>`
+   (infrastructure du module, jamais une donnée du monde, D1) : une recompilation reçoit une copie des
+   déclarations (§5) et la forme d'avant garde le sien jusqu'à l'échange. L'API publique reçoit
+   toujours une `Box`.
+3. **`PassContext::range` rend `Option<BufferRange>`** : un jeton étranger n'a pas de plage neutre ;
+   il est compté comme pour `bind`, qui garde `&self` (compteur en `Cell`).
+4. **Une passe qui emploie une même plage d'une texture dans deux dispositions** (une cible lue dans
+   sa propre passe) est refusée à la compilation (`render_graph.conflicting_uses`) : aucune disposition
+   ne sert les deux, et le rejeu strict la verrait fausse.
+5. **Ce que la crate ne peut pas encore écrire, faute d'un type ou d'une lecture d'un autre design** :
+   (a) **G6, l'empreinte d'une ressource**, demandée à `gpu.md` : `GpuDevice::footprint(ResourceDesc)
+   -> Result<Footprint, GpuError>`, publique (la lecture existe dans la couche, derrière
+   `ObjectBackend::footprint`, sans voie publique) ; la compilation la prend par le trait
+   `FootprintSource`, que le point de service réalisera par elle ; (b) **`import_set`, `reads_set`,
+   `DeclaredSet`** attendent le type d'ensemble de textures liées par indice (`BindlessSet`), absent
+   de `gpu.md` ; (c) **`accel_read`, `accel_build`, `DeclaredAccel`** attendent une voie de
+   déclaration d'une structure d'accélération (le §4 n'a pas de méthode qui rende un
+   `DeclaredAccel`) ; (d) **`Extent::OutputFixed`** n'est pas écrit : le §4 ne dit pas en quoi il
+   diffère d'`Explicit` ; à préciser ; (e) **les niveaux et les couches d'une texture importée** sont
+   pris à un : `import_texture` ne les porte pas ; une importation à plusieurs niveaux demande
+   qu'elle les porte.
+6. **Les usages d'une texture du graphe se déduisent** (`TextureUsage` : lecture, écriture, cible,
+   copie), au lieu d'être déclarés dans sa description : une déclaration de moins, et la description
+   ne peut pas contredire les passes.
+7. **Les classes de tas** se lisent de l'API : trois sous Direct3D 12 (le palier 1, toujours juste au
+   palier 2), une ailleurs ; la capacité ne dit pas le palier. Une lecture du palier par `gpu.md`
+   rendrait une classe au palier 2.
+8. **Les coupures d'une ressource qui sort** (importation, exportation, historique) se posent à la
+   sortie de sa dernière passe (`exit`), vers l'usage de sortie ; une ressource gardée entre à chaque
+   image depuis son usage de sortie, la disposition de la première image comprise.
 
 ## 16. Validation
 

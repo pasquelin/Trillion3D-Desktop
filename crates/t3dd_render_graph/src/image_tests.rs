@@ -1,0 +1,298 @@
+//! The tests of the plan of an image (`docs/design/render-graph.md` §3.13, §12), each named by
+//! the fault it catches.
+
+use core::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use t3dd_base::test_support::name_key;
+use t3dd_gpu::{ApiFamily, LoadAction, StoreAction, TextureFormat, TextureId};
+
+use crate::compile::{
+    CompileInput, CompiledRenderGraph, CutsMode, Footprint, FootprintSource, OrderMode,
+    ResourceShape, compile,
+};
+use crate::declare::{
+    ContributionId, DeclaredTextureDesc, Extent, ImportedTexture, PassSetBuilder, ReadStage, Use,
+};
+use crate::error::RenderGraphError;
+use crate::image::{ImagePlan, PassDecision, PlanSwitches, SkipReason};
+use crate::record::{ImageFacts, PassContext, PassRecord, RecordFault, Stamp};
+use crate::version::VersionCell;
+
+/// Fixed (test): the images of a window of the test of the allocations.
+const WINDOW: u64 = 100;
+
+/// A pass whose stamp is the word it shares with its test.
+struct Stamped(Arc<AtomicU64>);
+
+impl PassRecord for Stamped {
+    fn stamp(&self, _image: &ImageFacts) -> Stamp {
+        Stamp(self.0.load(Ordering::Relaxed))
+    }
+
+    fn record(
+        &self,
+        _ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        Ok(())
+    }
+}
+
+/// Every resource a kibibyte.
+struct Flat;
+
+impl FootprintSource for Flat {
+    fn footprint(&self, _shape: &ResourceShape) -> Footprint {
+        Footprint {
+            bytes: 1_024,
+            align: 256,
+        }
+    }
+}
+
+/// The view of an editor and its window: a depth and a lighting that serve only the view, the
+/// view kept and exported, and a pass of the interface into the output of the window.
+struct Scene {
+    form: CompiledRenderGraph,
+    camera: Arc<AtomicU64>,
+    interface: Arc<AtomicU64>,
+    output_version: VersionCell,
+}
+
+/// The positions of the passes of `Scene`, in the order of submission.
+fn at(form: &CompiledRenderGraph, name: &str) -> usize {
+    form.pass_names()
+        .position(|pass| pass == name_key(name))
+        .unwrap_or_else(|| panic!("{name} is in the form"))
+}
+
+/// The scene, its glow optional when `glow_optional`.
+fn scene(glow_optional: bool) -> Result<Scene, RenderGraphError> {
+    let camera = Arc::new(AtomicU64::new(1));
+    let interface = Arc::new(AtomicU64::new(1));
+    let output_version = VersionCell::new();
+    let desc = DeclaredTextureDesc {
+        extent: Extent::OutputScaled { permille: 1_000 },
+        format: TextureFormat::Rgba16Float,
+        mips: 1,
+        layers: 1,
+        samples: 1,
+    };
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let depth = builder.texture(name_key("depth"), &desc);
+    let lit = builder.texture(name_key("lit"), &desc);
+    let view = builder.texture(name_key("view"), &desc);
+    let glow = builder.texture(name_key("glow"), &desc);
+    builder.export_texture(view, Use::Sampled(ReadStage::Fragment))?;
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture: TextureId::from_raw(t3dd_base::RawHandle::new(1, core::num::NonZeroU32::MIN)),
+            version: output_version.clone(),
+        },
+        Use::Present,
+        Use::Present,
+    );
+    let mut pass = builder.pass(name_key("depth_pass"));
+    pass.depth(depth, LoadAction::Clear([1.0; 4]), StoreAction::Store, true);
+    pass.record(Box::new(Stamped(Arc::clone(&camera))));
+    let mut pass = builder.pass(name_key("lighting"));
+    pass.sample(depth, ReadStage::Fragment, None);
+    pass.color(lit, LoadAction::DontCare, StoreAction::Store);
+    pass.record(Box::new(Stamped(Arc::clone(&camera))));
+    let mut pass = builder.pass(name_key("glow_make"));
+    pass.sample(lit, ReadStage::Fragment, None);
+    pass.color(glow, LoadAction::DontCare, StoreAction::Store);
+    if glow_optional {
+        pass.optional();
+    }
+    pass.record(Box::new(Stamped(Arc::clone(&camera))));
+    let mut pass = builder.pass(name_key("view_pass"));
+    pass.sample(lit, ReadStage::Fragment, None);
+    pass.sample(glow, ReadStage::Fragment, None);
+    pass.color(view, LoadAction::DontCare, StoreAction::Store);
+    pass.keeps_output();
+    pass.record(Box::new(Stamped(Arc::clone(&camera))));
+    let mut pass = builder.pass(name_key("interface"));
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Stamped(Arc::clone(&interface))));
+    let form = compile(
+        &[builder.finish()?],
+        &CompileInput {
+            api: ApiFamily::Metal,
+            order: OrderMode::Declared,
+            cuts: CutsMode::Precise,
+            alias: true,
+            capacity: [8, 8],
+            images_in_flight: 2,
+            budget_bytes: u64::MAX,
+            warn_permille: 250,
+            limit_passes: 64,
+            limit_resources: 64,
+        },
+        &Flat,
+    )?;
+    Ok(Scene {
+        form,
+        camera,
+        interface,
+        output_version,
+    })
+}
+
+/// The switches of the tests: the skips and the kept tapes on.
+const SWITCHES: PlanSwitches = PlanSwitches {
+    skip_unchanged: true,
+    kept: true,
+};
+
+/// The facts of the image `image`.
+fn facts(image: u64) -> ImageFacts {
+    ImageFacts {
+        image,
+        extent: [8, 8],
+        region: 0,
+        case: u32::try_from(image % 2).unwrap_or(0),
+        layer: 0,
+    }
+}
+
+/// Plans `image`, then keeps the tape of every pass recorded, as the taking back of the list does.
+fn run(plan: &mut ImagePlan, form: &CompiledRenderGraph, image: u64) {
+    let facts = facts(image);
+    plan.plan(form, &facts, SWITCHES);
+    for position in 0..form.passes.len() {
+        if plan.decision(position) == Some(PassDecision::Record)
+            && let Some(place) = ImagePlan::kept_place(form, position, &facts)
+        {
+            plan.note_kept(place, true);
+        }
+    }
+}
+
+/// An image where nothing changed records nothing: the view and what serves only it are skipped,
+/// the interface takes its kept tape back; and the plan allocates nothing over a window of
+/// images. Fault seen failing: the versions of the import mixed with the number of the image,
+/// every pass recorded again.
+#[test]
+fn still_image_records_nothing_and_allocates_nothing() -> Result<(), RenderGraphError> {
+    let scene = scene(false)?;
+    let mut plan = ImagePlan::new(&scene.form);
+    run(&mut plan, &scene.form, 1);
+    assert_eq!(
+        plan.counts().recorded,
+        5,
+        "the first image records everything"
+    );
+    run(&mut plan, &scene.form, 2);
+    run(&mut plan, &scene.form, 3);
+    assert_eq!(plan.counts().recorded, 0, "a still image records nothing");
+    assert!(plan.units().is_empty());
+    let counted = allocation_counter::measure(|| {
+        for image in 4..4 + WINDOW {
+            plan.plan(&scene.form, &facts(image), SWITCHES);
+        }
+    });
+    assert_eq!(
+        counted.count_total, 0,
+        "the plan of an image allocates nothing"
+    );
+    Ok(())
+}
+
+/// A kept view, unchanged, submits none of its passes: neither the view nor the depth, the
+/// lighting and the glow that serve only it. Fault seen failing: the backward pass left out, the
+/// depth and the lighting recorded at every image.
+#[test]
+fn unchanged_view_submits_none_of_its_passes() -> Result<(), RenderGraphError> {
+    let scene = scene(false)?;
+    let mut plan = ImagePlan::new(&scene.form);
+    for image in 1..=3 {
+        scene.interface.store(image, Ordering::Relaxed);
+        run(&mut plan, &scene.form, image);
+    }
+    for name in ["depth_pass", "lighting", "glow_make", "view_pass"] {
+        assert!(
+            matches!(
+                plan.decision(at(&scene.form, name)),
+                Some(PassDecision::Skip(_))
+            ),
+            "{name} is not submitted"
+        );
+    }
+    assert_eq!(
+        plan.decision(at(&scene.form, "interface")),
+        Some(PassDecision::Record),
+        "the interface that changed records"
+    );
+    Ok(())
+}
+
+/// A moved camera records the view again; the next still image skips it again. Fault seen
+/// failing: a kept output skipped on its stamp alone, its new camera never drawn.
+#[test]
+fn kept_output_skips_its_passes() -> Result<(), RenderGraphError> {
+    let scene = scene(false)?;
+    let mut plan = ImagePlan::new(&scene.form);
+    run(&mut plan, &scene.form, 1);
+    run(&mut plan, &scene.form, 2);
+    assert_eq!(
+        plan.decision(at(&scene.form, "view_pass")),
+        Some(PassDecision::Skip(SkipReason::Unchanged))
+    );
+    scene.camera.store(2, Ordering::Relaxed);
+    run(&mut plan, &scene.form, 3);
+    for name in ["depth_pass", "lighting", "view_pass"] {
+        assert_eq!(
+            plan.decision(at(&scene.form, name)),
+            Some(PassDecision::Record),
+            "{name} records the moved camera"
+        );
+    }
+    run(&mut plan, &scene.form, 4);
+    assert_eq!(
+        plan.decision(at(&scene.form, "view_pass")),
+        Some(PassDecision::Skip(SkipReason::Unchanged))
+    );
+    Ok(())
+}
+
+/// An optional pass switched off skips its group: the glow, and nothing else. Fault seen failing:
+/// the switch read for the pass alone, its readers recording a texture never written.
+#[test]
+fn optional_pass_switched_off_skips_its_group() -> Result<(), RenderGraphError> {
+    let scene = scene(true)?;
+    let mut plan = ImagePlan::new(&scene.form);
+    let glow = at(&scene.form, "glow_make");
+    plan.switch(glow, true);
+    run(&mut plan, &scene.form, 1);
+    assert_eq!(
+        plan.decision(glow),
+        Some(PassDecision::Skip(SkipReason::Optional))
+    );
+    assert_eq!(
+        plan.decision(at(&scene.form, "view_pass")),
+        Some(PassDecision::Skip(SkipReason::Optional)),
+        "the view, which reads the glow, is in its group"
+    );
+    assert_eq!(
+        plan.decision(at(&scene.form, "interface")),
+        Some(PassDecision::Record)
+    );
+    Ok(())
+}
+
+/// An import whose producer is gone is counted, and no pass is skipped for it. Fault seen
+/// failing: the lost version taken for a change only, the loss never said.
+#[test]
+fn a_lost_import_from_another_process_is_counted_and_skips_nothing() -> Result<(), RenderGraphError>
+{
+    let scene = scene(false)?;
+    let mut plan = ImagePlan::new(&scene.form);
+    scene.output_version.mark_lost();
+    run(&mut plan, &scene.form, 1);
+    assert_eq!(plan.counts().imports_lost, 1);
+    assert_eq!(plan.counts().skipped, 0);
+    Ok(())
+}
