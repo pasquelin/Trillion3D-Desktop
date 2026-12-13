@@ -356,32 +356,23 @@ fn generated_id_same_any_machine() -> Outcome {
 /// The identity of the rule `town.house`: FNV-1a on 64 bits of its name, folded on 32.
 const RULE_TOWN_HOUSE: u32 = 3_137_612_903;
 
-/// FNV-1a on 64 bits, written here as published, folded on 32: the reference the identity
-/// of a rule is checked against.
-fn published_fnv_folded(name: &str) -> u32 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in name.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    let high = u32::try_from(hash >> 32).unwrap_or(0);
-    let low = u32::try_from(hash & u64::from(u32::MAX)).unwrap_or(0);
-    high ^ low
-}
+/// The identities of rules by their names, FNV-1a on 64 bits folded on 32 by exclusive or of
+/// its two halves: the empty name and `a` folded from the values the authors of the algorithm
+/// publish, the others as the identity of a rule gave them before it called the one FNV-1a of
+/// the engine.
+const RULE_IDENTITIES: [(&str, u32); 5] = [
+    ("", 0xcbf2_9ce4 ^ 0x8422_2325),
+    ("a", 0xaf63_dc4c ^ 0x8601_ec8c),
+    ("town.house", RULE_TOWN_HOUSE),
+    ("town.tree", 1_184_826_446),
+    ("forest.oak_old", 2_104_318_764),
+];
 
 #[test]
 fn rule_identity_is_the_published_fnv() {
-    // The test vectors of the algorithm, and names of rules: the same values as before the
-    // identity of a rule called the one FNV-1a of the engine.
-    assert_eq!(published_fnv_folded("a"), (0xaf63_dc4c_u32) ^ 0x8601_ec8c);
-    for name in ["", "a", "town.house", "town.tree", "forest.oak_old"] {
-        assert_eq!(
-            RuleId::of_name(name).0,
-            published_fnv_folded(name),
-            "{name}"
-        );
+    for (name, identity) in RULE_IDENTITIES {
+        assert_eq!(RuleId::of_name(name).0, identity, "{name}");
     }
-    assert_eq!(RuleId::of_name("town.house").0, RULE_TOWN_HOUSE);
 }
 
 /// The identities of the objects 0, 1 and 1000 of the rule `town.house` in the cell
