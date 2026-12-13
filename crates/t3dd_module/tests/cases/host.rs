@@ -363,6 +363,28 @@ fn requirements_unknown_or_looping_refused() {
     assert!(text.contains("missing") && text.contains("alone"), "{text}");
 }
 
+/// A module given twice in the modules present is refused at the declaration, by its own
+/// message: never as a name its declarations would give twice.
+#[test]
+fn a_module_given_twice_is_refused() {
+    let refused = ModuleHost::declare(
+        &[&P_BASE, &P_AUDIO, &P_BASE],
+        DIRECTORY,
+        values(),
+        MonotonicClock::start(),
+    );
+    let Err(error) = refused else {
+        panic!("a module given twice was declared");
+    };
+    assert_eq!(error.code, codes::DECLARED_TWICE);
+    assert!(
+        error
+            .to_string()
+            .contains("the module base is given twice in the modules present"),
+        "{error}"
+    );
+}
+
 /// A module present whose name is empty is refused at the declaration: the empty name means
 /// no module, and the host is not born.
 #[test]

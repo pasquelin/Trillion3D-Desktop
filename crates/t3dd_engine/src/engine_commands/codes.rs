@@ -150,7 +150,8 @@ impl CodeTable {
     ///
     /// A code of the program the foundation already holds, or a code of a module the foundation or
     /// the program already holds (`module.declared_twice`), the code and both owners named: two
-    /// modules that declare one code are refused before, by the merge of their declarations.
+    /// modules that declare one code, or one module that declares it twice, are refused before,
+    /// by the merge of their declarations.
     pub(crate) fn build<'a>(
         foundation: &[(CodeOwner, &'static CodeList)],
         program: (HostKind, &[&'static CodeList]),
