@@ -6,7 +6,7 @@
 //! publication, at its next step.
 
 use t3dd_reflect::Reflect;
-use t3dd_settings::{CpuLevel, FactView, SettingValue, Settings};
+use t3dd_settings::{CpuLevel, FactView, SettingValue, Settings, fact_names};
 
 use crate::cadence::CadenceLock;
 use crate::interp::InterpolationMode;
@@ -159,14 +159,12 @@ pub const PUBLISH_SETS: &[&t3dd_settings::SettingSetDecl] = &[
 /// `task.max_participants`, read from its declaration.
 pub const PUBLISH_THREADS_MOST: u32 = *t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.end();
 
-/// The fact of the threads past which the copies of the processor stop gaining.
-pub const COPY_SATURATION_FACT: &str = "memory.copy_saturation_threads";
+/// The fact of the threads past which the copies of the processor stop gaining: the name the
+/// facts declare, never a copy of it.
+pub const COPY_SATURATION_FACT: &str = fact_names::MEMORY_COPY_SATURATION_THREADS;
 
 /// The frame workers the scheduler resolved.
 const FRAME_WORKERS: &str = "task.frame_workers";
-
-/// The levels of cores, from the fastest.
-const LEVELS: &str = "cpu.levels";
 
 /// The rule of `frame.publish.threads` on what `view` reads.
 fn publish_threads_rule(view: &FactView<'_>) -> SettingValue {
@@ -180,7 +178,7 @@ fn publish_threads_rule(view: &FactView<'_>) -> SettingValue {
     // The fastest level in use: one whose cores the process may not use bounds nothing (an
     // affinity, a quota or a mode of energy that leaves only the slower cores).
     let fastest = view
-        .levels(LEVELS)
+        .levels(fact_names::CPU_LEVELS)
         .iter()
         .map(CpuLevel::units_in_use)
         .find(|&units| units > 0);

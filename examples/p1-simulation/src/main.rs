@@ -12,7 +12,7 @@ mod world_demo;
 use std::process::ExitCode;
 
 use t3dd_base::{HostKind, HostProfile};
-use t3dd_engine::{EngineBuilder, error_text};
+use t3dd_engine::EngineBuilder;
 
 /// The launch profile of a build for development.
 #[cfg(feature = "t3dd-development")]
@@ -29,18 +29,5 @@ fn main() -> ExitCode {
         engine_modules::MARK,
     );
     // What the demonstrations of the example add before the start.
-    let builder = output_stage::enter(scene_demo::enter(world_demo::enter(builder)));
-    let mut engine = match builder.start() {
-        Ok(engine) => engine,
-        Err(refused) => {
-            eprintln!("{}", error_text(&refused));
-            return ExitCode::FAILURE;
-        }
-    };
-    if let Err(failed) = engine.run() {
-        eprintln!("{}", error_text(&failed));
-        let _report = engine.stop();
-        return ExitCode::FAILURE;
-    }
-    engine.stop().exit_code()
+    output_stage::enter(scene_demo::enter(world_demo::enter(builder))).run_to_exit()
 }

@@ -88,6 +88,9 @@ pub const GAME_POINT: u64 = 2;
 pub const CONSTANTS_POINT: u64 = 3;
 /// Fixed (format): the number of the point of the report, in the payload of the event.
 pub const REPORT_POINT: u64 = 4;
+/// Fixed (format): the number of points, in the payload of the event: the last one is the
+/// report.
+pub const POINTS: u64 = REPORT_POINT;
 
 /// Fixed (format): a point that failed, in the payload of the event, as the manual writes it.
 const FAILED: u64 = 0;

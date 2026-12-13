@@ -23,7 +23,7 @@ use crate::commands::forms::{
     ProvenanceResult, SelectorList, SelectorRow, SettingRow, SettingState, UserList, UserRow,
     WinningSource,
 };
-use crate::commands::search::SettingsSearch;
+use crate::commands::search::{NameOrder, SettingsSearch};
 use crate::commands::service::SettingsService;
 use crate::decl::{GroupName, Selects, Source, TakesEffect, Writer};
 use crate::index::{Lookup, SettingKey};
@@ -541,15 +541,23 @@ fn unknown_context(address: Address) -> Refusal {
     }
 }
 
-/// `setting.list`: a page of the settings, in the order of their names, with their effective
-/// value and the source that gives it.
-pub(crate) fn list(
-    service: &SettingsService,
-    by_name: &[SettingKey],
+/// `setting.list`: a page of the settings of `registry`, in the order of their names (`order`,
+/// made once), with their effective value and the source that gives it; `page_size` rows when the
+/// call gives no `limit`. What the host answers (the registry of its service, its search's order,
+/// `setting.list_page_size`) and what a tool answers on a registry it froze
+/// (`docs/design/reglages.md`, amendment 52, point 2).
+pub fn settings_page(
+    registry: &SettingsRegistry,
+    order: &NameOrder,
     args: &ListArgs,
+    page_size: u32,
 ) -> Result<ListResult, CommandError> {
-    let registry = service.registry();
     let index = registry.decl_index();
+    debug_assert_eq!(
+        order.declared(),
+        index.len(),
+        "the order of the names of another registry"
+    );
     // The source whose values alone are listed: named, and, for the file for all the projects,
     // a source this host has (`docs/design/reglages.md`, amendment 26, point 8).
     let winning = args.winning_source.map(WinningSource::source);
@@ -560,7 +568,7 @@ pub(crate) fn list(
     // and stops past the prefix.
     let keys = page_keys(
         registry,
-        by_name,
+        order,
         args.prefix.as_deref(),
         args.cursor.as_deref(),
     )
@@ -576,7 +584,7 @@ pub(crate) fn list(
             && (!args.pending_only || registry.pending.iter().any(|held| held.key == *key))
     });
     let limit = match args.limit {
-        0 => service.file_settings().list_page_size,
+        0 => page_size,
         limit => limit,
     };
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
@@ -616,14 +624,15 @@ pub(crate) fn list(
     Ok(ListResult { rows, next })
 }
 
-/// The keys of `by_name` (every key, in the order of the names) after `cursor` and under
+/// The keys of `order` (every key, in the order of the names) after `cursor` and under
 /// `prefix`: the start found by halves, the walk stopped past the prefix.
 fn page_keys<'k>(
     registry: &'k SettingsRegistry,
-    by_name: &'k [SettingKey],
+    order: &'k NameOrder,
     prefix: Option<&'k str>,
     cursor: Option<&'k str>,
 ) -> impl Iterator<Item = SettingKey> + 'k {
+    let by_name = order.keys();
     let after_cursor = cursor.map_or(0, |cursor| {
         by_name.partition_point(|key| registry.name(*key) <= cursor)
     });
@@ -733,12 +742,12 @@ pub(crate) fn describe(
 /// without an address, the common value then one per world, output or profile.
 pub(crate) fn get(
     service: &SettingsService,
-    by_name: &[SettingKey],
+    order: &NameOrder,
     args: &GetArgs,
 ) -> Result<GetResult, CommandError> {
     get_in(
         service.registry(),
-        by_name,
+        order,
         args,
         service.file_settings().list_page_size,
     )
@@ -746,11 +755,11 @@ pub(crate) fn get(
 
 /// The states of the settings `args` names, in `registry` (the registry of the service, or one
 /// frozen for a preview on another device), whose keys in the order of their names are
-/// `by_name`: each name given, then the settings under the prefix, a page at a time
+/// `order`: each name given, then the settings under the prefix, a page at a time
 /// (`limit`, `page_size` when 0, after `cursor`), a name given not repeated.
 pub(crate) fn get_in(
     registry: &SettingsRegistry,
-    by_name: &[SettingKey],
+    order: &NameOrder,
     args: &GetArgs,
     page_size: u32,
 ) -> Result<GetResult, CommandError> {
@@ -784,7 +793,7 @@ pub(crate) fn get_in(
             limit => limit,
         };
         let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-        let keys = page_keys(registry, by_name, Some(prefix), args.cursor.as_deref())
+        let keys = page_keys(registry, order, Some(prefix), args.cursor.as_deref())
             .filter(|key| !given.contains(key));
         let mut last = None;
         for (taken, key) in keys.enumerate() {
@@ -858,12 +867,13 @@ fn candidate_row(
     }
 }
 
-/// `setting.source.list`: the full provenance of a setting.
-pub(crate) fn source_list(
-    service: &SettingsService,
+/// `setting.source.list`: the full provenance of a setting of `registry`, every candidate of each
+/// row. What the host answers on the registry of its service, and a tool on a registry it froze
+/// (`docs/design/reglages.md`, amendment 52, point 3).
+pub fn setting_provenance(
+    registry: &SettingsRegistry,
     args: &NameArgs,
 ) -> Result<ProvenanceResult, CommandError> {
-    let registry = service.registry();
     let (key, address) = target_of(registry, &args.name)?;
     let provenance = registry
         .provenance(key, address)

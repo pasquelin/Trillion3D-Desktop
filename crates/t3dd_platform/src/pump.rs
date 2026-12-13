@@ -19,13 +19,13 @@ use std::sync::Arc;
 
 use t3dd_base::{EngineError, HasErrorCode, MonotonicClock, Nanos, PERMILLE};
 use t3dd_input::{InputKind, ProducerRing};
+use t3dd_math::PAIR_PARTS;
 use t3dd_module::{EngineEnd, FactOutbox, ModuleOpener, OfferLease, TopicEmitter};
 use t3dd_settings::FactValue;
 use t3dd_tasks::{AttachedThread, DedicatedClass, TaskError};
 
 use crate::backend::{
-    NativeWindowId, NativeWindows, PAIR, PlatformEvent, PumpHost, WheelUnit, WindowBackend,
-    WindowError,
+    NativeWindowId, NativeWindows, PlatformEvent, PumpHost, WheelUnit, WindowBackend, WindowError,
 };
 use crate::client::{
     LINES_AT_ONCE, PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowSpec,
@@ -943,7 +943,7 @@ impl PumpCore {
 
     /// The size a window is created with when none is given: `window.initial_size_permille` of
     /// the first display; the system's choice when no display is read.
-    fn initial_size(&self) -> Option<[u32; PAIR]> {
+    fn initial_size(&self) -> Option<[u32; PAIR_PARTS]> {
         let display = self.displays.kept().first()?;
         let permille = u64::from(self.shared.size_permille.load(Ordering::Relaxed));
         let share =
@@ -1281,7 +1281,7 @@ impl LineWindows for LineView<'_, '_> {
         self.out.as_mut()?.keep_alive(native)
     }
 
-    fn size_of(&self, window: WindowId) -> Option<([u32; PAIR], f64)> {
+    fn size_of(&self, window: WindowId) -> Option<([u32; PAIR_PARTS], f64)> {
         let (slot, _) = self.table.native_of(window)?;
         self.table
             .described(slot)

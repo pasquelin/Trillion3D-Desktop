@@ -15,8 +15,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use t3dd_base::define_handle;
 use t3dd_collections::BoundedQueue;
+use t3dd_math::PAIR_PARTS;
 
-use crate::backend::{LoopWaker, PAIR, WindowError};
+use crate::backend::{LoopWaker, WindowError};
 use crate::codes;
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::{DisplayBoard, DisplayKey, DisplayListView};
@@ -93,7 +94,7 @@ pub struct WindowSpec {
     pub title: Box<str>,
     /// The size of its inner area, in pixels; the system's choice when absent, a part of the
     /// display (`window.initial_size_permille`).
-    pub size_px: Option<[u32; PAIR]>,
+    pub size_px: Option<[u32; PAIR_PARTS]>,
     /// How it takes the screen.
     pub mode: WindowMode,
     /// Whether the system draws its frame.
@@ -109,9 +110,9 @@ pub enum WindowChange {
     /// Its title, at most `window.title_max_bytes` bytes.
     Title(Box<str>),
     /// The size of its inner area, in pixels.
-    Size([u32; PAIR]),
+    Size([u32; PAIR_PARTS]),
     /// The position of its outer frame, in pixels.
-    Position([i32; PAIR]),
+    Position([i32; PAIR_PARTS]),
     /// How it takes the screen.
     Mode(WindowMode),
     /// The cursor over it.
@@ -712,9 +713,9 @@ pub struct WindowView {
     /// Its title.
     pub title: String,
     /// The size of its inner area, in pixels.
-    pub size_px: [u32; PAIR],
+    pub size_px: [u32; PAIR_PARTS],
     /// The position of its outer frame, in pixels.
-    pub position_px: [i32; PAIR],
+    pub position_px: [i32; PAIR_PARTS],
     /// Its scale.
     pub scale: f64,
     /// Whether it has the focus.

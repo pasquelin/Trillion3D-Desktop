@@ -4,7 +4,7 @@
 //! production.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use t3dd_settings::test_support::PROJECT_FILE_PATH;
+use t3dd_settings::PROJECT_FILE;
 
 use serde_json::{Value, json};
 use t3dd_base::test_support::name_key;
@@ -1468,7 +1468,7 @@ fn shipped_file_is_checked_on_the_names_of_this_registry() {
         "values": {"frame.output.rate_hz": 60, "probe.count": 12},
         "profiles": {"probe_extra": {"probe_extra": {"frame.output.rate_hz": 30, "extends": "base"}}}
     });
-    let kept = known_names_only(document, registry.decl_index(), PROJECT_FILE_PATH);
+    let kept = known_names_only(document, registry.decl_index(), PROJECT_FILE);
     assert_eq!(
         kept,
         json!({
@@ -1486,5 +1486,5 @@ fn shipped_file_is_checked_on_the_names_of_this_registry() {
 fn shipped_file_with_a_typo_fails() {
     let registry = registry_knowing(ABSENT_FRAME, HostProfile::Development, true);
     let document = json!({"format": FORMAT, "values": {"setting.strict_file": true}});
-    let _ = known_names_only(document, registry.decl_index(), PROJECT_FILE_PATH);
+    let _ = known_names_only(document, registry.decl_index(), PROJECT_FILE);
 }

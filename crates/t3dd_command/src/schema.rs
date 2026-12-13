@@ -28,6 +28,10 @@ pub const WIDE_UNSIGNED_PATTERN: &str = "^[0-9]{1,20}$";
 /// (docs/design/commandes.md §3.9.4): its writer here, its readers on the surfaces.
 pub const UNTRUSTED_MARK: &str = "x-t3dd-untrusted";
 
+/// The mark of the kind of a value a schema writes as a string (a text, a name, a key…), its
+/// label that of `t3dd_reflect::ValueKind::label`: its writer here, its readers in the tools.
+pub const VALUE_KIND_MARK: &str = "x-t3dd-kind";
+
 /// Fixed (format): the depth of the types of the arguments and results of a command, the
 /// deepest the schema and the search for a path go: a recursive type stops there, its deeper
 /// values described by the schema as any JSON value, and a game action whose arguments go
@@ -507,7 +511,7 @@ impl Writer {
             }
             other => {
                 map.insert("type".to_owned(), Value::from("string"));
-                map.insert("x-t3dd-kind".to_owned(), Value::from(other.label()));
+                map.insert(VALUE_KIND_MARK.to_owned(), Value::from(other.label()));
                 if let Some(pattern) = field.and_then(|field| field.pattern) {
                     map.insert("pattern".to_owned(), Value::from(pattern.text()));
                 }
@@ -719,7 +723,7 @@ mod tests {
             "{schema}"
         );
         assert_eq!(
-            properties["key"]["anyOf"][0]["x-t3dd-kind"],
+            properties["key"]["anyOf"][0][VALUE_KIND_MARK],
             ValueKind::TextKey.label(),
             "{schema}"
         );

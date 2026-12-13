@@ -16,6 +16,7 @@ use t3dd_base::{NS_PER_MS, Nanos};
 use t3dd_collections::{
     AtomicBitSet, BitSet, BoundedQueue, NameId, SpscConsumer, SpscRing, WordOnes,
 };
+use t3dd_math::PAIR_PARTS;
 use t3dd_module::{ServiceRequester, TopicEmitter};
 
 use crate::board::injected_axis_word;
@@ -27,9 +28,7 @@ use crate::devices::{
 };
 use crate::inject::{InjectionPort, InputError};
 use crate::producer::{ENGINE_PRODUCERS, PLATFORM_PRODUCERS_MOST, ProducerKind};
-use crate::record::{
-    InputKind, InputRecord, NO_WINDOW, PAIR, RecordFlags, TouchPhase, text_pieces,
-};
+use crate::record::{InputKind, InputRecord, NO_WINDOW, RecordFlags, TouchPhase, text_pieces};
 use crate::settings::Background;
 
 /// A count of slots as the counters keep it.
@@ -555,7 +554,7 @@ impl FingerEnds {
                             NO_WINDOW,
                             code,
                             TouchPhase::Cancel,
-                            [0.0; PAIR],
+                            [0.0; PAIR_PARTS],
                             None,
                         );
                         record.at_ns = now.0;
@@ -709,7 +708,7 @@ impl ProducerRing {
         device: AttachedDevice,
         window: u32,
         kind: InputKind,
-        delta: [f64; PAIR],
+        delta: [f64; PAIR_PARTS],
         time: EventTime,
     ) -> Written {
         if let Some(refused) = self.refuse(device) {
@@ -742,7 +741,7 @@ impl ProducerRing {
         window: u32,
         finger: u64,
         phase: TouchPhase,
-        position: [f64; PAIR],
+        position: [f64; PAIR_PARTS],
         pressure: Option<f32>,
         time: EventTime,
     ) -> Written {
@@ -993,7 +992,7 @@ impl ProducerRing {
                 window,
                 code,
                 TouchPhase::Cancel,
-                [0.0; PAIR],
+                [0.0; PAIR_PARTS],
                 None,
             );
             cancelled.note(self.end_finger(place, record, at, flags));

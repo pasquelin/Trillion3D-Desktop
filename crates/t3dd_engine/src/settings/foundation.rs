@@ -7,6 +7,7 @@ use t3dd_base::{HostProfile, KIB, MIB, NS_PER_US, NameKey, SessionSeed, US_PER_S
 use t3dd_collections::rules::{INTERN_SHARDS_MAX, INTERN_SHARDS_MIN, intern_shards_rule};
 use t3dd_collections::settings::{NAME_MAX_BYTES_HIGHEST, NAME_MAX_BYTES_LOWEST};
 use t3dd_collections::{DEFAULT_NAME_MAX_BYTES, NameSettingsValues};
+use t3dd_frame::settings::SIM_RATE_SETTING;
 use t3dd_journal::rules::{
     DEFAULT_RINGS_DERIVED_CAP_BYTES, DEFAULT_RINGS_DERIVED_FLOOR_BYTES,
     DEFAULT_RINGS_MEMORY_FRACTION, RINGS_MEMORY_FRACTION_HIGHEST, RINGS_MEMORY_FRACTION_LOWEST,
@@ -107,8 +108,6 @@ pub const STOP_LAST_DRAIN_MS_LOWEST: u32 = 0;
 /// Setting bound (engine.stop.last_drain_ms): ten seconds, past what a forced exit may wait.
 pub const STOP_LAST_DRAIN_MS_HIGHEST: u32 = 10_000;
 
-/// The setting of the rate of the steps the budget of the lot follows.
-const RATE_SETTING: &str = "frame.sim.rate_hz";
 /// The setting of the budget of a lot, which the delay of a drain tried again follows.
 const LOT_BUDGET_SETTING: &str = "engine.service_only.lot_budget_us";
 
@@ -200,7 +199,7 @@ fn intern_shards(view: &FactView<'_>) -> SettingValue {
 /// `engine.service_only.lot_budget_us`: the period of one step of `frame.sim.rate_hz`, in
 /// microseconds, rounded down; the step of a new game while no set declares the rate.
 fn lot_budget_us(view: &FactView<'_>) -> SettingValue {
-    let budget = match view.setting(RATE_SETTING) {
+    let budget = match view.setting(SIM_RATE_SETTING) {
         Some(SettingValue::Rate(rate)) => u64::try_from(rate.instant_ns(1) / u128::from(NS_PER_US))
             .unwrap_or(LOT_BUDGET_US_HIGHEST),
         _ => LOT_BUDGET_US_UNTIL_RATE,

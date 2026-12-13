@@ -17,6 +17,7 @@ use crate::commands::edit::project_path_refusal;
 use crate::commands::forms::PATH_CHARS;
 use crate::decl::{CombinationError, SettingDecl, SettingSetDecl, SettingSetValue, Source};
 use crate::fact::FactView;
+use crate::fact_names::USER_CONFIG_DIR;
 use crate::file::{FileLimits, PLAYER_FILE_NAME};
 use crate::registry::{SettingsBuilder, SettingsError};
 use crate::value::SettingValue;
@@ -55,10 +56,6 @@ pub fn all_projects_file_of(profile: HostProfile, text: &str) -> Option<StorageP
     }
     all_projects_path(text)
 }
-
-/// The fact the places of the files of the user follow: the folder of configuration the system
-/// gives, absent when it gives none.
-const USER_CONFIG_DIR: &str = "os.user_config_dir";
 
 /// Declares the sets of this module in `builder`: the settings of the files and of the user
 /// profiles. The facade calls it next to the sets of the modules.

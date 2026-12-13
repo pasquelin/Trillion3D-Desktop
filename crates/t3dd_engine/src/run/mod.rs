@@ -229,6 +229,27 @@ impl EngineBuilder {
         };
         Ok(Engine { side })
     }
+
+    /// The whole life of a program that runs the engine: starts it, runs its conductor until a
+    /// stop is asked, then stops it in order; the code the process ends with. A refusal of the
+    /// start, or a run that failed, is said on the standard error (`error_text`) and ends the
+    /// process on a failure, the engine stopped first when it had started. Written once for every
+    /// program of the engine.
+    pub fn run_to_exit(self) -> ExitCode {
+        let mut engine = match self.start() {
+            Ok(engine) => engine,
+            Err(refused) => {
+                eprintln!("{}", crate::error_text(&refused));
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Err(failed) = engine.run() {
+            eprintln!("{}", crate::error_text(&failed));
+            let _report = engine.stop();
+            return ExitCode::FAILURE;
+        }
+        engine.stop().exit_code()
+    }
 }
 
 /// Why a run of the conductor ended.
