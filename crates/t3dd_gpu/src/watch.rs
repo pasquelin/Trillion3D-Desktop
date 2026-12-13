@@ -3206,22 +3206,19 @@ pub(crate) mod tests {
             else {
                 continue;
             };
-            let after = steps.get(index + 1..).unwrap_or_default();
-            let turn_end = after
+            let after = &steps[index + 1..];
+            let window = match after
                 .iter()
                 .position(|step| is_turn(step) && step[1] > seen)
-                .and_then(|turn| {
-                    let next = turn + 1;
-                    after
-                        .get(next..)
-                        .and_then(|rest| rest.iter().position(is_turn))
-                        .map(|position| next + position)
-                })
-                .unwrap_or(after.len());
+            {
+                Some(turn) => {
+                    let rest = &after[turn + 1..];
+                    &after[..turn + 1 + rest.iter().position(is_turn).unwrap_or(rest.len())]
+                }
+                None => after,
+            };
             assert!(
-                after
-                    .get(..turn_end)
-                    .is_some_and(|turn| turn.iter().any(|[kind, ..]| *kind == SERVICE_SET)),
+                window.iter().any(|[kind, ..]| *kind == SERVICE_SET),
                 "step {index}: no deadline brought by the first turn that saw the image after it"
             );
         }
