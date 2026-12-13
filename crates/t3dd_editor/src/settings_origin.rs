@@ -473,7 +473,7 @@ impl StateNote {
         let sign = crate::labels::decimal_sign();
         // A value of the host, written as the window writes it: a number in its shortest form, its
         // decimal sign the regional one; a switch by the words of its state.
-        let read = |value: &str| said_value(value, sign, language).into_owned();
+        let read = |value: &str| said_value(value, sign, language);
         let fill = |out: &mut String, label: Label, values: &[&str]| {
             crate::labels::fill(out, label.text(language), values);
         };
@@ -546,31 +546,41 @@ fn limit_words(least: &str, most: &str, language: Language) -> String {
     words
 }
 
-/// The words a person reads of `value`, a value as the host writes it (JSON), in `language`: a
-/// number as [`readable`] writes it, every other value as [`write_said`] says it; words that are
-/// not JSON as they are.
-pub(crate) fn said_value(value: &str, sign: char, language: Language) -> Cow<'_, str> {
+/// The words a person reads of `value`, a value as the host writes it (JSON), in `language`, as
+/// [`write_said_value`] writes them.
+pub(crate) fn said_value(value: &str, sign: char, language: Language) -> String {
+    let mut words = String::new();
+    write_said_value(&mut words, value, sign, language);
+    words
+}
+
+/// Writes after `out` the words a person reads of `value`, a value as the host writes it (JSON),
+/// in `language`: a number as [`readable`] writes it, every other value as [`write_said`] says
+/// it; words that are not JSON as they are. The one writing of a value of the host for a person:
+/// no allocation once `out` is large enough, but the reading of a value that is not a number.
+pub(crate) fn write_said_value(out: &mut String, value: &str, sign: char, language: Language) {
     match serde_json::from_str::<serde_json::Value>(value) {
         // A whole number keeps all its digits, which a JSON number past 2^64 would not.
-        Ok(serde_json::Value::Number(_)) | Err(_) => readable(value, sign),
-        Ok(said) => {
-            let mut words = String::new();
-            write_said(&mut words, &said, sign, language);
-            Cow::Owned(words)
-        }
+        Ok(serde_json::Value::Number(_)) | Err(_) => match number_to_rewrite(value) {
+            Some(number) => write_readable_number(out, number, sign),
+            None => out.push_str(value),
+        },
+        Ok(said) => write_said(out, &said, sign, language),
     }
 }
 
 /// Writes after `out` the words a person reads of `value`, a value the host wrote, in `language`:
-/// a switch by the words of its state, an empty or absent value by the word that says it is
-/// empty, a number as the window writes it, a text without its quotes, a list by its items
-/// ([`write_list`]).
+/// a switch by the words of its state, an empty or absent value, or an empty list, by the word
+/// that says it is empty, a number as the window writes it, a text without its quotes, a list by
+/// its items ([`write_said_items`]).
 fn write_said(out: &mut String, value: &serde_json::Value, sign: char, language: Language) {
     use serde_json::Value;
     use std::fmt::Write as _;
     match value {
         Value::Null => out.push_str(Label::ValueEmpty.text(language)),
         Value::Bool(on) => out.push_str(switch_words(*on, language)),
+        // A whole number past 2^64 is read as a decimal, and rounded: no setting holds one past
+        // `u64`, which is written with all its digits.
         Value::Number(number) => match number.as_f64() {
             Some(decimal) if number.is_f64() => write_readable_number(out, decimal, sign),
             _ => {
@@ -579,29 +589,31 @@ fn write_said(out: &mut String, value: &serde_json::Value, sign: char, language:
         },
         Value::String(text) if text.is_empty() => out.push_str(Label::ValueEmpty.text(language)),
         Value::String(text) => out.push_str(text),
-        Value::Array(items) => write_list(out, items, sign, |out, item| {
-            write_said(out, item, sign, language);
-        }),
+        Value::Array(items) if items.is_empty() => out.push_str(Label::ValueEmpty.text(language)),
+        Value::Array(items) => write_said_items(out, items, sign, language),
         Value::Object(_) => {
             let _ = write!(out, "{value}");
         }
     }
 }
 
-/// Writes after `out` the words of `items`, each by `write_item`, parted by the sign of a list of
-/// the region ([`crate::labels::list_sign`]), so that the decimals of a number are never read as
-/// two: the one writing of a list for a person.
-pub(crate) fn write_list<T>(
-    out: &mut String,
-    items: &[T],
-    sign: char,
-    mut write_item: impl FnMut(&mut String, &T),
-) {
+/// Writes after `out` the items of a list the host wrote, in `language`, parted by the sign of a
+/// list of the region ([`crate::labels::list_sign`]), so that the decimals of a number are never
+/// read as two; a list inside the list between brackets, so that its items are never read as those
+/// of the list around it (« [1, 2], [3] », not « 1, 2, 3 »). The one writing of a list for a
+/// person.
+fn write_said_items(out: &mut String, items: &[serde_json::Value], sign: char, language: Language) {
     for (rank, item) in items.iter().enumerate() {
         if rank > 0 {
             out.push_str(crate::labels::list_sign(sign));
         }
-        write_item(out, item);
+        if let serde_json::Value::Array(inner) = item {
+            out.push('[');
+            write_said_items(out, inner, sign, language);
+            out.push(']');
+        } else {
+            write_said(out, item, sign, language);
+        }
     }
 }
 
@@ -618,18 +630,27 @@ pub(crate) fn switch_words(on: bool, language: Language) -> &'static str {
 /// [`write_readable_number`] writes it; a whole number as it is, whatever its size; other words as
 /// they are.
 pub(crate) fn readable(value: &str, sign: char) -> Cow<'_, str> {
-    // A whole number keeps all its digits: an `f64` would lose those past 2^53.
-    if value.parse::<i128>().is_ok() {
-        return Cow::Borrowed(value);
-    }
-    match value.parse::<f64>() {
-        Ok(number) if number.is_finite() => {
+    match number_to_rewrite(value) {
+        Some(number) => {
             let mut words = String::new();
             write_readable_number(&mut words, number, sign);
             Cow::Owned(words)
         }
-        _ => Cow::Borrowed(value),
+        None => Cow::Borrowed(value),
     }
+}
+
+/// The number `value` writes, when a person reads it otherwise than the host wrote it: none for
+/// a whole number, which keeps all its digits (an `f64` would lose those past 2^53), nor for words
+/// that are no finite number.
+fn number_to_rewrite(value: &str) -> Option<f64> {
+    if value.parse::<i128>().is_ok() {
+        return None;
+    }
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
 }
 
 /// Writes after `out` the number `number` as a person reads it, as the window writes a number: its
@@ -978,6 +999,16 @@ mod tests {
             said_value("[0.01,true,\"\"]", '.', french),
             "0.01, Activé, Vide"
         );
+        // An empty list is said empty; a list inside a list keeps its brackets.
+        assert_eq!(said_value("[]", ',', french), "Vide");
+        assert_eq!(said_value("[[1,2],[3],[]]", '.', french), "[1, 2], [3], []");
+        assert_eq!(
+            said_value("18446744073709551615", ',', french),
+            "18446744073709551615"
+        );
+        let mut words = String::from("x ");
+        write_said_value(&mut words, "[0.5,false]", ',', french);
+        assert_eq!(words, "x 0,5; Désactivé", "written after what it holds");
         let mut words = String::from("x ");
         write_readable_number(&mut words, 1.5, ',');
         assert_eq!(words, "x 1,5", "written after what it holds");
