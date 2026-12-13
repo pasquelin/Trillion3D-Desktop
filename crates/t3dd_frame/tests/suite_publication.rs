@@ -228,9 +228,7 @@ fn add_view_drawn(
     let probe = Arc::new(ImageProbe::default());
     let holds = Arc::clone(&probe);
     let graph = graph_of(&rig.scheduler, "suite.view", move |_, input| {
-        while holds.hold.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
+        l2_common::hold_while(&holds.hold);
         let image = l2_common::image(input);
         image.apply_settings();
         let mut state = locked(&held);
@@ -1696,7 +1694,6 @@ fn settle_but_held_by(rig: &mut Rig, now: Nanos, held: &[&View]) {
             .sum();
         let back = rig.conductor.in_flight() as u64 <= out;
         if !back {
-            std::thread::yield_now();
             rig.cycle(now);
         }
         back

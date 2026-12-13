@@ -56,9 +56,13 @@ fn hold(
             TaskTraits::default(),
             Box::new(move |_| {
                 started.store(1, Ordering::Release);
-                while release.load(Ordering::Acquire) == 0 {
-                    std::thread::yield_now();
-                }
+                // Half the bound of the wait of the test around it: a hold never let go lets the
+                // worker go first, and the message read is the test's own.
+                let _released = t3dd_base::test_support::until_within(
+                    TEST_WAIT_LIMIT / 2,
+                    Duration::ZERO,
+                    &mut || release.load(Ordering::Acquire) != 0,
+                );
             }),
         )
         .map(drop)
@@ -153,18 +157,22 @@ fn main_thread_class_reread_at_probe_rhythm() {
             scheduler.attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping)?;
         let started = Instant::now();
         // Two hundred milliseconds at least, and until a reread came, at most `TEST_WAIT_LIMIT`: on
-        // a loaded machine the first probe may come late.
-        while started.elapsed() < Duration::from_millis(200)
-            || scheduler.throttle_reading().main_thread_rereads == 0
-        {
-            assert!(
-                started.elapsed() < TEST_WAIT_LIMIT,
-                "the main thread never reread its class"
-            );
-            nudge(&scheduler);
-            assert!(main.pump(NanoDuration(1_000_000)).is_ok());
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        // a loaded machine the first probe may come late. A nudge and a pump between two looks,
+        // kept in the fact waited for.
+        let reread = t3dd_base::test_support::until_within(
+            TEST_WAIT_LIMIT,
+            Duration::from_millis(1),
+            &mut || {
+                let done = started.elapsed() >= Duration::from_millis(200)
+                    && scheduler.throttle_reading().main_thread_rereads > 0;
+                if !done {
+                    nudge(&scheduler);
+                    assert!(main.pump(NanoDuration(1_000_000)).is_ok());
+                }
+                done
+            },
+        );
+        assert!(reread, "the main thread never reread its class");
         assert!(main.pump(NanoDuration(u64::MAX)).is_ok());
         let reading = scheduler.throttle_reading();
         let probes_run = probes(&scheduler.status());

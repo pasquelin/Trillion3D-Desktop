@@ -72,7 +72,7 @@ impl Alone {
         let link = &mut self.link;
         assert!(
             self.settings
-                .serve_until(link, TEST_WAIT_LIMIT, |settings| !settings.waits()),
+                .serve_until(link, |settings| !settings.waits()),
             "the host answers"
         );
     }
@@ -180,11 +180,10 @@ fn start(folder: &HostTestFolder) -> (EngineHostLink, EngineSettings) {
     // The schema the thread of the host reads at its start, as the editor takes it: read once more
     // on the calling thread, it would come again and make the lines anew in the middle of a test.
     assert!(
-        settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| !settings
-            .schema_pending()),
+        settings.serve_until(&mut link, |settings| !settings.schema_pending()),
         "the schema comes"
     );
-    assert!(settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| !settings.waits()));
+    assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
     (link, settings)
 }
 
@@ -445,7 +444,7 @@ fn a_schema_come_late_keeps_the_gestures_and_the_values_waiting() {
     assert!(
         session
             .settings
-            .serve_until(link, TEST_WAIT_LIMIT, |settings| !settings.waits()),
+            .serve_until(link, |settings| !settings.waits()),
         "the host answers"
     );
     assert!(
@@ -927,12 +926,9 @@ fn a_value_applied_before_the_provenance_keeps_its_warning() {
     let key = host.key(PAGE_SIZE);
     let link = &mut host.link;
     // Stopped at the answer of the dry run: the provenance it asks is sent, not yet read.
-    assert!(
-        host.settings
-            .serve_until(link, TEST_WAIT_LIMIT, |settings| {
-                matches!(settings.note(key), Some(LineNote::Masked { .. }))
-            })
-    );
+    assert!(host.settings.serve_until(link, |settings| {
+        matches!(settings.note(key), Some(LineNote::Masked { .. }))
+    }));
     assert_eq!(host.settings.write(PAGE_SIZE, "30"), Ok(Level::Project));
     host.settings.send_calls(&mut host.link);
     host.quiet();
@@ -967,12 +963,9 @@ fn a_trial_value_a_teammate_changed_is_put_in_the_project_as_shown() {
     );
     let key = host.key(STEPS);
     let link = &mut host.link;
-    assert!(
-        host.settings
-            .serve_until(link, TEST_WAIT_LIMIT, |settings| {
-                settings.value(key) == Some(&SettingValue::Unsigned(75))
-            })
-    );
+    assert!(host.settings.serve_until(link, |settings| {
+        settings.value(key) == Some(&SettingValue::Unsigned(75))
+    }));
     assert_eq!(host.settings.move_to(STEPS, Level::Project), Ok(()));
     host.settings.send_calls(&mut host.link);
     host.quiet();
@@ -1002,12 +995,9 @@ fn the_same_value_applied_again_is_kept_as_written() {
     for (call, args, shown) in [("setting.set", &set, 65), ("setting.clear", &clear, 60)] {
         let _ = answer_of(&mut teammate, call, args);
         let link = &mut host.link;
-        assert!(
-            host.settings
-                .serve_until(link, TEST_WAIT_LIMIT, |settings| {
-                    settings.value(key) == Some(&SettingValue::Unsigned(shown))
-                })
-        );
+        assert!(host.settings.serve_until(link, |settings| {
+            settings.value(key) == Some(&SettingValue::Unsigned(shown))
+        }));
     }
     assert_eq!(host.settings.write(STEPS, "60"), Ok(Level::Project));
     host.settings.send_calls(&mut host.link);
@@ -1038,12 +1028,9 @@ fn a_target_chosen_after_another_holds_while_the_first_answers() {
         panic!("the choice of the project");
     };
     let link = &mut host.link;
-    assert!(
-        host.settings
-            .serve_until(link, TEST_WAIT_LIMIT, |settings| {
-                settings.value(key) == Some(&SettingValue::Choice(project))
-            })
-    );
+    assert!(host.settings.serve_until(link, |settings| {
+        settings.value(key) == Some(&SettingValue::Choice(project))
+    }));
     assert_eq!(
         host.settings.target(),
         WindowTarget::Trial,
@@ -1070,12 +1057,9 @@ fn a_value_kept_by_ok_before_the_provenance_keeps_its_warning() {
     host.settings.send_calls(&mut host.link);
     let key = host.key(PAGE_SIZE);
     let link = &mut host.link;
-    assert!(
-        host.settings
-            .serve_until(link, TEST_WAIT_LIMIT, |settings| {
-                matches!(settings.note(key), Some(LineNote::Masked { .. }))
-            })
-    );
+    assert!(host.settings.serve_until(link, |settings| {
+        matches!(settings.note(key), Some(LineNote::Masked { .. }))
+    }));
     // OK: the values applied, then the window closed.
     assert_eq!(host.settings.write(PAGE_SIZE, "30"), Ok(Level::Project));
     host.settings.forget_foreseen(None);
@@ -1249,11 +1233,9 @@ fn an_editor_preference_goes_to_all_projects_and_follows_every_project() {
         Err(absent) => panic!("the host of the other project starts: {}", absent.why),
     };
     let mut settings = EngineSettings::of_host(served.follows);
-    assert!(
-        settings.serve_until(&mut link, TEST_WAIT_LIMIT, |settings| {
-            !settings.schema_pending() && !settings.waits()
-        })
-    );
+    assert!(settings.serve_until(&mut link, |settings| {
+        !settings.schema_pending() && !settings.waits()
+    }));
     let Some(key) = settings.key(LOG_LINES) else {
         panic!("{LOG_LINES} has a line");
     };
@@ -1285,12 +1267,9 @@ fn moving_an_all_projects_value_to_the_project_writes_two_files_each_with_its_pr
     host.quiet();
     let key = host.key(STEPS);
     let link = &mut host.link;
-    assert!(
-        host.settings
-            .serve_until(link, TEST_WAIT_LIMIT, |settings| {
-                settings.given(key) == Some(&Given::Level(Level::AllProjects))
-            })
-    );
+    assert!(host.settings.serve_until(link, |settings| {
+        settings.given(key) == Some(&Given::Level(Level::AllProjects))
+    }));
     assert_eq!(host.settings.move_to(STEPS, Level::Project), Ok(()));
     host.settings.send_calls(&mut host.link);
     host.quiet();

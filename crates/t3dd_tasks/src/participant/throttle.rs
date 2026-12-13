@@ -1234,9 +1234,6 @@ mod measure_tests {
         Ok(scheduler)
     }
 
-    /// The looks at the count of the empty searches, a fifth of a second each: a minute.
-    const LOOKS: u32 = 300;
-
     /// A measure of no length, asked of real workers, ends at once and leaves none of them
     /// turning without work: once they settle, none searches in vain for a whole window. No
     /// setting admits a window of no length; it is given to the measure itself.
@@ -1253,10 +1250,10 @@ mod measure_tests {
         let report = lock(&throttle.level.report).clone();
         assert_eq!(report.launched, before + 1);
         assert!(report.ended.is_some(), "{report:?}");
-        // A worker that turned without work would never let the count rest; at most a minute
-        // of looks, each of a fifth of a second.
+        // A worker that turned without work would never let the count rest; looks of a fifth of
+        // a second each, at most the bound of a wait of the tests.
         let empty = || scheduler.status().counter(crate::Counter::EmptySearches);
-        let settled = (0..LOOKS).any(|_| {
+        let settled = until(|| {
             let seen = empty();
             std::thread::sleep(Duration::from_millis(200));
             empty() == seen

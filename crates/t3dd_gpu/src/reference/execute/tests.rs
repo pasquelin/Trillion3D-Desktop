@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
+
 use super::*;
 use crate::backend::DeviceOptions;
 use crate::backend::objects::{NativePlacement, ObjectBackend};
@@ -164,33 +166,39 @@ fn the_reference_wait_any_times_out_only_at_its_deadline() {
     );
 }
 
+/// Waits until a waiter is in the box of `reference`, at most `TEST_WAIT_LIMIT`.
+fn in_the_box(reference: &ReferenceDevice) {
+    let came = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+        !reference.execution.waiter.is_empty()
+    });
+    assert!(came, "the waiter is in the box");
+}
+
 #[test]
 fn a_value_reached_wakes_the_wait() {
     let device = device(&DeviceOptions::default());
     let reference = reference(&device);
     let value = reference.simulate_submission(MAIN);
     let armed = [NativeWait { queue: MAIN, value }];
-    let patience = NanoDuration::from_duration(t3dd_base::test_support::TEST_WAIT_LIMIT);
+    let patience = NanoDuration::from_duration(TEST_WAIT_LIMIT);
     let started = Instant::now();
     let outcome = thread::scope(|scope| {
         let waiting = scope.spawn(|| reference.wait_any(&armed, patience));
         // The value is reached once the waiter is in the box, never before: only its wake
         // can end the wait before its deadline.
-        while reference.execution.waiter.is_empty() {
-            thread::yield_now();
-        }
+        in_the_box(reference);
         reference.simulate_progress(MAIN, value);
         waiting.join()
     });
     assert!(matches!(outcome, Ok(WaitOutcome::Reached)));
     assert!(
-        started.elapsed() < t3dd_base::test_support::TEST_WAIT_LIMIT,
+        started.elapsed() < TEST_WAIT_LIMIT,
         "woken by the value reached"
     );
 }
 
 /// Fixed (test): the deadline of a wait a cut ends.
-const CUT_DEADLINE: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
+const CUT_DEADLINE: Duration = TEST_WAIT_LIMIT;
 /// Fixed (test): the time within which a cut ends a wait.
 const CUT_WITHIN: Duration = Duration::from_secs(1);
 
@@ -209,9 +217,7 @@ fn a_cut_wait_returns_at_once() {
     let started = Instant::now();
     let outcome = thread::scope(|scope| {
         let waiting = scope.spawn(|| reference.wait_any(&armed, timeout));
-        while reference.execution.waiter.is_empty() {
-            thread::yield_now();
-        }
+        in_the_box(reference);
         reference.cut_wait();
         waiting.join()
     });
@@ -255,9 +261,7 @@ fn a_woken_wait_returns_once_and_is_not_final() {
     let started = Instant::now();
     let outcome = thread::scope(|scope| {
         let waiting = scope.spawn(|| reference.wait_any(&armed, long));
-        while reference.execution.waiter.is_empty() {
-            thread::yield_now();
-        }
+        in_the_box(reference);
         reference.wake_wait();
         waiting.join()
     });

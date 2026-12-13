@@ -1011,15 +1011,12 @@ mod tests {
         hold_until(&HELD, &RELEASED);
     }
 
-    /// Raises `held`, then holds the calling thread until `released` rises, a minute at the
-    /// least: 60 000 tries, a millisecond apart.
+    /// Raises `held`, then holds the calling thread until `released` rises, at most the bound of
+    /// a wait of the tests: a hold never let go lets the worker go, and the test fails on its own
+    /// wait.
     fn hold_until(held: &AtomicU64, released: &AtomicU64) {
         held.store(1, Ordering::Release);
-        let mut tries = 0_u32;
-        while released.load(Ordering::Acquire) == 0 && tries < 60_000 {
-            tries += 1;
-            std::thread::sleep(core::time::Duration::from_millis(1));
-        }
+        let _released = crate::participant::until(|| released.load(Ordering::Acquire) != 0);
     }
 
     static HOLD: crate::fixed::TaskKind = crate::fixed::TaskKind {

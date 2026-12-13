@@ -6,7 +6,7 @@
 //! threads, a panic caught at the frontier of a batch, and the urgent band taken first by
 //! every participant, a thread with nodes bound to it included.
 
-use t3dd_base::test_support::TEST_RUN_LIMIT;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_topology::CpuTopology;
 mod bound;
 mod image_period;
@@ -81,17 +81,17 @@ fn launch_after(
     }
 }
 
-/// Waits until `sign` holds, at most `TEST_RUN_LIMIT` (`poll`): whether it held.
+/// Waits until `sign` holds, at most `TEST_WAIT_LIMIT` (`poll`): whether it held.
 fn until(sign: impl FnMut() -> bool) -> bool {
-    poll::until_within(TEST_RUN_LIMIT, sign)
+    poll::until_within(TEST_WAIT_LIMIT, sign)
 }
 
-/// Waits, sleeping, until `flag` is set or `TEST_RUN_LIMIT` passed: whether it was set.
+/// Waits, sleeping, until `flag` is set or `TEST_WAIT_LIMIT` passed: whether it was set.
 fn comes(flag: &AtomicBool) -> bool {
     until(|| flag.load(Ordering::Acquire))
 }
 
-/// How the run of `ticket` ended, once it did: `None` past `TEST_RUN_LIMIT`. It never pumps.
+/// How the run of `ticket` ended, once it did: `None` past `TEST_WAIT_LIMIT`. It never pumps.
 fn ended(me: &t3dd_tasks::AttachedThread, ticket: t3dd_tasks::RunTicket) -> Option<RunOutcome> {
     let mut outcome = None;
     let _ = until(|| {
@@ -1006,7 +1006,7 @@ fn graph_reinstall_under_load() {
         }
         // Every body replaced is freed — by a task of service, once every cache is clean of
         // it — and never on a frame worker.
-        let freed = pumped_until(&mut harness.me, TEST_RUN_LIMIT, &mut |_| {
+        let freed = pumped_until(&mut harness.me, TEST_WAIT_LIMIT, &mut |_| {
             DROPPED.load(Ordering::Acquire) >= INSTALLS
         });
         assert_eq!(freed, Ok(true), "replaced graphs were never freed");
@@ -1460,14 +1460,13 @@ static CANCEL_SEEN: AtomicBool = AtomicBool::new(false);
 static CHILD_POSTED: AtomicBool = AtomicBool::new(false);
 
 fn waits_for_cancel(ctx: &TaskContext<'_>, _: TaskPayload) {
-    let started = Instant::now();
-    while !ctx.is_cancelled() {
-        if started.elapsed() > TEST_RUN_LIMIT {
-            return;
-        }
-        std::thread::yield_now();
+    // Half the bound of the wait of the test around it: a cancellation never seen lets the worker
+    // go first, and the message read is the test's own.
+    if t3dd_base::test_support::until_within(TEST_WAIT_LIMIT / 2, Duration::ZERO, &mut || {
+        ctx.is_cancelled()
+    }) {
+        CANCEL_SEEN.store(true, Ordering::Release);
     }
-    CANCEL_SEEN.store(true, Ordering::Release);
 }
 
 static WAITS_FOR_CANCEL: TaskKind = TaskKind {
@@ -1809,7 +1808,7 @@ fn a_participant_that_only_launches_lets_replaced_graphs_go() {
         // From here it only launches runs: never a pump, never a wait.
         // A launch between two looks, kept in the fact waited for.
         let dropped =
-            t3dd_base::test_support::until_within(TEST_RUN_LIMIT, Duration::ZERO, &mut || {
+            t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
                 let dropped = DROPPED_UNPUMPED.load(Ordering::Acquire) > 0;
                 if !dropped {
                     let ticket = launch(&mut harness.me, other, Band::Frame);
@@ -2258,7 +2257,7 @@ fn a_panicking_binding_gives_the_graph_back() {
 }
 
 /// Whether the channel `task` of the journal holds `text`, once the records written so far are
-/// drained into its history, within `TEST_RUN_LIMIT`.
+/// drained into its history, within `TEST_WAIT_LIMIT`.
 fn in_journal(text: &str) -> bool {
     until(|| {
         let _ = t3dd_journal::drain();
@@ -2733,7 +2732,7 @@ fn service_graph_replaced_between_lots() {
             stop.store(true, Ordering::Release);
         });
         // Every version replaced is freed, by a task of service, never on a frame worker.
-        let freed = pumped_until(&mut harness.me, TEST_RUN_LIMIT, &mut |_| {
+        let freed = pumped_until(&mut harness.me, TEST_WAIT_LIMIT, &mut |_| {
             SERVICE_DROPPED.load(Ordering::Acquire) >= installs
         });
         assert_eq!(freed, Ok(true), "replaced versions were never freed");

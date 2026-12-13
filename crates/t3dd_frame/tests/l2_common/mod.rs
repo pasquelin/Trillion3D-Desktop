@@ -313,9 +313,7 @@ pub fn step_graph(scheduler: &Scheduler, probe: &Arc<Probe>) -> BoundGraph {
         while start.elapsed() < Duration::from_nanos(spin) {
             core::hint::spin_loop();
         }
-        while probe.hold.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
+        hold_while(&probe.hold);
         let track = lot.track();
         if let Some(slot) = lot.slot.as_mut()
             && slot
@@ -414,9 +412,7 @@ impl ServiceScript {
 pub fn main_service(scheduler: &Scheduler, script: &Arc<ServiceScript>) -> BoundGraph {
     let script = Arc::clone(script);
     graph_of(scheduler, "test.main_service", move |_, input| {
-        while script.hold.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
+        hold_while(&script.hold);
         let lot = lot(input);
         locked(&script.lots).push(script.clock.now());
         let mut settings = locked(&script.settings);
@@ -567,9 +563,7 @@ pub fn image_graph(scheduler: &Scheduler, probe: &Arc<ImageProbe>) -> BoundGraph
         while started.elapsed() < spin {
             core::hint::spin_loop();
         }
-        while probe.hold.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
+        hold_while(&probe.hold);
         probe.done.fetch_add(1, Ordering::AcqRel);
         if probe.fail.load(Ordering::Acquire) {
             return Err(TaskFault {

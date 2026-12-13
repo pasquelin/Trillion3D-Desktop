@@ -401,7 +401,7 @@ fn a_node_left_in_the_inbox_of_a_thread_gone_is_not_counted_as_run() {
             }
             let mut back = None;
             let _came = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
-                back = back.take().or_else(|| kept.take());
+                back = kept.take();
                 back.is_some()
             });
             let back = back.unwrap_or_else(|| panic!("the port never received the run"));

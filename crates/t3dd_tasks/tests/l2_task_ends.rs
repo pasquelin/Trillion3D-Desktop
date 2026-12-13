@@ -599,8 +599,9 @@ fn outcome_of_a_panic_overwritten_reads_outcome_lost() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// Posts by `post` until `ran` is set, at most `TEST_WAIT_LIMIT`: whether it was. No pause between
-/// two posts: each fills a place of the queues, which only the poster could empty.
+/// Posts by `post` until `ran` is set, at most `TEST_WAIT_LIMIT`: whether it was. No sleep between
+/// two posts, the thread only yielded: each fills a place of the queues, which only the poster
+/// could empty.
 fn post_until(ran: &AtomicBool, mut post: impl FnMut()) -> bool {
     until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut || {
         let done = ran.load(Ordering::Acquire);

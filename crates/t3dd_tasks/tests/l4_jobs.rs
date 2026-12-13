@@ -745,11 +745,7 @@ impl SteppedJob for GatedSteps {
             let gate = &self.gate;
             // Half the bound of the wait of the test around it: a gate never opened lets the
             // worker go first, and the message read is the test's own.
-            let _gated = t3dd_base::test_support::until_within(
-                TEST_WAIT_LIMIT / 2,
-                Duration::from_millis(1),
-                &mut || gate.load(Ordering::Acquire),
-            );
+            let _gated = poll::until_within(TEST_WAIT_LIMIT / 2, || gate.load(Ordering::Acquire));
         }
         self.families
             .lock()

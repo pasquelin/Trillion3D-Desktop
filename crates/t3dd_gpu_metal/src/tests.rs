@@ -146,6 +146,17 @@ pub(crate) fn serve_until(device: &GpuDevice, what: &str, mut done: impl FnMut()
     }
 }
 
+/// Service points of `metal` until `done`, at most [`TEST_WAIT_LIMIT`]; past it, the test fails on
+/// `what`.
+pub(crate) fn service_until(metal: &MetalDevice, what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        let _ = metal.service();
+        std::thread::yield_now();
+    }
+}
+
 /// `tapes` submitted in the background on `role` after `waits`, a service point while the pools
 /// of the background run short, at most [`TEST_WAIT_LIMIT`]: the value of the submission.
 fn submit_in_background(
@@ -940,12 +951,9 @@ fn rings_let_go_keep_their_rank_until_their_buffer_is_given_back() {
     }
     assert!(released > 0, "a ring is made");
     // Their buffers given back by the service points, their ranks are free again.
-    let deadline = Instant::now() + TEST_WAIT_LIMIT;
-    while metal.rings.pending() != 0 {
-        assert!(Instant::now() < deadline, "the buffers are given back");
-        let _ = metal.service();
-        std::thread::yield_now();
-    }
+    service_until(metal, "the buffers are given back", || {
+        metal.rings.pending() == 0
+    });
     assert!(metal.create_readback_ring(1, READ_SLOT_BYTES).is_ok());
 }
 
@@ -1266,12 +1274,9 @@ fn a_heap_retire_never_waits_for_a_placement() {
     assert_eq!(released, Ok(Err(NotYet)), "the release comes again at once");
     drop(held);
     // The placement ended, the heap is given back at a service point.
-    let deadline = Instant::now() + TEST_WAIT_LIMIT;
-    while metal.release(heap) != Ok(Released::Gone) {
-        assert!(Instant::now() < deadline, "the heap is given back");
-        let _ = metal.service();
-        std::thread::yield_now();
-    }
+    service_until(metal, "the heap is given back", || {
+        metal.release(heap) == Ok(Released::Gone)
+    });
 }
 
 #[test]
@@ -1327,12 +1332,9 @@ fn a_release_waits_for_the_retirement_the_boundary_took() {
     assert!(matches!(metal.objects().find(slot), Found::Live(_)));
     metal.objects().end_marking(slot, false);
     assert_eq!(metal.retire(slot), Ok(()));
-    let deadline = Instant::now() + TEST_WAIT_LIMIT;
-    while metal.release(slot) != Ok(Released::Gone) {
-        assert!(Instant::now() < deadline, "the buffer is given back");
-        let _ = metal.service();
-        std::thread::yield_now();
-    }
+    service_until(metal, "the buffer is given back", || {
+        metal.release(slot) == Ok(Released::Gone)
+    });
 }
 
 /// Releases `slot`, retired, at service points until it is gone: the slot of the boundary it
@@ -1346,12 +1348,9 @@ fn release_to_the_end(metal: &MetalDevice, slot: NativeSlot) -> bridge::NativeSl
     };
     drop(held);
     assert_eq!(metal.retire(slot), Ok(()));
-    let deadline = Instant::now() + TEST_WAIT_LIMIT;
-    while metal.release(slot) != Ok(Released::Gone) {
-        assert!(Instant::now() < deadline, "the object is given back");
-        let _ = metal.service();
-        std::thread::yield_now();
-    }
+    service_until(metal, "the object is given back", || {
+        metal.release(slot) == Ok(Released::Gone)
+    });
     native
 }
 
@@ -1400,12 +1399,9 @@ fn an_object_the_boundary_gave_back_already_is_gone() {
     assert_eq!(metal.rings.pending(), 1);
     // Retired, it is given back at a service point, and nothing is left held back.
     assert_eq!(metal.bridge().retire(live), Ok(()));
-    let deadline = Instant::now() + TEST_WAIT_LIMIT;
-    while metal.rings.pending() != 0 {
-        assert!(Instant::now() < deadline, "the buffer is given back");
-        let _ = metal.service();
-        std::thread::yield_now();
-    }
+    service_until(metal, "the buffer is given back", || {
+        metal.rings.pending() == 0
+    });
 }
 
 #[test]

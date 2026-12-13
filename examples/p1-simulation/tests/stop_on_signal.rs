@@ -239,10 +239,10 @@ impl Spawned {
 
     /// How the child ended, within `BOUND`.
     fn ended(&mut self) -> ExitStatus {
-        let child = &mut self.child;
         let mut status = None;
         let _ended = t3dd_base::test_support::until_within(BOUND, LOOK, &mut || {
-            status = child
+            status = self
+                .child
                 .try_wait()
                 .unwrap_or_else(|error| panic!("the child is waited for: {error}"));
             status.is_some()

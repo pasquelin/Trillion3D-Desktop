@@ -149,19 +149,13 @@ fn a_topology_read_again_survives_a_refusal_of_the_scheduler() {
     assert!(service_loop.upkeep.topology.same_machine(&many));
 }
 
-/// The looks a test gives the journal to drain before it fails: past them, it never does.
-const LOOKS: usize = 1 << 26;
-
 /// Drains the journal until no ring holds a record: a record written in the tick of a drain
 /// waits for the next one.
 fn drain_journal() {
-    for _ in 0..LOOKS {
-        if !t3dd_journal::drain().busy && !t3dd_journal::any_ring_pending() {
-            return;
-        }
-        std::thread::yield_now();
-    }
-    panic!("the journal does not drain");
+    let drained = until_within(TEST_WAIT_LIMIT, std::time::Duration::ZERO, &mut || {
+        !t3dd_journal::drain().busy && !t3dd_journal::any_ring_pending()
+    });
+    assert!(drained, "the journal does not drain");
 }
 
 /// The refusals of the scheduler the journal said after the number `after`, once drained.
@@ -203,7 +197,7 @@ fn the_retry_due_never_plays_a_lot() {
     let mut test = host(&[]);
     let service_loop = test.host.service_loop();
     // Served until no work waits: nothing is due, no wake waits.
-    let served = (0..LOOKS).any(|_| {
+    let served = until_within(TEST_WAIT_LIMIT, std::time::Duration::ZERO, &mut || {
         let works = service_loop.has_work();
         if works {
             service_loop.lot();
@@ -567,7 +561,7 @@ fn numbered_past(commands: &Registry, topic: TopicId, after: u64) -> usize {
 /// due of the start, such as facts that settle, would run one).
 fn at_rest(service_loop: &mut ServiceOnlyLoop) {
     service_loop.run_until(&|lots| lots.next_due().is_none());
-    let served = (0..LOOKS).any(|_| {
+    let served = until_within(TEST_WAIT_LIMIT, std::time::Duration::ZERO, &mut || {
         let works = service_loop.has_work() || service_loop.commands.events_pending();
         if works {
             service_loop.lot();

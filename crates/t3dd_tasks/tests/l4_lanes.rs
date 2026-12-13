@@ -404,11 +404,7 @@ fn long_element(_ctx: &TaskContext<'_>, payload: TaskPayload) {
         FIRST_IN.store(true, Ordering::Release);
         // Half the bound of the wait of the test around it: a first never let go lets the worker
         // go first, and the message read is the test's own.
-        let _went = t3dd_base::test_support::until_within(
-            TEST_WAIT_LIMIT / 2,
-            Duration::from_millis(1),
-            &mut || FIRST_GO.load(Ordering::Acquire),
-        );
+        let _went = poll::until_within(TEST_WAIT_LIMIT / 2, || FIRST_GO.load(Ordering::Acquire));
     }
     std::thread::sleep(Duration::from_millis(4));
     YIELDED

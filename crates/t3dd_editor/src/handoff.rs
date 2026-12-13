@@ -871,7 +871,9 @@ mod tests {
                 }
                 if self.holds {
                     let refused = queue.refused.load(Ordering::SeqCst);
-                    let _refused = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                    // Half the bound of the wait of the test around it: a refusal never come lets
+                    // the queue go first, and the message read is the test's own.
+                    let _refused = until_within(TEST_WAIT_LIMIT / 2, Duration::ZERO, &mut || {
                         queue.refused.load(Ordering::SeqCst) - refused >= queue.refusals_held.max(1)
                     });
                     std::thread::sleep(queue.hold_after_refusal);

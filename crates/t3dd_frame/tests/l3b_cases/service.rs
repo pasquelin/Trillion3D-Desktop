@@ -379,9 +379,7 @@ pub(crate) fn service_held(
     let hold = Arc::clone(hold);
     service_with_node(rig, template, 0, main, move |_, _| {
         // Bounded: a hold never let go lets the worker go, and the test fails on its own wait.
-        let _let_go = until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut || {
-            !hold.load(Ordering::Acquire)
-        });
+        crate::l2_common::hold_while(&hold);
         Ok(ExclusiveOutcome::Continue)
     })
 }
