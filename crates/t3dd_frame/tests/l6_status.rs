@@ -15,8 +15,9 @@ mod rest;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
 use t3dd_collections::{
@@ -30,20 +31,19 @@ use t3dd_frame::commands::{
     FRAME_SET, FrameStatus, StatusBoard, StatusReader, TrackEntry, TrackList,
 };
 use t3dd_frame::conductor::{
-    ConductorDrive, ConductorStop, ConductorWaiter, FrameSettings, LatenessReader, LatenessWindow,
-    LotKind, MAIN_OUTPUT, OutputId, ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource,
-    WaitMethod, WaitPrecision, WakeCause, WakeHandle,
+    ConductorDrive, ConductorWaiter, FrameSettings, LatenessReader, LatenessWindow, LotKind,
+    MAIN_OUTPUT, OutputId, ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource, WaitMethod,
+    WaitPrecision, WakeCause, WakeHandle,
 };
 use t3dd_frame::service::{CompiledTrackGraphs, TrackBirth};
 use t3dd_frame::track::{SimTrack, TrackGroup, TrackState, codes as track_codes};
-use t3dd_settings::test_support::name_key;
 
 use l2_common::facts::test_rules;
 use l2_common::{
-    ImageProbe, MS, Probe, Rig, STEP_120, TestStage, config, idle_service, image_graph, spec,
-    wakes, within, within_alone,
+    ImageProbe, LetGo, MS, Probe, Rig, STEP_120, TestStage, config, idle_service, image_graph,
+    spec, wakes, within, within_alone,
 };
-use rest::{Relay, WaitsSeen, seen_rig};
+use rest::{Relay, seen_rig};
 
 /// The steps each track plays before the state is read.
 const STEPS: u64 = 12;
@@ -89,29 +89,6 @@ impl ConductorWaiter for OutsideWaiter {
 
     fn lateness(&self) -> LatenessReader {
         self.window.reader(WaitMethod::Park)
-    }
-}
-
-/// Lets the loop of the test of the rest go when the steps of the test end, done or not: its
-/// images are no longer held and its waits no longer held at the gate. Dropped with the steps: a
-/// test whose step never comes drains its loop and fails with its own message, at its own
-/// bound. A check of a step that fails stops the loop itself, as `run_until` does not then: the
-/// loop drains and the test fails at once, with the message of that check.
-struct LetGo {
-    images: Arc<ImageProbe>,
-    waits: Arc<WaitsSeen>,
-    stop: ConductorStop,
-}
-
-impl Drop for LetGo {
-    fn drop(&mut self) {
-        self.images.hold.store(false, Ordering::Release);
-        self.waits.gate.store(false, Ordering::SeqCst);
-        // Asked only on a failed check: otherwise `run_until` asked it, and a stop asked once
-        // the loop ended would be kept for a later run.
-        if std::thread::panicking() {
-            self.stop.request();
-        }
     }
 }
 
@@ -771,14 +748,15 @@ fn status_board_sees_every_change() {
         let images = Arc::new(ImageProbe::default());
         let graph = image_graph(&scene.rig.scheduler, &images);
         let stage = TestStage::new(graph, 60, now);
-        let held = Arc::clone(&stage.stalled);
-        held.store(true, Ordering::Release);
+        let stalled = Arc::clone(&stage.stalled);
+        // Lowered as the guard falls, at its place or as a failed test unwinds.
+        let held = Lift::holding(&stalled);
         stages.push(scene.rig.add_stage(MAIN_OUTPUT, stage));
         scene.rig.settle(now);
         says_what_the_conductor_holds(&scene, &registry, &stages, "stage added");
         // Its first image out, then back a millisecond later: its count, then its load; then
         // its second image, one period later.
-        held.store(false, Ordering::Release);
+        drop(held);
         let start = now;
         scene.rig.cycle(start);
         says_what_the_conductor_holds(&scene, &registry, &stages, "image launched");
@@ -861,50 +839,55 @@ fn says_the_counts_of_the_rest() {
     // The sleeps skipped before the request, as the board said them at rest.
     let skipped_before = Arc::new(AtomicU64::new(u64::MAX));
     let before = Arc::clone(&skipped_before);
-    let let_go = LetGo {
-        images: Arc::clone(&images),
-        waits,
-        stop: rig.conductor.stop_handle(),
+    // The images held and the waits held at the gate in the steps, let go as the steps fall,
+    // done or not.
+    let let_go = {
+        let (drawings, gates) = (Arc::clone(&images), Arc::clone(&waits));
+        LetGo::new(move || {
+            drawings.hold.store(false, Ordering::Release);
+            gates.gate.store(false, Ordering::SeqCst);
+        })
     };
-    images.hold.store(true, Ordering::Release);
-    rig.run_until(TEST_WAIT_LIMIT / 2, move || {
-        let (drawn, seen) = (&let_go.images, &let_go.waits);
+    rig.run_until(TEST_WAIT_LIMIT, move || {
+        let _let_go = &let_go;
         match said.load(Ordering::Acquire) {
             // At rest, and held there until the request is raised, whatever else wakes the
             // loop: the gate closed before the rest is read, so that a loop seen resting has
-            // not left the rest when the request comes, and the request wakes it.
+            // not left the rest when the request comes, and the request wakes it. The image it
+            // asks held before the request, under the guard of the steps.
             0 => {
-                seen.gate.store(true, Ordering::SeqCst);
-                if seen.resting.load(Ordering::SeqCst) {
+                waits.gate.store(true, Ordering::SeqCst);
+                if waits.resting.load(Ordering::SeqCst) {
+                    images.hold.store(true, Ordering::Release);
                     before.store(skipped_and_out(&watched).0, Ordering::Release);
                     requests.request_all();
                     said.store(1, Ordering::Release);
                 }
-                seen.gate.store(false, Ordering::SeqCst);
+                waits.gate.store(false, Ordering::SeqCst);
             }
             // The image it asked drawn and held, the loop waiting for it: the relay armed, the
             // gate closed so that the loop holds once the image wakes it, the image let go.
-            1 if drawn.images_count() >= 1 && seen.resting.load(Ordering::SeqCst) => {
+            1 if images.images_count() >= 1 && waits.resting.load(Ordering::SeqCst) => {
                 armed.store(true, Ordering::Release);
-                seen.gate.store(true, Ordering::SeqCst);
-                drawn.hold.store(false, Ordering::Release);
+                waits.gate.store(true, Ordering::SeqCst);
+                images.hold.store(false, Ordering::Release);
                 said.store(2, Ordering::Release);
             }
             // The image ended and the loop held at the end of its wait: the next image held
             // too, then the loop let go. Its cycle takes the image back and the relay asks for
             // an image: the sleep after that cycle is skipped, and the next cycle draws it.
-            2 if drawn.done.load(Ordering::Acquire) >= 1 && seen.held.load(Ordering::Acquire) => {
-                drawn.hold.store(true, Ordering::Release);
-                seen.gate.store(false, Ordering::SeqCst);
+            2 if images.done.load(Ordering::Acquire) >= 1 && waits.held.load(Ordering::Acquire) => {
+                images.hold.store(true, Ordering::Release);
+                waits.gate.store(false, Ordering::SeqCst);
                 said.store(3, Ordering::Release);
             }
             // The image the relay asked drawn and held, the loop waiting for it: let go.
-            3 if drawn.images_count() >= 2 && seen.resting.load(Ordering::SeqCst) => {
-                drawn.hold.store(false, Ordering::Release);
+            3 if images.images_count() >= 2 && waits.resting.load(Ordering::SeqCst) => {
+                images.hold.store(false, Ordering::Release);
                 said.store(4, Ordering::Release);
             }
             // That image taken back by a cycle of the loop: nothing out when it stops.
-            4 if drawn.done.load(Ordering::Acquire) >= 2 && skipped_and_out(&watched).1 == 0 => {
+            4 if images.done.load(Ordering::Acquire) >= 2 && skipped_and_out(&watched).1 == 0 => {
                 said.store(5, Ordering::Release);
             }
             _ => {}

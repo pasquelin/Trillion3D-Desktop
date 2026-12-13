@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::{InstalledAllocator, MachineMemoryFacts};
-use t3dd_base::TickIndex;
+use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::{InvocationId, Registry};
 use t3dd_frame::conductor::ConductorStop;
 
@@ -238,14 +238,15 @@ pub(crate) const PANICS_READ_AT_MOST: usize = 8;
 /// Waits, bounded, until `done`, looking again after a short pause; past `within`, the test
 /// fails, `what` naming what never came.
 #[cfg(test)]
-pub(crate) fn wait_until(done: impl Fn() -> bool, what: &str, within: std::time::Duration) {
-    /// Fixed (test): the pause between two looks of a test that waits.
-    const LOOK: std::time::Duration = std::time::Duration::from_millis(1);
-    let began = std::time::Instant::now();
-    while !done() {
-        assert!(began.elapsed() < within, "{what} within {within:?}");
-        std::thread::sleep(LOOK);
-    }
+pub(crate) fn wait_until(mut done: impl FnMut() -> bool, what: &str, within: std::time::Duration) {
+    assert!(
+        t3dd_base::test_support::until_within(
+            within,
+            t3dd_base::test_support::TEST_PAUSE,
+            &mut done
+        ),
+        "{what} within {within:?}"
+    );
 }
 
 /// A worker of `scheduler` panics, a task posted that panics; returns once the panic is counted
@@ -291,7 +292,7 @@ pub(crate) fn stop_on_panic(commands: &Registry, source: PanicSource, words: [u6
     if let Some(topic) = commands.topic(set::STOPPED_ON_PANIC.name) {
         let _told = commands.emit(
             topic,
-            t3dd_command::MAIN_TRACK,
+            TrackId::MAIN,
             TickIndex(0),
             InvocationId::NONE,
             [word, words[0], words[1], words[2], words[3], 0],

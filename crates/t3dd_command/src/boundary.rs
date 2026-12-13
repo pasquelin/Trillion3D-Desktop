@@ -1256,7 +1256,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     registry.calls_about_to_be_read(inbound);
     // The stop of the host held in its place waits for this read of the main track, which
     // finds the calls deposited before it: one atomic read, for the main track only.
-    let stop_waits = track == crate::gate::MAIN_TRACK && registry.stop_waits_for_the_read();
+    let stop_waits = track == TrackId::MAIN && registry.stop_waits_for_the_read();
     // Found for the first time: every call it holds, and every read still with node 2, came
     // before the stop.
     let stop_found = stop_waits && !commands.stop.followed;
@@ -3039,7 +3039,7 @@ impl<'w> ServicePass<'w> {
         match lost {
             Some(Waiting::Call(mut back)) => {
                 self.forget_mark(list, &mut back);
-                back.fail(registry.busy(crate::gate::MAIN_TRACK));
+                back.fail(registry.busy(TrackId::MAIN));
                 self.out(back);
             }
             Some(Waiting::Start(back)) => {
@@ -3148,7 +3148,7 @@ impl<'w> ServicePass<'w> {
         }
         self.registry.emit_core(
             CoreTopic::Applied,
-            crate::gate::MAIN_TRACK,
+            TrackId::MAIN,
             self.tick,
             envelope.invocation,
             [
@@ -3180,7 +3180,7 @@ impl<'w> ServicePass<'w> {
             &mut *self.lent,
             &mut *self.steps,
             self.tick,
-            crate::gate::MAIN_TRACK,
+            TrackId::MAIN,
             &mut *self.ids,
         );
         self.report.slices += 1;
@@ -3189,7 +3189,7 @@ impl<'w> ServicePass<'w> {
             // than the table holds jobs.
             envelope.counted = false;
             if let Err(mut envelope) = registry.poses.push(envelope) {
-                envelope.fail(registry.busy(crate::gate::MAIN_TRACK));
+                envelope.fail(registry.busy(TrackId::MAIN));
                 registry.job_applied(&envelope);
                 self.out(envelope);
             }
@@ -3267,7 +3267,7 @@ impl<'w> ServicePass<'w> {
             };
             if let Err(mut back) = registry.later.push(envelope) {
                 self.forget_mark(LEFT_LATER, &mut back);
-                back.fail(registry.busy(crate::gate::MAIN_TRACK));
+                back.fail(registry.busy(TrackId::MAIN));
                 self.out(back);
             }
         }
@@ -3279,7 +3279,7 @@ impl<'w> ServicePass<'w> {
     fn hold_at_head(&mut self, envelope: Box<Envelope>) {
         // One place, for the one held back: filled only when empty, never full.
         if let Err(mut back) = self.registry.global_front.push(envelope) {
-            back.fail(self.registry.busy(crate::gate::MAIN_TRACK));
+            back.fail(self.registry.busy(TrackId::MAIN));
             self.out(back);
         }
     }
@@ -3346,7 +3346,7 @@ impl<'w> ServicePass<'w> {
                 let HeldStart { mut pending, ready } = held;
                 let decl = ready.decl();
                 self.registry.unready_prepared(&mut pending, ready);
-                pending.fail(self.registry.busy(crate::gate::MAIN_TRACK));
+                pending.fail(self.registry.busy(TrackId::MAIN));
                 self.not_started(pending, decl);
                 false
             }
@@ -3383,11 +3383,7 @@ impl<'w> ServicePass<'w> {
             let (planned, warnings) = registry.plan_of(
                 decl,
                 args.as_ref(),
-                (
-                    crate::gate::MAIN_TRACK,
-                    envelope.invocation,
-                    envelope.grants,
-                ),
+                (TrackId::MAIN, envelope.invocation, envelope.grants),
                 Some(&*self.lent),
             );
             for code in warnings.codes() {
@@ -3411,7 +3407,7 @@ impl<'w> ServicePass<'w> {
             &mut ControlCtx {
                 site: CallSite {
                     registry,
-                    track: crate::gate::MAIN_TRACK,
+                    track: TrackId::MAIN,
                     tick: self.tick,
                     warnings: &mut warnings,
                     source: None,
@@ -3437,7 +3433,7 @@ impl<'w> ServicePass<'w> {
                 // A new wait: not counted yet.
                 envelope.counted = false;
                 if let Err(mut back) = registry.later.push(envelope) {
-                    back.fail(registry.busy(crate::gate::MAIN_TRACK));
+                    back.fail(registry.busy(TrackId::MAIN));
                     self.out(back);
                 }
             }
@@ -3550,7 +3546,7 @@ impl<'w> ServicePass<'w> {
         let mut warnings = Warnings::default();
         let site = CallSite {
             registry,
-            track: crate::gate::MAIN_TRACK,
+            track: TrackId::MAIN,
             tick: self.tick,
             warnings: &mut warnings,
             source: None,
@@ -3883,7 +3879,7 @@ pub fn source_ended(registry: &Registry, source: SourceId, track: TrackId) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use t3dd_base::test_support::Outcome;
+    use t3dd_base::test_support::{Lift, Outcome};
 
     #[test]
     fn published_gestures_never_read_torn() -> Outcome {
@@ -3891,6 +3887,8 @@ mod tests {
         let published = PublishedGestures::new();
         let done = core::sync::atomic::AtomicBool::new(false);
         let torn = std::thread::scope(|scope| {
+            // Raised as it falls, a failure included: the reader ends before the scope waits.
+            let writing_done = Lift::releasing(&done);
             let reader = scope.spawn(|| {
                 let mut torn = 0_u32;
                 while !done.load(Ordering::Acquire) {
@@ -3923,7 +3921,7 @@ mod tests {
                 }
                 published.publish(&registry, &table);
             }
-            done.store(true, Ordering::Release);
+            drop(writing_done);
             reader.join().unwrap_or(u32::MAX)
         });
         assert_eq!(torn, 0);

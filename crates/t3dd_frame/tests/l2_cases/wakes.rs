@@ -6,7 +6,7 @@ use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
-use t3dd_base::test_support::{TEST_TRACK, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::StepMode;
@@ -399,7 +399,7 @@ fn waits_per_image(tracks: u16) -> Result<f64, String> {
     let made = images.images_count();
     assert!(made >= 240);
     // The steps keep their time all along.
-    steps_on_time(&rig, &probe, TEST_TRACK, origin)?;
+    steps_on_time(&rig, &probe, TrackId::MAIN, origin)?;
     Ok(rig.conductor.status().waits as f64 / made as f64)
 }
 

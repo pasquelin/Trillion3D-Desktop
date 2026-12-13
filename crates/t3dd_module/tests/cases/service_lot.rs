@@ -9,12 +9,12 @@ use std::time::Instant;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    KeptOpener, Log, SPENT_LOT, Step, TRACK, Witness, ask, closed, commands, install_launch,
+    KeptOpener, Log, SPENT_LOT, Step, Witness, ask, closed, commands, install_launch,
     prepared_host, prepared_host_on, present, result, said_host, scheduler, serve, serve_in, until,
     witness, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos};
+use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos, TrackId};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::{
@@ -55,7 +55,7 @@ fn module_work_advances_under_a_loaded_lot() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -115,7 +115,7 @@ fn module_deadline_counts_from_its_own_start() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -197,7 +197,7 @@ fn an_overlong_unit_is_said_and_counted() -> Outcome {
     let (mut host, commands) = said_host(&[&P_OVERLONG], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -241,7 +241,7 @@ fn module_trim_resumes_at_its_cursor() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -287,7 +287,7 @@ fn a_trim_passes_a_module_off_without_counting_it() -> Outcome {
     let mut host = prepared_host(&[&P_SKIP_OFF, &P_SKIP_ON], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

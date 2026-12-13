@@ -122,15 +122,13 @@ pub static HOLD: AtomicBool = AtomicBool::new(false);
 /// Set when `trial.holder` began a step held.
 pub static ENTERED: AtomicBool = AtomicBool::new(false);
 
-/// Holds its step while `HOLD` is set.
+/// Holds its step while `HOLD` is set, raised by a guard (`Lift::holding`).
 #[system(module = "trial", exclusive)]
 pub fn holder(_world: &mut World) -> Result<(), EcsError> {
     if HOLD.load(Ordering::Acquire) {
         ENTERED.store(true, Ordering::Release);
     }
-    while HOLD.load(Ordering::Acquire) {
-        std::thread::yield_now();
-    }
+    t3dd_base::test_support::held_while(&HOLD);
     Ok(())
 }
 

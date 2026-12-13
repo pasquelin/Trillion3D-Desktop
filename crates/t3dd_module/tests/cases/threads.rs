@@ -8,15 +8,15 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Lift, Outcome, held_until};
 
 use super::common::{
-    Heard, TRACK, ask, behind, closed, commands, grace_service, head_of, history, long_grace_ms,
+    Heard, ask, behind, closed, commands, grace_service, head_of, history, long_grace_ms,
     open_thread, past, place, prepared_host_with, present, result, said_host, scheduler, serve,
     serve_until_with, serve_with, short_grace_ms, until, values, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::EngineError;
+use t3dd_base::{EngineError, TrackId};
 use t3dd_command::Registry;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::{
@@ -83,8 +83,10 @@ impl Lingers {
         self.prepared.load(Ordering::Relaxed)
     }
 
-    fn release(&self) {
-        self.release.store(true, Ordering::Release);
+    /// The guard of a test that lets the threads of its lives end as it falls, the test failed
+    /// or not.
+    fn let_go(&'static self) -> Lift<'static> {
+        Lift::releasing(&self.release)
     }
 }
 
@@ -123,11 +125,11 @@ impl ModuleDefinition for Lingering {
             context.opener(),
             "test-linger",
             Box::new(move |_thread| {
-                // Never its stop: the end of its channel, then the test; bounded, asleep
-                // between two looks, an end at the bound counted apart.
-                let released = until(|| {
-                    watched.load(Ordering::Acquire) && seen.release.load(Ordering::Acquire)
-                });
+                // Never its stop: the test, then the end of its channel; an end at the bound
+                // counted apart.
+                held_until(&seen.release);
+                let released = seen.release.load(Ordering::Acquire)
+                    && until(|| watched.load(Ordering::Acquire));
                 let count = if released {
                     &seen.ended
                 } else {
@@ -213,12 +215,13 @@ static P_CLOSED: PresentModule = present("closed", &[], &CLOSED);
 #[test]
 fn a_thread_ending_after_its_channel_closes_is_not_counted() -> Outcome {
     let scheduler = scheduler()?;
+    let let_go = CLOSED_SEEN.let_go();
     let (mut host, commands) = said_host(&[&P_CLOSED], true, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.stop_left_over"])?;
     let mut service = service(long_grace_ms()?)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -232,7 +235,7 @@ fn a_thread_ending_after_its_channel_closes_is_not_counted() -> Outcome {
     ask(&host, "closed", false, 2)?;
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
     assert_eq!(watched(&commands)?, 1, "the thread outlives the stop");
-    CLOSED_SEEN.release();
+    drop(let_go);
     assert!(until(|| {
         serve_with(&mut host, &mut ctx, &mut service);
         watched(&commands).is_ok_and(|count| count == 0)
@@ -263,13 +266,14 @@ const SERVICE_POINTS_PAST: usize = 3;
 #[test]
 fn stop_wait_extends_the_grace() -> Outcome {
     let scheduler = scheduler()?;
+    let let_go = EXTENDED_SEEN.let_go();
     let (mut host, commands) = said_host(&[&P_EXTENDED], true, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.stop_left_over"])?;
     let grace_ms = short_grace_ms()?;
     let mut service = service(grace_ms)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -289,7 +293,7 @@ fn stop_wait_extends_the_grace() -> Outcome {
     }
     assert_eq!(watched(&commands)?, 1);
     assert_eq!(outlived(&mut heard, &commands), 0);
-    EXTENDED_SEEN.release();
+    drop(let_go);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     drop(commands);
@@ -311,13 +315,14 @@ static P_OUTLIVING: PresentModule = present("outliving", &[], &OUTLIVING);
 #[test]
 fn a_thread_outliving_its_grace_is_said_once() -> Outcome {
     let scheduler = scheduler()?;
+    let let_go = OUTLIVING_SEEN.let_go();
     let (mut host, commands) = said_host(&[&P_OUTLIVING], true, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.stop_left_over"])?;
     let grace_ms = short_grace_ms()?;
     let mut service = service(grace_ms)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -347,7 +352,7 @@ fn a_thread_outliving_its_grace_is_said_once() -> Outcome {
         "said once, with its module, its kind and its count"
     );
     assert_eq!(watched(&commands)?, 0);
-    OUTLIVING_SEEN.release();
+    drop(let_go);
     scheduler.stop();
     drop(commands);
     drop(service);
@@ -369,13 +374,14 @@ static P_PANICKED: PresentModule = present("panicked_linger", &[], &PANICKED);
 #[test]
 fn a_panic_gives_its_threads_the_grace_in_force() -> Outcome {
     let scheduler = scheduler()?;
+    let let_go = PANICKED_SEEN.let_go();
     let (mut host, commands) = said_host(&[&P_PANICKED], true, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.stop_left_over"])?;
     let grace_ms = short_grace_ms()?;
     let mut service = service(grace_ms)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -395,7 +401,7 @@ fn a_panic_gives_its_threads_the_grace_in_force() -> Outcome {
         serve_with(&mut host, &mut ctx, &mut service);
     }
     assert_eq!(outlived(&mut heard, &commands), 1);
-    PANICKED_SEEN.release();
+    drop(let_go);
     scheduler.stop();
     drop(commands);
     drop(service);
@@ -416,11 +422,12 @@ static P_RESTART: PresentModule = present("restart", &[], &RESTART);
 #[test]
 fn a_restart_sees_the_earlier_thread_end() -> Outcome {
     let scheduler = scheduler()?;
+    let let_go = RESTART_SEEN.let_go();
     let (mut host, commands) = said_host(&[&P_RESTART], true, &scheduler)?;
     let mut service = service(long_grace_ms()?)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -453,7 +460,7 @@ fn a_restart_sees_the_earlier_thread_end() -> Outcome {
         1,
         "prepared while its earlier thread runs"
     );
-    RESTART_SEEN.release();
+    drop(let_go);
     assert!(serve_until_with(
         &mut host,
         &mut ctx,
@@ -488,13 +495,14 @@ const LATE_INVOCATION: u64 = 8;
 #[test]
 fn a_restart_past_its_delay_fails() -> Outcome {
     let scheduler = scheduler()?;
+    let let_go = LATE_SEEN.let_go();
     let (mut host, commands) = said_host(&[&P_LATE], true, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.start_failed"])?;
     let grace_ms = short_grace_ms()?;
     let mut service = service(grace_ms)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -532,7 +540,7 @@ fn a_restart_past_its_delay_fails() -> Outcome {
             head_of(codes::EARLIER_THREAD_ALIVE.as_str())
         ]]
     );
-    LATE_SEEN.release();
+    drop(let_go);
     scheduler.stop();
     drop(commands);
     drop(service);
@@ -553,12 +561,13 @@ static P_QUIET: PresentModule = present("quiet_stop", &[], &QUIET);
 #[test]
 fn a_stop_with_living_threads_allocates_nothing() -> Outcome {
     let scheduler = scheduler()?;
+    let let_go = QUIET_SEEN.let_go();
     let (mut host, commands) = said_host(&[&P_QUIET], true, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.stopped"])?;
     let mut service = service(long_grace_ms()?)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -583,7 +592,7 @@ fn a_stop_with_living_threads_allocates_nothing() -> Outcome {
     assert_eq!(counted.count_total, 0, "{counted:?}");
     assert_eq!(heard.said(&commands).len(), 1, "the stop is said");
     assert_eq!(watched(&commands)?, 1, "its thread is watched");
-    QUIET_SEEN.release();
+    drop(let_go);
     scheduler.stop();
     drop(commands);
     drop(service);
@@ -652,17 +661,18 @@ impl ModuleDefinition for Stalling {
             context.opener(),
             "test-stalling",
             Box::new(move |thread| {
-                until(|| {
-                    if thread.should_stop() {
-                        seen.stop_seen.store(true, Ordering::Release);
-                    }
-                    seen.release.load(Ordering::Acquire)
-                });
+                // Its stop asked, noted; then held until the test lets it end.
+                if until(|| thread.should_stop() || seen.release.load(Ordering::Acquire))
+                    && thread.should_stop()
+                {
+                    seen.stop_seen.store(true, Ordering::Release);
+                }
+                held_until(&seen.release);
             }),
         )?;
         drop(thread);
         seen.opened.store(true, Ordering::Release);
-        until(|| seen.go.load(Ordering::Acquire));
+        held_until(&seen.go);
         Ok(Box::new(Stalled { seen }))
     }
 }
@@ -687,11 +697,15 @@ const STALLING_INVOCATION: u64 = 51;
 #[test]
 fn stop_all_during_a_preparation_closes_its_life() -> Outcome {
     let scheduler = scheduler()?;
+    // Raised as they fall, the test failed or not, before the scheduler: the preparation ends,
+    // then its thread.
+    let release = Lift::releasing(&STALLS.release);
+    let go = Lift::releasing(&STALLS.go);
     let (mut host, commands) = said_host(&[&P_STALLING], false, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.start_failed"])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -721,14 +735,14 @@ fn stop_all_during_a_preparation_closes_its_life() -> Outcome {
     assert!(until(|| STALLS.stop_seen.load(Ordering::Acquire)));
     // The preparation ends on the one worker of service: its outcome is given before this job
     // runs, and the next pass takes it.
-    STALLS.go.store(true, Ordering::Release);
+    drop(go);
     assert!(behind(&scheduler)?);
     serve(&mut host, &mut ctx);
     assert!(!host.board().pending(), "the late outcome is taken");
     assert_eq!(STALLS.dropped.load(Ordering::Relaxed), 1, "the value drops");
     assert_eq!(host.board().state_of("stalling"), Some(ModuleState::Off));
     assert_eq!(history(&host), [(0, ChangeCause::HostStop)]);
-    STALLS.release.store(true, Ordering::Release);
+    drop(release);
     scheduler.stop();
     drop(commands);
     assert!(closed(host), "the host kept its board");
@@ -756,6 +770,8 @@ static P_SECOND: PresentModule = present("second_stop", &[], &SECOND);
 #[test]
 fn a_second_stop_after_the_first_threads_ended_allocates_nothing() -> Outcome {
     let scheduler = scheduler()?;
+    let second_go = SECOND_SEEN.let_go();
+    let first_go = FIRST_SEEN.let_go();
     let commands = commands()?;
     let one_thread = ModuleHostValues {
         max_dedicated_threads: 1,
@@ -771,7 +787,7 @@ fn a_second_stop_after_the_first_threads_ended_allocates_nothing() -> Outcome {
     let mut service = service(long_grace_ms()?)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -784,7 +800,7 @@ fn a_second_stop_after_the_first_threads_ended_allocates_nothing() -> Outcome {
     ));
     ask(&host, "first_stop", false, 91)?;
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
-    FIRST_SEEN.release();
+    drop(first_go);
     // Ended as the host reads it, its watch still in the list: the body counts its end before
     // it returns.
     assert!(until(|| FIRST_SEEN.last_finished()));
@@ -795,7 +811,7 @@ fn a_second_stop_after_the_first_threads_ended_allocates_nothing() -> Outcome {
     });
     assert_eq!(report.stopped, 1, "{report:?}");
     assert_eq!(counted.count_total, 0, "{counted:?}");
-    SECOND_SEEN.release();
+    drop(second_go);
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())
@@ -816,13 +832,14 @@ static P_AGAIN: PresentModule = present("again_after_outlived", &[], &AGAIN);
 #[test]
 fn a_preparation_reads_the_threads_of_earlier_lives_still_alive() -> Outcome {
     let scheduler = scheduler()?;
+    let let_go = AGAIN_SEEN.let_go();
     let (mut host, commands) = said_host(&[&P_AGAIN], true, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.stop_left_over"])?;
     let grace_ms = short_grace_ms()?;
     let mut service = service(grace_ms)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -857,7 +874,7 @@ fn a_preparation_reads_the_threads_of_earlier_lives_still_alive() -> Outcome {
         1,
         "the second preparation reads the thread of the first life"
     );
-    AGAIN_SEEN.release();
+    drop(let_go);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     drop(commands);

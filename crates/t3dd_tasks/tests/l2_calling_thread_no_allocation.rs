@@ -10,7 +10,7 @@ mod machine;
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
-use t3dd_base::test_support::TEST_RUN_LIMIT;
+use t3dd_base::test_support::{TEST_RUN_LIMIT, until_within};
 
 use machine::{one_level, quiet_config};
 use t3dd_alloc::counting::AllocationWindow;
@@ -193,11 +193,11 @@ fn read_on_a_worker(scheduler: &Scheduler, at: usize, started: Instant) -> Resul
 /// Spins until `done` — which may run a turn of work itself, as a pump — within the bound of
 /// the test.
 fn wait_for(started: Instant, mut done: impl FnMut() -> bool) -> Result<(), TaskError> {
-    while !done() {
-        if started.elapsed() > TEST_RUN_LIMIT {
-            return Err(TaskError::Stopping);
-        }
-        std::thread::yield_now();
+    // A yield between two looks: the one wait for a fact, which asks nothing of the heap.
+    let left = TEST_RUN_LIMIT.saturating_sub(started.elapsed());
+    if until_within(left, core::time::Duration::ZERO, &mut done) {
+        Ok(())
+    } else {
+        Err(TaskError::Stopping)
     }
-    Ok(())
 }

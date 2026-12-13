@@ -2381,9 +2381,14 @@ mod tests {
             held.store(true, Ordering::Release);
             std::thread::sleep(core::time::Duration::from_millis(20));
         });
-        while !held.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
+        assert!(
+            t3dd_base::test_support::until_within(
+                t3dd_base::test_support::TEST_WAIT_LIMIT,
+                core::time::Duration::ZERO,
+                &mut || held.load(Ordering::Acquire)
+            ),
+            "the cell of the port never held"
+        );
     }
 
     /// The cell of a port held an instant — as a registration or an unregistration holds it —

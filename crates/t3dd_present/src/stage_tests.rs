@@ -11,11 +11,10 @@ use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use t3dd_base::test_support::TEST_TRACK;
-use t3dd_base::test_support::until_within;
+use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 use t3dd_base::{
     HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, NanoDuration, Nanos,
-    Rate,
+    Rate, TrackId,
 };
 use t3dd_command::test_support::{Heard, test_registry_builder};
 use t3dd_command::{Capabilities, HostFacts};
@@ -48,8 +47,8 @@ use crate::commands::PresentState;
 use crate::counters::{LostReason, OutputCounters};
 use crate::stage::{OutputShared, OutputState};
 use crate::tests::{
-    HZ, LOOK, PATIENCE, SIZE, period, period_at, presented_and_lost, reference_loop,
-    test_texture_desc_in, window_spec,
+    HZ, SIZE, period, period_at, presented_and_lost, reference_loop, test_texture_desc_in,
+    window_spec,
 };
 
 /// The module `gpu` on the reference backend alone.
@@ -127,6 +126,14 @@ const UNWATCHED_POINTS: u32 = 10;
 const IMAGES: u64 = 4;
 /// Fixed (test): the cycles of the conductor played while the card is held.
 const HELD_CYCLES: u32 = 32;
+/// Fixed (test): the gap between two cycles of the conductor timed while the card is held
+/// (`HELD_CYCLES`), and between two lots played while an image is held waiting (`HELD_LOTS`): the
+/// cadence of those steps, which leaves the threads of presentation a turn between two, where
+/// they would pose a value if they wrongly took the turn for a safe point.
+const HELD_STEP_GAP: Duration = Duration::from_millis(1);
+/// Fixed (test): the time between the two reads of the references to the device that must agree
+/// to say them settled: long enough for a gate entered for a moment to be left between them.
+const SETTLED_APART: Duration = Duration::from_millis(1);
 /// Fixed (test): the cycles in a row without a new image that say the bound reached.
 const STILL_CYCLES: u32 = 8;
 /// Fixed (test): the lots played while an image is held waiting, the value of a setting still
@@ -363,7 +370,7 @@ impl Bench {
         self.host.graphs_in_force(wanted);
         self.host.serve(
             &mut ServiceContext {
-                track: TEST_TRACK,
+                track: TrackId::MAIN,
                 world: &mut self.world,
                 output: Some(&self.board),
             },
@@ -439,9 +446,9 @@ impl Bench {
             .unwrap_or_else(|error| panic!("a cycle: {error}"));
     }
 
-    /// Serves and cycles until `done`, at most `PATIENCE`.
+    /// Serves and cycles until `done`, at most `TEST_WAIT_LIMIT`.
     fn until(&mut self, mut done: impl FnMut(&mut Self) -> bool) -> bool {
-        until_within(PATIENCE, LOOK, &mut || {
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             if done(self) {
                 return true;
             }
@@ -678,9 +685,9 @@ impl Bench {
     /// so that a gate entered for a moment by a thread or a node is never counted.
     fn settled_strong_count(device: &Weak<GpuDevice>) -> usize {
         let mut count = device.strong_count();
-        let settled = until_within(PATIENCE, LOOK, &mut || {
+        let settled = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             let before = count;
-            thread::sleep(LOOK);
+            thread::sleep(SETTLED_APART);
             count = device.strong_count();
             before == count
         });
@@ -748,7 +755,7 @@ impl Bench {
             let began = Instant::now();
             self.cycle();
             cycles.push(began.elapsed());
-            thread::sleep(LOOK);
+            thread::sleep(HELD_STEP_GAP);
         }
         cycles.sort_unstable();
         cycles.get(cycles.len() / 2).copied().unwrap_or_default()
@@ -787,7 +794,7 @@ impl Drop for Bench {
         }
         self.host.stop_all(
             &mut ServiceContext {
-                track: TEST_TRACK,
+                track: TrackId::MAIN,
                 world: &mut self.world,
                 output: Some(&self.board),
             },
@@ -837,7 +844,10 @@ fn present_holds_no_device_between_service_points() {
     // At rest: no image asked, the one presented handled by its thread.
     let shared = bench.shared_of(window);
     assert!(
-        until_within(PATIENCE, LOOK, &mut || shared.in_flight.waiting() == 0),
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || shared
+            .in_flight
+            .waiting()
+            == 0),
         "the image handled"
     );
     let with_present = Bench::settled_strong_count(&device);
@@ -1180,7 +1190,7 @@ fn a_new_layer_images_is_said_in_force_once_the_surfaces_are_made_again() {
 
 impl Bench {
     /// Plays lots of service after the lot `at`, each with a cycle of the conductor and an image
-    /// asked, until the setting `name` runs at `value`, at most `PATIENCE`; at each lot, `check`
+    /// asked, until the setting `name` runs at `value`, at most `TEST_WAIT_LIMIT`; at each lot, `check`
     /// reads the bench while the value waits (`false`) and once it runs (`true`).
     fn lots_until_running(
         &mut self,
@@ -1189,7 +1199,7 @@ impl Bench {
         value: &SettingValue,
         check: &mut dyn FnMut(&Self, bool),
     ) -> bool {
-        until_within(PATIENCE, LOOK, &mut || {
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             *at += 1;
             self.settings_lot(*at, None);
             let runs = self.running(name).as_ref() == Some(value);
@@ -1337,7 +1347,10 @@ fn a_stale_list_of_the_displays_poses_no_period() {
         .unwrap_or_else(|error| panic!("the displays said: {error}"));
     bench.client.wake_loop();
     assert!(
-        until_within(PATIENCE, LOOK, &mut || bench.client.displays().version()
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || bench
+            .client
+            .displays()
+            .version()
             != version),
         "the displays written"
     );
@@ -1520,7 +1533,7 @@ fn a_new_thread_class_is_said_in_force_once_the_threads_pose_it() {
         bench.settings_lot(at, None);
         bench.cycle();
         bench.client.wake_loop();
-        thread::sleep(LOOK);
+        thread::sleep(HELD_STEP_GAP);
     }
     assert_ne!(
         bench.running(NAME).as_ref(),
@@ -1671,7 +1684,7 @@ fn no_wait_on_frame_threads_for_present() {
     // The bound reached: the images launched stop rising for a run of cycles.
     let mut rendered = OutputCounters::read(&shared.counters.rendered);
     let mut still = 0;
-    let stopped = until_within(PATIENCE, LOOK, &mut || {
+    let stopped = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
         bench.serve();
         bench.ask_images();
         bench.cycle();
@@ -1884,7 +1897,7 @@ fn a_full_board_starts_no_thread_before_its_stage() {
         })
         .collect();
     assert!(
-        until_within(PATIENCE, LOOK, &mut || {
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             bench.client.wake_loop();
             windows
                 .iter()
@@ -2330,7 +2343,7 @@ fn failed_output_restarts_through_its_command() {
             .is_some_and(|command| command.starts_with("present.output.run")),
         "the command that starts it again: {status:?}"
     );
-    assert!(t3dd_journal::test_support::settle_within(PATIENCE));
+    assert!(t3dd_journal::test_support::settle_within(TEST_WAIT_LIMIT));
     let said = |text: &str| {
         t3dd_journal::test_support::count_after(
             journal_before,

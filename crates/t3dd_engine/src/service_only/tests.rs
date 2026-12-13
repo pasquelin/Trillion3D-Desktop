@@ -4,13 +4,14 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
-use t3dd_base::TickIndex;
+use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::test_support::{
     Heard, envelope_json, interface_person, interface_person_numbered,
 };
 use t3dd_command::{
-    CallRequest, CallSource, CallTicket, EVENT_PAYLOAD_WORDS, InvocationId, MAIN_TRACK,
-    OutboundWaker, Registry, Status, TopicId,
+    CallRequest, CallSource, CallTicket, EVENT_PAYLOAD_WORDS, InvocationId, OutboundWaker,
+    Registry, Status, TopicId,
 };
 use t3dd_settings::{EntryValue, FactSet, RegistrySettings, SettingValue, Source};
 use t3dd_tasks::ServiceClass;
@@ -148,19 +149,13 @@ fn a_topology_read_again_survives_a_refusal_of_the_scheduler() {
     assert!(service_loop.upkeep.topology.same_machine(&many));
 }
 
-/// The looks a test gives the journal to drain before it fails: past them, it never does.
-const LOOKS: usize = 1 << 26;
-
 /// Drains the journal until no ring holds a record: a record written in the tick of a drain
 /// waits for the next one.
 fn drain_journal() {
-    for _ in 0..LOOKS {
-        if !t3dd_journal::drain().busy && !t3dd_journal::any_ring_pending() {
-            return;
-        }
-        std::thread::yield_now();
-    }
-    panic!("the journal does not drain");
+    let drained = until_within(TEST_WAIT_LIMIT, std::time::Duration::ZERO, &mut || {
+        !t3dd_journal::drain().busy && !t3dd_journal::any_ring_pending()
+    });
+    assert!(drained, "the journal does not drain");
 }
 
 /// The refusals of the scheduler the journal said after the number `after`, once drained.
@@ -202,7 +197,7 @@ fn the_retry_due_never_plays_a_lot() {
     let mut test = host(&[]);
     let service_loop = test.host.service_loop();
     // Served until no work waits: nothing is due, no wake waits.
-    let served = (0..LOOKS).any(|_| {
+    let served = until_within(TEST_WAIT_LIMIT, std::time::Duration::ZERO, &mut || {
         let works = service_loop.has_work();
         if works {
             service_loop.lot();
@@ -505,28 +500,20 @@ fn a_waiting_event_read_is_served_before_its_deadline() {
     served_at_its_wake(&test, &mut reader, &watch.woken);
 }
 
-/// The longest a thread of a test waits for what the loop does: past it, the test fails, never
-/// hangs.
-const BOUND: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// How often a thread of a test looks at what it waits for.
-const LOOK: std::time::Duration = std::time::Duration::from_millis(1);
-
 /// The events of the burst of a test, emitted one look apart: each emitted after the loop
 /// sorted the one before, most of them.
 const BURST: usize = 32;
 
-/// Waits, `BOUND` at most, for the loop of `state` asleep.
+/// Waits, `TEST_WAIT_LIMIT` at most, for the loop of `state` asleep.
 fn once_asleep(state: &crate::host::HostState) {
-    let start = std::time::Instant::now();
-    while !state.asleep.load(Ordering::Acquire) && start.elapsed() < BOUND {
-        std::thread::sleep(LOOK);
-    }
+    let _asleep = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+        state.asleep.load(Ordering::Acquire)
+    });
 }
 
 /// Emits `count` events of `topic` on `commands` from a thread of its own, once the loop of
-/// `state` is asleep, one `LOOK` apart: an emitter out of any lot. Then it waits, `BOUND` at
-/// most, for its `count` events numbered past `after`; past it, it wakes the loop by `waker`
+/// `state` is asleep, one `TEST_PAUSE` apart: an emitter out of any lot. Then it waits, `TEST_WAIT_LIMIT`
+/// at most, for its `count` events numbered past `after`; past it, it wakes the loop by `waker`
 /// with a mark, so that the test ends, and says the loop was never woken for them (`missed`).
 fn emitted_while_asleep(
     commands: &Arc<Registry>,
@@ -541,18 +528,17 @@ fn emitted_while_asleep(
         for _ in 0..count {
             let _emitted = commands.emit(
                 topic,
-                MAIN_TRACK,
+                TrackId::MAIN,
                 TickIndex(0),
                 InvocationId::NONE,
                 [1; EVENT_PAYLOAD_WORDS],
             );
-            std::thread::sleep(LOOK);
+            std::thread::sleep(TEST_PAUSE);
         }
-        let start = std::time::Instant::now();
-        while numbered_past(&commands, topic, after) < count && start.elapsed() < BOUND {
-            std::thread::sleep(LOOK);
-        }
-        if numbered_past(&commands, topic, after) < count {
+        let came = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            numbered_past(&commands, topic, after) >= count
+        });
+        if !came {
             told.store(true, Ordering::SeqCst);
             waker.wake();
         }
@@ -572,7 +558,7 @@ fn numbered_past(commands: &Registry, topic: TopicId, after: u64) -> usize {
 /// due of the start, such as facts that settle, would run one).
 fn at_rest(service_loop: &mut ServiceOnlyLoop) {
     service_loop.run_until(&|lots| lots.next_due().is_none());
-    let served = (0..LOOKS).any(|_| {
+    let served = until_within(TEST_WAIT_LIMIT, std::time::Duration::ZERO, &mut || {
         let works = service_loop.has_work() || service_loop.commands.events_pending();
         if works {
             service_loop.lot();
@@ -596,7 +582,7 @@ fn an_event_emitted_out_of_a_lot_wakes_the_loop_for_a_waiting_read() {
     // One event emitted and sorted before: the read waits past it.
     let _first = commands.emit(
         watch.topic,
-        MAIN_TRACK,
+        TrackId::MAIN,
         TickIndex(0),
         InvocationId::NONE,
         [1; EVENT_PAYLOAD_WORDS],
@@ -690,7 +676,7 @@ fn emitted_without_rest(
         let emit = || {
             commands.emit(
                 topic,
-                MAIN_TRACK,
+                TrackId::MAIN,
                 TickIndex(0),
                 InvocationId::NONE,
                 [1; EVENT_PAYLOAD_WORDS],
@@ -779,7 +765,7 @@ impl OutboundWaker for ReEmitter {
         if let Some(commands) = self.commands.upgrade() {
             let _emitted = commands.emit(
                 self.topic,
-                MAIN_TRACK,
+                TrackId::MAIN,
                 TickIndex(0),
                 InvocationId::NONE,
                 [1; EVENT_PAYLOAD_WORDS],
@@ -821,7 +807,7 @@ fn an_emitter_without_end_lets_the_loop_drain_the_journal() {
     // The first event: its pass, in the lot `run_until` opens with, starts the chain.
     let _first = commands.emit(
         topic,
-        MAIN_TRACK,
+        TrackId::MAIN,
         TickIndex(0),
         InvocationId::NONE,
         [1; EVENT_PAYLOAD_WORDS],

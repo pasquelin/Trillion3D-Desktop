@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use t3dd_settings::test_support::project_file;
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{FrameIndex, HostKind, HostProfile, ModuleName, NanoDuration, Rate};
 use t3dd_frame::clock::SimSpeed;
 use t3dd_frame::conductor::{
@@ -19,7 +20,6 @@ use t3dd_frame::settings::{
     FrameOutputSettings, FramePacingSettings, FramePipelineSettings, FrameSimSettings,
     FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
 };
-use t3dd_settings::test_support::name_key;
 use t3dd_settings::{SettingRef, SettingSetDecl, SettingTexts, SettingsBuilder, SettingsRegistry};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
@@ -436,14 +436,13 @@ fn initial_above_limit_is_refused() {
 
 /// A registry that holds the set `frame.output`.
 fn output_registry() -> SettingsRegistry {
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    if let Err(error) = builder.add_set(ModuleName("frame"), FrameOutputSettings::DECL) {
-        panic!("the set frame.output is taken: {error}");
-    }
-    match builder.freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    }
+    t3dd_settings::test_support::registry_of_sets(
+        HostKind::Game,
+        &[("frame", FrameOutputSettings::DECL)],
+        t3dd_settings::FactSet::new(),
+        None,
+    )
+    .unwrap_or_else(|error| panic!("the registry of the set frame.output: {error}"))
 }
 
 /// `frame.output.phase_master` is a name key (`frame.md` amendment 11 point 51 (c)): a text

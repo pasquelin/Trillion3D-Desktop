@@ -69,7 +69,11 @@ pub(super) fn world_reading_link(run: &Path) -> Outcome<(World, SettingsService)
     builder.add_facts(FactSet::new().with(USER_RUNTIME_DIR, FactValue::Text(run.into())));
     let (registry, _) = builder.freeze()?;
     let mut settings = test_settings_service(registry, TEST_SAVES_SOURCE);
-    world.install_settings(settings.registry_mut().track_born(MAIN_TRACK, None, None))?;
+    world.install_settings(
+        settings
+            .registry_mut()
+            .track_born(TrackId::MAIN, None, None),
+    )?;
     Ok((world, settings))
 }
 
@@ -245,7 +249,7 @@ impl Hosted {
         let wanted = self.host.board().wanted_generation();
         self.host.graphs_in_force(wanted);
         let mut ctx = ServiceContext {
-            track: MAIN_TRACK,
+            track: TrackId::MAIN,
             world: &mut self.world,
             output: None,
         };
@@ -337,7 +341,7 @@ impl Hosted {
     /// Stops the host, then the scheduler.
     pub(super) fn end(mut self) -> Outcome {
         let mut ctx = ServiceContext {
-            track: MAIN_TRACK,
+            track: TrackId::MAIN,
             world: &mut self.world,
             output: None,
         };

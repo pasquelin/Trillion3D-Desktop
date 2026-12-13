@@ -3,7 +3,6 @@
 
 use core::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use t3dd_base::test_support::TEST_RUN_LIMIT;
 
 use t3dd_tasks::test_support::{WorkerRole, current_worker_role};
 use t3dd_tasks::{Band, Scheduler, TaskError, TaskHandle, TaskTraits};
@@ -19,8 +18,9 @@ pub fn family_of_thread() -> &'static str {
     }
 }
 
-/// Posts a task of `band` that holds its worker until `release`, and waits until it runs
-/// (`held`, under the bounds of lot L4).
+/// Posts a task of `band` that holds its worker until `release`, at most the bound of a whole
+/// test (a hold spans several waits of the test in a row), and waits until it runs (`held`, under
+/// the bounds of lot L4).
 ///
 /// # Errors
 ///
@@ -30,12 +30,7 @@ pub fn hold(
     band: Band,
     release: &Arc<AtomicBool>,
 ) -> Result<TaskHandle, TaskError> {
-    crate::held::hold_with(
-        scheduler,
-        band,
-        TaskTraits::default(),
-        release,
-        TEST_RUN_LIMIT,
-        |done| until(done),
-    )
+    crate::held::hold_with(scheduler, band, TaskTraits::default(), release, |done| {
+        until(done)
+    })
 }

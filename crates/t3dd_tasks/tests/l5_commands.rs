@@ -16,6 +16,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 
+use t3dd_base::test_support::{Lift, held_until};
 use t3dd_base::{HostKind, ModuleName, NanoDuration};
 use t3dd_command::test_support::{TEST_LISTENER, call_now, listen, local_person as source};
 use t3dd_command::{CallRequest, Envelope, Plan, Registry, Status, codes as command_codes};
@@ -1234,8 +1235,9 @@ impl ExclusiveTask for Held {
         let hold = &self.0;
         if hold.armed.swap(false, Ordering::AcqRel) {
             hold.held.store(true, Ordering::Release);
-            // Let go by the test, or at `TEST_WAIT_LIMIT`: the test then fails on its own.
-            until(|| hold.released.load(Ordering::Acquire));
+            // Let go by the guard of the test, whatever way it ends; at most the bound of a
+            // whole test, as a last resort.
+            held_until(&hold.released);
         }
         std::thread::sleep(NODE_TAKES);
         Ok(ExclusiveOutcome::Continue)
@@ -1280,6 +1282,7 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
             hold.armed.store(true, Ordering::Release);
             hold.held.store(false, Ordering::Release);
             hold.released.store(false, Ordering::Release);
+            let released = Lift::releasing(&hold.released);
             let ticket = match me.run_graph(slot, Band::Frame, VersionBase(0)) {
                 Ok(ticket) => ticket,
                 Err(error) => panic!("the run starts: {error}"),
@@ -1292,7 +1295,7 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
             if let Err(error) = scheduler.apply(&config, &one_level(4)) {
                 panic!("{error}");
             }
-            hold.released.store(true, Ordering::Release);
+            drop(released);
             assert!(matches!(
                 me.wait(ticket),
                 Ok(RunWait::Finished(RunOutcome::Done))

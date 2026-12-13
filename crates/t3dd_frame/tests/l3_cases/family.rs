@@ -7,6 +7,7 @@ use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{PERMILLE, TrackId};
 use t3dd_ecs::{
     AuthorityCheck, Component, DeferredWriter, EcsError, Query, ReflectedValues, World, system,
@@ -19,7 +20,6 @@ use t3dd_frame::family::{
 use t3dd_frame::settings::FrameFamilySettings;
 use t3dd_frame::step::{StepSystem, StepTemplate};
 use t3dd_frame::test_support::declare_test_family;
-use t3dd_settings::test_support::name_key;
 use t3dd_settings::{SettingSetValue, SettingValue};
 
 use super::trial::{

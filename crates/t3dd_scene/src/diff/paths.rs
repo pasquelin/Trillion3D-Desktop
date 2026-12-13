@@ -87,12 +87,11 @@ impl TreePaths {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::syntax::read_source_tree;
+    use crate::test_support::tree_of;
     use t3dd_base::test_support::Outcome;
 
     fn path_of(text: &str, rank: usize) -> Outcome<String> {
-        let mut tree = SourceTree::new();
-        read_source_tree(text, &mut tree)?;
+        let tree = tree_of(text)?;
         let object = *tree.objects().get(rank).ok_or("the object")?;
         let mut out = String::new();
         TreePaths::default().write(&tree, &object, &mut out);

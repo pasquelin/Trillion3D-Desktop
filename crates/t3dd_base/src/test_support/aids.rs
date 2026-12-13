@@ -2,7 +2,7 @@
 //! but the bound of a wait, which it holds itself (core.md amendment 69 point 7).
 
 use core::fmt::Debug;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::path::{Path, PathBuf};
 
 /// The outcome of a test, or of a step of one that gives a value: a failure says what went
@@ -20,8 +20,14 @@ pub fn scattered(state: &mut u64) -> u64 {
     *state
 }
 
-/// The track of the tests of every crate: the main one, the track of a host of the tests.
-pub const TEST_TRACK: crate::TrackId = crate::TrackId::MAIN;
+/// The key `text`; a failure of the test when it is not one. The one writing of a key of the
+/// tests of every crate (core.md amendment 71).
+pub fn name_key(text: &str) -> crate::NameKey {
+    match crate::NameKey::new(text) {
+        Ok(key) => key,
+        Err(error) => panic!("{text} is a key: {error:?}"),
+    }
+}
 
 /// Numbers the folders of the tests of a process apart, mixed into the name of each.
 static FOLDERS: AtomicU64 = AtomicU64::new(0);
@@ -152,11 +158,45 @@ impl Draws {
     }
 }
 
+/// Fixed (structure): the bound of a wait made inside one other wait bound by
+/// [`super::TEST_WAIT_LIMIT`] (a task held at a gate, a meeting of two elements, a thread held
+/// until a fact the outer wait looks for): half of it, so that the inner wait ends first and the
+/// message read is its own. Only for that: a wait made in a whole test takes
+/// [`super::TEST_WAIT_LIMIT`], a hold across several waits of a test in a row [`TEST_RUN_LIMIT`].
+/// Only a hang reaches it.
+pub const TEST_INNER_WAIT_LIMIT: core::time::Duration = half_below(super::TEST_WAIT_LIMIT);
+
+/// Half of `bound`, strictly below it: the one writing of a duration of the tests derived from a
+/// bound and kept under it (the bound of an inner wait, a hold that ends before the wait that
+/// sees it, the threshold that tells a thing done at once from one that waited to its bound).
+///
+/// # Panics
+///
+/// When `bound` is zero, the half would not be below it: in a constant, the build fails.
+#[must_use]
+pub const fn half_below(bound: core::time::Duration) -> core::time::Duration {
+    let half = match bound.checked_div(2) {
+        Some(half) => half,
+        None => core::time::Duration::ZERO,
+    };
+    assert!(
+        half.as_nanos() < bound.as_nanos(),
+        "a bound of nothing has no half below it"
+    );
+    half
+}
+
+/// Fixed (structure): the pause of a test between two looks at a fact that comes from another
+/// thread, or between two steps it paces: long enough to leave the core to that thread, short
+/// enough that the test does not wait for nothing.
+pub const TEST_PAUSE: core::time::Duration = core::time::Duration::from_millis(1);
+
 /// Waits until `done` says true, `pause` between two looks, at most `limit`: whether it came. The
 /// one wait for a fact of the tests of every crate: each gives its bound, past which a fault is
-/// said (never a time the test measures), and its pause. A pause of nothing yields the thread
-/// between two looks: a sleep of nothing would not on every system, and the look would hold a
-/// core the thread it waits for needs.
+/// said (never a time the test measures), and its pause. Past the bound, `done` is looked at one
+/// last time before the wait gives up: a fact that came during the last pause still counts. A
+/// pause of nothing yields the thread between two looks: a sleep of nothing would not on every
+/// system, and the look would hold a core the thread it waits for needs.
 pub fn until_within(
     limit: core::time::Duration,
     pause: core::time::Duration,
@@ -176,6 +216,59 @@ pub fn until_within(
         }
     }
     true
+}
+
+/// A flag of a test set to a value when the guard falls: a hold, a gate or a block the test
+/// placed is lifted at its place in the test, or as the test unwinds after a failure, a panic or
+/// a `?`, so that it never holds a thread past the test. The one writing of that guard of the
+/// tests of every crate (core.md amendment 71 point 2): what a hold waits for at most is
+/// [`TEST_RUN_LIMIT`], a bound of last resort, the guard letting it go.
+#[must_use = "the flag is set when the guard falls"]
+pub struct Lift<'a> {
+    flag: &'a AtomicBool,
+    value: bool,
+}
+
+impl<'a> Lift<'a> {
+    /// Raises the hold `flag` now, and lowers it when the guard falls.
+    pub fn holding(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self { flag, value: false }
+    }
+
+    /// Raises the release `flag` when the guard falls: what waits for it is let go.
+    pub fn releasing(flag: &'a AtomicBool) -> Self {
+        Self { flag, value: true }
+    }
+}
+
+impl Drop for Lift<'_> {
+    fn drop(&mut self) {
+        self.flag.store(self.value, Ordering::SeqCst);
+    }
+}
+
+/// Holds the calling thread while the hold `flag` is raised ([`Lift::holding`]). The one wait of
+/// a hold of the tests of every crate, with [`held_until`] (core.md amendment 71 point 2): the
+/// pause between two looks is [`TEST_PAUSE`], the bound of last resort [`TEST_RUN_LIMIT`], above
+/// every wait of the test, so that a hold never lets go by itself before the test saw what it
+/// must.
+pub fn held_while(flag: &AtomicBool) {
+    held_as(flag, false);
+}
+
+/// Holds the calling thread until the release `flag` is raised ([`Lift::releasing`]), under the
+/// same pause and bound as [`held_while`].
+pub fn held_until(flag: &AtomicBool) {
+    held_as(flag, true);
+}
+
+/// Holds until `flag` reads `free`, at most [`TEST_RUN_LIMIT`]: past it, the test failed already
+/// by its own bound, and the hold lets go so that its thread ends.
+fn held_as(flag: &AtomicBool, free: bool) {
+    let _let_go = until_within(TEST_RUN_LIMIT, TEST_PAUSE, &mut || {
+        flag.load(Ordering::Acquire) == free
+    });
 }
 
 /// Every Rust file under `folder`, sub-folders included, sorted: the source a test reads to check
@@ -243,9 +336,9 @@ pub fn write_file(path: &std::path::Path, text: &str) {
 }
 
 /// Fixed (structure): the bound of a whole test, and of a wait as long as one (a lot of many
-/// steps, a journal loaded hard, a program of the tests that answers): above any inner wait
-/// ([`super::TEST_WAIT_LIMIT`]), so that the message of a wait that fails is the one read. Only a
-/// hang reaches it.
+/// steps, a journal loaded hard, a program of the tests that answers, a hold across several waits
+/// of the test in a row): above any inner wait ([`super::TEST_WAIT_LIMIT`]), so that the message
+/// of a wait that fails is the one read. Only a hang reaches it.
 pub const TEST_RUN_LIMIT: core::time::Duration = core::time::Duration::from_secs(120);
 
 // The bound of a whole test stays above the bound of a wait inside it.

@@ -8,14 +8,14 @@ use core::cell::Cell;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::Arc;
-use t3dd_base::test_support::{TEST_TRACK, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, until_within};
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
 use t3dd_frame::commands::StatusBoard;
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, MAIN_OUTPUT};
 use t3dd_frame::ring::{FrameRing, FrameSlot, RingOrder};
 use t3dd_frame::track::TrackState;
-use t3dd_settings::test_support::name_key;
 
 use super::lots::with_refused_track;
 use crate::l2_common::{
@@ -280,7 +280,7 @@ fn two_stages_that_skip_allocate_nothing() {
         // it runs), then lets it go for 10: the same passages whatever the load of the machine.
         let mut play = |rig: &mut Rig, phases: u32| {
             for _ in 0..phases {
-                wall_images.hold.store(true, Ordering::Release);
+                let wall_held = Lift::holding(&wall_images.hold);
                 let mut held = 0;
                 let mut cycles = 0_u32;
                 while held < 30 {
@@ -291,13 +291,10 @@ fn two_stages_that_skip_allocate_nothing() {
                         held += 1;
                     }
                     cycles += 1;
-                    if cycles >= 10_000 {
-                        // Let go before failing: a worker held would never stop.
-                        wall_images.hold.store(false, Ordering::Release);
-                        panic!("the second stage never drew");
-                    }
+                    // Failed, the guard lets the image go as it falls.
+                    assert!(cycles < 10_000, "the second stage never drew");
                 }
-                wall_images.hold.store(false, Ordering::Release);
+                drop(wall_held);
                 for _ in 0..10 {
                     now += STEP_120;
                     settle_but_held(rig, Nanos(now), wall, &wall_images);
@@ -346,8 +343,7 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
             rig.settle(Nanos(now));
         }
         // A lot and an image held out.
-        probe.hold.store(true, Ordering::Release);
-        images.hold.store(true, Ordering::Release);
+        let held = (Lift::holding(&probe.hold), Lift::holding(&images.hold));
         now += STEP_120;
         // A cycle at each look, the thread yielded between two (a pause of nothing).
         let out = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
@@ -365,8 +361,7 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
         assert_eq!(grown, slots.map(|slots| slots + 1));
         let mut paused = false;
         let allocations = allocation_counter::measure(|| {
-            probe.hold.store(false, Ordering::Release);
-            images.hold.store(false, Ordering::Release);
+            drop(held);
             rig.settle(Nanos(now));
             // Paused, the track publishes nothing: both stages read everything, and every slot
             // of the grown ring comes home, free.
@@ -396,7 +391,7 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
 /// of that stage which takes only its newest, point 31) allocates nothing.
 #[test]
 fn ring_passages_allocate_nothing() {
-    let mut ring = match FrameRing::new(TEST_TRACK, 4, 16, RingOrder::new(2, 1)) {
+    let mut ring = match FrameRing::new(TrackId::MAIN, 4, 16, RingOrder::new(2, 1)) {
         Ok(ring) => ring,
         Err(error) => panic!("a ring of 4 slots: {error}"),
     };
@@ -491,7 +486,7 @@ fn a_service_lot_back_after_an_adding_allocates_nothing() {
             rig.settle(Nanos(now));
         }
         // The lot of service held out.
-        script.hold.store(true, Ordering::Release);
+        let held = Lift::holding(&script.hold);
         rig.ask_service(main);
         let before = service_lots(&rig, main);
         // A step further and a cycle after each look that misses it, the thread yielded between
@@ -520,7 +515,7 @@ fn a_service_lot_back_after_an_adding_allocates_nothing() {
             "the journal of the conductor of the test opens"
         );
         let allocations = allocation_counter::measure(|| {
-            script.hold.store(false, Ordering::Release);
+            drop(held);
             rig.settle(Nanos(now));
         });
         assert_eq!(
@@ -564,7 +559,7 @@ fn a_service_lot_back_with_its_lists_allocates_nothing() {
             rig.settle(Nanos(now));
         }
         // The lot of service held out, with the three lists of returns.
-        script.hold.store(true, Ordering::Release);
+        let held = Lift::holding(&script.hold);
         rig.ask_service(main);
         let before = service_lots(&rig, main);
         // A step further and a cycle after each look that misses it, the thread yielded between
@@ -585,7 +580,7 @@ fn a_service_lot_back_with_its_lists_allocates_nothing() {
         }
         let given_back = script.given_back.load(Ordering::Acquire);
         let allocations = allocation_counter::measure(|| {
-            script.hold.store(false, Ordering::Release);
+            drop(held);
             rig.settle(Nanos(now));
         });
         assert_eq!(

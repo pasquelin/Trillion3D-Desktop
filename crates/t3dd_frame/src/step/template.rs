@@ -1358,8 +1358,8 @@ mod tests {
     use t3dd_base::test_support::Outcome;
 
     use t3dd_base::ModuleName;
+    use t3dd_base::test_support::name_key;
     use t3dd_ecs::{AuthorityCheck, DeferredWriter, system};
-    use t3dd_settings::test_support::name_key;
     use t3dd_tasks::OrderConstraint;
 
     use super::{StepSystem, StepTarget, StepTemplate};

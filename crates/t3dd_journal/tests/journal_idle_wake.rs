@@ -6,9 +6,9 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::task::{Wake, Waker};
-use std::time::Instant;
+use std::time::Duration;
 
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 use t3dd_journal::{
     JournalError, any_ring_pending, arm_idle_wake, disarm_idle_wake, drain, hold_idle_waker,
     journal,
@@ -86,16 +86,14 @@ fn the_idle_loop_is_woken_once_by_a_record() {
     assert_eq!(woken(), 3);
     disarm_idle_wake();
     // The ring of the ended thread is given back by a drain, and only it.
-    let started = Instant::now();
     let mut released = 0;
-    while released == 0 {
-        assert!(
-            started.elapsed() < TEST_WAIT_LIMIT,
-            "the ended thread's ring was never given back"
-        );
-        released += drain().rings_released;
-        std::thread::yield_now();
-    }
+    assert!(
+        until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            released += drain().rings_released;
+            released > 0
+        }),
+        "the ended thread's ring was never given back"
+    );
     drain_everything();
     released += drain().rings_released;
     assert_eq!(released, 1);

@@ -29,8 +29,9 @@ mod trial;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use t3dd_base::test_support::{TEST_TRACK, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::CallRequest;
 use t3dd_command::test_support::{local_person, result_of, test_registry};
@@ -50,13 +51,10 @@ use t3dd_math::WorldPosition;
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetDecl;
 use t3dd_settings::SettingValue;
-use t3dd_settings::test_support::name_key;
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, GraphSlot};
 
 use l2_common::settings::{TrialSettings, TrialTrack};
-use l2_common::{
-    ImageProbe, Lift, MS, Rig, STEP_120, TestStage, graph_of, idle_service, locked, within,
-};
+use l2_common::{ImageProbe, MS, Rig, STEP_120, TestStage, graph_of, idle_service, locked, within};
 use trial::{TestSettings, add_track_in, core, idle};
 
 /// The step an entity jumps at, once, by `HOP_METRES` on the first axis.
@@ -228,9 +226,7 @@ fn add_view_drawn(
     let probe = Arc::new(ImageProbe::default());
     let holds = Arc::clone(&probe);
     let graph = graph_of(&rig.scheduler, "suite.view", move |_, input| {
-        while holds.hold.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
+        held_while(&holds.hold);
         let image = l2_common::image(input);
         image.apply_settings();
         let mut state = locked(&held);
@@ -301,7 +297,7 @@ fn scene_from(hops: u32, first: u64) -> (World, BTreeMap<u32, f64>, Vec<EntityHa
     // sets of the publication gives it.
     let sets: Vec<(&'static str, &'static SettingSetDecl)> =
         PUBLISH_SETS.iter().map(|&set| ("frame", set)).collect();
-    let copies = TrialSettings::of(&sets).track_born(TEST_TRACK, "suite_world");
+    let copies = TrialSettings::of(&sets).track_born(TrackId::MAIN, "suite_world");
     assert!(world.install_settings(copies).is_ok());
     let mut truth = BTreeMap::new();
     let mut entities = Vec::new();
@@ -1684,9 +1680,9 @@ fn at(start: Nanos, step: u64) -> Nanos {
 
 /// Cycles at `now` until every lot and image is back but the held images of `held`.
 fn settle_but_held_by(rig: &mut Rig, now: Nanos, held: &[&View]) {
-    let started = std::time::Instant::now();
     rig.cycle(now);
-    loop {
+    // A cycle between two looks, kept in the fact waited for.
+    let back = until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut || {
         let out: u64 = held
             .iter()
             .map(|view| {
@@ -1694,13 +1690,13 @@ fn settle_but_held_by(rig: &mut Rig, now: Nanos, held: &[&View]) {
                     .saturating_sub(view.probe.done.load(Ordering::Acquire))
             })
             .sum();
-        if rig.conductor.in_flight() as u64 <= out {
-            return;
+        let back = rig.conductor.in_flight() as u64 <= out;
+        if !back {
+            rig.cycle(now);
         }
-        assert!(started.elapsed() < TEST_WAIT_LIMIT, "lots never back");
-        std::thread::yield_now();
-        rig.cycle(now);
-    }
+        back
+    });
+    assert!(back, "lots never back");
 }
 
 #[test]

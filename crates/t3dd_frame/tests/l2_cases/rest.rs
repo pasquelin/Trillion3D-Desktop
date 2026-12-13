@@ -10,9 +10,10 @@ mod asleep;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use t3dd_base::test_support::{TEST_TRACK, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 
 use t3dd_alloc::{MemoryAccount, declare_account};
+use t3dd_base::test_support::name_key;
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::test_support::{call_now, listen, local_person, result_of, test_registry};
 use t3dd_command::{CallRequest, Registry, SourceId};
@@ -26,7 +27,6 @@ use t3dd_frame::conductor::{
 use t3dd_frame::publish::{ChannelDecls, PublishChannel};
 use t3dd_frame::service::ServiceContext;
 use t3dd_frame::settings::OutputBoardSettings;
-use t3dd_settings::test_support::name_key;
 use t3dd_settings::{PublishTarget, PublishedCopies};
 use t3dd_tasks::{AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, Scheduler};
 
@@ -775,6 +775,8 @@ fn activity_total_never_negative() {
         let stop = AtomicBool::new(false);
         let seen_max = AtomicU64::new(0);
         std::thread::scope(|scope| {
+            // The four threads stop as the guard falls, whatever way the test ends.
+            let stopped = Lift::releasing(&stop);
             for _ in 0..4 {
                 scope.spawn(|| {
                     while !stop.load(Ordering::Acquire) {
@@ -789,7 +791,7 @@ fn activity_total_never_negative() {
                 clear();
                 seen_max.fetch_max(holds(&registry, stage), Ordering::AcqRel);
             }
-            stop.store(true, Ordering::Release);
+            drop(stopped);
         });
         assert!(
             seen_max.load(Ordering::Acquire) <= 4,
@@ -934,8 +936,10 @@ fn dated_request_served_once_at_its_time() {
         );
         // The far one comes back by its next pose, as a producer poses its next time at each
         // image it prepares; posed while the conductor reads, nothing is lost.
-        let posing = AtomicBool::new(true);
+        let posing = AtomicBool::new(false);
         std::thread::scope(|scope| {
+            // The thread stops posing as the guard falls, whatever way the test ends.
+            let posed = Lift::holding(&posing);
             scope.spawn(|| {
                 while posing.load(Ordering::Acquire) {
                     requests.request_at(stage, far);
@@ -943,7 +947,7 @@ fn dated_request_served_once_at_its_time() {
                 }
             });
             play(&mut rig, start, 120, 40..50);
-            posing.store(false, Ordering::Release);
+            drop(posed);
         });
         requests.request_at(stage, far);
         play(&mut rig, start, 120, 50..70);
@@ -1131,7 +1135,7 @@ fn dated_request_wakes_a_resting_conductor() {
         let posed = Arc::new(AtomicBool::new(false));
         let watched = Arc::clone(&told);
         let pose = Arc::clone(&posed);
-        rig.run_until(TEST_WAIT_LIMIT / 2, move || {
+        rig.run_until(TEST_WAIT_LIMIT, move || {
             if !pose.swap(true, Ordering::AcqRel) {
                 // Posed from the watching thread while the loop rests.
                 std::thread::sleep(core::time::Duration::from_millis(20));
@@ -1369,7 +1373,7 @@ fn a_module_installed_before_the_conductor_gets_its_handles() {
         let board = OutputBoard::new(wait.wake_handle(), scheduler.clock(), 4, &board_settings);
         let mut installed_world = world();
         let installed = install(&mut ServiceContext {
-            track: TEST_TRACK,
+            track: TrackId::MAIN,
             world: &mut installed_world,
             output: Some(&board),
         });
@@ -1417,7 +1421,7 @@ fn install_without_conductor_gets_no_board() {
     within(|| {
         let mut world = world();
         let installed = install(&mut ServiceContext {
-            track: TEST_TRACK,
+            track: TrackId::MAIN,
             world: &mut world,
             output: None,
         });

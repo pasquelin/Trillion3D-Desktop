@@ -27,8 +27,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use t3dd_base::test_support::{TEST_TRACK, TEST_WAIT_LIMIT};
-use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock, NameKey, NanoDuration};
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::{HostKind, HostSet, KnownModule, MonotonicClock, NanoDuration, TrackId};
 use t3dd_command::test_support::test_registry_builder;
 use t3dd_command::{Capabilities, HostFacts};
 use t3dd_ecs::World;
@@ -88,7 +88,7 @@ struct Seen {
 /// The context of a service of the module on `world`, lending `board`.
 fn context<'w>(world: &'w mut World, board: &'w OutputBoard) -> ServiceContext<'w> {
     ServiceContext {
-        track: TEST_TRACK,
+        track: TrackId::MAIN,
         world,
         output: Some(board),
     }
@@ -243,7 +243,7 @@ fn readiness_requests_the_next_image() {
             )],
         ),
     );
-    let name = NameKey::new("readiness").unwrap_or_else(|error| panic!("a name: {error}"));
+    let name = t3dd_base::test_support::name_key("readiness");
     conductor
         .add_output_stage(&scheduler, name, Box::new(OnDemandStage::new()), graph)
         .unwrap_or_else(|error| panic!("the stage: {error}"));

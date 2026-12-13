@@ -53,7 +53,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 
 use t3dd_base::{HostSet, KnownModule, ModuleName, NanoDuration, Nanos, TrackId};
 use t3dd_command::test_support::HeldJobs;
@@ -222,9 +222,6 @@ impl ConductorWaiter for CountingWaiter {
 /// flight is never taken for the rest.
 const QUIET: Duration = Duration::from_millis(150);
 
-/// How often a driver looks at the waits.
-const LOOK: Duration = Duration::from_millis(1);
-
 /// What a driver reaches from its own thread while the conductor's loop runs on the test's.
 #[derive(Clone)]
 struct Outside {
@@ -241,20 +238,20 @@ impl Outside {
     /// `QUIET`, past `after` waits begun, and `until` holds. Fails past `TEST_WAIT_LIMIT` with
     /// `what`.
     fn settled(&self, what: &str, after: u64, until: &dyn Fn(&Self) -> bool) -> u64 {
-        let started = Instant::now();
         let mut seen = self.waits.begun.load(Ordering::SeqCst);
         let mut since = Instant::now();
-        loop {
-            std::thread::sleep(LOOK);
+        let came = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             let begun = self.waits.begun.load(Ordering::SeqCst);
             if begun != seen || !self.waits.open.load(Ordering::SeqCst) || begun <= after {
                 seen = begun;
                 since = Instant::now();
-            } else if since.elapsed() >= QUIET && until(self) {
-                return seen;
+                false
+            } else {
+                since.elapsed() >= QUIET && until(self)
             }
-            assert!(started.elapsed() < TEST_WAIT_LIMIT, "never came: {what}");
-        }
+        });
+        assert!(came, "never came: {what}");
+        seen
     }
 
     /// The waits the conductor took for `act` and what follows it, up to its rest once `until`
@@ -519,16 +516,17 @@ impl Bench {
 
     /// Lets the main track play until it falls asleep, the loop at rest.
     fn asleep(&mut self) {
-        let started = Instant::now();
-        while !self.state_is(|state| matches!(state, TrackState::Asleep { .. })) {
-            self.drive(&mut Lent::default(), |outside| {
-                outside.settled("the rest", 0, &|_| true);
-            });
-            assert!(
-                started.elapsed() < TEST_WAIT_LIMIT,
-                "the main track never slept"
-            );
-        }
+        // A drive to the rest between two looks, kept in the fact waited for.
+        let slept = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            let asleep = self.state_is(|state| matches!(state, TrackState::Asleep { .. }));
+            if !asleep {
+                self.drive(&mut Lent::default(), |outside| {
+                    outside.settled("the rest", 0, &|_| true);
+                });
+            }
+            asleep
+        });
+        assert!(slept, "the main track never slept");
     }
 
     /// Whether the state of the main track passes `test`.
@@ -989,15 +987,11 @@ fn a_fact_that_matured_is_not_idle() {
         };
         let generation = bench.service().registry().facts_generation();
         let idle = bench.idle_lots();
-        let started = Instant::now();
         // The lot of the deadline, once the clock of the service reached it.
-        while now(&bench) < due {
-            assert!(
-                started.elapsed() < TEST_WAIT_LIMIT,
-                "the deadline never came"
-            );
-            std::thread::yield_now();
-        }
+        assert!(
+            until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || now(&bench) >= due),
+            "the deadline never came"
+        );
         let at = now(&bench);
         bench.rig.settle_with(&mut lent, at);
         assert!(bench.service().registry().facts_generation() > generation);
@@ -1240,7 +1234,7 @@ fn a_due_of_the_facade_before_the_wait_skips_it() {
         let seen = Arc::clone(&looks);
         bench.drive(&mut facade, move |_outside| {
             assert!(
-                until_within(TEST_WAIT_LIMIT, Duration::from_millis(1), &mut || {
+                until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
                     seen.load(Ordering::Acquire) > DUE_LOOKS
                 }),
                 "the conductor never told the facade its waits"

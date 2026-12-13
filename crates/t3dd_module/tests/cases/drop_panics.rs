@@ -7,15 +7,15 @@
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Lift, Outcome};
 
 use super::common::{
-    DIRECTORY, Fault, Inert, Latch, Log, TRACK, Witness, ask, board_registry, closed, commands,
-    hold_job_places, install_launch, journal_lines_after, prepare_on, prepared_host, present,
-    result, said_host, scheduler, serve, serve_only, serve_until, until, values, witness, world,
+    DIRECTORY, Fault, HeldPlaces, Inert, Latch, Log, Witness, ask, board_registry, closed,
+    commands, install_launch, journal_lines_after, prepare_on, prepared_host, present, result,
+    said_host, scheduler, serve, serve_only, serve_until, until, values, witness, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, MonotonicClock};
+use t3dd_base::{EngineError, MonotonicClock, TrackId};
 use t3dd_command::Registry;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::{
@@ -110,7 +110,7 @@ fn a_drop_that_panics_at_an_outcome_is_caught() -> Outcome {
     let (mut host, commands) = said_host(&[&P_LATE], false, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -119,7 +119,7 @@ fn a_drop_that_panics_at_an_outcome_is_caught() -> Outcome {
     assert!(until(|| LATE_BEGAN.load(Ordering::Acquire)));
     ask(&host, "fused_late", false, 52)?;
     serve(&mut host, &mut ctx);
-    late_gate.open();
+    drop(late_gate);
     assert!(serve_until(
         &mut host,
         &mut ctx,
@@ -151,7 +151,7 @@ fn a_drop_that_panics_at_a_switch_on_cancelled_is_caught() -> Outcome {
     let (mut host, commands) = said_host(&[&P_CANCELLED], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -249,7 +249,7 @@ fn an_offer_whose_drop_panics_leaves_the_host_up() -> Outcome {
     let (mut host, commands) = said_host(&[&P_OFFERING, &P_STEADY], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -329,7 +329,7 @@ fn a_withheld_value_whose_drop_panics_leaves_the_host_up() -> Outcome {
     let (mut host, commands) = said_host(&[&P_WITHHOLDING, &P_BESIDE], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -397,7 +397,7 @@ fn kept_inputs_dropped_at_a_refused_job_leave_the_host_up() -> Outcome {
     let (mut host, commands) = said_host(&[&P_KEEPS, &P_NEAR], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -412,7 +412,9 @@ fn kept_inputs_dropped_at_a_refused_job_leave_the_host_up() -> Outcome {
         .take()
         .ok_or("the blocked module handed no requester")?;
     // Every place of the table of the jobs held: its next preparation is refused.
-    let held = hold_job_places(&scheduler, scheduler.status().jobs.stepped_places)?;
+    let places = HeldPlaces::default();
+    let held = Lift::releasing(places.let_go());
+    places.hold(&scheduler, scheduler.status().jobs.stepped_places)?;
     requester.request();
     let report = serve(&mut host, &mut ctx);
     drop(held);
@@ -445,7 +447,7 @@ fn a_host_dropped_without_its_stop_catches_a_drop_that_panics() -> Outcome {
     let (mut host, commands) = said_host(&[&P_RUNNING], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };
@@ -538,7 +540,7 @@ fn a_host_dropped_without_its_stop_drops_dependents_first() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
         output: None,
     };

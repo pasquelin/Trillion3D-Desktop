@@ -4,11 +4,12 @@
 
 use crate::common::{SCHEMA, index, platform, project};
 use t3dd_base::Rate;
+use t3dd_base::test_support::name_key;
 use t3dd_settings::file::{
     FileEdit, FileSection, edit_settings_file, merge_conflicts, merge3, new_settings_file,
     schema_directive,
 };
-use t3dd_settings::test_support::{interned, name_key, setting_key};
+use t3dd_settings::test_support::{interned, setting_key};
 use t3dd_settings::{ConditionTest, EntryValue, FactValue, SettingValue};
 
 /// A file of the project as an author writes it.
