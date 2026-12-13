@@ -1885,10 +1885,15 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
     n'est connu qu'après la compilation (la réponse à G2) et que les bandes gardées d'une forme
     tombent avec elle (§3.7).
 11. **La compilation tourne au point de service du module**, hors de l'image, et non dans une tâche
-    `Deferred` : le contrat des modules (`ModuleOpener`) n'ouvre pas `Scheduler::spawn_boxed`, et ses
-    tâches fixes ne portent qu'une charge bornée. L'image ne l'attend jamais ; le lot de service, si.
-    Demande à `core.md` ou `ordonnanceur.md` : une voie pour un module de poser une tâche en boîte
-    hors image, qui rend son résultat à son point de service.
+    `Deferred` : l'image ne l'attend jamais ; le lot de service, si. **Recherche faite** dans
+    `core.md` et `ordonnanceur.md` validés : `ModuleOpener` (`core.md` amendement 57) n'ouvre que
+    `spawn_fixed` (une tâche à charge fixe de quatre mots, dont la fonction ne peut atteindre l'état
+    du module sans état global), `open_lane` (des tâches à charge fixe, la même limite), des fils
+    dédiés et des minuteries ; `spawn_boxed` et `JobSpawner::spawn_job` (`core.md` amendement 78)
+    restent à la façade et ne sont pas offerts à un module. Aucune voie n'existe : la demande reste.
+    **Demande à `core.md`** : que `ModuleOpener` pose un travail de fond en boîte
+    (`spawn_job(Box<dyn SteppedJob>, JobTraits)`) dont la fin demande le service du module, qui y
+    reprend le résultat.
 12. **Les régions de l'anneau d'envoi des images** sont ouvertes par le point de service du module
     (`GpuDevice::begin_upload_region`, « au point de service seulement ») pour chaque appareil dont
     une forme porte des blocs de l'image ; la tranche des blocs est prise par le plan de chaque image
@@ -1907,6 +1912,23 @@ chaque point dit l'écart, sa raison et ce que le code fait en attendant la vali
 16. **Les coupures d'une passe de rendu** sont posées juste après l'ouverture de la passe (le
     recorder de `gpu.md` ouvre la passe de rendu dans `begin_render`) ; la réalisation les hisse
     devant la passe (`HeadCuts`). À confirmer par `gpu.md`.
+17. **Le nombre d'unités au plus d'une passe longue** est le plus petit de ses éléments et des
+    participants de la machine, lus à l'ouverture des sorties (`available_parallelism`) : il fixe
+    ses places de bandes gardées, réservées à la compilation. À chaque image, ses unités suivent les
+    mots qu'elle a enregistrés la dernière fois contre les mots de l'image divisés par ces
+    participants ; une passe coupée autrement que la fois d'avant s'enregistre (ses bandes gardées
+    ne vont plus). La borne de B-GPU-4 sur une carte à tuiles reste au lot `graphe-tuiles`.
+18. **`render_graph.policy_measured`** n'est pas déclaré : il dit une mesure de la table, et les
+    mesures sont au lot `graphe-politiques`, qui le déclare avec elles.
+19. **`render_graph.pass_skipped` compte** les passes sautées depuis le point de service d'avant ;
+    **`render_graph.import_lost`** se dit une fois, puis de nouveau quand une perte suit un retour ;
+    **`render_graph.pass_state_changed`** se dit au point de service qui suit la commande.
+20. **Le banc `bench/graphe-rendu` n'est pas écrit.** Le cadre à deux constructions de
+    `bench/shared` (`bench_runner::pair`) compare la crate de la tête à celle de la référence ; sur
+    `develop`, `t3dd_render_graph` est encore vide, si bien que le programme mesuré ne se construit
+    pas contre la référence avant la fusion de ce lot. Le banc s'écrit après cette fusion, ou, si le
+    conducteur le veut avant, en une construction qui compare les réglages (`order`, `kept.enabled`,
+    `skip_unchanged`) dans un même bâti.
 
 ## 16. Validation
 

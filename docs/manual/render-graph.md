@@ -44,6 +44,26 @@ that can: it is what lets an unchanged image record nothing.
 
 A pass that reads an image block (the camera of a view) records at every image for now.
 
+A pass that works on many items (`splittable(items)`) is cut into units recorded in parallel:
+as many as its recorded weight asks, at most as many as its items and the cores of the machine.
+`render_graph.record.split = false` keeps every pass in one unit.
+
+## Memory over time
+
+A window made smaller keeps the capacity of its graph for `render_graph.extent.shrink_after_ms`,
+then a smaller graph gives the memory back. The working memory of a graphics card that no window
+needs any more is given back after `render_graph.memory.release_after_ms`.
+
+## Events
+
+| Event | When |
+|-------|------|
+| `render_graph.compiled` | a new graph of an output is ready |
+| `render_graph.compile_failed` | a compilation was refused; the graph in place stays |
+| `render_graph.pass_skipped` | passes were skipped since the last service, counted |
+| `render_graph.import_lost` | an imported image lost its producer; a neutral image is read instead |
+| `render_graph.pass_state_changed` | an optional pass was switched on or off |
+
 ## Commands
 
 | Command | What it does |
