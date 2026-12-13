@@ -1,0 +1,181 @@
+//! The whole tree of a call stopped: cancelled, past its deadline, ended with a grandchild alive;
+//! the last signal before the reaping, never after (amendment 74, points 5 and 7).
+
+use std::time::Duration;
+
+use t3dd_command::Status;
+use t3dd_command::codes;
+
+use super::probe::{Probe, TreeStep};
+use super::{CALL_WAIT_SETTING, Outcome, Trial};
+
+#[test]
+fn a_stopped_call_leaves_no_process_of_its_tree() -> Outcome {
+    let mut trial = Trial::of("plain")?;
+    trial.enabled()?;
+    let pending = trial.call("hang", "child")?;
+    trial.ready("child")?;
+    trial.ready("grandchild")?;
+    trial.cancel(&pending)?;
+    trial.answer(&pending)?;
+    // Neither the child nor the grandchild lives.
+    trial.ended("child")?;
+    trial.ended("grandchild")?;
+    Ok(())
+}
+
+#[test]
+fn cancelling_a_running_save_stops_its_tree_and_says_written_unknown() -> Outcome {
+    let mut trial = Trial::of("plain")?;
+    trial.enabled()?;
+    let pending = trial.call("hang", "child")?;
+    trial.ready("grandchild")?;
+    trial.cancel(&pending)?;
+    let cancelled = trial.answer(&pending)?;
+    assert_eq!(
+        cancelled.error_code(),
+        Some(codes::CANCELLED),
+        "{cancelled:?}"
+    );
+    assert_eq!(trial.detail(&cancelled, "written"), "unknown");
+    trial.ended("child")?;
+    trial.ended("grandchild")?;
+    Ok(())
+}
+
+#[test]
+fn a_call_past_its_wait_answers_provider_timed_out_and_its_tree_is_stopped() -> Outcome {
+    let mut trial = Trial::of("plain")?;
+    trial.enabled()?;
+    trial.launch().settings.call_wait = Duration::from_secs(1);
+    let pending = trial.call("hang", "child")?;
+    let timed_out = trial.answer(&pending)?;
+    assert_eq!(
+        timed_out.error_code(),
+        Some(codes::PROVIDER_TIMED_OUT),
+        "{timed_out:?}"
+    );
+    assert_eq!(trial.detail(&timed_out, "setting"), CALL_WAIT_SETTING);
+    trial.ended("child")?;
+    trial.ended("grandchild")?;
+    Ok(())
+}
+
+#[test]
+fn a_grandchild_alive_after_its_leader_ends_is_stopped_before_the_reaping() -> Outcome {
+    let mut trial = Trial::of("plain")?;
+    trial.enabled()?;
+    let pending = trial.call("leave_grandchild", "child")?;
+    let done = trial.answer(&pending)?;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    trial.ended("grandchild")?;
+    // The last signal of the call came before its reaping.
+    let call = Probe::count(&trial.probe.launches);
+    let steps: Vec<TreeStep> = trial
+        .probe
+        .steps()
+        .into_iter()
+        .filter_map(|(launch, step)| (launch == call).then_some(step))
+        .collect();
+    assert_eq!(steps, [TreeStep::Signalled, TreeStep::Reaped]);
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn a_reaped_call_is_never_signalled() -> Outcome {
+    let mut trial = Trial::of("plain")?;
+    trial.enabled()?;
+    let done = trial.call("envelope", "child")?;
+    trial.answer(&done)?;
+    let cancelled = trial.call("hang", "hung")?;
+    trial.ready("grandchild")?;
+    trial.cancel(&cancelled)?;
+    trial.answer(&cancelled)?;
+    trial.launch().settings.call_wait = Duration::from_secs(1);
+    let timed_out = trial.call("hang", "late")?;
+    trial.answer(&timed_out)?;
+    let steps = trial.probe.steps();
+    for call in 1..=Probe::count(&trial.probe.launches) {
+        let of_call: Vec<TreeStep> = steps
+            .iter()
+            .filter_map(|&(launch, step)| (launch == call).then_some(step))
+            .collect();
+        let reaped = of_call.iter().position(|&step| step == TreeStep::Reaped);
+        assert!(reaped.is_some(), "call {call}: {of_call:?}");
+        assert!(
+            of_call
+                .iter()
+                .skip(reaped.map_or(0, |at| at + 1))
+                .all(|&step| step != TreeStep::Signalled),
+            "call {call} signalled after its reaping: {of_call:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn a_frozen_child_is_not_taken_for_ended_and_is_looked_at_again_after_its_pause() -> Outcome {
+    let mut trial = Trial::of("plain")?;
+    trial.enabled()?;
+    let pending = trial.call("freeze", "frozen")?;
+    trial.ready("frozen")?;
+    // Frozen, it has not ended: the wait looks again after its pause, and the call runs on.
+    super::wait_until("the frozen child looked at again", || {
+        Probe::count(&trial.probe.looks_again) >= 2
+    })?;
+    assert!(trial.lives("frozen"));
+    rustix::process::kill_process(
+        rustix::process::Pid::from_raw(trial.number("frozen")?).ok_or("no number")?,
+        rustix::process::Signal::CONT,
+    )?;
+    let done = trial.answer(&pending)?;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    Ok(())
+}
+
+#[test]
+#[cfg(windows)]
+fn the_job_handle_is_given_back_at_the_end_of_a_call() -> Outcome {
+    let mut trial = Trial::of("plain")?;
+    trial.enabled()?;
+    let pending = trial.call("envelope", "child")?;
+    trial.answer(&pending)?;
+    let call = Probe::count(&trial.probe.launches);
+    assert!(
+        trial.probe.steps().contains(&(call, TreeStep::Reaped)),
+        "the handle of the job of the call was not given back"
+    );
+    Ok(())
+}
+
+#[test]
+#[cfg(windows)]
+fn the_launched_child_is_held_in_its_job() -> Outcome {
+    let mut trial = Trial::of("plain")?;
+    trial.enabled()?;
+    // A child is in flight only once held in its job, the concrete type of the last wrapper
+    // checked: the grandchild it launches is in the job too, and the stop ends both.
+    let pending = trial.call("hang", "child")?;
+    trial.ready("grandchild")?;
+    trial.cancel(&pending)?;
+    trial.answer(&pending)?;
+    trial.ended("child")?;
+    trial.ended("grandchild")?;
+    Ok(())
+}
+
+#[test]
+#[cfg(windows)]
+fn the_error_stream_ends_with_the_job() -> Outcome {
+    let mut trial = Trial::of("plain")?;
+    trial.enabled()?;
+    // The grandchild holds the error stream after its leader ended: the last signal to the job
+    // ends it, and the call ends before its deadline.
+    let pending = trial.call("leave_grandchild", "child")?;
+    let done = trial.answer(&pending)?;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    trial.ended("grandchild")?;
+    Ok(())
+}

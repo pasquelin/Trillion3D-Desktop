@@ -29,6 +29,7 @@ t3dd_link	P1	5	docs/design/commandes.md	lib	External entry point of a host: the 
 t3dd_engine	P1	5	docs/design/core.md	lib	Engine facade assembling the runtime crates.
 t3dd_project	P1	5	docs/design/core.md	lib	Tooling for a game project: module list, catalogue and presence proofs; never linked into a host.
 t3dd_project_settings	P1	5	docs/design/core.md	lib	The settings project.* of the tools of a game project, each declared once: the build marks, the proof of presence, the creation, the programs of the toolchain and of git; linked by the tool and by the editor, never by a game.
+t3dd_process_transport	P1	5	docs/design/core.md	lib	The transport of a command provider by a child process: its launch, its whole process tree stopped, its end awaited without polling, its event lines read as they come; and the wait without reaping that the tooling shares.
 t3dd_platform	P2	2	docs/design/presentation.md	lib	Windowing and OS event pump.
 t3dd_window_buttons_plan	P2	2	docs/design/presentation.md	lib	The readings, writings and plans of the three buttons of the system in the header of a window, shared by the boundary that reads and writes them and the platform that decides.
 t3dd_input	P2	2	docs/design/presentation.md	lib	Raw input, gamepads and late input sampling.

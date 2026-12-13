@@ -1,0 +1,217 @@
+//! The reading thread under Unix: at rest, `poll` without a deadline on one end of a pair of
+//! sockets of the transport; a call launched, on that pair and the pipe of the call. The thread of
+//! the transport speaks to it by three words on the pair.
+
+use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::process::ChildStderr;
+use std::sync::mpsc::Sender;
+use std::thread::{self, JoinHandle};
+
+use rustix::event::{PollFd, PollFlags, poll};
+
+use super::{LineReader, SharedStream, lock};
+use crate::transport::Stop;
+
+/// Fixed (structure): the word that says a pipe is in the case, to take.
+const STREAM_GIVEN: u8 = b'g';
+
+/// Fixed (structure): the word that asks for the drain of the pipe: what it holds at that instant
+/// read, then the pipe closed.
+const DRAIN: u8 = b'd';
+
+/// Fixed (structure): the word that stops the reading thread.
+const CLOSE: u8 = b'c';
+
+/// Fixed (structure): the most words read from the pair at once.
+const WORDS_AT_ONCE: usize = 16;
+
+/// The end of the pair the thread of the transport speaks on.
+pub(crate) struct ReaderControl {
+    pair: UnixStream,
+}
+
+impl ReaderControl {
+    /// Says a pipe is in the case.
+    pub(crate) fn give(&self) -> io::Result<()> {
+        self.say(STREAM_GIVEN)
+    }
+
+    /// Asks for the drain of the pipe; the reading thread answers `Stop::Drained`.
+    pub(crate) fn drain(&self) -> io::Result<()> {
+        self.say(DRAIN)
+    }
+
+    /// Stops the reading thread.
+    pub(crate) fn close(&self) -> io::Result<()> {
+        self.say(CLOSE)
+    }
+
+    /// Writes `word` on the pair.
+    fn say(&self, word: u8) -> io::Result<()> {
+        (&self.pair).write_all(&[word])
+    }
+}
+
+/// Makes the pair and the reading thread of the case `stream`, which tells its ends on `stops`.
+///
+/// # Errors
+///
+/// The pair or the thread refused by the system.
+pub(crate) fn spawn_reader(
+    stream: SharedStream,
+    stops: Sender<Stop>,
+) -> io::Result<(ReaderControl, JoinHandle<()>)> {
+    let (ours, theirs) = UnixStream::pair()?;
+    let handle = thread::Builder::new()
+        .name("provider-read".to_owned())
+        .spawn(move || read_until_closed(&theirs, &stream, &stops))?;
+    Ok((ReaderControl { pair: ours }, handle))
+}
+
+/// What the reading thread holds between two waits.
+struct Reading<'a> {
+    /// The case shared with the thread of the transport.
+    stream: &'a SharedStream,
+    /// Where it tells the ends of the pipe and of the drain.
+    stops: &'a Sender<Stop>,
+    /// The buffer of the lines.
+    lines: LineReader,
+    /// The pipe of the call, once taken from the case; never left in the set once ended.
+    pipe: Option<ChildStderr>,
+}
+
+/// The loop of the reading thread, until the word `CLOSE`, or the end of the pair (the thread of
+/// the transport gone).
+fn read_until_closed(pair: &UnixStream, stream: &SharedStream, stops: &Sender<Stop>) {
+    let line_bytes = lock(stream).line_bytes;
+    let mut reading = Reading {
+        stream,
+        stops,
+        lines: LineReader::new(line_bytes),
+        pipe: None,
+    };
+    loop {
+        let Ok((pair_ready, pipe_ready)) = reading.wait(pair) else {
+            return;
+        };
+        if !pipe_ready.is_empty() {
+            reading.read_pipe(pipe_ready);
+        }
+        if !pair_ready.is_empty() && !reading.hear(pair) {
+            return;
+        }
+    }
+}
+
+impl Reading<'_> {
+    /// Waits, without a deadline, on the pair and the pipe of the call when one is held: what
+    /// each is ready for.
+    fn wait(&self, pair: &UnixStream) -> io::Result<(PollFlags, PollFlags)> {
+        let wanted = PollFlags::IN;
+        let ready = match &self.pipe {
+            Some(pipe) => {
+                let mut set = [PollFd::new(pair, wanted), PollFd::new(pipe, wanted)];
+                rustix::io::retry_on_intr(|| poll(&mut set, None))?;
+                let [pair_set, pipe_set] = &set;
+                (pair_set.revents(), pipe_set.revents())
+            }
+            None => {
+                let mut set = [PollFd::new(pair, wanted)];
+                rustix::io::retry_on_intr(|| poll(&mut set, None))?;
+                let [pair_set] = &set;
+                (pair_set.revents(), PollFlags::empty())
+            }
+        };
+        #[cfg(test)]
+        if let Some(probe) = &lock(self.stream).probe {
+            probe.reader_round();
+        }
+        Ok(ready)
+    }
+
+    /// Reads what the pipe holds once `poll` says it is `ready`: its lines passed; its end, or a
+    /// fault, closes it and takes it out of the set.
+    fn read_pipe(&mut self, ready: PollFlags) {
+        let Some(pipe) = self.pipe.as_mut() else {
+            return;
+        };
+        let read = if ready.intersects(PollFlags::IN | PollFlags::HUP) {
+            read_again_on_interrupt(pipe, self.lines.room())
+        } else {
+            // `POLLERR` or `POLLNVAL` without a byte to read.
+            Ok(0)
+        };
+        match read {
+            Ok(0) | Err(_) => self.end_pipe(),
+            Ok(read) => self.lines.took(read, self.stream),
+        }
+    }
+
+    /// The end of the pipe: a line left incomplete kept, the pipe closed and out of the set, the
+    /// thread of the transport told.
+    fn end_pipe(&mut self) {
+        self.lines.finish(self.stream);
+        self.pipe = None;
+        // The thread of the transport gone, no one is left to tell.
+        let _told = self.stops.send(Stop::StreamEnded);
+    }
+
+    /// Reads the words on the pair, in their order: whether the thread goes on.
+    fn hear(&mut self, pair: &UnixStream) -> bool {
+        let mut words = [0; WORDS_AT_ONCE];
+        let heard = match read_again_on_interrupt(&mut &*pair, &mut words) {
+            Ok(0) | Err(_) => return false,
+            Ok(heard) => heard,
+        };
+        for &word in words.get(..heard).unwrap_or_default() {
+            match word {
+                STREAM_GIVEN => {
+                    let mut case = lock(self.stream);
+                    self.lines.fit(case.line_bytes);
+                    self.pipe = case.pipe.take();
+                }
+                DRAIN => self.drain(),
+                CLOSE => return false,
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// The drain: the bytes the pipe holds at this instant read, and not one more, their lines
+    /// passed, a line left incomplete kept; the pipe closed; the thread of the transport told.
+    /// Bounded by what the pipe held at the word, never by its end: a holder outside the tree
+    /// that writes without end does not make it last.
+    fn drain(&mut self) {
+        if let Some(mut pipe) = self.pipe.take() {
+            let mut left = rustix::io::ioctl_fionread(&pipe).unwrap_or(0);
+            while left > 0 {
+                let room = self.lines.room();
+                let want = usize::try_from(left).map_or(room.len(), |left| left.min(room.len()));
+                let Some(room) = room.get_mut(..want) else {
+                    break;
+                };
+                match read_again_on_interrupt(&mut pipe, room) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => {
+                        self.lines.took(read, self.stream);
+                        left = left.saturating_sub(u64::try_from(read).unwrap_or(u64::MAX));
+                    }
+                }
+            }
+        }
+        self.lines.finish(self.stream);
+        let _told = self.stops.send(Stop::Drained);
+    }
+}
+
+/// Reads into `into`, made again when the system interrupts the read.
+fn read_again_on_interrupt(from: &mut impl Read, into: &mut [u8]) -> io::Result<usize> {
+    loop {
+        match from.read(into) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            read => return read,
+        }
+    }
+}
