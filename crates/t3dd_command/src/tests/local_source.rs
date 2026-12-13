@@ -959,6 +959,144 @@ fn let_go(registry: &Registry) -> u64 {
             .load(Ordering::Relaxed)
 }
 
+/// Raises its flag when dropped: a thread of a test that loops on it stops however the test
+/// ends.
+struct StopOnDrop<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// An answer of `source` of the generation `generation`, pushed straight into the queue of its
+/// place as a sender of that generation, late, would have.
+fn pushed_late(registry: &Registry, source: SourceId, generation: u64, seq: u32) -> Outcome {
+    let slot = registry.local_place_of(source).ok_or("its place")?;
+    let files = slot.files.load_full().ok_or("its queues")?;
+    let mut answer = unplaced(source, seq);
+    answer.local_generation = generation;
+    files
+        .answers
+        .push(answer)
+        .map_err(|_| "a case of the queue")?;
+    Ok(())
+}
+
+#[test]
+fn a_late_answer_read_gives_no_place_of_the_next_generation_back() -> Outcome {
+    let registry = local_registry(&values_with(|values| values.local_sources_max = 1))?;
+    let _track = Track::open(&registry, TrackId::MAIN)?;
+    let (first, _) = open_local(&registry)?;
+    let (_, before) = first.source.local.ok_or("its place")?;
+    first.close(&registry);
+    let (mut next, _) = open_local(&registry)?;
+    queued_set(&registry, &mut next, 1)?;
+    pushed_late(&registry, next.id(), before, 9)?;
+    assert!(
+        next.next_answer(&registry).is_none(),
+        "the late answer is not its"
+    );
+    let slot = registry.local_place_of(next.id()).ok_or("its place")?;
+    assert_eq!(
+        slot.held(),
+        1,
+        "the place of its call in flight stays taken"
+    );
+    next.close(&registry);
+    Ok(())
+}
+
+#[test]
+fn a_close_lets_go_only_its_own_answers_as_never_read() -> Outcome {
+    let registry = local_registry(&settings())?;
+    let (local, _) = open_local(&registry)?;
+    let (_, generation) = local.source.local.ok_or("its place")?;
+    pushed_late(&registry, local.id(), generation, 1)?;
+    pushed_late(&registry, local.id(), generation + 1, 2)?;
+    local.close(&registry);
+    assert_eq!(
+        registry
+            .counters
+            .local_answers_unread
+            .load(Ordering::Relaxed),
+        1
+    );
+    assert_eq!(
+        registry.counters.local_answers_late.load(Ordering::Relaxed),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn queues_made_again_lose_no_answer_pushed_in_the_old_ones() -> Outcome {
+    let least = crate::settings::bounds::LOCAL_ANSWERS_CAPACITY_LEAST;
+    let registry = local_registry(&values_with(|values| {
+        values.local_sources_max = 1;
+        values.local_answers_capacity = least;
+    }))?;
+    let (first, _) = open_local(&registry)?;
+    let number = first.id();
+    let (_, before) = first.source.local.ok_or("its place")?;
+    first.close(&registry);
+    let slot = registry.local_place_of(number).ok_or("its place")?;
+    let old = slot.files.load_full().ok_or("its queues")?;
+    registry.apply_settings(
+        &values_with(|values| {
+            values.local_sources_max = 1;
+            values.local_answers_capacity = least * 2;
+        }),
+        &CommandSettingsChanged::ALL,
+    );
+    let (next, _) = std::thread::scope(|scope| {
+        // A sender of the generation before holds the old queues across the opening: it pushes
+        // once they are replaced, then lets them go.
+        scope.spawn(move || {
+            while slot
+                .files
+                .load_full()
+                .is_some_and(|now| std::sync::Arc::ptr_eq(&now, &old))
+            {
+                std::thread::yield_now();
+            }
+            let mut answer = unplaced(number, 1);
+            answer.local_generation = before;
+            let _ = old.answers.push(answer);
+        });
+        open_local(&registry)
+    })?;
+    assert_eq!(
+        registry.counters.local_answers_late.load(Ordering::Relaxed),
+        1,
+        "the answer pushed in the old queues counted"
+    );
+    next.close(&registry);
+    Ok(())
+}
+
+#[test]
+fn a_mark_left_raised_by_the_source_before_wakes_the_next() -> Outcome {
+    let registry = local_registry(&values_with(|values| values.local_sources_max = 1))?;
+    let send_elsewhere = |source: SourceId| {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| registry.send_out(unplaced(source, 1)))
+                .join()
+                .map_err(|_| "the sender panicked")
+        })
+    };
+    let (first, _) = open_local(&registry)?;
+    // Its answer raises the mark, never read: it stays raised.
+    send_elsewhere(first.id())?;
+    first.close(&registry);
+    let (next, wakes) = open_local(&registry)?;
+    send_elsewhere(next.id())?;
+    assert_eq!(wakes.load(Ordering::SeqCst), 1, "the next source is woken");
+    next.close(&registry);
+    Ok(())
+}
+
 #[test]
 fn a_place_closed_and_opened_again_while_answers_come_loses_none() -> Outcome {
     const ROUNDS: u32 = 120;
@@ -970,6 +1108,8 @@ fn a_place_closed_and_opened_again_while_answers_come_loses_none() -> Outcome {
     let sent = std::sync::atomic::AtomicU64::new(0);
     let mut received = 0_u64;
     std::thread::scope(|scope| -> Outcome {
+        // The sender stops however this thread ends, a failed assertion too.
+        let _stops = StopOnDrop(&stop);
         // A sender of answers tagged with the generation it read: one of two holds a place.
         scope.spawn(|| {
             let mut seq = 0_u32;
@@ -1026,7 +1166,6 @@ fn a_place_closed_and_opened_again_while_answers_come_loses_none() -> Outcome {
             received += got;
             local.close(&registry);
         }
-        stop.store(true, Ordering::Relaxed);
         Ok(())
     })?;
     // What came after the last close goes at the next opening.
