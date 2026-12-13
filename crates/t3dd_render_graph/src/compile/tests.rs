@@ -1,0 +1,712 @@
+//! The tests of the compilation (`docs/design/render-graph.md` §12), each named by the fault it
+//! catches.
+
+use t3dd_base::test_support::name_key;
+use t3dd_gpu::{
+    ApiFamily, Layout, LoadAction, StageMask, StoreAction, SubresourceRange, TextureFormat,
+    TextureId,
+};
+
+use crate::compile::cuts::FormCut;
+use crate::compile::replay::{ReplayFinding, replay};
+use crate::compile::{
+    CompileInput, CompiledRenderGraph, CutsMode, Footprint, FootprintSource, OrderMode,
+    ResourceShape, compile,
+};
+use crate::declare::{
+    ContributionId, DeclaredResource, DeclaredTexture, DeclaredTextureDesc, Extent,
+    ImportedTexture, PassKind, PassSet, PassSetBuilder, ReadStage, Use,
+};
+use crate::error::RenderGraphError;
+use crate::record::{PassContext, PassRecord, RecordFault};
+use crate::version::VersionCell;
+
+/// Fixed (test): the alignment of every resource of the footprints of the tests.
+const ALIGN: u64 = 256;
+/// Fixed (test): the extent of the output of the tests.
+const CAPACITY: [u32; 2] = [64, 32];
+
+/// A pass that records nothing.
+struct Nothing;
+
+impl PassRecord for Nothing {
+    fn record(
+        &self,
+        _ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        Ok(())
+    }
+}
+
+/// The footprints of the tests: the texels of the texture, every level counted at full size,
+/// rounded up to `ALIGN`.
+struct Texels;
+
+impl FootprintSource for Texels {
+    fn footprint(&self, shape: &ResourceShape) -> Footprint {
+        let bytes = match *shape {
+            ResourceShape::Texture {
+                extent,
+                mips,
+                layers,
+                samples,
+                format,
+                ..
+            } => {
+                u64::from(extent[0])
+                    * u64::from(extent[1])
+                    * u64::from(mips * layers * samples)
+                    * format.texel_bytes()
+            }
+            ResourceShape::Buffer { bytes } => bytes,
+        };
+        Footprint {
+            bytes: bytes.div_ceil(ALIGN) * ALIGN,
+            align: ALIGN,
+        }
+    }
+}
+
+/// The input of the tests on `api`.
+fn input(api: ApiFamily) -> CompileInput {
+    CompileInput {
+        api,
+        order: OrderMode::Memory,
+        cuts: CutsMode::Precise,
+        alias: true,
+        capacity: CAPACITY,
+        images_in_flight: 2,
+        budget_bytes: u64::MAX,
+        warn_permille: 250,
+        limit_passes: 4_096,
+        limit_resources: 16_384,
+    }
+}
+
+/// A texture of the output's extent, one level.
+fn whole(format: TextureFormat) -> DeclaredTextureDesc {
+    DeclaredTextureDesc {
+        extent: Extent::OutputScaled { permille: 1_000 },
+        format,
+        mips: 1,
+        layers: 1,
+        samples: 1,
+    }
+}
+
+/// The output of the tests: an imported texture, entering and leaving presented.
+fn output(builder: &mut PassSetBuilder) -> DeclaredTexture {
+    builder.import_texture(
+        name_key("output"),
+        ImportedTexture::Fixed {
+            texture: TextureId::from_raw(t3dd_base::RawHandle::new(1, core::num::NonZeroU32::MIN)),
+            version: VersionCell::new(),
+        },
+        Use::Present,
+        Use::Present,
+    )
+}
+
+/// Compiles the one contribution `set` on `api`.
+fn compiled(set: PassSet, input: &CompileInput) -> Result<CompiledRenderGraph, RenderGraphError> {
+    compile(&[set], input, &Texels)
+}
+
+/// A clear of `target` by the pass `name`.
+fn clear(builder: &mut PassSetBuilder, name: &str, target: DeclaredTexture) {
+    let mut pass = builder.pass(name_key(name));
+    pass.color(target, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Nothing));
+}
+
+/// A copy of `from` into `to` by the pass `name`.
+fn copy(builder: &mut PassSetBuilder, name: &str, from: DeclaredTexture, to: DeclaredTexture) {
+    let mut pass = builder.pass(name_key(name));
+    pass.copy_from(DeclaredResource::Texture(from));
+    pass.copy_to(DeclaredResource::Texture(to));
+    pass.record(Box::new(Nothing));
+}
+
+/// The position of the pass `name` in the form.
+fn position(form: &CompiledRenderGraph, name: &str) -> usize {
+    form.pass_names()
+        .position(|pass| pass == name_key(name))
+        .unwrap_or_else(|| panic!("the pass {name} is in the form"))
+}
+
+/// A clear, a blur reading it at `stage`, a copy into the output: three passes, two transients.
+fn chain(stage: ReadStage) -> PassSet {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let scene = builder.texture(name_key("scene"), &whole(TextureFormat::Rgba16Float));
+    let blurred = builder.texture(name_key("blurred"), &whole(TextureFormat::Rgba16Float));
+    let out = output(&mut builder);
+    clear(&mut builder, "draw", scene);
+    let mut blur = builder.pass(name_key("blur"));
+    blur.sample(scene, stage, None);
+    blur.color(blurred, LoadAction::DontCare, StoreAction::Store);
+    blur.record(Box::new(Nothing));
+    copy(&mut builder, "present", blurred, out);
+    builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"))
+}
+
+/// The kind of a pass follows from its uses. Fault seen failing: a pass with a target taken for
+/// a compute pass.
+#[test]
+fn pass_kind_is_derived() -> Result<(), RenderGraphError> {
+    let form = compiled(chain(ReadStage::Fragment), &input(ApiFamily::Metal))?;
+    let kinds: Vec<PassKind> = form.passes.iter().map(|pass| pass.kind).collect();
+    assert_eq!(kinds, [PassKind::Render, PassKind::Render, PassKind::Copy]);
+    Ok(())
+}
+
+/// Every cut comes from a declaration, and the reader of a write waits for it. Fault seen
+/// failing: the cut of the blur dropped, the blur reading the scene before its clear ends.
+#[test]
+fn cuts_are_derived_never_written() -> Result<(), RenderGraphError> {
+    let form = compiled(chain(ReadStage::Fragment), &input(ApiFamily::Vulkan))?;
+    let blur = position(&form, "blur");
+    let waits = form.entry_at(blur).iter().any(|cut| {
+        matches!(cut, FormCut::Stages { before, .. } if before.contains(StageMask::COLOR_OUTPUT))
+    });
+    assert!(waits, "the blur waits for the colour written by the draw");
+    assert!(replay(&form).is_empty(), "the form replays right");
+    Ok(())
+}
+
+/// A read by the fragments alone gives a cut that does not stop the vertices. Fault seen
+/// failing: every read waited at every shader stage.
+#[test]
+fn read_stage_narrows_the_cut() -> Result<(), RenderGraphError> {
+    let form = compiled(chain(ReadStage::Fragment), &input(ApiFamily::Vulkan))?;
+    let blur = position(&form, "blur");
+    let after = form.entry_at(blur).iter().find_map(|cut| match cut {
+        FormCut::Stages { after, .. } => Some(*after),
+        _ => None,
+    });
+    let after = after.unwrap_or_else(|| panic!("the blur has a cut of stages"));
+    assert!(after.contains(StageMask::FRAGMENT));
+    assert!(
+        !after.contains(StageMask::VERTEX),
+        "the vertices are not stopped"
+    );
+    Ok(())
+}
+
+/// No cut of layout under Metal, which ignores layouts; one under Vulkan. Fault seen failing:
+/// the cuts of layout made for every API.
+#[test]
+fn metal_form_has_no_layout_cut() -> Result<(), RenderGraphError> {
+    let metal = compiled(chain(ReadStage::Fragment), &input(ApiFamily::Metal))?;
+    assert!(
+        !metal
+            .cuts
+            .iter()
+            .any(|cut| matches!(cut, FormCut::Layout { .. })),
+        "no cut of layout under Metal"
+    );
+    let vulkan = compiled(chain(ReadStage::Fragment), &input(ApiFamily::Vulkan))?;
+    assert!(
+        vulkan.cuts.iter().any(|cut| matches!(
+            cut,
+            FormCut::Layout {
+                to: Layout::ShaderRead,
+                ..
+            }
+        )),
+        "the scene goes to the layout of a read under Vulkan"
+    );
+    Ok(())
+}
+
+/// A use of one level of a texture of twelve costs one interval, and its cut of layout names
+/// that level alone. Fault seen failing: a cut of layout over every level.
+#[test]
+fn one_mip_costs_one_range() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let mips = builder.texture(
+        name_key("chain"),
+        &DeclaredTextureDesc {
+            mips: 12,
+            ..whole(TextureFormat::Rgba16Float)
+        },
+    );
+    let out = output(&mut builder);
+    let mut fill = builder.pass(name_key("fill"));
+    let token = fill.storage_write(mips, ReadStage::Compute);
+    fill.full_write(token.token());
+    fill.record(Box::new(Nothing));
+    let level = SubresourceRange {
+        first_mip: 3,
+        mips: 1,
+        first_layer: 0,
+        layers: 1,
+    };
+    let mut read = builder.pass(name_key("read"));
+    read.sample(mips, ReadStage::Compute, Some(level));
+    read.copy_to(DeclaredResource::Texture(out));
+    read.record(Box::new(Nothing));
+    let form = compiled(builder.finish()?, &input(ApiFamily::Vulkan))?;
+    let reader = position(&form, "read");
+    assert_eq!(form.uses_at(reader).len(), 2, "one use, one interval each");
+    let ranges: Vec<SubresourceRange> = form
+        .entry_at(reader)
+        .iter()
+        .filter_map(|cut| match cut {
+            FormCut::Layout { range, .. } if *range != SubresourceRange::FIRST_LEVEL => {
+                Some(*range)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ranges, [level], "the level read alone changes its layout");
+    assert!(replay(&form).is_empty());
+    Ok(())
+}
+
+/// A read with no write before refuses the compilation. Fault seen failing: the read accepted,
+/// a texture of garbage sampled.
+#[test]
+fn read_before_write_is_refused() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let scene = builder.texture(name_key("scene"), &whole(TextureFormat::Rgba8Unorm));
+    let out = output(&mut builder);
+    copy(&mut builder, "present", scene, out);
+    let refused = compiled(builder.finish()?, &input(ApiFamily::Metal));
+    assert!(matches!(
+        refused,
+        Err(RenderGraphError::ReadBeforeWrite { .. })
+    ));
+    Ok(())
+}
+
+/// A pass whose results reach no root is culled and said with what nothing reads. Fault seen
+/// failing: the pass culled in silence.
+#[test]
+fn a_culled_pass_is_said() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let scene = builder.texture(name_key("scene"), &whole(TextureFormat::Rgba8Unorm));
+    let unused = builder.texture(name_key("unused"), &whole(TextureFormat::Rgba8Unorm));
+    let out = output(&mut builder);
+    clear(&mut builder, "draw", scene);
+    clear(&mut builder, "lost", unused);
+    copy(&mut builder, "present", scene, out);
+    let form = compiled(builder.finish()?, &input(ApiFamily::Metal))?;
+    assert_eq!(
+        form.culled(),
+        [(name_key("lost"), Some(name_key("unused")))]
+    );
+    assert_eq!(form.passes.len(), 2);
+    Ok(())
+}
+
+/// The memory order lowers the peak under the declared order on a graph whose declaration keeps
+/// two large textures alive together. Fault seen failing: the memory order equal to the
+/// declared one.
+#[test]
+fn memory_order_lowers_the_peak() -> Result<(), RenderGraphError> {
+    let declare = || -> Result<PassSet, RenderGraphError> {
+        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+        let out = output(&mut builder);
+        let big_a = builder.texture(name_key("big_a"), &whole(TextureFormat::Rgba32Float));
+        let big_b = builder.texture(name_key("big_b"), &whole(TextureFormat::Rgba32Float));
+        let small = builder.texture(name_key("small"), &whole(TextureFormat::Rgba8Unorm));
+        // Declared: both big ones made first, then each read.
+        clear(&mut builder, "make_a", big_a);
+        clear(&mut builder, "make_b", big_b);
+        let mut use_a = builder.pass(name_key("use_a"));
+        use_a.sample(big_a, ReadStage::Fragment, None);
+        use_a.color(small, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+        use_a.record(Box::new(Nothing));
+        let mut use_b = builder.pass(name_key("use_b"));
+        use_b.sample(big_b, ReadStage::Fragment, None);
+        use_b.color(small, LoadAction::Load, StoreAction::Store);
+        use_b.record(Box::new(Nothing));
+        copy(&mut builder, "present", small, out);
+        builder.finish()
+    };
+    let mut memory = input(ApiFamily::Metal);
+    memory.alias = true;
+    let declared = CompileInput {
+        order: OrderMode::Declared,
+        ..memory
+    };
+    let by_memory = compiled(declare()?, &memory)?;
+    let as_declared = compiled(declare()?, &declared)?;
+    assert!(
+        by_memory.lower_bound() < as_declared.lower_bound(),
+        "peak by memory {} under the declared one {}",
+        by_memory.lower_bound(),
+        as_declared.lower_bound()
+    );
+    assert!(replay(&by_memory).is_empty() && replay(&as_declared).is_empty());
+    Ok(())
+}
+
+/// A pass anchored after another stays after it, in both orders. Fault seen failing: the
+/// anchors read by the declared order alone.
+#[test]
+fn anchors_hold_in_both_orders() -> Result<(), RenderGraphError> {
+    for order in [OrderMode::Memory, OrderMode::Declared] {
+        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+        let out = output(&mut builder);
+        let late = builder.texture(name_key("late"), &whole(TextureFormat::Rgba8Unorm));
+        let early = builder.texture(name_key("early"), &whole(TextureFormat::Rgba8Unorm));
+        // Declared first, anchored after the pass declared second.
+        let mut first = builder.pass(name_key("first"));
+        first.color(late, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+        first.anchor_after(name_key("second"));
+        first.record(Box::new(Nothing));
+        clear(&mut builder, "second", early);
+        let mut join = builder.pass(name_key("join"));
+        join.sample(late, ReadStage::Fragment, None);
+        join.sample(early, ReadStage::Fragment, None);
+        join.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+        join.record(Box::new(Nothing));
+        let form = compiled(
+            builder.finish()?,
+            &CompileInput {
+                order,
+                ..input(ApiFamily::Metal)
+            },
+        )?;
+        assert!(
+            position(&form, "second") < position(&form, "first"),
+            "the anchor holds in {order:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Two transients of lives apart share their range, and the second carries its cut of alias
+/// naming the first, on every API. Fault seen failing: each transient at its own range.
+#[test]
+fn aliased_transients_share_ranges_on_every_backend() -> Result<(), RenderGraphError> {
+    for api in [ApiFamily::Metal, ApiFamily::Vulkan, ApiFamily::D3d12] {
+        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+        let out = output(&mut builder);
+        let one = builder.texture(name_key("one"), &whole(TextureFormat::Rgba8Unorm));
+        let two = builder.texture(name_key("two"), &whole(TextureFormat::Rgba8Unorm));
+        let three = builder.texture(name_key("three"), &whole(TextureFormat::Rgba8Unorm));
+        clear(&mut builder, "make_one", one);
+        let mut middle = builder.pass(name_key("middle"));
+        middle.sample(one, ReadStage::Fragment, None);
+        middle.color(two, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+        middle.record(Box::new(Nothing));
+        let mut last = builder.pass(name_key("last"));
+        last.sample(two, ReadStage::Fragment, None);
+        last.color(three, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+        last.record(Box::new(Nothing));
+        copy(&mut builder, "present", three, out);
+        let form = compiled(builder.finish()?, &input(api))?;
+        let placed = |rank: u32| form.resource(rank).and_then(|entry| entry.placed);
+        let (Some(first), Some(third)) = (placed(1), placed(3)) else {
+            panic!("the transients are placed");
+        };
+        assert!(
+            first.overlaps(third),
+            "one and three share their range under {api:?}"
+        );
+        let alias = form.entry_at(position(&form, "last")).iter().any(|cut| {
+            matches!(
+                cut,
+                FormCut::Alias {
+                    before: Some(1),
+                    after: 3
+                }
+            )
+        });
+        assert!(alias, "three takes the range of one under {api:?}");
+        assert!(form.arena_bytes() < form.transient_sum());
+        assert!(replay(&form).is_empty(), "{:?}", replay(&form));
+    }
+    Ok(())
+}
+
+/// The first pass of a transient writing it in part gets a discard at its entry; a first pass
+/// that reads its content is refused. Fault seen failing: a partial first write left without
+/// its discard, garbage left in the range.
+#[test]
+fn first_use_of_an_aliased_resource_initializes_it() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let partial = builder.texture(name_key("partial"), &whole(TextureFormat::Rgba8Unorm));
+    let mut write = builder.pass(name_key("write"));
+    write.storage_write(partial, ReadStage::Compute);
+    write.record(Box::new(Nothing));
+    copy(&mut builder, "present", partial, out);
+    let form = compiled(builder.finish()?, &input(ApiFamily::Vulkan))?;
+    assert!(
+        form.entry_at(position(&form, "write"))
+            .iter()
+            .any(|cut| matches!(cut, FormCut::Discard { resource: 1 })),
+        "a partial first write is preceded by a discard"
+    );
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let reread = builder.texture(name_key("reread"), &whole(TextureFormat::Rgba8Unorm));
+    let mut both = builder.pass(name_key("both"));
+    both.storage_rw(reread, ReadStage::Compute);
+    both.record(Box::new(Nothing));
+    copy(&mut builder, "present", reread, out);
+    assert!(matches!(
+        compiled(builder.finish()?, &input(ApiFamily::Vulkan)),
+        Err(RenderGraphError::AliasedReadUninitialized { .. })
+    ));
+    Ok(())
+}
+
+/// An optional pass whose group reaches the output without a fallback is refused; with a pass
+/// that clears the output, its group holds what reads its transients. Fault seen failing: the
+/// group of the optional pass without its reader.
+#[test]
+fn optional_pass_skips_its_group() -> Result<(), RenderGraphError> {
+    let declare = |fallback: bool| -> Result<PassSet, RenderGraphError> {
+        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+        let out = output(&mut builder);
+        let glow = builder.texture(name_key("glow"), &whole(TextureFormat::Rgba8Unorm));
+        if fallback {
+            clear(&mut builder, "clear", out);
+        }
+        let mut make = builder.pass(name_key("glow_make"));
+        make.color(glow, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+        make.optional();
+        make.record(Box::new(Nothing));
+        copy(&mut builder, "glow_add", glow, out);
+        builder.finish()
+    };
+    assert!(matches!(
+        compiled(declare(false)?, &input(ApiFamily::Metal)),
+        Err(RenderGraphError::OptionalReachesOutput { .. })
+    ));
+    let form = compiled(declare(true)?, &input(ApiFamily::Metal))?;
+    let make = position(&form, "glow_make");
+    let add = u32::try_from(position(&form, "glow_add")).unwrap_or(u32::MAX);
+    assert!(
+        form.group_at(make).contains(&add),
+        "the reader of the glow is in its group"
+    );
+    Ok(())
+}
+
+/// Coarse cuts compile a form the strict replay accepts. Fault seen failing: the first pass of
+/// a coarse form left without a wait on the image before.
+#[test]
+fn coarse_cuts_compile_a_correct_form() -> Result<(), RenderGraphError> {
+    for api in [ApiFamily::Metal, ApiFamily::Vulkan, ApiFamily::D3d12] {
+        let form = compiled(
+            chain(ReadStage::Fragment),
+            &CompileInput {
+                cuts: CutsMode::Coarse,
+                ..input(api)
+            },
+        )?;
+        assert!(replay(&form).is_empty(), "{api:?}: {:?}", replay(&form));
+    }
+    Ok(())
+}
+
+/// The strict replay sees a cut missing. Fault seen failing: a replay that accepts a form whose
+/// reader does not wait.
+#[test]
+fn replay_sees_a_missing_cut() -> Result<(), RenderGraphError> {
+    let mut form = compiled(chain(ReadStage::Fragment), &input(ApiFamily::Vulkan))?;
+    form.cuts
+        .retain(|cut| !matches!(cut, FormCut::Stages { .. }));
+    // The ranges of the cuts of each pass no longer hold: the replay reads them as they are.
+    let findings = replay(&form);
+    assert!(
+        findings.iter().any(|finding| matches!(
+            finding,
+            ReplayFinding::MissingCut { .. }
+                | ReplayFinding::WrongLayout { .. }
+                | ReplayFinding::AliasWithoutCut { .. }
+        )),
+        "the replay finds the form wrong"
+    );
+    Ok(())
+}
+
+/// A tiny generator of numbers, of a fixed seed: the same graphs at each run.
+struct Draws(u64);
+
+impl Draws {
+    /// The next number under `bound`.
+    fn below(&mut self, bound: u32) -> u32 {
+        // SplitMix64, the mixer of the generators of the engine's tests.
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^= mixed >> 31;
+        u32::try_from(mixed % u64::from(bound.max(1))).unwrap_or(0)
+    }
+}
+
+/// A graph drawn from `draws`: transients written then read at random stages, some of several
+/// levels read one level at a time, the last copied into the output.
+fn drawn(draws: &mut Draws) -> Result<PassSet, RenderGraphError> {
+    let formats = [
+        TextureFormat::Rgba8Unorm,
+        TextureFormat::Rgba16Float,
+        TextureFormat::R32Float,
+    ];
+    let stages = [
+        ReadStage::Vertex,
+        ReadStage::Fragment,
+        ReadStage::Compute,
+        ReadStage::Any,
+    ];
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = output(&mut builder);
+    let count = 4 + draws.below(8);
+    let mut made: Vec<(DeclaredTexture, u32)> = Vec::new();
+    for pass in 0..count {
+        let mips = 1 + draws.below(3);
+        let format = formats[usize::try_from(draws.below(3)).unwrap_or(0)];
+        let target = builder.texture(
+            name_key(&format!("t{pass}")),
+            &DeclaredTextureDesc {
+                extent: Extent::OutputScaled {
+                    permille: 250 * (1 + draws.below(4)),
+                },
+                mips,
+                ..whole(format)
+            },
+        );
+        let reads: Vec<(DeclaredTexture, u32, ReadStage, u32)> = (0..draws.below(3))
+            .filter_map(|_| {
+                let pick =
+                    usize::try_from(draws.below(u32::try_from(made.len()).unwrap_or(1).max(1)))
+                        .ok()?;
+                let (texture, levels) = *made.get(pick)?;
+                let stage = stages[usize::try_from(draws.below(4)).unwrap_or(0)];
+                Some((texture, levels, stage, draws.below(levels)))
+            })
+            .collect();
+        let compute = draws.below(2) == 0;
+        // Now and then, a texture made before is drawn over, its content kept: a write after
+        // the reads of the passes before.
+        let over = if made.is_empty() || draws.below(3) != 0 {
+            None
+        } else {
+            let pick = usize::try_from(draws.below(u32::try_from(made.len()).unwrap_or(1))).ok();
+            pick.and_then(|pick| made.get(pick).copied())
+                .filter(|(texture, _)| !reads.iter().any(|read| read.0 == *texture))
+        };
+        let mut declared = builder.pass(name_key(&format!("p{pass}")));
+        for (texture, levels, stage, level) in reads {
+            let range = (levels > 1).then_some(SubresourceRange {
+                first_mip: level,
+                mips: 1,
+                first_layer: 0,
+                layers: 1,
+            });
+            declared.sample(texture, stage, range);
+        }
+        if let Some((texture, _)) = over {
+            declared.color(texture, LoadAction::Load, StoreAction::Store);
+        }
+        if compute {
+            let token = declared.storage_write(target, ReadStage::Compute);
+            declared.full_write(token.token());
+        } else {
+            declared.color(target, LoadAction::DontCare, StoreAction::Store);
+        }
+        declared.record(Box::new(Nothing));
+        made.push((target, mips));
+    }
+    let mut last = builder.pass(name_key("present"));
+    for (texture, _) in &made {
+        last.copy_from(DeclaredResource::Texture(*texture));
+    }
+    last.copy_to(DeclaredResource::Texture(out));
+    last.record(Box::new(Nothing));
+    builder.finish()
+}
+
+/// Every form compiled from drawn graphs, for every API, both orders, both modes of cuts, with
+/// and without the sharing of memory, replays right against the strict model. Fault seen
+/// failing: the write after a read of a shared range left without its wait.
+#[test]
+fn strict_replay_accepts_every_compiled_form() -> Result<(), RenderGraphError> {
+    let mut draws = Draws(0x7233_d000_0001);
+    for _ in 0..48 {
+        let set = drawn(&mut draws)?;
+        for api in [
+            ApiFamily::Metal,
+            ApiFamily::Vulkan,
+            ApiFamily::D3d12,
+            ApiFamily::WebGpu,
+        ] {
+            for order in [OrderMode::Memory, OrderMode::Declared] {
+                for cuts in [CutsMode::Precise, CutsMode::Coarse] {
+                    for alias in [true, false] {
+                        let form = compile(
+                            core::slice::from_ref(&set),
+                            &CompileInput {
+                                order,
+                                cuts,
+                                alias,
+                                ..input(api)
+                            },
+                            &Texels,
+                        )?;
+                        let findings = replay(&form);
+                        assert!(
+                            findings.is_empty(),
+                            "{api:?} {order:?} {cuts:?} alias {alias}: {findings:?}"
+                        );
+                        assert!(form.arena_bytes() >= form.lower_bound());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A name given twice, an anchor that names nothing, a cycle of anchors, an export never
+/// written: each refused by its code. Fault seen failing: a cycle of anchors that loops.
+#[test]
+fn bad_declarations_are_refused_by_their_code() -> Result<(), RenderGraphError> {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    builder.texture(name_key("same"), &whole(TextureFormat::Rgba8Unorm));
+    builder.texture(name_key("same"), &whole(TextureFormat::Rgba8Unorm));
+    assert!(matches!(
+        builder.finish(),
+        Err(RenderGraphError::NameTaken { .. })
+    ));
+
+    let cyclic = |first_after: &str| -> Result<PassSet, RenderGraphError> {
+        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+        let out = output(&mut builder);
+        let mut first = builder.pass(name_key("first"));
+        first.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+        first.anchor_after(name_key(first_after));
+        first.record(Box::new(Nothing));
+        let mut second = builder.pass(name_key("second"));
+        second.color(out, LoadAction::Load, StoreAction::Store);
+        second.record(Box::new(Nothing));
+        builder.finish()
+    };
+    assert!(matches!(
+        compiled(cyclic("second")?, &input(ApiFamily::Metal)),
+        Err(RenderGraphError::Cycle { .. })
+    ));
+    assert!(matches!(
+        compiled(cyclic("nobody")?, &input(ApiFamily::Metal)),
+        Err(RenderGraphError::UnknownAnchor { .. })
+    ));
+
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let view = builder.texture(name_key("view"), &whole(TextureFormat::Rgba8Unorm));
+    builder.export_texture(view, Use::Sampled(ReadStage::Fragment))?;
+    assert!(matches!(
+        compiled(builder.finish()?, &input(ApiFamily::Metal)),
+        Err(RenderGraphError::ExportNeverWritten { .. })
+    ));
+    Ok(())
+}

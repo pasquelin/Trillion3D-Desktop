@@ -1,0 +1,169 @@
+//! The compilation of the contributions of an output into a form (§3.7, §3.8): a pure function of
+//! what it receives, off the image, which allocates freely. Each step lives in its own module and
+//! is tried alone.
+//!
+//! 1. gather the contributions, by rank then by declaration (`graph`);
+//! 2. the edges of data, by intervals of levels and layers (`graph`);
+//! 3. the culling of what reaches no root, said (`graph`);
+//! 4. the groups of skip of the optional passes (`graph`);
+//! 5. the queues: every pass on the main queue until the measured policy says otherwise;
+//! 6. the order, by memory or as declared, with the anchors (`order`);
+//! 8. the lives of the transients, and 9. their placement in the arena (`memory`);
+//! 10. the cuts at each boundary, for the API of the device (`cuts`);
+//! 11. the plan of recording (`form`).
+//!
+//! Step 7, the fused chains, belongs to the lot `graphe-tuiles`: without it no chain is formed,
+//! a correct form.
+
+pub(crate) mod cuts;
+pub(crate) mod form;
+pub(crate) mod graph;
+pub(crate) mod memory;
+pub(crate) mod order;
+pub(crate) mod replay;
+
+#[cfg(test)]
+mod tests;
+
+use t3dd_gpu::{ApiFamily, TextureFormat, TextureUsage};
+
+pub use form::CompiledRenderGraph;
+
+use crate::declare::PassSet;
+use crate::error::RenderGraphError;
+
+/// The order the compilation gives the passes (`render_graph.order`, §3.8).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum OrderMode {
+    /// The pass that lowers the live memory most first, then the fewest cuts, then the order of
+    /// declaration.
+    Memory,
+    /// The order of declaration, the anchors kept: the order of reference of the tests.
+    Declared,
+}
+
+/// The cuts at the boundaries of passes (`render_graph.cuts.mode` once resolved by the measured
+/// policy, §3.11).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum CutsMode {
+    /// The stages and accesses each boundary needs, the stage that reads said by the use.
+    Precise,
+    /// One cut « everything before everything » at every boundary.
+    Coarse,
+}
+
+/// How the transients of a device are grouped in heaps: the classes its API asks (§3.10).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum HeapClasses {
+    /// One class: every resource in one heap.
+    One,
+    /// Three classes: buffers, targets, other textures (Direct3D 12 at tier 1).
+    ByKind,
+}
+
+impl HeapClasses {
+    /// The classes the API of `api` asks: by kind under Direct3D 12, whose first tier asks them
+    /// and is always right on the second; one elsewhere.
+    pub(crate) const fn of(api: ApiFamily) -> Self {
+        match api {
+            ApiFamily::D3d12 => Self::ByKind,
+            ApiFamily::Metal | ApiFamily::Vulkan | ApiFamily::Console | ApiFamily::WebGpu => {
+                Self::One
+            }
+        }
+    }
+}
+
+/// A resource of the graph as the device sizes it: what a footprint is asked for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ResourceShape {
+    /// A texture.
+    Texture {
+        /// Width and height, at the capacity of the form.
+        extent: [u32; t3dd_gpu::EXTENT_AXES],
+        /// Levels of detail.
+        mips: u32,
+        /// Layers.
+        layers: u32,
+        /// Samples per texel.
+        samples: u32,
+        /// Format.
+        format: TextureFormat,
+        /// Uses, from the uses its passes declare.
+        usage: TextureUsage,
+    },
+    /// A buffer of that many bytes.
+    Buffer {
+        /// Its bytes.
+        bytes: u64,
+    },
+}
+
+/// The size and the alignment of a resource placed in a heap, as the API of the device gives
+/// them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Footprint {
+    /// Its bytes.
+    pub bytes: u64,
+    /// The alignment of its offset: a power of two.
+    pub align: u64,
+}
+
+/// What gives the footprint of a resource on the device of an output: the device itself at the
+/// point of service, a table in the tests.
+pub trait FootprintSource {
+    /// The footprint of `shape`.
+    fn footprint(&self, shape: &ResourceShape) -> Footprint;
+}
+
+/// What the compilation of a form reads besides the contributions.
+#[derive(Clone, Copy, Debug)]
+pub struct CompileInput {
+    /// The API of the device.
+    pub api: ApiFamily,
+    /// The order of the passes.
+    pub order: OrderMode,
+    /// The cuts.
+    pub cuts: CutsMode,
+    /// Whether the transients share memory (`render_graph.alias.mode`, resolved).
+    pub alias: bool,
+    /// The capacity of extent of the output: the largest extent the form accepts.
+    pub capacity: [u32; t3dd_gpu::EXTENT_AXES],
+    /// The images in flight: the cases of a varying import.
+    pub images_in_flight: u32,
+    /// The budget of memory of the device, in bytes.
+    pub budget_bytes: u64,
+    /// `render_graph.memory.warn_permille`.
+    pub warn_permille: u32,
+    /// `render_graph.limits.passes`.
+    pub limit_passes: u32,
+    /// `render_graph.limits.resources`.
+    pub limit_resources: u32,
+}
+
+/// Compiles the contributions `sets` of an output into a form, sizing its resources by
+/// `footprints`.
+///
+/// # Errors
+///
+/// The first refusal of a step: a cycle, a read before a write, an import that contradicts its
+/// first pass, an export never written, an optional pass without a fallback, a first use of a
+/// shared resource that reads it, a memory past the budget, a graph past the limits.
+pub fn compile(
+    sets: &[PassSet],
+    input: &CompileInput,
+    footprints: &dyn FootprintSource,
+) -> Result<CompiledRenderGraph, RenderGraphError> {
+    let mut graph = graph::Graph::gather(sets, input)?;
+    graph.find_edges()?;
+    graph.cull()?;
+    let groups = graph.skip_groups()?;
+    let sizes = memory::footprints(&graph, input, footprints);
+    let order = order::order(&graph, &sizes, input.order)?;
+    let lives = memory::lives(&graph, &order);
+    let placement = memory::place(&graph, &lives, &sizes, input)?;
+    let cuts = cuts::cuts(&graph, &order, &placement, input)?;
+    Ok(form::CompiledRenderGraph::assemble(
+        graph, order, groups, lives, placement, cuts, input,
+    ))
+}

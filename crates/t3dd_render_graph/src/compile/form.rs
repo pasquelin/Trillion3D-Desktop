@@ -1,0 +1,325 @@
+//! The compiled form of an output (§3.7, §6, step 11 of §3.8): flat tables ranged by the order
+//! of submission, made at the compilation and never grown at the image. What an image reads, it
+//! reads here: the passes, their uses, their cuts, their consumers, their groups of skip, the
+//! places of their kept tapes.
+
+use std::sync::Arc;
+
+use t3dd_base::NameKey;
+use t3dd_gpu::{ApiFamily, PipelineId};
+
+use crate::compile::cuts::{Cuts, FormCut};
+use crate::compile::graph::{Graph, Interval, ResourceRole};
+use crate::compile::memory::{CLASSES, Lives, Placed, Placement};
+use crate::compile::order::Order;
+use crate::compile::{CompileInput, CutsMode};
+use crate::declare::{PassFlags, PassKind, ResourceOrigin, Use, UseAccess, UseKind};
+use crate::record::PassRecord;
+
+/// A pass of a form, at its position in the order of submission.
+#[derive(Clone)]
+pub(crate) struct FormPass {
+    pub(crate) name: NameKey,
+    /// The rank of the pass in its contribution: the high half of its tokens.
+    pub(crate) local: u16,
+    pub(crate) kind: PassKind,
+    pub(crate) flags: PassFlags,
+    pub(crate) items: u32,
+    pub(crate) uses: core::ops::Range<usize>,
+    pub(crate) entry: core::ops::Range<usize>,
+    pub(crate) exit: core::ops::Range<usize>,
+    /// The positions of the passes that read what it writes.
+    pub(crate) consumers: core::ops::Range<usize>,
+    /// The positions of its group of skip: itself and what reads its transients, from one to
+    /// the next; empty for a pass that is not optional.
+    pub(crate) group: core::ops::Range<usize>,
+    /// Whether it writes what leaves the graph.
+    pub(crate) writes_root: bool,
+    /// Its first place in the table of kept tapes.
+    pub(crate) kept_place: u32,
+    /// Its places there: one per case of image in flight when it touches a varying import, one
+    /// per layer when it touches a history, else one.
+    pub(crate) kept_places: u32,
+    pub(crate) pipelines: Vec<PipelineId>,
+    pub(crate) record: Arc<dyn PassRecord>,
+}
+
+impl core::fmt::Debug for FormPass {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FormPass")
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A use of a pass of a form.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FormUse {
+    pub(crate) resource: u32,
+    pub(crate) kind: UseKind,
+    pub(crate) access: UseAccess,
+    pub(crate) interval: Interval,
+    pub(crate) rank: u16,
+}
+
+/// A resource of a form.
+#[derive(Clone, Debug)]
+pub(crate) struct FormResource {
+    pub(crate) name: NameKey,
+    pub(crate) role: ResourceRole,
+    pub(crate) origin: ResourceOrigin,
+    pub(crate) enter: Use,
+    pub(crate) leave: Option<Use>,
+    pub(crate) placed: Option<Placed>,
+    /// Its first and last position, for a transient touched.
+    pub(crate) life: Option<[u32; 2]>,
+}
+
+/// The compiled form of an output: what every image of it reads, made once.
+pub struct CompiledRenderGraph {
+    pub(crate) api: ApiFamily,
+    pub(crate) cuts_mode: CutsMode,
+    pub(crate) passes: Vec<FormPass>,
+    pub(crate) uses: Vec<FormUse>,
+    pub(crate) resources: Vec<FormResource>,
+    pub(crate) cuts: Vec<FormCut>,
+    pub(crate) consumers: Vec<u32>,
+    pub(crate) groups: Vec<u32>,
+    pub(crate) arena: [u64; CLASSES],
+    pub(crate) lower_bound: u64,
+    pub(crate) sum: u64,
+    pub(crate) kept_bytes: u64,
+    pub(crate) warns: bool,
+    pub(crate) kept_places: u32,
+    pub(crate) culled: Vec<(NameKey, Option<NameKey>)>,
+    pub(crate) capacity: [u32; t3dd_gpu::EXTENT_AXES],
+}
+
+impl core::fmt::Debug for CompiledRenderGraph {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CompiledRenderGraph")
+            .field("api", &self.api)
+            .field("passes", &self.passes)
+            .field("arena", &self.arena)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CompiledRenderGraph {
+    /// Assembles the form from the results of the steps.
+    pub(crate) fn assemble(
+        graph: Graph,
+        order: Order,
+        groups: Vec<Vec<u32>>,
+        lives: Lives,
+        placement: Placement,
+        cuts: Cuts,
+        input: &CompileInput,
+    ) -> Self {
+        let position_of = |pass: u32| -> Option<u32> {
+            order
+                .iter()
+                .position(|&placed| placed == pass)
+                .map(t3dd_base::noise::saturated_u32)
+        };
+        let mut form = Self {
+            api: input.api,
+            cuts_mode: input.cuts,
+            passes: Vec::with_capacity(order.len()),
+            uses: Vec::new(),
+            resources: Vec::with_capacity(graph.resources.len()),
+            cuts: Vec::new(),
+            consumers: Vec::new(),
+            groups: Vec::new(),
+            arena: placement.arena,
+            lower_bound: placement.lower_bound,
+            sum: placement.sum,
+            kept_bytes: placement.kept,
+            warns: placement.warns,
+            kept_places: 0,
+            culled: graph.culled.clone(),
+            capacity: input.capacity,
+        };
+        for (index, resource) in graph.resources.iter().enumerate() {
+            form.resources.push(FormResource {
+                name: resource.name,
+                role: resource.role,
+                origin: resource.origin.clone(),
+                enter: resource.enter,
+                leave: resource.leave,
+                placed: placement.slots.get(index).copied().flatten(),
+                life: lives.get(index).copied().flatten(),
+            });
+        }
+        for (position, &pass) in order.iter().enumerate() {
+            let Some(entry) = graph.pass(pass) else {
+                continue;
+            };
+            let uses_start = form.uses.len();
+            form.uses
+                .extend(graph.uses_of(pass).iter().map(|used| FormUse {
+                    resource: used.resource,
+                    kind: used.kind,
+                    access: used.access,
+                    interval: used.interval,
+                    rank: used.rank,
+                }));
+            let uses = uses_start..form.uses.len();
+            let entry_start = form.cuts.len();
+            form.cuts
+                .extend(cuts.entry.get(position).into_iter().flatten().copied());
+            let exit_start = form.cuts.len();
+            form.cuts
+                .extend(cuts.exit.get(position).into_iter().flatten().copied());
+            let consumers_start = form.consumers.len();
+            let readers = graph
+                .readers
+                .get(usize::try_from(pass).unwrap_or(usize::MAX))
+                .map_or(&[][..], Vec::as_slice);
+            form.consumers
+                .extend(readers.iter().filter_map(|&reader| position_of(reader)));
+            let groups_start = form.groups.len();
+            let group = groups
+                .get(usize::try_from(pass).unwrap_or(usize::MAX))
+                .map_or(&[][..], Vec::as_slice);
+            form.groups
+                .extend(group.iter().filter_map(|&member| position_of(member)));
+            let kept_places = Self::places_of(&graph, pass, input.images_in_flight);
+            form.passes.push(FormPass {
+                name: entry.name,
+                local: entry.local,
+                kind: entry.kind,
+                flags: entry.flags,
+                items: entry.items,
+                uses,
+                entry: entry_start..exit_start,
+                exit: exit_start..form.cuts.len(),
+                consumers: consumers_start..form.consumers.len(),
+                group: groups_start..form.groups.len(),
+                writes_root: graph.writes_root(pass),
+                kept_place: form.kept_places,
+                kept_places,
+                pipelines: entry.pipelines.clone(),
+                record: Arc::clone(&entry.record),
+            });
+            form.kept_places = form.kept_places.saturating_add(kept_places);
+        }
+        form
+    }
+
+    /// The places of kept tapes the pass `pass` needs (§6): one per case of image in flight when
+    /// it touches a varying import, one per layer when it touches a history, else one.
+    fn places_of(graph: &Graph, pass: u32, images_in_flight: u32) -> u32 {
+        graph
+            .uses_of(pass)
+            .iter()
+            .filter_map(|used| graph.resource(used.resource))
+            .map(|resource| match &resource.origin {
+                ResourceOrigin::ImportedTexture(crate::declare::ImportedTexture::Varying(_))
+                | ResourceOrigin::ImportedBuffer(crate::declare::ImportedBuffer::Varying(_)) => {
+                    images_in_flight.max(1)
+                }
+                ResourceOrigin::HistoryPrevious(_, layers)
+                | ResourceOrigin::HistoryCurrent(_, layers) => u32::from(*layers).max(1),
+                _ => 1,
+            })
+            .max()
+            .unwrap_or(1)
+    }
+
+    /// The API it was compiled for.
+    pub fn api(&self) -> ApiFamily {
+        self.api
+    }
+
+    /// Its passes, in the order of submission.
+    pub fn pass_names(&self) -> impl Iterator<Item = NameKey> + '_ {
+        self.passes.iter().map(|pass| pass.name)
+    }
+
+    /// The passes culled, with the first resource they write that nothing reads.
+    pub fn culled(&self) -> &[(NameKey, Option<NameKey>)] {
+        &self.culled
+    }
+
+    /// The bytes of the arena of its transients, every class of heap together.
+    pub fn arena_bytes(&self) -> u64 {
+        self.arena.iter().sum()
+    }
+
+    /// The sum of the sizes live at its worst pass: no placement goes under it.
+    pub fn lower_bound(&self) -> u64 {
+        self.lower_bound
+    }
+
+    /// The sum of the sizes of its transients, as if none shared.
+    pub fn transient_sum(&self) -> u64 {
+        self.sum
+    }
+
+    /// The bytes of its kept resources.
+    pub fn kept_bytes(&self) -> u64 {
+        self.kept_bytes
+    }
+
+    /// Whether its memory passes `render_graph.memory.warn_permille` of the budget.
+    pub fn warns(&self) -> bool {
+        self.warns
+    }
+
+    /// The places of the table of kept tapes it needs (`ImageTapesSlot::new`).
+    pub fn kept_places(&self) -> u32 {
+        self.kept_places
+    }
+
+    /// The capacity of extent it was compiled for.
+    pub fn capacity(&self) -> [u32; t3dd_gpu::EXTENT_AXES] {
+        self.capacity
+    }
+
+    /// The pass at `position`.
+    pub(crate) fn pass_at(&self, position: usize) -> Option<&FormPass> {
+        self.passes.get(position)
+    }
+
+    /// The uses of the pass at `position`.
+    pub(crate) fn uses_at(&self, position: usize) -> &[FormUse] {
+        self.pass_at(position)
+            .and_then(|pass| self.uses.get(pass.uses.clone()))
+            .unwrap_or(&[])
+    }
+
+    /// The cuts at the entry of the pass at `position`.
+    pub(crate) fn entry_at(&self, position: usize) -> &[FormCut] {
+        self.pass_at(position)
+            .and_then(|pass| self.cuts.get(pass.entry.clone()))
+            .unwrap_or(&[])
+    }
+
+    /// The cuts at the exit of the pass at `position`.
+    pub(crate) fn exit_at(&self, position: usize) -> &[FormCut] {
+        self.pass_at(position)
+            .and_then(|pass| self.cuts.get(pass.exit.clone()))
+            .unwrap_or(&[])
+    }
+
+    /// The consumers of the pass at `position`.
+    pub(crate) fn consumers_at(&self, position: usize) -> &[u32] {
+        self.pass_at(position)
+            .and_then(|pass| self.consumers.get(pass.consumers.clone()))
+            .unwrap_or(&[])
+    }
+
+    /// The group of skip of the pass at `position`.
+    pub(crate) fn group_at(&self, position: usize) -> &[u32] {
+        self.pass_at(position)
+            .and_then(|pass| self.groups.get(pass.group.clone()))
+            .unwrap_or(&[])
+    }
+
+    /// The resource `resource`.
+    pub(crate) fn resource(&self, resource: u32) -> Option<&FormResource> {
+        self.resources.get(usize::try_from(resource).ok()?)
+    }
+}

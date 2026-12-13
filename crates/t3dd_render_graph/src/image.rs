@@ -1,0 +1,336 @@
+//! What an image does (§3.13): the stamp of each pass, the version of each resource, then the
+//! decision, pass by pass, to record, to take its kept tape back, or to skip it. One loop over
+//! the flat tables of the form, then a second one backwards; nothing allocated: every table is
+//! reserved when the form is installed (`ImagePlan::new`), off the image.
+//!
+//! - **Skip, forward**: a pass that keeps its output, whose stamp and read versions did not change
+//!   since it last ran; an optional pass switched off for the image, with its group.
+//! - **Skip, backwards**: a pass that writes nothing leaving the graph and whose every consumer is
+//!   skipped. An unchanged view kept submits none of its passes: neither the one that writes its
+//!   image nor what serves only it.
+//! - **Take the kept tape back**: the stamp and the read versions unchanged, a kept tape at its
+//!   place.
+//! - **Record**: the rest; the unit enters the plan of the recording.
+
+use crate::compile::CompiledRenderGraph;
+use crate::compile::graph::ResourceRole;
+use crate::declare::{ImportedBuffer, ImportedTexture, ResourceOrigin};
+use crate::record::{ImageFacts, Stamp};
+use crate::version::LOST;
+
+/// Fixed (math): the odd constant of the golden ratio over 2^64, the step of the mixer.
+const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
+/// Fixed (math): the first multiplier of the finalizer of SplitMix64.
+const MIX_ONE: u64 = 0xbf58_476d_1ce4_e5b9;
+/// Fixed (math): the second multiplier of the finalizer of SplitMix64.
+const MIX_TWO: u64 = 0x94d0_49bb_1331_11eb;
+/// Fixed (math): the shifts of the finalizer of SplitMix64.
+const SHIFTS: [u32; 3] = [30, 27, 31];
+
+/// Mixes `value` into `state`: SplitMix64's finalizer over their sum, 64 bits, a few
+/// nanoseconds. Equal inputs give equal outputs; a changed input changes the output.
+pub(crate) const fn mix(state: u64, value: u64) -> u64 {
+    let mut mixed = state.wrapping_add(value).wrapping_add(GOLDEN);
+    mixed = (mixed ^ (mixed >> SHIFTS[0])).wrapping_mul(MIX_ONE);
+    mixed = (mixed ^ (mixed >> SHIFTS[1])).wrapping_mul(MIX_TWO);
+    mixed ^ (mixed >> SHIFTS[2])
+}
+
+/// What the image does with one pass.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum PassDecision {
+    /// It records its commands.
+    Record,
+    /// It takes back its tape kept from the last image it ran.
+    Reuse,
+    /// It is not submitted, and why.
+    Skip(SkipReason),
+}
+
+/// Why a pass is not submitted.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SkipReason {
+    /// It keeps its output and nothing it reads changed.
+    Unchanged,
+    /// Optional, switched off for the image, or in the group of one.
+    Optional,
+    /// Every pass that reads what it writes is skipped.
+    Unread,
+}
+
+impl PassDecision {
+    /// Its name, for the commands.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Record => "recorded",
+            Self::Reuse => "kept",
+            Self::Skip(SkipReason::Unchanged) => "skipped_unchanged",
+            Self::Skip(SkipReason::Optional) => "skipped_optional",
+            Self::Skip(SkipReason::Unread) => "skipped_unread",
+        }
+    }
+}
+
+/// The counts of one image (§3.15).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ImageCounts {
+    /// Passes recorded.
+    pub recorded: u32,
+    /// Passes whose kept tape was taken back.
+    pub kept: u32,
+    /// Passes skipped.
+    pub skipped: u32,
+    /// Passes whose stamp is the default one, `Stamp::ALWAYS`.
+    pub without_stamp: u32,
+    /// Imports whose producer is gone, read through the neutral texture.
+    pub imports_lost: u32,
+}
+
+/// What the image reads besides the form: the switches of the passes and of the settings.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PlanSwitches {
+    /// `render_graph.skip_unchanged`.
+    pub skip_unchanged: bool,
+    /// `render_graph.kept.enabled`.
+    pub kept: bool,
+}
+
+/// The tables of the image of one form, reserved when it is installed: the image only writes
+/// them.
+#[derive(Debug)]
+pub struct ImagePlan {
+    /// The decision of each pass, by position.
+    decisions: Vec<PassDecision>,
+    /// The mix of the stamp and the read versions of each pass at this image.
+    inputs: Vec<u64>,
+    /// The same, at the last image the pass ran, recorded or taken back; `None` before.
+    last_inputs: Vec<Option<u64>>,
+    /// Whether a tape of each place of the table of kept tapes is kept.
+    kept_present: Vec<bool>,
+    /// The version of each resource at this image.
+    versions: Vec<u64>,
+    /// The optional passes switched off, by position.
+    switched_off: Vec<bool>,
+    /// The positions of the passes to record at this image: the plan of the recording.
+    units: Vec<u32>,
+    counts: ImageCounts,
+}
+
+impl ImagePlan {
+    /// The tables of the images of `form`, reserved now: off the image.
+    pub fn new(form: &CompiledRenderGraph) -> Self {
+        let passes = form.passes.len();
+        Self {
+            decisions: vec![PassDecision::Record; passes],
+            inputs: vec![0; passes],
+            last_inputs: vec![None; passes],
+            kept_present: vec![false; usize::try_from(form.kept_places()).unwrap_or(0)],
+            versions: vec![0; form.resources.len()],
+            switched_off: vec![false; passes],
+            units: Vec::with_capacity(passes),
+            counts: ImageCounts::default(),
+        }
+    }
+
+    /// Switches the optional pass at `position` on or off for the images that follow.
+    pub(crate) fn switch(&mut self, position: usize, off: bool) {
+        if let Some(slot) = self.switched_off.get_mut(position) {
+            *slot = off;
+        }
+    }
+
+    /// The decision of the pass at `position` at the last image planned.
+    pub fn decision(&self, position: usize) -> Option<PassDecision> {
+        self.decisions.get(position).copied()
+    }
+
+    /// The positions of the passes to record at the last image planned, in the order of
+    /// submission.
+    pub fn units(&self) -> &[u32] {
+        &self.units
+    }
+
+    /// The counts of the last image planned.
+    pub fn counts(&self) -> ImageCounts {
+        self.counts
+    }
+
+    /// Notes whether a tape of the place `place` is kept: set as a kept tape is taken back to its
+    /// place, cleared as one is dropped.
+    pub(crate) fn note_kept(&mut self, place: u32, kept: bool) {
+        if let Some(slot) = self
+            .kept_present
+            .get_mut(usize::try_from(place).unwrap_or(usize::MAX))
+        {
+            *slot = kept;
+        }
+    }
+
+    /// Forgets every kept tape and every past input: the next image records everything (a new
+    /// form, a new arena).
+    pub(crate) fn forget(&mut self) {
+        self.kept_present.fill(false);
+        self.last_inputs.fill(None);
+    }
+
+    /// The place of the kept tape of the pass at `position` for the image `facts`.
+    pub(crate) fn kept_place(
+        form: &CompiledRenderGraph,
+        position: usize,
+        facts: &ImageFacts,
+    ) -> Option<u32> {
+        let pass = form.pass_at(position)?;
+        let places = pass.kept_places.max(1);
+        let case = if pass.kept_places > 1 {
+            facts.case.max(facts.layer) % places
+        } else {
+            0
+        };
+        Some(pass.kept_place.saturating_add(case))
+    }
+
+    /// Plans the image `facts` of `form`: the stamps, the versions, then the decisions, two
+    /// passes over the flat tables; nothing allocated.
+    pub fn plan(&mut self, form: &CompiledRenderGraph, facts: &ImageFacts, switches: PlanSwitches) {
+        self.counts = ImageCounts::default();
+        self.units.clear();
+        // The versions of what enters the graph.
+        for (index, resource) in form.resources.iter().enumerate() {
+            let version = match &resource.origin {
+                ResourceOrigin::ImportedTexture(ImportedTexture::Fixed { version, .. })
+                | ResourceOrigin::ImportedBuffer(ImportedBuffer::Fixed { version, .. }) => {
+                    let read = version.read();
+                    if read == LOST {
+                        self.counts.imports_lost += 1;
+                    }
+                    read
+                }
+                // A varying import, the layer of the image before of a history: new at each
+                // image.
+                ResourceOrigin::ImportedTexture(ImportedTexture::Varying(_))
+                | ResourceOrigin::ImportedBuffer(ImportedBuffer::Varying(_))
+                | ResourceOrigin::HistoryPrevious(..) => mix(facts.image, u64::MAX),
+                ResourceOrigin::Texture(_)
+                | ResourceOrigin::Buffer(_)
+                | ResourceOrigin::HistoryCurrent(..) => 0,
+            };
+            if let Some(slot) = self.versions.get_mut(index) {
+                *slot = version;
+            }
+        }
+        // Forward: stamps, inputs, versions of what each pass writes, the first skips.
+        for (position, pass) in form.passes.iter().enumerate() {
+            let stamp = pass.record.stamp(facts);
+            let mut input = if stamp == Stamp::ALWAYS {
+                self.counts.without_stamp += 1;
+                mix(stamp.0, facts.image)
+            } else {
+                stamp.0
+            };
+            let uses = form.uses_at(position);
+            for used in uses.iter().filter(|used| used.access.reads) {
+                let version = self
+                    .versions
+                    .get(usize::try_from(used.resource).unwrap_or(usize::MAX))
+                    .copied()
+                    .unwrap_or(0);
+                input = mix(input, version);
+            }
+            for used in uses.iter().filter(|used| used.access.writes) {
+                if let Some(slot) = self
+                    .versions
+                    .get_mut(usize::try_from(used.resource).unwrap_or(usize::MAX))
+                {
+                    *slot = mix(input, u64::from(used.resource));
+                }
+            }
+            if let Some(slot) = self.inputs.get_mut(position) {
+                *slot = input;
+            }
+            let unchanged = self.last_inputs.get(position).copied().flatten() == Some(input);
+            let decision = if switches.skip_unchanged && pass.flags.keeps_output && unchanged {
+                PassDecision::Skip(SkipReason::Unchanged)
+            } else {
+                PassDecision::Record
+            };
+            if let Some(slot) = self.decisions.get_mut(position) {
+                *slot = decision;
+            }
+        }
+        for position in 0..form.passes.len() {
+            if self.switched_off.get(position).copied().unwrap_or(false) {
+                for &member in form.group_at(position) {
+                    if let Some(slot) = self
+                        .decisions
+                        .get_mut(usize::try_from(member).unwrap_or(usize::MAX))
+                    {
+                        *slot = PassDecision::Skip(SkipReason::Optional);
+                    }
+                }
+            }
+        }
+        // Backwards: a pass that writes nothing leaving the graph, whose every consumer is
+        // skipped, is skipped too.
+        for position in (0..form.passes.len()).rev() {
+            let Some(pass) = form.pass_at(position) else {
+                continue;
+            };
+            let consumers = form.consumers_at(position);
+            let unread = !pass.writes_root
+                && !consumers.is_empty()
+                && consumers.iter().all(|&consumer| {
+                    matches!(
+                        self.decisions
+                            .get(usize::try_from(consumer).unwrap_or(usize::MAX)),
+                        Some(PassDecision::Skip(_))
+                    )
+                });
+            if unread
+                && let Some(slot) = self.decisions.get_mut(position)
+                && *slot == PassDecision::Record
+            {
+                *slot = PassDecision::Skip(SkipReason::Unread);
+            }
+        }
+        // The decisions that remain: take back the kept tape, or record.
+        for position in 0..form.passes.len() {
+            let Some(decision) = self.decisions.get(position).copied() else {
+                continue;
+            };
+            if let PassDecision::Skip(_) = decision {
+                self.counts.skipped += 1;
+                continue;
+            }
+            let input = self.inputs.get(position).copied().unwrap_or(0);
+            let unchanged = self.last_inputs.get(position).copied().flatten() == Some(input);
+            let kept = Self::kept_place(form, position, facts)
+                .and_then(|place| self.kept_present.get(usize::try_from(place).ok()?).copied())
+                .unwrap_or(false);
+            let next = if switches.kept && unchanged && kept {
+                self.counts.kept += 1;
+                PassDecision::Reuse
+            } else {
+                self.counts.recorded += 1;
+                self.units.push(t3dd_base::noise::saturated_u32(position));
+                PassDecision::Record
+            };
+            if let Some(slot) = self.decisions.get_mut(position) {
+                *slot = next;
+            }
+            if let Some(slot) = self.last_inputs.get_mut(position) {
+                *slot = Some(input);
+            }
+        }
+    }
+
+    /// Whether the transient `resource` of `form` is a kept output of a pass: a test of the
+    /// roles, for the commands.
+    pub(crate) fn is_kept(form: &CompiledRenderGraph, resource: u32) -> bool {
+        form.resource(resource).is_some_and(|entry| {
+            matches!(
+                entry.role,
+                ResourceRole::Kept | ResourceRole::HistoryCurrent
+            )
+        })
+    }
+}

@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_render_graph"
-description = "Render graph with automatic barriers, transient aliasing and async compute scheduling."
+description = "Render graph: passes declared once, compiled off the image, recorded only when they change; aliasing, tile fusion, cuts and async by measured policy."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,18 @@ publish.workspace = true
 chantier = "P2"
 couche = 2
 design = "docs/design/render-graph.md"
+# t3dd_base through the names, codes and handles of its API; t3dd_gpu through the cuts, the
+# recorder, the handles and the formats its declarations and its forms name.
+public-deps = ["t3dd_base", "t3dd_gpu"]
+
+# The names and the codes (t3dd_base); the cuts, the recorder, the handles and the formats of the
+# card (t3dd_gpu).
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_gpu = { path = "../t3dd_gpu" }
+
+[dev-dependencies]
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 
 [lints]
 workspace = true
