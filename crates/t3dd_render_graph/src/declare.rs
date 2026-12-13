@@ -328,16 +328,19 @@ impl UseKind {
             Self::StorageRead(stage) => Use::StorageRead(stage).access(),
             Self::StorageWrite(stage) => Use::StorageWrite(stage).access(),
             Self::StorageReadWrite(stage) => Use::StorageReadWrite(stage).access(),
-            Self::Color { load, .. } => UseAccess::target(
-                StageMask::COLOR_OUTPUT,
-                if matches!(load, LoadAction::Load) {
-                    AccessMask::COLOR_WRITE.with(AccessMask::SHADER_READ)
-                } else {
-                    AccessMask::COLOR_WRITE
-                },
-                Layout::ColorTarget,
-                matches!(load, LoadAction::Load),
-            ),
+            Self::Color { load, .. } => {
+                let keeps = matches!(load, LoadAction::Load);
+                UseAccess::target(
+                    StageMask::COLOR_OUTPUT,
+                    if keeps {
+                        AccessMask::COLOR_WRITE.with(AccessMask::SHADER_READ)
+                    } else {
+                        AccessMask::COLOR_WRITE
+                    },
+                    Layout::ColorTarget,
+                    keeps,
+                )
+            }
             Self::Depth { load, writes, .. } => {
                 let keeps = matches!(load, LoadAction::Load);
                 if writes {
@@ -812,15 +815,22 @@ impl PassSetBuilder {
         self.export(resource.0, leave)
     }
 
-    /// An image block of `bytes` bytes.
-    pub fn image_block(&mut self, name: NameKey, bytes: u32) -> ImageBlockId {
-        if self.set.blocks.iter().any(|block| block.name == name) {
+    /// The rank of the next entry `name` of a list of `len` entries, `taken` when the name is
+    /// already in it: the name taken and the list too long, each noted.
+    fn next_rank(&mut self, name: NameKey, taken: bool, len: usize) -> u16 {
+        if taken {
             self.refuse(RenderGraphError::NameTaken { name });
         }
-        let rank = u16::try_from(self.set.blocks.len()).unwrap_or_else(|_| {
+        u16::try_from(len).unwrap_or_else(|_| {
             self.refuse(RenderGraphError::TooMany { name });
             u16::MAX
-        });
+        })
+    }
+
+    /// An image block of `bytes` bytes.
+    pub fn image_block(&mut self, name: NameKey, bytes: u32) -> ImageBlockId {
+        let taken = self.set.blocks.iter().any(|block| block.name == name);
+        let rank = self.next_rank(name, taken, self.set.blocks.len());
         self.set.blocks.push(DeclaredBlock { name, bytes });
         ImageBlockId(rank)
     }
@@ -828,13 +838,8 @@ impl PassSetBuilder {
     /// Opens the declaration of the pass `name`; its code is given last, by `PassDecl::record`
     /// (`render-graph.md` amendment 1 point 1: the code knows the tokens of its uses).
     pub fn pass(&mut self, name: NameKey) -> PassDecl<'_> {
-        if self.set.passes.iter().any(|pass| pass.name == name) {
-            self.refuse(RenderGraphError::NameTaken { name });
-        }
-        let rank = u16::try_from(self.set.passes.len()).unwrap_or_else(|_| {
-            self.refuse(RenderGraphError::TooMany { name });
-            u16::MAX
-        });
+        let taken = self.set.passes.iter().any(|pass| pass.name == name);
+        let rank = self.next_rank(name, taken, self.set.passes.len());
         self.set.passes.push(DeclaredPass {
             name,
             uses: Vec::new(),
@@ -1035,61 +1040,48 @@ impl PassDecl<'_> {
         CopyDest(self.add(res.rank(), UseKind::CopyTo, None, None))
     }
 
-    /// A pipeline the pass may set (D6, C-3): every one is declared.
-    pub fn pipeline(&mut self, pipeline: PipelineId) -> &mut Self {
+    /// Changes the pass being declared by `change`.
+    fn edit(&mut self, change: impl FnOnce(&mut DeclaredPass)) -> &mut Self {
         if let Some(pass) = self.pass() {
-            pass.pipelines.push(pipeline);
+            change(pass);
         }
         self
+    }
+
+    /// A pipeline the pass may set (D6, C-3): every one is declared.
+    pub fn pipeline(&mut self, pipeline: PipelineId) -> &mut Self {
+        self.edit(|pass| pass.pipelines.push(pipeline))
     }
 
     /// The pass may be switched off for an image, its group with it (§3.13).
     pub fn optional(&mut self) -> &mut Self {
-        if let Some(pass) = self.pass() {
-            pass.flags.optional = true;
-        }
-        self
+        self.edit(|pass| pass.flags.optional = true)
     }
 
     /// The pass may run on the compute queue, if the measured policy says so (§3.12).
     pub fn async_candidate(&mut self) -> &mut Self {
-        if let Some(pass) = self.pass() {
-            pass.flags.async_candidate = true;
-        }
-        self
+        self.edit(|pass| pass.flags.async_candidate = true)
     }
 
     /// The pass works on `items` items, which the graph may cut into units (§3.13).
     pub fn splittable(&mut self, items: u32) -> &mut Self {
-        if let Some(pass) = self.pass() {
-            pass.items = items;
-        }
-        self
+        self.edit(|pass| pass.items = items)
     }
 
     /// The output of the pass is kept: unchanged, the pass is not submitted (§3.13).
     pub fn keeps_output(&mut self) -> &mut Self {
-        if let Some(pass) = self.pass() {
-            pass.flags.keeps_output = true;
-        }
-        self
+        self.edit(|pass| pass.flags.keeps_output = true)
     }
 
     /// The pass stays after the pass `pass`, without an edge of data (§3.8).
     pub fn anchor_after(&mut self, pass: NameKey) -> &mut Self {
-        if let Some(declared) = self.pass() {
-            declared.anchors.push(pass);
-        }
-        self
+        self.edit(|declared| declared.anchors.push(pass))
     }
 
     /// The pass and the pass `with` write disjoint parts of a resource: no edge, no cut between
     /// their writes.
     pub fn concurrent_writes(&mut self, with: NameKey) -> &mut Self {
-        if let Some(declared) = self.pass() {
-            declared.concurrent_with.push(with);
-        }
-        self
+        self.edit(|declared| declared.concurrent_with.push(with))
     }
 
     /// Finds the use of `token` in the pass, or notes a foreign token.
@@ -1122,8 +1114,8 @@ impl PassDecl<'_> {
     }
 
     /// The code of the pass, given last: the declaration ends.
-    pub fn record(self, record: Box<dyn PassRecord>) {
-        if let Some(pass) = self.builder.set.passes.get_mut(usize::from(self.rank)) {
+    pub fn record(mut self, record: Box<dyn PassRecord>) {
+        if let Some(pass) = self.pass() {
             pass.record = Some(Arc::from(record));
         }
     }

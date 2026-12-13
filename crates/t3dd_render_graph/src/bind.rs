@@ -5,6 +5,8 @@
 //! the header of its tape (its resources and their accesses). Off the image; the image poses
 //! these lists, one write each.
 
+use core::ops::Range;
+
 use t3dd_gpu::{
     BindIndex, BufferId, BufferRange, BufferRef, ColorAttachment, DeclaredAccess, DepthAttachment,
     DeviceObject, SyncCut, TextureId, TextureRegion,
@@ -67,48 +69,77 @@ impl CardObject {
 }
 
 /// What one pass reads at one case: the index of each use, at the rank of the use; the cuts at
-/// its entry and at its exit; the header of its tape.
-#[derive(Clone, Debug, Default)]
-pub struct BoundCase {
-    pub(crate) bound: Vec<Bound>,
-    pub(crate) entry: Vec<SyncCut>,
-    pub(crate) exit: Vec<SyncCut>,
-    pub(crate) accesses: Vec<DeclaredAccess>,
+/// its entry and at its exit; the header of its tape. A view into the flat tables of its
+/// `BoundForm`: what a pass reads at an image lies in a few contiguous lists, never one list per
+/// case.
+#[derive(Clone, Copy, Debug)]
+pub struct BoundCase<'a> {
+    pub(crate) bound: &'a [Bound],
+    entry: &'a [SyncCut],
+    exit: &'a [SyncCut],
+    accesses: &'a [DeclaredAccess],
     /// The colour targets of a render pass, in the order of their declaration.
-    pub(crate) colors: Vec<ColorAttachment>,
+    pub(crate) colors: &'a [ColorAttachment],
     /// The depth target of a render pass.
     pub(crate) depth: Option<DepthAttachment>,
 }
 
-impl BoundCase {
+impl<'a> BoundCase<'a> {
     /// The cuts at the entry of the pass.
-    pub fn entry(&self) -> &[SyncCut] {
-        &self.entry
+    pub fn entry(&self) -> &'a [SyncCut] {
+        self.entry
     }
 
     /// The cuts at the exit of the pass.
-    pub fn exit(&self) -> &[SyncCut] {
-        &self.exit
+    pub fn exit(&self) -> &'a [SyncCut] {
+        self.exit
     }
 
     /// The resources the pass declares in the header of its tape, and their accesses.
-    pub fn accesses(&self) -> &[DeclaredAccess] {
-        &self.accesses
+    pub fn accesses(&self) -> &'a [DeclaredAccess] {
+        self.accesses
     }
 }
 
-/// A form bound to the objects of the card: per pass, one case per place of its kept tapes.
+/// One case of one pass in the flat tables of a `BoundForm`: a range of each table.
+#[derive(Clone, Debug)]
+struct CaseRanges {
+    bound: Range<usize>,
+    entry: Range<usize>,
+    exit: Range<usize>,
+    accesses: Range<usize>,
+    colors: Range<usize>,
+    depth: Option<DepthAttachment>,
+}
+
+/// A form bound to the objects of the card: per pass, one case per place of its kept tapes, every
+/// case of every pass in the same flat tables.
 #[derive(Clone, Debug, Default)]
 pub struct BoundForm {
-    passes: Vec<Vec<BoundCase>>,
+    /// For each pass, its first case in `cases` and its count of cases, at least one.
+    passes: Vec<(usize, u32)>,
+    cases: Vec<CaseRanges>,
+    bound: Vec<Bound>,
+    cuts: Vec<SyncCut>,
+    accesses: Vec<DeclaredAccess>,
+    colors: Vec<ColorAttachment>,
 }
 
 impl BoundForm {
     /// What the pass at `position` reads at the case `case` (modulo its cases).
-    pub fn case(&self, position: usize, case: u32) -> Option<&BoundCase> {
-        let cases = self.passes.get(position)?;
-        let count = u32::try_from(cases.len()).ok()?.max(1);
-        cases.get(usize::try_from(case % count).ok()?)
+    pub fn case(&self, position: usize, case: u32) -> Option<BoundCase<'_>> {
+        let &(first, count) = self.passes.get(position)?;
+        let ranges = self
+            .cases
+            .get(first.checked_add(usize::try_from(case % count).ok()?)?)?;
+        Some(BoundCase {
+            bound: self.bound.get(ranges.bound.clone())?,
+            entry: self.cuts.get(ranges.entry.clone())?,
+            exit: self.cuts.get(ranges.exit.clone())?,
+            accesses: self.accesses.get(ranges.accesses.clone())?,
+            colors: self.colors.get(ranges.colors.clone())?,
+            depth: ranges.depth,
+        })
     }
 }
 
@@ -125,7 +156,8 @@ fn object_at(
         .get(usize::try_from(resource).unwrap_or(usize::MAX))
         .filter(|list| !list.is_empty())
         .ok_or(RenderGraphError::UnknownResource)?;
-    let count = u32::try_from(list.len()).unwrap_or(1).max(1);
+    // Never empty, by the filter above.
+    let count = u32::try_from(list.len()).unwrap_or(u32::MAX);
     let pick = match form.resource(resource).map(|entry| &entry.origin) {
         // The layer of the image before: one behind the layer of this image.
         Some(ResourceOrigin::HistoryPrevious(..)) => (case % count + count - 1) % count,
@@ -196,28 +228,30 @@ pub fn bind(
 ) -> Result<BoundForm, RenderGraphError> {
     let mut bound = BoundForm {
         passes: Vec::with_capacity(form.passes.len()),
+        ..BoundForm::default()
     };
     for (position, pass) in form.passes.iter().enumerate() {
-        let mut cases = Vec::with_capacity(usize::try_from(pass.kept_places).unwrap_or(1));
-        for case in 0..pass.kept_places.max(1) {
-            let uses = form.uses_at(position);
-            let mut one = BoundCase {
-                bound: Vec::with_capacity(uses.len()),
-                ..BoundCase::default()
-            };
+        let places = pass.kept_places.max(1);
+        bound.passes.push((bound.cases.len(), places));
+        let uses = form.uses_at(position);
+        for case in 0..places {
+            let bound_start = bound.bound.len();
+            let accesses_start = bound.accesses.len();
+            let colors_start = bound.colors.len();
+            let mut depth = None;
             for used in uses {
                 let object = object_at(form, objects, used.resource, case)?;
-                one.bound.push(object.bound());
+                bound.bound.push(object.bound());
                 if let CardObject::Texture { texture, .. } = object {
                     let target = TextureRegion::corner(texture);
                     match used.kind {
-                        UseKind::Color { load, store } => one.colors.push(ColorAttachment {
+                        UseKind::Color { load, store } => bound.colors.push(ColorAttachment {
                             target,
                             load,
                             store,
                         }),
                         UseKind::Depth { load, store, .. } => {
-                            one.depth = Some(DepthAttachment {
+                            depth = Some(DepthAttachment {
                                 target,
                                 load,
                                 store,
@@ -227,17 +261,17 @@ pub fn bind(
                     }
                 }
                 let device = object.device();
-                match one
+                match bound
                     .accesses
-                    .iter_mut()
-                    .find(|access| access.resource == device)
+                    .get_mut(accesses_start..)
+                    .and_then(|mine| mine.iter_mut().find(|access| access.resource == device))
                 {
                     Some(access) => {
                         access.stages = access.stages.with(used.access.stages);
                         access.accesses = access.accesses.with(used.access.accesses);
                         access.writes |= used.access.writes;
                     }
-                    None => one.accesses.push(DeclaredAccess {
+                    None => bound.accesses.push(DeclaredAccess {
                         resource: device,
                         stages: used.access.stages,
                         accesses: used.access.accesses,
@@ -245,15 +279,23 @@ pub fn bind(
                     }),
                 }
             }
+            let entry_start = bound.cuts.len();
             for &cut in form.entry_at(position) {
-                one.entry.extend(card_cut(form, objects, cut, case)?);
+                bound.cuts.extend(card_cut(form, objects, cut, case)?);
             }
+            let exit_start = bound.cuts.len();
             for &cut in form.exit_at(position) {
-                one.exit.extend(card_cut(form, objects, cut, case)?);
+                bound.cuts.extend(card_cut(form, objects, cut, case)?);
             }
-            cases.push(one);
+            bound.cases.push(CaseRanges {
+                bound: bound_start..bound.bound.len(),
+                entry: entry_start..exit_start,
+                exit: exit_start..bound.cuts.len(),
+                accesses: accesses_start..bound.accesses.len(),
+                colors: colors_start..bound.colors.len(),
+                depth,
+            });
         }
-        bound.passes.push(cases);
     }
     Ok(bound)
 }
