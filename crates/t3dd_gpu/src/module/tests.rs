@@ -17,7 +17,7 @@ use t3dd_command::{CallRequest, Capabilities, Envelope, HostFacts, Plan, Registr
 use t3dd_ecs::test_support::test_world;
 use t3dd_ecs::{TypeRegistry, World};
 use t3dd_module::test_support::{
-    self, PrepareGiven, TEST_DEDICATED_THREADS, host_values, present_module, types_of,
+    self, PrepareGiven, TEST_DEDICATED_THREADS, host_values, types_of,
 };
 use t3dd_module::{
     ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServeReport, ServiceContext,
@@ -111,7 +111,12 @@ static DIRECTORY: &[KnownModule] = &[];
 
 /// The entry of the generated list for `module`, under the name `gpu`.
 pub(crate) const fn present(module: &'static GpuModule) -> PresentModule {
-    present_module("gpu", &[], HostSet::of(&[HostKind::Game]), module)
+    PresentModule::new(
+        ModuleName("gpu"),
+        &[],
+        HostSet::of(&[HostKind::Game]),
+        module,
+    )
 }
 
 /// A world whose types hold the resources the modules of `host` declare, as the facade

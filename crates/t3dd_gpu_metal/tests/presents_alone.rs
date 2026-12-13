@@ -32,7 +32,8 @@ mod apple {
 
     use t3dd_base::test_support::TEST_WAIT_LIMIT;
     use t3dd_base::{
-        FrameIndex, HostKind, HostSet, KnownModule, MonotonicClock, NanoDuration, TrackId,
+        FrameIndex, HostKind, HostSet, KnownModule, ModuleName, MonotonicClock, NanoDuration,
+        TrackId,
     };
     use t3dd_command::test_support::test_registry_builder;
     use t3dd_command::{Capabilities, HostFacts};
@@ -41,12 +42,11 @@ mod apple {
     use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
     use t3dd_gpu::test_support::window_surface;
     use t3dd_gpu::{
-        AccessMask, FinalStep, GpuDevice, GpuModule, GpuPoolSettings, Layout, MemoryKind,
-        OutputLastWrite, StageMask, TextureDesc, TextureFormat, TextureUsage, TimelinePoint,
-        module_device,
+        FinalStep, GpuDevice, GpuModule, GpuPoolSettings, OutputLastWrite, TextureDesc,
+        TextureFormat, TextureUsage, TimelinePoint, module_device,
     };
     use t3dd_module::test_support::{
-        self, PrepareGiven, TEST_DEDICATED_THREADS, host_values, present_module, types_of,
+        self, PrepareGiven, TEST_DEDICATED_THREADS, host_values, types_of,
     };
     use t3dd_module::{
         ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServiceContext,
@@ -64,8 +64,12 @@ mod apple {
     use super::NAME;
     /// The module `gpu` on the realization of Metal alone.
     static MODULE: GpuModule = GpuModule::new(&[t3dd_gpu_metal::REALIZATION], None);
-    static PRESENT: PresentModule =
-        present_module("gpu", &[], HostSet::of(&[HostKind::Editor]), &MODULE);
+    static PRESENT: PresentModule = PresentModule::new(
+        ModuleName("gpu"),
+        &[],
+        HostSet::of(&[HostKind::Editor]),
+        &MODULE,
+    );
     /// The directory of the test: no module beyond the one present.
     static DIRECTORY: &[KnownModule] = &[];
 
@@ -79,12 +83,6 @@ mod apple {
     const SIDE: u32 = 64;
     /// Fixed (test): the format of the images of the layer and of the output.
     const FORMAT: TextureFormat = TextureFormat::Bgra8Unorm;
-    /// Fixed (test): what the output is left in, which the copy of the surface waits for.
-    const COPIED: OutputLastWrite = OutputLastWrite {
-        layout: Layout::CopyDestination,
-        stages: StageMask::COPY,
-        accesses: AccessMask::COPY_WRITE,
-    };
 
     /// One pass of the host on `world`: it serves only the modules that asked their service.
     fn serve(host: &mut ModuleHost, world: &mut World) {
@@ -208,19 +206,14 @@ mod apple {
                 .map_err(|error| format!("the surface: {error:?}"))?;
         let output = device
             .create_texture(
-                &TextureDesc {
-                    width: extent[0],
-                    height: extent[1],
-                    mips: 1,
-                    layers: 1,
-                    samples: 1,
-                    format: FORMAT,
-                    usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
-                    kind: MemoryKind::Device,
-                    account: t3dd_alloc::declare_account("test.presents_alone")
+                &TextureDesc::one_level(
+                    extent,
+                    FORMAT,
+                    TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+                    t3dd_alloc::declare_account("test.presents_alone")
                         .map_err(|error| format!("{error}"))?,
                     name,
-                },
+                ),
                 None,
             )
             .map_err(|error| format!("the output: {error:?}"))?;
@@ -250,7 +243,9 @@ mod apple {
                     FrameIndex(frame),
                     output,
                     image,
-                    FinalStep::Copy { last_write: COPIED },
+                    FinalStep::Copy {
+                        last_write: OutputLastWrite::COPY_WRITE,
+                    },
                     None,
                 )
                 .map_err(|error| format!("the present {frame}: {error:?}"))?;
