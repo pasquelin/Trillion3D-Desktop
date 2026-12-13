@@ -14,7 +14,6 @@ pub mod arguments;
 pub mod error;
 pub mod facts;
 pub mod files;
-pub mod folders;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -49,6 +48,7 @@ use t3dd_settings::{
 };
 use t3dd_tasks::{Scheduler, SchedulerHandle, TASK_SET};
 use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
+use t3dd_user_folders::read_user_folders;
 
 use self::arguments::{Launched, project_folder, read_arguments};
 use self::error::EngineError;
@@ -58,7 +58,6 @@ use self::facts::{
 use self::files::{
     FilesRead, Reader, host_storage, out_of_the_session, session_path, set_aside_player_file,
 };
-use self::folders::read_user_folders;
 use crate::engine_commands::codes::{CodeTable, FOUNDATION_LISTS};
 use crate::engine_commands::{FOUNDATION_SET, FoundationFacts, STOP_COMMAND, StopAsk};
 use crate::events::HostSorter;

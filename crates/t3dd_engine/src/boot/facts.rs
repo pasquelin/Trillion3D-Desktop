@@ -17,8 +17,7 @@ use t3dd_settings::{CpuLevel, FactSet, FactValue};
 use t3dd_topology::{
     CpuTopology, EnergyState, LevelDescription, ThermalLevel, TopologyDescription,
 };
-
-use super::folders::UserFolders;
+use t3dd_user_folders::UserFolders;
 
 /// The resolution of the monotonic clock: the smaller of two steps of the clock seen one
 /// after the other, each read from one change of its value to the next.
