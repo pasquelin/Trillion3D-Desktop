@@ -28,6 +28,7 @@
 mod copies;
 mod cuts;
 mod indirect;
+mod no_adapter;
 mod opening;
 mod readback;
 mod residency;
@@ -36,6 +37,7 @@ mod service;
 pub(crate) mod surface;
 mod timelines;
 
+pub use no_adapter::NO_ADAPTER_AT_THE_FLOOR;
 pub use opening::{auto_adapter, open_auto_device};
 pub use service::service_point;
 

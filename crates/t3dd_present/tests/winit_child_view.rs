@@ -13,17 +13,17 @@
 //! corners of the window show what lies behind it; opaque corners stop the lot.
 //!
 //! It opens a window: it runs only when asked, by `T3DD_WINDOW_LOOP_TESTS=1`, on a machine with a
-//! screen and an adapter of Metal at the floor; otherwise it says « skipped » and passes. Off the
-//! systems of Apple, or without the debug assertions (the barrier of the aids of the tests it
-//! runs on), the binary says the test skipped, and passes.
+//! screen and an adapter of Metal at the floor; otherwise it is said ignored, with the reason,
+//! and passes. Off the systems of Apple, or without the debug assertions (the barrier of the aids
+//! of the tests it runs on), the binary says the test ignored, and passes.
+
+/// The `main` of a program of one test of a window, shared by such programs.
+#[macro_use]
+#[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
+mod one_test_on_main;
 
 /// The name of the one test of the binary.
 const NAME: &str = "metal_child_view_hosts_the_layer_on_winit_view";
-
-/// The `main` of the program where its test cannot run.
-#[cfg(not(all(debug_assertions, target_os = "macos")))]
-#[path = "common/fallback.rs"]
-mod fallback;
 
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
@@ -34,7 +34,7 @@ mod apple {
     use std::time::Instant;
 
     use t3dd_base::{FrameIndex, NanoDuration};
-    use t3dd_gpu::conformance::open_auto_device;
+    use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, open_auto_device};
     use t3dd_gpu::test_support::{watched_device, window_surface};
     use t3dd_gpu::{
         AccessMask, BackgroundSubmit, BufferTexels, DeviceOptions, FinalPath, FinalStep, GpuDevice,
@@ -42,9 +42,8 @@ mod apple {
         StageMask, SurfaceColorSpace, SurfaceDesc, TextureCopy, TextureDesc, TextureFormat,
         TextureId, TextureRegion, TextureUsage,
     };
-    use t3dd_platform::test_support::{
-        WindowTest, WindowTestOutcome, WindowTestResult, WithoutLoop, run_window_test,
-    };
+    use t3dd_platform::test_support::outcome::Ran;
+    use t3dd_platform::test_support::{WindowTest, WithoutLoop, run_window_test};
     use t3dd_tasks::{Scheduler, SchedulerConfig};
     use t3dd_topology::test_support::one_level_machine;
     use winit::application::ApplicationHandler;
@@ -54,8 +53,6 @@ mod apple {
     use winit::window::{Window, WindowId};
 
     use super::NAME;
-    /// The variable that asks the tests that open a window.
-    const ASKED_BY: &str = "T3DD_WINDOW_LOOP_TESTS";
     /// The side of the window, in pixels.
     const SIDE: u32 = 320;
     /// The format of the images of the layer.
@@ -90,7 +87,7 @@ mod apple {
         /// Where the thread of presentation gives its surface back.
         surface_back: Option<Receiver<GpuSurface>>,
         scheduler: Option<Scheduler>,
-        ran: Option<WindowTestResult>,
+        ran: Option<Ran>,
     }
 
     /// The image whose corners are transparent, of `side`, its rows tight.
@@ -258,11 +255,8 @@ mod apple {
 
     impl OnMain {
         /// Opens the window and the surface on the main thread, then starts the thread of
-        /// presentation.
-        fn open(
-            &mut self,
-            event_loop: &ActiveEventLoop,
-        ) -> Result<Option<WindowTestOutcome>, String> {
+        /// presentation; the reason the test is skipped instead, if it is.
+        fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<Option<&'static str>, String> {
             let Some((scheduler, device)) = watched_device(
                 &SchedulerConfig::for_tests(1, 1),
                 &one_level_machine(CORES),
@@ -270,9 +264,7 @@ mod apple {
             )
             .map_err(|error| error.to_string())?
             else {
-                return Ok(Some(WindowTestOutcome::Skipped(
-                    "no adapter of Metal at the floor",
-                )));
+                return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
             };
             let window = Arc::new(
                 event_loop
@@ -308,16 +300,10 @@ mod apple {
             if self.presenter.is_some() || self.ran.is_some() {
                 return;
             }
-            match self.open(event_loop) {
-                Ok(None) => {}
-                Ok(Some(outcome)) => {
-                    self.ran = Some(Ok(outcome));
-                    event_loop.exit();
-                }
-                Err(error) => {
-                    self.ran = Some(Err(error));
-                    event_loop.exit();
-                }
+            let opened = self.open(event_loop);
+            if opened != Ok(None) {
+                self.ran = Some(opened);
+                event_loop.exit();
             }
         }
 
@@ -338,9 +324,10 @@ mod apple {
                         .and_then(|back| back.try_recv().ok()),
                 );
                 self.ran = Some(match ended {
-                    Ok(presented) if presented > 0 => Ok(WindowTestOutcome::Passed(Some(format!(
-                        "{presented} images presented"
-                    )))),
+                    Ok(presented) if presented > 0 => {
+                        eprintln!("{presented} images presented");
+                        Ok(None)
+                    }
                     Ok(_) => Err("no image was presented".to_owned()),
                     Err(error) => Err(error),
                 });
@@ -354,17 +341,16 @@ mod apple {
     }
 
     impl WindowTest for OnMain {
-        fn ran(&mut self) -> Option<WindowTestResult> {
+        fn ran(&mut self) -> Option<Ran> {
             drop(self.scheduler.take());
             self.ran.take()
         }
     }
 
-    /// Runs the test; the code of the process.
-    pub(crate) fn run() -> i32 {
+    /// Runs the test.
+    pub(crate) fn run() -> Ran {
         run_window_test(
-            NAME,
-            Some(ASKED_BY),
+            true,
             WithoutLoop::Skips,
             &mut OnMain {
                 window: None,
@@ -377,12 +363,4 @@ mod apple {
     }
 }
 
-fn main() {
-    #[cfg(all(debug_assertions, target_os = "macos"))]
-    std::process::exit(apple::run());
-    #[cfg(not(all(debug_assertions, target_os = "macos")))]
-    fallback::say_skipped(
-        NAME,
-        "it runs only on the systems of Apple, with the debug assertions",
-    );
-}
+one_test_on_main!(NAME, all(debug_assertions, target_os = "macos"), apple::run);

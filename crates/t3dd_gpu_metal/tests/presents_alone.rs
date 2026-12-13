@@ -13,17 +13,17 @@
 //! Fault seen failing: the arming of the service by the present taken off (`arm_service_at` not
 //! called): no service point comes, the reserve of a present never comes back.
 //!
-//! Without a screen or an adapter at the floor the test says « skipped » and passes. Off the
-//! systems of Apple, or without the debug assertions (the barrier of the aids of the tests of the
-//! host of the modules), the binary says the test skipped, and passes.
+//! Without a screen or an adapter at the floor the test is said ignored, with the reason, and
+//! passes. Off the systems of Apple, or without the debug assertions (the barrier of the aids of
+//! the tests of the host of the modules), the binary says the test ignored, and passes.
+
+/// The `main` of a program of one test of a window, shared by such programs.
+#[macro_use]
+#[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
+mod one_test_on_main;
 
 /// The name of the one test of the binary.
 const NAME: &str = "presents_alone_give_their_reserves_back";
-
-/// The `main` of the program where its test cannot run.
-#[cfg(not(all(debug_assertions, target_os = "macos")))]
-#[path = "common/fallback.rs"]
-mod fallback;
 
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
@@ -36,6 +36,7 @@ mod apple {
     use t3dd_command::{Capabilities, HostFacts};
     use t3dd_ecs::World;
     use t3dd_ecs::test_support::test_world;
+    use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
     use t3dd_gpu::test_support::window_surface;
     use t3dd_gpu::{
         AccessMask, FinalStep, GpuDevice, GpuModule, GpuPoolSettings, Layout, MemoryKind,
@@ -48,9 +49,9 @@ mod apple {
     use t3dd_module::{
         ChangeCause, ModuleHost, ModuleState, PresentModule, ServeLent, ServiceContext,
     };
-    use t3dd_platform::test_support::{
-        WindowTestOutcome, WindowTestResult, check, run_once_on_main,
-    };
+    use t3dd_platform::test_support::outcome::Ran;
+    use t3dd_platform::test_support::run_once_on_main;
+    use t3dd_platform::test_support::skipped_without_screen;
     use t3dd_settings::{FactSet, SettingSetValue};
     use t3dd_tasks::Scheduler;
     use t3dd_topology::test_support::one_level_machine;
@@ -124,7 +125,7 @@ mod apple {
     }
 
     /// The test, on the main thread.
-    fn run_on_main(event_loop: &ActiveEventLoop) -> WindowTestResult {
+    fn run_on_main(event_loop: &ActiveEventLoop) -> Ran {
         let scheduler = Scheduler::start(
             &t3dd_tasks::test_support::test_config(),
             &one_level_machine(CORES),
@@ -180,14 +181,12 @@ mod apple {
                 capability: "gpu.adapter",
             })
         {
-            return Ok(WindowTestOutcome::Skipped(
-                "no adapter of this machine meets the floor",
-            ));
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         }
         // A machine without a screen skips the test, as one without an adapter does; a window
         // refused on a screen is a failure, said.
-        if event_loop.available_monitors().next().is_none() {
-            return Ok(WindowTestOutcome::Skipped("no screen on this machine"));
+        if let Some(no_screen) = skipped_without_screen(event_loop) {
+            return Ok(Some(no_screen));
         }
         let window = event_loop
             .create_window(
@@ -239,9 +238,7 @@ mod apple {
                 .map_err(|error| format!("an acquisition: {error:?}"))?
             else {
                 if frame == 0 {
-                    return Ok(WindowTestOutcome::Skipped(
-                        "the layer gave no image: the window is not shown",
-                    ));
+                    return Ok(Some("the layer gave no image: the window is not shown"));
                 }
                 return Err(format!("an image of the layer, at the present {frame}"));
             };
@@ -262,7 +259,9 @@ mod apple {
             let reached = serve_until(&mut host, &mut world, || {
                 weak.upgrade().is_some_and(|device| device.reached(point))
             });
-            check(reached, &format!("the card reaches the present {frame}"))?;
+            if !reached {
+                return Err(format!("the card reaches the present {frame}"));
+            }
         }
         let last: TimelinePoint = last.ok_or("a present")?;
         // At rest, the card at the last value: every reserve comes back at the service points the
@@ -275,15 +274,15 @@ mod apple {
         });
         let device = held(&world)?;
         let count = device.count_background_reserves();
-        check(
-            back,
-            &format!("every reserve back once the card is at the last value: {count:?}"),
-        )?;
+        if !back {
+            return Err(format!(
+                "every reserve back once the card is at the last value: {count:?}"
+            ));
+        }
         let points = device.count_service_points() - before;
-        check(
-            points <= PRESENTS,
-            &format!("{points} service points for {PRESENTS} presents"),
-        )?;
+        if points > PRESENTS {
+            return Err(format!("{points} service points for {PRESENTS} presents"));
+        }
         let _ = device.destroy(t3dd_gpu::DeviceObject::Texture(output));
         drop(device);
         drop(surface);
@@ -297,21 +296,13 @@ mod apple {
             ChangeCause::HostStop,
         );
         drop(scheduler);
-        Ok(WindowTestOutcome::Passed(None))
+        Ok(None)
     }
 
-    /// Runs the test; the code of the process.
-    pub(crate) fn run() -> i32 {
-        run_once_on_main(NAME, None, run_on_main)
+    /// Runs the test.
+    pub(crate) fn run() -> Ran {
+        run_once_on_main(false, run_on_main)
     }
 }
 
-fn main() {
-    #[cfg(all(debug_assertions, target_os = "macos"))]
-    std::process::exit(apple::run());
-    #[cfg(not(all(debug_assertions, target_os = "macos")))]
-    fallback::say_skipped(
-        NAME,
-        "it runs only on the systems of Apple, with the debug assertions",
-    );
-}
+one_test_on_main!(NAME, all(debug_assertions, target_os = "macos"), apple::run);
