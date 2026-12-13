@@ -3808,13 +3808,19 @@ mod waited_tests {
     /// enough: a park may return at once (`SlotState::parked`); asleep twice, `TEST_POLL` apart, with
     /// no sleep nor wake counted between, is.
     fn everyone_asleep(scheduler: &Scheduler) -> bool {
+        stays_asleep(scheduler, everyone_asleep_now)
+    }
+
+    /// The workers `asleep_now` reads come to sleep for good: asleep twice, `TEST_POLL` apart,
+    /// with no sleep nor wake counted between (a park may return at once).
+    fn stays_asleep(scheduler: &Scheduler, asleep_now: fn(&Scheduler) -> bool) -> bool {
         until(|| {
-            if !everyone_asleep_now(scheduler) {
+            if !asleep_now(scheduler) {
                 return false;
             }
             let before = rests_counted(scheduler);
             std::thread::sleep(TEST_POLL);
-            everyone_asleep_now(scheduler) && rests_counted(scheduler) == before
+            asleep_now(scheduler) && rests_counted(scheduler) == before
         })
     }
 
@@ -4368,13 +4374,17 @@ mod waited_tests {
     ///
     /// Once let go, the waited worker takes the first of the two tokens, the worker of service
     /// asleep — parked, past the last look of its sleep — before the hold is let go, so that it
-    /// never searches in the instant of T1 to T3, where the rule lets it take one. The second
-    /// token may go either way: the take of the first wakes a sleeper of service (T4, amendment
-    /// 42 point 5 (h)), as no waited worker is free while it plays the first, and a loaded
-    /// machine may put that sleeper on a core before the waited worker counts free again. So
-    /// both tokens run, at least one on the waited worker, none elsewhere. The test once asked
-    /// both on the waited worker: under a load of about 27, one ran on the worker of service
-    /// woken by T4, as the rule says, and the test failed with nothing wrong.
+    /// never searches in the instant of T1 to T3, where the rule lets it take one. The token the
+    /// waited worker plays holds it until the other ran: counted free no more, its take woke the
+    /// sleeper of service for the token left (T4, amendment 42 point 5 (h)), which plays it. So
+    /// one token runs on each, in either order — the worker of service may play its step before
+    /// the waited worker comes to its own —: the test proves T4 as well. Fault seen failing: T4
+    /// that wakes nobody — the other token never runs while the waited worker holds.
+    ///
+    /// The risk known: a park that returns with no wake (an interrupted wait of the system),
+    /// right in the instant of T1 to T3, lets the worker of service take a token before the
+    /// waited worker, as the rule allows there; the waited worker then takes the other, and the
+    /// test reads the same roles, one on each, rightly: it cannot tell that wake from T4.
     #[test]
     fn a_worker_of_service_leaves_the_waited_tokens_to_a_free_waited_worker()
     -> Result<(), TaskError> {
@@ -4397,8 +4407,15 @@ mod waited_tests {
             slot.state.held_at_rest.load(Ordering::Acquire)
                 && scheduler.shared.waited_free.load(Ordering::SeqCst) == 1
         });
+        let waited_released = Arc::new(AtomicBool::new(false));
+        // Raised as it falls: a failure before the end never holds the waited worker on.
+        let waited_let_go = Lift::releasing(&waited_released);
         for _ in 0..2 {
-            scheduler.spawn_boxed(Band::Service, waited, noting("test.waited", &log))?;
+            scheduler.spawn_boxed(
+                Band::Service,
+                waited,
+                noting_held_on_waited("test.waited", &log, &waited_released),
+            )?;
         }
         scheduler.spawn_boxed(
             Band::Deferred,
@@ -4406,20 +4423,16 @@ mod waited_tests {
             noting("test.after", &log),
         )?;
         let searched = until(|| roles(&log, "test.after") == ["service"]);
+        let service_parked = searched && stays_asleep(&scheduler, service_asleep);
+        // Read once the worker of service sleeps, before the hold is let go: nothing it took
+        // while it searched or until it slept escapes.
+        let taken_meanwhile = roles(&log, "test.waited");
         // Read only on a failure, before the hold is let go.
-        let service: Vec<(String, String)> = if searched {
+        let service = if service_parked {
             Vec::new()
         } else {
-            crate::diagnostics::workers_of(&scheduler, None)
-                .workers
-                .into_iter()
-                .filter(|worker| worker.role == "service")
-                .map(|worker| (worker.state, worker.read_back))
-                .collect()
+            service_states(&scheduler)
         };
-        let taken_meanwhile = roles(&log, "test.waited");
-        // After its search, the worker of service sleeps: nothing but T4 wakes it from now on.
-        let service_parked = searched && until(|| service_asleep(&scheduler));
         drop(hold_at_rest_raised);
         assert!(
             held_free,
@@ -4433,15 +4446,60 @@ mod waited_tests {
             taken_meanwhile.is_empty(),
             "taken while the waited worker was free: {taken_meanwhile:?}"
         );
-        assert!(service_parked, "the worker of service never slept");
-        let both_ran = until(|| roles(&log, "test.waited").len() == 2);
-        let ran = roles(&log, "test.waited");
-        assert!(both_ran, "the waited tokens never all ran: {ran:?}");
         assert!(
-            ran.contains(&"waited") && ran.iter().all(|role| ["waited", "service"].contains(role)),
-            "the waited tokens ran on {ran:?}"
+            service_parked,
+            "the worker of service never slept; its state and class: {service:?}"
         );
+        let mut ran = Vec::new();
+        let both_ran = until(|| {
+            ran = roles(&log, "test.waited");
+            ran.len() == 2
+        });
+        let service = if both_ran {
+            Vec::new()
+        } else {
+            service_states(&scheduler)
+        };
+        drop(waited_let_go);
+        assert!(
+            both_ran,
+            "the other waited token never ran while the waited worker held: {ran:?}; the state \
+             and class of the worker of service: {service:?}"
+        );
+        ran.sort_unstable();
+        assert_eq!(ran, ["service", "waited"]);
         Ok(())
+    }
+
+    /// The state and the class read back of each worker of service of `scheduler`, said by a
+    /// failure.
+    fn service_states(scheduler: &Scheduler) -> Vec<(String, String)> {
+        crate::diagnostics::workers_of(scheduler, None)
+            .workers
+            .into_iter()
+            .filter(|worker| worker.role == "service")
+            .map(|worker| (worker.state, worker.read_back))
+            .collect()
+    }
+
+    /// A task of the reserve noted in `log` under `name` with the role of its thread; on a
+    /// waited worker, it then holds it until `released` is raised.
+    fn noting_held_on_waited(
+        name: &'static str,
+        log: &Log,
+        released: &Arc<AtomicBool>,
+    ) -> Box<dyn FnOnce(&TaskContext<'_>) + Send> {
+        let log = Arc::clone(log);
+        let released = Arc::clone(released);
+        Box::new(move |_ctx| {
+            let role = role_of_thread();
+            log.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((name, role));
+            if role == "waited" {
+                held_until(&released);
+            }
+        })
     }
 
     /// (c) A budget of 1 ms, a job of three steps of 2 ms: the first on the waited worker, the
