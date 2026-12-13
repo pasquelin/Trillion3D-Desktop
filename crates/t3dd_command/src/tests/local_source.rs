@@ -794,8 +794,19 @@ fn an_unplaced_answer_of_an_ended_generation_is_not_the_next_holder_s() -> Outco
     let mut late = unplaced(first.id(), 7);
     late.local_generation = generation;
     first.close(&registry);
-    let (mut next, _) = open_local(&registry)?;
+    let (mut next, wakes) = open_local(&registry)?;
     registry.send_out(late);
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        0,
+        "the next holder is not woken for it"
+    );
+    let slot = registry.local_place_of(next.id()).ok_or("its place")?;
+    assert_eq!(
+        slot.unplaced.load(Ordering::Relaxed),
+        0,
+        "nor keeps it in its overflow"
+    );
     assert!(
         next.next_answer(&registry).is_none(),
         "never the next holder's"
