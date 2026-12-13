@@ -31,6 +31,7 @@ mod features;
 mod hardcoded;
 mod math;
 mod settings_coverage;
+mod shipped_build;
 mod skeleton;
 #[cfg(test)]
 mod tests;
@@ -92,6 +93,7 @@ pub static SETS: &[&CommandSet] = &[
     &hardcoded::commands::SET,
     &math::commands::SET,
     &settings_coverage::commands::SET,
+    &shipped_build::commands::SET,
     &skeleton::commands::SET,
     &events::topics::SET,
 ];

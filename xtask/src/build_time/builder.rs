@@ -43,7 +43,7 @@ pub(crate) fn toml_basic_string(text: &str) -> String {
 
 /// What asks Cargo to print, as JSON, what a build produced, and to leave the messages
 /// of the compiler on the error stream, where the log keeps them readable.
-const MESSAGE_FORMAT: &str = "--message-format=json-render-diagnostics";
+pub(crate) const MESSAGE_FORMAT: &str = "--message-format=json-render-diagnostics";
 
 /// What asks Cargo to write, in the log of the build, each command of the compiler it runs:
 /// the priming build, untimed, tells from them the linker the compiler receives.
@@ -87,7 +87,7 @@ pub(crate) fn silences_cargo(argument: &str) -> bool {
 }
 
 /// The message Cargo prints for each unit it produced.
-const ARTIFACT_MESSAGE: &str = "compiler-artifact";
+pub(crate) const ARTIFACT_MESSAGE: &str = "compiler-artifact";
 
 /// Kind of Cargo target of a build script.
 const BUILD_SCRIPT_KIND: &str = "custom-build";

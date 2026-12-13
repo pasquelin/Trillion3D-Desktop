@@ -65,7 +65,7 @@ export CARGO_BUILD_WARNINGS=deny
 
 # The steps a run without argument takes, in this order. They are what a lot passes
 # before its merge: none of them depends on data that changes without a commit.
-default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph math-api bridge-alloc hardcoded release test-optimized"
+default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph math-api bridge-alloc hardcoded release shipped-build test-optimized"
 
 # Steps that run only when named: `advisories`, `build-time-tool`, `web-target`,
 # `mobile-targets` and `build-settings` each in a job of its own in the CI, `bench` never
@@ -387,6 +387,11 @@ step() {
         release)
             description="the release profile compiles"
             set -- cargo build --workspace --release ;;
+        shipped-build)
+            # After `release`, whose build it takes again: the proof that the aids of the tests
+            # stay out of what is shipped (docs/design/workspace.md, amendment 46).
+            description="no shipped program holds a test or an aid of the tests, the test pattern excepted (tools/hors-livre.tsv): the graph Cargo resolves for each, then the files its release build compiled"
+            set -- cargo xtask call dev.shipped_build.check ;;
         test-optimized)
             # The tests of every crate built in an optimised build with the debug assertions,
             # behind which the test aids sit (`[profile.test-optimized]` of Cargo.toml): the

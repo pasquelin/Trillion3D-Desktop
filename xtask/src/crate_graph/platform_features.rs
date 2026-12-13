@@ -72,7 +72,7 @@ pub const DEPENDENCY_FEATURE_SEPARATOR: char = '/';
 
 /// What marks, after the name of a dependency, a feature turned on only if the dependency
 /// is.
-const WEAK_DEPENDENCY_MARK: char = '?';
+pub const WEAK_DEPENDENCY_MARK: char = '?';
 
 /// A feature of a member: the crate, then the feature.
 type FeatureId<'p> = (&'p str, &'p str);

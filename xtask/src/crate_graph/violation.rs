@@ -12,6 +12,7 @@ use crate::workspace::{DependencyKind, MANIFEST, PROJECT_METADATA_TABLE};
 
 use super::modules::{FACT_LEAST_SEGMENTS, FACT_LONGEST_NAME, FACT_SEPARATOR, MARKS};
 use super::read::{ENGINE_DIRECTORY, LAYER_MAP, LOCK_FILE};
+use super::test_options::TEST_OPTION_LIST;
 use super::test_support::TEST_SUPPORT;
 
 /// The name the report gives the owner of a domain of the foundation or of the tools.
@@ -312,21 +313,30 @@ pub enum Violation {
         /// The line, counted from one.
         line: usize,
     },
-    /// A declaration that is not of `[dev-dependencies]` turns on the option `test-support` of
-    /// its dependency.
-    TestSupportOutsideTests {
+    /// A declaration that is not of `[dev-dependencies]` turns on an option of the tests of its
+    /// dependency (`tools/hors-livre.tsv`), with no exception of the list for it.
+    TestOptionOutsideTests {
         /// The member that declares the dependency.
         from: String,
         /// The dependency whose option it turns on.
         to: String,
+        /// The option.
+        option: String,
     },
-    /// A feature of a member turns on an option `test-support`: of a dependency
-    /// (`dep/test-support`, `dep?/test-support`), or its own (`test-support`).
-    TestSupportByFeature {
+    /// A feature of a member that is not an option of the tests turns on one: of a dependency
+    /// (`dep/option`, `dep?/option`), or its own (`option`).
+    TestOptionByFeature {
         /// The member.
         package: String,
         /// Its feature that turns the option on.
         feature: String,
+        /// The option, as the feature writes it.
+        option: String,
+    },
+    /// A line of the list of what stays out of a shipped build names nothing of the workspace.
+    TestListUnknown {
+        /// The line, its kind and its name.
+        entry: String,
     },
     /// The option `test-support` of a member turns on a dependency or a feature.
     TestSupportTurnsOn {
@@ -379,8 +389,9 @@ impl Violation {
             Self::CargoPathsOverride { .. } => "cargo-paths-override",
             Self::SecondToolchainFile { .. } => "second-toolchain-file",
             Self::UnstableFeatureAttribute { .. } => "unstable-feature-attribute",
-            Self::TestSupportOutsideTests { .. } => "test-support-outside-tests",
-            Self::TestSupportByFeature { .. } => "test-support-by-feature",
+            Self::TestOptionOutsideTests { .. } => "test-option-outside-tests",
+            Self::TestOptionByFeature { .. } => "test-option-by-feature",
+            Self::TestListUnknown { .. } => "test-list-unknown",
             Self::TestSupportTurnsOn { .. } => "test-support-turns-on",
         }
     }
@@ -590,12 +601,21 @@ impl Violation {
                 ("file", text(file)),
                 ("line", document::count(*line)),
             ],
-            Self::TestSupportOutsideTests { from, to } => {
-                vec![("crate", text(from)), ("dependency", text(to))]
-            }
-            Self::TestSupportByFeature { package, feature } => {
-                vec![("crate", text(package)), ("feature", text(feature))]
-            }
+            Self::TestOptionOutsideTests { from, to, option } => vec![
+                ("crate", text(from)),
+                ("dependency", text(to)),
+                ("option", text(option)),
+            ],
+            Self::TestOptionByFeature {
+                package,
+                feature,
+                option,
+            } => vec![
+                ("crate", text(package)),
+                ("feature", text(feature)),
+                ("option", text(option)),
+            ],
+            Self::TestListUnknown { entry } => vec![("entry", text(entry))],
             Self::TestSupportTurnsOn { package, turned_on } => vec![
                 ("crate", text(package)),
                 (
@@ -888,17 +908,28 @@ impl fmt::Display for Violation {
                 "{file}:{line}: `{name}` turns on a feature of a nightly compiler: the \
                  workspace builds with the stable one"
             ),
-            Self::TestSupportOutsideTests { from, to } => write!(
+            Self::TestOptionOutsideTests { from, to, option } => write!(
                 formatter,
-                "`{from}` turns on `{TEST_SUPPORT}` of `{to}` outside `[dev-dependencies]`: \
-                 only a declaration of `[dev-dependencies]` asks the option, so that no build \
-                 shipped holds the aids of the tests"
+                "`{from}` turns on `{option}` of `{to}`, an option of the tests, outside \
+                 `[dev-dependencies]`: only a declaration of `[dev-dependencies]` asks it, so \
+                 that no build shipped holds the tests; an exception wanted in a build shipped \
+                 is written in `{TEST_OPTION_LIST}`"
             ),
-            Self::TestSupportByFeature { package, feature } => write!(
+            Self::TestOptionByFeature {
+                package,
+                feature,
+                option,
+            } => write!(
                 formatter,
-                "the feature `{feature}` of `{package}` turns on an option `{TEST_SUPPORT}`: \
-                 only a declaration of `[dev-dependencies]` asks it, never a feature, \
-                 `default` among them"
+                "the feature `{feature}` of `{package}` turns on `{option}`, an option of the \
+                 tests: only a declaration of `[dev-dependencies]`, or another option of the \
+                 tests, asks it, never a feature, `default` among them"
+            ),
+            Self::TestListUnknown { entry } => write!(
+                formatter,
+                "`{TEST_OPTION_LIST}` names `{entry}`, which nothing of the workspace is: no \
+                 member declares the option, the crate that asks does not depend on the crate of \
+                 the option, or no member bears the name; remove the line or correct it"
             ),
             Self::TestSupportTurnsOn { package, turned_on } => write!(
                 formatter,
