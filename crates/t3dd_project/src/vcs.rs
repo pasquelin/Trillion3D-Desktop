@@ -20,14 +20,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use t3dd_base::{EngineError, MessageTemplate};
-use t3dd_reflect::{Reflect, value_as};
-use t3dd_settings::{CombinationError, SettingList, SettingSetValue, Settings};
+use t3dd_project_settings::{GIT_COMMENT_MARK, GIT_ESCAPE, PATTERN_END};
 
 use crate::codes;
 use crate::error::{fail, path, read_optional_text, text, texts};
 use crate::programs::{finished, program_failed};
-use crate::settings::name_of;
 use crate::writer::ProjectWriter;
+
+// The settings of the preparation for git, declared with the form of a pattern they check
+// (docs/design/core.md, amendment 73, point 3).
+pub(crate) use t3dd_project_settings::VcsSettings;
 
 /// Fixed (format): the documents a merge driver of the engine merges, wherever they are in
 /// the project: the scenes, as one file or as a directory of parts, and the settings files
@@ -52,7 +54,7 @@ pub const IGNORE_FILE: &str = ".gitignore";
 /// The file of the attributes, at the root of the project.
 pub const ATTRIBUTES_FILE: &str = ".gitattributes";
 
-/// The first line of a file this crate writes from nothing, after [`COMMENT_MARK`].
+/// The first line of a file this crate writes from nothing, after [`GIT_COMMENT_MARK`].
 const WRITTEN_FILE_HEADER: &str =
     " Written by `t3dd project.vcs.generate`: the lines it does not know are kept.";
 
@@ -66,100 +68,9 @@ const MERGED_DOCUMENT_ATTRIBUTES: &str = "eol=lf";
 /// lockable.
 const LFS_ATTRIBUTES: &str = "filter=lfs diff=lfs merge=lfs -text lockable";
 
-/// The list of patterns `patterns`, as a setting holds it.
-fn pattern_list(patterns: &[&str]) -> SettingList<String> {
-    let owned: Vec<String> = patterns
-        .iter()
-        .map(|pattern| (*pattern).to_owned())
-        .collect();
-    SettingList::of(&owned)
-}
-
-/// `project.vcs.lfs_patterns`, as a refusal of the check of the set names it.
-const LFS_PATTERNS_SETTING: &[&str] = &[name_of(VcsSettings::LFS_PATTERNS)];
-
-/// `project.vcs.ignore_patterns`, as a refusal of the check of the set names it.
-const IGNORE_PATTERNS_SETTING: &[&str] = &[name_of(VcsSettings::IGNORE_PATTERNS)];
-
-/// The form of a heavy pattern, said by its refusals.
-const PATTERN_FORM: &str = "each pattern holds on one line, without a control character, and is \
-never empty: it is copied into .gitattributes, where a line end would add lines and an empty \
-pattern would make the attributes after it a pattern";
-
-/// The form of a path git ignores, said by its refusals: the reason of `.gitignore`.
-const IGNORE_PATTERN_FORM: &str = "each path holds on one line, without a control character, and \
-is never empty: it is copied into .gitignore, where a line end would add lines and an empty \
-line ignores nothing";
-
-/// Whether `pattern` can be written as a pattern of a line: not empty, on one line, without
-/// a control character.
-fn is_pattern_line(pattern: &str) -> bool {
-    !pattern.is_empty() && !pattern.chars().any(char::is_control)
-}
-
-/// What starts a comment of `.gitattributes` and of `.gitignore`: a heavy pattern that
-/// starts with it is written in the quoted form, which git reads as a pattern
-/// (`git check-attr`, git 2.54); a path git ignores that starts with it is refused, since
-/// `.gitignore` has no quoted form.
-const COMMENT_MARK: char = '#';
-
-/// What escapes a character in a pattern of git: in a quoted pattern of `.gitattributes`,
-/// and in a line of `.gitignore`, the last space among them (`gitattributes(5)`,
-/// `gitignore(5)`, git 2.54).
-const GIT_ESCAPE: char = '\\';
-
-/// What starts a negative pattern, which git ignores in its attributes, quoted or not
-/// (`gitattributes(5)`; `git check-attr`, git 2.54).
-const NEGATIVE_MARK: char = '!';
-
-/// What starts the definition of a macro of attributes, which git reads so, quoted or not
-/// (`gitattributes(5)`; `git check-attr`, git 2.54).
-const MACRO_MARK: &str = "[attr]";
-
-/// Why a heavy pattern git would read as something else than a pattern is refused.
-const HEAVY_PATTERN_MARKS: &str = "a heavy pattern never starts with ! (a negative pattern, \
-which git ignores in its attributes) nor with [attr] (the definition of a macro of \
-attributes), even quoted: write \\! or \\[ to mean the character itself";
-
-/// Why a path git ignores that git would read as something else than a pattern is refused:
-/// `.gitignore` has no quoted form.
-const IGNORE_PATTERN_MARKS: &str = "a path git ignores never starts with # (a comment of \
-.gitignore) and never ends with a space (git drops it, and a path of spaces only becomes a \
-blank line): write \\# to mean the character itself, and \\ before a last space to keep it";
-
-/// What `.gitignore` drops at the end of a line, unless escaped (`gitignore(5)`, git 2.54):
-/// the space that ends a pattern of `.gitattributes`.
-const TRAILING_SPACE: char = PATTERN_END;
-
-/// Whether the path git ignores `pattern`, once written, is read by git as written: a
-/// pattern of a line that does not start with the mark of a comment and does not end with a
-/// space git drops. Git reads the backslashes by pairs: a last space is kept only behind an
-/// odd count of them (docs/design/core.md, amendment 24, point 41).
-fn is_ignore_pattern(pattern: &str) -> bool {
-    is_pattern_line(pattern)
-        && !pattern.starts_with(COMMENT_MARK)
-        && pattern.strip_suffix(TRAILING_SPACE).is_none_or(|rest| {
-            rest.chars()
-                .rev()
-                .take_while(|character| *character == GIT_ESCAPE)
-                .fold(false, |odd, _| !odd)
-        })
-}
-
-/// Whether the heavy pattern `pattern`, once written, is read by git as a pattern: a pattern
-/// of a line that does not start with the mark of a negative pattern or of a macro.
-fn is_heavy_pattern(pattern: &str) -> bool {
-    is_pattern_line(pattern)
-        && !pattern.starts_with(NEGATIVE_MARK)
-        && !pattern.starts_with(MACRO_MARK)
-}
-
 /// What opens and closes a pattern of `.gitattributes` quoted in the manner of C, as git
 /// reads a pattern that starts with it.
 const PATTERN_QUOTE: char = '"';
-
-/// What ends a pattern of `.gitattributes`, unless the pattern is quoted.
-const PATTERN_END: char = ' ';
 
 /// What separates a key from its value in a line `git config --get-regexp` writes, the
 /// form of its output (`git-config(1)`, git 2.54).
@@ -175,7 +86,7 @@ const CONFIG_SEPARATOR: char = ' ';
 fn attribute_pattern(pattern: &str) -> Cow<'_, str> {
     if !pattern.contains(PATTERN_END)
         && !pattern.starts_with(PATTERN_QUOTE)
-        && !pattern.starts_with(COMMENT_MARK)
+        && !pattern.starts_with(GIT_COMMENT_MARK)
     {
         return Cow::Borrowed(pattern);
     }
@@ -191,16 +102,6 @@ fn attribute_pattern(pattern: &str) -> Cow<'_, str> {
     Cow::Owned(quoted)
 }
 
-/// The check of the set (REG-6, docs/design/core.md, amendment 24, points 34 (e), 38 (c)
-/// and 39 (b)): each pattern of git holds on one line, and is never empty; each is read by
-/// git as a pattern.
-fn patterns_hold_on_one_line(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    match value_as::<VcsSettings>(set) {
-        Some(settings) => settings.pattern_fault().map_or(Ok(()), Err),
-        None => Ok(()),
-    }
-}
-
 static PATTERN_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     "{settings}: {reason}",
     &["settings", "reason"],
@@ -208,95 +109,20 @@ static PATTERN_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     None,
 );
 
-/// The settings of the preparation for git (`project.vcs.*`), declared here (docs/design/core.md
-/// §9, amendment 24, point 13); the `t3dd` tool inscribes them.
-#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
-#[reflect(name = "project.vcs_settings", version = 1, default)]
-#[settings(domain = "project.vcs", group = none, check = patterns_hold_on_one_line)]
-pub struct VcsSettings {
-    /// Whether `project.create` prepares the project for git, unless the command says
-    /// otherwise.
-    #[setting(default = true, machine = none,
-              origin = "reasoning: decision of the maintainer: a project is ready for a team \
-                        from its creation; off for a project that does not use git (DEC-145)",
-              sources = "user, session", writer = author)]
-    pub prepare: bool,
-
-    /// The program of git: a path, or a name found on the search path.
-    #[setting(default = String::from("git"), machine = none,
-              origin = "reasoning: the program of the system, found on the search path \
-                        (DEC-145)",
-              sources = "user, session", writer = author, admin)]
-    pub program: String,
-
-    /// The heavy files, kept in Git LFS and lockable: the formats that do not merge line by
-    /// line, never a text. A module adds its own (P4).
-    #[setting(default = pattern_list(&[
-                  // Images.
-                  "*.png", "*.jpg", "*.exr", "*.hdr", "*.tga", "*.psd", "*.ktx2", "*.dds",
-                  // Sounds.
-                  "*.wav", "*.flac", "*.ogg",
-                  // Videos.
-                  "*.mp4", "*.mov",
-                  // Meshes and binary scenes of other tools.
-                  "*.fbx", "*.glb", "*.blend", "*.usdc", "*.usdz",
-              ]),
-              machine = none,
-              origin = "reasoning: what does not merge line by line; never a text (DEC-145)",
-              sources = "project", writer = author)]
-    pub lfs_patterns: SettingList<String>,
-
-    /// The paths git ignores: the local state of each person, under `.t3dd/` (the editor's
-    /// state, the schemas written there); the build directory; the temporary files of the
-    /// writes that lose nothing. The cooking cache (P4) and the caches of shaders and
-    /// pipelines (P2) join it with their work packages.
-    #[setting(default = pattern_list(&[".t3dd/", "target/", "*.t3dd-writing"]),
-              machine = none,
-              origin = "reasoning: what is rebuilt or belongs to one person \
-                        (docs/design/core.md, amendment 14, point 8)",
-              sources = "project", writer = author)]
-    pub ignore_patterns: SettingList<String>,
-}
-
-impl VcsSettings {
-    /// The first fault of a list of patterns, as the check of the set refuses it: a pattern
-    /// empty or of more than one line, or a heavy pattern git would not read as a pattern.
-    fn pattern_fault(&self) -> Option<CombinationError> {
-        let fault = |patterns: &SettingList<String>, well_formed: fn(&str) -> bool| {
-            !patterns
-                .values()
-                .iter()
-                .all(|pattern| pattern.as_text().is_some_and(well_formed))
-        };
-        let (settings, reason) = if fault(&self.lfs_patterns, is_pattern_line) {
-            (LFS_PATTERNS_SETTING, PATTERN_FORM)
-        } else if fault(&self.lfs_patterns, is_heavy_pattern) {
-            (LFS_PATTERNS_SETTING, HEAVY_PATTERN_MARKS)
-        } else if fault(&self.ignore_patterns, is_pattern_line) {
-            (IGNORE_PATTERNS_SETTING, IGNORE_PATTERN_FORM)
-        } else if fault(&self.ignore_patterns, is_ignore_pattern) {
-            (IGNORE_PATTERNS_SETTING, IGNORE_PATTERN_MARKS)
-        } else {
-            return None;
-        };
-        Some(CombinationError { settings, reason })
-    }
-
-    /// Refuses, as the check of the set does, a pattern of git empty or of more than one line,
-    /// or a heavy pattern git would not read as a pattern, for code that hands these values in
-    /// without a registry: nothing is written with it.
-    pub fn check(&self) -> Result<(), EngineError> {
-        match self.pattern_fault() {
-            None => Ok(()),
-            Some(fault) => Err(fail(
-                t3dd_settings::codes::INVALID_COMBINATION,
-                &PATTERN_TEMPLATE,
-                vec![
-                    ("settings", texts(fault.settings)),
-                    ("reason", text(fault.reason)),
-                ],
-            )),
-        }
+/// Refuses, as the check of the set does, a pattern of git empty or of more than one line,
+/// or a pattern git would not read as written, for code that hands these values in without a
+/// registry: nothing is written with it (docs/design/core.md, amendment 73, point 4).
+pub(crate) fn check_vcs_settings(settings: &VcsSettings) -> Result<(), EngineError> {
+    match settings.pattern_fault() {
+        None => Ok(()),
+        Some(fault) => Err(fail(
+            t3dd_settings::codes::INVALID_COMBINATION,
+            &PATTERN_TEMPLATE,
+            vec![
+                ("settings", texts(fault.settings)),
+                ("reason", text(fault.reason)),
+            ],
+        )),
     }
 }
 
@@ -733,12 +559,12 @@ fn completed(current: Option<&str>, head: &[String], tail: &[String]) -> Option<
     // The comments the file opens with stay first.
     let opening: usize = own
         .split_inclusive('\n')
-        .take_while(|line| line.trim_start().starts_with(COMMENT_MARK))
+        .take_while(|line| line.trim_start().starts_with(GIT_COMMENT_MARK))
         .map(str::len)
         .sum();
     let mut text = String::with_capacity(own.len());
     if current.is_none() {
-        text.push(COMMENT_MARK);
+        text.push(GIT_COMMENT_MARK);
         text.push_str(WRITTEN_FILE_HEADER);
         text.push('\n');
     }
@@ -814,7 +640,7 @@ pub fn vcs_generate(
     dry_run: bool,
     writer: &mut dyn ProjectWriter,
 ) -> Result<VcsGenerateReport, EngineError> {
-    settings.check()?;
+    check_vcs_settings(settings)?;
     let mut files = Vec::new();
     write_vcs_files(root, settings, dry_run, writer, &mut files)?;
     let repository = provider.prepare(root, &plan(settings), dry_run)?;
@@ -854,7 +680,7 @@ pub fn vcs_status(
     settings: &VcsSettings,
     provider: &dyn VersionProvider,
 ) -> Result<VcsStatusReport, EngineError> {
-    settings.check()?;
+    check_vcs_settings(settings)?;
     let would_do = provider.prepare(root, &plan(settings), true)?;
     let mut missing_lines = Vec::new();
     for (file, head, tail) in wanted_lines(settings) {
@@ -881,6 +707,12 @@ pub fn vcs_status(
 mod tests {
     use super::*;
     use crate::test_support::NotingWriter;
+    use t3dd_settings::SettingList;
+
+    /// The setting's list of the patterns `list`.
+    fn patterns(list: &[&str]) -> SettingList<String> {
+        SettingList::of(&list.iter().copied().map(String::from).collect::<Vec<_>>())
+    }
 
     /// A version control system that is never there.
     struct Absent;
@@ -912,7 +744,7 @@ mod tests {
     #[test]
     fn a_heavy_pattern_is_written_in_the_form_git_reads() {
         let settings = VcsSettings {
-            lfs_patterns: pattern_list(&[
+            lfs_patterns: patterns(&[
                 "*.png",
                 "my sketch.psd",
                 "say \"hi\".wav",
@@ -957,16 +789,16 @@ mod tests {
         // An empty pattern is refused, in either list.
         for settings in [
             VcsSettings {
-                lfs_patterns: pattern_list(&["*.png", ""]),
+                lfs_patterns: patterns(&["*.png", ""]),
                 ..VcsSettings::default()
             },
             VcsSettings {
-                ignore_patterns: pattern_list(&[""]),
+                ignore_patterns: patterns(&[""]),
                 ..VcsSettings::default()
             },
         ] {
             assert_eq!(
-                settings.check().map_err(|error| error.code),
+                check_vcs_settings(&settings).map_err(|error| error.code),
                 Err(t3dd_settings::codes::INVALID_COMBINATION)
             );
         }
@@ -976,20 +808,19 @@ mod tests {
     fn a_heavy_pattern_git_would_not_read_as_a_pattern_is_quoted_or_refused() {
         // The mark of a comment: quoted, git reads it as a pattern.
         let comment = VcsSettings {
-            lfs_patterns: pattern_list(&["#notes.bin"]),
+            lfs_patterns: patterns(&["#notes.bin"]),
             ..VcsSettings::default()
         };
-        assert!(comment.check().is_ok());
+        assert!(check_vcs_settings(&comment).is_ok());
         let [_, (_, _, lines)] = wanted_lines(&comment);
         assert!(lines.contains(&format!("\"#notes.bin\" {LFS_ATTRIBUTES}")));
         // A negative pattern and a macro: git reads them so even quoted, they are refused,
         // saying why and how to mean the character itself.
         for (pattern, said) in [("!draft.bin", "negative"), ("[attr]heavy", "macro")] {
-            let refused = VcsSettings {
-                lfs_patterns: pattern_list(&["*.png", pattern]),
+            let refused = check_vcs_settings(&VcsSettings {
+                lfs_patterns: patterns(&["*.png", pattern]),
                 ..VcsSettings::default()
-            }
-            .check()
+            })
             .err();
             assert_eq!(
                 refused.as_ref().map(|error| error.code),
@@ -1005,67 +836,43 @@ mod tests {
         }
         // Escaped, they are patterns of the character itself, written as they are.
         let escaped = VcsSettings {
-            lfs_patterns: pattern_list(&["\\!draft.bin", "\\[attr]heavy"]),
+            lfs_patterns: patterns(&["\\!draft.bin", "\\[attr]heavy"]),
             ..VcsSettings::default()
         };
-        assert!(escaped.check().is_ok());
+        assert!(check_vcs_settings(&escaped).is_ok());
         let [_, (_, _, lines)] = wanted_lines(&escaped);
         assert!(lines.contains(&format!("\\!draft.bin {LFS_ATTRIBUTES}")));
-        // The paths git ignores keep their own rules: a negative pattern means something
-        // there, and an escaped last space is kept; a comment, a last space git drops and a
-        // line of spaces only, which .gitignore cannot quote, are refused. Git reads the
-        // backslashes by pairs: behind two, the last space is not escaped; behind three, it is.
-        let ignored = VcsSettings {
-            ignore_patterns: pattern_list(&["!keep.bin", "\\#notes", "a b\\ ", "a\\\\\\ "]),
+        // A path git ignores that git would not read as written is refused too, naming it.
+        let refused = check_vcs_settings(&VcsSettings {
+            ignore_patterns: patterns(&["#notes"]),
             ..VcsSettings::default()
-        };
-        assert!(ignored.check().is_ok());
-        for pattern in ["#notes", "   ", "a b ", "a\\\\ "] {
-            let refused = VcsSettings {
-                ignore_patterns: pattern_list(&[pattern]),
-                ..VcsSettings::default()
-            }
-            .check()
-            .err();
-            assert!(
-                refused.is_some_and(|error| {
-                    let text = error.to_string();
-                    text.contains("comment") && text.contains("project.vcs.ignore_patterns")
-                }),
-                "{pattern:?}"
-            );
-        }
-        // An empty path is refused with the reason of .gitignore, not that of the attributes.
-        let empty = VcsSettings {
-            ignore_patterns: pattern_list(&[""]),
-            ..VcsSettings::default()
-        }
-        .check()
+        })
         .err();
-        assert!(empty.is_some_and(|error| {
+        assert_eq!(
+            refused.as_ref().map(|error| error.code),
+            Some(t3dd_settings::codes::INVALID_COMBINATION)
+        );
+        assert!(refused.is_some_and(|error| {
             let text = error.to_string();
-            text.contains(".gitignore") && !text.contains("attributes")
+            text.contains("comment") && text.contains("project.vcs.ignore_patterns")
         }));
     }
 
     #[test]
     fn a_pattern_of_more_than_one_line_is_refused_and_nothing_written() {
-        assert!(VcsSettings::default().check().is_ok());
+        assert!(check_vcs_settings(&VcsSettings::default()).is_ok());
         let heavy = VcsSettings {
-            lfs_patterns: pattern_list(&["*.png", "*.rs merge=binary\n*.toml"]),
+            lfs_patterns: patterns(&["*.png", "*.rs merge=binary\n*.toml"]),
             ..VcsSettings::default()
         };
         let ignored = VcsSettings {
-            ignore_patterns: pattern_list(&["target/\r"]),
+            ignore_patterns: patterns(&["target/\r"]),
             ..VcsSettings::default()
         };
         for (settings, named) in [
             (&heavy, "project.vcs.lfs_patterns"),
             (&ignored, "project.vcs.ignore_patterns"),
         ] {
-            // The check of the set refuses it at the write of the setting.
-            let fault = patterns_hold_on_one_line(settings).err();
-            assert_eq!(fault.map(|fault| fault.settings), Some(&[named][..]));
             // Without a registry, the preparation refuses it before writing anything.
             let mut writer = NotingWriter::default();
             let refused =

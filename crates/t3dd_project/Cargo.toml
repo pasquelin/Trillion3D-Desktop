@@ -16,10 +16,10 @@ kind = "tool"
 # t3dd_base is public: every answer fails with its engine error, and a project names hosts.
 # t3dd_alloc is public through the allocator a project chooses for a target
 # (`memory.allocator`); t3dd_collections through the content hash of a resolved graph.
-# t3dd_settings is public: the settings `project.*` are sets of settings, each declaration a
-# `SettingSetDecl` the tool inscribes, a list of patterns a `SettingList`. t3dd_reflect is
-# public: a set of settings is a reflected value.
-public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_collections", "t3dd_settings", "t3dd_reflect"]
+# t3dd_project_settings is public: the settings `project.*` it declares are given again here,
+# under their paths of this crate (amendment 73). t3dd_settings is public: each declaration is a
+# `SettingSetDecl` the tool inscribes, a list of patterns a `SettingList`.
+public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_collections", "t3dd_settings", "t3dd_project_settings"]
 
 # The logic of the `project.*` commands of the `t3dd` tool (docs/design/core.md §3.2, §3.6,
 # §3.10, §3.15, §9): it reads the description Cargo prints of a game (`serde_json`), edits
@@ -27,9 +27,8 @@ public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_collections", "t3dd_settings", "
 # the catalogue of the engine's modules. It runs `cargo`, `rustc` and `git` as programs;
 # it is never linked into a host. It finds the build mark in a binary read by blocks
 # (`memchr`, its substring search; amendment 14 of the design). Its settings `project.*` are
-# declared here, by the derivation of `t3dd_settings`, with the reflection every set derives
-# (amendment 24, point 13); without the files of the author, which the tool that inscribes the
-# sets chooses. The domains of commands that the module of a game cannot take (those of the
+# declared in `t3dd_project_settings` (amendment 24, point 13, amendment 73), which a host that
+# is not the tool links too; this crate gives them again under its own paths and reads them. The domains of commands that the module of a game cannot take (those of the
 # foundation, of the tool, of the tooling, and the reserved ones) are read from the grammar
 # of the commands, `t3dd_command::grammar`, their one source (amendment 56 of the design).
 [dependencies]
@@ -37,8 +36,8 @@ t3dd_base = { path = "../t3dd_base" }
 t3dd_command = { path = "../t3dd_command" }
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_collections = { path = "../t3dd_collections" }
-t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings", default-features = false }
+t3dd_project_settings = { path = "../t3dd_project_settings" }
 serde_json = { workspace = true }
 toml_edit = { workspace = true }
 memchr = { workspace = true }
@@ -46,8 +45,6 @@ memchr = { workspace = true }
 [dev-dependencies]
 # The check of the list of error codes (`test_support::codes_are_distinct_in`).
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
-# The check of the settings marked admin (`test_support::all_marked_admin`).
-t3dd_settings = { path = "../t3dd_settings", default-features = false, features = ["test-support"] }
 
 [lints]
 workspace = true

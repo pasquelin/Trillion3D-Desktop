@@ -1,0 +1,20 @@
+//! The settings `project.*` of the tools of a game project, each declared once: the build
+//! marks, the proof of presence, the creation, the programs of the toolchain and of git;
+//! linked by the tool and by the editor, never by a game.
+//!
+//! Work package P1. Design: `docs/design/core.md` (§9, amendment 24 point 13, amendment 73).
+//!
+//! Six sets of settings, declared by the derivation of `t3dd_settings` with the reflection
+//! every set derives ([`SETTING_SETS`]): a host that is not the tool, the editor, takes them
+//! without the logic of the `project.*` commands, which `t3dd_project` keeps and which reads
+//! these sets through its own paths. Declarations and their checks only: no thread, no input
+//! or output.
+
+mod sets;
+mod vcs;
+
+pub use sets::{
+    BUILD_MARK_MOST_BYTES, BuildMarkSettings, CargoSettings, CreateSettings,
+    LEAST_READ_BLOCK_BYTES, PresenceSettings, RustcSettings, SETTING_SETS, setting_name,
+};
+pub use vcs::{GIT_COMMENT_MARK, GIT_ESCAPE, PATTERN_END, VcsSettings};
