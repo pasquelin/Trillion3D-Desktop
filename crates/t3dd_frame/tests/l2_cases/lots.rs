@@ -10,7 +10,6 @@ use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until};
 
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
-use t3dd_frame::clock::ClockMode;
 use t3dd_frame::conductor::{
     ConductorDrive, FrameSettings, LockstepPhase, MAIN_OUTPUT, TrackClockSettings, codes,
 };
@@ -21,6 +20,7 @@ use t3dd_tasks::{
 };
 
 use crate::l2_common::journal::{journal_holds, journal_holds_after};
+use crate::l2_common::source::lockstep;
 use crate::l2_common::{
     ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, graph_of, idle_service,
     image_graph, images_made, locked, main_service, overlap, settle_but_held, wait_for, within,
@@ -218,14 +218,7 @@ fn refused_run_is_retried() {
 #[test]
 fn lockstep_alternates_steps_and_images() {
     within(|| {
-        let settings = FrameSettings {
-            track_clock: TrackClockSettings {
-                lockstep_substeps: Some(2),
-                ..FrameSettings::default().track_clock
-            },
-            clock_mode: ClockMode::Lockstep,
-            ..FrameSettings::default()
-        };
+        let settings = lockstep(2);
         let mut rig = Rig::new(2, &settings);
         let probe = Arc::new(Probe::default());
         let images = Arc::new(ImageProbe::default());
@@ -373,15 +366,8 @@ fn close_takes_back_its_lots_and_unregisters_its_port() {
 #[test]
 fn lockstep_raise_of_pending_ticks_is_journaled() {
     within(|| {
-        let settings = FrameSettings {
-            track_clock: TrackClockSettings {
-                lockstep_substeps: Some(6),
-                max_pending_ticks: Some(3),
-                ..FrameSettings::default().track_clock
-            },
-            clock_mode: ClockMode::Lockstep,
-            ..FrameSettings::default()
-        };
+        let mut settings = lockstep(6);
+        settings.track_clock.max_pending_ticks = Some(3);
         let mut rig = Rig::new(2, &settings);
         let probe = Arc::new(Probe::default());
         let service = idle_service(&rig.scheduler);
@@ -870,14 +856,7 @@ fn a_slow_skipping_stage_never_starves_the_master() {
 #[test]
 fn in_lockstep_each_image_shows_its_own_turn() {
     within(|| {
-        let settings = FrameSettings {
-            track_clock: TrackClockSettings {
-                lockstep_substeps: Some(2),
-                ..FrameSettings::default().track_clock
-            },
-            clock_mode: ClockMode::Lockstep,
-            ..FrameSettings::default()
-        };
+        let settings = lockstep(2);
         let mut rig = Rig::new(2, &settings);
         let probe = Arc::new(Probe::default());
         let service = idle_service(&rig.scheduler);
@@ -936,14 +915,7 @@ fn in_lockstep_each_image_shows_its_own_turn() {
 #[test]
 fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
     within(|| {
-        let settings = FrameSettings {
-            track_clock: TrackClockSettings {
-                lockstep_substeps: Some(1),
-                ..FrameSettings::default().track_clock
-            },
-            clock_mode: ClockMode::Lockstep,
-            ..FrameSettings::default()
-        };
+        let settings = lockstep(1);
         let mut rig = Rig::new(2, &settings);
         let probe = Arc::new(Probe::default());
         let service = idle_service(&rig.scheduler);
@@ -1010,14 +982,7 @@ fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
 #[test]
 fn a_paused_lockstep_track_does_not_pace_its_master() {
     within(|| {
-        let settings = FrameSettings {
-            track_clock: TrackClockSettings {
-                lockstep_substeps: Some(1),
-                ..FrameSettings::default().track_clock
-            },
-            clock_mode: ClockMode::Lockstep,
-            ..FrameSettings::default()
-        };
+        let settings = lockstep(1);
         let mut rig = Rig::new(2, &settings);
         let probe = Arc::new(Probe::default());
         let service = idle_service(&rig.scheduler);
@@ -1133,14 +1098,7 @@ fn a_paused_lockstep_track_does_not_pace_its_master() {
 fn in_lockstep_a_refused_image_gives_a_deadline() {
     within(|| {
         let config = short_queues();
-        let settings = FrameSettings {
-            track_clock: TrackClockSettings {
-                lockstep_substeps: Some(1),
-                ..FrameSettings::default().track_clock
-            },
-            clock_mode: ClockMode::Lockstep,
-            ..FrameSettings::default()
-        };
+        let settings = lockstep(1);
         let mut rig = Rig::with(&config, &settings, ConductorDrive::Owned);
         let probe = Arc::new(Probe::default());
         let service = idle_service(&rig.scheduler);
@@ -1200,14 +1158,7 @@ fn refused_image_is_tried_again(
 fn in_lockstep_a_refused_image_of_a_master_without_cadence_gives_a_deadline() {
     within(|| {
         let config = short_queues();
-        let settings = FrameSettings {
-            track_clock: TrackClockSettings {
-                lockstep_substeps: Some(1),
-                ..FrameSettings::default().track_clock
-            },
-            clock_mode: ClockMode::Lockstep,
-            ..FrameSettings::default()
-        };
+        let settings = lockstep(1);
         let mut rig = Rig::with(&config, &settings, ConductorDrive::Owned);
         let probe = Arc::new(Probe::default());
         let service = idle_service(&rig.scheduler);
@@ -1348,14 +1299,7 @@ fn the_period_follows_a_new_main_track() {
 fn a_service_refused_while_its_track_waits_for_a_slot_keeps_a_deadline() {
     within(|| {
         let config = short_queues();
-        let settings = FrameSettings {
-            track_clock: TrackClockSettings {
-                lockstep_substeps: Some(1),
-                ..FrameSettings::default().track_clock
-            },
-            clock_mode: ClockMode::Lockstep,
-            ..FrameSettings::default()
-        };
+        let settings = lockstep(1);
         let mut rig = Rig::with(&config, &settings, ConductorDrive::Owned);
         let probe = Arc::new(Probe::default());
         let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));

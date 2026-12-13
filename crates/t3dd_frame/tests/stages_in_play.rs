@@ -21,12 +21,12 @@ use t3dd_base::test_support::name_key;
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::test_support::{call_now, listen, local_person, result_of, test_registry};
 use t3dd_command::{CallRequest, EventSorter, Registry, SourceId, TopicId};
-use t3dd_frame::clock::{ClockMode, StepMode};
+use t3dd_frame::clock::StepMode;
 use t3dd_frame::commands::{FRAME_SET, FrameStatus, StatusBoard};
 use t3dd_frame::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, ImageGroup, ImageOutcome, ImageReport,
     ImageRequest, NoServices, OutputBoard, OutputId, OutputRedraw, OutputStage, ParkWaiter,
-    StageLease, StageRequest, StageState, TrackClockSettings, WakeHandle, codes,
+    StageLease, StageRequest, StageState, WakeHandle, codes,
 };
 use t3dd_frame::settings::OutputBoardSettings;
 use t3dd_frame::test_support::NeverDueStage;
@@ -38,6 +38,7 @@ use t3dd_tasks::{
     SchedulerConfig, graph_codes,
 };
 
+use l2_common::source::lockstep;
 use l2_common::{
     MODULE, MS, Probe, Rig, ServiceScript, config, graph_of, idle_service, images_made, locked,
     main_service, start_scheduler, step_lots, wait_by, wait_for, wakes, within, within_alone,
@@ -1554,14 +1555,7 @@ const STEPS_WATCHED: core::time::Duration = core::time::Duration::from_millis(4 
 /// A conductor in lockstep, two steps per image, on a board, its scheduler of two workers of the
 /// frame, driven as `drive`; a track at 120 steps a second that plays.
 fn lockstep_rig(drive: ConductorDrive) -> (Rig, OutputBoard, TrackId, Arc<Probe>) {
-    let settings = FrameSettings {
-        track_clock: TrackClockSettings {
-            lockstep_substeps: Some(2),
-            ..FrameSettings::default().track_clock
-        },
-        clock_mode: ClockMode::Lockstep,
-        ..FrameSettings::default()
-    };
+    let settings = lockstep(2);
     let (mut rig, board) = board_rig_with(
         &config(2, None),
         &OutputBoardSettings::default(),

@@ -90,6 +90,19 @@ pub fn external() -> FrameSettings {
     }
 }
 
+/// The settings of a loop in lockstep, `substeps` steps per image of the output, all else at
+/// its default.
+pub fn lockstep(substeps: u32) -> FrameSettings {
+    FrameSettings {
+        clock_mode: ClockMode::Lockstep,
+        track_clock: TrackClockSettings {
+            lockstep_substeps: Some(substeps),
+            ..FrameSettings::default().track_clock
+        },
+        ..FrameSettings::default()
+    }
+}
+
 /// The real time `cycle_until` leaves between two cycles.
 const CYCLE_GAP: Duration = Duration::from_micros(300);
 
