@@ -13,9 +13,12 @@
 //! - `t3dd_module::stops_nothing!();` in `impl RunningModule`: it took nothing to give back.
 //!
 //! What they expand to names its types through this module, so that a crate which writes them
-//! needs neither `t3dd_alloc` nor `t3dd_base` for it.
+//! needs neither `t3dd_alloc` nor `t3dd_base` for it; these names are hidden from the
+//! documentation, the types keep their one public path in their own crate.
 
+#[doc(hidden)]
 pub use t3dd_alloc::{TrimReport, TrimScope};
+#[doc(hidden)]
 pub use t3dd_base::EngineError;
 
 /// The step `declare` of a module that declares nothing: an empty `ModuleDeclarations`. Written
