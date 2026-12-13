@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use t3dd_base::test_support::Outcome;
 
-use super::global_service::{CountingWaker, count_service_wakes, queued, wakes_of};
+use super::global_service::{queued, wakes_of};
 use super::local_source::values_with;
 use super::*;
 use crate::boundary::{GlobalCommands, apply_global_writes};

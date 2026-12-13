@@ -63,7 +63,7 @@ fn every_example_validates_against_its_published_schema() -> Outcome {
     let registry = registry()?;
     let mut checked = 0;
     for decl in registry.decls() {
-        let described: serde_json::Value = serde_json::from_slice(registry.describe(decl.name)?)?;
+        let described: serde_json::Value = serde_json::from_slice(&registry.describe(decl.name)?)?;
         let validator = jsonschema::validator_for(&described["input_schema"])
             .map_err(|error| format!("{}: {error}", decl.name))?;
         for example in decl.examples {
@@ -83,7 +83,7 @@ fn every_example_validates_against_its_published_schema() -> Outcome {
     }
     assert!(checked >= registry.len());
     // The optional step of `history.get`, bounded under 2⁵³, is a number, as the gate reads it.
-    let described: serde_json::Value = serde_json::from_slice(registry.describe("history.get")?)?;
+    let described: serde_json::Value = serde_json::from_slice(&registry.describe("history.get")?)?;
     let step = &described["input_schema"]["properties"]["step"]["anyOf"][0];
     assert_eq!(step["type"], "integer", "{step}");
     let validator =
@@ -99,7 +99,7 @@ fn openapi_body_is_the_arguments() -> Outcome {
         &registry.catalog().full,
     )?)?;
     for decl in registry.decls() {
-        let described: serde_json::Value = serde_json::from_slice(registry.describe(decl.name)?)?;
+        let described: serde_json::Value = serde_json::from_slice(&registry.describe(decl.name)?)?;
         let path = format!("{}{}", crate::COMMANDS_ROUTE, decl.name);
         let body = &openapi["paths"][path]["post"]["requestBody"]["content"]
             [crate::JSON_MEDIA_TYPE]["schema"];
@@ -136,7 +136,7 @@ fn nested_schemas_carry_no_dialect() -> Outcome {
     }
     let registry = registry()?;
     for decl in registry.decls() {
-        let described: serde_json::Value = serde_json::from_slice(registry.describe(decl.name)?)?;
+        let described: serde_json::Value = serde_json::from_slice(&registry.describe(decl.name)?)?;
         for field in ["input_schema", "result_schema"] {
             let mut found = Vec::new();
             dialects(&described[field], "", true, &mut found);
