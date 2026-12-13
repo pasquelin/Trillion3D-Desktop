@@ -1268,8 +1268,8 @@ fn engine_stop_waits_while_a_task_command_holds_the_scheduler() {
         t3dd_tasks::TaskTraits::default(),
         Box::new(move |ctx| {
             noted_began.store(true, Ordering::Release);
-            // Bounded by the looks of the tests, never panicking on its worker: past the bound,
-            // the test fails on what it reads.
+            // Bounded by the wait of the tests (`look_for`, at most `TEST_WAIT_LIMIT`), never
+            // panicking on its worker: past the bound, the test fails on what it reads.
             let stop = look_for(|| {
                 let post = ctx.spawn_fixed(
                     &t3dd_tasks::test_support::DOES_NOTHING,

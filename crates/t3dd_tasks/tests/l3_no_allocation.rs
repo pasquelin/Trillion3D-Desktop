@@ -12,7 +12,7 @@ mod l3_common;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use l3_common::{
@@ -254,7 +254,10 @@ fn burst_rearms_and_never_overlaps() {
         };
         let mut back = alone.lot(slot, Band::Urgent, base, input);
         assert_eq!(back.outcome, RunOutcome::Done);
-        assert!(started.elapsed() < TEST_WAIT_LIMIT);
+        assert!(
+            started.elapsed() < ALONE_PLAYS_WITHIN,
+            "the test thread alone waited for a worker"
+        );
         let _ = back_track(&mut back);
         (allocated, played, expected)
     });
@@ -269,6 +272,19 @@ fn burst_rearms_and_never_overlaps() {
         "bytes allocated by the rafales in steady state"
     );
 }
+
+/// Fixed (test): the time under which the test thread, alone with no worker, played the lot of
+/// the rafales by itself, and did not wait for a worker that never comes until the bound of the
+/// wait of the lot (`TEST_WAIT_LIMIT`, in `Harness::lot`): half of that bound, far above what the
+/// lot takes on a loaded machine, and far below the bound. A threshold of what the test measures,
+/// not a bound of a wait.
+const ALONE_PLAYS_WITHIN: Duration = match TEST_WAIT_LIMIT.checked_div(2) {
+    Some(half) => half,
+    None => Duration::ZERO,
+};
+
+// A lot played alone is told from one that waited to the bound of its wait.
+const _: () = assert!(ALONE_PLAYS_WITHIN.as_nanos() < TEST_WAIT_LIMIT.as_nanos());
 
 /// The workers of frame of the test of the first run.
 const FRAME: u32 = 3;
@@ -305,14 +321,21 @@ fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
         // batch until every other took one, so that none runs it all alone, however a loaded
         // machine hands out its cores.
         let seen = Arc::new(AtomicU64::new(0));
+        // The instant the lot of the new graph starts, taken once by the test: every node waits
+        // until one deadline, the bound of an inner wait from that instant, and not that bound
+        // each, so that participants that never come let the lot end before the wait of the
+        // test around it (`Harness::lot`), and the message read is the test's own. Read without
+        // an allocation: the window counts the lot.
+        let lot_began = Arc::new(OnceLock::<Instant>::new());
         let mut nodes: Vec<NodeSpec> = (0..32)
             .map(|_| {
-                let seen = Arc::clone(&seen);
+                let (seen, lot_began) = (Arc::clone(&seen), Arc::clone(&lot_began));
                 par("wide", BLOCKS, move |ctx, _| {
                     seen.fetch_or(1 << ctx.participant().0, Ordering::AcqRel);
-                    // The bound of an inner wait: a participant that never comes lets the lot
-                    // end first, and the message read is the test's own.
-                    let _met = until_within(TEST_INNER_WAIT_LIMIT, Duration::ZERO, &mut || {
+                    let left = lot_began.get().map_or(Duration::ZERO, |began| {
+                        TEST_INNER_WAIT_LIMIT.saturating_sub(began.elapsed())
+                    });
+                    let _met = until_within(left, Duration::ZERO, &mut || {
                         seen.load(Ordering::Acquire).count_ones() > FRAME
                     });
                 })
@@ -325,6 +348,7 @@ fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
         for _ in 0..20 {
             lot(&mut harness, small);
         }
+        assert!(lot_began.set(Instant::now()).is_ok(), "the lot began once");
         let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
         lot(&mut harness, wide);
         let allocated = window.allocated_bytes();

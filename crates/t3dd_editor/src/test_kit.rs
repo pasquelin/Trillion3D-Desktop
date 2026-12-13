@@ -426,7 +426,7 @@ const TEST_RATE_HZ: u32 = 120;
 /// `TEST_WAIT_LIMIT`; whether it came.
 pub(crate) fn until(mut done: impl FnMut() -> bool) -> bool {
     t3dd_base::test_support::until_within(
-        t3dd_base::test_support::TEST_WAIT_LIMIT,
+        TEST_WAIT_LIMIT,
         t3dd_base::test_support::TEST_PAUSE,
         &mut done,
     )

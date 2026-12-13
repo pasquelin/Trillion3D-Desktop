@@ -126,11 +126,22 @@ const UNWATCHED_POINTS: u32 = 10;
 const IMAGES: u64 = 4;
 /// Fixed (test): the cycles of the conductor played while the card is held.
 const HELD_CYCLES: u32 = 32;
+/// Fixed (test): the gap between two cycles of the conductor timed while the card is held
+/// (`HELD_CYCLES`): the cadence of the cycles, which leaves the threads of presentation a turn
+/// between two.
+const HELD_CYCLE_GAP: Duration = Duration::from_millis(1);
+/// Fixed (test): the time between the two reads of the references to the device that must agree
+/// to say them settled: long enough for a gate entered for a moment to be left between them.
+const SETTLED_APART: Duration = Duration::from_millis(1);
 /// Fixed (test): the cycles in a row without a new image that say the bound reached.
 const STILL_CYCLES: u32 = 8;
 /// Fixed (test): the lots played while an image is held waiting, the value of a setting still
 /// waiting after them.
 const HELD_LOTS: u32 = 8;
+/// Fixed (test): the gap between two lots played while an image is held waiting (`HELD_LOTS`):
+/// the cadence of the lots, which leaves the thread of presentation a turn between two, where it
+/// would pose the value if it wrongly took the turn for a safe point.
+const HELD_LOT_GAP: Duration = Duration::from_millis(1);
 /// Fixed (test): the resizes timed, the card free then held: the quickest of each compared.
 const RESIZES: u32 = 4;
 /// Fixed (test): the first resizes timed with an image in flight the card never reaches, one per
@@ -679,7 +690,7 @@ impl Bench {
         let mut count = device.strong_count();
         let settled = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             let before = count;
-            thread::sleep(TEST_PAUSE);
+            thread::sleep(SETTLED_APART);
             count = device.strong_count();
             before == count
         });
@@ -747,7 +758,7 @@ impl Bench {
             let began = Instant::now();
             self.cycle();
             cycles.push(began.elapsed());
-            thread::sleep(TEST_PAUSE);
+            thread::sleep(HELD_CYCLE_GAP);
         }
         cycles.sort_unstable();
         cycles.get(cycles.len() / 2).copied().unwrap_or_default()
@@ -1525,7 +1536,7 @@ fn a_new_thread_class_is_said_in_force_once_the_threads_pose_it() {
         bench.settings_lot(at, None);
         bench.cycle();
         bench.client.wake_loop();
-        thread::sleep(TEST_PAUSE);
+        thread::sleep(HELD_LOT_GAP);
     }
     assert_ne!(
         bench.running(NAME).as_ref(),

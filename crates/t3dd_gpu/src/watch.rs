@@ -441,18 +441,29 @@ impl WatchShared {
     }
 }
 
-/// For the tests: while `hold` is set, says `held` and turns until a test lets it go, at most the
-/// bound of an inner wait of the tests: a hold never let go lets the watcher go first, and the
-/// test fails on its own wait.
+/// For the tests: the longest a hold of the watcher or of an end lasts, half the bound of a step
+/// of the tests of this file (`tests::BOUND`), which bounds each of their waits: derived from it,
+/// and below it.
+#[cfg(test)]
+const HOLD_LIMIT: Duration = match tests::BOUND.checked_div(2) {
+    Some(half) => half,
+    None => Duration::ZERO,
+};
+
+// A hold never let go ends before a wait of the tests gives up.
+#[cfg(test)]
+const _: () = assert!(HOLD_LIMIT.as_nanos() < tests::BOUND.as_nanos());
+
+/// For the tests: while `hold` is set, says `held` and turns until a test lets it go, at most
+/// `HOLD_LIMIT`, below the bound of every wait of the tests (`tests::BOUND`): a hold never let go
+/// lets the watcher go before the wait of the test gives up, and the test fails on its own wait.
 #[cfg(test)]
 fn hold_while(hold: &AtomicBool, held: &AtomicBool) {
     if hold.load(Ordering::SeqCst) {
         held.store(true, Ordering::SeqCst);
-        let _let_go = t3dd_base::test_support::until_within(
-            t3dd_base::test_support::TEST_INNER_WAIT_LIMIT,
-            Duration::ZERO,
-            &mut || !hold.load(Ordering::SeqCst),
-        );
+        let _let_go = t3dd_base::test_support::until_within(HOLD_LIMIT, Duration::ZERO, &mut || {
+            !hold.load(Ordering::SeqCst)
+        });
     }
 }
 

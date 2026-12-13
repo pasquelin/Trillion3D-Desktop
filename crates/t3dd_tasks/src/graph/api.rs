@@ -1018,7 +1018,7 @@ mod tests {
         held.store(1, Ordering::Release);
         let _released = t3dd_base::test_support::until_within(
             t3dd_base::test_support::TEST_INNER_WAIT_LIMIT,
-            crate::test_support::TEST_POLL,
+            t3dd_base::test_support::TEST_PAUSE,
             &mut || released.load(Ordering::Acquire) != 0,
         );
     }

@@ -18,7 +18,7 @@ mod l5_common;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
-use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{TEST_RUN_LIMIT, TEST_WAIT_LIMIT, until_within};
 
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings};
 use t3dd_frame::idle::drains_refused;
@@ -52,20 +52,18 @@ static DRAINED: AtomicBool = AtomicBool::new(false);
 static HELPED_AT: AtomicU64 = AtomicU64::new(0);
 
 /// Holds its place in the reserve of tasks until a token or the release of all lets it end, at
-/// most the bound of an inner wait: a place never let go ends before the waits of the test.
+/// most the bound of a whole test: a place is held across several waits of the test in a row
+/// (a place let go, the rings drained, the loop run until the refusal), longer than the bound of
+/// one wait; a place never let go ends with the test, which fails on its own wait first.
 fn hold(_: &TaskContext<'_>, _: TaskPayload) {
-    let released = until_within(
-        TEST_INNER_WAIT_LIMIT,
-        core::time::Duration::ZERO,
-        &mut || {
-            ALL_RELEASED.load(Ordering::Acquire)
-                || TOKENS
-                    .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
-                        left.checked_sub(1)
-                    })
-                    .is_ok()
-        },
-    );
+    let released = until_within(TEST_RUN_LIMIT, core::time::Duration::ZERO, &mut || {
+        ALL_RELEASED.load(Ordering::Acquire)
+            || TOKENS
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
+    });
     assert!(released, "never released");
     ENDED.fetch_add(1, Ordering::AcqRel);
 }

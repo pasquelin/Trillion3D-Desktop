@@ -10,7 +10,7 @@ mod asleep;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use t3dd_base::test_support::TEST_INNER_WAIT_LIMIT;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::test_support::name_key;
@@ -1131,7 +1131,7 @@ fn dated_request_wakes_a_resting_conductor() {
         let posed = Arc::new(AtomicBool::new(false));
         let watched = Arc::clone(&told);
         let pose = Arc::clone(&posed);
-        rig.run_until(TEST_INNER_WAIT_LIMIT, move || {
+        rig.run_until(TEST_WAIT_LIMIT, move || {
             if !pose.swap(true, Ordering::AcqRel) {
                 // Posed from the watching thread while the loop rests.
                 std::thread::sleep(core::time::Duration::from_millis(20));

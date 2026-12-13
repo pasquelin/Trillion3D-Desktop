@@ -158,10 +158,12 @@ impl Draws {
     }
 }
 
-/// Fixed (structure): the bound of a wait made inside another wait bound by
+/// Fixed (structure): the bound of a wait made inside one other wait bound by
 /// [`super::TEST_WAIT_LIMIT`] (a task held at a gate, a meeting of two elements, a thread held
 /// until a fact the outer wait looks for): half of it, so that the inner wait ends first and the
-/// message read is its own. Only a hang reaches it.
+/// message read is its own. Only for that: a wait made in a whole test takes
+/// [`super::TEST_WAIT_LIMIT`], a hold across several waits of a test in a row [`TEST_RUN_LIMIT`].
+/// Only a hang reaches it.
 pub const TEST_INNER_WAIT_LIMIT: core::time::Duration = match super::TEST_WAIT_LIMIT.checked_div(2)
 {
     Some(half) => half,
@@ -268,9 +270,9 @@ pub fn write_file(path: &std::path::Path, text: &str) {
 }
 
 /// Fixed (structure): the bound of a whole test, and of a wait as long as one (a lot of many
-/// steps, a journal loaded hard, a program of the tests that answers): above any inner wait
-/// ([`super::TEST_WAIT_LIMIT`]), so that the message of a wait that fails is the one read. Only a
-/// hang reaches it.
+/// steps, a journal loaded hard, a program of the tests that answers, a hold across several waits
+/// of the test in a row): above any inner wait ([`super::TEST_WAIT_LIMIT`]), so that the message
+/// of a wait that fails is the one read. Only a hang reaches it.
 pub const TEST_RUN_LIMIT: core::time::Duration = core::time::Duration::from_secs(120);
 
 // The bound of a whole test stays above the bound of a wait inside it.

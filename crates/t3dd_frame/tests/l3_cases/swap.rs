@@ -53,10 +53,11 @@ impl Reloader {
 impl CodeSwap for Reloader {
     fn has_pending(&self) -> bool {
         self.entered.store(true, Ordering::Release);
-        // Held at most the bound of an inner wait: a hold never let go lets the swap go first,
-        // and the test fails on its own wait.
+        // Held at most the bound of a whole test: a hold spans several waits of the test in a
+        // row (the look begun, the cap passed), longer than the bound of one; a hold never let
+        // go still ends, and the test fails on its own wait first.
         let _let_go = t3dd_base::test_support::until_within(
-            t3dd_base::test_support::TEST_INNER_WAIT_LIMIT,
+            t3dd_base::test_support::TEST_RUN_LIMIT,
             Duration::ZERO,
             &mut || !self.hold.load(Ordering::Acquire),
         );

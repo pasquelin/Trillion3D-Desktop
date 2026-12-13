@@ -18,7 +18,7 @@ use core::time::Duration;
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread::ThreadId;
 use std::time::Instant;
-use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{TEST_RUN_LIMIT, TEST_WAIT_LIMIT};
 
 use attach_answer::AttachAnswer;
 use l2_common::{one_level, quiet_config, until, within};
@@ -568,10 +568,7 @@ fn the_main_thread_leaves_without_losing_a_task() {
                     drop(main);
                     gone.store(true, Ordering::Release);
                 });
-                let id = id_receiver
-                    .recv_timeout(TEST_INNER_WAIT_LIMIT)
-                    .ok()
-                    .flatten();
+                let id = id_receiver.recv_timeout(TEST_WAIT_LIMIT).ok().flatten();
                 assert!(
                     id.is_some(),
                     "round {round}: the main thread did not attach"
@@ -1005,8 +1002,9 @@ fn a_deadline_set_again_wakes_no_second_worker_of_service() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// Posts a task of `band` on `scheduler` that holds its worker until `release`, and waits
-/// until it runs.
+/// Posts a task of `band` on `scheduler` that holds its worker until `release`, at most the
+/// bound of a whole test (a hold spans several waits of the test in a row), and waits until it
+/// runs.
 fn hold(
     scheduler: &Scheduler,
     band: Band,
@@ -1022,14 +1020,9 @@ fn hold_with(
     traits: TaskTraits,
     release: &Arc<AtomicBool>,
 ) -> Result<TaskHandle, TaskError> {
-    held::hold_with(
-        scheduler,
-        band,
-        traits,
-        release,
-        TEST_INNER_WAIT_LIMIT,
-        |done| until(done),
-    )
+    held::hold_with(scheduler, band, traits, release, TEST_RUN_LIMIT, |done| {
+        until(done)
+    })
 }
 
 /// Waits until `count` of `scheduler` rests for a whole window: nobody turns idle.
@@ -1217,9 +1210,8 @@ fn more_blocking_places_wake_the_workers_for_the_tasks_waiting() {
                 blocking,
                 Box::new(move |_| {
                     started.fetch_add(1, Ordering::AcqRel);
-                    let _ = poll::until_within(TEST_INNER_WAIT_LIMIT, || {
-                        release.load(Ordering::Acquire)
-                    });
+                    // Held across both waits of the test below: the bound of a whole test.
+                    let _ = poll::until_within(TEST_RUN_LIMIT, || release.load(Ordering::Acquire));
                 }),
             )?;
         }

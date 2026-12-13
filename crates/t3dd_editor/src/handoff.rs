@@ -751,6 +751,18 @@ mod tests {
     /// holder to give it back: short, the test waits it out at each refusal.
     const WAIT_MOST: Duration = Duration::from_millis(1);
 
+    /// Fixed (time): the time under which a thread that waits for the token was woken, and not
+    /// left to sleep to the bound of its wait (`TEST_WAIT_LIMIT`, given to its `TokenWait`): half
+    /// of that bound, far above what a wake takes on a loaded machine, and far below the bound,
+    /// which a lost wake reaches. A threshold of what the test measures, not a bound of a wait.
+    const WOKEN_WITHIN: Duration = match TEST_WAIT_LIMIT.checked_div(2) {
+        Some(half) => half,
+        None => Duration::ZERO,
+    };
+
+    // A thread woken is told from one that slept to its bound.
+    const _: () = assert!(WOKEN_WITHIN.as_nanos() < TEST_WAIT_LIMIT.as_nanos());
+
     /// What a test screen presented: the image handed over, the thread that took the image of the
     /// screen, and the update whose image it was presented into.
     type Presented = (u8, ThreadId, usize);
@@ -1785,7 +1797,7 @@ mod tests {
             panic!("the thread that waits stopped");
         };
         assert_eq!(waited, Waited::GivenBack);
-        assert!(took < TEST_INNER_WAIT_LIMIT, "it waited {took:?}");
+        assert!(took < WOKEN_WITHIN, "it waited {took:?}");
     }
 
     /// A thread told to end while it waits for the token is woken, and ends at once.
@@ -1796,7 +1808,7 @@ mod tests {
         let began = Instant::now();
         assert!(bench.handoff.finish().is_ok());
         let took = began.elapsed();
-        assert!(took < TEST_INNER_WAIT_LIMIT, "the end waited {took:?}");
+        assert!(took < WOKEN_WITHIN, "the end waited {took:?}");
         assert_eq!(wait.waiting(), 0);
     }
 
@@ -1819,7 +1831,7 @@ mod tests {
                 .is_ok()
                 && lent
         }));
-        assert!(began.elapsed() < TEST_INNER_WAIT_LIMIT, "the lend waited");
+        assert!(began.elapsed() < WOKEN_WITHIN, "the lend waited");
         assert_eq!(bench.handoff.times().busy.put_off, 1);
     }
 

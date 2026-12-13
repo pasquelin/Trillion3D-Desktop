@@ -6,7 +6,7 @@
 //! threads, a panic caught at the frontier of a batch, and the urgent band taken first by
 //! every participant, a thread with nodes bound to it included.
 
-use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_RUN_LIMIT, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT};
 use t3dd_topology::CpuTopology;
 mod bound;
 mod image_period;
@@ -1003,7 +1003,7 @@ fn graph_reinstall_under_load() {
         }
         // Every body replaced is freed — by a task of service, once every cache is clean of
         // it — and never on a frame worker.
-        let freed = pumped_until(&mut harness.me, TEST_RUN_LIMIT, &mut |_| {
+        let freed = pumped_until(&mut harness.me, TEST_WAIT_LIMIT, &mut |_| {
             DROPPED.load(Ordering::Acquire) >= INSTALLS
         });
         assert_eq!(freed, Ok(true), "replaced graphs were never freed");
@@ -2729,7 +2729,7 @@ fn service_graph_replaced_between_lots() {
             stop.store(true, Ordering::Release);
         });
         // Every version replaced is freed, by a task of service, never on a frame worker.
-        let freed = pumped_until(&mut harness.me, TEST_RUN_LIMIT, &mut |_| {
+        let freed = pumped_until(&mut harness.me, TEST_WAIT_LIMIT, &mut |_| {
             SERVICE_DROPPED.load(Ordering::Acquire) >= installs
         });
         assert_eq!(freed, Ok(true), "replaced versions were never freed");

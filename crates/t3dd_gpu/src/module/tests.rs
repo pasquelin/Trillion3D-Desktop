@@ -2895,6 +2895,9 @@ mod objects_served {
 
     #[test]
     fn an_armed_wake_comes_once_its_point_is_reached() -> Outcome {
+        // Fixed (test): the window in which a wake armed on a point not reached must not come:
+        // long enough for a wrong wake to land, short enough not to slow the test.
+        const UNREACHED_QUIET: Duration = Duration::from_millis(10);
         let running = ServingHost::start(&P_OPENS)?;
         let device = Arc::clone(&running.device);
         let realization = reference(&device);
@@ -2919,7 +2922,7 @@ mod objects_served {
         assert!(!device.reached(point));
         device.arm_wake(point, &handle);
         // Not reached: nobody wakes the thread.
-        std::thread::sleep(TEST_PAUSE.saturating_mul(10));
+        std::thread::sleep(UNREACHED_QUIET);
         assert!(!woken.load(Ordering::SeqCst));
         // Reached: the watcher wakes it.
         realization.simulate_progress(main, value);

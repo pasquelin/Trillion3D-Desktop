@@ -2,7 +2,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use t3dd_base::test_support::TEST_INNER_WAIT_LIMIT;
+use t3dd_base::test_support::TEST_RUN_LIMIT;
 
 use t3dd_base::ModuleName;
 use t3dd_tasks::{
@@ -13,8 +13,9 @@ use t3dd_tasks::{
 /// The module of the graphs of the tests.
 pub const MODULE: ModuleName = ModuleName("test");
 
-/// An exclusive node that holds its run open until it is let go, at most the bound of an inner
-/// wait: a run never let go ends before the wait of the test around it.
+/// An exclusive node that holds its run open until it is let go, at most the bound of a whole
+/// test: a run is held open across several waits of the test in a row, longer than the bound of
+/// one.
 struct HeldOpen(Arc<AtomicBool>);
 
 impl ExclusiveTask for HeldOpen {
@@ -23,7 +24,7 @@ impl ExclusiveTask for HeldOpen {
         _ctx: &TaskContext<'_>,
         _input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        let _ = crate::poll::until_within(TEST_INNER_WAIT_LIMIT, || self.0.load(Ordering::Acquire));
+        let _ = crate::poll::until_within(TEST_RUN_LIMIT, || self.0.load(Ordering::Acquire));
         Ok(ExclusiveOutcome::Continue)
     }
 }

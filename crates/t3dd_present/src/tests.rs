@@ -52,12 +52,20 @@ const MEASURED_FROM: u64 = 12;
 /// Fixed (test): the end of the images of the card alone.
 const MEASURED_TO: u64 = 20;
 /// Fixed (test): the longest sleep of a thread of presentation in the tests that see whether it is
-/// woken: above the bound of every wait of those tests (`Rig::until`, the bound of an inner wait),
-/// so that a wait gives up before the thread turns by itself, and only a wake makes it turn.
+/// woken: above the bound of every wait of those tests (`ASLEEP_WAIT`), so that a wait gives up
+/// before the thread turns by itself, and only a wake makes it turn. The highest that
+/// `present.rest_wake_ms` admits.
 const LONG_REST_MS: u32 = 60_000;
 
-// A thread asleep never turns by itself before a wait of its test gives up.
-const _: () = assert!(LONG_REST_MS as u128 > TEST_INNER_WAIT_LIMIT.as_millis());
+/// Fixed (test): the bound of every wait of a test whose thread of presentation may sleep
+/// `LONG_REST_MS` (`Rig::until`, `joined` — the end of the thread at `Presenting::stopped` —, the
+/// gate closed): the bound of an inner wait, strictly below that sleep, so that the end of the
+/// sleep never brings a fact only a wake should bring, and a lost wake fails the wait.
+const ASLEEP_WAIT: Duration = TEST_INNER_WAIT_LIMIT;
+
+// A thread asleep never turns by itself before a wait of its test gives up: `Rig::until`,
+// `joined` and the wait of the gate closed all take `ASLEEP_WAIT`.
+const _: () = assert!(LONG_REST_MS as u128 > ASLEEP_WAIT.as_millis());
 /// Fixed (test): the time a thread at rest is watched.
 const AT_REST: Duration = Duration::from_millis(300);
 /// Fixed (test): the most turns a thread at rest takes in `AT_REST`: the turn it was in, and one.
@@ -241,10 +249,12 @@ pub(crate) fn presented_and_lost(counters: &crate::counters::OutputCounters) -> 
     )
 }
 
-/// The end of the thread of `handle`, once it finished within the patience of the tests; `None`
-/// when it did not finish (left behind, never waited for without a bound) or panicked.
+/// The end of the thread of `handle`, once it finished within `ASLEEP_WAIT`, below the sleep of
+/// a thread of presentation asleep (`LONG_REST_MS`): a stop whose wake is lost fails here, and is
+/// never caught by the end of that sleep; `None` when it did not finish (left behind, never waited
+/// for without a bound) or panicked.
 pub(crate) fn joined<T>(handle: JoinHandle<T>) -> Option<T> {
-    if !until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || handle.is_finished()) {
+    if !until_within(ASLEEP_WAIT, TEST_PAUSE, &mut || handle.is_finished()) {
         return None;
     }
     handle.join().ok()
@@ -288,11 +298,11 @@ impl Rig {
         }
     }
 
-    /// Waits until `done`, waking the loop at each look, at most the bound of an inner wait: below
-    /// the sleep of a thread asleep (`LONG_REST_MS`), so that a fact that only a wake brings is
-    /// never brought by the end of that sleep.
+    /// Waits until `done`, waking the loop at each look, at most `ASLEEP_WAIT`: below the sleep of
+    /// a thread asleep (`LONG_REST_MS`), so that a fact that only a wake brings is never brought by
+    /// the end of that sleep.
     fn until(&self, mut done: impl FnMut() -> bool) -> bool {
-        until_within(TEST_INNER_WAIT_LIMIT, TEST_PAUSE, &mut || {
+        until_within(ASLEEP_WAIT, TEST_PAUSE, &mut || {
             self.client.wake_loop();
             done()
         })
@@ -1447,7 +1457,7 @@ fn a_read_asked_while_the_device_is_away_never_spins_the_thread() {
     let shared = &presenting.shared;
     drop(rig.device.take());
     assert!(
-        until_within(TEST_INNER_WAIT_LIMIT, TEST_PAUSE, &mut || rig
+        until_within(ASLEEP_WAIT, TEST_PAUSE, &mut || rig
             .access
             .enter()
             .is_none()),

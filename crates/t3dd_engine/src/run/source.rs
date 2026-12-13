@@ -1533,7 +1533,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use t3dd_base::test_support::{
-        TEST_INNER_WAIT_LIMIT, TEST_PAUSE, TEST_WAIT_LIMIT, TestFolder, until_within,
+        TEST_PAUSE, TEST_RUN_LIMIT, TEST_WAIT_LIMIT, TestFolder, until_within,
     };
     use t3dd_base::{HostKind, NanoDuration, TrackId};
     use t3dd_ecs::settings::EcsAuthoritySettings;
@@ -3026,9 +3026,10 @@ mod tests {
             t3dd_tasks::TaskTraits::default(),
             Box::new(move |_context| {
                 holding.store(true, Ordering::SeqCst);
-                // The bound of an inner wait: a release never come lets the service go first,
-                // and the message read is the test's own.
-                let _freed = until_within(TEST_INNER_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                // The bound of a whole test: the service is held across several steps of the
+                // test in a row (the worker seen held, the lot back, the values applied), longer
+                // than the bound of one wait; the test fails on its own wait first.
+                let _freed = until_within(TEST_RUN_LIMIT, TEST_PAUSE, &mut || {
                     release.load(Ordering::SeqCst)
                 });
             }),
