@@ -1077,31 +1077,45 @@ pub(crate) fn open_lane(shared: &Arc<Shared>, spec: LaneSpec) -> Result<Lane, Ta
     Err(TaskError::LaneTableFull)
 }
 
-/// The lanes open (`Scheduler::lane_list`). Off the frame: it allocates.
+/// The lanes open (`Scheduler::lane_list`). Off the frame: it allocates. Each line read
+/// describes one generation of its lane: the word of phase and generation is read before the
+/// values and again after them, and a case whose word moved meanwhile — its lane closed, and
+/// perhaps opened again — is left out, the lane listed no longer being the one open. A word
+/// grows with each close, so an unchanged word means no close began in between.
 pub(crate) fn lane_list(shared: &Shared) -> Vec<LaneReading> {
     shared
         .lanes
         .cases
         .iter()
-        .filter(|case| case.phase() == OPEN)
-        .map(|case| LaneReading {
-            name: copy_cell(&case.name).unwrap_or(""),
-            band: case.band(),
-            activity: LaneActivity {
-                max_concurrent: case.max.load(Ordering::Relaxed),
-                active: u32::try_from(places_of(case.active.load(Ordering::Acquire))).unwrap_or(0),
-                // The queue read under a borrow that waits out an opening, which holds it for
-                // one write: the count is never a zero taken for a queue being replaced.
-                waiting: crate::diagnostics::wide(
-                    case.head.len()
-                        + read_cell(&case.queue, |queue| {
-                            queue.as_ref().map_or(0, BoundedQueue::len)
-                        }),
-                ),
-                stopped: places_of(case.stopped.load(Ordering::Acquire)) == STOPPED_HEAD,
-                dropped: case.dropped.load(Ordering::Relaxed),
-                lost: case.lost.load(Ordering::Relaxed),
-            },
+        .filter_map(|case| {
+            let seen = case.word.load(Ordering::Acquire);
+            if seen & PHASE_MASK != OPEN {
+                return None;
+            }
+            let reading = LaneReading {
+                name: copy_cell(&case.name).unwrap_or(""),
+                band: case.band(),
+                activity: LaneActivity {
+                    max_concurrent: case.max.load(Ordering::Relaxed),
+                    active: u32::try_from(places_of(case.active.load(Ordering::Acquire)))
+                        .unwrap_or(0),
+                    // The queue read under a borrow that waits out an opening, which holds it
+                    // for one write: the count is never a zero taken for a queue being replaced.
+                    waiting: crate::diagnostics::wide(
+                        case.head.len()
+                            + read_cell(&case.queue, |queue| {
+                                queue.as_ref().map_or(0, BoundedQueue::len)
+                            }),
+                    ),
+                    stopped: places_of(case.stopped.load(Ordering::Acquire)) == STOPPED_HEAD,
+                    dropped: case.dropped.load(Ordering::Relaxed),
+                    lost: case.lost.load(Ordering::Relaxed),
+                },
+            };
+            // The reads above kept before the word is read again: a value written by a close
+            // or an opening that followed is seen with the word it moved.
+            core::sync::atomic::fence(Ordering::Acquire);
+            (case.word.load(Ordering::Relaxed) == seen).then_some(reading)
         })
         .collect()
 }

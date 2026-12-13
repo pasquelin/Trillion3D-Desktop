@@ -8,7 +8,9 @@
 //! the reflection (the tool itself is built without it). Each
 //! value of arguments, a different value for each argument, the fields flattened on two levels
 //! included, also comes back as it went from the JSON it is written as (`read_back`): no argument
-//! is lost nor read into another.
+//! is lost nor read into another. No value sent is the one the argument starts from, so a lost
+//! argument fails; the yes-or-no arguments, too few values for each to differ from all the
+//! others in one value, are told apart over two: each pair differs in one of them at least.
 
 use t3dd_command::test_support::{read_back, written_as_kept};
 
@@ -104,10 +106,11 @@ fn wait_from(first: u32) -> MachineWaitArgs {
     }
 }
 
-/// What the machine side watches, each argument given a value of its own from `first` on.
+/// What the machine side watches, each argument given a value of its own from `first` on, and
+/// `allow_compilers` given `Some(false)`, never its start (`None`), in each value sent.
 fn watch_from(first: u32) -> MachineWatchArgs {
     MachineWatchArgs {
-        allow_compilers: Some(true),
+        allow_compilers: Some(false),
         compilers: Some(vec![format!("compiler-{first}")]),
         tools: Some(vec![format!("tool-{}", first + 1)]),
         listed_processes: Some(first + 2),
@@ -135,28 +138,41 @@ fn the_arguments_of_a_bench_run_come_back_from_their_json() -> Result<(), String
     Ok(())
 }
 
-#[test]
-fn the_arguments_of_a_series_come_back_from_their_json() -> Result<(), String> {
-    let sent = SeriesArgs {
+/// The arguments of a series, each given a value of its own, the yes-or-no ones as asked: all
+/// start from `false`, and `allow_compilers`, in `watch_from`, from `None`.
+fn series_sent(trial: bool, allow_dependents: bool, keep_build_dir: bool) -> SeriesArgs {
+    SeriesArgs {
         name: "moteur-cold".to_owned(),
         measure: MeasureArgs {
             mode: Some(MeasureMode::FreshTree),
             trials: Some(61),
             profile: "measured".to_owned(),
             modified_crate: Some("t3dd_base".to_owned()),
-            allow_dependents: true,
+            allow_dependents,
             build_dir: Some("target/m".to_owned()),
-            keep_build_dir: true,
+            keep_build_dir,
             cargo_color: Some(ColorChoice::Never),
             trial_timeout_seconds: Some(71),
             seed: Some("wrapper".to_owned()),
             cargo_args: vec!["--locked".to_owned()],
         },
         results_dir: Some("bench/x".to_owned()),
-        trial: true,
+        trial,
         wait: wait_from(81),
         watch: watch_from(91),
-    };
-    assert_eq!(read_back(&sent)?, sent);
+    }
+}
+
+#[test]
+fn the_arguments_of_a_series_come_back_from_their_json() -> Result<(), String> {
+    // Over the two values, `trial` is true then false, `allow_dependents` true in both,
+    // `keep_build_dir` false then true and `allow_compilers` `Some(false)` in both: each is off
+    // its start in one value at least, and each pair differs in one value at least.
+    for sent in [
+        series_sent(true, true, false),
+        series_sent(false, true, true),
+    ] {
+        assert_eq!(read_back(&sent)?, sent);
+    }
     Ok(())
 }

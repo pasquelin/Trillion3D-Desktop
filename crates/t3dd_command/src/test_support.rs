@@ -317,12 +317,14 @@ pub fn written_as_kept(
     let mut kept: serde_json::Value =
         serde_json::from_str(kept).map_err(|error| error.to_string())?;
     let now = form_of(values)?;
+    // The name as text, not as the JSON it is written in.
+    let name = now["name"].as_str().ok_or("the form names no type")?;
     // Each field said changed is a field of the type, whether the build holds the texts or not.
     if let Some(field) = texts_changed.iter().find(|field| {
         now.pointer(&format!("/schema/properties/{field}"))
             .is_none()
     }) {
-        return Err(format!("`{field}` is not a field of {}", now["name"]));
+        return Err(format!("`{field}` is not a field of `{name}`"));
     }
     let mut parts = vec!["name", "fingerprint", "schema", "values"];
     if t3dd_reflect::DESCRIPTIONS_BUILT {
@@ -348,8 +350,7 @@ pub fn written_as_kept(
         let (written, written_before) = (written.to_string(), written_before.to_string());
         if written != written_before {
             return Err(format!(
-                "{}: the {part} changed:\n{written}\nagainst\n{written_before}",
-                now["name"]
+                "`{name}`: the {part} changed:\n{written}\nagainst\n{written_before}"
             ));
         }
     }
