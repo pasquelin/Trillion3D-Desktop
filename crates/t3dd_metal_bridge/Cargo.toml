@@ -7,10 +7,16 @@ rust-version.workspace = true
 publish.workspace = true
 # The test binaries are those `[[test]]` names. `tests/common.rs` is the helpers of a device the
 # tests share, included by `#[path]` by those of `src/` and as a module by the binary of the
-# surface; `tests/main_thread_runner.rs` is the runner of the two binaries without the harness,
-# included as a module by each; `tests/fault_delay.rs` is the bound of the waits of the tests,
-# included by `#[path]` by `tests/common.rs` and as a module by the binary of the buttons of a
-# window; none is a binary of its own.
+# surface; `tests/fault_delay.rs` is the bound of the waits of the tests, included by `#[path]` by
+# `tests/common.rs` and as a module by the binary of the buttons of a window;
+# `tests/main_thread_aids.rs` is the check of a fact, the reading of the screens and the binary
+# run again as a child the two binaries without the harness share, included as a module by each;
+# none is a binary of its own. The runner of the two binaries without the harness, on
+# `libtest-mimic`, with how a test ends, is written once in `t3dd_platform`
+# (`tests/common/main_thread_runner.rs`), included by path by each; what a test says without a
+# screen too (`src/test_support/no_screen.rs`, included by `tests/main_thread_aids.rs`), and
+# without an adapter at the floor in `t3dd_gpu` (`src/conformance/no_adapter.rs`, included by
+# `tests/common.rs`) (docs/design/gpu.md amendment 55).
 autotests = false
 
 # Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
@@ -145,6 +151,10 @@ objc2-foundation = { workspace = true, features = ["NSDate"] }
 objc2-app-kit = { workspace = true, features = ["NSAlert", "block2", "NSEvent", "NSGraphicsContext"] }
 winit = { workspace = true }
 t3dd_platform = { path = "../t3dd_platform" }
+# The reading of the arguments of the two test binaries without the harness, the choice, the run on
+# the main thread and the report of their tests (the runner they include; docs/design/gpu.md
+# amendment 55).
+libtest-mimic = { workspace = true }
 
 # The tests of the surface, without the harness: the calls of the presentation layer need the
 # main thread, and the harness runs each test on a thread of its own (docs/design/gpu.md §12).

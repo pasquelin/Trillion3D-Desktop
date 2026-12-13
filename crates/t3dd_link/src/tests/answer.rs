@@ -273,3 +273,65 @@ fn a_refusal_of_a_module_blocked_gives_its_code() {
         assert_eq!(refused.code(), **code);
     }
 }
+
+/// The JSON of an envelope without its invocation, the one part two calls never share.
+fn without_invocation(envelope: &str) -> Outcome<String> {
+    let start = envelope
+        .find("\"invocation\":")
+        .ok_or("an envelope names its call")?;
+    let end = start + envelope[start..].find('}').ok_or("its call is an object")? + 1;
+    Ok(format!("{}{}", &envelope[..start], &envelope[end..]))
+}
+
+/// A source of the link gives no envelope back: it makes no reserve, and its answers are the
+/// bytes a new envelope writes, as those of a source that keeps its envelopes
+/// (docs/design/commandes.md, amendment 82 point 4).
+#[test]
+fn a_surface_source_is_unchanged() -> Outcome {
+    let (registry, _jobs) = probe::registry()?;
+    let args = r#"{"bytes":8}"#;
+    // The same call by a source that gives its envelopes back: its second envelope is one it
+    // kept, made new; both write what a new envelope writes.
+    let mut keeping = t3dd_command::CallSource::new(
+        u32::MAX / 2,
+        t3dd_command::CallOrigin::Link,
+        t3dd_command::Grants::NONE.grant_all(),
+        (t3dd_command::AuthorKind::Agent, 1),
+        false,
+    );
+    keeping.reserve_envelopes(&registry);
+    let mut expected = Vec::new();
+    for _ in 0..2 {
+        let envelope = registry
+            .call(
+                &mut keeping,
+                t3dd_command::CallRequest::json("probe.text.get", args),
+            )
+            .ready()
+            .ok_or("answered at once")?;
+        expected.push(without_invocation(&envelope.to_json(&registry))?);
+        keeping.give_back(envelope);
+    }
+    assert_eq!(keeping.reserve_counts().hits, 1);
+    assert_eq!(expected[0], expected[1]);
+    // Through the link: the same bytes for each call, and its source keeps nothing.
+    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
+    let raw = stepped.raw()?;
+    let mut messages = hello(&stepped.token);
+    for id in 1..=3 {
+        push_call(&mut messages, id, "probe.text.get", args);
+    }
+    let answers = while_turning(&mut stepped, &raw, Instant::now(), move |raw| {
+        send_raw(raw, &messages)?;
+        read_raw(raw)?;
+        (0..3)
+            .map(|_| read_raw(raw))
+            .collect::<std::io::Result<Vec<_>>>()
+    })?;
+    for message in &answers {
+        let (_, envelope) = answer_of(message)?;
+        assert_eq!(without_invocation(&envelope)?, expected[0]);
+    }
+    assert_eq!(stepped.endpoint.most_reserve_use(), 0);
+    Ok(())
+}

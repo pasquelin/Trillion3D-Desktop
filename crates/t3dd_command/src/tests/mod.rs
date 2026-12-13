@@ -18,6 +18,7 @@ mod global_service;
 mod history;
 mod idle;
 mod jobs;
+mod local;
 mod lot;
 mod play;
 mod replay_confirmation;

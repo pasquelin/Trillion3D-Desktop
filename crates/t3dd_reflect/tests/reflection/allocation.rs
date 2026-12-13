@@ -10,8 +10,8 @@ use t3dd_base::FieldPath;
 use t3dd_reflect::{
     FieldDesc, NameRule, ReaderStacks, Reflect, ReflectError, ReflectReader, Reflected, TextSpan,
     TypeDesc, UnknownFields, UnknownSink, ValueEvent as E, ValueKind, ValueVisitor, VariantDesc,
-    boxed_default, check_bounds, copy_value, resolve, resolve_mut, value_as, visit_composite,
-    write_path_names,
+    boxed_default, check_bounds, check_fields_bounds, copy_value, resolve, resolve_mut, value_as,
+    visit_composite, write_path_names,
 };
 
 use crate::Outcome;
@@ -30,6 +30,22 @@ fn the_counter_sees_an_allocation() {
         allocations(|| drop(std::hint::black_box(Box::new(1_u64)))),
         1
     );
+}
+
+#[test]
+fn every_field_checked_allocates_nothing() {
+    let spawn = spawn_expected();
+    let mut fast = spawn_expected();
+    fast.speed = 11.0;
+    let mut checked = (false, false);
+    let counted = allocations(|| {
+        checked = (
+            check_fields_bounds(&spawn).is_ok(),
+            check_fields_bounds(&fast).is_err(),
+        );
+    });
+    assert_eq!(checked, (true, true));
+    assert_eq!(counted, 0);
 }
 
 #[test]

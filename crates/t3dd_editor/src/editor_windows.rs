@@ -846,7 +846,7 @@ const LICENCE_COLUMNS: usize = 3;
 fn foot_states() -> [ButtonState; FOOT_BUTTONS] {
     let waiting = || {
         let mut state = ButtonState::default();
-        state.disabled = true;
+        state.set_disabled(true);
         state
     };
     [waiting(), ButtonState::default(), waiting()]
@@ -864,7 +864,7 @@ fn waiting_at(
         .zip(rects.iter().zip(states))
         .find(|(index, (rect, state))| {
             let drawn = kind < NEW_KIND_COUNT || *index != NEW_FOLDER;
-            drawn && state.disabled && rect.contains(point)
+            drawn && state.disabled() && rect.contains(point)
         })
         .map(|(_, (rect, _))| *rect)
 }

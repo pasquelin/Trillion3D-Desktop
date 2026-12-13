@@ -180,6 +180,9 @@ pub(crate) struct Command {
     pub(crate) generation: u64,
     /// For a command whose end is an event: its topics, found at the freeze.
     pub(crate) ending: Option<EndingTopics>,
+    /// Whether its arguments bear a bound somewhere (`t3dd_reflect::holds_bounds`), read at
+    /// the freeze: typed arguments of a command that bears none are not walked at the gate.
+    pub(crate) args_bounded: bool,
 }
 
 /// The topics of the end of a command whose end is an event, found at the freeze.
@@ -972,6 +975,14 @@ impl RegistryBuilder {
             .collect();
         let mut endings = Vec::with_capacity(entries.len());
         for (decl, _) in &entries {
+            // Every path to a field of its arguments fits a field path: the path of a refusal
+            // is never cut, whether they are read from JSON or given typed.
+            t3dd_reflect::check_field_paths_fit(decl.args).map_err(|overflow| {
+                refused(
+                    codes::DECLARATION_INVALID,
+                    format!("the command {}: {overflow}", decl.name),
+                )
+            })?;
             endings.push(ending_topics(decl, &topic_names)?);
         }
         let commands: Box<[Command]> = entries
@@ -981,6 +992,7 @@ impl RegistryBuilder {
                 decl,
                 module: *module,
                 ending,
+                args_bounded: t3dd_reflect::holds_bounds(decl.args),
                 // A name already known keeps the generation it had; a new one takes this.
                 generation: self
                     .previous

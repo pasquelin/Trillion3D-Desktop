@@ -1336,6 +1336,20 @@ impl Endpoint {
         self.most_over_connections(|connection| connection.pending.len())
     }
 
+    /// The most a source of a connection did with a reserve of envelopes (kept, taken or
+    /// looked for), for the tests that check a source that gives nothing back makes none.
+    #[cfg(all(test, unix))]
+    pub(crate) fn most_reserve_use(&self) -> u64 {
+        let most = self.most_over_connections(|connection| {
+            connection.source.as_deref().map_or(0, |source| {
+                let counts = source.reserve_counts();
+                let used = u64::from(counts.kept) + counts.hits + counts.misses + counts.dropped;
+                usize::try_from(used).unwrap_or(usize::MAX)
+            })
+        });
+        u64::try_from(most).unwrap_or(u64::MAX)
+    }
+
     /// The largest room held to write to a connection, for the tests that look at the memory.
     #[cfg(all(test, unix))]
     pub(crate) fn largest_outbox(&self) -> usize {

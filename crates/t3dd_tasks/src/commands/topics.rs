@@ -25,10 +25,9 @@ use super::declared::{
     RUN_FAILED, STEP_OVERRAN, SYSTEM_RESUMED, SYSTEM_SUSPENDED, THROTTLED, TOPOLOGY_CHANGED,
     UNTHROTTLED, WORKER_PANICKED, WORKERS_CHANGED,
 };
+use t3dd_collections::name_head;
 
-use crate::diagnostics::{
-    Signal, name_head, panic_kind_parts, version_bits, wide, word_node, word_pair,
-};
+use crate::diagnostics::{Signal, panic_kind_parts, version_bits, wide, word_node, word_pair};
 use crate::graph::SuspendedSystem;
 use crate::participant::{Scheduler, ThrottleReading, put_cell};
 use crate::priming::PrimingEnd;
@@ -592,10 +591,11 @@ mod tests {
         StateTopic, WORKER_PANIC_COUNT, WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE,
         state_words,
     };
-    use crate::diagnostics::{HostWake, PanicSource, Signal, name_head, pair_word, word_pair};
+    use crate::diagnostics::{HostWake, PanicSource, Signal, pair_word, word_pair};
     use crate::participant::{Family, TaskError};
     use crate::test_support::start_without_workers;
     use crate::threads::NativeThreads;
+    use t3dd_collections::name_head;
     use t3dd_topology::CpuTopology;
 
     /// Two panics caught on two places cross: the event of the first, its words read after the

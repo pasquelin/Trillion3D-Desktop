@@ -1706,11 +1706,12 @@ mod tests {
     use t3dd_collections::SequencedRing;
 
     use super::{BoardEntry, DeclaredNames, ModuleBoard, ModuleDemand};
-    use crate::commands::{name_head, status_of};
+    use crate::commands::status_of;
     use crate::contract::{PresentModule, RunningModule};
     use crate::host::test_kit::{
         NeverPrepared, empty_commands, host_values, present_module, test_world,
     };
+    use t3dd_collections::name_head;
 
     /// A module that is never prepared and declares nothing: the board alone is under test.
     static UNPREPARED: NeverPrepared = NeverPrepared {
