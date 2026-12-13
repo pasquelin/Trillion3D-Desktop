@@ -18,8 +18,8 @@ use super::common::{
 use std::sync::Arc;
 use t3dd_base::{EngineError, MonotonicClock, TrackId};
 use t3dd_module::{
-    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext,
-    PreparedModule, PresentModule, ServiceContext, codes,
+    ChangeCause, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
+    PresentModule, ServiceContext, codes,
 };
 
 /// A module whose preparation says it blocked, keeping a `Kept`.
@@ -28,9 +28,7 @@ struct BlocksAtLaunch {
 }
 
 impl ModuleDefinition for BlocksAtLaunch {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -216,9 +214,7 @@ struct Rebound {
 }
 
 impl ModuleDefinition for Rebound {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,

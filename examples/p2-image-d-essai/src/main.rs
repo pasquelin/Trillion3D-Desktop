@@ -40,7 +40,6 @@ use p2_image_d_essai::{
     Extent, GPU, Outcome, TestPatternSettings, size_fits_device, submit_test_pattern,
     test_pattern_in,
 };
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, NanoDuration,
 };
@@ -55,7 +54,7 @@ use t3dd_gpu::{
 };
 use t3dd_module::{
     BuildMark, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule,
-    PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    PresentModule, RunningModule, ServiceContext, StopContext,
 };
 use t3dd_tasks::{DedicatedContext, DedicatedSpec, DedicatedThread};
 
@@ -480,17 +479,11 @@ struct Drawing {
 }
 
 impl PreparedModule for Drawing {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Drawing {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         let Some(device) = module_device(ctx.world) else {

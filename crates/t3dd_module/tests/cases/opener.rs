@@ -11,12 +11,10 @@ use super::common::{
     Inert, KeptOpener, ask, closed, commands, install_launch, prepared_host, prepared_host_on,
     present, scheduler, scheduler_with, serve, switch_and_serve, until, world,
 };
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ModuleName, MonotonicClock, Nanos, TrackId};
 use t3dd_module::{
-    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput,
-    StopContext,
+    ChangeCause, ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule, PresentModule,
+    RunningModule, ServeReport, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_tasks::{
     Band, DedicatedContext, DedicatedSpec, DedicatedThread, LaneSpec, NativeThreads, Scheduler,
@@ -51,9 +49,7 @@ struct Running {
 }
 
 impl ModuleDefinition for Keeper {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -87,7 +83,7 @@ impl PreparedModule for KeptHandle {
 }
 
 impl RunningModule for Running {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
         if let Some(thread) = &self.thread {
@@ -157,9 +153,7 @@ struct Server {
 }
 
 impl ModuleDefinition for Server {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -179,23 +173,17 @@ struct Serving {
 }
 
 impl PreparedModule for Serving {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Serving {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
         self.seen.served.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 static AT_REST_SEEN: ServerSeen = ServerSeen::new();
@@ -354,9 +342,7 @@ static TIMED_CLOCK: Mutex<Option<MonotonicClock>> = Mutex::new(None);
 struct Timed;
 
 impl ModuleDefinition for Timed {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -400,9 +386,7 @@ struct Lender {
 }
 
 impl ModuleDefinition for Lender {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,

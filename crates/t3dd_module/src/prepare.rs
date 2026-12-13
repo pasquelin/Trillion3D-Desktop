@@ -26,15 +26,13 @@
 //!
 //! ```compile_fail,E0521
 //! use t3dd_base::EngineError;
-//! use t3dd_module::{ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule};
+//! use t3dd_module::{ModuleDefinition, PrepareContext, PreparedModule};
 //!
 //! // A module whose preparation sends its context away, to enlist after `prepare` returned.
 //! struct Keeper;
 //!
 //! impl ModuleDefinition for Keeper {
-//!     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-//!         Ok(ModuleDeclarations::new())
-//!     }
+//!     t3dd_module::declares_nothing!();
 //!
 //!     fn prepare(
 //!         &self,

@@ -45,7 +45,7 @@ test-support = []
 # The handles, the codes of the refusals, the profile of the host.
 t3dd_base = { path = "../t3dd_base" }
 # The account of the module that asks a resource, through which the memory of the GPU reads
-# by module; and what a running module is lent at the trim.
+# by module.
 t3dd_alloc = { path = "../t3dd_alloc" }
 # The interned names: an adapter's, and the extensions a runtime asks for.
 t3dd_collections = { path = "../t3dd_collections" }

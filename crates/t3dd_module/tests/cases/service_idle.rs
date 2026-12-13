@@ -17,12 +17,11 @@ use super::common::{
 };
 use super::offers::{Keeps, Offerer, Seen, Taker};
 use super::service_due::{DueRule, DueSeen, Timed};
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, NanoDuration, TrackId};
 use t3dd_module::commands::HostStatus;
 use t3dd_module::{
-    ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
-    PresentModule, RunningModule, ServeReport, ServiceContext, StartOutput, StopContext,
+    ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule, PresentModule,
+    RunningModule, ServeReport, ServiceContext,
 };
 use t3dd_settings::commands::SettingsService;
 
@@ -164,9 +163,7 @@ static LINGER_END: Mutex<Option<Instant>> = Mutex::new(None);
 struct Lingering;
 
 impl ModuleDefinition for Lingering {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -206,19 +203,13 @@ impl Drop for Lingers {
 }
 
 impl PreparedModule for Lingers {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Lingers {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 static LINGERING: Lingering = Lingering;

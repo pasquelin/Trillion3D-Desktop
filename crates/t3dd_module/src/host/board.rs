@@ -1828,7 +1828,7 @@ mod tests {
     }
 
     impl RunningModule for Noting {
-        fn trim(&mut self, _scope: t3dd_alloc::TrimScope, _report: &mut t3dd_alloc::TrimReport) {}
+        crate::trims_nothing!();
 
         fn settings_changed(
             &mut self,
@@ -1843,7 +1843,7 @@ mod tests {
             }
         }
 
-        fn stop(self: Box<Self>, _context: &mut crate::output::StopContext<'_>) {}
+        crate::stops_nothing!();
     }
 
     /// Gives the host the module at `place` running `running`, as its installation leaves it:

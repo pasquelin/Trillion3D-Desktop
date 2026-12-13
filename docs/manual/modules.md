@@ -21,6 +21,13 @@ A module is a crate that exposes `pub static MODULE`, whose type implements
 | `trim` | at the service point | gives back what it keeps in reserve |
 | `stop` | at the service point | gives back what it took; it never waits |
 
+A module with nothing to do at `declare`, `install`, `trim` or `stop` still writes the step,
+so that none is forgotten, by one line inside its `impl` block in place of the method:
+`t3dd_module::declares_nothing!();` (it declares nothing), `t3dd_module::installs_as_is!();`
+(the prepared value runs as it is; the type implements `RunningModule` too),
+`t3dd_module::trims_nothing!();` (it keeps nothing in reserve) and
+`t3dd_module::stops_nothing!();` (it took nothing to give back).
+
 A preparation may also say it cannot run yet (`PrepareContext::blocked`): the module waits,
 blocked, and its preparation runs again when one of its threads asks its service.
 

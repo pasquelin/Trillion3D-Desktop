@@ -10,8 +10,8 @@ use t3dd_base::test_support::Outcome;
 use super::common::{
     CAUSE_COMMAND, CAUSE_FAILURE, Heard, Inert, KeptOpener, Log, Step, Witness, ask, closed,
     commands, head_of, history, install_launch, open_thread, place, prepared_host, present,
-    present_now, remove_nothing, said_host, scheduler, serve, serve_with, settings_service, until,
-    witness, world,
+    present_now, remove_nothing, said_host, scheduler, serve, serve_with, settings_service,
+    trim_panics_if, until, witness, world,
 };
 use super::threads::LingerSettings;
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -140,10 +140,7 @@ impl PreparedModule for Shaky {
 
 impl RunningModule for Shaky {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
-        assert!(
-            self.panics_in != PanicsIn::Trim,
-            "the trim panics on purpose"
-        );
+        trim_panics_if(self.panics_in == PanicsIn::Trim);
     }
 
     fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
