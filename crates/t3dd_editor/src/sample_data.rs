@@ -4,7 +4,7 @@
 //! value of example itself: it reads this table, and the commands `editor.sample.*` change the
 //! values here as they change the engine's settings in its registry.
 
-use crate::labels::{Label, Language, words_of_unit};
+use crate::labels::{Label, Language, UnitSaid, unit_said, words_of_unit};
 use t3dd_controls::canvas::{Pixel, rgb};
 use t3dd_controls::settings::TextValues;
 use t3dd_reflect::Unit;
@@ -280,12 +280,7 @@ const fn row(
     }
 }
 
-const fn number(
-    (min, max): (f64, f64),
-    step: f64,
-    decimals: usize,
-    unit: SampleUnit,
-) -> Kind {
+const fn number((min, max): (f64, f64), step: f64, decimals: usize, unit: SampleUnit) -> Kind {
     Kind::Number {
         min,
         max,
@@ -1029,7 +1024,12 @@ pub(crate) static FOCUS_FIELDS: [SampleField; 1] = [switch_field(Label::PostEnab
 
 /// A number of a field of example: `step`, `decimals`, with no bound.
 const fn free(step: f64, decimals: usize) -> t3dd_controls::widgets::FormKind {
-    bounded(step, decimals, (f64::NEG_INFINITY, f64::INFINITY))
+    t3dd_controls::widgets::FormKind::Number(free_spec(step, decimals))
+}
+
+/// What [`free`] is, for a field [`measured`] in a unit.
+const fn free_spec(step: f64, decimals: usize) -> t3dd_controls::widgets::NumberSpec {
+    number_spec(step, decimals, (f64::NEG_INFINITY, f64::INFINITY))
 }
 
 /// A colour of a field of example, its red, green and blue, not required.
@@ -1171,11 +1171,18 @@ pub(crate) static HLOD_FIELDS: [SampleField; 7] = [
 const fn bounded(
     step: f64,
     decimals: usize,
-    (min, max): (f64, f64),
+    bounds: (f64, f64),
 ) -> t3dd_controls::widgets::FormKind {
-    t3dd_controls::widgets::FormKind::Number(
-        t3dd_controls::widgets::NumberSpec::new(step, decimals).within(min, max),
-    )
+    t3dd_controls::widgets::FormKind::Number(number_spec(step, decimals, bounds))
+}
+
+/// What a number of a field of example is: `step`, `decimals`, within `min` and `max`.
+const fn number_spec(
+    step: f64,
+    decimals: usize,
+    (min, max): (f64, f64),
+) -> t3dd_controls::widgets::NumberSpec {
+    t3dd_controls::widgets::NumberSpec::new(step, decimals).within(min, max)
 }
 
 /// A field of example that is a number, not required.
@@ -1192,25 +1199,29 @@ const fn number_field(
     )
 }
 
-/// The same field of a number, `unit` written after its value: its text as the schemas write it,
-/// which the form turns into the words of the language of the window
-/// ([`crate::panels::form_fields`]), the one place a field of example says its unit.
+/// A field of a number of `spec`, `unit` written after its value: the symbol of that unit
+/// ([`unit_said`]), the same in every language, held by the field itself, so that no form reads it
+/// again at each image. Evaluated at compilation, in the tables of the fields: a unit said by a
+/// translated word has no words that hold in every language, and stops the compilation here.
 const fn measured(
-    kind: t3dd_controls::widgets::FormKind,
+    spec: t3dd_controls::widgets::NumberSpec,
     unit: Unit,
 ) -> t3dd_controls::widgets::FormKind {
-    match kind {
-        t3dd_controls::widgets::FormKind::Number(spec) => {
-            t3dd_controls::widgets::FormKind::Number(spec.unit(unit.as_str()))
-        }
-        other => other,
-    }
+    let UnitSaid::Symbol(symbol) = unit_said(unit) else {
+        panic!("a field of example is measured in a unit that is a symbol");
+    };
+    t3dd_controls::widgets::FormKind::Number(spec.unit(symbol))
 }
 
 /// A number of the character that is never under zero, of `step` and `decimals`: a speed, a
 /// braking, a height, a length of time, a count.
 const fn positive(step: f64, decimals: usize) -> t3dd_controls::widgets::FormKind {
-    from_least(step, decimals, 0.0)
+    t3dd_controls::widgets::FormKind::Number(positive_spec(step, decimals))
+}
+
+/// What [`positive`] is, for a field [`measured`] in a unit.
+const fn positive_spec(step: f64, decimals: usize) -> t3dd_controls::widgets::NumberSpec {
+    number_spec(step, decimals, (0.0, f64::INFINITY))
 }
 
 /// Fixed (structure): data of example: the room of the sensitivity of the look, which the engine leaves empty by default (a
@@ -1228,15 +1239,43 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
         Label::SetupWalkingHelp,
         true,
         &[
-            number_field(Label::SetupWalkSpeed, measured(positive(0.1, 2), Unit::MeterPerSecond), 6.0),
-            number_field(Label::SetupAcceleration, measured(positive(0.1, 2), Unit::MeterPerSecondSquared), 20.48),
+            number_field(
+                Label::SetupWalkSpeed,
+                measured(positive_spec(0.1, 2), Unit::MeterPerSecond),
+                6.0,
+            ),
+            number_field(
+                Label::SetupAcceleration,
+                measured(positive_spec(0.1, 2), Unit::MeterPerSecondSquared),
+                20.48,
+            ),
             number_field(Label::SetupFootFriction, positive(0.1, 2), 8.0),
-            number_field(Label::SetupGroundBraking, measured(positive(0.1, 2), Unit::MeterPerSecondSquared), 20.48),
+            number_field(
+                Label::SetupGroundBraking,
+                measured(positive_spec(0.1, 2), Unit::MeterPerSecondSquared),
+                20.48,
+            ),
             number_field(Label::SetupBrakeMultiplier, positive(0.1, 2), 2.0),
-            number_field(Label::SetupStickLeastSpeed, measured(positive(0.1, 2), Unit::MeterPerSecond), 0.0),
-            number_field(Label::SetupStepHeight, measured(positive(0.01, 2), Unit::Meter), 0.45),
-            number_field(Label::SetupMaxSlope, measured(positive(1.0, 3), Unit::Degree), 44.765),
-            number_field(Label::SetupTurnSpeed, measured(positive(30.0, 0), Unit::DegreePerSecond), 0.0),
+            number_field(
+                Label::SetupStickLeastSpeed,
+                measured(positive_spec(0.1, 2), Unit::MeterPerSecond),
+                0.0,
+            ),
+            number_field(
+                Label::SetupStepHeight,
+                measured(positive_spec(0.01, 2), Unit::Meter),
+                0.45,
+            ),
+            number_field(
+                Label::SetupMaxSlope,
+                measured(positive_spec(1.0, 3), Unit::Degree),
+                44.765,
+            ),
+            number_field(
+                Label::SetupTurnSpeed,
+                measured(positive_spec(30.0, 0), Unit::DegreePerSecond),
+                0.0,
+            ),
         ],
     ),
     (
@@ -1244,33 +1283,65 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
         Label::SetupJumpingHelp,
         true,
         &[
-            number_field(Label::SetupJumpSpeed, measured(positive(0.1, 2), Unit::MeterPerSecond), 4.2),
+            number_field(
+                Label::SetupJumpSpeed,
+                measured(positive_spec(0.1, 2), Unit::MeterPerSecond),
+                4.2,
+            ),
             number_field(Label::SetupJumps, from_least(1.0, 0, 1.0), 1.0),
-            number_field(Label::SetupJumpHoldTime, measured(positive(0.01, 2), Unit::Second), 0.0),
+            number_field(
+                Label::SetupJumpHoldTime,
+                measured(positive_spec(0.01, 2), Unit::Second),
+                0.0,
+            ),
             switch_field(Label::SetupHeldJumpGravity, true),
             switch_field(Label::SetupKeepJumpSpeed, true),
             number_field(Label::SetupSteerInAir, SHARE, 0.05),
             number_field(Label::SetupAirBoost, positive(0.1, 2), 2.0),
-            number_field(Label::SetupAirBoostBelow, measured(positive(0.01, 2), Unit::MeterPerSecond), 0.25),
+            number_field(
+                Label::SetupAirBoostBelow,
+                measured(positive_spec(0.01, 2), Unit::MeterPerSecond),
+                0.25,
+            ),
             number_field(Label::SetupGravityShare, positive(0.1, 2), 1.0),
-            number_field(Label::SetupAirBraking, measured(positive(0.1, 2), Unit::MeterPerSecondSquared), 0.0),
+            number_field(
+                Label::SetupAirBraking,
+                measured(positive_spec(0.1, 2), Unit::MeterPerSecondSquared),
+                0.0,
+            ),
             number_field(Label::SetupAirSideFriction, positive(0.1, 2), 0.0),
-            number_field(Label::SetupFallSpeedMost, measured(positive(1.0, 0), Unit::MeterPerSecond), 40.0),
+            number_field(
+                Label::SetupFallSpeedMost,
+                measured(positive_spec(1.0, 0), Unit::MeterPerSecond),
+                40.0,
+            ),
         ],
     ),
     (
         Label::SetupBody,
         Label::SetupBodyHelp,
         false,
-        &[number_field(Label::SetupEyeHeight, measured(positive(0.01, 2), Unit::Meter), 1.52)],
+        &[number_field(
+            Label::SetupEyeHeight,
+            measured(positive_spec(0.01, 2), Unit::Meter),
+            1.52,
+        )],
     ),
     (
         Label::SetupWeight,
         Label::SetupWeightHelp,
         false,
         &[
-            number_field(Label::SetupMass, measured(positive(1.0, 0), Unit::Kilogram), 100.0),
-            number_field(Label::SetupPushStrength, measured(positive(1.0, 0), Unit::Newton), 250.0),
+            number_field(
+                Label::SetupMass,
+                measured(positive_spec(1.0, 0), Unit::Kilogram),
+                100.0,
+            ),
+            number_field(
+                Label::SetupPushStrength,
+                measured(positive_spec(1.0, 0), Unit::Newton),
+                250.0,
+            ),
         ],
     ),
     (
@@ -1284,10 +1355,26 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
                 false,
                 t3dd_controls::widgets::FormValue::Text(""),
             ),
-            number_field(Label::SetupLookDown, measured(free(1.0, 0), Unit::Degree), -89.0),
-            number_field(Label::SetupLookUp, measured(free(1.0, 0), Unit::Degree), 89.0),
-            number_field(Label::SetupHeadBob, measured(positive(0.001, 3), Unit::Meter), 0.035),
-            number_field(Label::SetupLandingDip, measured(positive(0.01, 2), Unit::Second), 0.06),
+            number_field(
+                Label::SetupLookDown,
+                measured(free_spec(1.0, 0), Unit::Degree),
+                -89.0,
+            ),
+            number_field(
+                Label::SetupLookUp,
+                measured(free_spec(1.0, 0), Unit::Degree),
+                89.0,
+            ),
+            number_field(
+                Label::SetupHeadBob,
+                measured(positive_spec(0.001, 3), Unit::Meter),
+                0.035,
+            ),
+            number_field(
+                Label::SetupLandingDip,
+                measured(positive_spec(0.01, 2), Unit::Second),
+                0.06,
+            ),
         ],
     ),
     (
@@ -1296,8 +1383,16 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
         false,
         &[
             switch_field(Label::SetupCanCrouch, false),
-            number_field(Label::SetupCrouchHeight, measured(positive(0.01, 2), Unit::Meter), 0.8),
-            number_field(Label::SetupCrouchSpeed, measured(positive(0.1, 2), Unit::MeterPerSecond), 3.0),
+            number_field(
+                Label::SetupCrouchHeight,
+                measured(positive_spec(0.01, 2), Unit::Meter),
+                0.8,
+            ),
+            number_field(
+                Label::SetupCrouchSpeed,
+                measured(positive_spec(0.1, 2), Unit::MeterPerSecond),
+                3.0,
+            ),
             switch_field(Label::SetupCrouchFromFeet, false),
         ],
     ),
@@ -1307,13 +1402,29 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
         false,
         &[
             switch_field(Label::SetupCanSwim, true),
-            number_field(Label::SetupSwimSpeed, measured(positive(0.1, 2), Unit::MeterPerSecond), 3.0),
-            number_field(Label::SetupSwimBraking, measured(positive(0.1, 2), Unit::MeterPerSecondSquared), 0.0),
+            number_field(
+                Label::SetupSwimSpeed,
+                measured(positive_spec(0.1, 2), Unit::MeterPerSecond),
+                3.0,
+            ),
+            number_field(
+                Label::SetupSwimBraking,
+                measured(positive_spec(0.1, 2), Unit::MeterPerSecondSquared),
+                0.0,
+            ),
             number_field(Label::SetupBuoyancy, positive(0.1, 2), 1.0),
             number_field(Label::SetupFluidFriction, positive(0.1, 2), 0.3),
             switch_field(Label::SetupFlying, false),
-            number_field(Label::SetupFlySpeed, measured(positive(0.1, 2), Unit::MeterPerSecond), 6.0),
-            number_field(Label::SetupFlyBraking, measured(positive(0.1, 2), Unit::MeterPerSecondSquared), 0.0),
+            number_field(
+                Label::SetupFlySpeed,
+                measured(positive_spec(0.1, 2), Unit::MeterPerSecond),
+                6.0,
+            ),
+            number_field(
+                Label::SetupFlyBraking,
+                measured(positive_spec(0.1, 2), Unit::MeterPerSecondSquared),
+                0.0,
+            ),
         ],
     ),
     (
@@ -1321,8 +1432,16 @@ pub(crate) static CHARACTER_GROUPS: [(Label, Label, bool, &[SampleField]); 8] = 
         Label::SetupSimulationHelp,
         false,
         &[
-            number_field(Label::SetupBrakingStep, measured(positive(0.001, 4), Unit::Second), 1.0 / 33.0),
-            number_field(Label::SetupLongestStep, measured(positive(0.01, 2), Unit::Second), 0.05),
+            number_field(
+                Label::SetupBrakingStep,
+                measured(positive_spec(0.001, 4), Unit::Second),
+                1.0 / 33.0,
+            ),
+            number_field(
+                Label::SetupLongestStep,
+                measured(positive_spec(0.01, 2), Unit::Second),
+                0.05,
+            ),
             number_field(Label::SetupSubsteps, from_least(1.0, 0, 1.0), 8.0),
             number_field(Label::SetupApexTries, positive(1.0, 0), 2.0),
         ],
@@ -1564,6 +1683,28 @@ impl Samples {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A field of the character measured in a unit holds the symbol of that unit, the same in every
+    /// language, resolved once where the field is declared: no form reads it again at each image
+    /// (editeur.md amendment 18). Fault caught: a unit written as the schemas write it (« m/s2 »)
+    /// and read back into words at each image and each move of the pointer.
+    #[test]
+    fn a_field_of_the_character_holds_the_symbol_of_its_unit() {
+        let unit_of = |name: Label| {
+            CHARACTER_GROUPS
+                .iter()
+                .flat_map(|(_, _, _, fields)| fields.iter())
+                .find(|(field, ..)| *field == name)
+                .map(|(_, kind, ..)| match kind {
+                    t3dd_controls::widgets::FormKind::Number(spec) => spec.unit,
+                    _ => "",
+                })
+        };
+        assert_eq!(unit_of(Label::SetupAcceleration), Some("m/s²"));
+        assert_eq!(unit_of(Label::SetupMaxSlope), Some("°"));
+        assert_eq!(unit_of(Label::SetupEyeHeight), Some("m"));
+        assert_eq!(unit_of(Label::SetupFootFriction), Some(""));
+    }
 
     /// The window of the licences names the set the outlines of the icons come from, its version
     /// and its licence (lot E1b, editeur.md amendment 2, point 3.4).

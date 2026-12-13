@@ -31,7 +31,7 @@ use t3dd_settings::{SettingKey, SettingValue};
 use crate::command::{self, Action, Combination, Held, KeyContext, SLOTS};
 use crate::engine_settings::{EngineSettings, Given, LineKind, LineNote};
 use crate::labels::{Label, Language, unit_words};
-use crate::sample_data::{self, Choice, Kind, PageId, RENDER_GROUPS, Samples, Value};
+use crate::sample_data::{self, Choice, Initial, Kind, PageId, RENDER_GROUPS, Samples, Value};
 use crate::session::Session;
 use crate::settings::WindowTarget;
 use crate::settings_origin::{
@@ -890,28 +890,45 @@ fn value_words(value: &Value, whole: bool) -> Option<String> {
         Value::Number(number) if whole => format!("{number:.0}"),
         Value::Number(number) => number.to_string(),
         Value::Text(text) => text.clone(),
-        Value::Color([blue, green, red, _]) => format!("#{red:02x}{green:02x}{blue:02x}"),
+        Value::Color(color) => {
+            let mut words = String::new();
+            write_colour(&mut words, *color);
+            words
+        }
         Value::None => return None,
     })
 }
 
-/// The default of the line of example `row` as a person reads it in `language`, from its declaration
-/// alone ([`sample_data::SampleRow::default`]): a number in its shortest form with the decimal sign
-/// of the window (its unit stands in its field), a choice by its words, a switch, a text and a colour
-/// as the window writes them; none for a button that acts.
-fn default_words(row: &sample_data::SampleRow, language: Language) -> Option<String> {
-    let default = row.default.value();
-    Some(match (&default, row.kind) {
-        (Value::Choice(rank), Kind::Choice(choices)) => choices
-            .get(usize::from(*rank))?
-            .text(language)
-            .to_owned(),
-        (Value::Number(number), _) => {
-            settings_origin::readable(&number.to_string(), crate::labels::decimal_sign())
-                .into_owned()
+/// Writes after `out` the colour `color` as a command carries it and a person reads it, `#rrggbb`.
+fn write_colour(out: &mut String, [blue, green, red, _]: Pixel) {
+    use std::fmt::Write as _;
+    let _ = write!(out, "#{red:02x}{green:02x}{blue:02x}");
+}
+
+/// Writes after `out` the default of the line of example `row` as a person reads it in
+/// `language`, from its declaration alone ([`sample_data::SampleRow::default`]), with no storage
+/// of its own: a number as the window writes it ([`settings_origin::write_readable_number`]; its
+/// unit stands in its field), a choice by its words, a switch by the words of its state, an empty
+/// text by the word that says it, a text and a colour as they are. Whether it has one: not a
+/// button that acts.
+fn write_default_words(out: &mut String, row: &sample_data::SampleRow, language: Language) -> bool {
+    match (row.default, row.kind) {
+        (Initial::Choice(rank), Kind::Choice(choices)) => {
+            let Some(choice) = choices.get(usize::from(rank)) else {
+                return false;
+            };
+            out.push_str(choice.text(language));
         }
-        _ => value_words(&default, false)?,
-    })
+        (Initial::Number(number), _) => {
+            settings_origin::write_readable_number(out, number, crate::labels::decimal_sign());
+        }
+        (Initial::Bool(on), _) => out.push_str(settings_origin::switch_words(on, language)),
+        (Initial::Text(""), _) => out.push_str(Label::TemplateEmpty.text(language)),
+        (Initial::Text(text), _) => out.push_str(text),
+        (Initial::Color(color), _) => write_colour(out, color),
+        (Initial::Choice(_) | Initial::None, _) => return false,
+    }
+    true
 }
 
 /// Writes after `out` the words of a value of the engine the window shows without setting it: in
@@ -2203,7 +2220,11 @@ impl Config {
                     Label::TipComesBack.text(language),
                     &[
                         &source_words(position, language),
-                        &settings_origin::readable(value, crate::labels::decimal_sign()),
+                        &settings_origin::said_value(
+                            value,
+                            crate::labels::decimal_sign(),
+                            language,
+                        ),
                     ],
                 ),
                 // Asked only when the provenance is not read: one read that says nothing comes
@@ -2220,27 +2241,31 @@ impl Config {
     /// The words of the bubble of the button of the line of example `index`, of rank `rank` in
     /// [`sample_data::ROWS`], that puts its default back: what comes back, the default its line
     /// declares, in the words a person reads. Composed when the pointer comes onto the button, not
-    /// at each move over it. Whether the button has a bubble: not a button that acts.
+    /// at each move over it, in the room the bubble already has. Whether the button has a bubble:
+    /// not a button that acts.
     fn sample_back_tip(&mut self, rank: usize, index: usize) -> bool {
         if self.tip.map(|(id, _)| id) == Some(TIP_BACK + index as u64) {
             return true;
         }
-        let language = self.language;
-        let Some(value) = sample_data::ROWS
-            .get(rank)
-            .and_then(|row| default_words(row, language))
-        else {
+        let Some(row) = sample_data::ROWS.get(rank) else {
             return false;
         };
+        let language = self.language;
         let (name, explains) = &mut self.tip_words;
+        // The default is written first in the room of the title, read from there into the
+        // explanation, then the title takes its room back: no storage of its own.
         name.clear();
-        name.push_str(Label::TipBackToDefault.text(language));
+        if !write_default_words(name, row, language) {
+            return false;
+        }
         explains.clear();
         crate::labels::fill(
             explains,
             Label::TipComesBack.text(language),
-            &[Label::SourceDefault.text(language), value.as_str()],
+            &[Label::SourceDefault.text(language), name.as_str()],
         );
+        name.clear();
+        name.push_str(Label::TipBackToDefault.text(language));
         true
     }
 
@@ -2260,6 +2285,18 @@ impl Config {
         } else {
             TIP_LEVEL
         };
+        // The button of a line of example says its default while its value is not that default:
+        // put back (by the button, a command, Cancel), it has nothing to say any more, as the
+        // button of a line of the engine.
+        if from == TIP_BACK
+            && let Some(row) = self.rows.get(index(TIP_BACK))
+            && matches!(row.source, Source::Sample(_))
+        {
+            if row.reset_differs() != Some(true) {
+                self.tip = None;
+            }
+            return;
+        }
         // Composed again only when what it says moved: its provenance, the level it takes back.
         let said = self.rows.get(index(from)).and_then(|row| match row.source {
             Source::Engine(key) => Some((id, session.settings.origin_count(key), row.kept.back)),
@@ -5531,7 +5568,7 @@ mod tests {
     /// by default » where the line's default is 0,005), false as soon as its declaration moves.
     #[test]
     fn a_line_of_example_takes_its_unit_and_its_default_from_its_declaration() {
-        let (_host, mut session, _on) = opened();
+        let (mut host, mut session, mut on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
         let setup = (&text, &look);
@@ -5567,12 +5604,43 @@ mod tests {
         assert_eq!(tip.name, "Remettre la valeur par défaut");
         let sign = crate::labels::decimal_sign();
         assert_eq!(tip.explains, format!("Revient : Défaut (0{sign}005)"));
-        // Put back to its default, its button has nothing to say.
-        assert_eq!(session.samples.set(rank, "0.005"), Ok(()));
-        let mut config = window(&session, setup, PageId::Physics);
-        let (index, _) = shown_line(&mut config, PageId::Physics, &|row| row.name == name, setup);
+        // Put back by its button, the pointer still on it: its bubble goes at once, as the one of
+        // a line of the engine, not at the next move of the pointer.
+        let intent = click(&mut config, reset, setup, &session);
+        let ConfigIntent::Calls(calls, false) = intent else {
+            panic!("the reset calls: {intent:?}")
+        };
+        play((&mut host, &mut session, &mut on), calls);
+        assert!(config.follow(&session), "the value put back is read");
         assert_eq!(config.rows[index].reset_differs(), Some(false));
+        assert!(config.tip().is_none(), "its button says nothing more");
         assert!(!config.back_tip(index, &session, false));
+        // A switch and an empty text say their default in words, never as a command writes them
+        // (« false », « »).
+        for (line, page, value, said) in [
+            ("debug.stats", PageId::Debug, "true", "Éteint"),
+            ("project.summary", PageId::Project, "a summary", "Vide"),
+        ] {
+            let Some(rank) = Samples::rank(line) else {
+                panic!("{line} is a line of example");
+            };
+            assert_eq!(session.samples.set(rank, value), Ok(()));
+            let mut config = window(&session, setup, page);
+            let (index, _) = shown_line(&mut config, page, &|row| row.name == line, setup);
+            let Some(rect) = config
+                .visible
+                .iter()
+                .find_map(|(item, rect)| (*item == Item::Row(index)).then_some(*rect))
+            else {
+                panic!("{line} is seen");
+            };
+            let reset = Rect::middle(config.line_at(index, rect).reset);
+            let _ = config.event(Event::Move(reset, Mods::default()), setup, &session);
+            let Some((_, tip)) = config.tip() else {
+                panic!("{line}: its button says what comes back");
+            };
+            assert_eq!(tip.explains, format!("Revient : Défaut ({said})"), "{line}");
+        }
     }
 
     /// The theme, the density, the accent and the reduced motion are set by the window: each line
