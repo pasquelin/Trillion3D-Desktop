@@ -267,6 +267,7 @@ fn each_target_has_the_rule_of_its_family() {
 }
 
 /// The variable `name` of this process as a folder, absent when unset or empty.
+#[cfg(any(windows, all(unix, not(target_os = "android"))))]
 fn variable_folder(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .filter(|value| !value.is_empty())
@@ -275,7 +276,7 @@ fn variable_folder(name: &str) -> Option<PathBuf> {
 
 /// The folder of the person on this machine, as the standard library reads it: `HOME`, else the
 /// record of the account.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 fn home_of_this_machine() -> Option<PathBuf> {
     std::env::home_dir().filter(|home| !home.as_os_str().is_empty())
 }
@@ -290,13 +291,12 @@ fn home_of_this_machine() -> Option<PathBuf> {
 ))]
 fn expected_on_this_machine() -> UserFolders {
     let home = home_of_this_machine();
+    let support = home
+        .as_ref()
+        .map(|home| home.join("Library/Application Support"));
     UserFolders {
-        config: home
-            .as_ref()
-            .map(|home| home.join("Library/Application Support")),
-        data: home
-            .as_ref()
-            .map(|home| home.join("Library/Application Support")),
+        config: support.clone(),
+        data: support,
         cache: home.map(|home| home.join("Library/Caches")),
         runtime: variable_folder("TMPDIR"),
     }
@@ -305,11 +305,12 @@ fn expected_on_this_machine() -> UserFolders {
 /// See the Apple one.
 #[cfg(windows)]
 fn expected_on_this_machine() -> UserFolders {
+    let local = variable_folder("LOCALAPPDATA");
     UserFolders {
         config: variable_folder("APPDATA"),
-        data: variable_folder("LOCALAPPDATA"),
-        cache: variable_folder("LOCALAPPDATA"),
-        runtime: variable_folder("LOCALAPPDATA"),
+        data: local.clone(),
+        cache: local.clone(),
+        runtime: local,
     }
 }
 
@@ -345,20 +346,6 @@ fn expected_on_this_machine() -> UserFolders {
     UserFolders::default()
 }
 
-/// Fixed (test): the variable that makes the test binary the copy of the test run without
-/// `HOME`.
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "ios",
-        target_os = "tvos",
-        target_os = "visionos",
-        target_os = "watchos",
-        target_os = "android"
-    ))
-))]
-const WITHOUT_HOME_CHILD: &str = "T3DD_USER_FOLDERS_WITHOUT_HOME_CHILD";
-
 #[test]
 fn this_machine_follows_the_rule_of_its_target() {
     assert_eq!(read_user_folders(), expected_on_this_machine());
@@ -374,7 +361,13 @@ fn this_machine_follows_the_rule_of_its_target() {
             target_os = "android"
         ))
     ))]
-    if std::env::var_os(WITHOUT_HOME_CHILD).is_none() {
+    {
+        /// Fixed (test): the variable that makes the test binary the copy of the test run
+        /// without `HOME`.
+        const WITHOUT_HOME_CHILD: &str = "T3DD_USER_FOLDERS_WITHOUT_HOME_CHILD";
+        if std::env::var_os(WITHOUT_HOME_CHILD).is_some() {
+            return;
+        }
         let Ok(program) = std::env::current_exe() else {
             panic!("the test binary is known");
         };
