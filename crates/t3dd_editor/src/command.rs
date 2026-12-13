@@ -2,8 +2,8 @@
 //! (`t3dd_command`, module `editor`): every action of the window is one of them, whether a key,
 //! a button, a row of a menu or a gesture of the mouse plays it. The window is a client of the
 //! registry: it names a call by an [`Action`], which gives the name of its command and its
-//! arguments ([`Action::request`]); the registry applies it at the boundary of the next image on
-//! the session (`session.rs`). The same commands answer a terminal, MCP and UTCP once the
+//! arguments, lent ([`Action::with_args`]); the registry applies it at the boundary of the next
+//! image on the session (`session.rs`). The same commands answer a terminal, MCP and UTCP once the
 //! editor opens those surfaces.
 //!
 //! Here too: the keys that play an action and the session's shortcuts that change them
@@ -3561,23 +3561,6 @@ impl Action {
         }
     }
 
-    /// The name of its command and its arguments in a box of their own, as a test sends them
-    /// ([`crate::session::Host::call`]): [`Self::with_args`], copied into a box. Kept for the
-    /// tests that send an action by its name and its box.
-    #[cfg(test)]
-    pub(crate) fn request(self, paused: bool) -> (&'static str, Box<dyn Reflect>) {
-        self.with_args(paused, |name, lent| {
-            let Some(made) = lent.type_desc().default_value else {
-                panic!("the arguments of {name} have a default");
-            };
-            let mut boxed = made();
-            if let Err(error) = t3dd_reflect::copy_value(&mut *boxed, lent) {
-                panic!("the arguments of {name} copied: {error:?}");
-            }
-            (name, boxed)
-        })
-    }
-
     /// The words of its row in a menu, and of its button.
     pub(crate) fn label(self) -> Label {
         match self {
@@ -5347,8 +5330,11 @@ mod tests {
             t3dd_controls::widgets::Key::Letter('u'),
             t3dd_controls::widgets::Mods::NONE.with_command(true),
         );
-        let (name, args) = Action::Shortcut(undo, 0, Held::Given(Some(combination))).request(false);
-        assert!(host.call(name, args).is_none(), "{name} taken");
+        let (name, refused) = host.play(
+            Action::Shortcut(undo, 0, Held::Given(Some(combination))),
+            false,
+        );
+        assert!(refused.is_none(), "{name} taken");
         host.boundary(&mut session);
         let status = host.answer().map(|envelope| envelope.status);
         assert_eq!(status, Some(Status::Done));
@@ -5360,8 +5346,11 @@ mod tests {
         );
         assert_eq!(session.shortcuts.words(Action::Undo), Some("⌘U"));
         // The same again changes nothing, and says so.
-        let (name, args) = Action::Shortcut(undo, 0, Held::Given(Some(combination))).request(false);
-        assert!(host.call(name, args).is_none(), "{name} taken");
+        let (name, refused) = host.play(
+            Action::Shortcut(undo, 0, Held::Given(Some(combination))),
+            false,
+        );
+        assert!(refused.is_none(), "{name} taken");
         host.boundary(&mut session);
         let status = host.answer().map(|envelope| envelope.status);
         assert_eq!(status, Some(Status::Unchanged));
@@ -5780,8 +5769,8 @@ mod tests {
                 let (mut host, mut session) = crate::test_kit::opened(boxes);
                 session.editor.making = making.then_some(boxes);
                 let asks = action.asks_world(&session);
-                let (name, args) = action.request(false);
-                if host.call(name, args).is_none() {
+                let (_, at_once) = host.play(action, false);
+                if at_once.is_none() {
                     host.boundary(&mut session);
                 }
                 let asked = session.editor.asked_world.is_some();
@@ -5808,8 +5797,8 @@ mod tests {
             panic!("an entity in the world");
         };
         let mut play = |session: &mut crate::session::Session, action: Action| {
-            let (name, args) = action.request(false);
-            assert!(host.call(name, args).is_none(), "{name} taken");
+            let (name, refused) = host.play(action, false);
+            assert!(refused.is_none(), "{name} taken");
             host.boundary(session);
             host.answer().map(|envelope| envelope.status)
         };
@@ -5872,8 +5861,8 @@ mod tests {
     #[test]
     fn what_is_called_before_a_world_in_the_same_image_is_applied_before_it() {
         let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
-        let (name, args) = Action::CreateBox.request(false);
-        assert!(host.call(name, args).is_none());
+        let (_, refused) = host.play(Action::CreateBox, false);
+        assert!(refused.is_none());
         host.boundary(&mut session);
         while host.answer().is_some() {}
         let Some(entity) = session.editor.kept().chosen else {
@@ -5887,17 +5876,14 @@ mod tests {
             entity: entity_args(entity),
             name: "Lamp".to_owned(),
         };
-        assert!(
-            host.call("editor.entity_name.set", Box::new(named))
-                .is_none()
-        );
+        assert!(host.lend("editor.entity_name.set", &named).is_none());
         for action in [
             Action::Colour(entity, [255, 0, 0]),
             Action::Move(entity, from, to),
             Action::MoreBoxes,
         ] {
-            let (name, args) = action.request(false);
-            assert!(host.call(name, args).is_none(), "{name} taken");
+            let (name, refused) = host.play(action, false);
+            assert!(refused.is_none(), "{name} taken");
         }
         assert_eq!(host.boundary(&mut session), 4, "one image applies them all");
         let codes: Vec<_> = std::iter::from_fn(|| host.answer())
@@ -6037,8 +6023,8 @@ mod tests {
         let rows = usize::try_from(session.swarm.entities()).unwrap_or(usize::MAX);
         assert!(rows > 1, "{rows} rows");
         session.editor.kept_mut(super::Writ::for_tests()).tree_first = 1;
-        let (name, args) = Action::Scroll(-1e30).request(false);
-        assert!(host.call(name, args).is_none());
+        let (_, refused) = host.play(Action::Scroll(-1e30), false);
+        assert!(refused.is_none());
         host.boundary(&mut session);
         assert_eq!(session.editor.kept().tree_first, rows - 1);
     }
@@ -6056,7 +6042,7 @@ mod tests {
                 panel: t3dd_base::noise::saturated_u32(place),
                 words: "a".to_owned(),
             };
-            assert!(host.call("editor.filter.set", Box::new(args)).is_none());
+            assert!(host.lend("editor.filter.set", &args).is_none());
             host.boundary(&mut session);
             let top = place == usize::from(tree);
             assert_eq!(session.editor.kept().tree_first == 0, top, "search {place}");
@@ -6638,7 +6624,7 @@ mod tests {
         }
         for action in actions {
             for paused in [false, true] {
-                let (name, _) = action.request(paused);
+                let name = action.with_args(paused, |name, _| name);
                 assert!(
                     host.resolves(name),
                     "{action:?} names {name}, which the registry holds"
@@ -6661,7 +6647,7 @@ mod tests {
                 panic!("{action:?} is named");
             };
             assert!(
-                name.starts_with(action.request(false).0),
+                name.starts_with(action.with_args(false, |name, _| name)),
                 "{name}: its command's"
             );
             assert_eq!(binding_rank(name), Some(rank), "{name} names it back");
@@ -7449,8 +7435,8 @@ mod tests {
         let french = Language::French;
         let undone = Label::CannotBeUndone.text(french);
         for (action, for_good) in [(Action::CreateBox, false), (Action::ClearHistory, true)] {
-            let (name, args) = action.request(false);
-            assert!(host.call(name, args).is_none(), "{name} taken");
+            let (name, refused) = host.play(action, false);
+            assert!(refused.is_none(), "{name} taken");
             host.boundary(&mut session);
             let Some(done) = host.answer() else {
                 panic!("{name} answers");
@@ -7474,8 +7460,8 @@ mod tests {
     #[test]
     fn a_step_of_a_gesture_writes_no_line_and_a_put_back_one() {
         let (mut host, mut session) = opened();
-        let (name, args) = Action::CreateBox.request(false);
-        assert!(host.call(name, args).is_none());
+        let (_, refused) = host.play(Action::CreateBox, false);
+        assert!(refused.is_none());
         host.boundary(&mut session);
         let _ = host.answer();
         let Some(entity) = session.editor.kept().chosen else {
@@ -7483,8 +7469,8 @@ mod tests {
         };
         let mut answer = |action: Action, making: Option<u64>| {
             session.editor.making = making;
-            let (name, args) = action.request(false);
-            assert!(host.call(name, args).is_none(), "{name} taken");
+            let (name, refused) = host.play(action, false);
+            assert!(refused.is_none(), "{name} taken");
             host.boundary(&mut session);
             match host.answer() {
                 Some(envelope) => (name, envelope),
@@ -7579,8 +7565,8 @@ mod tests {
     #[test]
     fn undo_and_redo_are_refused_while_the_scene_is_not_in_front_and_their_rows_greyed() {
         let (mut host, mut session) = opened();
-        let (name, args) = Action::CreateBox.request(false);
-        assert!(host.call(name, args).is_none());
+        let (_, refused) = host.play(Action::CreateBox, false);
+        assert!(refused.is_none());
         host.boundary(&mut session);
         let _ = host.answer();
         assert_eq!(session.editor.history.depths(), (1, 0));
@@ -7642,8 +7628,8 @@ mod tests {
     #[test]
     fn what_edits_the_world_is_greyed_while_one_is_being_made() {
         let (mut host, mut session) = opened();
-        let (name, args) = Action::CreateBox.request(false);
-        assert!(host.call(name, args).is_none());
+        let (_, refused) = host.play(Action::CreateBox, false);
+        assert!(refused.is_none());
         host.boundary(&mut session);
         let _ = host.answer();
         let Some(entity) = session.editor.kept().chosen else {
@@ -7665,8 +7651,8 @@ mod tests {
         ];
         for action in BOUND.into_iter().chain(edits) {
             let live = action.has_work(&session.editor);
-            let (name, args) = action.request(false);
-            let code = match host.call(name, args) {
+            let (_, refused) = host.play(action, false);
+            let code = match refused {
                 Some(envelope) => envelope.error_code(),
                 None => {
                     host.boundary(&mut session);
@@ -7690,8 +7676,8 @@ mod tests {
     #[test]
     fn hiding_an_entity_hidden_already_chooses_it_no_more() {
         let (mut host, mut session) = opened();
-        let (name, args) = Action::CreateBox.request(false);
-        assert!(host.call(name, args).is_none());
+        let (_, refused) = host.play(Action::CreateBox, false);
+        assert!(refused.is_none());
         host.boundary(&mut session);
         let _ = host.answer();
         let Some(entity) = session.editor.kept().chosen else {
@@ -7699,8 +7685,8 @@ mod tests {
         };
         assert!(session.swarm.show(entity, false), "hidden from outside");
         let steps = session.editor.history.depths();
-        let (name, args) = Action::HideChosen.request(false);
-        assert!(host.call(name, args).is_none());
+        let (_, refused) = host.play(Action::HideChosen, false);
+        assert!(refused.is_none());
         host.boundary(&mut session);
         let _ = host.answer();
         assert_eq!(session.editor.kept().chosen, None, "chosen no more");
@@ -7713,8 +7699,8 @@ mod tests {
     fn hiding_what_is_chosen_chooses_nothing_and_undoing_gives_both_back() {
         let (mut host, mut session) = opened();
         let mut play = |action: Action, session: &mut crate::session::Session| {
-            let (name, args) = action.request(false);
-            assert!(host.call(name, args).is_none(), "{name}");
+            let (name, refused) = host.play(action, false);
+            assert!(refused.is_none(), "{name}");
             host.boundary(session);
             let _ = host.answer();
         };
@@ -7751,8 +7737,8 @@ mod tests {
         use crate::hand::{Hand, Pressed};
         let (mut host, mut session) = opened();
         let mut play = |action: Action, session: &mut crate::session::Session| {
-            let (name, args) = action.request(false);
-            assert!(host.call(name, args).is_none(), "{name}");
+            let (name, refused) = host.play(action, false);
+            assert!(refused.is_none(), "{name}");
             host.boundary(session);
             let _ = host.answer();
         };
@@ -7848,8 +7834,8 @@ mod tests {
     fn a_step_of_the_history_chosen_brings_the_scene_back_or_forward_to_just_after_it() {
         let (mut host, mut session) = opened();
         let mut play = |action: Action| {
-            let (name, args) = action.request(false);
-            if let Some(refused) = host.call(name, args) {
+            let (name, refused) = host.play(action, false);
+            if let Some(refused) = refused {
                 panic!("{name}, refused at once: {:?}", refused.status);
             }
             assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
@@ -7882,8 +7868,8 @@ mod tests {
     fn the_history_is_cleared_by_its_command_which_refuses_when_there_is_nothing_to_clear() {
         let (mut host, mut session) = opened();
         let mut play = |action: Action| {
-            let (name, args) = action.request(false);
-            if let Some(refused) = host.call(name, args) {
+            let (name, refused) = host.play(action, false);
+            if let Some(refused) = refused {
                 panic!("{name}, refused at once: {:?}", refused.status);
             }
             assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
@@ -7908,8 +7894,8 @@ mod tests {
         let (sun, sky_light) = (1 << 3, 1 << 4);
         assert_eq!(session.editor.kept().parts & (sun | sky_light), sky_light);
         let mut play = |action: Action| {
-            let (name, args) = action.request(false);
-            if let Some(refused) = host.call(name, args) {
+            let (name, refused) = host.play(action, false);
+            if let Some(refused) = refused {
                 return refused.status;
             }
             assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
@@ -7928,8 +7914,8 @@ mod tests {
     #[test]
     fn the_filters_of_the_log_its_clearing_and_every_search_are_commands_of_the_registry() {
         let (mut host, mut session) = opened();
-        let mut play = |name: &str, args: Box<dyn Reflect>| {
-            if let Some(refused) = host.call(name, args) {
+        let mut play = |name: &str, args: &dyn Reflect| {
+            if let Some(refused) = host.lend(name, args) {
                 panic!("{name}, refused at once: {:?}", refused.status);
             }
             assert_eq!(host.boundary(&mut session), 1, "{name} is applied");
@@ -7937,16 +7923,17 @@ mod tests {
             assert_eq!(status, Some(Status::Done), "{name} is done");
             session.editor.log_cleared
         };
-        let (name, args) = Action::LogFilter(0b100, 0b10).request(false);
-        play(name, args);
-        let (name, args) = Action::ClearLog.request(false);
-        assert!(play(name, args), "the window is asked to clear the log");
+        Action::LogFilter(0b100, 0b10).with_args(false, &mut play);
+        assert!(
+            Action::ClearLog.with_args(false, &mut play),
+            "the window is asked to clear the log"
+        );
         for place in 0..crate::session::SEARCH_COUNT {
             let args = FilterArgs {
                 panel: t3dd_base::noise::saturated_u32(place),
                 words: "light".to_owned(),
             };
-            play("editor.filter.set", Box::new(args));
+            play("editor.filter.set", &args);
         }
         assert_eq!(
             (
@@ -7970,8 +7957,7 @@ mod tests {
         // `07-panneaux.md`: the button of a panel open whose part has the focus is in the accent.
         let (mut host, mut session) = opened();
         let mut play = |action: Action, session: &mut crate::session::Session| {
-            let (name, args) = action.request(false);
-            host.call(name, args);
+            let _ = host.play(action, false);
             host.boundary(session);
         };
         assert_eq!(
@@ -7995,8 +7981,8 @@ mod tests {
     fn a_panel_moved_lands_in_its_zone_open_if_it_was_and_the_layout_of_the_opening_comes_back() {
         let (mut host, mut session) = opened();
         let mut play = |action: Action, session: &mut crate::session::Session| {
-            let (name, args) = action.request(false);
-            assert!(host.call(name, args).is_none(), "{name} taken");
+            let (name, refused) = host.play(action, false);
+            assert!(refused.is_none(), "{name} taken");
             assert_eq!(host.boundary(session), 1, "{name} applied");
         };
         let editor = |session: &crate::session::Session| {
@@ -8135,8 +8121,8 @@ mod tests {
         let (mut host, mut session) = opened();
         // As the window plays it: a switch flips what the editor shows.
         let mut play = |action: Action, session: &mut crate::session::Session| {
-            let (name, args) = action.now(&session.editor).request(false);
-            assert!(host.call(name, args).is_none(), "{name} taken");
+            let (name, refused) = host.play(action.now(&session.editor), false);
+            assert!(refused.is_none(), "{name} taken");
             assert_eq!(host.boundary(session), 1, "{name} applied");
         };
         let frame = t3dd_math::Rect {
@@ -8199,8 +8185,7 @@ mod tests {
             panic!("an entity away from the target");
         };
         for (target, refused) in [(entity, false), (EntityHandle::DANGLING, true)] {
-            let (name, args) = Action::Frame(target).request(false);
-            host.call(name, args);
+            let _ = host.play(Action::Frame(target), false);
             host.boundary(&mut session);
             let status = host.answer().map(|envelope| envelope.status);
             assert_eq!(status == Some(Status::Done), !refused, "{status:?}");
@@ -8235,8 +8220,7 @@ mod tests {
         };
         let mut play = |session: &mut crate::session::Session, actions: &[Action]| {
             for action in actions {
-                let (name, args) = action.request(false);
-                host.call(name, args);
+                let _ = host.play(*action, false);
             }
             host.boundary(session);
         };
@@ -8262,8 +8246,7 @@ mod tests {
             panic!("an entity away from the target");
         };
         let mut frame = |session: &mut crate::session::Session| {
-            let (name, args) = Action::FrameChosen.request(false);
-            host.call(name, args);
+            let _ = host.play(Action::FrameChosen, false);
             host.boundary(session);
             host.answer().map(|envelope| envelope.status)
         };
@@ -8294,7 +8277,7 @@ mod tests {
                 entity: entity_args(entity),
                 name: name.to_owned(),
             };
-            host.call("editor.entity_name.set", Box::new(args));
+            host.lend("editor.entity_name.set", &args);
             host.boundary(session);
             host.answer().map(|envelope| envelope.status)
         };
@@ -8332,8 +8315,7 @@ mod tests {
         assert_eq!(session.names.all().len(), kept);
         // Undone three times: the name it had.
         for _ in 0..3 {
-            let (name, args) = Action::Undo.request(false);
-            host.call(name, args);
+            let _ = host.play(Action::Undo, false);
             host.boundary(&mut session);
         }
         let after = session.swarm.read(entity).map(|values| values.naming);

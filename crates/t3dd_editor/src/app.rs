@@ -13968,8 +13968,8 @@ mod tests {
         // The readout switched to its window of time, by its command: kept for the next launch.
         let (mut host, mut session) = crate::test_kit::opened(0);
         session.editor = moved;
-        let (name, args) = Action::ReadoutPerImage(false).request(false);
-        assert!(host.call(name, args).is_none(), "refused at once");
+        let (_, refused) = host.play(Action::ReadoutPerImage(false), false);
+        assert!(refused.is_none(), "refused at once");
         assert_eq!(host.boundary(&mut session), 1);
         let moved = session.editor;
         assert_eq!(moved.kept().readout, crate::readout::ReadoutMode::Period);
@@ -14571,8 +14571,8 @@ mod tests {
         };
         let (from, tint) = read(&mut session);
         let mut play = |session: &mut Session, action: Action| {
-            let (name, args) = action.request(false);
-            assert!(host.call(name, args).is_none(), "{name} taken");
+            let (name, refused) = host.play(action, false);
+            assert!(refused.is_none(), "{name} taken");
             host.boundary(session);
             while host.answer().is_some() {}
         };
@@ -15139,8 +15139,8 @@ mod tests {
     #[test]
     fn a_rename_an_eye_and_a_search_of_the_same_length_mark_their_panels() {
         let (mut host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
-        let mut play = |session: &mut Session, name: &str, args: Box<dyn t3dd_reflect::Reflect>| {
-            assert!(host.call(name, args).is_none(), "{name} taken");
+        let mut play = |session: &mut Session, name: &str, args: &dyn t3dd_reflect::Reflect| {
+            assert!(host.lend(name, args).is_none(), "{name} taken");
             host.boundary(session);
             while host.answer().is_some() {}
         };
@@ -15149,8 +15149,7 @@ mod tests {
         let (Ok(()), &[chosen, other, ..]) = (walked, &entities[..]) else {
             panic!("two entities in the world");
         };
-        let (name, args) = Action::Choose(chosen).request(false);
-        play(&mut session, name, args);
+        Action::Choose(chosen).with_args(false, |name, args| play(&mut session, name, args));
         let tree_and_properties = |before: &PanelsShown, after: &PanelsShown| {
             let change = ShownChange::of(before, after);
             !change.whole
@@ -15163,15 +15162,14 @@ mod tests {
             entity: command::entity_args(chosen),
             name: "Lamp".to_owned(),
         };
-        play(&mut session, "editor.entity_name.set", Box::new(named));
+        play(&mut session, "editor.entity_name.set", &named);
         assert!(
             tree_and_properties(&before, &shown_of(&mut session)),
             "a rename"
         );
         // An eye changed on an entity not chosen.
         let before = shown_of(&mut session);
-        let (name, args) = Action::Show(other, false).request(false);
-        play(&mut session, name, args);
+        Action::Show(other, false).with_args(false, |name, args| play(&mut session, name, args));
         assert!(
             tree_and_properties(&before, &shown_of(&mut session)),
             "an eye"
@@ -15186,7 +15184,7 @@ mod tests {
                 panel: u32::from(place),
                 words: words.to_owned(),
             };
-            play(&mut session, "editor.filter.set", Box::new(args));
+            play(&mut session, "editor.filter.set", &args);
             let change = ShownChange::of(&before, &shown_of(&mut session));
             assert!(change.panels[PanelId::SceneTree.index()], "{words}");
         }

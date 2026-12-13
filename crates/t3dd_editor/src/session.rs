@@ -2,9 +2,9 @@
 //! world of the scene, the state of the editor) and the engine's registry of commands
 //! (`t3dd_command`) that plays them. The window is a client of the registry: a key, a button, a
 //! row of a menu or a gesture of the mouse calls a command by its name (`Host::play`, its
-//! arguments lent); the command is applied at the boundary of the
-//! next image (`Host::boundary`), on the session; its answer comes back in an envelope the log of
-//! the window reads (`Host::answer`), then gives back (`Host::give_back`).
+//! arguments lent); the command is applied at the boundary of the next image (`Host::boundary`),
+//! on the session; its answer comes back in an envelope the log of the window reads
+//! (`Host::answer`), then gives back (`Host::give_back`).
 
 use std::any::{Any, TypeId};
 use std::num::NonZeroU32;
@@ -1146,12 +1146,6 @@ impl Host {
     /// once gives its envelope at once, to give back once read ([`Self::give_back`]).
     pub(crate) fn lend(&mut self, name: &str, args: &dyn Reflect) -> Option<Box<Envelope>> {
         self.request(CallRequest::lent(name, args))
-    }
-
-    /// Calls the command `name` with `args` in a box of their own, as a test sends them.
-    #[cfg(test)]
-    pub(crate) fn call(&mut self, name: &str, args: Box<dyn Reflect>) -> Option<Box<Envelope>> {
-        self.request(CallRequest::value(name, args))
     }
 
     /// Calls the command `name` with arguments written in JSON, as a terminal or MCP sends them:

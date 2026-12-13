@@ -2458,10 +2458,12 @@ appelant : `CallRequest::lent`, `CallSource::give_back`, `CallSource::reserve_en
    à un visiteur (`Action::with_args(paused, |name, args| …)`, qui remplace `Action::request`) ; aucune place
    n'est gardée côté fenêtre pour les arguments de l'interface, tous des nombres pour un geste continu (une page
    ou un raccourci, qui portent un texte, ne sont pas des gestes continus et le font). `Action::request` (une
-   boîte neuve, bâtie sur `with_args`) et `Host::call` ne servent plus qu'aux essais, que
-   `lot/doublons-31-aides-essai-2` réécrit en ce moment ; **ils sont retirés dans ce lot** (décision de
-   l'agent qui conduit) : à la reprise de `develop` après la fusion de cette branche, les quelque
-   soixante-dix appels d'essai passent à `Host::play` et `Host::lend`, puis la cale part. L'hôte (`session::Host`) prête : `Host::play` (une action),
+   boîte neuve) et `Host::call` (un appel par une boîte) sont **retirés** (décision de l'agent qui conduit) :
+   après la reprise de `develop`, où `lot/doublons-31-aides-essai-2` est fusionné, les appels d'essai de
+   l'éditeur (une cinquantaine de sites, dans `command.rs`, `app.rs`, `config.rs`, `panels.rs` et `shell.rs`)
+   passent par `Host::play` (une action) et `Host::lend` (des arguments que l'essai tient), ou par
+   `Action::with_args` pour le seul nom de la commande ; aucun chemin d'appel ne reste aux essais seuls.
+   L'hôte (`session::Host`) prête : `Host::play` (une action),
    `Host::lend` (des arguments que l'appelant tient, `App::send`), `Host::give_back`. À l'ouverture, la source
    appelle `reserve_envelopes` : la réserve et l'anneau du journal des arguments sont faits avant tout appel.
 2. **L'enveloppe rendue sur chaque chemin de la fenêtre** : la réponse lue à la frontière (`read_answer`), un
@@ -2488,8 +2490,9 @@ appelant : `CallRequest::lent`, `CallSource::give_back`, `CallSource::reserve_en
 4. **Les fichiers hors de la ligne du lot**, chacun pour ce chemin seul : `session.rs` (le `Host`, point 1),
    `engine_settings.rs` (point 3 : la ligne d'envoi de la fenêtre Réglages n'est pas dans `engine_host.rs`
    seul, elle part de `EngineSettings::send` et `flush`), et deux fichiers d'essais neufs,
-   `app/gesture_tests.rs` et `engine_settings/drag_tests.rs`, déclarés d'une ligne chacun (les modules d'essais
-   existants sont laissés à `lot/doublons-31-aides-essai-2`). Dans `engine_host.rs`, la note des appels que
+   `app/gesture_tests.rs` et `engine_settings/drag_tests.rs`, déclarés d'une ligne chacun ; dans les modules d'essais
+   existants, seuls les appels passés à `Host::play` et `Host::lend` (point 1), et ceux de `panels.rs` et
+   `shell.rs` pour la même raison. Dans `engine_host.rs`, la note des appels que
    les essais rejouent est écrite une fois (`note_call`), pour le JSON et pour les arguments prêtés (relus en
    JSON, dans les essais seuls) ; un essai qui compte les allocations l'arrête après ses premiers appels
    (`note_no_lent_call`). **Surface ajoutée à `t3dd_settings`** : `json_string` (`file/text.rs`, jusque-là
