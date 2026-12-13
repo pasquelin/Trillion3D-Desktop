@@ -5,11 +5,13 @@
 //! by the rank of the variant and read back by the variant of a rank, one numbering. A type that
 //! reads its table itself asks for it, as `t3dd_base::define_choice_table!` writes it:
 //! `#[setting_choice(table)]` gives `ALL` and `rank`, `#[setting_choice(table, read)]` also
-//! `from_rank`, public, and the word `crate` keeps them inside the crate of the type, for a type
-//! nothing outside it reads by its rank (`#[setting_choice(table, read, crate)]`, as
-//! `pub(crate)` does for the macro); without `table`, none is written, and the two conversions
-//! stay inside the derivation. A table holds at most `t3dd_base::CHOICE_RANKS` variants, checked
-//! by the compiler, so that every rank fits a byte, as the macro checks it.
+//! `from_rank`, public; the word `byte` adds `byte`, the rank as a byte, and with `read`
+//! `from_byte`, the variant of a byte, as the word `byte` of the macro does; and the word `crate`
+//! keeps them inside the crate of the type, for a type nothing outside it reads by its rank
+//! (`#[setting_choice(table, read, byte, crate)]`, as `pub(crate)` does for the macro); without
+//! `table`, none is written, and the two conversions stay inside the derivation. A table holds
+//! at most `t3dd_settings::CHOICE_RANKS` variants, checked by the compiler, so that every rank
+//! fits a byte, as the macro checks it.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -38,7 +40,12 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
             "a closed choice has one variant at least: without one, no value",
         ));
     }
-    let Options { table, read, inner } = options(&input.attrs)?;
+    let Options {
+        table,
+        read,
+        byte,
+        inner,
+    } = options(&input.attrs)?;
     let mut variants = Vec::new();
     for (position, variant) in data.variants.iter().enumerate() {
         if !matches!(variant.fields, Fields::Unit) {
@@ -98,6 +105,23 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
                 }
             }
         });
+        let to_byte = byte.then(|| {
+            quote! {
+                /// Its rank as a byte, what an atomic or a packed word holds it as: never a lost
+                /// bit, a table holding at most `CHOICE_RANKS` variants.
+                #vis const fn byte(self) -> u8 {
+                    self.rank() as u8
+                }
+            }
+        });
+        let from_byte = (byte && read).then(|| {
+            quote! {
+                /// The choice of the byte `byte`, as `byte` gives it; `None` past the last.
+                #vis const fn from_byte(byte: u8) -> ::core::option::Option<Self> {
+                    Self::from_rank(byte as usize)
+                }
+            }
+        });
         let local_from_rank = (!read).then(|| {
             quote! {
                 #from_rank_doc
@@ -120,6 +144,10 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
                 }
 
                 #from_rank
+
+                #to_byte
+
+                #from_byte
             }
 
             /// The rank of `choice`, `rank` of its type.
@@ -131,8 +159,8 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
 
             // Every rank fits a byte, as `t3dd_base::define_choice_table!` checks it.
             ::core::assert!(
-                #count <= ::t3dd_base::CHOICE_RANKS,
-                "a closed choice holds at most 256 variants: every rank fits a byte"
+                #count <= #s::CHOICE_RANKS,
+                "a closed choice holds at most `CHOICE_RANKS` variants: every rank fits a byte"
             );
         }
     } else {
@@ -183,15 +211,17 @@ struct Options {
     table: bool,
     /// And with it the variant of a rank (`read`: `from_rank`).
     read: bool,
+    /// And with it the rank as a byte (`byte`: `byte`, and `from_byte` with `read`).
+    byte: bool,
     /// The table stays inside the crate of the type (`crate`).
     inner: bool,
 }
 
-/// The options of `#[setting_choice(…)]`: `table`, `read` and `crate` (`Options`). A word
-/// unknown, a word read twice, and `read` or `crate` without `table`, in one attribute or in
-/// several, are refused.
+/// The options of `#[setting_choice(…)]`: `table`, `read`, `byte` and `crate` (`Options`). A
+/// word unknown, a word read twice, and `read`, `byte` or `crate` without `table`, in one
+/// attribute or in several, are refused.
 fn options(attrs: &[Attribute]) -> syn::Result<Options> {
-    let (mut table, mut read, mut inner) = (false, false, false);
+    let (mut table, mut read, mut byte, mut inner) = (false, false, false, false);
     let mut read_in = None;
     for attr in attrs
         .iter()
@@ -202,11 +232,14 @@ fn options(attrs: &[Attribute]) -> syn::Result<Options> {
                 &mut table
             } else if meta.path.is_ident(READ_WORD) {
                 &mut read
+            } else if meta.path.is_ident(BYTE_WORD) {
+                &mut byte
             } else if meta.path.is_ident(CRATE_WORD) {
                 &mut inner
             } else {
                 return Err(meta.error(format!(
-                    "`{CHOICE_ATTRIBUTE}` takes `{TABLE_WORD}`, `{READ_WORD}` and `{CRATE_WORD}`"
+                    "`{CHOICE_ATTRIBUTE}` takes `{TABLE_WORD}`, `{READ_WORD}`, `{BYTE_WORD}` and \
+                     `{CRATE_WORD}`"
                 )));
             };
             if *word {
@@ -215,7 +248,7 @@ fn options(attrs: &[Attribute]) -> syn::Result<Options> {
             *word = true;
             Ok(())
         })?;
-        if (read || inner) && read_in.is_none() {
+        if (read || byte || inner) && read_in.is_none() {
             read_in = Some(attr);
         }
     }
@@ -223,11 +256,17 @@ fn options(attrs: &[Attribute]) -> syn::Result<Options> {
         return Err(syn::Error::new_spanned(
             attr,
             format!(
-                "`{READ_WORD}` and `{CRATE_WORD}` speak of the table: they come with `{TABLE_WORD}`"
+                "`{READ_WORD}`, `{BYTE_WORD}` and `{CRATE_WORD}` speak of the table: they come \
+                 with `{TABLE_WORD}`"
             ),
         ));
     }
-    Ok(Options { table, read, inner })
+    Ok(Options {
+        table,
+        read,
+        byte,
+        inner,
+    })
 }
 
 /// The attribute of the options of a closed choice.
@@ -236,5 +275,7 @@ const CHOICE_ATTRIBUTE: &str = "setting_choice";
 const TABLE_WORD: &str = "table";
 /// The word that asks for `from_rank`, with the table.
 const READ_WORD: &str = "read";
+/// The word that asks for `byte`, and `from_byte` with `read`, with the table.
+const BYTE_WORD: &str = "byte";
 /// The word that keeps the table inside the crate of the type.
 const CRATE_WORD: &str = "crate";

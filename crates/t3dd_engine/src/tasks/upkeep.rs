@@ -58,17 +58,12 @@ t3dd_base::define_choice_table!(pub(crate) TopologyWait {
     Settling,
     Refused,
     Given
-} read);
+} read byte);
 
 impl TopologyWait {
-    /// The word of `self`.
-    const fn word(self) -> u8 {
-        self.rank() as u8
-    }
-
     /// The state of `word`; `None` for a word no state writes.
     fn of_word(word: u8) -> Self {
-        Self::from_rank(usize::from(word)).unwrap_or(Self::None)
+        Self::from_byte(word).unwrap_or(Self::None)
     }
 
     /// Whether the topology read again goes to the scheduler with a configuration built now:
@@ -382,7 +377,7 @@ impl UpkeepOut {
             facts_waiting: AtomicBool::new(false),
             energy: BoundedQueue::new(NonZeroUsize::MIN),
             ratio: AtomicU64::new(ratio.to_bits()),
-            topology_waits: AtomicU8::new(TopologyWait::None.word()),
+            topology_waits: AtomicU8::new(TopologyWait::None.byte()),
             reread_waits: AtomicBool::new(false),
             board,
             wake,
@@ -451,7 +446,7 @@ impl UpkeepOut {
     /// Moves the topology read again from `from` to `to`; whether it stood at `from`.
     fn move_topology(&self, from: TopologyWait, to: TopologyWait) -> bool {
         self.topology_waits
-            .compare_exchange(from.word(), to.word(), Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(from.byte(), to.byte(), Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
     }
 
@@ -605,7 +600,7 @@ pub(crate) fn trial_refused_read() {
         pump.upkeep.topology_read = Some(pump.upkeep.topology.clone());
         pump.out
             .topology_waits
-            .store(TopologyWait::Refused.word(), Ordering::Release);
+            .store(TopologyWait::Refused.byte(), Ordering::Release);
     }
 }
 
@@ -747,7 +742,7 @@ impl Pump {
                         self.upkeep.topology_waits = TopologyWait::None;
                         self.out
                             .topology_waits
-                            .store(TopologyWait::Facts.word(), Ordering::Release);
+                            .store(TopologyWait::Facts.byte(), Ordering::Release);
                     }
                     self.out.facts_waiting.store(true, Ordering::Release);
                     self.out.wake.wake();
@@ -772,7 +767,7 @@ impl Pump {
             self.upkeep.topology_waits = TopologyWait::None;
             self.out
                 .topology_waits
-                .store(TopologyWait::Given.word(), Ordering::Release);
+                .store(TopologyWait::Given.byte(), Ordering::Release);
             // The job is posted at the return of a lot, which the work raised asks.
             self.out.board.raise(ModuleDemand::TASK_VALUES);
             self.out.board.raise(ModuleDemand::WORK);

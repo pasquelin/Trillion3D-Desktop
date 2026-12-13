@@ -455,7 +455,7 @@ t3dd_base::define_choice_table!(pub(crate) ImageTapesOutcome {
     LendRefused,
     DeviceEnded,
     NoList
-} read);
+} read byte);
 
 /// The case of the tapes of one output, shared by its nodes and named by its list.
 pub(crate) struct SlotShared {
@@ -476,7 +476,7 @@ impl SlotShared {
     /// Writes the outcome of the image.
     fn say(&self, outcome: ImageTapesOutcome) {
         // Relaxed: read after the image returned, which the end of the run orders.
-        self.outcome.store(outcome.rank() as u8, Ordering::Relaxed);
+        self.outcome.store(outcome.byte(), Ordering::Relaxed);
     }
 
     /// Empties `tapes`, a list of this case: each recorded tape dropped, each kept tape given
@@ -602,7 +602,7 @@ impl ImageTapesSlot {
                 .map(|_| BoundedQueue::new(NonZeroUsize::MIN))
                 .collect(),
             ranks,
-            outcome: AtomicU8::new(ImageTapesOutcome::NoImageYet.rank() as u8),
+            outcome: AtomicU8::new(ImageTapesOutcome::NoImageYet.byte()),
             access: access.clone(),
         });
         tapes.set_home(TapesHome(Arc::downgrade(&shared)));
@@ -678,7 +678,7 @@ impl ImageTapesSlot {
     /// What the last image of the output said of its tapes.
     pub fn last_outcome(&self) -> ImageTapesOutcome {
         let value = self.shared.outcome.load(Ordering::Relaxed);
-        ImageTapesOutcome::from_rank(usize::from(value)).unwrap_or(ImageTapesOutcome::NoImageYet)
+        ImageTapesOutcome::from_byte(value).unwrap_or(ImageTapesOutcome::NoImageYet)
     }
 }
 

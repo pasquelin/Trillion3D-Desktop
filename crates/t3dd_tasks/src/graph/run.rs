@@ -159,7 +159,7 @@ const BAND_BITS: u64 = 0xFF;
 
 /// The band at place `at`.
 fn band_at(at: u8) -> Band {
-    Band::from_rank(usize::from(at)).unwrap_or(Band::Frame)
+    Band::from_byte(at).unwrap_or(Band::Frame)
 }
 
 /// What a run starts with.
@@ -236,7 +236,7 @@ pub(crate) fn start(
     run.remaining.store(nodes, Ordering::Relaxed);
     run.steps.store(0, Ordering::Relaxed);
     run.version_base.store(base.0, Ordering::Relaxed);
-    run.band.store(band.rank() as u8, Ordering::Relaxed);
+    run.band.store(band.byte(), Ordering::Relaxed);
     run.port.store(
         port.map_or(NO_PORT, |port| u32::from(port.0)),
         Ordering::Relaxed,

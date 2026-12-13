@@ -194,7 +194,7 @@ t3dd_base::define_choice_table! {
         #[default]
         ArenasAndPools,
     }
-    read docs
+    read byte docs
 }
 
 impl Prefault {
@@ -478,7 +478,7 @@ mod in_force {
     /// `memory.arena.high_water_window_s`, in nanoseconds.
     pub(super) static ARENA_WINDOW_NS: AtomicU64 =
         AtomicU64::new(DEFAULT_ARENA_HIGH_WATER_WINDOW.0);
-    /// `memory.prefault`, through `prefault_code`; `PREFAULT_BY_RULE` until a value is
+    /// `memory.prefault`, through `Prefault::byte`; `PREFAULT_BY_RULE` until a value is
     /// applied.
     pub(super) static PREFAULT: AtomicU8 = AtomicU8::new(PREFAULT_BY_RULE);
     /// `memory.block.direct_min_bytes`, through `direct_min_code`.
@@ -509,17 +509,10 @@ mod in_force {
     // Every rank of `Prefault` fits the byte, under `PREFAULT_BY_RULE`.
     const _: () = assert!(Prefault::ALL.len() <= PREFAULT_BY_RULE as usize);
 
-    /// `memory.prefault` as `PREFAULT` holds it: its rank (`Prefault::rank`), read back by
-    /// `Prefault::from_rank`; `PREFAULT_BY_RULE` stays apart from them.
-    pub(super) const fn prefault_code(prefault: Prefault) -> u8 {
-        prefault.rank() as u8
-    }
-
-    /// What `PREFAULT` holds, as `memory.prefault`: the rule on this system for any other
-    /// code (`PREFAULT_BY_RULE`).
+    /// What `PREFAULT` holds, as `memory.prefault`: its byte (`Prefault::byte`), read back by
+    /// `Prefault::from_byte`; the rule on this system for any other code (`PREFAULT_BY_RULE`).
     pub(super) fn prefault_from_code(code: u8) -> Prefault {
-        Prefault::from_rank(usize::from(code))
-            .unwrap_or_else(|| rules::prefault_rule(std::env::consts::OS))
+        Prefault::from_byte(code).unwrap_or_else(|| rules::prefault_rule(std::env::consts::OS))
     }
 
     /// `memory.block.direct_min_bytes` as `DIRECT_MIN_BYTES` holds it: `DIRECT_MIN_NEVER`
@@ -558,7 +551,7 @@ pub fn apply_memory_settings(values: &MemorySettingsValues) {
         Ordering::Relaxed,
     );
     in_force::ARENA_WINDOW_NS.store(values.arena_high_water_window.0, Ordering::Relaxed);
-    in_force::PREFAULT.store(in_force::prefault_code(values.prefault), Ordering::Relaxed);
+    in_force::PREFAULT.store(values.prefault.byte(), Ordering::Relaxed);
     in_force::DIRECT_MIN_BYTES.store(
         in_force::direct_min_code(values.direct_min_bytes),
         Ordering::Relaxed,
@@ -687,7 +680,7 @@ mod tests {
     fn every_choice_of_prefault_keeps_its_code() {
         // The code of each choice is its rank among them; any other code is the rule.
         for (rank, prefault) in Prefault::ALL.into_iter().enumerate() {
-            let code = in_force::prefault_code(prefault);
+            let code = prefault.byte();
             assert_eq!(usize::from(code), rank, "{prefault:?}");
             assert_eq!(in_force::prefault_from_code(code), prefault, "{prefault:?}");
         }

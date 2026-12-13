@@ -595,8 +595,8 @@ fn waited_class_refused(shared: &Shared, place: usize, application: u64) {
             shared.set_waited_absence(WaitedAbsence::ClassRefused);
             if shared.tunables.wanted_waited.load(Ordering::Acquire) > 0 {
                 let _back = shared.waited_absence.compare_exchange(
-                    WaitedAbsence::ClassRefused.rank() as u8,
-                    WaitedAbsence::None.rank() as u8,
+                    WaitedAbsence::ClassRefused.byte(),
+                    WaitedAbsence::None.byte(),
                     Ordering::AcqRel,
                     Ordering::Acquire,
                 );
@@ -1893,10 +1893,9 @@ pub(super) mod tests {
     ) -> (t3dd_topology::ReadBack, bool) {
         match shared.waited_test.read_back.load(Ordering::Acquire) {
             0 => posed,
-            given => t3dd_topology::ThreadClass::from_rank(usize::from(given - 1))
-                .map_or(posed, |class| {
-                    (t3dd_topology::ReadBack::Exact(class), posed.1)
-                }),
+            given => t3dd_topology::ThreadClass::from_byte(given - 1).map_or(posed, |class| {
+                (t3dd_topology::ReadBack::Exact(class), posed.1)
+            }),
         }
     }
 
@@ -3223,7 +3222,7 @@ pub(super) mod tests {
     fn a_waited_worker_that_left_is_not_waited_for() -> Result<(), TaskError> {
         t3dd_journal::test_support::settle();
         let after = t3dd_journal::newest_sequence();
-        let economy = crate::participant::class_index(t3dd_topology::ThreadClass::Economy) + 1;
+        let economy = t3dd_topology::ThreadClass::Economy.byte() + 1;
         let hold = std::sync::Arc::new(AtomicBool::new(false));
         let begun = Instant::now();
         let started = start_waited(LEFT_WAIT, &hold, economy, HeldThreads::new(holds_nothing));
@@ -4821,7 +4820,7 @@ mod waited_tests {
         let shared = &scheduler.shared;
         assert!(waited_place(&scheduler).is_some());
         // The class the system would read back: that of the workers of service.
-        let read = crate::participant::class_index(SERVICE_CLASS) + 1;
+        let read = SERVICE_CLASS.byte() + 1;
         shared.waited_test.read_back.store(read, Ordering::Release);
         config.waited_class = ThreadClass::Standard;
         scheduler.apply(&config, &topology)?;
@@ -5033,10 +5032,9 @@ mod waited_tests {
         let rest = &shared.slots[place].state;
         let hold_at_rest_raised = Lift::holding(&rest.hold_at_rest);
         // The class the system would read back: that of the workers of service.
-        hooks.read_back.store(
-            crate::participant::class_index(SERVICE_CLASS) + 1,
-            Ordering::Release,
-        );
+        hooks
+            .read_back
+            .store(SERVICE_CLASS.byte() + 1, Ordering::Release);
         let hold_in_apply_raised = Lift::holding(&hooks.hold_in_apply);
         config.waited_workers = 2;
         config.waited_class = ThreadClass::Standard;
@@ -5070,10 +5068,9 @@ mod waited_tests {
         let hooks = &shared.waited_test;
         assert!(until(|| waited_asleep(&scheduler)));
         // The class the system would read back: that of the workers of service.
-        hooks.read_back.store(
-            crate::participant::class_index(SERVICE_CLASS) + 1,
-            Ordering::Release,
-        );
+        hooks
+            .read_back
+            .store(SERVICE_CLASS.byte() + 1, Ordering::Release);
         let hold_before_count_raised = Lift::holding(&hooks.hold_before_count);
         config.waited_class = ThreadClass::Standard;
         let control = scheduler.control();
@@ -5112,10 +5109,9 @@ mod waited_tests {
         let hooks = &shared.waited_test;
         assert!(until(|| waited_asleep(&scheduler)));
         // The classes of the first application refused, the worker held before it names them.
-        hooks.read_back.store(
-            crate::participant::class_index(SERVICE_CLASS) + 1,
-            Ordering::Release,
-        );
+        hooks
+            .read_back
+            .store(SERVICE_CLASS.byte() + 1, Ordering::Release);
         let hold_before_refusal_raised = Lift::holding(&hooks.hold_before_refusal);
         let first = config.waited_class;
         config.waited_class = ThreadClass::Standard;
@@ -5157,10 +5153,9 @@ mod waited_tests {
         let rest = &shared.slots[place].state;
         // Woken by the change of class, it is held at its rest before it reads it.
         let hold_at_rest_raised = Lift::holding(&rest.hold_at_rest);
-        hooks.read_back.store(
-            crate::participant::class_index(SERVICE_CLASS) + 1,
-            Ordering::Release,
-        );
+        hooks
+            .read_back
+            .store(SERVICE_CLASS.byte() + 1, Ordering::Release);
         config.waited_class = ThreadClass::Standard;
         scheduler.apply(&config, &topology)?;
         assert!(until(|| rest.held_at_rest.load(Ordering::Acquire)));
@@ -5217,10 +5212,9 @@ mod waited_tests {
         let shared = &scheduler.shared;
         let hooks = &shared.waited_test;
         assert!(until(|| waited_asleep(&scheduler)));
-        hooks.read_back.store(
-            crate::participant::class_index(SERVICE_CLASS) + 1,
-            Ordering::Release,
-        );
+        hooks
+            .read_back
+            .store(SERVICE_CLASS.byte() + 1, Ordering::Release);
         let hold_before_count_raised = Lift::holding(&hooks.hold_before_count);
         // Raised above the class of the task of service that applies it.
         config.waited_class = ThreadClass::Standard;

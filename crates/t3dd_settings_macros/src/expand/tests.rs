@@ -1379,8 +1379,10 @@ fn choice_values_are_ranks_of_variants() -> Result<(), String> {
     ] {
         holds(&table, part)?;
     }
-    if table.contains("pub const fn from_rank") {
-        return Err(format!("`from_rank` public without `read`: {table}"));
+    for absent in ["pub const fn from_rank", "fn byte", "fn from_byte"] {
+        if table.contains(absent) {
+            return Err(format!("`{absent}` written without its word: {table}"));
+        }
     }
     // `table, read`: the three on the type, the value read back by `from_rank` of the type.
     let read = expand(parse_quote! {
@@ -1394,6 +1396,30 @@ fn choice_values_are_ranks_of_variants() -> Result<(), String> {
         "Policy :: from_rank (usize :: from (* rank)) . ok_or (:: t3dd_settings :: KindMismatch)",
     ] {
         holds(&read, part)?;
+    }
+    // `table, byte`: the rank as a byte, never read back without `read`.
+    let byte = expand(parse_quote! {
+        #[setting_choice(table, byte)]
+        enum Policy { Clamp, Refuse, HdrPq }
+    })?;
+    holds(
+        &byte,
+        "pub const fn byte (self) -> u8 { self . rank () as u8 }",
+    )?;
+    if byte.contains("from_byte") {
+        return Err(format!("`from_byte` written without `read`: {byte}"));
+    }
+    // `table, read, byte`: and the variant of a byte, read by `from_rank`.
+    let read_byte = expand(parse_quote! {
+        #[setting_choice(table, read, byte)]
+        enum Policy { Clamp, Refuse, HdrPq }
+    })?;
+    for part in [
+        "pub const fn byte (self) -> u8",
+        "pub const fn from_byte (byte : u8) -> :: core :: option :: Option < Self > { Self :: \
+         from_rank (byte as usize) }",
+    ] {
+        holds(&read_byte, part)?;
     }
     // `table, read, crate`: the three inside the crate of the type, never public.
     let inner = expand(parse_quote! {
@@ -1411,8 +1437,8 @@ fn choice_values_are_ranks_of_variants() -> Result<(), String> {
         return Err(format!("a table kept in its crate made public: {inner}"));
     }
     // Asked for, the table holds at most as many variants as a byte numbers ranks.
-    for asked in [&table, &read, &inner] {
-        holds(asked, "3 <= :: t3dd_base :: CHOICE_RANKS")?;
+    for asked in [&table, &read, &byte, &read_byte, &inner] {
+        holds(asked, "3 <= :: t3dd_settings :: CHOICE_RANKS")?;
     }
     if bare.contains("CHOICE_RANKS") {
         return Err(format!(
@@ -1428,11 +1454,11 @@ fn choice_values_are_ranks_of_variants() -> Result<(), String> {
     if apart != read {
         return Err(format!("two attributes differ from one: {apart}"));
     }
-    // A word unknown, a word twice and `read` without `table` are refused.
+    // A word unknown, a word twice, and `read`, `byte` or `crate` without `table` are refused.
     for (input, refusal) in [
         (
             parse_quote! { #[setting_choice(list)] enum Policy { Clamp } },
-            "`setting_choice` takes `table`, `read` and `crate`",
+            "`setting_choice` takes `table`, `read`, `byte` and `crate`",
         ),
         (
             parse_quote! { #[setting_choice(table, table)] enum Policy { Clamp } },
@@ -1440,11 +1466,15 @@ fn choice_values_are_ranks_of_variants() -> Result<(), String> {
         ),
         (
             parse_quote! { #[setting_choice(read)] enum Policy { Clamp } },
-            "`read` and `crate` speak of the table: they come with `table`",
+            "`read`, `byte` and `crate` speak of the table: they come with `table`",
+        ),
+        (
+            parse_quote! { #[setting_choice(byte)] enum Policy { Clamp } },
+            "`read`, `byte` and `crate` speak of the table: they come with `table`",
         ),
         (
             parse_quote! { #[setting_choice(crate)] enum Policy { Clamp } },
-            "`read` and `crate` speak of the table: they come with `table`",
+            "`read`, `byte` and `crate` speak of the table: they come with `table`",
         ),
     ] {
         let input: DeriveInput = input;

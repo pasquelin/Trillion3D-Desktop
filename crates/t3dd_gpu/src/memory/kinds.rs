@@ -132,7 +132,7 @@ t3dd_base::define_choice_table!(TextureFormat {
     Rgba32Float,
     R32Float,
     Depth32Float
-} read);
+} read byte);
 
 crate::tape::format::tape_word!(pub(crate) TextureFormat, read pub);
 

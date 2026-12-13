@@ -1301,7 +1301,7 @@ fn gate_host_source_is_an_agent_without_approve() -> Outcome {
     joined(waiting, "the answer of the call at the boundary")?;
     let record = registry.calls_page(TrackId::MAIN, 0, 16);
     let applied = record.calls.first().ok_or("the call recorded")?;
-    assert_eq!(applied.origin, CallOrigin::Link.rank() as u8);
+    assert_eq!(applied.origin, CallOrigin::Link.byte());
     assert_eq!(
         applied.invocation().source,
         agent_source(7, false).id(),

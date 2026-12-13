@@ -146,19 +146,17 @@ t3dd_base::define_choice_table!(pub(crate) EntityKind {
     Sun,
     Ambient,
     Camera
-} read);
+} read byte);
 
 impl EntityKind {
     /// The kind of `kind`; a box for a number of no kind.
     pub(crate) fn of(kind: Kind) -> Self {
-        Self::from_rank(usize::from(kind.kind)).unwrap_or(Self::Cube)
+        Self::from_byte(kind.kind).unwrap_or(Self::Cube)
     }
 
     /// Its component: its rank, which `of` reads back.
     pub(crate) fn component(self) -> Kind {
-        Kind {
-            kind: self.rank() as u8,
-        }
+        Kind { kind: self.byte() }
     }
 
     /// Whether it has a shape the view draws and a click chooses.

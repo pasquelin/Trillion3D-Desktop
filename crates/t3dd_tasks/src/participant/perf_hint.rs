@@ -30,17 +30,12 @@ pub enum PerfHintState {
     Refused,
 }
 
-t3dd_base::define_choice_table!(pub(crate) PerfHintState { Absent, Active, Refused } read);
+t3dd_base::define_choice_table!(pub(crate) PerfHintState { Absent, Active, Refused } read byte);
 
 impl PerfHintState {
-    /// Its stored value: its rank, which a byte holds (`t3dd_base::CHOICE_RANKS`).
-    pub(crate) const fn to_u8(self) -> u8 {
-        self.rank() as u8
-    }
-
     /// From its stored value; `Absent` for a byte no state has.
     pub(crate) const fn from_u8(value: u8) -> Self {
-        match Self::from_rank(value as usize) {
+        match Self::from_byte(value) {
             Some(state) => state,
             None => Self::Absent,
         }
@@ -179,7 +174,7 @@ fn serve_session(shared: &Shared, session: &mut PerfHintSession) {
             let mut old = core::mem::replace(&mut session.sink, sink);
             shared
                 .perf_hint_state
-                .store(PerfHintState::Absent.to_u8(), Ordering::Release);
+                .store(PerfHintState::Absent.byte(), Ordering::Release);
             // Raised while the old sink closes and falls: should either panic, the next rest
             // follows the setting and opens the new one. Gone, this rest does it, and lowers it.
             shared.perf_hint_switch.store(true, Ordering::Release);
@@ -209,11 +204,11 @@ fn serve_session(shared: &Shared, session: &mut PerfHintSession) {
             state = PerfHintState::Absent;
             shared
                 .perf_hint_state
-                .store(state.to_u8(), Ordering::Release);
+                .store(state.byte(), Ordering::Release);
             session.sink.close();
         }
         shared
             .perf_hint_state
-            .store(state.to_u8(), Ordering::Release);
+            .store(state.byte(), Ordering::Release);
     }
 }

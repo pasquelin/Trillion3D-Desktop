@@ -32,7 +32,7 @@ pub enum WakeCause {
     t3dd_reflect::Reflect,
 )]
 #[reflect(name = "frame.wait_method_choice")]
-#[setting_choice(table, read, crate)]
+#[setting_choice(table, read, byte, crate)]
 pub enum WaitMethod {
     /// A park of the thread until the deadline (`ParkWaiter`): what the rule of the setting
     /// gives where the system is not known.
@@ -294,7 +294,7 @@ impl LatenessCounts {
         Self {
             filled: AtomicUsize::new(0),
             classes: [const { AtomicU32::new(0) }; CLASSES],
-            method: AtomicU8::new(WaitMethod::Park.rank() as u8),
+            method: AtomicU8::new(WaitMethod::Park.byte()),
         }
     }
 
@@ -426,9 +426,7 @@ impl LatenessWindow {
     /// of the window says from now on.
     #[inline]
     pub fn reader(&self, method: WaitMethod) -> LatenessReader {
-        self.counts
-            .method
-            .store(method.rank() as u8, Ordering::Relaxed);
+        self.counts.method.store(method.byte(), Ordering::Relaxed);
         LatenessReader {
             counts: Arc::clone(&self.counts),
         }
@@ -445,8 +443,7 @@ pub struct LatenessReader {
 impl LatenessReader {
     /// How the waiter that writes the window waits.
     pub(crate) fn method(&self) -> WaitMethod {
-        WaitMethod::from_rank(usize::from(self.counts.method.load(Ordering::Relaxed)))
-            .unwrap_or_default()
+        WaitMethod::from_byte(self.counts.method.load(Ordering::Relaxed)).unwrap_or_default()
     }
 
     /// The precision of the wakes now: the centiles computed on the calling thread.

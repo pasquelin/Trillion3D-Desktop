@@ -218,7 +218,7 @@ impl LaneCase {
 
     #[inline]
     fn band(&self) -> Band {
-        Band::from_rank(usize::from(self.band.load(Ordering::Relaxed))).unwrap_or(Band::Deferred)
+        Band::from_byte(self.band.load(Ordering::Relaxed)).unwrap_or(Band::Deferred)
     }
 
     #[inline]
@@ -1034,7 +1034,7 @@ pub(crate) fn open_lane(shared: &Arc<Shared>, spec: LaneSpec) -> Result<Lane, Ta
         put_cell(&case.name, Some(spec.name));
         while case.head.pop().is_some() {}
         case.max.store(spec.max_concurrent.get(), Ordering::Relaxed);
-        case.band.store(spec.band.rank() as u8, Ordering::Relaxed);
+        case.band.store(spec.band.byte(), Ordering::Relaxed);
         // A head left stopped leaves the lanes that wait by the same way (amendment 24 point 4).
         let lane = EngineLane {
             shared,

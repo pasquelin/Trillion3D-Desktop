@@ -54,17 +54,12 @@ t3dd_base::define_choice_table!(pub(crate) JobState {
     Failed,
     Cancelled,
     Finishing
-} read);
+} read byte);
 
 impl JobState {
     /// The state of the word `word`; `Free` for a word no state has.
     fn from_word(word: u8) -> Self {
-        Self::from_rank(usize::from(word)).unwrap_or(Self::Free)
-    }
-
-    /// Its word: its rank, which `from_word` reads back.
-    const fn word(self) -> u8 {
-        self.rank() as u8
+        Self::from_byte(word).unwrap_or(Self::Free)
     }
 
     /// The text form.
@@ -240,7 +235,7 @@ impl JobTable {
             slots: (0..places.get())
                 .map(|_| JobSlot {
                     generation: AtomicU32::new(0),
-                    state: AtomicU8::new(JobState::Free.word()),
+                    state: AtomicU8::new(JobState::Free.byte()),
                     cancel: AtomicBool::new(false),
                     pause: AtomicBool::new(false),
                     progress: AtomicU32::new(0),
@@ -345,7 +340,7 @@ impl JobTable {
             .state
             .compare_exchange(
                 RESERVED,
-                JobState::Running.word(),
+                JobState::Running.byte(),
                 Ordering::AcqRel,
                 Ordering::Acquire,
             )
@@ -360,7 +355,7 @@ impl JobTable {
 
     /// Frees the place of a job the runner refused before it ever ran.
     fn free_unrun(&self, id: JobId) {
-        self.free_from(id, JobState::Running.word());
+        self.free_from(id, JobState::Running.byte());
     }
 
     /// Frees the place of `id` from the state `from` only: one job less runs.
@@ -370,7 +365,7 @@ impl JobTable {
                 .state
                 .compare_exchange(
                     from,
-                    JobState::Free.word(),
+                    JobState::Free.byte(),
                     Ordering::AcqRel,
                     Ordering::Acquire,
                 )
@@ -401,7 +396,7 @@ impl JobTable {
                 let word = slot.state.load(Ordering::Acquire);
                 let state = JobState::from_word(word);
                 // Free is its own word: a place being taken (`CLAIMING`) is not free.
-                if word == JobState::Free.word() {
+                if word == JobState::Free.byte() {
                     free.get_or_insert(rank);
                 } else if state.is_over() {
                     ended += 1;
@@ -412,7 +407,7 @@ impl JobTable {
                 }
             }
             let (rank, current) = match (free, oldest) {
-                (Some(rank), _) => (rank, JobState::Free.word()),
+                (Some(rank), _) => (rank, JobState::Free.byte()),
                 (None, Some((rank, _, word))) if ended > kept => (rank, word),
                 _ => return None,
             };
@@ -1750,7 +1745,7 @@ impl Registry {
             self.jobs.ends.fetch_add(1, Ordering::AcqRel) + 1,
             Ordering::Release,
         );
-        slot.state.store(state.word(), Ordering::Release);
+        slot.state.store(state.byte(), Ordering::Release);
     }
 
     /// Runs one step of a job: what the runner of the facade calls, on the band of the
@@ -1792,7 +1787,7 @@ impl Registry {
         if slot.pause.load(Ordering::Acquire) {
             // One atomic change of state: a wake that came late takes up a job paused
             // already, which says `job.paused` once.
-            if slot.state.swap(JobState::Paused.word(), Ordering::AcqRel) != JobState::Paused.word()
+            if slot.state.swap(JobState::Paused.byte(), Ordering::AcqRel) != JobState::Paused.byte()
             {
                 self.job_paused_or_resumed(CoreTopic::JobPaused, &task.control);
             }
@@ -2185,7 +2180,7 @@ impl Registry {
             }
             task.control.ending = true;
             slot.state
-                .store(JobState::Finishing.word(), Ordering::Release);
+                .store(JobState::Finishing.byte(), Ordering::Release);
             return self.post_job_end(slot, task);
         }
         self.finish_job(slot, task, state);
@@ -2503,7 +2498,7 @@ impl Registry {
                 job,
                 envelope.invocation,
                 envelope.track,
-                [u64::from(state.word()), 0],
+                [u64::from(state.byte()), 0],
             );
         }
     }
@@ -2551,7 +2546,7 @@ impl Registry {
             task.control.id,
             task.control.invocation,
             task.control.track,
-            [u64::from(state.word()), 0],
+            [u64::from(state.byte()), 0],
         );
         task.envelope.args = None;
         // The dry run of a prepared command answers its plan; what its preparation handed on
@@ -2673,7 +2668,7 @@ impl Registry {
         // through its log; nothing touches the storage on this thread.
         if let Some(task) = slot.parked.pop() {
             slot.state
-                .store(JobState::Running.word(), Ordering::Release);
+                .store(JobState::Running.byte(), Ordering::Release);
             self.spawn_or_fail(slot, task);
         } else if let Some(runner) = self.runner.get() {
             // A job its runner holds aside (paused for energy) is reached through the runner.
@@ -2726,12 +2721,12 @@ impl Registry {
         // (`job_info`, `pause_job`, `cancel_job`, with `Acquire`): `Release` on the change
         // gives them what was written before it. A failed exchange uses nothing it read:
         // `Relaxed`.
-        if slot.state.load(Ordering::Relaxed) == JobState::Paused.word()
+        if slot.state.load(Ordering::Relaxed) == JobState::Paused.byte()
             && slot
                 .state
                 .compare_exchange(
-                    JobState::Paused.word(),
-                    JobState::Running.word(),
+                    JobState::Paused.byte(),
+                    JobState::Running.byte(),
                     Ordering::Release,
                     Ordering::Relaxed,
                 )

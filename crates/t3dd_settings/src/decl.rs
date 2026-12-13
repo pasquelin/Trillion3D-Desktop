@@ -52,7 +52,7 @@ t3dd_base::define_choice_table!(Source {
     Scene,
     User,
     Session
-} read);
+} read byte);
 
 impl Source {
     /// The name of the source, in messages and in the provenance.

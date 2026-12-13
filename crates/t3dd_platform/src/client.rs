@@ -240,17 +240,12 @@ pub(crate) enum DisplaysSeen {
     Some,
 }
 
-t3dd_base::define_choice_table!(pub(crate) DisplaysSeen { Unknown, None, Some } read);
+t3dd_base::define_choice_table!(pub(crate) DisplaysSeen { Unknown, None, Some } read byte);
 
 impl DisplaysSeen {
-    /// Its byte on the link: its rank (`t3dd_base::CHOICE_RANKS`).
-    const fn byte(self) -> u8 {
-        self.rank() as u8
-    }
-
     /// The state of its byte; not read yet for a byte no state has.
     fn of(byte: u8) -> Self {
-        Self::from_rank(usize::from(byte)).unwrap_or(Self::Unknown)
+        Self::from_byte(byte).unwrap_or(Self::Unknown)
     }
 }
 
@@ -403,7 +398,7 @@ impl LoopLink {
         posed: t3dd_topology::ThreadClass,
         read: t3dd_topology::ReadBack,
     ) {
-        let number = |class: t3dd_topology::ThreadClass| class.rank() as u8 + 1;
+        let number = |class: t3dd_topology::ThreadClass| class.byte() + 1;
         self.main_class.store(number(posed), Ordering::Relaxed);
         self.main_class_read
             .store(class_read(read).map_or(0, number), Ordering::Relaxed);

@@ -37,17 +37,12 @@ pub(crate) enum SlotState {
     Closing,
 }
 
-t3dd_base::define_choice_table!(pub(crate) SlotState { Free, Asked, Open, Closing } read);
+t3dd_base::define_choice_table!(pub(crate) SlotState { Free, Asked, Open, Closing } read byte);
 
 impl SlotState {
-    /// Its byte in the word of the board: its rank (`t3dd_base::CHOICE_RANKS`).
-    const fn byte(self) -> u8 {
-        self.rank() as u8
-    }
-
     /// The state of its byte; a free slot for a byte no state has.
     fn of(byte: u8) -> Self {
-        Self::from_rank(usize::from(byte)).unwrap_or(Self::Free)
+        Self::from_byte(byte).unwrap_or(Self::Free)
     }
 
     /// Whether it holds a window asked or open.
@@ -363,8 +358,7 @@ impl WindowBoard {
             flags |= flag::ON_DISPLAY;
         }
         cell.flags.store(flags, Ordering::Relaxed);
-        cell.mode
-            .store(described.mode.rank() as u8, Ordering::Relaxed);
+        cell.mode.store(described.mode.byte(), Ordering::Relaxed);
         cell.display
             .store(described.display.map_or(0, |key| key.0), Ordering::Relaxed);
         cell.on_display.store(
@@ -372,12 +366,12 @@ impl WindowBoard {
             Ordering::Relaxed,
         );
         cell.cursor
-            .store(described.cursor.rank() as u8, Ordering::Relaxed);
+            .store(described.cursor.byte(), Ordering::Relaxed);
         cell.cursor_icon
-            .store(described.cursor_icon.rank() as u8, Ordering::Relaxed);
+            .store(described.cursor_icon.byte(), Ordering::Relaxed);
         cell.holders.store(described.holders, Ordering::Relaxed);
         cell.surface
-            .store(described.surface.rank() as u8, Ordering::Relaxed);
+            .store(described.surface.byte(), Ordering::Relaxed);
         cell.seq
             .store(seq.wrapping_add(1).wrapping_add(1), Ordering::Release);
     }
@@ -508,16 +502,16 @@ impl WindowBoard {
             minimized: flags & flag::MINIMIZED != 0,
             maximized: flags & flag::MAXIMIZED != 0,
             visible: flags & flag::VISIBLE != 0,
-            cursor: CursorMode::from_rank(usize::from(raw.cursor)).unwrap_or_default(),
-            cursor_icon: CursorIcon::from_rank(usize::from(raw.cursor_icon)).unwrap_or_default(),
+            cursor: CursorMode::from_byte(raw.cursor).unwrap_or_default(),
+            cursor_icon: CursorIcon::from_byte(raw.cursor_icon).unwrap_or_default(),
             on_display,
             ime: flags & flag::IME != 0,
-            mode: WindowModeKind::from_rank(usize::from(raw.mode))
+            mode: WindowModeKind::from_byte(raw.mode)
                 .unwrap_or_default()
                 .on(display),
             decorations: flags & flag::DECORATED != 0,
             holders: raw.holders,
-            surface: SurfaceState::from_rank(usize::from(raw.surface)).unwrap_or_default(),
+            surface: SurfaceState::from_byte(raw.surface).unwrap_or_default(),
         })
     }
 

@@ -29,7 +29,7 @@ use super::worker::spawn_worker;
 use super::{
     AttachedId, Choice, Count, CreationRules, Family, FrameHelpsBackground, Occupant,
     ParticipantSlot, ReserveRule, SchedulerConfig, Shared, StartRules, TaskError, Tunables,
-    WaitedAbsence, WakePolicy, class_index, fraction_of, lock, real_of,
+    WaitedAbsence, WakePolicy, fraction_of, lock, real_of,
 };
 use crate::atomics::Hardware;
 use crate::counters::Counter;
@@ -973,7 +973,7 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved, appl
     let classes = [config.frame_class, resolved.service_class];
     let mut changed = false;
     for family in Family::ALL {
-        let class = class_index(classes[family.rank()]);
+        let class = classes[family.rank()].byte();
         changed |= tunables.class[family.rank()].swap(class, Ordering::Relaxed) != class;
     }
     // The class of the waited workers: each poses it again at its next wake, as the workers of
@@ -1012,16 +1012,16 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved, appl
     // the workers are not asked to pose theirs again.
     tunables
         .attached_class
-        .store(class_index(config.conductor_class), Ordering::Relaxed);
+        .store(config.conductor_class.byte(), Ordering::Relaxed);
     // The class of the thread of the timekeeper: it compares it with its own at each wake.
     tunables
         .timekeeper_class
-        .store(class_index(config.timekeeper_class), Ordering::Relaxed);
+        .store(config.timekeeper_class.byte(), Ordering::Relaxed);
     if changed {
         tunables.class_epoch.fetch_add(1, Ordering::AcqRel);
     }
     // Four placements: the rank fits a byte.
-    let placement = resolved.placement.rank() as u8;
+    let placement = resolved.placement.byte();
     if tunables.placement.swap(placement, Ordering::Relaxed) != placement {
         tunables.placement_epoch.fetch_add(1, Ordering::AcqRel);
     }
@@ -1335,7 +1335,7 @@ pub(crate) fn calibrate(shared: &Shared, ponger: usize) {
 /// Whether a session of the performance hint is active: one read.
 #[inline]
 fn perf_hint_live(shared: &Shared) -> bool {
-    shared.perf_hint_state.load(Ordering::Acquire) == PerfHintState::Active.to_u8()
+    shared.perf_hint_state.load(Ordering::Acquire) == PerfHintState::Active.byte()
 }
 
 #[cfg(test)]
@@ -1525,7 +1525,7 @@ impl Scheduler {
             ),
             perf_hint_sink: BoundedQueue::new(NonZeroUsize::MIN),
             perf_hint_switch: AtomicBool::new(false),
-            perf_hint_state: AtomicU8::new(PerfHintState::Absent.to_u8()),
+            perf_hint_state: AtomicU8::new(PerfHintState::Absent.byte()),
             stage_epoch: CacheAligned(AtomicU64::new(0)),
             runs_open: CacheAligned(AtomicU32::new(0)),
             running_blocking: CacheAligned(AtomicU32::new(0)),
@@ -1535,7 +1535,7 @@ impl Scheduler {
             waited_blocking_first: CacheAligned(AtomicBool::new(false)),
             waited_live: AtomicU32::new(0),
             waited_entered: AtomicU32::new(0),
-            waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked.rank() as u8),
+            waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked.byte()),
             applications: AtomicU64::new(0),
             waited_refused_in: AtomicU64::new(0),
             waited_growth_waits: AtomicBool::new(false),

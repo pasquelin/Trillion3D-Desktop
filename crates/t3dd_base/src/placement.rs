@@ -20,7 +20,7 @@ crate::define_choice_table! {
         /// One core per worker, along the domains: on a measure only, never a default.
         Core,
     }
-    read docs
+    read byte docs
 }
 
 impl Placement {

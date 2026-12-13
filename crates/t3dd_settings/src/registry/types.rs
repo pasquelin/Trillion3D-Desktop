@@ -548,7 +548,7 @@ t3dd_base::define_choice_table!(pub(crate) Cause {
     Fact,
     Reload,
     Imposed
-} read);
+} read byte);
 
 /// The event `setting.changed`, made only when a client follows it.
 #[derive(Clone, Debug, PartialEq)]

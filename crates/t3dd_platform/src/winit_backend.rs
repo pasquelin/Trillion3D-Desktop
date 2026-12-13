@@ -67,14 +67,7 @@ enum NamedButton {
     Forward,
 }
 
-t3dd_base::define_choice_table!(pub(crate) NamedButton { Left, Right, Middle, Back, Forward });
-
-impl NamedButton {
-    /// Its position: its rank, which a byte holds (`t3dd_base::CHOICE_RANKS`).
-    const fn position(self) -> u8 {
-        self.rank() as u8
-    }
-}
+t3dd_base::define_choice_table!(pub(crate) NamedButton { Left, Right, Middle, Back, Forward } byte);
 
 /// Fixed (format): the count of the buttons winit names; the others are numbered past them.
 const NAMED_BUTTONS: u16 = NamedButton::ALL.len() as u16;
@@ -607,11 +600,11 @@ fn left_target(
 /// evdev under Wayland, a number of X11 past the wheel under X11, as is elsewhere.
 fn button_of(button: MouseButton, numbers: ButtonNumbers) -> u8 {
     match button {
-        MouseButton::Left => NamedButton::Left.position(),
-        MouseButton::Right => NamedButton::Right.position(),
-        MouseButton::Middle => NamedButton::Middle.position(),
-        MouseButton::Back => NamedButton::Back.position(),
-        MouseButton::Forward => NamedButton::Forward.position(),
+        MouseButton::Left => NamedButton::Left.byte(),
+        MouseButton::Right => NamedButton::Right.byte(),
+        MouseButton::Middle => NamedButton::Middle.byte(),
+        MouseButton::Back => NamedButton::Back.byte(),
+        MouseButton::Forward => NamedButton::Forward.byte(),
         MouseButton::Other(n) => {
             let position = match numbers {
                 ButtonNumbers::Position => Some(n),

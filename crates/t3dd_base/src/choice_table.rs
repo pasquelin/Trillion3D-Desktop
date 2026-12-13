@@ -9,17 +9,22 @@ pub const CHOICE_RANKS: usize = u8::MAX as usize + 1;
 /// variant is numbered 0: `ALL`, every variant in the order it is written, and `rank`, the place
 /// of a variant in `ALL`, which is also its number. With the word `read` after the variants, it
 /// also writes `from_rank`, the variant of a rank, for a type whose rank is read back (from a
-/// setting, a reflected value, a byte or a word). What is stored of a choice is its rank, written
-/// by `rank` and read back by `from_rank`: one numbering, never the number of a variant on one
-/// side and its place in a table on the other. `pub(crate)` before the type keeps the table
+/// setting, a reflected value or a word). With the word `byte` after them (`read byte`, or
+/// `byte` alone for a type whose byte is never read back), it writes `byte`, the rank as a byte,
+/// and with `read` `from_byte`, the variant of a byte: the one conversion of a rank to the byte
+/// an atomic or a packed word holds, and back. What is stored of a choice is its rank, written
+/// by `rank` (or `byte`) and read back by `from_rank` (or `from_byte`): one numbering, never the
+/// number of a variant on one side and its place in a table on the other. `pub(crate)` before the type keeps the table
 /// inside its crate, for a type nothing outside it reads by its rank. `#[derive(SettingChoice)]`
 /// gives a choice of a crate that sees the settings the same table when it is asked for it, by
-/// `#[setting_choice(table)]` or `#[setting_choice(table, read)]`, kept inside its crate by the
-/// word `crate` (`#[setting_choice(table, read, crate)]`).
+/// `#[setting_choice(table)]` or `#[setting_choice(table, read)]`, with its byte by the word
+/// `byte`, kept inside its crate by the word `crate` (`#[setting_choice(table, read, byte,
+/// crate)]`).
 ///
 /// For a choice whose texts another crate gives (the reflection of a choice of a crate that does
-/// not see it), the enumeration itself is written inside the macro, followed by `read docs`: the
-/// macro writes it as it is, its table with `from_rank`, and `VARIANT_DOCS`, the words of the
+/// not see it), the enumeration itself is written inside the macro, followed by `read docs` (or
+/// `read byte docs`): the macro writes it as it is, its table with `from_rank` (and its byte),
+/// and `VARIANT_DOCS`, the words of the
 /// `///` of each variant at its rank. The text of a variant is so written once, where the variant
 /// is; a constant, it is in no build that does not read it.
 ///
@@ -42,6 +47,22 @@ pub const CHOICE_RANKS: usize = u8::MAX as usize + 1;
 /// assert_eq!(Side::Right.rank(), 1);
 /// assert_eq!(Side::from_rank(Side::Left.rank()), Some(Side::Left));
 /// assert_eq!(Side::from_rank(2), None);
+/// ```
+///
+/// With its byte:
+///
+/// ```
+/// #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// pub enum Side {
+///     /// Left.
+///     Left,
+///     /// Right.
+///     Right,
+/// }
+/// t3dd_base::define_choice_table!(Side { Left, Right } read byte);
+/// assert_eq!(Side::Right.byte(), 1);
+/// assert_eq!(Side::from_byte(Side::Left.byte()), Some(Side::Left));
+/// assert_eq!(Side::from_byte(2), None);
 /// ```
 ///
 /// A variant left out stops the compilation:
@@ -119,11 +140,11 @@ pub const CHOICE_RANKS: usize = u8::MAX as usize + 1;
 /// ```
 ///
 /// Every rank fits a byte: a table holds at most [`CHOICE_RANKS`](crate::CHOICE_RANKS)
-/// variants, checked by the compiler, so that `rank() as u8`, and any conversion of a rank to a
-/// wider integer, never loses a bit. A site that stores a rank in a byte or a word needs no guard
-/// of its own; only a rank plus one asks for one.
+/// variants, checked by the compiler, so that `byte`, and any conversion of a rank to a wider
+/// integer, never loses a bit. A site that stores a rank in a byte or a word needs no guard of
+/// its own; only a rank plus one asks for one.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0080
 /// t3dd_base::define_choice_table! {
 ///     #[derive(Clone, Copy)]
 ///     pub enum Wide {
@@ -165,7 +186,7 @@ macro_rules! define_choice_table {
         }
 
         $crate::define_choice_table!(@table [pub] $ty [$($variant)+]);
-        $crate::define_choice_table!(@read [pub] $ty);
+        $crate::define_choice_table!(@words [pub] $ty [read]);
 
         impl $ty {
             /// Fixed (structure): the words of the `///` of each variant, its lines joined by a
@@ -174,19 +195,30 @@ macro_rules! define_choice_table {
                 [$($crate::define_choice_table!(@doc [] $(#[$($variant_attr)*])*)),+];
         }
     };
-    (pub(crate) $ty:ident { $($variant:ident),+ $(,)? } read) => {
+    (
+        $(#[$($attr:tt)*])*
+        pub enum $ty:ident {
+            $($(#[$($variant_attr:tt)*])* $variant:ident),+ $(,)?
+        }
+        read byte docs
+    ) => {
+        $crate::define_choice_table! {
+            $(#[$($attr)*])*
+            pub enum $ty {
+                $($(#[$($variant_attr)*])* $variant),+
+            }
+            read docs
+        }
+        $crate::define_choice_table!(@words [pub] $ty [byte]);
+        $crate::define_choice_table!(@from_byte [pub] $ty);
+    };
+    (pub(crate) $ty:ident { $($variant:ident),+ $(,)? } $($word:ident)*) => {
         $crate::define_choice_table!(@table [pub(crate)] $ty [$($variant)+]);
-        $crate::define_choice_table!(@read [pub(crate)] $ty);
+        $crate::define_choice_table!(@words [pub(crate)] $ty [$($word)*]);
     };
-    (pub(crate) $ty:ident { $($variant:ident),+ $(,)? }) => {
-        $crate::define_choice_table!(@table [pub(crate)] $ty [$($variant)+]);
-    };
-    ($ty:ident { $($variant:ident),+ $(,)? } read) => {
+    ($ty:ident { $($variant:ident),+ $(,)? } $($word:ident)*) => {
         $crate::define_choice_table!(@table [pub] $ty [$($variant)+]);
-        $crate::define_choice_table!(@read [pub] $ty);
-    };
-    ($ty:ident { $($variant:ident),+ $(,)? }) => {
-        $crate::define_choice_table!(@table [pub] $ty [$($variant)+]);
+        $crate::define_choice_table!(@words [pub] $ty [$($word)*]);
     };
     (@table [$($vis:tt)+] $ty:ident [$($variant:ident)+]) => {
         impl $ty {
@@ -208,7 +240,7 @@ macro_rules! define_choice_table {
         const _: () = {
             assert!(
                 $ty::ALL.len() <= $crate::CHOICE_RANKS,
-                "a closed choice holds at most 256 variants: every rank fits a byte"
+                "a closed choice holds at most `CHOICE_RANKS` variants: every rank fits a byte"
             );
             assert!(
                 $ty::ALL[0] as isize == 0,
@@ -225,7 +257,8 @@ macro_rules! define_choice_table {
             }
         };
     };
-    (@read [$($vis:tt)+] $ty:ident) => {
+    (@words [$($vis:tt)+] $ty:ident []) => {};
+    (@words [$($vis:tt)+] $ty:ident [read]) => {
         impl $ty {
             /// The choice of rank `rank` in `ALL`, as `rank` gives it; `None` past the last.
             $($vis)+ const fn from_rank(rank: usize) -> ::core::option::Option<Self> {
@@ -234,6 +267,28 @@ macro_rules! define_choice_table {
                 } else {
                     ::core::option::Option::None
                 }
+            }
+        }
+    };
+    (@words [$($vis:tt)+] $ty:ident [byte]) => {
+        impl $ty {
+            /// Its rank as a byte, what an atomic or a packed word holds it as: never a lost
+            /// bit, a table holding at most `CHOICE_RANKS` variants.
+            $($vis)+ const fn byte(self) -> u8 {
+                self.rank() as u8
+            }
+        }
+    };
+    (@words [$($vis:tt)+] $ty:ident [read byte]) => {
+        $crate::define_choice_table!(@words [$($vis)+] $ty [read]);
+        $crate::define_choice_table!(@words [$($vis)+] $ty [byte]);
+        $crate::define_choice_table!(@from_byte [$($vis)+] $ty);
+    };
+    (@from_byte [$($vis:tt)+] $ty:ident) => {
+        impl $ty {
+            /// The choice of the byte `byte`, as `byte` gives it; `None` past the last.
+            $($vis)+ const fn from_byte(byte: u8) -> ::core::option::Option<Self> {
+                Self::from_rank(byte as usize)
             }
         }
     };

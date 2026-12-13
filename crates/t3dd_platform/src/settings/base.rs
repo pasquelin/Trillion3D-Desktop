@@ -24,7 +24,7 @@ use crate::display::DisplayKey;
     t3dd_reflect::Reflect,
 )]
 #[reflect(name = "window.initial_mode_choice")]
-#[setting_choice(table, read, crate)]
+#[setting_choice(table, read, byte, crate)]
 pub enum WindowModeKind {
     /// A window of the desktop, with its frame.
     #[default]

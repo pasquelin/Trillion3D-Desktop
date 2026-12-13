@@ -53,12 +53,12 @@ t3dd_base::define_choice_table!(pub(crate) StateByte {
     On,
     Stopping,
     Blocked
-} read);
+} read byte);
 
 impl StateByte {
     /// The byte read back; a byte no state writes reads off.
     fn of(byte: u8) -> Self {
-        Self::from_rank(usize::from(byte)).unwrap_or(Self::Off)
+        Self::from_byte(byte).unwrap_or(Self::Off)
     }
 
     /// As a state of a module, blocked by `capability`.
@@ -191,7 +191,7 @@ impl BoardEntry {
             required_by,
             declared,
             facts: FactBox::new(gives),
-            state: AtomicU8::new(StateByte::Off.rank() as u8),
+            state: AtomicU8::new(StateByte::Off.byte()),
             asked_on: AtomicBool::new(false),
             mark: AtomicU64::new(0),
             alive: AtomicU32::new(0),
@@ -361,7 +361,7 @@ impl BoardEntry {
     /// the state is written: a reader never sees it blocked by nothing. A state off forgets the
     /// due of its service too: the board may outlive a host dropped without its stop.
     pub(crate) fn publish(&self, byte: StateByte) {
-        self.state.store(byte.rank() as u8, Ordering::Release);
+        self.state.store(byte.byte(), Ordering::Release);
         if byte != StateByte::Blocked {
             self.clear_blocked();
         }

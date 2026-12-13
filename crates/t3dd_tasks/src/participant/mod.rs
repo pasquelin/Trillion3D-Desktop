@@ -139,19 +139,13 @@ t3dd_base::define_choice_table!(pub(crate) Occupant {
     AttachedParticipant,
     AttachedMain,
     WaitedWorker
-} read);
+} read byte);
 
 impl Occupant {
-    /// Its stored value: its rank, which a byte holds (`t3dd_base::CHOICE_RANKS`).
-    #[inline]
-    pub(crate) const fn byte(self) -> u8 {
-        self.rank() as u8
-    }
-
     /// From its stored value (`byte`); nobody for a byte no occupant has.
     #[inline]
     pub(crate) fn from_u8(value: u8) -> Self {
-        Self::from_rank(usize::from(value)).unwrap_or(Self::Free)
+        Self::from_byte(value).unwrap_or(Self::Free)
     }
 
     /// The family of a worker: a waited worker is one of the service family (amendment 42
@@ -186,7 +180,6 @@ impl Occupant {
 /// Why no waited worker runs (amendment 42 point 5 (f)), as `task.worker.list` says it; stored
 /// by its place in `WaitedAbsence::ALL`, the order of the declaration.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[repr(u8)]
 pub(crate) enum WaitedAbsence {
     /// At least one runs, or is being made.
     None,
@@ -214,12 +207,12 @@ t3dd_base::define_choice_table!(pub(crate) WaitedAbsence {
     NoThread,
     ClassRefused,
     WaitingForAHigherCreator
-} read);
+} read byte);
 
 impl WaitedAbsence {
     /// The reason of a stored value.
     pub(crate) fn of(code: u8) -> Self {
-        Self::from_rank(usize::from(code)).unwrap_or(Self::None)
+        Self::from_byte(code).unwrap_or(Self::None)
     }
 
     /// Its name, as `task.worker.list` writes it; empty while a waited worker runs.
@@ -707,8 +700,7 @@ impl Tunables {
 
     /// The placement of the workers.
     pub(crate) fn placement(&self) -> Placement {
-        Placement::from_rank(usize::from(self.placement.load(Ordering::Relaxed)))
-            .unwrap_or(Placement::Off)
+        Placement::from_byte(self.placement.load(Ordering::Relaxed)).unwrap_or(Placement::Off)
     }
 
     /// Whether the counters count.
@@ -718,9 +710,9 @@ impl Tunables {
     }
 }
 
-/// The class of rank `rank` (`ThreadClass::rank`, what `class_index` stores).
+/// The class of rank `rank` (`ThreadClass::byte`, what an atomic of a class stores).
 fn class_at(rank: u8) -> ThreadClass {
-    ThreadClass::from_rank(usize::from(rank)).unwrap_or(ThreadClass::Standard)
+    ThreadClass::from_byte(rank).unwrap_or(ThreadClass::Standard)
 }
 
 /// Takes `mutex`, which guards nothing a panic could leave half written: a poisoned guard
@@ -759,12 +751,6 @@ pub(crate) fn read_cell<T, R>(cell: &AtomicRefCell<T>, read: impl FnOnce(&T) -> 
     }
 }
 
-/// The rank of `class` (`ThreadClass::rank`), what an atomic of a class stores.
-pub(crate) fn class_index(class: ThreadClass) -> u8 {
-    // Seven classes: the rank fits a byte.
-    class.rank() as u8
-}
-
 /// Fixed (structure): the bits of a class in the word of the classes of the waited workers.
 const CLASS_BITS: u32 = 8;
 
@@ -796,8 +782,8 @@ impl WaitedClasses {
     /// The word that holds them: the waited class in the low bits, then the class of the
     /// service, then the number of the application, on its `APPLICATION_BITS`.
     pub(crate) fn word(self) -> u64 {
-        u64::from(class_index(self.waited))
-            | (u64::from(class_index(self.service)) << CLASS_BITS)
+        u64::from(self.waited.byte())
+            | (u64::from(self.service.byte()) << CLASS_BITS)
             | ((self.application & ((1 << APPLICATION_BITS) - 1)) << APPLICATION_AT)
     }
 
@@ -1144,8 +1130,7 @@ impl Shared {
 
     /// Writes why no waited worker runs.
     pub(crate) fn set_waited_absence(&self, absence: WaitedAbsence) {
-        self.waited_absence
-            .store(absence.rank() as u8, Ordering::Release);
+        self.waited_absence.store(absence.byte(), Ordering::Release);
     }
 
     /// Begins an application of the settings, before it changes any class: its number, the
@@ -1360,7 +1345,7 @@ pub(crate) fn take_class_said(
     // Said already: the thread was refused this class at a pose before, whatever the reason and
     // whatever was asked between — a class changed elsewhere poses every class again. One bit
     // per class in the record of the thread, under the lock taken here anyway.
-    let bit = 1_u8.checked_shl(u32::from(class_index(class))).unwrap_or(0);
+    let bit = 1_u8.checked_shl(u32::from(class.byte())).unwrap_or(0);
     let mut said_already = false;
     shared.threads.update_said(place, |record, said| {
         if refused {
@@ -1382,7 +1367,7 @@ pub(crate) fn take_class_said(
             crate::diagnostics::Signal::ClassRefused,
             crate::diagnostics::pair_word(
                 t3dd_base::noise::saturated_u32(place),
-                u32::from(class_index(class)),
+                u32::from(class.byte()),
             ),
         );
         t3dd_journal::journal!(
@@ -1481,7 +1466,7 @@ mod class_tests {
     #[test]
     fn every_waited_absence_comes_back_from_its_value() {
         for absence in WaitedAbsence::ALL {
-            assert_eq!(WaitedAbsence::of(absence.rank() as u8), absence);
+            assert_eq!(WaitedAbsence::of(absence.byte()), absence);
             assert_eq!(absence.name().is_empty(), absence == WaitedAbsence::None);
         }
     }

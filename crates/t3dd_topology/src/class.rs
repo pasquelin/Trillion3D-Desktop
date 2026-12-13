@@ -34,7 +34,7 @@ t3dd_base::define_choice_table!(ThreadClass {
     Idle,
     FixedRealtime,
     RealtimeAudio
-} read);
+} read byte);
 
 impl ThreadClass {
     /// The name of the class, as the settings write it.

@@ -33,7 +33,7 @@ pub enum MemoryPressure {
     Critical,
 }
 
-t3dd_base::define_choice_table!(pub(crate) MemoryPressure { Normal, Warning, Critical } read);
+t3dd_base::define_choice_table!(pub(crate) MemoryPressure { Normal, Warning, Critical } read byte);
 
 impl MemoryPressure {
     /// The text form.
@@ -45,15 +45,9 @@ impl MemoryPressure {
         }
     }
 
-    /// Its code in the published byte: its rank, `normal` 0, `warning` 1, `critical` 2, which
-    /// fits the two bits the byte gives it.
-    const fn bits(self) -> u8 {
-        self.rank() as u8
-    }
-
     /// The level of a code of the published byte; any code past `warning` is `critical`.
     const fn from_bits(bits: u8) -> Self {
-        match Self::from_rank(bits as usize) {
+        match Self::from_byte(bits) {
             Some(level) => level,
             None => Self::Critical,
         }
@@ -63,11 +57,11 @@ impl MemoryPressure {
 /// The published pressure, in one byte: the two low bits hold the level read, the next
 /// two the simulated one plus one (zero: no simulation). One relaxed load reads both.
 /// It starts at a `normal` level read, with no simulation.
-static PUBLISHED: AtomicU8 = AtomicU8::new(MemoryPressure::Normal.bits());
+static PUBLISHED: AtomicU8 = AtomicU8::new(MemoryPressure::Normal.byte());
 /// Fixed (structure): the two bits of the level read, low in the published byte.
 const READ_MASK: u8 = 0b0011;
 // Every level fits the two bits of the level read.
-const _: () = assert!(MemoryPressure::Critical.bits() <= READ_MASK);
+const _: () = assert!(MemoryPressure::Critical.byte() <= READ_MASK);
 /// Fixed (structure): where the simulated level starts, after the two bits of the level
 /// read.
 const SIMULATED_SHIFT: u32 = 2;
@@ -97,7 +91,7 @@ pub fn pressure_parts() -> (MemoryPressure, Option<MemoryPressure>) {
 /// `memory.pressure.simulate` and the simulation of the fact `memory.pressure` both land
 /// here. In development only, by the commands that call it.
 pub fn simulate_pressure(level: Option<MemoryPressure>) {
-    let simulated = level.map_or(0, |level| level.bits() + 1) << SIMULATED_SHIFT;
+    let simulated = level.map_or(0, |level| level.byte() + 1) << SIMULATED_SHIFT;
     let _previous = PUBLISHED.try_update(Ordering::Relaxed, Ordering::Relaxed, |published| {
         Some((published & READ_MASK) | simulated)
     });
@@ -106,7 +100,7 @@ pub fn simulate_pressure(level: Option<MemoryPressure>) {
 /// Publishes the level read, keeping the simulated one.
 fn publish_read(level: MemoryPressure) {
     let _previous = PUBLISHED.try_update(Ordering::Relaxed, Ordering::Relaxed, |published| {
-        Some((published & !READ_MASK) | level.bits())
+        Some((published & !READ_MASK) | level.byte())
     });
 }
 

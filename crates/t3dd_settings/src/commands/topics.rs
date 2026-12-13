@@ -214,13 +214,13 @@ impl SettingChangedEvent {
         Some(Self {
             key: SettingKey(u32::try_from(head & u64::from(u32::MAX)).ok()?),
             target: EventTarget::of_word(target),
-            cause: Cause::from_rank(usize::from(byte(CAUSE_SHIFT)))?,
-            source: Source::from_rank(usize::from(byte(SOURCE_SHIFT)))?,
+            cause: Cause::from_byte(byte(CAUSE_SHIFT))?,
+            source: Source::from_byte(byte(SOURCE_SHIFT))?,
             version,
             invocation,
             // A mark no table knows loses its value only: the event stays.
-            old: ScalarTag::of(byte(OLD_SHIFT)).and_then(|tag| scalar_of(tag, old)),
-            new: ScalarTag::of(byte(NEW_SHIFT)).and_then(|tag| scalar_of(tag, new)),
+            old: ScalarTag::from_byte(byte(OLD_SHIFT)).and_then(|tag| scalar_of(tag, old)),
+            new: ScalarTag::from_byte(byte(NEW_SHIFT)).and_then(|tag| scalar_of(tag, new)),
         })
     }
 }
@@ -231,10 +231,10 @@ pub(crate) fn setting_changed_words(event: &SettingChanged, target: u64) -> Word
     let (old_tag, old) = scalar_word(event.old.as_ref());
     let (new_tag, new) = scalar_word(event.new.as_ref());
     let head = u64::from(event.key.0)
-        | ((event.cause.rank() as u64) << CAUSE_SHIFT)
-        | ((event.position.source().rank() as u64) << SOURCE_SHIFT)
-        | ((old_tag.rank() as u64) << OLD_SHIFT)
-        | ((new_tag.rank() as u64) << NEW_SHIFT);
+        | (u64::from(event.cause.byte()) << CAUSE_SHIFT)
+        | (u64::from(event.position.source().byte()) << SOURCE_SHIFT)
+        | (u64::from(old_tag.byte()) << OLD_SHIFT)
+        | (u64::from(new_tag.byte()) << NEW_SHIFT);
     [head, event.version, event.invocation, old, new, target]
 }
 
@@ -266,14 +266,7 @@ t3dd_base::define_choice_table!(pub(crate) ScalarTag {
     Float,
     Choice,
     Name
-} read);
-
-impl ScalarTag {
-    /// The tag whose rank is `byte`, if any.
-    fn of(byte: u8) -> Option<Self> {
-        Self::from_rank(usize::from(byte))
-    }
-}
+} read byte);
 
 /// The tag and the word of a scalar an event carries; `ScalarTag::None` when there is none,
 /// or when it is not one word (a rate, a vector, a text).

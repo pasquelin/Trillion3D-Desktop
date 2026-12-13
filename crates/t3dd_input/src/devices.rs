@@ -76,7 +76,7 @@ t3dd_base::define_choice_table!(pub(crate) DeviceKind {
     Gamepad,
     Touch,
     Injected
-} read);
+} read byte);
 
 /// Fixed (format): the path a device is read by; its rank is written in the description of a
 /// slot.
@@ -109,7 +109,7 @@ t3dd_base::define_choice_table!(pub(crate) InputPath {
     GameController,
     Injection,
     Platform
-} read);
+} read byte);
 
 /// What is said of a device when it is attached.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -135,8 +135,8 @@ impl DeviceDescription {
     fn to_word(self) -> u64 {
         let mut bytes = [0; DESCRIPTION_BYTES];
         // Every rank fits a byte (`t3dd_base::CHOICE_RANKS`).
-        bytes[0] = self.kind.rank() as u8;
-        bytes[1] = self.path.rank() as u8;
+        bytes[0] = self.kind.byte();
+        bytes[1] = self.path.byte();
         bytes[2] = self.producer.number();
         bytes[NAME_AT..].copy_from_slice(&self.name.raw().to_le_bytes());
         u64::from_le_bytes(bytes)
@@ -147,8 +147,8 @@ impl DeviceDescription {
         let mut name = [0; DESCRIPTION_BYTES - NAME_AT];
         name.copy_from_slice(&bytes[NAME_AT..]);
         Some(Self {
-            kind: DeviceKind::from_rank(usize::from(bytes[0]))?,
-            path: InputPath::from_rank(usize::from(bytes[1]))?,
+            kind: DeviceKind::from_byte(bytes[0])?,
+            path: InputPath::from_byte(bytes[1])?,
             producer: ProducerKind::from_number(bytes[2]),
             name: NameId::from_raw(u32::from_le_bytes(name))?,
         })

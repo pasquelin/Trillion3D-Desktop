@@ -305,8 +305,8 @@ fn system_commands_order_is_total() {
     // same values, each block's its own, folded in the same order.
     assert_eq!(one, four);
     let (_, played) = one;
-    let system = CallOrigin::System.rank() as u8;
-    let local = CallOrigin::Local.rank() as u8;
+    let system = CallOrigin::System.byte();
+    let local = CallOrigin::Local.byte();
     for tick in [1, 2] {
         let of_tick: Vec<(u32, u8)> = played
             .iter()

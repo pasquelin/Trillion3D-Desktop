@@ -45,12 +45,12 @@ t3dd_base::define_choice_table!(pub(crate) LoanState {
     Returned,
     ToDestroy,
     Orphan
-} read);
+} read byte);
 
 impl LoanState {
     /// The state of number `number`.
     fn of(number: u8) -> Self {
-        Self::from_rank(usize::from(number)).unwrap_or(Self::None)
+        Self::from_byte(number).unwrap_or(Self::None)
     }
 }
 
@@ -63,7 +63,7 @@ pub enum LoanAsk {
     Resize,
 }
 
-t3dd_base::define_choice_table!(pub(crate) LoanAsk { Create, Resize } read);
+t3dd_base::define_choice_table!(pub(crate) LoanAsk { Create, Resize } read byte);
 
 /// Who waits on a case for it to say `none`: one place per side, at its rank.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -108,8 +108,8 @@ impl SurfaceLoan {
     pub fn new(window: WindowId) -> Self {
         Self {
             window,
-            state: AtomicU8::new(LoanState::None.rank() as u8),
-            ask: AtomicU8::new(LoanAsk::Create.rank() as u8),
+            state: AtomicU8::new(LoanState::None.byte()),
+            ask: AtomicU8::new(LoanAsk::Create.byte()),
             extent: AtomicU64::new(0),
             surface: BoundedQueue::new(ONE),
             waiters: [BoundedQueue::new(ONE), BoundedQueue::new(ONE)],
@@ -133,19 +133,14 @@ impl SurfaceLoan {
     /// Changes the state from `from` to `to`: whether it held `from`.
     fn exchange(&self, from: LoanState, to: LoanState) -> Result<(), LoanState> {
         self.state
-            .compare_exchange(
-                from.rank() as u8,
-                to.rank() as u8,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
+            .compare_exchange(from.byte(), to.byte(), Ordering::AcqRel, Ordering::Acquire)
             .map(drop)
             .map_err(LoanState::of)
     }
 
     /// Writes `to`, the state `none` waking the thread that waits on the case.
     fn set(&self, to: LoanState) {
-        self.state.store(to.rank() as u8, Ordering::SeqCst);
+        self.state.store(to.byte(), Ordering::SeqCst);
         if to == LoanState::None {
             self.wake_waiters();
         }
@@ -166,8 +161,7 @@ impl SurfaceLoan {
     /// Whether it took it.
     pub fn ask_create(&self) -> bool {
         self.failed.store(false, Ordering::Relaxed);
-        self.ask
-            .store(LoanAsk::Create.rank() as u8, Ordering::Relaxed);
+        self.ask.store(LoanAsk::Create.byte(), Ordering::Relaxed);
         self.exchange(LoanState::None, LoanState::Lent).is_ok()
     }
 
@@ -190,8 +184,7 @@ impl SurfaceLoan {
 
     /// Lends `surface` to the main thread for the size `extent` of its layer.
     pub fn lend_for_resize(&self, surface: GpuSurface, extent: [u32; crate::PAIR]) {
-        self.ask
-            .store(LoanAsk::Resize.rank() as u8, Ordering::Relaxed);
+        self.ask.store(LoanAsk::Resize.byte(), Ordering::Relaxed);
         self.extent.store(pack(extent), Ordering::Relaxed);
         // The case holds no surface while the thread holds it: the push holds.
         let _ = self.surface.push(surface);
@@ -277,7 +270,7 @@ impl SurfaceLoan {
         let place = &self.waiters[side.rank()];
         let _ = place.pop();
         let _ = place.push(thread);
-        if self.state.load(Ordering::SeqCst) == LoanState::None.rank() as u8 {
+        if self.state.load(Ordering::SeqCst) == LoanState::None.byte() {
             let _ = place.pop();
             return true;
         }
@@ -288,7 +281,7 @@ impl SurfaceLoan {
 
     /// What the case asks of a surface lent.
     pub(crate) fn ask(&self) -> LoanAsk {
-        LoanAsk::from_rank(usize::from(self.ask.load(Ordering::Relaxed))).unwrap_or(LoanAsk::Create)
+        LoanAsk::from_byte(self.ask.load(Ordering::Relaxed)).unwrap_or(LoanAsk::Create)
     }
 
     /// The size a resize asks.

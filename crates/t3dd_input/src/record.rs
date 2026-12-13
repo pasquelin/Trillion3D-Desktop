@@ -138,7 +138,7 @@ pub enum TouchPhase {
     Cancel,
 }
 
-t3dd_base::define_choice_table!(pub(crate) TouchPhase { Start, Move, End, Cancel } read);
+t3dd_base::define_choice_table!(pub(crate) TouchPhase { Start, Move, End, Cancel } read byte);
 
 /// One input event, 64 bytes, aligned on its size.
 ///
@@ -263,7 +263,7 @@ impl InputRecord {
         write_f64(&mut record.payload, SECOND, position[1]);
         write_f32(&mut record.payload, TOUCH_PRESSURE, pressure.unwrap_or(0.0));
         // Every rank fits a byte (`t3dd_base::CHOICE_RANKS`).
-        record.payload[TOUCH_PHASE] = phase.rank() as u8;
+        record.payload[TOUCH_PHASE] = phase.byte();
         record.payload[TOUCH_PRESSURE_GIVEN] = u8::from(pressure.is_some());
         record
     }
@@ -273,7 +273,7 @@ impl InputRecord {
         if self.kind != InputKind::Touch {
             return None;
         }
-        let phase = TouchPhase::from_rank(usize::from(self.payload[TOUCH_PHASE]))?;
+        let phase = TouchPhase::from_byte(self.payload[TOUCH_PHASE])?;
         let position = [read_f64(&self.payload, 0), read_f64(&self.payload, SECOND)];
         let pressure = (self.payload[TOUCH_PRESSURE_GIVEN] != 0)
             .then(|| read_f32(&self.payload, TOUCH_PRESSURE));

@@ -20,7 +20,7 @@ t3dd_base::define_choice_table! {
         /// Something failed.
         Error,
     }
-    read docs
+    read byte docs
 }
 
 /// Fixed (structure): the number of levels, the variants of `JournalLevel`.
@@ -53,12 +53,12 @@ impl JournalLevel {
     /// gate of a site keep, 0 standing for none.
     pub(crate) const fn number(self) -> u8 {
         // Every rank plus one fits a byte (checked below `JournalLevel`).
-        self.rank() as u8 + 1
+        self.byte() + 1
     }
 
     /// The level numbered `number`, as `number` gives it: its rank less one.
     pub(crate) fn from_number(number: u32) -> Option<Self> {
-        Self::from_rank(usize::try_from(number.checked_sub(1)?).ok()?)
+        Self::from_byte(u8::try_from(number.checked_sub(1)?).ok()?)
     }
 }
 
