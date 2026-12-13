@@ -654,6 +654,14 @@ pub(crate) struct EngineHostLink {
     /// The settings a test wrote in the file of the player, cleared when its link goes.
     #[cfg(test)]
     written_user: Vec<String>,
+    /// The answers the window reads after the events read with them (the readings of the session
+    /// before a save), held from one look to the next in a table kept, emptied, never made again
+    /// (docs/design/editeur-reglages.md §6).
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of an answer moves from the outbound queue to the window, never copied"
+    )]
+    held: Vec<Box<Envelope>>,
     /// Every call sent, but the dry runs, in its order, with its arguments: what a test replays.
     #[cfg(test)]
     sent: Vec<(String, String)>,
@@ -704,6 +712,7 @@ impl EngineHostLink {
             written: Vec::new(),
             #[cfg(test)]
             written_user: Vec::new(),
+            held: Vec::new(),
             #[cfg(test)]
             sent: Vec::new(),
             #[cfg(test)]
@@ -747,6 +756,31 @@ impl EngineHostLink {
     /// boxes, for the next call of its command (docs/design/commandes.md, amendment 82 point 4).
     pub(crate) fn give_back(&mut self, envelope: Box<Envelope>) {
         self.source.give_back(envelope);
+    }
+
+    /// Holds `envelope`, an answer the window reads later in the same look ([`Self::take_held`]).
+    pub(crate) fn hold(&mut self, envelope: Box<Envelope>) {
+        self.held.push(envelope);
+    }
+
+    /// The answers held, taken out of their kept table while each is read; put back emptied
+    /// ([`Self::put_held`]).
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of an answer moves from the outbound queue to the window, never copied"
+    )]
+    pub(crate) fn take_held(&mut self) -> Vec<Box<Envelope>> {
+        std::mem::take(&mut self.held)
+    }
+
+    /// Puts back the table of the answers held, emptied: its room kept for the next look.
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of an answer moves from the outbound queue to the window, never copied"
+    )]
+    pub(crate) fn put_held(&mut self, mut held: Vec<Box<Envelope>>) {
+        held.clear();
+        self.held = held;
     }
 
     /// Notes the call of `name` with the JSON `args`: what a test replays, and the settings it

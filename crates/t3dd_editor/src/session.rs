@@ -1010,15 +1010,6 @@ pub(crate) struct Host {
     reads_left: bool,
 }
 
-/// The envelope of a call refused at once, given by `ticket`; none for a call that waits for the
-/// boundary.
-fn refused_at_once(ticket: CallTicket) -> Option<Box<Envelope>> {
-    match ticket {
-        CallTicket::Ready(envelope) => Some(envelope),
-        CallTicket::Queued(_) => None,
-    }
-}
-
 /// The limits the main track is opened with: those of `rate`, its tables sized for every rate
 /// the steps may take while it lives (each of the bounds of `editor.present.assumed_rate_hz` when
 /// the rate follows it), so that a rate written later changes the quota, the lead and the budget
@@ -1184,9 +1175,13 @@ impl Host {
             .is_ok()
     }
 
-    /// Sends `request`: its envelope if it is refused at once.
+    /// Sends `request`: its envelope if it is refused at once, none for a call that waits for the
+    /// boundary.
     fn request(&mut self, request: CallRequest<'_>) -> Option<Box<Envelope>> {
-        refused_at_once(self.registry.call(&mut self.source, request))
+        match self.registry.call(&mut self.source, request) {
+            CallTicket::Ready(envelope) => Some(envelope),
+            CallTicket::Queued(_) => None,
+        }
     }
 
     /// Gives back `envelope`, read: the reserve of the source of the window keeps it, with its

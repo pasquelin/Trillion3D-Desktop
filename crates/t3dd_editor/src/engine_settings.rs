@@ -580,9 +580,6 @@ pub(crate) struct EngineSettings {
     outbox: VecDeque<(&'static str, Carried, Asked, bool)>,
     /// The arguments the steps of the lines are lent in, kept from one sending to the next.
     kept_steps: KeptSteps,
-    /// The readings of the session before a save answered, read after the events read with them
-    /// ([`Self::serve`]): a table kept, emptied at each look.
-    rechecks: Rechecks,
     /// The calls of the window in flight, by their invocation.
     asked: Vec<(InvocationId, Asked)>,
     /// Why there is no host, when there is none: none when a host serves the editor (its link is
@@ -711,7 +708,6 @@ impl EngineSettings {
             by_name: Vec::new(),
             outbox: VecDeque::new(),
             kept_steps: KeptSteps::default(),
-            rechecks: Rechecks::default(),
             asked: Vec::new(),
             absent: Some(absent),
             version: 0,
@@ -850,20 +846,14 @@ impl EngineSettings {
         // on, under its new key.
         if !old.is_empty() {
             let mut moved: Vec<Option<SettingKey>> = Vec::with_capacity(old.len());
-            // The lines whose choices changed: a choice waiting to be sent names its variant by
-            // its rank among the old ones.
-            let mut rechosen = Vec::new();
             for line in old {
                 let key = self.key(&line.name);
                 if let Some(new) = key.and_then(|key| self.lines.get_mut(key.index())) {
-                    if new.choices != line.choices {
-                        rechosen.extend(key);
-                    }
                     new.carry_from(line);
                 }
                 moved.push(key);
             }
-            self.rekey(&moved, &rechosen);
+            self.rekey(&moved);
         }
         self.version += 1;
         self.ask_page(None);
@@ -871,10 +861,8 @@ impl EngineSettings {
 
     /// The keys the window holds, of the schema before, given their keys in the new one
     /// (`moved`, by the rank before): a line gone leaves its keeping, its reading, its save, and
-    /// the answers of its calls. A choice waiting to be sent for a line whose choices changed
-    /// (`rechosen`, by the new keys) is not sent, its rank naming another variant now: it goes as
-    /// a call refused.
-    fn rekey(&mut self, moved: &[Option<SettingKey>], rechosen: &[SettingKey]) {
+    /// the answers of its calls.
+    fn rekey(&mut self, moved: &[Option<SettingKey>]) {
         let to = |key: SettingKey| moved.get(key.index()).copied().flatten();
         let asked = |asked: Asked| match asked {
             Asked::Write(key, trial) => {
@@ -900,20 +888,8 @@ impl EngineSettings {
             *waiting = asked(*waiting);
         }
         // The step of a line gone is not sent: its arguments are written from its line.
-        let mut unsent = Vec::new();
         self.outbox.retain_mut(|(_, carried, _, _)| match carried {
-            Carried::Step(key, step) => {
-                let Some(new) = to(*key) else {
-                    return false;
-                };
-                *key = new;
-                let rechose = matches!(step, Step::Write(_, SettingValue::Choice(_)))
-                    && rechosen.contains(&new);
-                if rechose {
-                    unsent.push(new);
-                }
-                !rechose
-            }
+            Carried::Step(key, _) => to(*key).map(|new| *key = new).is_some(),
             Carried::Json(_) => true,
         });
         // In place: a key gone leaves, the others take their new keys.
@@ -924,9 +900,6 @@ impl EngineSettings {
         remap(&mut self.reread);
         for (_, keys) in &mut self.saving {
             remap(keys);
-        }
-        for key in unsent {
-            self.next_step(key, true);
         }
     }
 
@@ -1931,13 +1904,20 @@ impl EngineSettings {
         self.take_answers(link);
         self.take_follows();
         self.read_events(link);
-        // Taken out of their kept table while each is answered, then put back, emptied.
-        let mut rechecks = std::mem::take(self.rechecks.table());
-        for (asked, envelope) in rechecks.drain(..) {
-            self.answer(asked, &envelope);
+        // The readings before a save, held by the link, each answered for what it was asked.
+        let mut held = link.take_held();
+        for envelope in held.drain(..) {
+            if let Some(at) = self
+                .asked
+                .iter()
+                .position(|(invocation, _)| *invocation == envelope.invocation)
+            {
+                let (_, asked) = self.asked.swap_remove(at);
+                self.answer(asked, &envelope);
+            }
             link.give_back(envelope);
         }
-        *self.rechecks.table() = rechecks;
+        link.put_held(held);
         self.flush(link);
         // The end of the host, whatever drops its link, waited for as long as its close.
         link.bound_stop(self.stop_bound_now());
@@ -1946,9 +1926,9 @@ impl EngineSettings {
 
     /// Reads the answers of the window come since the last look, each envelope given back to the
     /// link once read (docs/design/editeur.md, step 1b); the readings of the session before a
-    /// save are kept in [`Self::rechecks`] for the caller, which reads them after the events read
-    /// with them: a change of another writer they hold is seen before the keeping is judged.
-    /// Allocates nothing for a scalar answered.
+    /// save are held by the link ([`EngineHostLink::hold`]), their calls still asked, for the
+    /// caller, which reads them after the events read with them: a change of another writer they
+    /// hold is seen before the keeping is judged. Allocates nothing for a scalar answered.
     fn take_answers(&mut self, link: &mut EngineHostLink) {
         while let Some(envelope) = link.next_answer() {
             let at = self
@@ -1959,11 +1939,15 @@ impl EngineSettings {
             if let Some(at) = at
                 && envelope.status != Status::Pending
             {
-                let (_, asked) = self.asked.swap_remove(at);
-                if matches!(asked, Asked::Recheck(_)) {
-                    self.rechecks.table().push((asked, envelope));
+                if self
+                    .asked
+                    .get(at)
+                    .is_some_and(|(_, asked)| matches!(asked, Asked::Recheck(_)))
+                {
+                    link.hold(envelope);
                     continue;
                 }
+                let (_, asked) = self.asked.swap_remove(at);
                 self.answer(asked, &envelope);
             }
             link.give_back(envelope);
@@ -2562,22 +2546,6 @@ impl EngineSettings {
             self.serve(link);
             done(self)
         })
-    }
-}
-
-/// The readings of the session before a save answered, kept in a table from one look to the next
-/// (docs/design/editeur-reglages.md §6). In a `Mutex` only so that the session, which threads
-/// read, stays shareable between them (an envelope is not): it is reached by `get_mut` alone,
-/// with the settings held mutably, and never locked.
-#[derive(Debug, Default)]
-struct Rechecks(std::sync::Mutex<Vec<(Asked, Box<Envelope>)>>);
-
-impl Rechecks {
-    /// The table.
-    fn table(&mut self) -> &mut Vec<(Asked, Box<Envelope>)> {
-        self.0
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 

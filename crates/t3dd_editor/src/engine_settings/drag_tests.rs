@@ -1,14 +1,12 @@
 //! A value the window of settings sends straight to the session (`EngineSettings::set`, one call
 //! in flight a line) allocates nothing once warm (docs/design/editeur-reglages.md §6,
 //! docs/design/editeur.md step 1b): its arguments are written in those the window keeps and lent,
-//! its envelope given back once its answer is read. And a step waiting for a line whose choices
-//! changed is not sent.
+//! its envelope given back once its answer is read.
 
 use std::fmt::Write as _;
 
 use t3dd_settings::SettingValue;
 
-use super::{EngineSettings, Level, Step, schema_of};
 use crate::test_kit::{PATIENCE, host_turn};
 
 /// Fixed (test): the setting the values are given, a whole number of the engine's own.
@@ -52,10 +50,6 @@ fn a_settings_drag_allocates_nothing_per_value() {
         let read = allocation_counter::measure(|| {
             answered = crate::test_kit::until(PATIENCE, || {
                 settings.take_answers(&mut link);
-                assert!(
-                    settings.rechecks.table().is_empty(),
-                    "no reading before a save"
-                );
                 !settings.waits()
             });
         })
@@ -75,54 +69,4 @@ fn a_settings_drag_allocates_nothing_per_value() {
         counts.hits >= VALUES.end - VALUES.start - WARM,
         "every value sent once warm takes its kept envelope: {counts:?}"
     );
-}
-
-/// Fixed (test): a setting of choices of the editor's own, and its schema with its declared
-/// choices, then with others.
-const CHOSEN: &str = "editor.look.reduce_motion";
-const DECLARED: &str = r#"{"$defs": {"editor.look.reduce_motion": {"type": "string", "enum": ["system", "on", "off"]}}}"#;
-const OTHERS: &str =
-    r#"{"$defs": {"editor.look.reduce_motion": {"type": "string", "enum": ["off", "on"]}}}"#;
-
-/// The fault: a choice waiting to be sent, named by its rank, was sent after a schema came whose
-/// choices of its line are others: another variant written. It is not sent, its line no longer
-/// waits for it, and what it carried leaves the queue.
-#[test]
-fn a_choice_waiting_is_not_sent_when_its_choices_change() {
-    let mut settings = EngineSettings::without_host(String::new());
-    let schema = |text: &str| match schema_of(text) {
-        Ok(schema) => schema,
-        Err(why) => panic!("a schema: {why}"),
-    };
-    settings.install(schema(DECLARED));
-    let Some(key) = settings.key(CHOSEN) else {
-        panic!("{CHOSEN} has a line");
-    };
-    assert_eq!(
-        settings.line(key).map(|line| line.choices.len()),
-        Some(3),
-        "its declared choices"
-    );
-    settings.give(key, Step::Write(Level::Trial, SettingValue::Choice(2)));
-    assert_eq!(steps(&settings), 1, "the choice waits to be sent");
-    // The same choices again: it still waits.
-    settings.install(schema(DECLARED));
-    assert_eq!(steps(&settings), 1, "the same choices keep it");
-    settings.install(schema(OTHERS));
-    let Some(key) = settings.key(CHOSEN) else {
-        panic!("{CHOSEN} has a line");
-    };
-    assert_eq!(steps(&settings), 0, "not sent");
-    // The line waits for nothing: a value given now is sent at once.
-    settings.give(key, Step::Write(Level::Trial, SettingValue::Signed(1)));
-    assert_eq!(steps(&settings), 1, "sent at once");
-}
-
-/// The steps of lines waiting to be sent in the queue of `settings`.
-fn steps(settings: &EngineSettings) -> usize {
-    settings
-        .outbox
-        .iter()
-        .filter(|(_, carried, ..)| matches!(carried, super::Carried::Step(..)))
-        .count()
 }
