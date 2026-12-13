@@ -2417,7 +2417,7 @@ est sur `lot/doublons-28-petits`, le 15 sur `lot/composants-calibreur`, le 16 su
 
 ### Amendement 20 — la page « Développement » dans la file, les fils du transport, ce que l'éditeur lie pour elle (2026-12-13)
 
-**Brouillon, à valider (DEC-233).** Écrit par l'architecte sur la branche `design/demandes-q-r`, partie de
+**Validé par l'agent qui conduit le 2026-12-13 (DEC-233), après deux lectures de conformité et la relecture par le conducteur des dernières retouches.** Écrit par l'architecte sur la branche `design/demandes-q-r`, partie de
 `develop` à `d07c9c6c3`, repris le même jour après sa lecture de conformité (M3, F1, F2, F4) ; c'est la **demande R** d'`editeur-reglages.md` (amendement 6, validé : §13.5, points
 2, 4, 11 et 16), avec ce que lui renvoient les notes brouillon de cet amendement 6 et les amendements validés
 qui disent ce que L3c déclare : `core.md` 73 (les six ensembles `project.*` dans `t3dd_project_settings`) et 74
