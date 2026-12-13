@@ -8,6 +8,7 @@ use std::path::Path;
 
 use t3dd_alloc::{MemoryRuleFacts, MemorySettingsValues, PressureWatcher, apply_memory_settings};
 use t3dd_command::{CommandSettingsValues, Registry};
+use t3dd_journal::JournalLevel;
 use t3dd_settings::{SettingSetDecl, SettingsRegistry};
 use t3dd_tasks::Scheduler;
 use t3dd_topology::CpuTopology;
@@ -16,8 +17,7 @@ use crate::settings::command::{
     COMMAND_SETS, CommandEnvelopeSettings, CommandPlaySettings, CommandSettings, JobSettings,
 };
 use crate::settings::foundation::{
-    EngineSettings, JournalSettings, LevelChoice, NameSettings, ServiceOnlySettings,
-    apply_channel_levels,
+    EngineSettings, JournalSettings, NameSettings, ServiceOnlySettings, apply_channel_levels,
 };
 use crate::settings::memory::{
     MEMORY_SETS, MemoryArenaSettings, MemoryPressureSettings, MemorySets,
@@ -122,7 +122,7 @@ pub struct FoundationInForce {
     /// The file of the journal in force.
     journal_file: String,
     /// The levels of the channels of the journal in force, by the order of their keys.
-    channel_levels: Vec<LevelChoice>,
+    channel_levels: Vec<JournalLevel>,
 }
 
 /// What a pass put in force of the memory: its values, for the watcher of the pressure and the
