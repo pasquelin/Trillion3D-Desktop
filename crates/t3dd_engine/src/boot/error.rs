@@ -90,6 +90,10 @@ refusal!(
     "open the main track and set its waker (ProgramTrackOpener::open) before starting a server"
 );
 refusal!(
+    CLOSED,
+    "start every server while the main track is open, before the program closes it"
+);
+refusal!(
     RUNNING,
     "stop the host that runs before starting another in the same process"
 );
@@ -217,6 +221,16 @@ pub fn main_track_not_open() -> EngineError {
         MAIN_TRACK_NOT_OPEN,
         &NOT_OPEN,
         String::from("the program holds the main track and has not opened it with its waker yet"),
+    )
+}
+
+/// The main track held by the program, closed since it was opened: the code of a track not open,
+/// its own message and hint.
+pub fn main_track_closed() -> EngineError {
+    refused(
+        MAIN_TRACK_NOT_OPEN,
+        &CLOSED,
+        String::from("the program holds the main track and has closed it: no server starts now"),
     )
 }
 

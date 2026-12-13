@@ -70,15 +70,13 @@ impl RunningHost {
             ..
         } = self;
         let state = Arc::clone(&service_loop.state);
-        let main_track = if service_loop.program_holds_main() {
-            MainTrackHolder::Program
-        } else {
-            MainTrackHolder::Facade
-        };
+        let main_track = service_loop.main_track_holder();
         let served = ServedBy {
             commands: Arc::clone(&service_loop.commands),
             main_track,
-            opener_given: AtomicBool::new(false),
+            // Nothing to give when the facade holds the track.
+            opener_given: AtomicBool::new(main_track == MainTrackHolder::Facade),
+            track_opened: Arc::new(AtomicBool::new(false)),
             loop_waker: Arc::clone(service_loop.waker()),
             agent,
             scheduler: Arc::downgrade(&service_loop.scheduler),

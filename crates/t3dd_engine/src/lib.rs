@@ -53,7 +53,7 @@ pub use boot::{
 };
 pub use host::{
     HostState, HostStatus, LaunchGrants, ProgramBoundaryReport, ProgramStep, ProgramTrack,
-    ProgramTrackOpener, Serve, ServedBy, ServerCounters, SetFollower,
+    ProgramTrackOpener, ProgramTrackRefused, Serve, ServedBy, ServerCounters, SetFollower,
 };
 pub use run::{Engine, EngineBuilder, ExitCause, ExitReport};
 pub use service_only::{LoopWaker, LotReport, ServiceOnlyLoop, journal_drain_on_its_way};

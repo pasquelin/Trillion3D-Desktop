@@ -157,6 +157,15 @@ impl ServiceWaker for WindowWaker {
     }
 }
 
+/// When the window plays its boundary: chosen at its opening, before any wake can come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Plays {
+    /// At each wake, again while its boundary leaves work.
+    OfItself,
+    /// Only when the test tells it (`Window::play`): a wake is counted, nothing played.
+    WhenTold,
+}
+
 /// How the window ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowEnd {
@@ -172,8 +181,6 @@ enum Order {
     Play(Sender<ProgramBoundaryReport>),
     /// Play one boundary, and say what it allocated on the thread of the window.
     PlayCounted(Sender<u64>),
-    /// Play at each wake, or only when told.
-    Auto(bool),
     /// Call `test.counter.add` from the thread of the window, and say the ticket.
     Deposit(Sender<Result<InvocationId, String>>),
     /// End.
@@ -191,13 +198,14 @@ pub struct Window {
 }
 
 impl Window {
-    /// Opens the window: its thread opens the main track with `limits` and its own wake, then plays
-    /// of itself; the boundary of its track is read with `budget`. The refusal of the opening, said.
+    /// Opens the window: its thread opens the main track with the bounds of `boundary` and its own
+    /// wake, then plays as `plays` says; the boundary of its track is read with the budget of
+    /// `boundary`. The refusal of the opening, said.
     pub fn open(
         registry: Arc<Registry>,
         opener: ProgramTrackOpener,
-        budget: BoundaryBudget,
-        limits: PlayLimits,
+        boundary: (BoundaryBudget, PlayLimits),
+        plays: Plays,
     ) -> Result<Self, String> {
         let seen = Arc::new(WindowSeen::default());
         let shown = Arc::clone(&seen);
@@ -205,7 +213,7 @@ impl Window {
         let (ready, opened) = channel();
         let joined = std::thread::Builder::new()
             .name(String::from("t3dd-test-window"))
-            .spawn(move || window_thread(&registry, opener, budget, limits, &shown, &read, &ready))
+            .spawn(move || window_thread(&registry, opener, boundary, plays, &shown, &read, &ready))
             .map_err(|error| format!("the thread of the window starts: {error}"))?;
         let thread = joined.thread().clone();
         match opened.recv_timeout(TEST_WAIT_LIMIT) {
@@ -247,11 +255,6 @@ impl Window {
             .map_err(|_| String::from("the window does not play"))
     }
 
-    /// Whether the window plays at each wake; when not, only when told.
-    pub fn auto(&self, on: bool) -> Result<(), String> {
-        self.tell(Order::Auto(on))
-    }
-
     /// Calls `test.counter.add` from the thread of the window: its invocation.
     pub fn deposit(&self) -> Result<InvocationId, String> {
         let (said, ticket) = channel();
@@ -282,8 +285,8 @@ impl Drop for Window {
 fn window_thread(
     registry: &Registry,
     opener: ProgramTrackOpener,
-    budget: BoundaryBudget,
-    limits: PlayLimits,
+    (budget, limits): (BoundaryBudget, PlayLimits),
+    plays: Plays,
     seen: &Arc<WindowSeen>,
     orders: &Receiver<Order>,
     ready: &Sender<Result<(), String>>,
@@ -295,7 +298,7 @@ fn window_thread(
     let mut track = match opener.open(&limits, waker) {
         Ok(track) => track,
         Err(refused) => {
-            let _said = ready.send(Err(t3dd_engine::error_text(&refused)));
+            let _said = ready.send(Err(t3dd_engine::error_text(&refused.error)));
             return std::thread::current();
         }
     };
@@ -328,7 +331,6 @@ fn window_thread(
         seen.total.store(world.counter.total, Ordering::SeqCst);
         report
     };
-    let mut auto = true;
     let mut source = interface_person();
     loop {
         loop {
@@ -342,7 +344,6 @@ fn window_thread(
                     });
                     let _said = said.send(counted.count_total);
                 }
-                Ok(Order::Auto(on)) => auto = on,
                 Ok(Order::Deposit(said)) => {
                     let ticket = match registry.call(
                         &mut source,
@@ -365,7 +366,7 @@ fn window_thread(
         }
         // Playing of itself: again while its boundary leaves work, the holder never waking
         // itself.
-        while auto && play(&mut track).goes_on {}
+        while plays == Plays::OfItself && play(&mut track).goes_on {}
         std::thread::park();
     }
 }
@@ -386,12 +387,10 @@ pub fn serve_program(
     let (code, report) = host.serve_and_report(Box::new(move |served| {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(served)))
             .unwrap_or_else(|panic| {
-                let text = panic
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
-                    .unwrap_or_default();
-                Err(format!("the body of the test panicked: {text}"))
+                Err(format!(
+                    "the body of the test panicked: {}",
+                    t3dd_base::panic_text(panic.as_ref())
+                ))
             });
         if let Err(why) = &outcome {
             *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(why.clone());
@@ -414,11 +413,12 @@ pub fn program_host(project: &Project, more: &[&str]) -> RunningHost {
 pub fn open_window(
     served: &ServedBy,
     boundary: (BoundaryBudget, PlayLimits),
+    plays: Plays,
 ) -> Result<Window, String> {
     let opener = served
         .program_track_opener()
         .map_err(|refused| t3dd_engine::error_text(&refused))?;
-    Window::open(served.commands(), opener, boundary.0, boundary.1)
+    Window::open(served.commands(), opener, boundary, plays)
 }
 
 /// Waits for the final answer to `invocation` in the outbound queue of `registry`, the answers to

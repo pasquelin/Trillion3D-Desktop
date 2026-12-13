@@ -26,7 +26,7 @@ use t3dd_engine::{EngineBuilder, MainTrackHolder, ProgramCommands, start};
 use self::calls::{call, json};
 use self::common::{Project, alone, look_for, started};
 use self::program::{
-    PROGRAM, WindowEnd, answer_of, open_window, program_host, program_launch, serve_program,
+    PROGRAM, Plays, WindowEnd, answer_of, open_window, program_host, program_launch, serve_program,
 };
 
 /// Calls `name` with `args` as a person, through the outbound queue, and waits for its final
@@ -56,7 +56,7 @@ fn a_program_track_serves_the_commands_of_the_program_on_its_thread() {
     let mut host = program_host(&project, &[]);
     let boundary = host.service_loop().boundary();
     let (code, _report) = serve_program(host, move |served| {
-        let window = open_window(&served, boundary)?;
+        let window = open_window(&served, boundary, Plays::OfItself)?;
         let registry = served.commands();
         let (status, error) = called(&registry, "test.counter.add", r#"{"by": 3}"#)?;
         if status != Status::Done {
@@ -152,7 +152,7 @@ fn the_program_track_is_open_before_any_server() {
             Err(refused) if refused.code.as_str() == "engine.main_track_not_open" => {}
             other => return Err(format!("a server before the track: {other:?}")),
         }
-        let window = open_window(&served, boundary)?;
+        let window = open_window(&served, boundary, Plays::OfItself)?;
         let registry = served.commands();
         let (said, heard) = std::sync::mpsc::channel();
         served
@@ -190,7 +190,7 @@ fn a_setting_call_crosses_the_program_track_to_the_service() {
     let boundary = host.service_loop().boundary();
     let state = Arc::clone(host.state());
     let (code, _report) = serve_program(host, move |served| {
-        let window = open_window(&served, boundary)?;
+        let window = open_window(&served, boundary, Plays::OfItself)?;
         let registry = served.commands();
         let _rest = common::counts_at_rest(&state, "the loop asleep before the call");
         let began = Instant::now();
@@ -221,7 +221,7 @@ fn a_stop_after_the_program_track_closed_passes() {
         let mut host = program_host(&project, &[]);
         let boundary = host.service_loop().boundary();
         let (code, _report) = serve_program(host, move |served| {
-            let window = open_window(&served, boundary)?;
+            let window = open_window(&served, boundary, Plays::OfItself)?;
             let panicked = window.end(how)?;
             if panicked != (how == WindowEnd::Panic) {
                 return Err(format!("the window ended {how:?}, panicked {panicked}"));
@@ -320,8 +320,7 @@ fn a_program_track_whose_thread_panicked_is_closed_and_answered() {
     // The least budget a boundary has: its first call applied, the others cut.
     budget.budget_permille = 1;
     let (code, _report) = serve_program(host, move |served| {
-        let window = open_window(&served, (budget, limits))?;
-        window.auto(false)?;
+        let window = open_window(&served, (budget, limits), Plays::WhenTold)?;
         let registry = served.commands();
         let mut source = interface_person();
         let mut calls = Vec::new();
@@ -404,8 +403,7 @@ fn the_window_s_own_deposit_wakes_nothing() {
     let mut host = program_host(&project, &[]);
     let boundary = host.service_loop().boundary();
     let (code, _report) = serve_program(host, move |served| {
-        let window = open_window(&served, boundary)?;
-        window.auto(false)?;
+        let window = open_window(&served, boundary, Plays::WhenTold)?;
         let registry = served.commands();
         let wakes = || window.seen.wakes.load(std::sync::atomic::Ordering::SeqCst);
         let before = wakes();
@@ -447,8 +445,7 @@ fn a_program_track_left_open_is_closed_at_the_stop() {
     let registry = Arc::clone(host.commands());
     let (kept, left) = std::sync::mpsc::channel();
     let (code, _report) = serve_program(host, move |served| {
-        let window = open_window(&served, boundary)?;
-        window.auto(false)?;
+        let window = open_window(&served, boundary, Plays::WhenTold)?;
         let registry = served.commands();
         let CallTicket::Queued(invocation) = registry.call(
             &mut interface_person(),
@@ -489,8 +486,7 @@ fn a_program_boundary_allocates_nothing_when_nothing_comes() {
     let mut host = program_host(&project, &[]);
     let boundary = host.service_loop().boundary();
     let (code, _report) = serve_program(host, move |served| {
-        let window = open_window(&served, boundary)?;
-        window.auto(false)?;
+        let window = open_window(&served, boundary, Plays::WhenTold)?;
         let registry = served.commands();
         let CallTicket::Queued(invocation) = registry.call(
             &mut interface_person(),
@@ -512,3 +508,149 @@ fn a_program_boundary_allocates_nothing_when_nothing_comes() {
     });
     assert_eq!(code, ExitCode::SUCCESS);
 }
+
+/// A command two sets of the program declare refuses the start, both sets named. Fault posed: the
+/// refusal of the registry alone → no set named.
+#[test]
+fn a_command_two_sets_of_the_program_declare_names_both() {
+    let _alone = alone();
+    let project = Project::new(None);
+    const TWO_SETS: ProgramCommands = ProgramCommands {
+        sets: &[
+            &program::counter_commands::SET,
+            &program::counter_commands::SET,
+        ],
+        ..PROGRAM
+    };
+    let Err(refused) = start(program_launch(&project, &[], TWO_SETS)) else {
+        panic!("a command declared by two sets of the program is refused");
+    };
+    assert_eq!(refused.code.as_str(), "engine.freeze_refused");
+    let text = t3dd_engine::error_text(&refused);
+    assert!(
+        text.contains(
+            "test.counter.add is declared by the set of the program (editor) and by the set of the program (editor)"
+        ),
+        "{text}"
+    );
+}
+
+/// The program of the tests with a command of the loop of the conductor.
+#[t3dd_command::command_set]
+mod frame_twice_commands {
+    use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
+
+    /// Answer nothing, under the name of a command of the loop of the conductor.
+    #[command(name = "frame.output.activity.list", effect = observe, scope = global,
+              example(args = "{}"))]
+    fn twice(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+        Ok(NoResult::default())
+    }
+}
+
+/// A set of the conductor, inscribed after the program, that declares a command of the program
+/// refuses the start, both sets named. Fault posed: only the sets of the program judged → the
+/// refusal of the registry alone.
+#[test]
+fn a_command_of_the_program_a_set_after_it_declares_names_both() {
+    let _alone = alone();
+    let project = Project::new(None);
+    const FRAME_TWICE: ProgramCommands = ProgramCommands {
+        sets: &[&frame_twice_commands::SET],
+        codes: &[],
+        main_track: MainTrackHolder::Facade,
+    };
+    let refused = EngineBuilder::new(
+        t3dd_base::HostKind::Editor,
+        t3dd_base::HostProfile::Headless,
+    )
+    .arguments(project.arguments(&[]))
+    .program(FRAME_TWICE)
+    .start()
+    .err()
+    .unwrap_or_else(|| panic!("a command of the program the conductor declares too"));
+    assert_eq!(refused.code.as_str(), "engine.freeze_refused");
+    let text = t3dd_engine::error_text(&refused);
+    assert!(
+        text.contains(
+            "frame.output.activity.list is declared by the set of the program (editor) and by the set of the foundation"
+        ),
+        "{text}"
+    );
+}
+
+/// A wake of a test that wakes nothing.
+struct NoWake;
+
+impl t3dd_command::ServiceWaker for NoWake {
+    fn wake(&self) {}
+}
+
+/// An opening of the track refused gives the opener back, and the program opens again with other
+/// bounds. Fault posed: the opener consumed by the refusal → nothing to open with.
+#[test]
+fn an_opening_refused_gives_the_opener_back() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = program_host(&project, &[]);
+    let (_budget, limits) = host.service_loop().boundary();
+    let (code, _report) = serve_program(host, move |served| {
+        let opener = served
+            .program_track_opener()
+            .map_err(|refused| t3dd_engine::error_text(&refused))?;
+        let wrong = t3dd_command::PlayLimits {
+            max_players: 0,
+            ..limits
+        };
+        let Err(refused) = opener.open(&wrong, Box::new(NoWake)) else {
+            return Err(String::from("bounds out of their range are refused"));
+        };
+        if refused.error.code.as_str() != "engine.part_refused" {
+            return Err(t3dd_engine::error_text(&refused.error));
+        }
+        let track = refused
+            .opener
+            .open(&limits, Box::new(NoWake))
+            .map_err(|again| t3dd_engine::error_text(&again.error))?;
+        if !served.commands().track_ready(TrackId::MAIN) {
+            return Err(String::from("the track opened again is ready"));
+        }
+        track.close();
+        Ok(())
+    });
+    assert_eq!(code, ExitCode::SUCCESS);
+}
+
+/// A server started once the program closed its track is refused, the message saying the track
+/// is closed, not that it was never opened. Fault posed: one message for both → « has not opened
+/// it ».
+#[test]
+fn a_server_after_the_track_closed_is_told_it_is_closed() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = program_host(&project, &[]);
+    let boundary = host.service_loop().boundary();
+    let (code, _report) = serve_program(host, move |served| {
+        let window = open_window(&served, boundary, Plays::WhenTold)?;
+        window.end(WindowEnd::Close)?;
+        match served.spawn_dedicated("t3dd-test-late", Box::new(|| {})) {
+            Err(refused) if t3dd_engine::error_text(&refused).contains("has closed it") => Ok(()),
+            other => Err(format!("a server after the track closed: {other:?}")),
+        }
+    });
+    assert_eq!(code, ExitCode::SUCCESS);
+}
+
+/// `ProgramTrack` stays on the thread of its holder: it is not `Send`. Two blanket answers to one
+/// question, the second only for a `Send` type: asked of the guard, the question is ambiguous,
+/// and this does not compile, as soon as the guard can be sent. Fault posed: the guard without
+/// its marker → it compiles no more.
+trait AmbiguousIfSend<Marker> {
+    /// The question.
+    fn asked() {}
+}
+impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+const _: fn() = || {
+    <t3dd_engine::ProgramTrack as AmbiguousIfSend<_>>::asked();
+};

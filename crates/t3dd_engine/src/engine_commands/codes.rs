@@ -133,9 +133,12 @@ fn add_owned(
     Ok(())
 }
 
+/// Fixed (structure): two codes side by side, what a code declared twice is once sorted.
+const PAIR: usize = 2;
+
 /// Sorts `entries` by text: the order of the table, and of the searches of `add_owned`.
 fn sort_by_text(entries: &mut [CodeEntry]) {
-    entries.sort_by(|left, right| left.code.as_str().cmp(right.code.as_str()));
+    entries.sort_unstable_by(|left, right| left.code.as_str().cmp(right.code.as_str()));
 }
 
 impl CodeTable {
@@ -176,6 +179,16 @@ impl CodeTable {
         // it brings some, none otherwise.
         if !program_lists.is_empty() {
             sort_by_text(&mut entries);
+            // A code two lists of the program declare, side by side once sorted.
+            let twice = entries.windows(PAIR).find(|pair| {
+                matches!(
+                    (pair[0].owner, pair[1].owner),
+                    (CodeOwner::Program(_), CodeOwner::Program(_))
+                ) && pair[0].code.as_str() == pair[1].code.as_str()
+            });
+            if let Some(pair) = twice {
+                return Err(declared_twice(pair[1].code, pair[0].owner, pair[1].owner));
+            }
         }
         let held = entries.len();
         for (module, lists) in modules {
@@ -227,8 +240,15 @@ fn declared_twice(code: ErrorCode, first: CodeOwner, second: CodeOwner) -> Engin
             second = second;
             hint = "give the error code of the program a name of its own"
         ),
+        // Two lists of the program.
+        (CodeOwner::Program(first), true) => t3dd_base::message!(
+            "the error code {code} is declared twice by the program {first}",
+            code = code,
+            first = first.as_str();
+            hint = "give each error code of the program one declaration"
+        ),
         // A module only comes after the program.
-        (CodeOwner::Program(first), _) => t3dd_base::message!(
+        (CodeOwner::Program(first), false) => t3dd_base::message!(
             "the error code {code} is declared by the program {first} and by the module {second}",
             code = code,
             first = first.as_str(),
@@ -278,5 +298,36 @@ mod tests {
             table.entries().first().map(|entry| entry.about.as_str()),
             Some("First line.\nsecond line.")
         );
+    }
+
+    /// A code two lists of the program declare refuses the table (`module.declared_twice`), the
+    /// program named. Fault posed: the lists of the program checked against the foundation only →
+    /// the code twice in the table.
+    #[test]
+    fn a_code_two_lists_of_the_program_declare_is_refused() {
+        static ONCE: ErrorCode = ErrorCode::declare("demo.once");
+        static FOUNDATION: CodeList = CodeList {
+            codes: &[&ONCE],
+            about: &[" A code of the foundation."],
+        };
+        static TWICE: ErrorCode = ErrorCode::declare("demo.twice");
+        static FIRST: CodeList = CodeList {
+            codes: &[&TWICE],
+            about: &[" A code of the program."],
+        };
+        static SECOND: CodeList = CodeList {
+            codes: &[&TWICE],
+            about: &[" The same code, again."],
+        };
+        let refused = CodeTable::build(
+            &[(CodeOwner::Foundation("demo"), &FOUNDATION)],
+            (HostKind::Editor, &[&FIRST, &SECOND]),
+            core::iter::empty(),
+        )
+        .err()
+        .unwrap_or_else(|| panic!("a code declared twice by the program is refused"));
+        assert_eq!(refused.code, t3dd_module::codes::DECLARED_TWICE);
+        let text = crate::error_text(&refused);
+        assert!(text.contains("twice by the program editor"), "{text}");
     }
 }

@@ -1220,28 +1220,27 @@ fn common_start(
                 .flat_map(|(_, declared)| declared.command_sets().iter().copied()),
         )
     });
-    for set in base_sets.iter().copied() {
-        builder
-            .add_set(set)
-            .map_err(|refused| error::freeze("commands", &refused))?;
-    }
     // The sets of the program after those of the foundation and before those of the modules
-    // (amendment 68 point 4): one catalogue. A name the foundation or the program holds already
-    // refuses the start, both sets named.
-    let program_sets = launch.program.sets;
-    for (rank, set) in program_sets.iter().copied().enumerate() {
-        builder.add_set(set).map_err(|refused| {
-            let before = base_sets.iter().chain(&program_sets[..rank]).copied();
-            error::freeze(
-                "commands",
-                &program_set_refused(&refused, set, before, launch.kind),
-            )
-        })?;
-    }
-    for set in module_sets {
+    // (amendment 68 point 4): one catalogue. A name declared twice, the program being one of the
+    // two, refuses the start with both sets named; any other, as the registry says it.
+    let kind = launch.kind.as_str();
+    let named_sets = base_sets
+        .iter()
+        .map(|set| (*set, NamedSet::of(set)))
+        .chain(
+            launch
+                .program
+                .sets
+                .iter()
+                .map(|set| (*set, NamedSet::Program(kind))),
+        )
+        .chain(module_sets.map(|set| (set, NamedSet::of(set))));
+    let mut inscribed: Vec<(&'static t3dd_command::CommandSet, NamedSet)> = Vec::new();
+    for (set, named) in named_sets {
         builder
             .add_set(set)
-            .map_err(|refused| error::freeze("commands", &refused))?;
+            .map_err(|refused| set_refused(&refused, set, named, &inscribed))?;
+        inscribed.push((set, named));
     }
     // `engine.stop` has a place of its own on its way to node S2: a caller that never reads its
     // answers cannot hold the stop back (`commandes.md` amendment 67, `core.md` amendment 60).
@@ -1565,33 +1564,77 @@ fn project_name(project: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// What a set of the program refused by the registry says: the refusal, and, for a command the
-/// foundation or the program declares already, both sets named (amendment 68 point 4); `before`
-/// are the sets inscribed before it, `kind` the kind of the host of the program.
-fn program_set_refused<'a>(
+/// A set of commands as a refusal of a name declared twice names it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NamedSet {
+    /// A set of the foundation.
+    Foundation,
+    /// The set of a module, or of the loop of a conductor, by its module.
+    Module(&'static str),
+    /// A set of the program, by the kind of its host.
+    Program(&'static str),
+}
+
+impl NamedSet {
+    /// A set of the foundation or of a module, by its module.
+    fn of(set: &t3dd_command::CommandSet) -> Self {
+        set.module
+            .map_or(Self::Foundation, |module| Self::Module(module.0))
+    }
+}
+
+impl core::fmt::Display for NamedSet {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Foundation => f.write_str("the set of the foundation"),
+            Self::Module(module) => write!(f, "the set of the module {module}"),
+            Self::Program(kind) => write!(f, "the set of the program ({kind})"),
+        }
+    }
+}
+
+/// The refusal of `set` (`named`) by the registry, `inscribed` the sets before it: for a name
+/// declared twice (`command.name_duplicate`) where the program is one of the two, both sets named
+/// (amendment 68 point 4) — the first command of `set`, in its order, that a set before it or
+/// `set` itself declares already, as the registry reads them —; any other refusal as the registry
+/// says it. The owner of a name is not kept in the registry: `t3dd_command` does not change, and
+/// the start, refused, reads the sets again here.
+fn set_refused(
     refused: &t3dd_command::RegistrationError,
     set: &t3dd_command::CommandSet,
-    mut before: impl Iterator<Item = &'a t3dd_command::CommandSet>,
-    kind: HostKind,
-) -> String {
-    let held = before.find_map(|held| {
-        set.commands.iter().find_map(|decl| {
-            held.commands
-                .iter()
-                .any(|other| other.name == decl.name)
-                .then_some((decl.name, held))
+    named: NamedSet,
+    inscribed: &[(&t3dd_command::CommandSet, NamedSet)],
+) -> EngineError {
+    let held = (refused.code() == t3dd_command::codes::NAME_DUPLICATE)
+        .then(|| {
+            set.commands.iter().enumerate().find_map(|(rank, decl)| {
+                if set.commands[..rank]
+                    .iter()
+                    .any(|other| other.name == decl.name)
+                {
+                    // Twice in `set` itself.
+                    return Some((decl.name, None));
+                }
+                inscribed
+                    .iter()
+                    .find(|(before, _)| before.commands.iter().any(|other| other.name == decl.name))
+                    .map(|&(_, before)| (decl.name, Some(before)))
+            })
         })
-    });
-    let kind = kind.as_str();
-    match held.map(|(name, held)| (name, held.module)) {
-        Some((name, None)) => format!(
-            "{refused}: the command {name} is declared by the set of the foundation and by the set of the program ({kind})"
+        .flatten();
+    let program = matches!(named, NamedSet::Program(_));
+    match held {
+        Some((name, None)) if program => error::freeze(
+            "commands",
+            &format!("{refused}: the command {name} is declared twice by {named}"),
         ),
-        Some((name, Some(module))) => format!(
-            "{refused}: the command {name} is declared by the set of the module {} and by the set of the program ({kind})",
-            module.0
-        ),
-        None => format!("{refused}: a set of the program ({kind})"),
+        Some((name, Some(before))) if program || matches!(before, NamedSet::Program(_)) => {
+            error::freeze(
+                "commands",
+                &format!("{refused}: the command {name} is declared by {before} and by {named}"),
+            )
+        }
+        _ => error::freeze("commands", refused),
     }
 }
 

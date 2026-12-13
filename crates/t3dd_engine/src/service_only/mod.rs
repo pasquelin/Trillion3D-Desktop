@@ -43,9 +43,9 @@ use t3dd_alloc::{PressureWatcher, pressure};
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos, Rate, TickIndex, TrackId, US_PER_SECOND};
 use t3dd_collections::SequencedRing;
 use t3dd_command::{
-    BoundaryBudget, BoundaryInput, CallRecordEntry, CallSource, GlobalCommands, NoDocuments,
-    PlayLimits, Registry, ServiceWaker, TrackCommands, WorldAccess, WorldRead, apply_global_writes,
-    apply_surface_writes, boundary_read_count, play_boundary_reads,
+    BoundaryBudget, BoundaryInput, BoundaryReport, CallRecordEntry, CallSource, GlobalCommands,
+    NoDocuments, PlayLimits, ReadReport, Registry, ServiceWaker, TrackCommands, WorldAccess,
+    WorldRead, apply_global_writes, apply_surface_writes, boundary_read_count, play_boundary_reads,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
@@ -54,9 +54,10 @@ use t3dd_tasks::{Band, Scheduler, SchedulerHandle, TaskContext, TaskError, TaskK
 
 pub use world::ServiceOnlyWorld;
 
+use crate::boot::MainTrackHolder;
 use crate::engine_commands::StopAsk;
 use crate::events::{HostSorter, RestPass};
-use crate::host::{HostState, rank_of};
+use crate::host::{HostState, ProgramStep, rank_of};
 use crate::settings::apply::{ChangedParts, FoundationInForce, Targets};
 use crate::settings::boundary::BOUNDARY_READER;
 use crate::settings::command::{CommandPlaySettings, CommandSettings};
@@ -374,6 +375,43 @@ const NO_CALL: u32 = 0;
 /// Fixed (structure): the reads of a boundary are played from the first.
 const FIRST_READ: u32 = 0;
 
+/// One boundary « commands only » of the main track and the reads of node 2, whoever holds the
+/// track: the facade at each lot, the program on its own thread (`docs/design/core.md` amendment
+/// 68). Each boundary opens a step of the commands of the main track: the ranks of its calls start
+/// again at each. Every read that waits in the table is played — those a former boundary left at
+/// the end of its budget with those of this one — until `reads_deadline`, or, `None`, the end the
+/// boundary leaves them. Nothing allocates when nothing comes.
+pub(crate) fn play_main_boundary(
+    registry: &Registry,
+    world: &mut dyn WorldAccess,
+    commands: &mut TrackCommands,
+    step: ProgramStep<'_>,
+    reads_deadline: Option<Nanos>,
+) -> (BoundaryReport, ReadReport) {
+    let boundary = apply_surface_writes(
+        registry,
+        BoundaryInput {
+            world: &mut *world,
+            steps: step.steps,
+            tick: step.tick,
+            opens_step: true,
+            track: TrackId::MAIN,
+            budget: step.budget,
+            play_limits: step.limits,
+            commands,
+            hook: None,
+        },
+    );
+    let waiting = boundary_read_count(&*world);
+    let reads = play_boundary_reads(
+        registry,
+        &*world,
+        FIRST_READ..waiting,
+        reads_deadline.unwrap_or(boundary.reads_deadline),
+    );
+    (boundary, reads)
+}
+
 impl ServiceOnlyLoop {
     /// The budget of a lot, `engine.service_only.lot_budget_us`.
     pub fn lot_budget(&self) -> NanoDuration {
@@ -395,30 +433,17 @@ impl ServiceOnlyLoop {
         // that holds it plays them on its own thread.
         let boundary_applied = match &mut self.facade_track {
             Some(track) => {
-                let boundary = apply_surface_writes(
+                let (boundary, reads) = play_main_boundary(
                     &self.commands,
-                    BoundaryInput {
-                        world: &mut track.world,
+                    &mut track.world,
+                    &mut track.commands,
+                    ProgramStep {
                         steps: &mut self.history,
                         tick: TickIndex(self.tick),
-                        // Each lot is a step of the commands of the main track: the ranks of its
-                        // calls start again at each lot, as they did.
-                        opens_step: true,
-                        track: TrackId::MAIN,
                         budget: self.budget,
-                        play_limits: self.play,
-                        commands: &mut track.commands,
-                        hook: None,
+                        limits: self.play,
                     },
-                );
-                // Every read that waits in the table, those a former lot left at the end of its
-                // budget with those of this boundary: none waits for a read new to it.
-                let waiting = boundary_read_count(&track.world);
-                let reads = play_boundary_reads(
-                    &self.commands,
-                    &track.world,
-                    FIRST_READ..waiting,
-                    deadline,
+                    Some(deadline),
                 );
                 self.reads_left = reads.left > 0;
                 boundary.applied
@@ -688,9 +713,13 @@ impl ServiceOnlyLoop {
         .min()
     }
 
-    /// Whether the program, not the facade, holds the main track (amendment 68 point 5).
-    pub(crate) fn program_holds_main(&self) -> bool {
-        self.facade_track.is_none()
+    /// Who holds the main track (amendment 68 point 5): the facade when its loop plays it.
+    pub(crate) fn main_track_holder(&self) -> MainTrackHolder {
+        if self.facade_track.is_some() {
+            MainTrackHolder::Facade
+        } else {
+            MainTrackHolder::Program
+        }
     }
 
     /// Whether work waits that a lot would serve now: a wake, the registry's global work, a
@@ -718,7 +747,8 @@ impl ServiceOnlyLoop {
     fn sleep_due(&self) -> Option<Nanos> {
         let events = self.sorter.next_at_rest(&self.commands);
         let stop_passes = self
-            .program_holds_main()
+            .facade_track
+            .is_none()
             .then(|| self.commands.stop_due_or_wake())
             .flatten();
         [self.next_due(), self.drain_retry_due, events, stop_passes]
