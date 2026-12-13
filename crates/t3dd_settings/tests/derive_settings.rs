@@ -26,7 +26,7 @@ use t3dd_settings::{
 pub struct ShadowSettings {
     /// Edge length of the shadow atlas: a rule on the memory the process may use.
     #[reflect(range(256..=16384), unit = "px")]
-    #[setting(default = derived(atlas_edge_rule, reads = ["memory.allowed_bytes"]),
+    #[setting(default = derived(atlas_edge_rule, reads = [t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES]),
               origin = "fact: memory.allowed_bytes", sources = "project, platform, user, session",
               writer = player,
               takes_effect = reload(module, reason = "the atlas is allocated when the module starts"))]
@@ -146,6 +146,11 @@ fn derived_declaration_reads_as_written() {
     assert!(atlas.sources.contains(Source::User) && !atlas.sources.contains(Source::Scene));
     let cascades = ShadowSettings::CASCADES.decl().map(|setting| setting.name);
     assert_eq!(cascades, Some("shadow.cascades"));
+    // The name of each setting, a constant a reader takes: its declared name, the template
+    // of a setting per key.
+    assert_eq!(cascades, Some(ShadowSettings::CASCADES_NAME));
+    assert_eq!(ShadowSettings::ATLAS_SIZE_NAME, atlas.name);
+    assert_eq!(ShadowSettings::BIAS_NAME, "shadow.bias.*");
     assert_eq!(decl.settings[1].scope, Scope::Track);
     assert_eq!(decl.group_of(FieldIndex(2)), GroupName::None);
     assert_eq!(decl.settings[6].only_in, OnlyIn::Development);

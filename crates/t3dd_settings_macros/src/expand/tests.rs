@@ -104,6 +104,7 @@ fn accepted_declaration_writes_its_parts() -> Result<(), String> {
         "const DECL : & 'static :: t3dd_settings :: SettingSetDecl = & __T3DD_SETTINGS_DECL",
         "const CASCADES : :: t3dd_settings :: SettingRef = :: t3dd_settings :: SettingRef { set : \
          & __T3DD_SETTINGS_DECL , field : :: t3dd_settings :: FieldIndex (0u16) , }",
+        "const CASCADES_NAME : & 'static str = \"shadow.cascades\" ;",
         "impl :: t3dd_settings :: SettingSetValue for ShadowSettings",
         "0u16 => :: t3dd_settings :: SettingType :: swap_value (& mut self . cascades , value)",
         "impl :: core :: default :: Default for ShadowSettings",
@@ -472,6 +473,44 @@ fn default_exists_once() -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[test]
+fn a_read_named_by_its_constant_is_taken_and_checked() -> Result<(), String> {
+    let input = one_setting(quote::quote! {
+        default = derived(edge_rule, reads = [
+            ::t3dd_settings::fact_names::CPU_LEVELS, "task.rule.*", GlowSettings::PASSES_NAME
+        ]),
+        origin = "fact: cpu.levels", sources = "project, platform, user, session",
+        writer = player
+    });
+    let code = written(&input)?;
+    // The constants are read where the declaration lists its reads, never copied.
+    holds(
+        &code,
+        "reads : & [:: t3dd_settings :: fact_names :: CPU_LEVELS , \"task.rule.*\" , \
+         GlowSettings :: PASSES_NAME]",
+    )?;
+    // Each holds a name of a fact or a setting, checked at compile time.
+    for path in [
+        ":: t3dd_settings :: fact_names :: CPU_LEVELS",
+        "GlowSettings :: PASSES_NAME",
+    ] {
+        holds(
+            &code,
+            &format!(
+                ":: t3dd_reflect :: derive_support :: is_name_segment ({path}) || \
+                 :: t3dd_reflect :: derive_support :: is_stable_name ({path})"
+            ),
+        )?;
+    }
+    // Something else than a name written or a path is refused at the attribute.
+    let input = one_setting(quote::quote! {
+        default = derived(edge_rule, reads = [4]),
+        origin = "fact: cpu.levels", sources = "project, platform, user, session",
+        writer = player
+    });
+    refused(&input).map(|_| ())
 }
 
 #[test]
