@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use p2_image_d_essai::{PATTERN_ACCOUNT, TestPatternSettings};
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::test_support::TestFolder;
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, Nanos};
@@ -25,16 +26,15 @@ use t3dd_ecs::World;
 use t3dd_engine::test_support::launch_arguments;
 use t3dd_engine::{EngineBuilder, ExitCause, error_text};
 use t3dd_gpu::{MemoryGroup, MemoryGrouping};
+use t3dd_module::test_support::present_module;
 use t3dd_module::{
-    InitialState, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
+    ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule,
+    PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_platform::conformance::{NativeLog, ReferenceBackend, one_display};
 use t3dd_platform::{WindowBackend, WindowError, WindowModule};
 
-use super::{
-    ALWAYS_ON, DIRECTORY, GPU, INPUT, MARK, NO_FINGERPRINT, PRESENT, TEST_PATTERN_ENTRY, WINDOW,
-};
+use super::{DIRECTORY, GPU, HEADLESS_FORMAT, INPUT, MARK, PRESENT, TEST_PATTERN_ENTRY, WINDOW};
 
 /// The bound of a whole run: a machine loaded by other builds may be slow to prepare the modules.
 const PATIENCE: Duration = Duration::from_secs(300);
@@ -42,22 +42,14 @@ const PATIENCE: Duration = Duration::from_secs(300);
 /// An instant of service already passed.
 const PASSED: Nanos = Nanos(0);
 
-/// The account the textures of the test pattern are counted under.
-const PATTERN_ACCOUNT: &str = "example.test_pattern";
-
-/// The bytes of the test pattern drawn without a window, at the size the test gives its settings
-/// (texels of four bytes): its cleared part given back.
-const HEADLESS_BYTES: u64 = HEADLESS_SIZE[0] as u64 * HEADLESS_SIZE[1] as u64 * 4;
+/// The bytes of the test pattern drawn without a window, at the size the test gives its settings,
+/// in the format it is drawn in without a window: its cleared part given back.
+const HEADLESS_BYTES: u64 =
+    HEADLESS_SIZE[0] as u64 * HEADLESS_SIZE[1] as u64 * HEADLESS_FORMAT.texel_bytes();
 
 /// The size the test without a window gives the test pattern, other than the defaults of its
-/// settings (256 × 256), each side apart.
+/// settings, each side apart.
 const HEADLESS_SIZE: [u32; 2] = [200, 120];
-
-/// `--set test_pattern.headless_width=…`, written from `HEADLESS_SIZE`.
-const HEADLESS_WIDTH: &str = "test_pattern.headless_width=200";
-
-/// `--set test_pattern.headless_height=…`, written from `HEADLESS_SIZE`.
-const HEADLESS_HEIGHT: &str = "test_pattern.headless_height=120";
 
 /// A key pressed, injected.
 const KEY_ARGS: &str = r#"{"events":[{"kind":"key","code":4,"value":[1.0,0.0]}]}"#;
@@ -353,21 +345,8 @@ impl RunningModule for Driving {
 }
 
 /// The entry of the module of the test.
-static DRIVER_ENTRY: PresentModule = PresentModule {
-    name: t3dd_base::ModuleName("driver"),
-    extra_domains: &[],
-    requires: &[],
-    hosts: HostSet::of(&[HostKind::Game]),
-    switch_needs_admin: false,
-    needs: &[],
-    initial_state: InitialState {
-        development: true,
-        shipped: true,
-    },
-    module: &DRIVER,
-    reloadable: false,
-    fingerprint: NO_FINGERPRINT,
-};
+static DRIVER_ENTRY: PresentModule =
+    present_module("driver", &[], HostSet::of(&[HostKind::Game]), &DRIVER);
 
 /// The modules of the example, then the module of the test.
 static WITH_DRIVER: [&PresentModule; 6] = [
@@ -390,18 +369,12 @@ fn reference_loop() -> Result<Box<dyn WindowBackend>, WindowError> {
 static REFERENCE_WINDOWS: WindowModule = WindowModule::new(reference_loop);
 
 /// Its entry, in place of the one on winit.
-static REFERENCE_WINDOW: PresentModule = PresentModule {
-    name: t3dd_platform::MODULE_NAME,
-    extra_domains: &[],
-    requires: &["input"],
-    hosts: HostSet::of(&[HostKind::Game, HostKind::Editor]),
-    switch_needs_admin: false,
-    needs: &[],
-    initial_state: ALWAYS_ON,
-    module: &REFERENCE_WINDOWS,
-    reloadable: false,
-    fingerprint: NO_FINGERPRINT,
-};
+static REFERENCE_WINDOW: PresentModule = present_module(
+    t3dd_platform::MODULE_NAME.0,
+    &["input"],
+    HostSet::of(&[HostKind::Game, HostKind::Editor]),
+    &REFERENCE_WINDOWS,
+);
 
 /// The modules of the example, the module `window` on the reference loop, then the module of the
 /// test.
@@ -481,6 +454,12 @@ static WITHOUT_A_WINDOW: [Step; 5] = [
 /// window: the conductor on the calling thread, the device off screen.
 #[test]
 fn the_example_runs_without_a_window_and_answers_its_commands() {
+    // Each side apart from the defaults the declaration of the settings gives.
+    let defaults = TestPatternSettings::default();
+    assert_ne!(HEADLESS_SIZE[0], defaults.headless_width);
+    assert_ne!(HEADLESS_SIZE[1], defaults.headless_height);
+    let width = format!("test_pattern.headless_width={}", HEADLESS_SIZE[0]);
+    let height = format!("test_pattern.headless_height={}", HEADLESS_SIZE[1]);
     let seen = run(
         &WITH_DRIVER,
         HostProfile::Development,
@@ -490,9 +469,9 @@ fn the_example_runs_without_a_window_and_answers_its_commands() {
             "--set",
             "module.window.initial_state=off",
             "--set",
-            HEADLESS_WIDTH,
+            &width,
             "--set",
-            HEADLESS_HEIGHT,
+            &height,
         ],
         &WITHOUT_A_WINDOW,
     );

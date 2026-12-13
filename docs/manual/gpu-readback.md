@@ -39,8 +39,11 @@ Metal it can also show the image in a window instead of writing it (`--window <m
 cargo run -p p2-image-d-essai -- --project <folder>
 ```
 
-It writes `<folder>/captures/test-pattern.png` and prints the answer of `gpu.texture.export`
-on the standard output, as any client of the command reads it. Without `--project`, it writes
+The example starts the engine as any game without a window does: the facade starts the module
+`gpu` and a module of the example, which draws the image once the device is open, writes it by
+`gpu.texture.export`, then stops the engine by `engine.stop`. It writes
+`<folder>/captures/test-pattern.png` and prints the answer of `gpu.texture.export` on the
+standard output, as any client of the command reads it. The folder is made if it is missing. Without `--project`, it writes
 into the folder `p2-image-d-essai-capture-<your name on the system>` of the temporary folder of
 the system, never into the repository. Your name is read from the environment (`USER`, then
 `USERNAME`); when neither gives a name made only of letters, digits, `-`, `_` and `.`, the folder
@@ -51,12 +54,12 @@ two people sharing the temporary folder never write into the same one. Its optio
 |--------|---------|-----------------|
 | `--project <dir>` | `p2-image-d-essai-capture-<your name on the system>` in the temporary folder of the system | the folder of the project the file is written in |
 | `--file <path>` | `captures/test-pattern.png` | the path of the file, inside the project |
-| `--size <w>x<h>` | `256x256` | the size of the image, in texels; a side past what a texture of the device takes, or an image past what a background region of the upload ring holds, is refused before anything is made |
-| `--wait-ms <ms>` | `5000` | how long each wait for the card may last, at most the default of `gpu.wait.max_ms` (a longer one is refused before any work) |
-| `--lease-attempts <n>` | `8` | how many times the example asks again for a background region of the upload ring when every one is busy, a service point served between two; at least 1 |
-| `--look-pause-ms <ms>` | `1` | the sleep between two looks of a wait of the example (an answer, the end of the closing); at least 1 |
-| `--prepare-warn-ms <ms>` | `100` | past this, the preparation of the module is said slow in the journal |
-| `--backend <name>` | `reference` | the backend the module opens its device on: `reference`, on the processor, or `metal`, on the graphics card, under the systems of Apple |
+| `--size <w>x<h>` | the defaults of `test_pattern.headless_width` and `test_pattern.headless_height`, `256x256` | the size of the image, in texels; a side past what a texture of the device takes, or an image past what a background region of the upload ring holds, is refused before anything is made |
+| `--wait-ms <ms>` | the default of `test_pattern.wait_ms`, `5000` | how long each wait for the card may last, at most the default of `gpu.wait.max_ms` (a longer one is refused before any work) |
+| `--lease-attempts <n>` | `8` | how many times the example asks again for a background region of the upload ring when every one is busy, a service point of the device between two; at least 1 |
+| `--look-pause-ms <ms>` | the default of `test_pattern.look_pause_ms`, `1` | the sleep between two looks of a wait of the example (an answer, a service point); at least 1 |
+| `--prepare-warn-ms <ms>` | the default of `engine.module_prepare_warn_ms`, `100` | past this, the preparation of a module is said slow in the journal; given to the engine as that setting |
+| `--backend <name>` | `reference` | the backend the module opens its device on, given to the engine as `gpu.backend`: `reference`, on the processor, or `metal`, on the graphics card, under the systems of Apple |
 | `--window <ms>` | none: the file is written | under Metal only, shows the test pattern in a window for that long instead of writing it; the image takes the size of the window, `--size` its size in pixels |
 | `--minimize-at-ms <ms>` | none: never made small | with `--window`, makes the window small at that time after it is first shown, then shows it again |
 | `--minimized-ms <ms>` | `1000` | with `--minimize-at-ms`, how long the window stays small |

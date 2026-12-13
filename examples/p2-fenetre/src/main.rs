@@ -38,7 +38,10 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread::Thread;
 use std::time::Instant;
 
-use p2_image_d_essai::{Extent, PatternSubmitted, size_fits, submit_test_pattern, test_pattern_in};
+use p2_image_d_essai::{
+    ALWAYS_ON, Extent, GPU, NO_FINGERPRINT, PatternSubmitted, TestPatternSettings,
+    size_fits_device, submit_test_pattern, test_pattern_in,
+};
 use t3dd_alloc::{AccountsFull, TrimReport, TrimScope};
 use t3dd_base::{
     EngineError, ErrorCode, HasErrorCode, HostKind, HostProfile, HostSet, KnownModule, ModuleName,
@@ -57,12 +60,9 @@ use t3dd_gpu::{
 };
 use t3dd_journal::JournalLevel;
 use t3dd_module::{
-    BuildMark, InitialState, LoadFingerprint, ModuleDeclarations, ModuleDefinition, ModuleOpener,
-    PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput,
-    StopContext,
+    BuildMark, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule,
+    PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
 };
-use t3dd_reflect::Reflect;
-use t3dd_settings::Settings;
 use t3dd_tasks::{DedicatedContext, DedicatedSpec, DedicatedThread};
 
 t3dd_alloc::install_engine_allocator!(auto);
@@ -146,64 +146,6 @@ const HEADLESS_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 
 /// Fixed (format): the name of the thread that draws the test pattern, off the image.
 const DRAWER_THREAD: &str = "t3dd-test-pattern";
-
-/// Fixed (structure): the load fingerprint of a module of this list, written by hand until the
-/// generated list of a game takes the module of its own crate (lot `projet-module-du-jeu`).
-const NO_FINGERPRINT: LoadFingerprint = LoadFingerprint {
-    toolchain: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-    build_options: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-    api_catalog: [0; t3dd_module::FINGERPRINT_PART_BYTES],
-};
-
-/// Fixed (structure): on at the launch, in development and shipped alike.
-const ALWAYS_ON: InitialState = InitialState {
-    development: true,
-    shipped: true,
-};
-
-/// The settings `test_pattern.*` of the module of the example.
-#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
-#[reflect(name = "test_pattern.settings", version = 1, default)]
-#[settings(domain = "test_pattern", group = none)]
-struct TestPatternSettings {
-    /// The width of the test pattern drawn without a window.
-    #[reflect(range(1..=16_384), unit = "px")]
-    #[setting(default = 256, machine = none,
-              origin = "reasoning: the size the test pattern of the engine is written at by p2-image-d-essai",
-              sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(module, reason = "the test pattern is drawn once the module starts"))]
-    pub headless_width: u32,
-
-    /// The height of the test pattern drawn without a window.
-    #[reflect(range(1..=16_384), unit = "px")]
-    #[setting(default = 256, machine = none,
-              origin = "reasoning: the size the test pattern of the engine is written at by p2-image-d-essai",
-              sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(module, reason = "the test pattern is drawn once the module starts"))]
-    pub headless_height: u32,
-
-    /// The longest wait of the thread of drawing: for the card to reach a test pattern, for its
-    /// submission to leave, or for a test pattern to be read no more at the end of the thread;
-    /// its longest sleep, the longest gap between two tries of a drawing that fails, and the gap
-    /// between two looks of the module for `present` while it is absent.
-    #[reflect(range(1..=60_000), unit = "ms")]
-    #[setting(default = 5_000, machine = none,
-              origin = "reasoning: the bound of each wait of p2-image-d-essai, under the default of gpu.wait.max_ms",
-              sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(module, reason = "the thread of drawing reads it when it starts"))]
-    pub wait_ms: u32,
-
-    /// The slice of a wait of the thread of drawing, between two looks at a stop asked, at a
-    /// submission queued behind a held token, or at background regions all busy; the first gap
-    /// before a drawing that failed is tried again, and between two looks at a test pattern to
-    /// give back.
-    #[reflect(range(1..=1_000), unit = "ms")]
-    #[setting(default = 1, machine = none,
-              origin = "reasoning: a millisecond, never a spin of a core, as p2-image-d-essai looks",
-              sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(module, reason = "the thread of drawing reads it when it starts"))]
-    pub look_pause_ms: u32,
-}
 
 /// The module of the example: it gives each output the test pattern.
 #[derive(Debug)]
@@ -1034,15 +976,13 @@ impl Drawer<'_> {
     /// end is kept in `stranded` with its textures.
     fn draw(&self, wanted: &mut Wanted, stranded: &mut Vec<Stranded>) -> Drawing {
         let (size, format) = (wanted.size, wanted.format);
-        let Some((side, region)) = self.device().map(|device| {
-            (
-                device.capabilities().profile().limits.max_texture_2d_side,
-                device.upload_ring().region_bytes(),
-            )
-        }) else {
+        let Some(fits) = self
+            .device()
+            .map(|device| size_fits_device(&device, size, format))
+        else {
             return self.failed(Failure::Closed);
         };
-        if let Err(why) = size_fits(size, side, region) {
+        if let Err(why) = fits {
             return self.failed(Failure::Final(why));
         }
         let retry = wanted.retry.get_or_insert_with(|| Retry {
@@ -1305,20 +1245,6 @@ fn give_back(device: &GpuDevice, texture: TextureId) {
     }
 }
 
-/// The module `gpu`, with the realization of the platform.
-static GPU: PresentModule = PresentModule {
-    name: t3dd_gpu::MODULE_NAME,
-    extra_domains: &[],
-    requires: &[],
-    hosts: HostSet::of(&[HostKind::Game, HostKind::Editor, HostKind::Tool]),
-    switch_needs_admin: false,
-    needs: &[],
-    initial_state: ALWAYS_ON,
-    module: &t3dd_gpu_module::MODULE,
-    reloadable: false,
-    fingerprint: NO_FINGERPRINT,
-};
-
 /// The module `input`.
 #[cfg(feature = "module-input")]
 static INPUT: PresentModule = PresentModule {
@@ -1373,7 +1299,7 @@ static LINK: PresentModule = PresentModule {
     hosts: HostSet::of(&[HostKind::Game, HostKind::Editor, HostKind::Server]),
     switch_needs_admin: true,
     needs: &[],
-    initial_state: InitialState {
+    initial_state: t3dd_module::InitialState {
         development: true,
         shipped: false,
     },
