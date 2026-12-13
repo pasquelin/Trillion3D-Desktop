@@ -2834,21 +2834,26 @@ impl Registry {
     ///
     /// A node 2 that played nothing and left nothing: no atomic read; one that played reads:
     /// one look at its finished table; the track is found in the registry only when something
-    /// is left.
-    pub(crate) fn reads_ended(&self, track: TrackId, reads_left: bool, answers_wait: bool) {
+    /// is left. Whether it asks a lot of the track, which its report says (`ReadReport::goes_on`).
+    pub(crate) fn reads_ended(&self, track: TrackId, reads_left: bool, answers_wait: bool) -> bool {
         if !reads_left && !answers_wait {
-            return;
+            return false;
         }
         match self.tracks.get(usize::from(track.to_raw())) {
             Some(inbound) => {
                 // Past the return above, no read left means answers wait.
-                if reads_left || self.want_room_for(inbound) {
+                let goes_on = reads_left || self.want_room_for(inbound);
+                if goes_on {
                     self.wake_service_for(inbound);
                 }
+                goes_on
             }
             // A track never opened: no table holds answers, no mark gathers the reads left.
-            None if reads_left => self.wake_service_now(),
-            None => {}
+            None if reads_left => {
+                self.wake_service_now();
+                true
+            }
+            None => false,
         }
     }
 

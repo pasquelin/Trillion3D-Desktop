@@ -782,6 +782,7 @@ pub struct BoundaryReport {
     /// again, the stop that waits for reads, a read of the queue bounded by the tables, room
     /// come for the answers that wait): what it asks a lot of its track for, which a holder of a
     /// track with its own wake, never woken by its own boundary, reads here (amendment 88).
+    /// Always false in the report of a pass of node S2, which asks through its own mark.
     pub goes_on: bool,
 }
 
@@ -792,6 +793,10 @@ pub struct ReadReport {
     pub played: u32,
     /// Reads left for the next step: not begun at the deadline.
     pub left: u32,
+    /// Whether node 2 left work its track takes up at once (reads left, room come for the answers
+    /// it set aside for want of room): what it asks a lot of its track for, which a holder of a
+    /// track with its own wake, never woken by its own node 2, reads here (amendment 88).
+    pub goes_on: bool,
 }
 
 /// The quota of a game action per player in a step of `step_ns`: `max_per_tick` for an
@@ -2351,7 +2356,7 @@ pub fn play_boundary_reads(
                 drop(envelope);
             }
         }
-        registry.reads_ended(
+        report.goes_on = registry.reads_ended(
             reads.track,
             report.left > 0,
             report.played > 0 && !reads.finished.is_empty(),

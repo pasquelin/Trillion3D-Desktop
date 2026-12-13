@@ -457,8 +457,10 @@ pub struct ProgramBoundaryReport {
     /// Whether it left work for the next turn of the program: what the boundary would wake its
     /// track for (`BoundaryReport::goes_on`: calls cut by the budget or run again, ends applied
     /// in slices, the stop that waits for reads, a read of the queue bounded by the tables, room
-    /// come for its answers), or reads not begun at the end of the budget. The holder never wakes
-    /// itself (`docs/design/commandes.md` amendment 82 point 14): it plays again at its next turn.
+    /// come for its answers), or what node 2 would wake it for (`ReadReport::goes_on`: reads not
+    /// begun at the end of the budget, room come for the answers it set aside). The holder never
+    /// wakes itself (`docs/design/commandes.md` amendment 82 point 14): it plays again at its next
+    /// turn.
     pub goes_on: bool,
 }
 
@@ -504,7 +506,7 @@ impl ProgramTrack {
         ProgramBoundaryReport {
             applied: boundary.applied,
             global: boundary.global,
-            goes_on: boundary.goes_on || reads.left > 0,
+            goes_on: boundary.goes_on || reads.goes_on,
         }
     }
 

@@ -70,8 +70,11 @@ pub mod counter_commands {
     pub fn fill(args: AddArgs, _result: &mut NoResult, ctx: &mut EditCtx<'_>) -> HandlerResult {
         let mut again = false;
         with_resource_mut::<Counter, _>(ctx.world(), |counter| {
-            counter.total += 1;
-            counter.slice += 1;
+            // Nothing to add for `by: 0`.
+            if counter.slice < args.by {
+                counter.total += 1;
+                counter.slice += 1;
+            }
             again = counter.slice < args.by;
             if !again {
                 counter.slice = 0;
@@ -142,7 +145,8 @@ pub struct Counter {
     pub total: u64,
     /// The thread that applied the last call.
     pub applied_on: Option<ThreadId>,
-    /// What the call run again in slices has added so far (`test.counter.add_in_slices`).
+    /// What the call run again in slices has added so far (`test.counter.add_in_slices`): one such
+    /// call at a time in the tests, so one count for the window.
     pub slice: u32,
 }
 
