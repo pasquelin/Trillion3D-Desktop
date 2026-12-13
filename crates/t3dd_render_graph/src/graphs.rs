@@ -416,7 +416,28 @@ impl RenderGraphs {
         for slot in 0..self.outputs.len() {
             self.serve_output(slot, compiler, &mut report);
         }
+        self.open_regions();
         report
+    }
+
+    /// Opens the regions of the upload ring of the images of every device of an output whose
+    /// form holds image blocks, for the images to come: a region already open stays, one whose
+    /// image has not ended waits (`gpu.md` §3.8: at the point of service only).
+    fn open_regions(&self) {
+        for output in self.outputs.iter().flatten() {
+            let blocks = output
+                .image
+                .as_ref()
+                .is_some_and(|image| image.form().block_bytes() > 0);
+            if !blocks {
+                continue;
+            }
+            if let Some(device) = output.desc.access.enter() {
+                for region in 0..device.upload_ring().regions() {
+                    let _ = device.begin_upload_region(region);
+                }
+            }
+        }
     }
 
     /// The shape key of the output at `slot` for a capacity `capacity`.
@@ -499,6 +520,7 @@ impl RenderGraphs {
             warn_permille: self.settings.warn_permille,
             limit_passes: self.settings.limit_passes,
             limit_resources: self.settings.limit_resources,
+            block_align: u64::from(device.capabilities().profile().limits.upload_align_bytes),
         };
         let footprints: &dyn FootprintSource = match &self.footprints {
             Some(source) => source.as_ref(),

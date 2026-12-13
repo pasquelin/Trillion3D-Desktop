@@ -81,6 +81,7 @@ fn input(api: ApiFamily) -> CompileInput {
         warn_permille: 250,
         limit_passes: 4_096,
         limit_resources: 16_384,
+        block_align: 256,
     }
 }
 

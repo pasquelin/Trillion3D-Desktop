@@ -143,6 +143,9 @@ pub struct CompileInput {
     pub limit_passes: u32,
     /// `render_graph.limits.resources`.
     pub limit_resources: u32,
+    /// The alignment of an image block in the slice of the image: the step the card reads a
+    /// block of constants at.
+    pub block_align: u64,
 }
 
 /// Compiles the contributions `sets` of an output into a form, sizing its resources by

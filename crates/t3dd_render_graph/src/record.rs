@@ -2,6 +2,8 @@
 //! recorder of the card, whose cuts and header are already set; the indices of its uses for this
 //! image; the addresses of the image blocks; the real extent; the facts of the image.
 
+use core::cell::Cell;
+
 use t3dd_base::{ErrorCode, NameKey};
 use t3dd_gpu::{BindIndex, BufferRange, PassRecorder, PipelineId};
 
@@ -119,11 +121,17 @@ pub struct PassContext<'r> {
     pub(crate) bound: &'r [Bound],
     /// The neutral index of the layer, given for a token that does not resolve.
     pub(crate) neutral: BindIndex,
-    pub(crate) blocks: &'r [ImageBlockAddress],
+    /// The image blocks of the contribution of the pass: name, offset in the slice, bytes.
+    pub(crate) blocks: &'r [(NameKey, u64, u32)],
+    /// The offset of the slice of the image blocks in the upload ring, at this image.
+    pub(crate) block_base: u64,
     pub(crate) pipelines: &'r [PipelineId],
     pub(crate) facts: ImageFacts,
+    /// Whether the pass read the address of an image block: its tape names the slice of this
+    /// image and is not kept (§3.16, until the root of the image, `gpu.md` demand G1).
+    pub(crate) read_block: Cell<bool>,
     /// The tokens that did not resolve, counted.
-    pub(crate) refused: core::cell::Cell<u32>,
+    pub(crate) refused: Cell<u32>,
 }
 
 impl core::fmt::Debug for PassContext<'_> {
@@ -197,7 +205,12 @@ impl<'r> PassContext<'r> {
     /// The address of the image block `id` at this image; `None` when the output has no such
     /// block.
     pub fn image_block(&self, id: ImageBlockId) -> Option<ImageBlockAddress> {
-        self.blocks.get(usize::from(id.0)).copied()
+        let &(_, offset, _) = self.blocks.get(usize::from(id.0))?;
+        self.read_block.set(true);
+        Some(ImageBlockAddress {
+            region: self.facts.region,
+            offset: self.block_base.saturating_add(offset),
+        })
     }
 
     /// The real extent of this image, under the capacity of the form.

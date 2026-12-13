@@ -42,6 +42,8 @@ pub(crate) struct FormPass {
     pub(crate) kept_places: u32,
     pub(crate) pipelines: Vec<PipelineId>,
     pub(crate) record: Arc<dyn PassRecord>,
+    /// The image blocks of its contribution, a range of `CompiledRenderGraph::blocks`.
+    pub(crate) blocks: core::ops::Range<usize>,
 }
 
 impl core::fmt::Debug for FormPass {
@@ -114,6 +116,10 @@ pub struct CompiledRenderGraph {
     pub(crate) kept_places: u32,
     pub(crate) culled: Vec<(NameKey, Option<NameKey>)>,
     pub(crate) capacity: [u32; t3dd_gpu::EXTENT_AXES],
+    /// The image blocks: each its name, its offset in the slice of the image, its bytes.
+    pub(crate) blocks: Vec<(NameKey, u64, u32)>,
+    /// The total of the slice of the image blocks.
+    pub(crate) block_bytes: u64,
 }
 
 impl core::fmt::Debug for CompiledRenderGraph {
@@ -173,7 +179,17 @@ impl CompiledRenderGraph {
             kept_places: 0,
             culled: graph.culled.clone(),
             capacity: input.capacity,
+            blocks: Vec::with_capacity(graph.blocks.len()),
+            block_bytes: 0,
         };
+        // The blocks one after the other in one slice, each at an offset aligned for a read by
+        // a shader.
+        let align = input.block_align.max(1);
+        for &(name, bytes) in &graph.blocks {
+            let offset = form.block_bytes.div_ceil(align).saturating_mul(align);
+            form.blocks.push((name, offset, bytes));
+            form.block_bytes = offset.saturating_add(u64::from(bytes));
+        }
         for (index, resource) in graph.resources.iter().enumerate() {
             form.resources.push(FormResource {
                 name: resource.name,
@@ -235,6 +251,7 @@ impl CompiledRenderGraph {
                 kept_places,
                 pipelines: entry.pipelines.clone(),
                 record: Arc::clone(&entry.record),
+                blocks: entry.blocks.clone(),
             });
             form.kept_places = form.kept_places.saturating_add(kept_places);
         }
@@ -379,6 +396,27 @@ impl CompiledRenderGraph {
     /// The shape of the resource of rank `rank` on the card.
     pub(crate) fn shape(&self, rank: usize) -> Option<ResourceShape> {
         self.resources.get(rank).and_then(|resource| resource.shape)
+    }
+
+    /// The image blocks of the contribution of the pass at `position`, by their rank in it:
+    /// their names, their offsets in the slice of the image, their bytes.
+    pub(crate) fn blocks_at(&self, position: usize) -> &[(NameKey, u64, u32)] {
+        self.pass_at(position)
+            .and_then(|pass| self.blocks.get(pass.blocks.clone()))
+            .unwrap_or(&[])
+    }
+
+    /// The offset of the image block `name` in the slice of the image.
+    pub(crate) fn block_offset(&self, name: NameKey) -> Option<u64> {
+        self.blocks
+            .iter()
+            .find(|(block, _, _)| *block == name)
+            .map(|&(_, offset, _)| offset)
+    }
+
+    /// The bytes of the slice of the image blocks.
+    pub fn block_bytes(&self) -> u64 {
+        self.block_bytes
     }
 
     /// The resource `resource`.

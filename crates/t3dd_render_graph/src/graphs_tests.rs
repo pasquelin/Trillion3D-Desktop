@@ -114,6 +114,7 @@ fn contribution(device: &GpuDevice, log: &Log, permille: u32) -> PassSet {
     pass.record(Box::new(Clear {
         log: Arc::clone(log),
         stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
     }));
     let mut pass = builder.pass(name_key("show"));
     pass.copy_from(DeclaredResource::Texture(scene));
@@ -121,6 +122,7 @@ fn contribution(device: &GpuDevice, log: &Log, permille: u32) -> PassSet {
     pass.record(Box::new(Clear {
         log: Arc::clone(log),
         stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
     }));
     builder
         .finish()

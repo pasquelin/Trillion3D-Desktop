@@ -22,7 +22,9 @@ use crate::bind::{CardObject, bind};
 use crate::compile::{
     CompileInput, CutsMode, Footprint, FootprintSource, OrderMode, ResourceShape, compile,
 };
-use crate::declare::{ContributionId, ImportedTexture, PassSetBuilder, ReadStage, Use};
+use crate::declare::{
+    ContributionId, ImageBlockId, ImportedTexture, PassSetBuilder, ReadStage, Use,
+};
 use crate::image::PlanSwitches;
 use crate::nodes::{OutputImage, OutputImageParts, image_graph};
 use crate::output::{OutputExtent, OutputHooks};
@@ -90,6 +92,8 @@ impl OutputHooks for Hooks {
 pub(crate) struct Clear {
     pub(crate) log: Log,
     pub(crate) stamp: Arc<AtomicU64>,
+    /// The image block it reads, and where it writes the offset it was given.
+    pub(crate) block: Option<(ImageBlockId, Arc<AtomicU64>)>,
 }
 
 impl PassRecord for Clear {
@@ -99,10 +103,15 @@ impl PassRecord for Clear {
 
     fn record(
         &self,
-        _ctx: &mut PassContext<'_>,
+        ctx: &mut PassContext<'_>,
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
         note(&self.log, "record");
+        if let Some((id, seen)) = &self.block
+            && let Some(address) = ctx.image_block(*id)
+        {
+            seen.store(address.offset, Ordering::Relaxed);
+        }
         Ok(())
     }
 }
@@ -174,6 +183,7 @@ struct Rig {
     image: Arc<OutputImage>,
     log: Log,
     stamp: Arc<AtomicU64>,
+    seen: Arc<AtomicU64>,
     me: t3dd_tasks::AttachedThread,
     slot: t3dd_tasks::GraphSlot,
     // Dropped last.
@@ -183,6 +193,11 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        Self::with(false)
+    }
+
+    /// The rig, its pass reading an image block when `block`.
+    fn with(block: bool) -> Self {
         let (scheduler, device) = reference();
         let access = device
             .image_access()
@@ -200,11 +215,14 @@ impl Rig {
             Use::Undefined,
             Use::Sampled(ReadStage::Fragment),
         );
+        let camera = builder.image_block(name_key("camera"), 64);
+        let seen = Arc::new(AtomicU64::new(u64::MAX));
         let mut pass = builder.pass(name_key("clear"));
         pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
         pass.record(Box::new(Clear {
             log: Arc::clone(&log),
             stamp: Arc::clone(&stamp),
+            block: block.then(|| (camera, Arc::clone(&seen))),
         }));
         let set = builder
             .finish()
@@ -222,6 +240,7 @@ impl Rig {
                 warn_permille: 250,
                 limit_passes: 64,
                 limit_resources: 64,
+                block_align: 256,
             },
             &Flat,
         )
@@ -264,6 +283,7 @@ impl Rig {
             image,
             log,
             stamp,
+            seen,
             me,
             slot,
             _device: device,
@@ -273,6 +293,11 @@ impl Rig {
 
     /// Runs one image to its end, and what its nodes said.
     fn image(&mut self) -> Vec<&'static str> {
+        // What the point of service of the module does before each image: the regions of the
+        // upload ring of the images opened.
+        for region in 0..self._device.upload_ring().regions() {
+            let _ = self._device.begin_upload_region(region);
+        }
         self.log
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -306,4 +331,23 @@ fn an_unchanged_pass_takes_its_kept_tape_back() {
     rig.stamp.store(2, Ordering::Relaxed);
     assert_eq!(rig.image(), ["head", "record", "lock", "notice"]);
     assert_eq!(rig.image.counts.images_lost.load(Ordering::Relaxed), 0);
+}
+
+/// A pass names its image block by the address the image took for it, the one the lock of the
+/// owner reads to rewrite it. Fault seen failing: the offset of the block in its slice given
+/// without the place of the slice in the ring.
+#[test]
+fn a_pass_reads_its_image_block_where_the_lock_writes_it() {
+    let mut rig = Rig::with(true);
+    let _ = rig.image();
+    assert_eq!(
+        rig.image(),
+        ["head", "record", "lock", "notice"],
+        "a pass that reads a block of the image records at each image"
+    );
+    let lock = rig
+        .image
+        .image_block(name_key("camera"))
+        .unwrap_or_else(|| panic!("the block has an address"));
+    assert_eq!(rig.seen.load(Ordering::Relaxed), lock.offset);
 }

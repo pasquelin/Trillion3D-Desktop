@@ -142,6 +142,8 @@ pub(crate) struct GraphPass {
     /// The passes whose writes it may meet without an edge.
     pub(crate) concurrent: Vec<u32>,
     pub(crate) record: Arc<dyn PassRecord>,
+    /// The image blocks of its contribution, a range of `Graph::blocks`.
+    pub(crate) blocks: core::ops::Range<usize>,
     /// Whether it reaches a root: a pass that does not is culled.
     pub(crate) alive: bool,
 }
@@ -170,6 +172,8 @@ pub(crate) struct Graph {
     pub(crate) transient_readers: Vec<Vec<u32>>,
     /// The passes culled, with the first resource they write that nothing reads.
     pub(crate) culled: Vec<(NameKey, Option<NameKey>)>,
+    /// The image blocks of every contribution, by contribution, each its name and its bytes.
+    pub(crate) blocks: Vec<(NameKey, u32)>,
 }
 
 /// The rank `index` as a `u32`: every table of the graph is bounded by `render_graph.limits.*`,
@@ -199,11 +203,20 @@ impl Graph {
             readers: Vec::new(),
             transient_readers: Vec::new(),
             culled: Vec::new(),
+            blocks: Vec::new(),
         };
         let mut anchors: Vec<(u32, NameKey)> = Vec::new();
         let mut concurrent: Vec<(u32, NameKey)> = Vec::new();
         for set in order {
             let base = rank(graph.resources.len());
+            let first_block = graph.blocks.len();
+            for block in &set.blocks {
+                if graph.blocks.iter().any(|(name, _)| *name == block.name) {
+                    return Err(RenderGraphError::NameTaken { name: block.name });
+                }
+                graph.blocks.push((block.name, block.bytes));
+            }
+            let blocks = first_block..graph.blocks.len();
             for resource in &set.resources {
                 let duplicate = graph.resources.iter().any(|other| {
                     other.name == resource.name
@@ -275,6 +288,7 @@ impl Graph {
                     concurrent: Vec::new(),
                     record,
                     alive: true,
+                    blocks: blocks.clone(),
                 });
             }
         }

@@ -130,6 +130,7 @@ fn scene(glow_optional: bool) -> Result<Scene, RenderGraphError> {
             warn_permille: 250,
             limit_passes: 64,
             limit_resources: 64,
+            block_align: 256,
         },
         &Flat,
     )?;

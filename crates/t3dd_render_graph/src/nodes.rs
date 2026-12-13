@@ -89,6 +89,8 @@ struct ImageState {
     broken: Vec<bool>,
     /// The images planned: the number of an image run without the input of a conductor.
     images: u64,
+    /// The tape of the head of the image: the slice of the image blocks, submitted first.
+    head: Option<CommandTape>,
 }
 
 /// What the three nodes of the graph of an image of one form share.
@@ -107,10 +109,14 @@ pub struct OutputImage {
     /// The positions of the passes to record at this image, and how many.
     units: Box<[AtomicU32]>,
     unit_count: AtomicU32,
+    /// Whether each pass, by position, read an image block at its last recording.
+    read_blocks: Box<[AtomicBool]>,
     /// The facts of this image, as the plan wrote them.
     image: AtomicU64,
     region: AtomicU32,
     real_extent: AtomicU64,
+    /// The offset of the slice of the image blocks in the upload ring, at this image.
+    block_base: AtomicU64,
     skip_unchanged: AtomicBool,
     kept: AtomicBool,
     /// The counts.
@@ -160,6 +166,7 @@ impl OutputImage {
             reused: (0..places).map(|_| None).collect(),
             broken: vec![false; passes],
             images: 0,
+            head: None,
         }));
         let units = t3dd_base::noise::saturated_u32(passes);
         Arc::new(Self {
@@ -174,9 +181,11 @@ impl OutputImage {
             tapes: BlockOutput::with_capacity(units, || None),
             units: (0..passes).map(|_| AtomicU32::new(0)).collect(),
             unit_count: AtomicU32::new(0),
+            read_blocks: (0..passes).map(|_| AtomicBool::new(false)).collect(),
             image: AtomicU64::new(0),
             region: AtomicU32::new(0),
             real_extent: AtomicU64::new(0),
+            block_base: AtomicU64::new(0),
             skip_unchanged: AtomicBool::new(parts.switches.skip_unchanged),
             kept: AtomicBool::new(parts.switches.kept),
             counts: OutputCounts::default(),
@@ -187,6 +196,19 @@ impl OutputImage {
     /// The form.
     pub fn form(&self) -> &CompiledRenderGraph {
         &self.form
+    }
+
+    /// The address of the image block `name` at the image being made: its region of the upload
+    /// ring and its offset; what the lock of the owner rewrites before the submission (§3.16).
+    pub fn image_block(&self, name: NameKey) -> Option<crate::record::ImageBlockAddress> {
+        let offset = self.form.block_offset(name)?;
+        Some(crate::record::ImageBlockAddress {
+            region: self.region.load(Ordering::Acquire),
+            offset: self
+                .block_base
+                .load(Ordering::Acquire)
+                .saturating_add(offset),
+        })
     }
 
     /// Sets the switches of the plan, read at the next image.
@@ -259,6 +281,32 @@ impl OutputImage {
         if device.claim_image_cases(region).is_err() {
             OutputCounts::add(&self.counts.images_lost, 1);
             return ExclusiveOutcome::EndRun;
+        }
+        // The head of the image: the slice of its image blocks, taken from the upload ring of its
+        // region, written by their authors and the lock of the owner.
+        state.head = None;
+        if self.form.block_bytes() > 0 {
+            let head = PassHeader::main(
+                t3dd_base::noise::saturated_u32(self.form.passes.len()),
+                PassRegion::image(region),
+            );
+            let bytes = usize::try_from(self.form.block_bytes()).unwrap_or(usize::MAX);
+            let taken = device.begin_copy(&head).and_then(|mut recorder| {
+                let range = recorder.upload(bytes, &mut |slice| {
+                    let _ = slice.fill(0, slice.len(), 0);
+                })?;
+                Ok((range, recorder.finish()?))
+            });
+            match taken {
+                Ok((range, tape)) => {
+                    self.block_base.store(range.offset, Ordering::Release);
+                    state.head = Some(tape);
+                }
+                Err(_) => {
+                    OutputCounts::add(&self.counts.images_lost, 1);
+                    return ExclusiveOutcome::EndRun;
+                }
+            }
         }
         drop(device);
         let capacity = self.form.capacity();
@@ -364,14 +412,19 @@ impl OutputImage {
             name: pass.name,
             bound: &case.bound,
             neutral: self.neutral,
-            blocks: &[],
+            blocks: self.form.blocks_at(position),
+            block_base: self.block_base.load(Ordering::Acquire),
             pipelines: &pass.pipelines,
             facts,
+            read_block: Cell::new(false),
             refused: Cell::new(0),
         };
         let items = pass.items.max(1);
         let recorded = pass.record.record(&mut ctx, 0..items);
         OutputCounts::add(&self.counts.tokens_refused, u64::from(ctx.refused.get()));
+        if let Some(flag) = self.read_blocks.get(position) {
+            flag.store(ctx.read_block.get(), Ordering::Relaxed);
+        }
         let mut recorder = ctx.recorder;
         recorder.cuts(case.exit());
         let tape = recorder.finish().ok();
@@ -397,6 +450,13 @@ impl OutputImage {
             OutputCounts::add(&self.counts.images_lost, 1);
             return ExclusiveOutcome::EndRun;
         };
+        if let Some(head) = state.head.take()
+            && list.push(ImageTape::Recorded(head)).is_err()
+        {
+            self.slot.put(list);
+            OutputCounts::add(&self.counts.images_lost, 1);
+            return ExclusiveOutcome::EndRun;
+        }
         let facts = self.facts();
         let kept_on = self.kept.load(Ordering::Relaxed);
         let mut block = 0u32;
@@ -439,7 +499,14 @@ impl OutputImage {
             let pushed = match tape {
                 Gathered::Kept(kept) => self.slot.push_kept(&mut list, place, kept).is_ok(),
                 Gathered::Recorded(tape) => {
-                    let keeps = kept_on && state.plan.stamped(position) && !tape.writes_readback();
+                    let reads_block = self
+                        .read_blocks
+                        .get(position)
+                        .is_some_and(|flag| flag.load(Ordering::Relaxed));
+                    let keeps = kept_on
+                        && state.plan.stamped(position)
+                        && !reads_block
+                        && !tape.writes_readback();
                     if keeps {
                         match tape.keep() {
                             Ok(kept) => self.slot.push_kept(&mut list, place, kept).is_ok(),
