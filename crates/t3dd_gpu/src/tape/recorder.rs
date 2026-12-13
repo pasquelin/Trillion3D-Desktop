@@ -21,7 +21,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
-use crate::device::GpuDevice;
+use crate::device::{GpuDevice, TexelsStaging};
 use crate::memory::kinds::DeviceObject;
 use crate::memory::kinds::TextureFormat;
 use crate::memory::range_buffer::RangeBuffer;
@@ -841,21 +841,17 @@ impl<'d> PassRecorder<'d> {
                 what: "an upload of texels in a render pass",
             });
         }
-        let staging = self
+        let TexelsStaging {
+            packed,
+            pitch,
+            row_bytes,
+            staged,
+            ..
+        } = self
             .device
             .texels_staging(extent, format)
+            .filter(|staging| staging.texels == texels.len())
             .ok_or_else(Self::texels_refused)?;
-        let fits = u64::try_from(texels.len())
-            .is_ok_and(|bytes| Some(bytes) == staging.packed.checked_mul(u64::from(extent[1])));
-        let (true, Ok(row_bytes), Ok(staged), Ok(packed), Ok(pitch)) = (
-            fits,
-            u32::try_from(staging.pitch),
-            usize::try_from(staging.staged),
-            usize::try_from(staging.packed),
-            usize::try_from(staging.pitch),
-        ) else {
-            return Err(Self::texels_refused());
-        };
         let mut written = Ok(());
         let range = self.upload(staged, &mut |bytes| {
             written = if pitch == packed {

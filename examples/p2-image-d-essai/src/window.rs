@@ -19,7 +19,7 @@
 use core::time::Duration;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -272,7 +272,7 @@ impl Shown<'_> {
         // within the waits, the stop is asked through it before the thread of the engine is
         // waited for, so that the loop of the window is not held until the module gives up.
         let mut commands = None;
-        let heard = loop {
+        let mut heard = loop {
             match engine
                 .told
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -281,10 +281,29 @@ impl Shown<'_> {
                 heard => break heard,
             }
         };
-        if heard.is_err()
-            && let Some(registry) = commands.take()
-        {
-            ask_stop(&registry);
+        // Cut, every sender is gone: the module ended, the engine with it, nothing to ask.
+        if matches!(heard, Err(RecvTimeoutError::Timeout)) {
+            // The registry not given yet, it is waited for one wait more; a word of the module
+            // coming meanwhile is heard as if in time.
+            let late = Instant::now() + self.options.wait();
+            while commands.is_none() {
+                match engine
+                    .told
+                    .recv_timeout(late.saturating_duration_since(Instant::now()))
+                {
+                    Ok(Told::Commands(registry)) => commands = Some(registry),
+                    Ok(word) => {
+                        heard = Ok(word);
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+            if heard.is_err()
+                && let Some(registry) = &commands
+            {
+                ask_stop(registry);
+            }
         }
         drop(commands);
         match heard {

@@ -1,15 +1,16 @@
 //! The first image of the engine, written to a PNG file without a window, or shown in a window.
 //!
 //! The facade starts a game without a window, with the module `gpu` and the module of the
-//! example, `test_pattern` (`docs/design/gpu.md` amendment 59): `gpu` opens its device on the reference
-//! backend (`gpu.backend = reference`, `gpu.headless = offscreen`), or on Metal
+//! example, `test_pattern` (`docs/design/gpu.md` amendment 59): `gpu` opens its device on the
+//! reference backend (`gpu.backend = reference`, `gpu.headless = offscreen`), or on Metal
 //! (`--backend metal`).
 //! Once the device is open, a thread of the module of the example, `t3dd-drawing`, draws the test
 //! pattern: sent through a background region of the upload ring and copied into a texture, a part
 //! of it cleared in a render pass and copied in. The texture is then written to a file by the
 //! command `gpu.texture.export`, called through the registry as any client calls it, and the
 //! engine is stopped by `engine.stop`. The thread reaches the device through
-//! `t3dd_gpu::module_device`, a weak reference it upgrades for one step of its work.
+//! `t3dd_gpu::module_device`, a weak reference it upgrades for one step of its work, and for as
+//! long as the test pattern is lent.
 //!
 //! With `--window <ms>`, on Metal only, the conductor of the engine runs on a thread of its own,
 //! the test pattern is drawn at the size of a window and shown in it for that long, by the path
@@ -82,7 +83,9 @@ pub const DEFAULT_FALLBACK_RATE_HZ: u32 = 60;
 
 /// Fixed (format): the name of the module of the example, as its list names it. It requires
 /// nothing, and the start goes by the rank of the requirements, then by name: this name, after
-/// `gpu`'s, starts it after `gpu` and stops it before, while it may still hold the device.
+/// `gpu`'s, starts it after `gpu` and stops it before. Its stop never waits for its thread,
+/// which holds the device until the texture lent is given back: the device closes with that
+/// reference, never under it.
 const MODULE_NAME: &str = "test_pattern";
 /// Fixed (format): the name of the order the program offers its module at the launch.
 const ORDER: &str = "p2_image_d_essai.order";
@@ -245,11 +248,8 @@ impl Options {
                         .into_iter()
                         .find(|backend| backend.as_str() == value)
                         .ok_or_else(|| {
-                            format!(
-                                "--backend takes {} or {}, not {value}",
-                                BACKENDS[0].as_str(),
-                                BACKENDS[1].as_str()
-                            )
+                            let [reference, metal] = BACKENDS.map(BackendChoice::as_str);
+                            format!("--backend takes {reference} or {metal}, not {value}")
                         })?;
                 }
                 "--window" => shown_ms = Some(number_of(&option, &value)?),
@@ -523,7 +523,8 @@ impl RunningModule for Drawing {
         if let Some(drawer) = &self.drawer {
             drawer.request_stop();
         }
-        // A test pattern lent comes back now: the thread that waits for it is woken.
+        // A test pattern lent comes back now: the thread that waits for it is woken, not waited
+        // for (a stop never waits); it holds the device until the texture is given back.
         if let Some(wake) = &self.wake {
             let _ = wake.send(());
         }
@@ -573,11 +574,14 @@ fn draw_and_tell(
             }
             // Given back whatever the answer said.
             exported => {
-                let given = give_back(device, image);
+                let given = held(device).and_then(|holding| give_back(&holding, image));
                 exported.and(given)
             }
         },
-        Then::Lend(back, _) => {
+        // The device held until the texture is given back: a stop asked from outside stops
+        // `gpu` right after this module, whose stop wakes this thread but never waits for it;
+        // still held, the device closes with this reference, once the texture is given back.
+        Then::Lend(back, _) => held(device).and_then(|holding| {
             let lent = order
                 .told
                 .send(Told::Drawn(device.clone(), image))
@@ -586,9 +590,9 @@ fn draw_and_tell(
             if lent.is_ok() && !context.should_stop() {
                 let _ = back.recv();
             }
-            let given = give_back(device, image);
+            let given = give_back(&holding, image);
             lent.and(given)
-        }
+        }),
     });
     if let Err(error) = outcome {
         let _ = order.told.send(Told::Failed(error.to_string()));
@@ -604,9 +608,9 @@ fn held(device: &Weak<GpuDevice>) -> Outcome<Arc<GpuDevice>> {
         .ok_or("the device of the module gpu is closed")?)
 }
 
-/// Gives `texture` back to the device of `device`.
-fn give_back(device: &Weak<GpuDevice>, texture: TextureId) -> Outcome {
-    held(device)?.destroy(DeviceObject::Texture(texture))?;
+/// Gives `texture` back to `device`.
+fn give_back(device: &GpuDevice, texture: TextureId) -> Outcome {
+    device.destroy(DeviceObject::Texture(texture))?;
     Ok(())
 }
 
@@ -731,7 +735,8 @@ fn json_text(text: &str) -> String {
 /// The module of the example. It does not require `gpu`: a module `gpu` blocked, without an
 /// adapter, would leave it unserved and the engine never stopped; served, it says that no device
 /// opened within the wait and stops the engine. Both of rank 0, its name orders it after `gpu`
-/// (`MODULE_NAME`): started after it, stopped before it, whoever asks the stop.
+/// (`MODULE_NAME`): started after it, stopped before it, whoever asks the stop; its thread
+/// holds the device until the texture lent is given back, past that stop if it must.
 static DRAWING_ENTRY: PresentModule = PresentModule {
     name: ModuleName(MODULE_NAME),
     extra_domains: &[],

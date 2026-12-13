@@ -191,9 +191,9 @@ pub fn size_fits_device(
 }
 
 /// Whether a test pattern of `[width, height]`, of one texel a side at least, fits a texture
-/// whose sides are at most `side`, and its upload, `sent` bytes in the ring with each row on the step of the rows of a copy
-/// (`GpuDevice::texels_upload_bytes`, `None` past what it counts), a background region of
-/// `region` bytes.
+/// whose sides are at most `side`, and its upload, `sent` bytes in the ring with each row on the
+/// step of the rows of a copy (`GpuDevice::texels_upload_bytes`, `None` past what it counts), a
+/// background region of `region` bytes.
 fn size_fits(
     [width, height]: Extent,
     side: u32,

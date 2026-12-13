@@ -192,6 +192,69 @@ fn the_module_of_the_example_stops_before_gpu() -> Outcome {
     Ok(())
 }
 
+/// A stop asked from outside (`engine.stop` from a terminal or from MCP) while the test pattern
+/// is lent: the module stops and wakes its thread, never waiting for it (a stop never waits),
+/// then `gpu` stops at once. The texture is given back all the same, nothing failed, and the
+/// device closes once the thread let it go. Fault posed: the device reached again by its weak
+/// reference to give the texture back, closed by then, the end said in error (seen failing 13
+/// times in 15).
+#[test]
+fn a_stop_from_outside_while_lent_gives_the_texture_back() -> Outcome {
+    let _turn = engine_turn();
+    let folder = TestFolder::new("p2-image-d-essai-outside-stop");
+    let project = folder.path().join("project");
+    let options = options_into(project.clone());
+    let (told, hear) = channel();
+    // Kept until the engine ended: only the stop of the module wakes the thread that lends.
+    let (done, back) = channel::<()>();
+    let order = options.order(
+        SIZE,
+        FILE_FORMAT,
+        Then::Lend(back, Some(done.clone())),
+        told,
+    );
+    let arguments = options.engine_arguments(launch_arguments(folder.path(), &project, &[]));
+    let engine = std::thread::spawn(move || run_engine(arguments, MODULES, order));
+    let mut registry = None;
+    let mut lent = false;
+    let mut failure = None;
+    while !lent {
+        match hear.recv_timeout(options.wait()) {
+            Ok(Told::Commands(commands)) => registry = Some(commands),
+            Ok(Told::Drawn(..)) => lent = true,
+            Ok(Told::Failed(why)) => {
+                failure = Some(why);
+                break;
+            }
+            Ok(Told::Exported(..) | Told::Over(_)) | Err(_) => break,
+        }
+    }
+    // Asked from outside, as a terminal would: whatever was heard, the engine stops.
+    if let Some(commands) = registry.take() {
+        ask_stop(&commands);
+    }
+    let ran = engine
+        .join()
+        .map_err(|_| "the thread of the engine stopped on a panic")?;
+    drop(done);
+    // Until the thread of drawing ended, its order and its sender dropped with it.
+    let mut over = None;
+    while let Ok(word) = hear.recv_timeout(options.wait()) {
+        match word {
+            Told::Failed(why) => failure = failure.or(Some(why)),
+            Told::Over(device) => over = Some(device),
+            Told::Drawn(..) | Told::Exported(..) | Told::Commands(_) => {}
+        }
+    }
+    ran?;
+    assert!(lent, "the test pattern was lent");
+    assert_eq!(failure, None, "nothing failed");
+    let device = over.ok_or("the thread of drawing did not end")?;
+    // Held by the thread a while longer, the device still closed once it let go.
+    assert!(closed_within(&device, options.wait(), options.look_pause()));
+    Ok(())
+}
+
 #[test]
 fn a_path_is_one_string_of_the_arguments() {
     assert_eq!(json_text("captures/a.png"), "captures/a.png");
