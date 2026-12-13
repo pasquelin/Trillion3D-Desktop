@@ -834,6 +834,9 @@ static PATH_TABLE: [PathRow; Technique::COUNT] = [
     ),
     PathRow {
         capability: "fault_diagnosis",
+        // Settings of the design no set declares yet (docs/design/gpu.md, amendment 10, line 20:
+        // the lot that declares them wires this force): written until then, then taken from
+        // their constants as the other rows.
         forced_by: "gpu.diag.markers, gpu.diag.api_fault_trail",
         cells: [
             &[link(PathId::MARKERS_AND_ENCODER_STATUS)],

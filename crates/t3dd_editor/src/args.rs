@@ -45,9 +45,13 @@ pub(crate) struct CadenceRules {
     pub(crate) most_idle_wakes: usize,
 }
 
-/// The help the editor prints for `--help`.
-const USAGE: &str = "\
-t3dd-editor: a window that shows the world of the engine in 3D, drawn on the processor (the engine
+/// The help the editor prints for `--help`, joined at compile time: each setting it names is
+/// taken from the constant of its name, each default and bound it says from the constant of its
+/// declaration, so that the help follows a default changed (docs/design/reglages.md, amendment
+/// 58, point 11 (d)). The share of `--least-presented` alone is written: a fraction has no
+/// writing at compile time; a test holds it to its default (point 5 (k)).
+const USAGE: &str = t3dd_base::joined_text!(
+    "t3dd-editor: a window that shows the world of the engine in 3D, drawn on the processor (the engine
 has no renderer yet) and presented through Metal.
 
 Usage: t3dd-editor [options]
@@ -56,8 +60,12 @@ Options:
   --seconds <n>      close by itself after n seconds (exit code 0)
   --snapshot <path>  at the end, write the last image composed to <path> (BMP)
   --width <points>   width of the window at its opening, in points (without it nor --height, the
-                     window opens filling the screen, 1440 when made smaller)
-  --height <points>  height of the window at its opening, in points (default 900)
+                     window opens filling the screen, ",
+    t3dd_base::decimal_text!(whole(WindowSizeSettings::WIDTH_DEFAULT)),
+    " when made smaller)
+  --height <points>  height of the window at its opening, in points (default ",
+    t3dd_base::decimal_text!(whole(WindowSizeSettings::HEIGHT_DEFAULT)),
+    ")
   --app-bundle <folder>  make « Trillion3D.app » in the folder (the program copied into it,
                      so that the system names it by its name) and stop; open it from there
   --full-screen      open the window in the full screen of the system, as its green button
@@ -65,19 +73,33 @@ Options:
                      editor is used at)
   --font <path>      the TrueType font of the text (default: the sans-serif of the system;
                      a font that cannot be read leaves a small font of dots)
-  --swarm <n>        boxes that move, besides the scene, at the opening (default 0; keys + and -
+  --swarm <n>        boxes that move, besides the scene, at the opening (default ",
+    t3dd_base::decimal_text!(EditorSettings::SWARM_DEFAULT),
+    "; keys + and -
                      change them by ten times)
   --language <code>  the language of the window: fr, en, de, es, hi, id, it, ja, ko, pt, ru, tr,
                      vi, zh, ar, or system (default: the language of the system)
-  --zoom <factor>    the zoom of the interface (default 1)
+  --zoom <factor>    the zoom of the interface (default ",
+    t3dd_base::decimal_text!(whole(EditorSettings::ZOOM_DEFAULT)),
+    ")
   --project <path>   the folder of the project the files show (default: the sample beside the
                      editor)
-  --history <n>      the edits undo keeps (default 64)
+  --history <n>      the edits undo keeps (default ",
+    t3dd_base::decimal_text!(HistorySettings::DEPTH_DEFAULT as u64),
+    ")
   --icons <n>        the icons each of the two generations of the cache of icons holds (an icon
-                     at each of its sides apart; the setting controls.text.cache_icons, default
-                     512, for the session)
+                     at each of its sides apart; the setting ",
+    TextValues::CACHE_ICONS_NAME,
+    ", default
+                     ",
+    t3dd_base::decimal_text!(TextValues::CACHE_ICONS_DEFAULT as u64),
+    ", for the session)
   --icon-bytes <n>   the bytes of coverage each of those generations holds (the setting
-                     controls.text.cache_icon_bytes, default 1048576, for the session)
+                     ",
+    TextValues::CACHE_ICON_BYTES_NAME,
+    ", default ",
+    t3dd_base::decimal_text!(TextValues::CACHE_ICON_BYTES_DEFAULT as u64),
+    ", for the session)
   --camera <x,y,z,yaw,tilt>
                      place the camera of the view at the opening as the bar of the view writes it:
                      where it stands (metres) then its yaw and its tilt (degrees, looking down is
@@ -93,7 +115,15 @@ Options:
                      a letter typed in the search of the tree, then taken away
   --images-in-flight <n>
                      the images handed to the GPU at once, at most, for the session (the
-                     setting editor.present.images_in_flight; 1 to 4, default 4)
+                     setting ",
+    PresentSettings::IMAGES_IN_FLIGHT_NAME,
+    "; ",
+    t3dd_base::decimal_text!(*PresentSettings::IMAGES_IN_FLIGHT_RANGE.start() as u64),
+    " to ",
+    t3dd_base::decimal_text!(*PresentSettings::IMAGES_IN_FLIGHT_RANGE.end() as u64),
+    ", default ",
+    t3dd_base::decimal_text!(PresentSettings::IMAGES_IN_FLIGHT_DEFAULT as u64),
+    ")
   --least-presented <share>
                      the share, between 0 and 1, of the images the self-test or --spin asks
                      that must be presented at least (of those composed on the screen; with
@@ -101,7 +131,9 @@ Options:
                      (default 0.5)
   --most-idle-wakes <n>
                      the most turns of the loop in a row woken by its time without an image in
-                     the self-test or with --spin; more, and the run fails (default 1000)
+                     the self-test or with --spin; more, and the run fails (default ",
+    t3dd_base::decimal_text!(MeasureSettings::MOST_IDLE_WAKES_DEFAULT as u64),
+    ")
   --settings <page>  open the window of settings at the opening, on the page: general,
                      appearance, keys, project, quality, rendering, world, physics, audio,
                      debug, compiler, view, devices, shortcuts or mcp
@@ -132,16 +164,30 @@ Options:
   --host-restart-factor <n>
                      how many times the stop of the host of the engine the editor waits for it to
                      end before it starts another on another project (the setting
-                     editor.engine_host.restart_wait_factor, default 4)
+                     ",
+    EngineHostSettings::RESTART_WAIT_FACTOR_NAME,
+    ", default ",
+    t3dd_base::decimal_text!(EngineHostSettings::RESTART_WAIT_FACTOR_DEFAULT as u64),
+    ")
   --host-stop-margin <ms>
                      what the editor waits at its close for the stop of the host of the engine,
                      besides its budget for the files of the person (the setting
-                     editor.engine_host.stop_margin_ms, default 2000)
+                     ",
+    EngineHostSettings::STOP_MARGIN_MS_NAME,
+    ", default ",
+    t3dd_base::decimal_text!(EngineHostSettings::STOP_MARGIN_MS_DEFAULT as u64),
+    ")
   --host-wait <ms>   how long the editor waits at most for the host of the engine before its
-                     first image (the setting editor.engine_host.start_wait_ms, default 10000);
+                     first image (the setting ",
+    EngineHostSettings::START_WAIT_MS_NAME,
+    ", default ",
+    t3dd_base::decimal_text!(EngineHostSettings::START_WAIT_MS_DEFAULT as u64),
+    ");
                      past it, the editor opens on the defaults and its window of settings says why
   --readout-period <ms>
-                     the period of the readout of the header (default 200): the window its
+                     the period of the readout of the header (default ",
+    t3dd_base::decimal_text!(whole(ReadoutSettings::PERIOD_MS_DEFAULT)),
+    "): the window its
                      figures are smoothed over when a click on it asked so (by default each
                      figure is the last image's, no average); its memory is read again once a
                      period while images are drawn; a period after the last image of the
@@ -161,10 +207,26 @@ Options:
   --exit-answer-wait <ms>
                      an exit from that full screen asked by a command is taken as under way for
                      that long while the window keeps the full screen, then sent again
-                     (system_ui.full_screen.exit_answer_wait_ms; 100 to 5000, default 500)
+                     (",
+    FullScreenSettings::EXIT_ANSWER_WAIT_MS_NAME,
+    "; ",
+    t3dd_base::decimal_text!(*FullScreenSettings::EXIT_ANSWER_WAIT_MS_RANGE.start()),
+    " to ",
+    t3dd_base::decimal_text!(*FullScreenSettings::EXIT_ANSWER_WAIT_MS_RANGE.end()),
+    ", default ",
+    t3dd_base::decimal_text!(FullScreenSettings::EXIT_ANSWER_WAIT_MS_DEFAULT),
+    ")
   --exit-resend-span <ms>
                      how long, after its first send, an exit the system did not take is sent
-                     again (system_ui.full_screen.exit_resend_span_ms; 0 to 10000, default 2000)
+                     again (",
+    FullScreenSettings::EXIT_RESEND_SPAN_MS_NAME,
+    "; ",
+    t3dd_base::decimal_text!(*FullScreenSettings::EXIT_RESEND_SPAN_MS_RANGE.start()),
+    " to ",
+    t3dd_base::decimal_text!(*FullScreenSettings::EXIT_RESEND_SPAN_MS_RANGE.end()),
+    ", default ",
+    t3dd_base::decimal_text!(FullScreenSettings::EXIT_RESEND_SPAN_MS_DEFAULT),
+    ")
   --events-log <path>
                      write to <path> one line a fact, the milliseconds since the opening first:
                      each event a window gets from the system, each row of the bar of menus the
@@ -183,7 +245,20 @@ the wheel (or Z, X) brings it closer or farther, C puts it back. N makes a box, 
 one chosen, Escape chooses nothing, Cmd+Z undoes, Cmd+Shift+Z redoes, Cmd+Q closes. M takes the
 tool that moves (a drag on an axis of the entity chosen moves it along that axis), V the tool that
 chooses. K gives the entity chosen the next colour; + and - change the swarm ten times, P pauses
-the world.";
+the world.",
+);
+
+/// The whole number a default of a float holds, for the help; a fraction is refused at compile
+/// time, so that the help never says a default cut.
+const fn whole(value: f64) -> u64 {
+    // A cast of a float: exact when the check below holds, which the compiler proves.
+    let whole = value as u64;
+    assert!(
+        whole as f64 == value,
+        "a default the help writes whole holds no fraction"
+    );
+    whole
+}
 
 /// What the editor runs with.
 #[derive(Debug, Clone)]
@@ -703,6 +778,27 @@ fn on_off(name: &str, value: Option<OsString>) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fixed (math): the start of the hash FNV-1a of 64 bits.
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    /// Fixed (math): the prime of the hash FNV-1a of 64 bits.
+    const FNV_PRIME: u64 = 0x0100_0000_01b3;
+
+    #[test]
+    fn the_help_joined_from_the_declarations_is_the_help_written_before() {
+        // The bytes of the help when it was one written text, before it took its names and its
+        // defaults from their declarations: its length and their hash, so that the text is not
+        // written twice. A default changed changes the help, and this test with it.
+        const LEN_BEFORE: usize = 10_245;
+        const HASH_BEFORE: u64 = 0x01fc_f72b_e9cf_3048;
+        let hash = usage().bytes().fold(FNV_OFFSET, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME)
+        });
+        assert_eq!((usage().len(), hash), (LEN_BEFORE, HASH_BEFORE));
+        // The share of `--least-presented`, the one default the help writes, is its default.
+        let share = format!("(default {})", MeasureSettings::LEAST_PRESENTED_DEFAULT);
+        assert!(usage().contains(&share), "{share}");
+    }
 
     #[test]
     fn a_place_of_the_camera_is_read_as_the_bar_of_the_view_writes_it() {

@@ -31,6 +31,10 @@ pub const MAX_TICKS_PER_JOB_MOST: u32 = 64;
 /// `max_backlog_ticks`: one bound for both. Seen by the crate only, as the bound above.
 pub const MAX_BACKLOG_TICKS_MOST: u32 = 4096;
 
+/// The name of `frame.sim.rate_hz`, which the rules of the settings of other modules read: the
+/// name its declaration holds, never a copy of it (`frame.md` amendment 54, point 1).
+pub const SIM_RATE_SETTING: &str = FrameSimSettings::RATE_HZ_NAME;
+
 /// Setting bound (frame.sim.rate_hz): the fewest steps per second of a track, one.
 pub const SIM_RATE_LOWEST: Rate = Rate::whole(1);
 
