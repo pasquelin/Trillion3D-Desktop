@@ -53,8 +53,9 @@ use crate::settings_target::{
 /// carry, each by its stable name, with its reason: every other set is carried (`linked_sets`),
 /// which the guard `every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out` holds to.
 #[cfg(test)]
-pub(crate) const LEFT_OUT: [(&str, &str); 7] = [
+pub(crate) const LEFT_OUT: [(&str, &str); 8] = [
     ("cx.settings", TEST_SET_LEFT_OUT),
+    ("command.provider_settings", FEDERATION_LEFT_OUT),
     ("project.build_mark_settings", PROJECT_LEFT_OUT),
     ("project.presence_settings", PROJECT_LEFT_OUT),
     ("project.create_settings", PROJECT_LEFT_OUT),
@@ -69,6 +70,14 @@ pub(crate) const LEFT_OUT: [(&str, &str); 7] = [
 #[cfg(test)]
 const PROJECT_LEFT_OUT: &str = "declared by the tool t3dd_project, which no host links: they wait \
                                 for a crate a host links (docs/design/editeur.md §3.14)";
+
+/// Why the settings of the federation of the providers outside the host are left out: the facade
+/// declares them under its option `federation`, which the editor does not take yet (lot L3c,
+/// docs/design/commandes.md amendment 92). The guard stays strict: the day the host carries them,
+/// this line is "left out for nothing" and goes.
+#[cfg(test)]
+const FEDERATION_LEFT_OUT: &str =
+    "the editor does not take the option federation of the facade yet; lot L3c";
 
 /// Why a set of the tests is left out: an aid of the tests of `t3dd_settings`, behind its option
 /// `test-support`, which no host carries.

@@ -380,8 +380,9 @@ pub mod bounds {
     /// 120 names, with the margin of four the default keeps on the commands of the engine: 480,
     /// rounded to 512.
     pub const PROVIDER_COMMANDS_MAX_LEAST: u32 = 512;
-    /// Setting bound (command.provider.commands_max): 2 MiB of table, more than two hundred times
-    /// every command of the engine; past it, the table would cost without serving.
+    /// Setting bound (command.provider.commands_max): about 1 MiB of table (16 bytes a place),
+    /// more than two hundred times every command of the engine; past it, the table would cost
+    /// without serving.
     pub const PROVIDER_COMMANDS_MAX_MOST: u32 = 65_536;
     /// Setting bound (job.finished_kept): no end kept.
     pub const JOB_FINISHED_KEPT_LEAST: u32 = 0;

@@ -112,7 +112,6 @@ fn held<T: AsRef<[String]>>(terms: &[T], forms: &[String]) -> bool {
 }
 
 /// The rules of a search, from its settings.
-#[derive(Clone)]
 struct Rules {
     stemming: Stemming,
     stop_words: Vec<String>,
@@ -393,7 +392,8 @@ impl SearchIndex {
 pub(crate) struct MoreDocuments {
     documents: Vec<Document>,
     totals: [f64; FIELDS],
-    frequencies: FastMap<String, u32>,
+    /// Words read from a catalogue another program wrote: a table seeded for the process.
+    frequencies: t3dd_collections::SeededMap<String, u32>,
 }
 
 /// The documents a search reads after those of its index, borrowed: none for a search of the
@@ -401,7 +401,7 @@ pub(crate) struct MoreDocuments {
 struct Extra<'a> {
     documents: &'a [Document],
     totals: [f64; FIELDS],
-    frequencies: Option<&'a FastMap<String, u32>>,
+    frequencies: Option<&'a t3dd_collections::SeededMap<String, u32>>,
 }
 
 impl Extra<'_> {
@@ -413,6 +413,27 @@ impl Extra<'_> {
     };
 }
 
+/// The number of documents each word appears in: a table whose keys the engine chooses, for the
+/// frozen index; a table seeded for the process, for words read from a catalogue another program
+/// wrote.
+trait WordCounts: Default {
+    /// One document more holds `word`.
+    fn count(&mut self, word: &str);
+}
+
+impl WordCounts for FastMap<String, u32> {
+    fn count(&mut self, word: &str) {
+        *self.entry_ref(word).or_insert(0) += 1;
+    }
+}
+
+#[cfg(feature = "federation")]
+impl WordCounts for t3dd_collections::SeededMap<String, u32> {
+    fn count(&mut self, word: &str) {
+        *self.entry_ref(word).or_insert(0) += 1;
+    }
+}
+
 /// The average length of each field of `count` documents whose fields hold `totals` words.
 fn averages_of(totals: [f64; FIELDS], count: usize) -> [f64; FIELDS] {
     let count = count.max(1) as f64;
@@ -421,12 +442,12 @@ fn averages_of(totals: [f64; FIELDS], count: usize) -> [f64; FIELDS] {
 
 /// The counts of the words of `documents` under `rules`: each document, the words of each field
 /// summed over them, and the number of documents each word appears in.
-fn count_documents(
+fn count_documents<C: WordCounts>(
     documents: &[[&str; FIELDS]],
     rules: &Rules,
-) -> (Vec<Document>, [f64; FIELDS], FastMap<String, u32>) {
+) -> (Vec<Document>, [f64; FIELDS], C) {
     let mut index_documents = Vec::with_capacity(documents.len());
-    let mut frequencies: FastMap<String, u32> = FastMap::default();
+    let mut frequencies = C::default();
     let mut totals = [0.0; FIELDS];
     for fields in documents {
         let mut counts: Vec<FastMap<String, u32>> = Vec::with_capacity(FIELDS);
@@ -451,7 +472,7 @@ fn count_documents(
                     .iter()
                     .any(|before| before.contains_key(word))
                 {
-                    *frequencies.entry(word.clone()).or_insert(0) += 1;
+                    frequencies.count(word);
                 }
             }
         }

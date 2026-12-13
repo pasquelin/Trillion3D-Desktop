@@ -427,13 +427,7 @@ fn an_unchanged_catalogue_makes_no_new_generation() -> Outcome {
         retold("dev.setting.save", "persist"),
     ]);
     let answer = enable(&registry, &jobs, &script, read)?;
-    assert_eq!(
-        result_json(&registry, &answer)["generation"],
-        generation.to_string()
-    );
-    assert_eq!(registry.generation(), generation);
     assert_eq!(registry.fingerprint(), fingerprint);
-    assert!(heard.since(&registry, 4).is_empty());
     let described: Value = serde_json::from_slice(&registry.describe("dev.check.run")?)?;
     let search = crate::test_support::result_now::<crate::commands::SearchResult>(
         &registry,
@@ -445,8 +439,11 @@ fn an_unchanged_catalogue_makes_no_new_generation() -> Outcome {
         .iter()
         .any(|hit| hit.summary == "dev.check.run plays the tooling again");
     if registry.catalog().texts {
-        // Written again with its new texts, in the same generation.
+        // Written again with its new texts, in a generation of the registry
+        // (`texts_changed_alone_make_a_generation_and_keep_the_approval`).
         assert_eq!(answer.status, Status::Done, "{answer:?}");
+        assert_eq!(registry.generation(), generation + 1);
+        assert_eq!(heard.since(&registry, 4).len(), 1);
         assert_eq!(registry.catalog_builds(), builds + 1);
         assert_eq!(
             described["summary"],
@@ -455,8 +452,14 @@ fn an_unchanged_catalogue_makes_no_new_generation() -> Outcome {
         assert_eq!(described["details"], "It says more.");
         assert!(found, "{search:?}");
     } else {
-        // A build without texts says none of them: nothing is made again.
+        // A build without texts says none of them: nothing is made again, no generation.
         assert_eq!(answer.status, Status::Unchanged, "{answer:?}");
+        assert_eq!(
+            result_json(&registry, &answer)["generation"],
+            generation.to_string()
+        );
+        assert_eq!(registry.generation(), generation);
+        assert!(heard.since(&registry, 4).is_empty());
         assert_eq!(registry.catalog_builds(), builds);
         assert_eq!(described["summary"], Value::Null);
         assert_eq!(described["details"], Value::Null);
@@ -1396,8 +1399,9 @@ fn a_relayed_code_is_read_by_its_text() -> Outcome {
     serve(&registry, &jobs);
     let answer = final_answer(&registry, pending.invocation)?;
     assert_eq!(answer.status, Status::Failed);
-    // A code of the closed list of the engine reads as one; its text and its message too.
-    assert_eq!(answer.error_code(), Some(codes::INVALID_ARGUMENTS));
+    // A relayed failure is known by its status; its code, of the host or not, by its text; its
+    // message too.
+    assert_eq!(answer.error_code(), None);
     assert_eq!(answer.error_code_text(), Some("command.invalid_arguments"));
     assert_eq!(
         answer.error_text().as_deref(),
@@ -2026,5 +2030,62 @@ fn a_relayed_needs_confirmation_leaves_no_key_in_flight() -> Outcome {
     assert_eq!(again.status, Status::Failed, "{again:?}");
     assert_eq!(again.error_code_text(), Some("command.needs_confirmation"));
     assert_eq!(script.handed.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
+// --- What the conformity asked --------------------------------------------------------------
+
+#[test]
+fn texts_changed_alone_make_a_generation_and_keep_the_approval() -> Outcome {
+    let (mut registry, jobs) = federated_registry(&settings())?;
+    // A build whose catalogue holds texts, whatever the options of the reflection of this test.
+    registry.catalog.texts = true;
+    let (script, _) = declare_dev(&registry)?;
+    enable(&registry, &jobs, &script, tooling())?;
+    // A connection that saw the generation of the inscription: approved since.
+    let mut agent = linked_agent(13);
+    sees_the_catalogue(&registry, &mut agent)?;
+    let mut heard = Heard::of(&registry, &["command.catalog_changed"])?;
+    let generation = registry.generation();
+    let fingerprint = registry.fingerprint();
+    let mut retold = entry("dev.check.run", "observe", "how many steps");
+    retold["summary"] = json!("dev.check.run plays the tooling again");
+    let read = catalogue(&[
+        retold,
+        entry("dev.setting.save", "persist", "how many steps"),
+    ]);
+    let answer = enable(&registry, &jobs, &script, read)?;
+    // Not unchanged: done, a generation of the registry and its event, as for any change.
+    assert_eq!(answer.status, Status::Done, "{answer:?}");
+    assert_eq!(
+        result_json(&registry, &answer)["generation"],
+        (generation + 1).to_string()
+    );
+    let events = heard.since(&registry, 4);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].1[1], generation + 1);
+    // The same form: the same fingerprint, and each name keeps its generation, so the approval.
+    assert_eq!(registry.fingerprint(), fingerprint);
+    let call = call_federated(
+        &registry,
+        &jobs,
+        &mut agent,
+        CallRequest::json("dev.check.run", "{}"),
+    )?;
+    assert!(call.job.is_some(), "{call:?}");
+    // A surface that keeps its pages by generation reads them again on the event: the catalogue
+    // of this generation says the new texts.
+    let catalog = crate::test_support::result_now::<crate::commands::CatalogResult>(
+        &registry,
+        "command.get_catalog",
+        "{\"format\":\"full\"}",
+    )?;
+    assert!(
+        catalog
+            .catalog
+            .contains("dev.check.run plays the tooling again"),
+        "{}",
+        catalog.catalog
+    );
     Ok(())
 }

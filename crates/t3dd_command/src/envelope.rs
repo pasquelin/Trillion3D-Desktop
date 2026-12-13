@@ -792,25 +792,12 @@ impl Envelope {
         }
     }
 
-    /// The code of the error, when failed.
-    ///
-    /// Under the option `federation`, the code an envelope relays from a provider outside the
-    /// host when it is a code of the closed list of the engine (`command.invalid_arguments`
-    /// given by the gate of the provider): a code of the domain of the provider (`dev.*`) is read
-    /// by [`Envelope::error_code_text`] alone (docs/design/commandes.md, amendment 92).
+    /// The code of the error, when failed: always a code of the host, `None` for an envelope a
+    /// provider outside the host answered and the host relays (docs/design/commandes.md,
+    /// amendment 87 point B7): a relayed failure is known by its status, its code read by
+    /// [`Envelope::error_code_text`].
     pub fn error_code(&self) -> Option<ErrorCode> {
-        if let Some(error) = &self.error {
-            return Some(error.code());
-        }
-        #[cfg(feature = "federation")]
-        {
-            self.relayed
-                .as_deref()
-                .and_then(Relayed::error_code)
-                .and_then(|text| crate::codes::find_code(text, &[crate::codes::RELAYED]))
-        }
-        #[cfg(not(feature = "federation"))]
-        None
+        self.error.as_ref().map(CommandError::code)
     }
 
     /// The code of the error as text, when failed: the code of the host, or, under the option

@@ -1399,7 +1399,8 @@ impl Registry {
     /// in the table of names of the process. A catalogue whose commands and fingerprint are those
     /// of today makes no generation: nothing at all when its entries are the same to the byte, or
     /// when the build holds no texts (`unchanged`); when only their texts changed, the catalogue
-    /// of today is made again with them, in the same generation, no event said, the approval of a
+    /// is not unchanged: one generation of the registry more and its event, the catalogue of
+    /// today made again with the texts, what each name holds untouched, so the approval of a
     /// person kept (amendment 92). Otherwise one generation more, the catalogue of today made
     /// once and exchanged, then `command.catalog_changed`.
     fn inscribe(
@@ -1443,9 +1444,14 @@ impl Registry {
                     .iter()
                     .zip(&kept)
                     .all(|(known, command)| known.whole == command.whole);
+            let mut generation = self.generation();
             if !same_texts {
-                // The same forms, other texts: the same ranks, the same generations, the entries
-                // of today replaced; no generation, no event. Only this provider is encoded.
+                // The same forms, other texts: a catalogue that is not unchanged, so a generation
+                // of the registry and its event, for the surfaces that keep their pages by
+                // generation (MCP); what each name holds (its rank, its generation, its
+                // fingerprint) untouched, so the approval of a person is kept. Only this
+                // provider is encoded.
+                generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
                 let mut federated: Vec<Federated> = others_of(today.as_deref(), provider);
                 federated.extend(before.iter().zip(kept).map(|(known, command)| Federated {
                     name: known.name,
@@ -1458,10 +1464,11 @@ impl Registry {
                     whole: command.whole,
                     parts: Arc::new(command.parts(texts)),
                 }));
-                self.publish_today(federation, federated, None);
+                self.publish_today(federation, federated, generation);
+                set_provider_generation(&declared, generation);
             }
             return Ok(Inscribed {
-                generation: self.generation(),
+                generation,
                 commands,
                 added: 0,
                 withdrawn: 0,
@@ -1569,7 +1576,7 @@ impl Registry {
         federated.extend(inscribed);
         // Published under the book, then what holds each name, in the same hold: the gate, the
         // jobs and the catalogue of today say the same thing once the book is let go.
-        self.publish_today(federation, federated, Some(generation));
+        self.publish_today(federation, federated, generation);
         drop(book);
         set_provider_generation(&declared, generation);
         Ok(Inscribed {
@@ -1607,7 +1614,7 @@ impl Registry {
             self.publish_today(
                 federation,
                 others_of(today.as_deref(), provider),
-                Some(generation),
+                generation,
             );
             generation
         };
@@ -1628,7 +1635,7 @@ impl Registry {
         &self,
         federation: &Federation,
         mut federated: Vec<Federated>,
-        generation: Option<u64>,
+        generation: u64,
     ) {
         federated.sort_by(|left, right| left.name.cmp(right.name));
         if federated.is_empty() {
@@ -1684,9 +1691,7 @@ impl Registry {
             })));
         }
         self.counters.catalog_builds.fetch_add(1, Ordering::Relaxed);
-        if let Some(generation) = generation {
-            self.announce_catalog(self.fingerprint(), generation);
-        }
+        self.announce_catalog(self.fingerprint(), generation);
     }
 
     /// The search of `query` in the catalogue of today, best first, at most `limit`: each hit's
@@ -1703,13 +1708,9 @@ impl Registry {
                 .search_with(&today.search, query, limit)
                 .into_iter()
                 .filter_map(|hit| match hit.rank.checked_sub(host) {
-                    None => self.commands.get(hit.rank).map(|command| {
-                        (
-                            command.decl.name.to_owned(),
-                            command.decl.summary.to_owned(),
-                            hit.score,
-                        )
-                    }),
+                    None => self
+                        .hit_of_the_host(hit.rank)
+                        .map(|(name, summary)| (name.to_owned(), summary.to_owned(), hit.score)),
                     Some(rank) => today.commands.get(rank).map(|command| {
                         (
                             command.name.to_owned(),
@@ -2037,7 +2038,10 @@ mod declared {
     use super::{Federation, ProviderRead, ProviderState, READING_IN_FLIGHT, refused};
 
     /// Fixed (format): the longest name of a provider an argument holds: a segment of a name.
-    const PROVIDER_ARG_MAX_BYTES: u32 = 64;
+    const PROVIDER_ARG_MAX_BYTES: u32 = {
+        assert!(t3dd_base::NAME_MAX_BYTES <= u32::MAX as usize);
+        t3dd_base::NAME_MAX_BYTES as u32
+    };
 
     /// A provider, by its name.
     #[crate::command_args]

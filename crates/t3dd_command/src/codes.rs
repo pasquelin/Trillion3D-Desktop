@@ -201,27 +201,6 @@ pub fn find_code(text: &str, lists: &[&[&'static ErrorCode]]) -> Option<ErrorCod
         .map(|code| **code)
 }
 
-/// The codes an envelope relayed from a provider outside the host reads as codes of the engine
-/// (`Envelope::error_code`): those the gate of a provider and its commands give and that end a
-/// call, never one that says the call goes on or waits (`command.needs_confirmation`,
-/// `command.busy`, `command.timeout`), nor a code of the link or of the modules of this host
-/// (docs/design/commandes.md, amendment 92).
-#[cfg(feature = "federation")]
-pub(crate) static RELAYED: &[&ErrorCode] = &[
-    &UNKNOWN_COMMAND,
-    &INVALID_ARGUMENTS,
-    &UNAVAILABLE,
-    &PERMISSION_DENIED,
-    &NOT_FOUND,
-    &STALE_REFERENCE,
-    &ID_CONFLICT,
-    &CONFLICT,
-    &INVALID_STATE,
-    &LIMIT_EXCEEDED,
-    &IO_FAILED,
-    &INTERNAL,
-];
-
 /// The general codes (docs/design/commandes.md §3.5.3): any command may answer them, besides
 /// the codes its declaration lists (`CommandDecl::errors`).
 pub static GENERAL: &[&ErrorCode] = &[

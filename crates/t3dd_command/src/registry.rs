@@ -2128,12 +2128,22 @@ fn path_argument(
 }
 
 impl Registry {
-    /// The command of `name`.
+    /// The name and the summary of the command of the host of rank `rank`, as a hit of a search
+    /// gives them: the one reading of a rank of the index, for the frozen index and for that of
+    /// today.
+    pub(crate) fn hit_of_the_host(&self, rank: usize) -> Option<(&'static str, &'static str)> {
+        self.commands
+            .get(rank)
+            .map(|command| (command.decl.name, command.decl.summary))
+    }
+
+    /// The command of the host of `name`: a command a provider inscribed is not one
+    /// (`command_name`, `describe`, `catalog` read those).
     pub fn find(&self, name: &str) -> Option<CommandId> {
         self.by_name.get(name).copied()
     }
 
-    /// The declaration of a command.
+    /// The declaration of a command of the host; none for a command a provider inscribed.
     pub fn decl(&self, id: CommandId) -> Option<&'static CommandDecl> {
         self.commands.get(id.index()).map(|command| command.decl)
     }
@@ -2157,7 +2167,7 @@ impl Registry {
         })
     }
 
-    /// The number of commands.
+    /// The number of commands of the host, those a provider inscribed apart.
     pub fn len(&self) -> usize {
         self.commands.len()
     }
@@ -2167,7 +2177,7 @@ impl Registry {
         self.commands.is_empty()
     }
 
-    /// The declarations, in the order of their names.
+    /// The declarations of the commands of the host, in the order of their names.
     pub fn decls(&self) -> impl Iterator<Item = &'static CommandDecl> + '_ {
         self.commands.iter().map(|command| command.decl)
     }

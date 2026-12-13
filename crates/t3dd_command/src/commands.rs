@@ -399,10 +399,10 @@ mod declared {
         }
         let hits = registry.search.search(&args.query, most);
         for hit in hits {
-            if let Some(command) = registry.commands.get(hit.rank) {
+            if let Some((name, summary)) = registry.hit_of_the_host(hit.rank) {
                 page.hits.push(SearchHit {
-                    name: command.decl.name.to_owned(),
-                    summary: command.decl.summary.to_owned(),
+                    name: name.to_owned(),
+                    summary: summary.to_owned(),
                     score: hit.score,
                 });
             }
