@@ -85,7 +85,7 @@ pub mod commands {
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
 
-    use t3dd_base::BuiltDetail;
+    use t3dd_base::{BuiltDetail, ErrorCode};
     use t3dd_command::settings::SearchSettings;
     use t3dd_command::{Applied, CommandError, HandlerResult, ObserveCtx, PersistCtx, Plan, codes};
     use t3dd_settings::commands::forms::{
@@ -95,26 +95,35 @@ pub mod commands {
     use t3dd_settings::commands::{
         AuthorClear, AuthorFile, AuthorTarget, AuthorWrite, FileSettings, NameOrder,
         SCHEMA_DIRECTIVE_DEFAULT, SCHEMA_PATH_DEFAULT, SettingsCatalog, SettingsSearch,
-        author_values_to_clear, author_values_to_set, file_write_plan, schema_answer, schema_file,
-        setting_provenance, settings_page, write_author_values, written_states,
+        author_values_to_clear, author_values_to_set, file_write_plan, project_path_fits,
+        push_refused_entries, schema_answer, schema_file, setting_provenance, settings_page,
+        write_author_values, written_not_applied, written_states,
     };
     use t3dd_settings::file::{AuthorValue, FileLimits};
     use t3dd_settings::{Address, Position, SettingKey, SettingValue, SettingsRegistry, Source};
 
     use super::{AUTHOR_CODES, LIST_CODES, NAME_DETAIL, READ_CODES, SCHEMA_CODES, SettingValues};
-    use crate::commands::{BUILT, refusal, surroundings};
-    use crate::settings::{Resolved, Session, project_error, resolve};
+    use crate::commands::{BUILT, built, refusal, surroundings};
+    use crate::settings::{
+        Refused, Resolved, Session, declared, project_error, read_back, resolve,
+    };
 
     /// The root of the repository the surroundings of the call give; outside a repository, the
-    /// file of the settings has no place.
+    /// file of the settings has no place; a root that cannot be read is a failure before the
+    /// work of the command (`command.internal`), with why.
     fn repository() -> Result<PathBuf, CommandError> {
-        surroundings().repository.read().ok_or_else(|| {
-            project_error(
+        match surroundings().repository.read() {
+            Ok(Some(root)) => Ok(root),
+            Ok(None) => Err(project_error(
                 "no repository holds the folder the tool was started from: the settings of the \
                  tooling have no file to read or write"
                     .to_owned(),
-            )
-        })
+            )),
+            Err(why) => Err(built(
+                codes::INTERNAL,
+                format!("the root of the repository cannot be read: {why}"),
+            )),
+        }
     }
 
     /// The root of the repository, for a command that writes or reads the reserve: refused
@@ -212,28 +221,73 @@ pub mod commands {
             registry.decl_index(),
         )?;
         let written = out.written.map(|written| written.files).unwrap_or_default();
-        // Nothing changed, nothing written: the registry resolved before is the one after.
-        let after = if written.is_empty() {
-            None
-        } else {
-            Some(resolved(&root)?)
-        };
-        let after_registry = after.as_ref().map_or(registry, Resolved::registry);
         result.files = written.iter().map(|file| file.path.to_text()).collect();
+        // The tool publishes no version: none, as in a dry run of the host.
+        result.version = None;
+        let mut warn = |code| ctx.site().warn(code);
+        // Nothing changed, nothing written: the registry resolved before is the one after.
+        if written.is_empty() {
+            return answer_read_back(
+                registry,
+                (registry, &Refused::default()),
+                write,
+                &keys,
+                result,
+                &mut warn,
+            );
+        }
+        let (after, refused) = read_back(&root)?;
+        answer_read_back(
+            registry,
+            (after.registry(), &refused),
+            write,
+            &keys,
+            result,
+            &mut warn,
+        )
+    }
+
+    /// The answer of a write of the file of the repository, from the registry `before` it and
+    /// the file read back `after` it, with what the registry refused there: the settings whose
+    /// line changed, every entry refused, the state of the settings `keys` written, the warnings
+    /// of what does not act (`warn`); `setting.written_not_applied` when an entry written is
+    /// refused once read back, the line kept in the file, as `setting.project.set` answers
+    /// (docs/design/workspace.md, amendment 45, point 3 (4) and (5)).
+    pub(crate) fn answer_read_back(
+        before: &SettingsRegistry,
+        (after, refused): (&SettingsRegistry, &Refused),
+        write: &AuthorWrite<'_>,
+        keys: &[SettingKey],
+        result: &mut FileWritten,
+        warn: &mut dyn FnMut(ErrorCode),
+    ) -> HandlerResult {
         result.changed = crate::commands::saturated(
             keys.iter()
-                .filter(|key| {
-                    project_entry(registry, **key) != project_entry(after_registry, **key)
-                })
+                .filter(|key| project_entry(before, **key) != project_entry(after, **key))
                 .count(),
         );
-        // The tool publishes no version: none, as in a dry run of the host. The file read back
-        // is admitted whole (`resolve` refuses it otherwise), so no entry written is refused.
-        result.version = None;
-        let states = written_states(after_registry, AuthorTarget::Project, write, &keys, &[])?;
+        let index = after.decl_index();
+        for (_, _, error) in &refused.errors {
+            push_refused_entries(index, error, &mut result.refused);
+        }
+        // Written then refused: an entry the registry refused, never a fault of the reading.
+        let written_refused: Vec<SettingKey> = refused
+            .errors
+            .iter()
+            .skip(refused.read)
+            .filter_map(|(_, _, error)| error.key.filter(|key| keys.contains(key)))
+            .collect();
+        let states = written_states(after, AuthorTarget::Project, write, keys, &written_refused)?;
         result.states = states.states;
         for warning in states.warnings {
-            ctx.site().warn(warning);
+            warn(warning);
+        }
+        if !written_refused.is_empty() {
+            let names: Vec<String> = written_refused
+                .iter()
+                .map(|key| after.name(*key).to_owned())
+                .collect();
+            return Err(written_not_applied(&names));
         }
         Ok(if result.files.is_empty() {
             Applied::Unchanged
@@ -266,6 +320,16 @@ pub mod commands {
     fn values_to_save(args: &SettingValues) -> Result<Option<AuthorWrite<'_>>, CommandError> {
         once_each(&args.values)?;
         Ok((!args.values.is_empty()).then_some(AuthorWrite::Values(&args.values)))
+    }
+
+    /// Where `dev.setting.schema.generate` writes, the call and its plan alike: refused
+    /// `persist.no_data_dir` first without a folder of data, then outside a repository, then a
+    /// path the host refuses, by its own check (`project_path_fits`).
+    fn schema_place(args: &SchemaGenerateArgs) -> Result<&str, CommandError> {
+        writable_repository()?;
+        let path = args.path.as_deref().unwrap_or(SCHEMA_PATH_DEFAULT);
+        project_path_fits(path)?;
+        Ok(path)
     }
 
     /// The values of `dev.setting.save`, refused when one name comes twice: a line of the file
@@ -441,18 +505,15 @@ pub mod commands {
         result: &mut SchemaWritten,
         ctx: &mut PersistCtx<'_>,
     ) -> HandlerResult {
-        let resolved = resolved(&writable_repository()?)?;
-        let catalog = SettingsCatalog::freeze(resolved.registry());
-        let file = schema_file(
-            &catalog,
-            args.path.as_deref().unwrap_or(SCHEMA_PATH_DEFAULT),
-        )
-        .map_err(|error| {
-            CommandError::built(error.code(), &BUILT, error.to_string(), Vec::new())
-        })?;
+        let path = schema_place(args)?;
+        let declared = declared()?;
+        let catalog = SettingsCatalog::freeze(declared.registry());
+        let file =
+            schema_file(&catalog, path).map_err(|error| built(error.code(), error.to_string()))?;
         result.path = file.path.to_text();
         result.fingerprint = file.fingerprint.to_string();
-        let held = match ctx.files()?.read(&file.path) {
+        // Read no more than the schema and one byte: enough to know the file holds it.
+        let held = match ctx.files()?.read_at_most(&file.path, file.bytes.len()) {
             Ok(bytes) => bytes == file.bytes,
             Err(error) if error.not_found => false,
             Err(error) => return Err(error.into_command()),
@@ -470,8 +531,7 @@ pub mod commands {
         args: &SchemaGenerateArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        writable_repository()?;
-        let path = args.path.as_deref().unwrap_or(SCHEMA_PATH_DEFAULT);
+        let path = schema_place(args)?;
         Ok(Plan {
             summary: format!("writes the schema of the settings of the tooling at {path}"),
             ..Plan::default()
@@ -488,7 +548,7 @@ mod tests {
     use serde_json::Value;
     use t3dd_base::test_support::{TestFolder, write_file};
     use t3dd_command::settings::SearchSettings;
-    use t3dd_command::{Envelope, Plan, Status, codes};
+    use t3dd_command::{Applied, Envelope, Plan, Status, codes};
     use t3dd_reflect::{Reflect, ValueToSerde};
     use t3dd_settings::PROJECT_FILE;
     use t3dd_settings::codes as setting_codes;
@@ -499,12 +559,15 @@ mod tests {
     use t3dd_settings::commands::{
         AuthorFile, AuthorTarget, AuthorWrite, FileSettings, NameOrder, SCHEMA_PATH_DEFAULT,
         SETTING_COMMANDS, SettingsCatalog, SettingsSearch, author_values_to_set, file_write_plan,
-        schema_answer, setting_provenance, settings_page,
+        project_path_fits, schema_answer, setting_provenance, settings_page, written_not_applied,
     };
 
+    use super::commands::answer_read_back;
     use crate::commands::{TOOLING_RESERVE, Tool};
     use crate::process::{RepositoryRoot, Surroundings};
-    use crate::settings::{PROJECT_FILE_INVALID, Resolved, SETS, Session, resolve};
+    use crate::settings::{
+        PROJECT_FILE_INVALID, Refused, Resolved, SETS, Session, read_back, resolve,
+    };
 
     /// A file of the repository as its author keeps it: a head comment, a comment over each
     /// value, a comment at the end of a line.
@@ -1101,27 +1164,170 @@ format = "t3dd.settings.v1"
         assert_eq!(once.len(), held);
     }
 
+    /// A tool whose root of the repository is read, at its first use, from `start`, a folder of a
+    /// test; with a folder of data under it.
+    fn tool_started_in(folder: &TestFolder, start: &Path) -> Tool {
+        let surroundings = Surroundings {
+            is_set: |_| false,
+            cargo: OsString::from("cargo"),
+            machine_lock: folder.path().join("machine.flock"),
+            repository: RepositoryRoot::of_folder(Ok(start.to_path_buf())),
+            data_folder: Some(folder.path().join("data")),
+        };
+        match Tool::with_surroundings(surroundings) {
+            Ok(tool) => tool,
+            Err(error) => panic!("the tool of the test is made: {error}"),
+        }
+    }
+
+    /// The envelope of a call of `name` with `args` on `tool`.
+    fn called(tool: &Tool, name: &str, args: &str) -> Box<Envelope> {
+        match tool.call(name, args, false, Box::new(io::sink())).0 {
+            Ok(envelope) => envelope,
+            Err(message) => panic!("{name} ends in the call: {message}"),
+        }
+    }
+
     #[test]
     fn the_catalogue_and_the_help_never_read_the_root_of_the_repository() {
-        let tool = match Tool::new() {
-            Ok(tool) => tool,
-            Err(error) => panic!("the tool is made: {error}"),
-        };
+        // A folder in no repository: no folder above it holds `.git`.
+        let folder = TestFolder::new("dev-setting-lazy-root");
+        let tool = tool_started_in(&folder, folder.path());
         // What the entry points `catalog` and `help` do: the registry made and frozen, its
         // storage with it, then the catalogue or the help written.
         assert!(!tool.registry.catalog().full.is_empty());
         assert!(!crate::commands::help(&tool.registry).is_empty());
         assert!(!tool.surroundings.repository.was_read());
         // A command of the repository reads it, once, for the copies of the surroundings too.
-        let envelope = match tool
-            .call("dev.setting.list", "{}", false, Box::new(io::sink()))
-            .0
-        {
-            Ok(envelope) => envelope,
-            Err(message) => panic!("dev.setting.list ends in the call: {message}"),
-        };
-        assert_eq!(envelope.status, Status::Done, "{envelope:?}");
+        let envelope = called(&tool, "dev.setting.list", "{}");
+        assert_eq!(
+            envelope.error_code(),
+            Some(PROJECT_FILE_INVALID),
+            "{envelope:?}"
+        );
         assert!(tool.surroundings.repository.was_read());
+    }
+
+    #[test]
+    fn a_root_that_cannot_be_read_says_why_and_is_no_absence() {
+        // A `.git` git refuses: the root cannot be read, which is not « outside a repository ».
+        let folder = TestFolder::new("dev-setting-broken-root");
+        write_file(&folder.path().join(".git"), "not a link to a repository\n");
+        let tool = tool_started_in(&folder, folder.path());
+        let envelope = called(&tool, "dev.setting.list", "{}");
+        assert_eq!(envelope.error_code(), Some(codes::INTERNAL), "{envelope:?}");
+        assert!(
+            envelope
+                .error_text()
+                .is_some_and(|text| text.contains("the root of the repository cannot be read")),
+            "{envelope:?}"
+        );
+        // Nothing of git is taken for its absence.
+        assert!(!matches!(tool.surroundings.repository.read(), Ok(None)));
+    }
+
+    #[test]
+    fn a_write_read_back_with_an_entry_refused_says_it() {
+        // A file whose entry the registry refuses once read: the session alone gives it.
+        let refused_text = format!("{COMMENTED}\n\"dev.conformity.header_stem_chars\" = 3\n");
+        let trial = Trial::new("dev-setting-read-back", Some(&refused_text), true);
+        let (after, refused) = match read_back(&trial.repository()) {
+            Ok(read) => read,
+            Err(error) => panic!("the file is read back whole: {error:?}"),
+        };
+        assert!(!refused.errors.is_empty());
+        let key_of = |name: &str| match after.registry().decl_index().lookup(name) {
+            t3dd_settings::Lookup::Found { key, .. } => key,
+            _ => panic!("{name} is declared"),
+        };
+        let tail = key_of("dev.check.tail_lines");
+        let stem = key_of("dev.conformity.header_stem_chars");
+        let before = match read_back(&trial.repository()) {
+            Ok((before, _)) => before,
+            Err(error) => panic!("the file is read back whole: {error:?}"),
+        };
+        // Another entry refused: the write is done, the entry said.
+        let mut result = FileWritten {
+            files: vec![format!("project:{PROJECT_FILE}")],
+            ..FileWritten::default()
+        };
+        let write = AuthorWrite::Set {
+            name: "dev.check.tail_lines",
+            value: "20",
+        };
+        let answered = answer_read_back(
+            before.registry(),
+            (after.registry(), &refused),
+            &write,
+            &[tail],
+            &mut result,
+            &mut |_| {},
+        );
+        assert_eq!(answered, Ok(Applied::Done));
+        assert!(
+            result
+                .refused
+                .iter()
+                .any(|entry| entry.name == "dev.conformity.header_stem_chars"),
+            "{result:?}"
+        );
+        // The entry written refused by the registry, not by the reading of the file: written,
+        // not applied, as the host answers. The tooling declares no rule of a set, whose refusal
+        // is the registry's: the refusal of the reading is said as one here.
+        let refused = Refused {
+            read: 0,
+            errors: refused.errors.clone(),
+        };
+        let mut result = FileWritten::default();
+        let write = AuthorWrite::Set {
+            name: "dev.conformity.header_stem_chars",
+            value: "3",
+        };
+        let answered = answer_read_back(
+            before.registry(),
+            (after.registry(), &refused),
+            &write,
+            &[stem],
+            &mut result,
+            &mut |_| {},
+        );
+        let expected = written_not_applied(&["dev.conformity.header_stem_chars".to_owned()]);
+        assert_eq!(answered, Err(expected));
+    }
+
+    #[test]
+    fn the_path_of_the_schema_is_judged_as_the_host_judges_it() {
+        // Within the characters of the argument, past the bytes of a path.
+        let long = format!("{}.json", "\u{20ac}".repeat(1500));
+        for path in ["/.t3dd/schema/x.json/", "a//b.json", long.as_str()] {
+            let args = serde_json::json!({ "path": path }).to_string();
+            let refused = match project_path_fits(path) {
+                Err(refused) => refused,
+                Ok(()) => panic!("the host refuses {path}"),
+            };
+            let trial = Trial::new("dev-setting-schema-path", None, true);
+            for envelope in [
+                trial.call("dev.setting.schema.generate", &args),
+                trial.dry_run("dev.setting.schema.generate", &args),
+            ] {
+                assert_eq!(envelope.error.as_ref(), Some(&refused), "{path}");
+            }
+            assert!(files_under(&trial.repository()).is_empty(), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_schema_is_written_whatever_the_file_of_the_settings_holds() {
+        let trial = Trial::new(
+            "dev-setting-schema-broken",
+            Some("this is not = = toml"),
+            true,
+        );
+        let envelope = trial.call("dev.setting.schema.generate", "{}");
+        assert_eq!(envelope.status, Status::Done, "{envelope:?}");
+        assert!(trial.repository().join(SCHEMA_PATH_DEFAULT).is_file());
+        let planned = trial.dry_run("dev.setting.schema.generate", "{}");
+        assert_eq!(planned.status, Status::Done, "{planned:?}");
     }
 
     #[test]

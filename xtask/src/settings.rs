@@ -23,9 +23,9 @@ use t3dd_command::{CommandError, codes};
 use t3dd_reflect::{Reflect, Reflected, value_as};
 use t3dd_settings::file::{FileLimits, parse_settings_file};
 use t3dd_settings::{
-    Address, CommandLineSetting, EntryValue, FactView, FileLayer, FileOrigin, Lookup, PROJECT_FILE,
-    Position, RegistrySettings, SettingList, SettingRef, SettingSetDecl, SettingSetValue,
-    SettingType, SettingValue, Settings, SettingsBuilder, SettingsRegistry,
+    Address, CommandLineSetting, EntryValue, FactView, FileError, FileLayer, FileOrigin, Lookup,
+    PROJECT_FILE, Position, RegistrySettings, SettingList, SettingRef, SettingSetDecl,
+    SettingSetValue, SettingType, SettingValue, Settings, SettingsBuilder, SettingsRegistry,
 };
 
 use crate::commands::build_time::ColorChoice;
@@ -993,9 +993,46 @@ fn declaration_of<S: SettingSetValue + Reflected + Default>() -> &'static Settin
 /// value of the session the setting refuses answers `invalid_arguments`; a project file that
 /// does not read, or an entry of it refused, [`PROJECT_FILE_INVALID`].
 pub fn resolve(root: &Path, session: &Session) -> Result<Resolved, CommandError> {
+    let (resolved, refused) = resolve_with(root, session, false)?;
+    if let Some((path, _, error)) = refused.errors.first() {
+        return Err(project_error(format!(
+            "{path}, line {}: {} ({})",
+            error.at.line, error.message, error.code
+        )));
+    }
+    Ok(resolved)
+}
+
+/// What the project file holds that the settings refuse, when it is read back whole
+/// ([`read_back`]): each fault with its file and its layer, those of its reading first.
+#[derive(Default)]
+pub struct Refused {
+    /// How many of `errors`, at their start, are faults of the reading of the file.
+    pub read: usize,
+    /// The faults: those of the reading, then the entries the registry refused.
+    pub errors: Vec<(Box<str>, FileLayer, FileError)>,
+}
+
+/// The settings of the tooling for the repository at `root`, without a session, read back after
+/// a write: an entry refused does not refuse the file, it is said in [`Refused`], as the host
+/// says the entries of a file it reads back. A file that cannot be read at all, or that is not
+/// text, still answers [`PROJECT_FILE_INVALID`].
+pub fn read_back(root: &Path) -> Result<(Resolved, Refused), CommandError> {
+    resolve_with(root, &Session::new(), true)
+}
+
+/// The settings of the tooling for `root` and `session`, and what the project file holds that
+/// they refuse; a fault of the reading of the file refuses it unless `admitted`.
+fn resolve_with(
+    root: &Path,
+    session: &Session,
+    admitted: bool,
+) -> Result<(Resolved, Refused), CommandError> {
     let mut builder = tooling_builder()
         .map_err(|error| internal(&format!("the settings of the tooling: {error}")))?;
-    if let Some(parsed) = project_file(root, &builder)? {
+    let mut read = 0;
+    if let Some(parsed) = project_file(root, &builder, admitted)? {
+        read = parsed.errors.len();
         builder.add_source_file(parsed);
     }
     builder.add_command_line(&session.values);
@@ -1014,12 +1051,22 @@ pub fn resolve(root: &Path, session: &Session) -> Result<Resolved, CommandError>
             Vec::new(),
         )
     })?;
-    if let Some((path, _, error)) = report.file_errors.first() {
-        return Err(project_error(format!(
-            "{path}, line {}: {} ({})",
-            error.at.line, error.message, error.code
-        )));
-    }
+    Ok((
+        Resolved { registry },
+        Refused {
+            read,
+            errors: report.file_errors,
+        },
+    ))
+}
+
+/// The settings of the tooling at their declared defaults, without the project file nor a
+/// session: what the schema of the settings is made from, which no value given changes, so that
+/// a file that does not read never stops the writing of the schema that helps to correct it.
+pub fn declared() -> Result<Resolved, CommandError> {
+    let (registry, _) = tooling_builder()
+        .and_then(SettingsBuilder::freeze)
+        .map_err(|error| internal(&format!("the settings of the tooling: {error}")))?;
     Ok(Resolved { registry })
 }
 
@@ -1033,9 +1080,11 @@ fn tooling_builder() -> Result<SettingsBuilder, t3dd_settings::SettingsError> {
 }
 
 /// The project file of the repository at `root`, read for `builder`; `None` when there is none.
+/// A fault of its reading refuses it, unless `admitted`: it is then kept with the file.
 fn project_file(
     root: &Path,
     builder: &SettingsBuilder,
+    admitted: bool,
 ) -> Result<Option<t3dd_settings::ParsedSettingsFile>, CommandError> {
     let path = root.join(PROJECT_FILE);
     let text = match fs::read(&path) {
@@ -1065,7 +1114,7 @@ fn project_file(
         builder.decl_index(),
         &RegistrySettings::default(),
     );
-    if let Some(error) = parsed.errors.first() {
+    if let Some(error) = parsed.errors.first().filter(|_| !admitted) {
         return Err(project_error(format!(
             "{PROJECT_FILE}, line {}: {} ({})",
             error.at.line, error.message, error.code

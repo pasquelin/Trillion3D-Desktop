@@ -578,33 +578,67 @@ impl Surroundings {
             is_set: crate::settings::set_in_environment,
             cargo: cargo_program(),
             machine_lock: bench_runner::machine_lock(),
-            repository: RepositoryRoot::default(),
+            repository: RepositoryRoot::of_folder(env::current_dir()),
             data_folder: t3dd_user_folders::read_user_folders().data,
         }
     }
 }
 
+/// Fixed (format): the entry that marks the top of a git repository, a folder or a file.
+const GIT_ENTRY: &str = ".git";
+
 /// The root of the repository the tool works on, read once, at its first use, so that a start
-/// that runs no command of the repository (the catalogue, the help) never reads it: that of the
-/// folder the process was started from, by the rule of the root of the workspace (the top of the
-/// git repository of the current folder), kept once read for every copy of the surroundings.
-#[derive(Clone, Debug, Default)]
-pub struct RepositoryRoot(Arc<OnceLock<Option<PathBuf>>>);
+/// that runs no command of the repository (the catalogue, the help) never reads it: that of a
+/// folder, by the rule of the root of the workspace (the top of its git repository), kept once
+/// read for every copy of the surroundings.
+#[derive(Clone, Debug)]
+pub struct RepositoryRoot(Arc<RootReading>);
+
+/// The folder a root is read from, and the root once read.
+#[derive(Debug)]
+struct RootReading {
+    /// The folder; why it could not be known.
+    start: std::result::Result<PathBuf, String>,
+    /// The root once read: none outside a repository; why it could not be read.
+    root: OnceLock<std::result::Result<Option<PathBuf>, String>>,
+}
 
 impl RepositoryRoot {
-    /// A root given, never read from the process: that of a test, or none.
-    #[cfg(test)]
-    pub fn given(root: Option<PathBuf>) -> Self {
-        Self(Arc::new(OnceLock::from(root)))
+    /// The root of the repository that holds `start`, the folder the tool was started from,
+    /// read at its first use.
+    pub fn of_folder(start: io::Result<PathBuf>) -> Self {
+        Self(Arc::new(RootReading {
+            start: start.map_err(|error| format!("the current folder cannot be read: {error}")),
+            root: OnceLock::new(),
+        }))
     }
 
-    /// The root; none outside a repository.
-    pub fn read(&self) -> Option<PathBuf> {
+    /// A root given, never read: that of a test, or none.
+    #[cfg(test)]
+    pub fn given(root: Option<PathBuf>) -> Self {
+        Self(Arc::new(RootReading {
+            start: Err(String::new()),
+            root: OnceLock::from(Ok(root)),
+        }))
+    }
+
+    /// The root; none outside a repository (no folder above the start holds `.git`); why it
+    /// could not be read otherwise (the current folder unread, git absent or refusing the
+    /// repository), never taken for « outside a repository ».
+    pub fn read(&self) -> std::result::Result<Option<PathBuf>, String> {
         self.0
+            .root
             .get_or_init(|| {
-                env::current_dir()
-                    .ok()
-                    .and_then(|folder| repository_root(&folder).ok())
+                let start = self.0.start.as_ref().map_err(Clone::clone)?;
+                if !start
+                    .ancestors()
+                    .any(|folder| folder.join(GIT_ENTRY).exists())
+                {
+                    return Ok(None);
+                }
+                repository_root(start)
+                    .map(Some)
+                    .map_err(|error| error.to_string())
             })
             .clone()
     }
@@ -612,7 +646,7 @@ impl RepositoryRoot {
     /// Whether the root was read, or given, already.
     #[cfg(test)]
     pub fn was_read(&self) -> bool {
-        self.0.get().is_some()
+        self.0.root.get().is_some()
     }
 }
 

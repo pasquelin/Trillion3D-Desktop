@@ -190,12 +190,15 @@ struct ToolFiles {
 }
 
 impl ToolFiles {
-    /// The storage with its roots, made once.
+    /// The storage with its roots, made once: a root of the repository that cannot be read is
+    /// none, its paths refused; the commands say why before they reach the storage.
     fn native(&self) -> &NativeFiles {
         self.native.get_or_init(|| {
             let roots = self
                 .repository
                 .read()
+                .ok()
+                .flatten()
                 .map(|repository| (StorageRoot::Project, repository))
                 .into_iter()
                 .chain(
@@ -227,12 +230,21 @@ fn root_of(op: &StorageOp<'_>) -> StorageRoot {
     }
 }
 
+impl ToolFiles {
+    /// The storage that answers for `root`: the one without a root for the checkpoints, which
+    /// the tool never keeps (the repository is not read for them); the one with its roots else.
+    fn files_of(&self, root: StorageRoot) -> &NativeFiles {
+        if root == StorageRoot::Checkpoint {
+            &self.unplaced
+        } else {
+            self.native()
+        }
+    }
+}
+
 impl StorageBackend for ToolFiles {
     fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
-        if root_of(&op) == StorageRoot::Checkpoint {
-            return self.unplaced.begin(op, wake);
-        }
-        self.native().begin(op, wake)
+        self.files_of(root_of(&op)).begin(op, wake)
     }
 
     fn take(&self, ticket: StorageTicket) -> Option<StorageResult> {
@@ -251,7 +263,7 @@ impl StorageBackend for ToolFiles {
     }
 
     fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
-        self.native().try_lock(path)
+        self.files_of(path.root).try_lock(path)
     }
 
     fn write_locked(
@@ -260,7 +272,7 @@ impl StorageBackend for ToolFiles {
         bytes: &[u8],
         sync: bool,
     ) -> Result<Option<StorageLock>, StorageError> {
-        self.native().write_locked(path, bytes, sync)
+        self.files_of(path.root).write_locked(path, bytes, sync)
     }
 
     fn create_locked(
@@ -268,10 +280,7 @@ impl StorageBackend for ToolFiles {
         path: &StoragePath,
         attempts: u32,
     ) -> Result<StorageLock, StorageError> {
-        if path.root == StorageRoot::Checkpoint {
-            return self.unplaced.create_locked(path, attempts);
-        }
-        self.native().create_locked(path, attempts)
+        self.files_of(path.root).create_locked(path, attempts)
     }
 
     fn pending_names(&self) -> Option<&PendingNames> {

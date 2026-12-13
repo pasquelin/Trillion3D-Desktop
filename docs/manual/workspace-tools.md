@@ -179,7 +179,7 @@ cargo xtask call dev.setting.set --args '{"name": "dev.check.tail_lines", "value
 | `dev.setting.set` | `name`, `value` | the files written, the number of settings whose line changed, the state of each value read back; `unchanged` when the file holds the value already |
 | `dev.setting.clear` | `names`, `prefix` or `all` | the same; it speaks only of the settings the file held |
 | `dev.setting.save` | `values`, a list of `{name, value}` | the same, for every value in one write of the file and one kept copy; a name given twice is refused (status `2`, the name in `details.name`); no value answers `unchanged` |
-| `dev.setting.schema.generate` | `path` (by default `.t3dd/schema/settings.schema.json`) | the file written and the fingerprint of the schema; `unchanged` when the file holds it already |
+| `dev.setting.schema.generate` | `path` (by default `.t3dd/schema/settings.schema.json`), a path of the repository judged as `setting.schema.generate` judges it (relative, folders separated by `/` alone, none empty nor `.` nor `..`, 4 096 bytes at most) | the file written and the fingerprint of the schema; `unchanged` when the file holds it already. The schema is that of the settings as declared: a `settings/project.toml` that does not read never stops it |
 
 **Where a value is written.** Only in `settings/project.toml` at the root of the repository,
 the file every command of the tooling reads: never in the file for all your projects, nor in a
@@ -188,7 +188,10 @@ judges it, with its code and its message: an unknown name, a value out of its bo
 the project file may not give (such as `dev.conformity.header_stem_chars`, given by the session
 alone). The line written keeps its place and the comment at its end; a new value goes at the
 end of `[values]`; a value removed goes with the comment above it; every other line, comment
-and blank line is kept. A file the tool makes starts with the line `#:schema` that names the
+and blank line is kept. The file is read back after the write: an entry the settings refuse there
+is said in `refused`; when it is an entry the call wrote and the registry refused it, the call
+fails with `setting.written_not_applied`, the line kept in the file, as `setting.project.set`
+answers. A file the tool makes starts with the line `#:schema` that names the
 schema at `.t3dd/schema/settings.schema.json`, so that an editor of TOML colours, completes and
 checks it once `dev.setting.schema.generate` wrote it there; write that schema again after a
 change of the settings of the tooling.
@@ -197,8 +200,11 @@ change of the settings of the tooling.
 tooling: `t3dd/tooling-backup` under your folder of data (`~/Library/Application Support` on
 macOS, `%LOCALAPPDATA%` on Windows, `$XDG_DATA_HOME` or `~/.local/share` on Linux), apart from the
 copies the engine keeps of your projects. A write cut short leaves a record there and is
-finished or undone at the next write. Without a folder of data, a write is refused before
-anything is read (`persist.no_data_dir`, the reason in `details.reason`). The tool keeps the
+finished or undone at the next write. Without a folder of data, `dev.setting.set`, `.clear`,
+`.save` and `.schema.generate`, and their dry runs, answer `persist.no_data_dir` first (the
+reason in `details.reason`): before a value or a path is judged and before anything is read.
+Only `dev.setting.save` judges its list before: a name given twice is refused, and
+`{"values": []}` writes nothing and answers `unchanged`. The tool keeps the
 defaults of the engine for how it writes: 5 former versions kept per file
 (`persist.backups_kept`), every write synced to the disk (`persist.sync`, `full`), 4 attempts to
 take the lock of a temporary file (`persist.lock_attempts`); the tool does not declare these
@@ -210,7 +216,10 @@ change because a stronger source or another setting of its set wins, and the set
 `admin` it touches. A value refused is refused by the dry run too. Nothing is written.
 
 **Outside a repository**, every command fails with `dev.settings.project_file_invalid`, which
-says why.
+says why. When the root of the repository cannot be read (the current folder unread, git absent
+or refusing the repository), it fails with `command.internal`, with the reason. The root is read
+only by the first command that needs it: `cargo xtask catalog` and `cargo xtask help` never
+read it.
 
 The page « Development » of the window of the settings of the editor uses these same commands.
 
