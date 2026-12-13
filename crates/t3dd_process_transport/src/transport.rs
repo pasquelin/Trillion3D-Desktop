@@ -709,9 +709,7 @@ impl Transporter {
         if number != self.reader_number {
             return;
         }
-        if let Some((_, handle)) = self.reader.take() {
-            let _joined = handle.join();
-        }
+        self.drop_reader();
         #[cfg(windows)]
         self.left_freed();
         let Some(ending) = self
@@ -721,11 +719,8 @@ impl Transporter {
         else {
             return;
         };
-        if locked(&self.stream).pipe.is_some() {
-            if self.hand_pipe_again(ending) {
-                return;
-            }
-            locked(&self.stream).pipe = None;
+        if self.rescue_pipe(ending) {
+            return;
         }
         if let Some(flight) = self.flight.as_mut() {
             flight.stream_ended = true;
@@ -733,6 +728,32 @@ impl Transporter {
         if ending {
             self.finish();
         }
+    }
+
+    /// Lets the reading thread go: its control first, so that one still alive sees its pair
+    /// closed, then the thread joined.
+    fn drop_reader(&mut self) {
+        if let Some((control, handle)) = self.reader.take() {
+            drop(control);
+            #[cfg(test)]
+            self.common.probe.release_gone();
+            let _joined = handle.join();
+        }
+    }
+
+    /// The pipe of a call in flight still in the case, its reading thread gone without taking it:
+    /// handed to a reading thread born again, drained when `ending` (the leader ended), or, failing
+    /// that, closed, so that its writers meet the end of the pipe rather than a pipe full.
+    /// Whether a reading thread holds it again.
+    fn rescue_pipe(&mut self, ending: bool) -> bool {
+        if locked(&self.stream).pipe.is_none() {
+            return false;
+        }
+        if self.hand_pipe_again(ending) {
+            return true;
+        }
+        locked(&self.stream).pipe = None;
+        false
     }
 
     /// Bears a reading thread and hands it the pipe in the case, then the drain when `drain`
@@ -767,9 +788,7 @@ impl Transporter {
         {
             return true;
         }
-        if let Some((_, handle)) = self.reader.take() {
-            let _joined = handle.join();
-        }
+        self.drop_reader();
         self.hand_pipe_again(false)
     }
 
@@ -857,11 +876,17 @@ impl Transporter {
             #[cfg(windows)]
             at: Instant::now(),
         };
+        // A drain refused: the reading thread is dead, its end maybe not heard yet; a pipe it never
+        // took goes to one born again, drained.
         #[cfg(unix)]
-        let finished = self
+        let finished = !self
             .reader
             .as_ref()
-            .is_none_or(|(reader, _)| reader.drain().is_err());
+            .is_some_and(|(reader, _)| reader.drain().is_ok())
+            && {
+                self.drop_reader();
+                !self.rescue_pipe(true)
+            };
         #[cfg(windows)]
         let finished = flight.stream_ended;
         if finished {

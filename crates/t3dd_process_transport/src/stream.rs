@@ -134,6 +134,17 @@ pub(crate) fn falls(stream: &Mutex<CallStream>, after_call: bool) -> bool {
     })
 }
 
+/// Holds a reading thread fallen, its pair or its lane closed already, before it says it is gone,
+/// until the thread of the transport lets it go, when a test asks: what forces the end of a
+/// reading thread to be heard after the call that meets it dead.
+#[cfg(test)]
+pub(crate) fn hold_before_gone(stream: &Mutex<CallStream>) {
+    let probe = locked(stream).probe.clone();
+    if let Some(probe) = probe {
+        probe.hold_until_released();
+    }
+}
+
 /// Reads into `into`, made again when the system interrupts the read.
 fn read_again_on_interrupt(from: &mut impl Read, into: &mut [u8]) -> io::Result<usize> {
     loop {

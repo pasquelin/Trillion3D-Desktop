@@ -25,7 +25,7 @@ public-deps = ["t3dd_command"]
 # stream and the surface of point 4. Without it, the wait without reaping alone, which `xtask`
 # takes: neither the federation of `t3dd_command` nor, under Windows, `process-wrap`.
 default = ["provider"]
-provider = ["dep:t3dd_command", "dep:t3dd_journal", "dep:process-wrap", "rustix/event"]
+provider = ["dep:t3dd_command", "dep:t3dd_journal", "dep:process-wrap", "rustix/event", "rustix/net"]
 
 [dependencies]
 t3dd_command = { path = "../t3dd_command", features = ["federation"], optional = true }
@@ -33,8 +33,10 @@ t3dd_command = { path = "../t3dd_command", features = ["federation"], optional =
 # and, under Windows, a reading thread left (amendment 74, points 6 and 8).
 t3dd_journal = { path = "../t3dd_journal", optional = true }
 
-# The group of a child, its last signal and the wait without reaping (`process`), and the wait
-# of the reading thread on its pipe and its pair (`event`, under the option `provider`).
+# The group of a child, its last signal and the wait without reaping (`process`), the wait of the
+# reading thread on its pipe and its pair (`event`, under the option `provider`), and the words
+# sent on that pair without the signal of a closed pair (`net`: `MSG_NOSIGNAL`, `SO_NOSIGPIPE`;
+# no crate more, under the option `provider`).
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["process"] }
 

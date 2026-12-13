@@ -43,13 +43,15 @@ pub(crate) fn spawn_reader(
         .name("provider-read".to_owned())
         .spawn(move || {
             let gone = GoneOnExit(stops, number);
-            read_until_closed(&hearing, &stream, &gone.0);
+            read_until_closed(hearing, &stream, &gone.0);
+            #[cfg(test)]
+            super::hold_before_gone(&stream);
         })?;
     Ok((ReaderControl { given }, handle))
 }
 
 /// The loop of the reading thread: a pipe taken from the case at each word, read to its end.
-fn read_until_closed(hearing: &Receiver<()>, stream: &SharedStream, stops: &Sender<Stop>) {
+fn read_until_closed(hearing: Receiver<()>, stream: &SharedStream, stops: &Sender<Stop>) {
     let line_bytes = locked(stream).line_bytes;
     let mut lines = LineReader::new(line_bytes);
     while hearing.recv().is_ok() {

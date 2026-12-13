@@ -252,12 +252,29 @@ fn a_left_reader_holds_the_next_calls_and_then_frees_them() -> Outcome {
     use super::roles::{TRIAL_COMMAND, args_of, lead};
     use crate::transport::LEFT_REASON;
 
+    /// The child that holds the stream: told to end (its file `go` written) and reaped when let
+    /// go, whatever ends the test.
+    struct Holder {
+        child: std::process::Child,
+        go: std::path::PathBuf,
+    }
+
+    impl Drop for Holder {
+        fn drop(&mut self) {
+            // A file not made: the child is killed, then reaped all the same.
+            if File::create(&self.go).is_err() {
+                let _killed = self.child.kill();
+            }
+            let _reaped = self.child.wait();
+        }
+    }
+
     let mut trial = Trial::of("plain")?;
     trial.enabled()?;
     // A child launched by the test with a plain command, outside any job: its error stream, a
     // real one, held by a process the last signal of a call does not reach, is handed to the
     // transport in place of the stream of the next call.
-    let mut holder = Command::new(std::env::current_exe()?)
+    let mut child = Command::new(std::env::current_exe()?)
         .args(lead("plain"))
         .args([CALL_ENTRY, TRIAL_COMMAND, ARGS_OPTION])
         .arg(args_of("lines", trial.dir(), "holder"))
@@ -265,7 +282,13 @@ fn a_left_reader_holds_the_next_calls_and_then_frees_them() -> Outcome {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
-    let held = holder.stderr.take().ok_or("no error stream")?;
+    let held = child.stderr.take();
+    // Freed and reaped however the test ends.
+    let holder = Holder {
+        child,
+        go: trial.dir().join("go"),
+    };
+    let held = held.ok_or("no error stream")?;
     *crate::locked(&trial.probe.foreign) = Some(held);
     trial.launch().settings.call_wait = std::time::Duration::from_secs(1);
     // The call ends with what was read, its reading thread left on the stream held.
@@ -275,8 +298,7 @@ fn a_left_reader_holds_the_next_calls_and_then_frees_them() -> Outcome {
         .call("envelope", "refused")
         .and_then(|next| trial.answer(&next));
     // The holder freed, whatever the answers: it ends, and is reaped.
-    File::create(trial.dir().join("go"))?;
-    holder.wait()?;
+    drop(holder);
     let done = done?;
     assert_eq!(done.status, Status::Done, "{done:?}");
     // While the reading thread is left, the next calls are refused, the reason said.

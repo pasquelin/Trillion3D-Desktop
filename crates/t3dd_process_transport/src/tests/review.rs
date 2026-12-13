@@ -224,13 +224,14 @@ fn a_reading_thread_dead_between_two_calls_is_replaced_and_the_queue_served() ->
     let mut trial = Trial::of("plain")?;
     trial.enabled()?;
     trial.launch().settings.call_wait = Duration::from_secs(20);
-    // The reading thread ends once the stream of the first call is done, its end not heard yet
-    // when the next call is given: replaced, it reads the two calls waiting, which write more
-    // than a pipe holds.
+    // The reading thread ends once the stream of the first call is done, its end held unheard
+    // until the next call is given to it: replaced, it reads the two calls waiting, which write
+    // more than a pipe holds.
     trial
         .probe
         .reader_falls_after_call
         .store(true, Ordering::SeqCst);
+    trial.probe.hold_gone.store(true, Ordering::SeqCst);
     let first = trial.call("lines", "first")?;
     super::wait_until("the line of the first call", || {
         super::probe::Probe::count(&trial.probe.lines) >= 1
@@ -258,5 +259,31 @@ fn a_pipe_never_taken_is_handed_to_a_reading_thread_born_again() -> Outcome {
     let pending = trial.call("flood_err", "child")?;
     let done = trial.answer(&pending)?;
     assert_eq!(done.status, Status::Done, "{done:?}");
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn a_drain_refused_by_a_dead_reading_thread_still_reads_the_stream_of_the_call() -> Outcome {
+    let mut trial = Trial::of("plain")?;
+    trial.enabled()?;
+    // The reading thread ends before it takes the pipe of the call, its end held unheard until
+    // the leader ended and its drain was refused: the pipe goes to a reading thread born again,
+    // drained, and the end of the errors of the call is read.
+    trial.probe.reader_falls.store(true, Ordering::SeqCst);
+    trial.probe.hold_gone.store(true, Ordering::SeqCst);
+    let pending = trial.call("fail", "child")?;
+    let failed = trial.answer(&pending)?;
+    assert_eq!(
+        failed.error_code(),
+        Some(codes::PROVIDER_FAILED),
+        "{failed:?}"
+    );
+    assert!(
+        trial
+            .detail(&failed, "error_tail")
+            .contains("error[E0425]: cannot find value"),
+        "{failed:?}"
+    );
     Ok(())
 }

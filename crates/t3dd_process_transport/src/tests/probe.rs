@@ -48,6 +48,13 @@ pub(crate) struct Probe {
     /// The error stream of a child a test launched outside any job, handed to the transport in
     /// place of the stream of its next call.
     pub(crate) foreign: Mutex<Option<std::process::ChildStderr>>,
+    /// A reading thread fallen is held before it says it is gone, until the thread of the
+    /// transport lets it go (`release_gone`).
+    pub(crate) hold_gone: AtomicBool,
+    /// The reading thread held may go.
+    pub(crate) gone_released: Mutex<bool>,
+    /// Wakes the reading thread held.
+    pub(crate) gone_wake: std::sync::Condvar,
     /// The reading thread ends at the next pipe it is given, as a fault of the system would end
     /// it.
     pub(crate) reader_falls: AtomicBool,
@@ -142,6 +149,32 @@ impl Probe {
     /// The error stream a test handed for the next call, taken.
     pub(crate) fn foreign_stream(&self) -> Option<std::process::ChildStderr> {
         locked(&self.foreign).take()
+    }
+
+    /// Holds the reading thread that ends, when a test asks, until it is released, at most the
+    /// limit of the tests.
+    pub(crate) fn hold_until_released(&self) {
+        if !self.hold_gone.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let deadline = std::time::Instant::now() + super::TEST_WAIT_LIMIT;
+        let mut released = locked(&self.gone_released);
+        while !*released {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            released = self
+                .gone_wake
+                .wait_timeout(released, left)
+                .map_or_else(|poisoned| poisoned.into_inner().0, |(released, _)| released);
+        }
+    }
+
+    /// Lets the reading thread held go: the thread of the transport is about to join it.
+    pub(crate) fn release_gone(&self) {
+        *locked(&self.gone_released) = true;
+        self.gone_wake.notify_all();
     }
 
     /// A count.

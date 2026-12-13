@@ -2,13 +2,14 @@
 //! sockets of the transport; a call launched, on that pair and the pipe of the call. The thread of
 //! the transport speaks to it by three words on the pair.
 
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::net::UnixStream;
 use std::process::ChildStderr;
 use std::sync::mpsc::Sender;
 use std::thread::{self, JoinHandle};
 
 use rustix::event::{PollFd, PollFlags, poll};
+use rustix::net::{SendFlags, send};
 
 use super::{GoneOnExit, LineReader, SharedStream, read_again_on_interrupt};
 use crate::locked;
@@ -23,6 +24,16 @@ const DRAIN: u8 = b'd';
 
 /// Fixed (structure): the word that stops the reading thread.
 const CLOSE: u8 = b'c';
+
+/// Fixed (structure): how a word is sent: without the signal a write on a pair its reader closed
+/// raises in a host that does not ignore it (`MSG_NOSIGNAL`), the error `EPIPE` said instead; where
+/// the system has no such flag, the pair is made so (`SO_NOSIGPIPE`, `spawn_reader`).
+#[cfg(not(any(target_vendor = "apple", target_os = "redox", target_os = "vita")))]
+const SEND_FLAGS: SendFlags = SendFlags::NOSIGNAL;
+
+/// Fixed (structure): how a word is sent, the pair made without the signal (`SO_NOSIGPIPE`).
+#[cfg(any(target_vendor = "apple", target_os = "redox", target_os = "vita"))]
+const SEND_FLAGS: SendFlags = SendFlags::empty();
 
 /// Fixed (structure): the most words read from the pair at once.
 const WORDS_AT_ONCE: usize = 16;
@@ -48,9 +59,17 @@ impl ReaderControl {
         self.say(CLOSE)
     }
 
-    /// Writes `word` on the pair.
+    /// Sends `word` on the pair, never raising a signal: a pair its reader closed answers
+    /// `EPIPE`.
     fn say(&self, word: u8) -> io::Result<()> {
-        (&self.pair).write_all(&[word])
+        loop {
+            match send(&self.pair, &[word], SEND_FLAGS) {
+                Ok(1) => return Ok(()),
+                Ok(_) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+                Err(rustix::io::Errno::INTR) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 }
 
@@ -66,11 +85,20 @@ pub(crate) fn spawn_reader(
     number: u64,
 ) -> io::Result<(ReaderControl, JoinHandle<()>)> {
     let (ours, theirs) = UnixStream::pair()?;
+    #[cfg(any(
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "netbsd"
+    ))]
+    rustix::net::sockopt::set_socket_nosigpipe(&ours, true)?;
     let handle = thread::Builder::new()
         .name("provider-read".to_owned())
         .spawn(move || {
             let gone = GoneOnExit(stops, number);
-            read_until_closed(&theirs, &stream, &gone.0);
+            read_until_closed(theirs, &stream, &gone.0);
+            #[cfg(test)]
+            super::hold_before_gone(&stream);
         })?;
     Ok((ReaderControl { pair: ours }, handle))
 }
@@ -89,7 +117,7 @@ struct Reading<'a> {
 
 /// The loop of the reading thread, until the word `CLOSE`, or the end of the pair (the thread of
 /// the transport gone).
-fn read_until_closed(pair: &UnixStream, stream: &SharedStream, stops: &Sender<Stop>) {
+fn read_until_closed(pair: UnixStream, stream: &SharedStream, stops: &Sender<Stop>) {
     let line_bytes = locked(stream).line_bytes;
     let mut reading = Reading {
         stream,
@@ -98,13 +126,13 @@ fn read_until_closed(pair: &UnixStream, stream: &SharedStream, stops: &Sender<St
         pipe: None,
     };
     loop {
-        let Ok((pair_ready, pipe_ready)) = reading.wait(pair) else {
+        let Ok((pair_ready, pipe_ready)) = reading.wait(&pair) else {
             return;
         };
         if !pipe_ready.is_empty() {
             reading.read_pipe(pipe_ready);
         }
-        if !pair_ready.is_empty() && !reading.hear(pair) {
+        if !pair_ready.is_empty() && !reading.hear(&pair) {
             return;
         }
     }
