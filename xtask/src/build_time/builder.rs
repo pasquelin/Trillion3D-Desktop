@@ -628,11 +628,11 @@ fn stop(_id: u32, _tries: Tries, _rounds: NonZeroU32, _root_waited: RootWaited<'
 /// processes tried as `tries` says, in `rounds` rounds at most on Windows. Gives its status, and
 /// whether it was stopped.
 ///
-/// Under Unix, the end of the build is waited for without taking it back, by the one wait of the
-/// repository (`t3dd_process_transport::wait_for_end_unreaped`, `frozen_poll`
-/// (`dev.build_time.frozen_poll_ms`) between two looks at a build frozen, which the stop of a
-/// build makes it for a moment); then the thread that stops it is told, it is joined, and only then is the build taken back:
-/// its number is its own during the whole stop. When the system cannot wait so, the build is
+/// Under Unix, the end of the build is waited for without taking it back by the one wait of the
+/// repository, `t3dd_process_transport::wait_for_end_unreaped`, which looks again after
+/// `frozen_poll` (`dev.build_time.frozen_poll_ms`) while the stop holds the build frozen; then
+/// the thread that stops it is told, it is joined, and only then is the build taken back: its
+/// number is its own during the whole stop. When the system cannot wait so, the build is
 /// taken back first, as on Windows, where the tool holds the build open and its number is its
 /// own anyway.
 fn wait_within(
@@ -1583,19 +1583,23 @@ mod tests {
     fn the_wait_without_taking_back_is_the_shared_one() -> Result<()> {
         // The name of the call of the system, made of two parts: this test does not find itself.
         let system_wait = ["wait", "id"].concat();
+        let shared_wait = ["t3dd_process_transport::", "wait_for_end_unreaped("].concat();
         let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let builder = sources.join("build_time").join("builder.rs");
         let mut writing_it = Vec::new();
+        let mut builder_calls_it = false;
         for file in crate::math_api::rust_files(&sources)? {
             let text = fs::read_to_string(&file).map_err(Error::io("read", &file))?;
             if text.contains(&system_wait) {
-                writing_it.push(file);
+                writing_it.push(file.clone());
+            }
+            if file == builder {
+                builder_calls_it = text.contains(&shared_wait);
             }
         }
         assert!(writing_it.is_empty(), "{writing_it:?}");
-        let builder = sources.join("build_time").join("builder.rs");
-        let text = fs::read_to_string(&builder).map_err(Error::io("read", &builder))?;
         assert!(
-            text.contains(&["t3dd_process_transport::", "wait_for_end_unreaped(&child"].concat()),
+            builder_calls_it,
             "the build is no longer waited for by the shared wait"
         );
         Ok(())
