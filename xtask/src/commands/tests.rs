@@ -12,6 +12,7 @@ use super::*;
 use crate::build_time::series::{SeriesOptions, replay_arguments as series_replay};
 use crate::build_time::{CargoColor, DEFAULT_PROFILE, Measure, Options, Seed, replay_arguments};
 use crate::error::{Error, Result};
+use crate::settings::{MachineWaitArgs, MachineWatchArgs};
 
 /// An error stream of a test: what is written stays readable by the test once the process
 /// handed the stream on.
@@ -1209,6 +1210,22 @@ fn the_label_of_the_home_directory_is_refused_in_every_argument() {
     }
 }
 
+/// The arguments of a cold measure.
+fn cold() -> build_time::MeasureArgs {
+    build_time::MeasureArgs {
+        mode: Some(build_time::MeasureMode::Cold),
+        ..build_time::MeasureArgs::default()
+    }
+}
+
+/// The arguments of the wait for a quiet machine that give the load limit `text`.
+fn load_limit(text: &str) -> MachineWaitArgs {
+    MachineWaitArgs {
+        load_limit_percent: Some(text.to_owned()),
+        ..MachineWaitArgs::default()
+    }
+}
+
 /// The replay of a series spells out its name, its folder, whether it is a trial, and every
 /// setting of the machine side it read: the load limit as the rule `auto` when it took its
 /// default, derived on the machine that runs it (docs/design/workspace.md §15.12, §15.19).
@@ -1216,10 +1233,16 @@ fn the_label_of_the_home_directory_is_refused_in_every_argument() {
 fn the_replay_of_a_series_spells_out_its_machine_side() -> Result<()> {
     let args = build_time::SeriesArgs {
         name: "moteur-cold".to_owned(),
-        mode: Some(build_time::MeasureMode::Cold),
+        measure: cold(),
         trial: true,
-        poll_seconds: Some(3),
-        allow_compilers: Some(true),
+        wait: MachineWaitArgs {
+            poll_seconds: Some(3),
+            ..MachineWaitArgs::default()
+        },
+        watch: MachineWatchArgs {
+            allow_compilers: Some(true),
+            ..MachineWatchArgs::default()
+        },
         ..build_time::SeriesArgs::default()
     };
     let asked: SeriesOptions = series_of(&args)?;
@@ -1238,7 +1261,7 @@ fn the_replay_of_a_series_spells_out_its_machine_side() -> Result<()> {
     for refused in [
         build_time::SeriesArgs {
             name: "a/b".to_owned(),
-            mode: Some(build_time::MeasureMode::Cold),
+            measure: cold(),
             ..build_time::SeriesArgs::default()
         },
         build_time::SeriesArgs {
@@ -1426,7 +1449,7 @@ fn the_arguments_of_a_bench_run_are_every_setting_of_the_machine_side() -> Resul
 fn the_machine_settings_of_a_series_carry_their_defaults() -> Result<()> {
     let args = build_time::SeriesArgs {
         name: "s".to_owned(),
-        mode: Some(build_time::MeasureMode::Cold),
+        measure: cold(),
         ..build_time::SeriesArgs::default()
     };
     let asked = series_of(&args)?;
@@ -1446,7 +1469,7 @@ fn the_machine_settings_of_a_series_carry_their_defaults() -> Result<()> {
     );
     // A number given, then `auto` given: the number, then the rule.
     let given = series_of(&build_time::SeriesArgs {
-        load_limit_percent: Some("250".to_owned()),
+        wait: load_limit("250"),
         ..args.clone()
     })?;
     assert_eq!(
@@ -1454,7 +1477,7 @@ fn the_machine_settings_of_a_series_carry_their_defaults() -> Result<()> {
         Some("250")
     );
     let rule = series_of(&build_time::SeriesArgs {
-        load_limit_percent: Some(bench_runner::DERIVED.to_owned()),
+        wait: load_limit(bench_runner::DERIVED),
         ..args.clone()
     })?;
     assert_eq!(
@@ -1464,7 +1487,7 @@ fn the_machine_settings_of_a_series_carry_their_defaults() -> Result<()> {
     // Neither a number nor `auto`, or a value out of the bounds of its setting: refused.
     assert!(matches!(
         build_time::SeriesArgs {
-            load_limit_percent: Some("lots".to_owned()),
+            wait: load_limit("lots"),
             ..args.clone()
         }
         .session(),
@@ -1472,7 +1495,10 @@ fn the_machine_settings_of_a_series_carry_their_defaults() -> Result<()> {
     ));
     assert!(
         series_of(&build_time::SeriesArgs {
-            thermal_pressure_limit: Some(9),
+            watch: MachineWatchArgs {
+                thermal_pressure_limit: Some(9),
+                ..MachineWatchArgs::default()
+            },
             ..args.clone()
         })
         .is_err()

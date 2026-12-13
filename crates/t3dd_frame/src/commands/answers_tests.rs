@@ -1,0 +1,195 @@
+//! The answers of `frame.status` that flatten parts of the records of the board (`frame.md`
+//! amendment 53) keep the form they had when they wrote every field themselves: the conductor, a
+//! track and an output stage, the same schema, documentation included, the same fingerprint, the
+//! same JSON for the same values. Each form is kept in `forms/`: the form of the structures as
+//! `develop` held them at `c1b2614e5`, before the parts, passed through the `form_of` of this
+//! branch, for the values below and the default value.
+
+use t3dd_command::test_support::written_as_kept;
+
+use super::{
+    ActivityHolderEntry, ConductorCycle, ConductorEntry, ConductorEvents, ConductorHolds,
+    ConductorTallies, CycleTally, MainServiceCounts, OutputEntry, OutputImages, OutputPlace,
+    SourceEntry, SourceTally, TrackCounts, TrackEntry, TrackProgress, ViewRunEntry,
+};
+use crate::conductor::FrameLoad;
+
+/// The external source of the values compared.
+fn source() -> SourceEntry {
+    SourceEntry {
+        kind: "genlock".to_owned(),
+        rate: "60000/1001".to_owned(),
+        lost: true,
+        beats: 70,
+        tally: SourceTally {
+            losses: 71,
+            restorations: 72,
+        },
+    }
+}
+
+#[test]
+fn the_conductor_is_answered_as_before() -> Result<(), String> {
+    let now = ConductorEntry {
+        cycle: ConductorCycle {
+            now_ns: 1,
+            deadline_ns: Some(2),
+            tally: CycleTally {
+                cycles: 3,
+                wakes_at_deadline: 4,
+                wakes_woken: 5,
+                sleeps_skipped: 6,
+            },
+            in_flight: 7,
+        },
+        step_lots_refused: 8,
+        service_lots_refused: 9,
+        image_lots_refused: 10,
+        step_lots_failed: 11,
+        service_lots_failed: 12,
+        image_lots_failed: 13,
+        holds: ConductorHolds {
+            settings_held_back: 14,
+            settings_only_lots: 15,
+            woken_by_settings: 16,
+            slot_blocked: 17,
+            pending_blocked: 18,
+            service_graphs_refused: 19,
+        },
+        main_track: Some(20),
+        phase_master: Some(21),
+        phase_master_fallback: true,
+        wait_p99_ns: 22,
+        wait_p999_ns: 23,
+        wait_method: "futex_deadline".to_owned(),
+        wait_samples: 24,
+        frame_period_ns: Some(25),
+        clock_source: Some(source()),
+        tallies: ConductorTallies {
+            drains_refused: 26,
+            main_service: MainServiceCounts {
+                swaps: 27,
+                swaps_failed: 28,
+                swaps_overran: 29,
+                overran: 30,
+                s2_ns: 31,
+                budget_reads: 32,
+            },
+            events: ConductorEvents {
+                births: 33,
+                births_refused: 34,
+                step_graphs_refused: 35,
+                clock_reloads: 36,
+                clock_reloads_refused: 37,
+                system_image_requests: 38,
+                system_image_wakes: 39,
+                service_lots_idle: 40,
+                stages_added: 41,
+                stages_removed: 42,
+            },
+            stage_requests_refused: 43,
+            stage_requests_cancelled: 44,
+            stage_requests_in_flight: 45,
+            stage_requests_max: 46,
+            group_waits: 47,
+        },
+    };
+    written_as_kept(
+        &[&now, &ConductorEntry::default()],
+        include_str!("forms/frame.conductor_entry.json"),
+        &[],
+    )
+}
+
+#[test]
+fn a_track_is_answered_as_before() -> Result<(), String> {
+    let now = TrackEntry {
+        track: 1,
+        name: "main".to_owned(),
+        main: true,
+        role: "mirror".to_owned(),
+        authority: Some(2),
+        group: Some(3),
+        state: "asleep".to_owned(),
+        progress: TrackProgress {
+            state_tick: Some(4),
+            wakes_at: Some(5),
+            next_tick: 6,
+            sim_time_ns: 7,
+        },
+        rate: "60000/1001".to_owned(),
+        step_mode: "variable".to_owned(),
+        clock_mode: "lockstep".to_owned(),
+        time_scale: 0.5,
+        counts: TrackCounts {
+            max_ticks_per_job: 8,
+            max_backlog_ticks: 9,
+            max_pending_ticks: 10,
+            lockstep_substeps: 11,
+            drops: 12,
+            dropped_ticks: 13,
+            dropped_ns: 14,
+            steps_played: 15,
+            steps_slept: 16,
+            sleeps_held: 17,
+            pipeline_slots_asked: 18,
+            pipeline_slots: 19,
+            in_flight: true,
+            waits_for_output: true,
+            step_lots: 20,
+            service_lots: 21,
+            step_lots_refused: 22,
+            service_lots_refused: 23,
+            dated_entries: 24,
+        },
+        due: "at".to_owned(),
+        due_at_ns: Some(25),
+    };
+    written_as_kept(
+        &[&now, &TrackEntry::default()],
+        include_str!("forms/frame.track_entry.json"),
+        &[],
+    )
+}
+
+#[test]
+fn an_output_stage_is_answered_as_before() -> Result<(), String> {
+    let now = OutputEntry {
+        output: 1,
+        place: OutputPlace {
+            generation: 2,
+            leaving: true,
+            group: Some(3),
+            phase_master: true,
+        },
+        images: OutputImages {
+            images: 4,
+            images_refused: 5,
+            steps_skipped: 6,
+            load: FrameLoad {
+                cpu_ns: 7,
+                gpu_ns: Some(8),
+                period_ns: 9,
+            },
+        },
+        redraw: "while_awake".to_owned(),
+        last_image_reason: Some("input".to_owned()),
+        last_image_ns: Some(10),
+        resting_since_ns: Some(11),
+        activity_holders: vec![ActivityHolderEntry {
+            module: "editor".to_owned(),
+            holder: "drag".to_owned(),
+        }],
+        hidden: true,
+        runs: vec![ViewRunEntry {
+            track: 12,
+            run: "owing".to_owned(),
+            complete_publications: 13,
+        }],
+    };
+    written_as_kept(
+        &[&now, &OutputEntry::default()],
+        include_str!("forms/frame.output_entry.json"),
+        &[],
+    )
+}

@@ -74,6 +74,13 @@ t3dd_base = { path = "../crates/t3dd_base", features = ["test-support"] }
 # The examples of each command validated against the schema of its arguments in the
 # catalogue, by a validator that is not ours.
 jsonschema = { workspace = true }
+# The arguments compared with their form kept from before (`test_support::written_as_kept`), and
+# read back from the JSON they are written as (`test_support::read_back`).
+t3dd_command = { path = "../crates/t3dd_command", features = ["test-support"] }
+# The level "texts" of the reflection, for the tests that compare the form of the arguments, their
+# documentation included, with their form kept from before (`written_as_kept`): the tool itself
+# is built without it.
+t3dd_reflect = { path = "../crates/t3dd_reflect", features = ["descriptions"] }
 
 [lints]
 workspace = true

@@ -1,0 +1,534 @@
+{
+  "name": "frame.track_entry",
+  "fingerprint": 18056457927548890456,
+  "schema": {
+    "type": "object",
+    "properties": {
+      "track": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "name": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "x-t3dd-untrusted": true
+      },
+      "main": {
+        "type": "boolean"
+      },
+      "role": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "authority": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "group": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "state": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "state_tick": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "wakes_at": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "next_tick": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "sim_time_ns": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "rate": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "step_mode": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "clock_mode": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "time_scale": {
+        "type": "number"
+      },
+      "max_ticks_per_job": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "max_backlog_ticks": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "max_pending_ticks": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "lockstep_substeps": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "drops": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "dropped_ticks": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "dropped_ns": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "steps_played": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "steps_slept": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "sleeps_held": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "pipeline_slots_asked": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "pipeline_slots": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "in_flight": {
+        "type": "boolean"
+      },
+      "waits_for_output": {
+        "type": "boolean"
+      },
+      "step_lots": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "service_lots": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "step_lots_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "service_lots_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "dated_entries": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "due": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "due_at_ns": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "additionalProperties": false,
+    "$schema": "https://json-schema.org/draft/2020-12/schema"
+  },
+  "schema_with_texts": {
+    "type": "object",
+    "properties": {
+      "track": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "Its number."
+      },
+      "name": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "x-t3dd-untrusted": true,
+        "description": "Its name."
+      },
+      "main": {
+        "type": "boolean",
+        "description": "Whether it is the main track: the one whose lots of service carry the service of the\nsettings."
+      },
+      "role": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "Its role: `authority`, `mirror`, `predicting` or `view`."
+      },
+      "authority": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The track its role follows, if any."
+      },
+      "group": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The group it pauses and resumes with, if any."
+      },
+      "state": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "Whether it plays: `awake`, `asleep` or `paused`."
+      },
+      "state_tick": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Asleep, the first step not played; paused, the first step it has not played."
+      },
+      "wakes_at": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Asleep, the step it wakes at by itself, if one was asked."
+      },
+      "next_tick": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "Its next step."
+      },
+      "sim_time_ns": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The simulated instant its next step starts at, in nanoseconds."
+      },
+      "rate": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "Its rate, steps per second, a whole number or a fraction."
+      },
+      "step_mode": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "Its steps: `fixed` or `variable`."
+      },
+      "clock_mode": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "How its steps become due: `realtime`, `as_fast_as_possible`, `lockstep` or\n`external`."
+      },
+      "time_scale": {
+        "type": "number",
+        "description": "Its speed against real time."
+      },
+      "max_ticks_per_job": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "The most steps one lot plays, in effect: the setting, or its rule within its bounds."
+      },
+      "max_backlog_ticks": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "The most steps due and not begun before the rest is dropped, in effect."
+      },
+      "max_pending_ticks": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "The most steps published and not yet shown, in effect."
+      },
+      "lockstep_substeps": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "In lockstep, the steps of one image, in effect."
+      },
+      "drops": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The times it dropped time (`frame.time_dropped`)."
+      },
+      "dropped_ticks": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The steps it dropped."
+      },
+      "dropped_ns": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The real time it dropped, in nanoseconds."
+      },
+      "steps_played": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The steps it played."
+      },
+      "steps_slept": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The steps it skipped asleep, as if they were played."
+      },
+      "sleeps_held": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The sleeps it asked in a mode of its clock that keeps it awake (lockstep, external,\na variable step)."
+      },
+      "pipeline_slots_asked": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "The slots of its ring asked (`frame.pipeline.slots`)."
+      },
+      "pipeline_slots": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "The slots of its ring in effect: at least those its rate needs under the phase\nmaster."
+      },
+      "in_flight": {
+        "type": "boolean",
+        "description": "Whether a lot of it is in flight."
+      },
+      "waits_for_output": {
+        "type": "boolean",
+        "description": "Whether, in lockstep, it waits for an output stage: none is held, so it plays no step\nand its game time stays still until a stage is added."
+      },
+      "step_lots": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "Its lots of steps launched."
+      },
+      "service_lots": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "Its lots of service launched."
+      },
+      "step_lots_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "Its lots of steps the scheduler refused, tried again."
+      },
+      "service_lots_refused": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "Its lots of service the scheduler refused, tried again."
+      },
+      "dated_entries": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "How many entries wait in its dated queue."
+      },
+      "due": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "What its next step waits for: `at` a real instant, `now`, `next_image`,\n`next_beat`."
+      },
+      "due_at_ns": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The real instant its next step is due, when it is due at one, in nanoseconds."
+      }
+    },
+    "additionalProperties": false,
+    "$schema": "https://json-schema.org/draft/2020-12/schema"
+  },
+  "values": [
+    {
+      "track": 1,
+      "name": "main",
+      "main": true,
+      "role": "mirror",
+      "authority": 2,
+      "group": 3,
+      "state": "asleep",
+      "state_tick": "4",
+      "wakes_at": "5",
+      "next_tick": "6",
+      "sim_time_ns": "7",
+      "rate": "60000/1001",
+      "step_mode": "variable",
+      "clock_mode": "lockstep",
+      "time_scale": 0.5,
+      "max_ticks_per_job": 8,
+      "max_backlog_ticks": 9,
+      "max_pending_ticks": 10,
+      "lockstep_substeps": 11,
+      "drops": "12",
+      "dropped_ticks": "13",
+      "dropped_ns": "14",
+      "steps_played": "15",
+      "steps_slept": "16",
+      "sleeps_held": "17",
+      "pipeline_slots_asked": 18,
+      "pipeline_slots": 19,
+      "in_flight": true,
+      "waits_for_output": true,
+      "step_lots": "20",
+      "service_lots": "21",
+      "step_lots_refused": "22",
+      "service_lots_refused": "23",
+      "dated_entries": 24,
+      "due": "at",
+      "due_at_ns": "25"
+    },
+    {
+      "track": 0,
+      "name": "",
+      "main": false,
+      "role": "",
+      "authority": null,
+      "group": null,
+      "state": "",
+      "state_tick": null,
+      "wakes_at": null,
+      "next_tick": "0",
+      "sim_time_ns": "0",
+      "rate": "",
+      "step_mode": "",
+      "clock_mode": "",
+      "time_scale": 0.0,
+      "max_ticks_per_job": 0,
+      "max_backlog_ticks": 0,
+      "max_pending_ticks": 0,
+      "lockstep_substeps": 0,
+      "drops": "0",
+      "dropped_ticks": "0",
+      "dropped_ns": "0",
+      "steps_played": "0",
+      "steps_slept": "0",
+      "sleeps_held": "0",
+      "pipeline_slots_asked": 0,
+      "pipeline_slots": 0,
+      "in_flight": false,
+      "waits_for_output": false,
+      "step_lots": "0",
+      "service_lots": "0",
+      "step_lots_refused": "0",
+      "service_lots_refused": "0",
+      "dated_entries": 0,
+      "due": "",
+      "due_at_ns": null
+    }
+  ]
+}
